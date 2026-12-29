@@ -233,8 +233,9 @@ The page loads one script, `boot.js`. It names the content-hashed glue and WebAs
   brotli), named by content hash. `fonts/fonts.txt` lists what each covers. `scripts/subset-fonts.sh` makes both from
   a pinned Noto commit; `build.sh` copies them to `assets/fonts/`.
 
-Tests (how a failed call reads) run natively: `cargo test -p nexus-web-gpui`. CI (`.github/workflows/web.yml`)
-lints the WebAssembly build, runs them and builds the bundle.
+Tests (how a failed call reads) run natively: `cargo test -p nexus-web-gpui`. CI runs them in
+`.github/workflows/crates.yml`. `.github/workflows/web.yml` lints the WebAssembly build, and builds the bundle on a push
+to `main`.
 
 ## Files
 

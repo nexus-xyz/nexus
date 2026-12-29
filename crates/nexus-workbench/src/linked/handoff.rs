@@ -158,6 +158,7 @@ impl Workbench {
         }
         self.allow_nexus(&caller, hand_off.agent)?;
         self.subsession_agent_allowed(hand_off.agent)?;
+        super::agent_may_spend(c, hand_off.agent)?;
         let mut chain = vec![caller.clone()];
         chain.extend(self.ancestors(&caller)?);
         let mode = self.mode_ceiling(&chain).unwrap_or_else(|| self.mode_in_force(&caller));
@@ -221,6 +222,7 @@ impl Workbench {
             .filter(|title| !title.is_empty());
         let same_agent = hand_off.agent == c.agent;
         let now = now_ms();
+        let payer = crate::plan_then_key::helpers_payer(self, c, hand_off.agent);
         let record = ThreadRecord {
             summary: ThreadSummary {
                 id: format!("t_{}", short_id()),
@@ -236,7 +238,8 @@ impl Workbench {
                 effort: super::child_effort(hand_off.agent, hand_off.effort, c),
                 fast: false,
                 // The old session's account only for the same agent: a Claude account is no Codex login.
-                account: c.account.clone().filter(|_| same_agent),
+                account: payer.account.filter(|_| same_agent),
+                via: payer.via,
                 status: ThreadStatus::Starting,
                 cost_usd: 0.0,
                 nexus_sessions: vec![],
@@ -295,6 +298,7 @@ impl Workbench {
         } else {
             None
         };
+        crate::plan_then_key::keep_way_back(self, &record.summary, payer.back)?;
         let children = self.store().replace_for_handoff(&caller, &record, identity.as_ref())?;
         let key = if root == caller_id {
             let counters = trees.remove(&root).unwrap_or_default();

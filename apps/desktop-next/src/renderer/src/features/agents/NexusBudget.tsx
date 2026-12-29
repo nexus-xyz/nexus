@@ -4,11 +4,11 @@ import { navigate } from '@/models/navigation'
 import { AgentMark } from '@/ui'
 import { LimitBars } from '@/ui/Meter'
 
-/** What Nexus itself gives the person, beside what is left of their plans. Without a limit there is nothing to run out. */
+/** What Nexus itself gives the person, beside how much of their plans is used. Without a limit there is nothing to run out. */
 export function NexusBudget() {
   const budget = useBudget()
   if (!budget?.resets) return null
-  const { figure, rest, left, resets } = budget
+  const { figure, rest, used, resets } = budget
   return (
     <Section title="Nexus" anchor="nexus-budget">
       <Row
@@ -18,10 +18,10 @@ export function NexusBudget() {
           </span>
         }
         label="Nexus budget"
-        hint={[`${figure} ${rest}`, left === undefined && `Resets ${resets}`].filter(Boolean).join(' · ')}
+        hint={[`${figure} ${rest}`, used === undefined && `Resets ${resets}`].filter(Boolean).join(' · ')}
         open={() => navigate('settings', { section: 'usage' })}
       />
-      {left !== undefined && <LimitBars of={[{ name: 'Month', left, low: left <= 15, resets, back: resets }]} className="-mt-0.5 ml-11 pb-3" />}
+      {used !== undefined && <LimitBars of={[{ name: 'Month', left: 100 - used, used, low: used >= 85, resets, back: resets }]} className="-mt-0.5 ml-11 pb-3" />}
     </Section>
   )
 }

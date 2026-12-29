@@ -2,11 +2,10 @@ import { Suspense, useMemo } from 'react'
 import type { Write } from '@shared/nexus-agent/cards'
 import { part } from '@/models/registry'
 import { useLive, useSessionRow } from '@/models/sessions'
-import { forPerson, isPlan, isSecret } from '../prompts'
+import { forPerson, isPlan, isSecret, writeIn } from '../prompts'
 import { isQuestion } from '../questions'
 import type { CardProps } from './Card'
 import type { Requests as RequestsView } from './Permission'
-import { writeIn } from '../nexusWrite'
 
 // Fetched ahead when the app is idle: few sessions ask in their first second.
 const Requests = part<Parameters<typeof RequestsView>[0]>(() => import('./Permission').then((m) => m.Requests))

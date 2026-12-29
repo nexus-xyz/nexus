@@ -62,7 +62,8 @@ const { env, home, remove } = await fakeEnv(one.url, async (home) => {
   await mkdir(bin)
   const agent = join(bin, 'agent.mjs')
   await writeFile(agent, `import { appendFileSync } from 'node:fs'
-process.stdin.on('data', (data) => appendFileSync(${JSON.stringify(join(home, 'got.txt'))}, data))
+// A run that keeps no session is no agent of one: the engine has a new session named that way, and gives it the words too.
+if (!process.argv.includes('--no-session-persistence')) process.stdin.on('data', (data) => appendFileSync(${JSON.stringify(join(home, 'got.txt'))}, data))
 await import(${JSON.stringify(new URL('steps-agent.mjs', import.meta.url).href)})
 `)
   await writeFile(join(bin, 'claude'), `#!/bin/sh\nexec '${process.execPath}' '${agent}' "$@"\n`, { mode: 0o755 })

@@ -1,6 +1,8 @@
 import * as pdfjs from 'pdfjs-dist'
 import PdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?worker'
 import { Assets } from '@/services/pdfAssets'
+import { cachedWords, saveWords } from './cache'
+import { keyOf } from './read/key'
 import { indexPage } from './read/pageIndex'
 import { pageText } from './read/glyphs'
 import { type Labels, printedLabels } from './read/labels'
@@ -13,7 +15,7 @@ export function openPdf(bytes: Uint8Array) {
   const port = new PdfWorker()
   const worker = pdfjs.PDFWorker.create({ port })
   // pdf.js takes the buffer for its worker: give it a copy.
-  const task = pdfjs.getDocument({ data: bytes.slice(), worker, BinaryDataFactory: Assets, useWorkerFetch: false, enableXfa: false, isEvalSupported: false } as Parameters<typeof pdfjs.getDocument>[0])
+  const task = pdfjs.getDocument({ data: bytes.slice(), worker, enableHWA: true, BinaryDataFactory: Assets, useWorkerFetch: false, enableXfa: false, isEvalSupported: false } as Parameters<typeof pdfjs.getDocument>[0])
   const close = () =>
     void task.destroy().finally(() => {
       worker.destroy()
@@ -44,6 +46,9 @@ export interface Words {
 }
 /** All its words, to look a quote up in a file that is not on screen. */
 export async function wordsOf(bytes: Uint8Array): Promise<Words> {
+  const key = await keyOf(bytes)
+  const cached = await cachedWords(key)
+  if (cached) return cached
   const file = openPdf(bytes)
   try {
     const pdf = await file.pdf
@@ -57,7 +62,9 @@ export async function wordsOf(bytes: Uint8Array): Promise<Words> {
       // Let the window draw and hear.
       if (n % 8 === 0) await new Promise((done) => setTimeout(done))
     }
-    return { pages, labels }
+    const words = { pages, labels }
+    void saveWords(key, words)
+    return words
   } finally {
     file.close()
   }

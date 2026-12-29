@@ -12,6 +12,15 @@ use crate::event::{
 };
 use crate::harness::{Harness, RunFacts, ToolNames, harness};
 
+/// The plan is used up, and its maker takes the calls from the person's paid credits: this one, or the next one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PastPlan {
+    /// One of the plan's windows is at its end. Without one, the call was paid for another reason, such as fast mode.
+    pub used_up: bool,
+    /// When the plan has room again, in epoch milliseconds.
+    pub resets_at: Option<i64>,
+}
+
 /// The most output an agent tool result keeps in its event.
 pub const MAX_TOOL_OUTPUT: usize = 64 * 1024;
 
@@ -472,6 +481,7 @@ pub enum Out {
         weekly_resets: Option<i64>,
         refused: bool,
         resets_at: Option<i64>,
+        past_plan: Option<PastPlan>,
     },
     /// Work the agent left running past its turn (a background shell or sub-agent) started, ended, or is now exactly
     /// this list. While any runs, the agent is not idle.

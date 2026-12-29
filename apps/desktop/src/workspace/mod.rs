@@ -1107,7 +1107,7 @@ impl Workspace {
         let usage_prompt = usage_prompt::UsagePrompt::mount(cx);
         let outside_prompt = outside_prompt::OutsidePrompt::mount(cx);
         let restart_prompt = restart_prompt::RestartPrompt::mount(&mut subscriptions, window, cx);
-        let remote_control_prompt = remote_control_prompt::RemoteControlPrompt::mount(&mut subscriptions, window, cx);
+        let remote_control_prompt = cx.new(|_| remote_control_prompt::RemoteControlPrompt::default());
         let this = cx.entity().downgrade();
         subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
             nexus_desktop_core::signals::input(&usage::window_key(window));
@@ -1681,11 +1681,10 @@ impl Workspace {
                 if !self.panel {
                     self.take_crash(window, cx);
                     let projects = self.runner.as_ref().map(|runner| runner.projects());
-                    let signed_in_at = crate::paths::signed_in_at(self.gateway.url());
                     let prompt = &self.prompts.remote_control_prompt;
-                    prompt.update(cx, |prompt, cx| prompt.ask(projects.clone(), signed_in_at, cx));
+                    prompt.update(cx, |prompt, cx| prompt.ask(projects.clone(), cx));
                     let asks = &self.prompts.control_ask_prompt;
-                    asks.update(cx, |prompt, cx| prompt.watch(projects, signed_in_at, cx));
+                    asks.update(cx, |prompt, cx| prompt.watch(projects, cx));
                 }
                 if let Some(account) = self.account_gateway() {
                     account.list_sessions();

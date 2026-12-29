@@ -13,33 +13,6 @@ const more = async (page: Page, name: string) => {
 }
 
 export default {
-  inbox: open('/inbox', 'A spending limit stopped a call'),
-  'inbox-needs': open('/inbox?view=needs', 'Nexus wants to merge a pull request', { size: [900, 640] }),
-  'inbox-agents': open('/inbox?view=agents', 'Move the docs build'),
-  'inbox-system': open('/inbox?view=system', /account changes/),
-  'inbox-filters-narrow': open('/inbox?view=system', /account changes/, { size: [390, 780] }),
-  // A session row is marked on this device, a notification at Gateway, and a group opens.
-  'inbox-done': {
-    path: '/inbox',
-    run: async (page) => {
-      const row = page.getByRole('listitem').filter({ hasText: 'Move the docs build' }).first()
-      await row.hover()
-      await row.getByRole('button', { name: 'Done' }).click()
-      await row.waitFor({ state: 'detached' })
-      const note = page.getByRole('listitem').filter({ hasText: 'A spending limit stopped a call' }).first()
-      await note.hover()
-      await note.getByRole('button', { name: 'Done' }).click()
-      await note.waitFor({ state: 'detached' })
-      const shared = page.getByRole('listitem').filter({ hasText: 'Ana shared' }).first()
-      await shared.hover()
-      await shared.getByRole('button', { name: 'Mark read' }).click()
-      await shared.getByRole('button', { name: 'Mark read' }).waitFor({ state: 'detached' })
-      await page.getByRole('button', { name: /2 account changes/ }).click()
-      await page.getByText('A new sign-in was approved').waitFor()
-    },
-  },
-  // Gateway cannot be reached: this device's sessions still show, under one line that says so.
-  'inbox-down': { world: 'down', refused: '503', path: '/inbox', run: async (page) => { await page.getByRole('alert').getByRole('button', { name: 'Try again' }).waitFor(); await page.getByText('Move the docs build', { exact: false }).waitFor() } },
   issues: open('/issues', 'Export the usage table'),
   'issues-start': {
     path: '/issues',

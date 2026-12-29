@@ -1,4 +1,4 @@
-import { fold, glyphsIn, type PageIndex } from './pageIndex'
+import { fold, glyphAtPlace, type PageIndex, placesIn } from './pageIndex'
 
 // The matches of what is typed, over the pages read so far, in page order whatever order they come in.
 
@@ -7,6 +7,7 @@ export const MOST = 5_000
 /** Letters on each side of a match in the list. */
 const CONTEXT = 40
 
+/** A match and its first and last glyphs in reading order. */
 export interface Hit {
   page: number
   first: number
@@ -37,10 +38,17 @@ function head(text: string) {
 export function findOn(page: number, index: PageIndex, wanted: string, most: number): Hit[] {
   const hits: Hit[] = []
   for (let at = index.folded.indexOf(wanted); at >= 0 && hits.length < most; at = index.folded.indexOf(wanted, at + wanted.length)) {
-    const [first, last] = glyphsIn(index, at, at + wanted.length)!
+    const [first, last] = placesIn(index, at, at + wanted.length)!
     const from = index.textStarts[first]!
     const found = index.text.slice(from, index.textStarts[last + 1] ?? index.text.length).trimEnd()
-    hits.push({ page, first, last, before: tail(index.text.slice(Math.max(0, from - 200), from)), found, after: head(index.text.slice(from + found.length, from + found.length + 200)) })
+    hits.push({
+      page,
+      first: glyphAtPlace(index, first),
+      last: glyphAtPlace(index, last),
+      before: tail(index.text.slice(Math.max(0, from - 200), from)),
+      found,
+      after: head(index.text.slice(from + found.length, from + found.length + 200)),
+    })
   }
   return hits
 }

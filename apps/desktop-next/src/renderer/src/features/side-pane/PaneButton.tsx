@@ -8,18 +8,19 @@ import { ContextMenu, ContextMenuItem, IconButton } from '@/ui'
 import { Dot } from './Dot'
 import { useMarks, useTools } from './entries'
 
-/** Opens and closes the pane, on the tool it had. A right click offers each tool: the same as the pane's tabs. */
+/** Opens the pane, on the tool it had. A right click offers each tool: the same as the pane's tabs. While the pane is open its
+ * own bar closes it, so the session's bar leaves the room to the title. */
 export function PaneButton({ session }: { session: string }) {
   const open = useOpenTool(session)
   const started = useSessionRow(session) !== undefined
   const offered = useTools(session)
-  if (!offered[0]) return null
+  if (!offered[0] || open) return null
   return (
     <span className="relative flex items-center">
       <ContextMenu content={<Tools session={session} />}>
-        <IconButton data-keeps-drawer icon={PanelRight} label={open ? 'Hide the side pane' : 'Show the side pane'} shortcut={keyCaps('Mod+Alt+\\')} active={!!open} onClick={() => togglePaneToNews(session, offered[0]!.id)} />
+        <IconButton data-keeps-drawer icon={PanelRight} label="Show the side pane" shortcut={keyCaps('Mod+Alt+\\')} onClick={() => togglePaneToNews(session, offered[0]!.id)} />
       </ContextMenu>
-      {!open && started && <News session={session} />}
+      {started && <News session={session} />}
     </span>
   )
 }

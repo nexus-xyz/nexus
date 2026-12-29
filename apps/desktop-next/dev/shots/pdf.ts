@@ -398,12 +398,14 @@ export default {
     ...at,
     ...wide,
     run: async (page) => {
-      await open(page)
+      const pdf = await open(page)
       await view(page, 'Sepia')
       await view(page, 'Two pages')
       await goTo(page, '2')
       await page.locator('.page[data-page-number="4"] canvas[data-themed]').waitFor()
       await page.waitForTimeout(300)
+      const overflow = await pdf.evaluate((el) => el.scrollWidth - el.clientWidth)
+      assert.ok(overflow <= 1, `the two pages scroll sideways by ${overflow}px`)
     },
   },
   link: {

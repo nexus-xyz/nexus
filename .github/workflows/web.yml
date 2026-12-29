@@ -1,6 +1,7 @@
-# The desktop app's interface built for the browser (apps/web, README.md there). Lints the WebAssembly build, runs
-# the crate's tests natively and builds the bundle the static site serves. Not a required check, so the merge queue does
-# not run it: the push to main is its first run on the merged tree.
+# The desktop app's interface built for the browser (apps/web, README.md there). Lints the WebAssembly build
+# and runs the protocol client's browser tests. A push to main also builds the bundle the static site serves. crates.yml
+# lints and tests the app natively. Not a required check, so the merge queue does not run it: the push to main is its
+# first run on the merged tree.
 name: web
 
 on:
@@ -9,7 +10,7 @@ on:
   workflow_call: # full-ci.yml
   push:
     branches: [main]
-    paths: ["apps/web/**", "crates/nexus-client-core/**", "crates/nexus-desktop-ui/**", "crates/nexus-desktop-values/**", "crates/nexus-session-types/**", "crates/nexus-protocol/**", "crates/nexus-session-store/**", "crates/nexus-protocol-client/**", "crates/nexus-protocol-fake/**", "crates/nexus-desktop-protocol/**", "crates/nexus-desktop-sidebar/**", "crates/nexus-desktop-transcript/**", "crates/nexus-board-client/**", "crates/nexus-desktop-channels/**", "crates/nexus-desktop-command-tray/**", "crates/nexus-desktop-new-session/**", "crates/nexus-desktop-settings/**", "crates/nexus-view-models/**", "vendor/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", ".cargo/**", ".github/workflows/web.yml", ".github/scripts/ci_changed.py", ".github/scripts/queue_proof.py"]
+    paths: ["apps/web/**", "crates/nexus-agents/**", "crates/nexus-assistant/**", "crates/nexus-client-core/**", "crates/nexus-desktop-assistant/**", "crates/nexus-desktop-inbox/**", "crates/nexus-desktop-ui/**", "crates/nexus-desktop-values/**", "crates/nexus-session-types/**", "crates/nexus-providers/**", "crates/nexus-task/**", "crates/nexus-protocol/**", "crates/nexus-session-store/**", "crates/nexus-protocol-client/**", "crates/nexus-protocol-fake/**", "crates/nexus-desktop-protocol/**", "crates/nexus-desktop-sidebar/**", "crates/nexus-desktop-transcript/**", "crates/nexus-board-client/**", "crates/nexus-desktop-channels/**", "crates/nexus-desktop-command-tray/**", "crates/nexus-desktop-new-session/**", "crates/nexus-desktop-settings/**", "crates/nexus-view-models/**", "vendor/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", ".cargo/**", ".github/workflows/web.yml", ".github/scripts/ci_changed.py", ".github/scripts/cargo_closure.py", ".github/scripts/queue_proof.py"]
 
 permissions:
   contents: read
@@ -21,7 +22,7 @@ concurrency:
 env:
   # The paths whose change runs this workflow, the same as push's `paths:` above. Read by the job's first step.
   CI_PATHS: >-
-    apps/web/** crates/nexus-client-core/** crates/nexus-desktop-ui/** crates/nexus-desktop-values/** crates/nexus-session-types/** crates/nexus-protocol/** crates/nexus-session-store/** crates/nexus-protocol-client/** crates/nexus-protocol-fake/** crates/nexus-desktop-protocol/** crates/nexus-desktop-sidebar/** crates/nexus-desktop-transcript/** crates/nexus-board-client/** crates/nexus-desktop-channels/** crates/nexus-desktop-command-tray/** crates/nexus-desktop-new-session/** crates/nexus-desktop-settings/** crates/nexus-view-models/** vendor/** Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml .cargo/** .github/workflows/web.yml .github/scripts/ci_changed.py .github/scripts/queue_proof.py
+    apps/web/** crates/nexus-agents/** crates/nexus-assistant/** crates/nexus-client-core/** crates/nexus-desktop-assistant/** crates/nexus-desktop-inbox/** crates/nexus-desktop-ui/** crates/nexus-desktop-values/** crates/nexus-session-types/** crates/nexus-providers/** crates/nexus-task/** crates/nexus-protocol/** crates/nexus-session-store/** crates/nexus-protocol-client/** crates/nexus-protocol-fake/** crates/nexus-desktop-protocol/** crates/nexus-desktop-sidebar/** crates/nexus-desktop-transcript/** crates/nexus-board-client/** crates/nexus-desktop-channels/** crates/nexus-desktop-command-tray/** crates/nexus-desktop-new-session/** crates/nexus-desktop-settings/** crates/nexus-view-models/** vendor/** Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml .cargo/** .github/workflows/web.yml .github/scripts/ci_changed.py .github/scripts/cargo_closure.py .github/scripts/queue_proof.py
   CARGO_TERM_COLOR: always
   CARGO_PROFILE_DEV_DEBUG: 0
 
@@ -50,6 +51,17 @@ jobs:
           # A draft asks the API whether the pull request is still one (ci_changed.py).
           CI_DRAFT_TOKEN: ${{ github.event.pull_request.draft && github.token || '' }}
         run: python3 .github/scripts/ci_changed.py HEAD^1
+      # Whether the browser tests run: the change touches the web app, or a crate that nexus-desktop-protocol builds.
+      # Those include the other crate the tests cover, nexus-protocol-client, and its fake server. A push always runs
+      # them. A decision that fails runs them too.
+      - id: browser
+        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          CI_CARGO_CLOSURE: crates/nexus-desktop-protocol
+          CI_PATHS: apps/web/** Cargo.toml Cargo.lock rust-toolchain.toml .cargo/** .github/workflows/web.yml .github/scripts/cargo_closure.py
+        run: python3 .github/scripts/ci_changed.py HEAD^1
       - name: "Tests deferred: draft PR"
         if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft == 'true' }}
         run: |
@@ -61,22 +73,13 @@ jobs:
         run: |
           rustup toolchain install 1.100 --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown --no-self-update
           rustup default 1.100
-      - name: Install Linux libraries
-        if: ${{ steps.paths.outputs.run != 'false' }}
-        # The native tests link GPUI's Linux platform.
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig-dev libfreetype-dev libwayland-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev
-          # Headless Chrome, for the browser tests.
-          sudo apt-get install -y --no-install-recommends libnss3 libatk1.0-0 libatk-bridge2.0-0 libatspi2.0-0 \
-            libasound2-dev libgbm1 libxcomposite1 libxdamage1 libxfixes3 libxrandr2
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         if: ${{ steps.paths.outputs.run != 'false' }}
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
-        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
+        # For the browser tests and the bundle. Both run on every push.
+        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' && steps.browser.outputs.run != 'false' }}
         with:
           tool: wasm-bindgen-cli@0.2.130
       - name: cargo fmt
@@ -91,14 +94,8 @@ jobs:
         if: ${{ steps.paths.outputs.run != 'false' }}
         # By itself: its `native` feature reads this computer and does not build here, so it can't take --all-features.
         run: cargo clippy --locked --target wasm32-unknown-unknown -p nexus-desktop-sidebar --no-default-features -- -D warnings
-      - name: cargo clippy (native)
-        if: ${{ steps.paths.outputs.run != 'false' }}
-        run: cargo clippy --locked -p nexus-web-gpui --all-targets -- -D warnings
-      - name: cargo test
-        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
-        run: cargo test --locked -p nexus-web-gpui
       - name: Browser tests
-        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
+        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' && steps.browser.outputs.run != 'false' }}
         # The protocol client over the browser's WebSocket and on GPUI's executor, against its fake server. Chrome for
         # Testing and its driver come at one pinned version.
         env:
@@ -106,6 +103,10 @@ jobs:
           CHROME_SHA256: 3cfc2bd00d1bafcf8a68dc74c9c92bb7150ddc8d26ade948a776316e1cec4f14
           DRIVER_SHA256: 3c2b6780156f44f3a26db5bee4a3b193d608eda55644de5287e6edf4aef2f4ac
         run: |
+          # The libraries headless Chrome loads.
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libnss3 libatk1.0-0 libatk-bridge2.0-0 libatspi2.0-0 \
+            libasound2-dev libgbm1 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libxkbcommon0 libfontconfig1
           cd "$RUNNER_TEMP"
           curl -sSfL --retry 3 --remote-name-all "$CHROME_URL"/{chrome-headless-shell,chromedriver}-linux64.zip
           echo "$CHROME_SHA256  chrome-headless-shell-linux64.zip" | sha256sum -c
@@ -117,7 +118,8 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           PATH="$HOME/.cargo/bin:$PATH" crates/nexus-protocol-client/scripts/browser-test.sh
       - name: Build the bundle
-        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
+        # On a push to main only: nothing on a pull request uses the bundle.
+        if: ${{ github.event_name == 'push' && steps.paths.outputs.run != 'false' }}
         # This build only proves the bundle builds. Thin LTO keeps it as fast as before; the fat link that shipped
         # bundles use (Cargo.toml, profile.web) adds about 4 minutes on one core.
         env:

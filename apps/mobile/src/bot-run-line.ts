@@ -39,7 +39,9 @@ function waitsFor(reason: RunReason): RunLine | undefined {
     case "waiting_for_computer":
       return { kind: "note", trouble: false, title: "Waiting for your computer", detail: "It starts when Nexus is open on the computer with your plan." };
     case "no_plan":
-      return { kind: "note", trouble: false, title: "Connect your Claude plan to start this", detail: "Connect it in Nexus on your computer, or change who pays for this bot there." };
+      return { kind: "note", trouble: false, title: "Waiting for your Claude plan", detail: "Connect it in Nexus on your computer and keep the app open, or change billing there." };
+    case "plan_unsupported":
+      return { kind: "note", trouble: false, title: "No plan can run this agent in the cloud", detail: "Pick another agent, or who pays, in Nexus on your computer." };
     case "plan_used_up":
       return { kind: "note", trouble: false, title: "Your Claude plan is used up", detail: "This starts when the plan's allowance is back." };
     default:

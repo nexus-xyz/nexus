@@ -118,6 +118,13 @@ pub fn route_of(entry: &Value, route: Route) -> Option<&Value> {
         .find(|view| view["route"] == route.as_str())
 }
 
+/// Whether a provider key of the organization's own pays for `agent` through Gateway, by Gateway's answer to `GET
+/// /v1/agents/access`. An answer that does not say so is a no.
+pub fn own_key_pays(access: &Value, agent: Agent) -> bool {
+    route_of(&agent_entry(Some(access), agent), Route::Gateway)
+        .is_some_and(|route| available(route) && route["access"] == "byok")
+}
+
 fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
@@ -218,9 +225,11 @@ pub fn setup_steps(entry: &Value, route: Route, options: SetupOptions) -> Vec<Se
         "install",
         "you",
         format!("Install {name}"),
-        match options.local {
-            Some(local) if local.agent == "grok" => Some(Agent::Grok.local_install_command().into()),
-            _ => text(entry, "install").map(String::from),
+        // On this computer, its own OS's installer (Copilot's `curl | bash` does not run on Windows). Gateway's line is
+        // for a server.
+        match options.local.and_then(|local| Agent::parse(&local.agent)) {
+            Some(agent) => Some(agent.copy_install_command().into()),
+            None => text(entry, "install").map(String::from),
         },
         options.local.map(|local| local.installed),
     ));
@@ -458,6 +467,34 @@ mod tests {
         );
     }
 
+    /// On this computer the install step is the agent's installer for this OS, not Gateway's one line (`curl | bash`,
+    /// which Windows cannot run). Without this computer's agent, Gateway's line stays.
+    #[test]
+    fn the_install_step_fits_this_computer() {
+        let mut entry = agent_entry(None, Agent::Claude);
+        entry["install"] = json!("curl -fsSL https://example.invalid/install.sh | bash");
+        let install = |local: Option<&LocalAgent>| {
+            let options = SetupOptions {
+                local,
+                ..SetupOptions::default()
+            };
+            let steps = setup_steps(&entry, Route::Subscription, options);
+            steps
+                .into_iter()
+                .find(|step| step.id == "install")
+                .and_then(|step| step.command)
+        };
+        let here = local(None);
+        assert_eq!(
+            install(Some(&here)).as_deref(),
+            Some(Agent::Claude.copy_install_command())
+        );
+        assert_eq!(
+            install(None).as_deref(),
+            Some("curl -fsSL https://example.invalid/install.sh | bash")
+        );
+    }
+
     #[test]
     fn names_who_pays_on_each_route() {
         let view = |access: Value, available: bool| json!({ "route": "gateway", "access": access, "available": available, "provider": "anthropic" });
@@ -524,5 +561,23 @@ mod tests {
             steps.last().and_then(|step| step.command.as_deref()),
             Some("nexus keys add anthropic <key>")
         );
+    }
+
+    #[test]
+    fn only_a_key_of_the_organizations_own_pays() {
+        let pays = |route: Value| {
+            own_key_pays(
+                &json!({ "agents": [{ "agent": "claude", "routes": [route] }] }),
+                Agent::Claude,
+            )
+        };
+        assert!(pays(json!({ "route": "gateway", "access": "byok", "available": true })));
+        assert!(!pays(json!({ "route": "gateway", "access": null, "available": false })));
+        // A Gateway that answers without a key.
+        assert!(!pays(json!({ "route": "gateway", "access": null, "available": true })));
+        assert!(!pays(
+            json!({ "route": "gateway", "access": "nexus", "available": true })
+        ));
+        assert!(!own_key_pays(&json!({}), Agent::Claude));
     }
 }

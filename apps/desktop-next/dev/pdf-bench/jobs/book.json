@@ -1,0 +1,7 @@
+[
+  {"kind": "book", "path": "PDF_SAMPLE", "theme": "light"},
+  {"kind": "book", "path": "PDF_SAMPLE", "theme": "light", "reopen": true},
+  {"kind": "book", "path": "PDF_SAMPLE", "theme": "dark"},
+  {"kind": "book", "path": "PDF_CORPUS", "quick": true},
+  {"kind": "book", "path": "PDF_CORPUS/books/book-bio.pdf", "label": "book-bio", "quick": true}
+]

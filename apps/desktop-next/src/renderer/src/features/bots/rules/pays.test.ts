@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { paysFor, planRow } from './pays'
+import { firstPays, nobodyPays, paysFor, planRow } from './pays'
 
 const bot = { runsOn: 'cloud', owner: 'person', agent: 'claude-code', pays: 'plan' } as const
 
@@ -24,3 +24,15 @@ it('offers a plan only where this app can start runs on it, and says why not', (
   expect(planRow(paysFor(bot, 'Acme', true)!, web)).toMatchObject({ off: true })
   expect(planRow(paysFor({ ...bot, owner: 'company' }, 'Acme', true)!, web)).toMatchObject({ off: true, detail: "Company bots are billed to Acme's budget." })
 })
+
+it('a new bot is on the plan where this app can start its runs, and else nobody pays until the person says who', () => {
+  expect(firstPays({ starts: true, plansAllowed: true })).toBe('plan')
+  // The website, no plan connected, or a server that takes none for bots.
+  expect(firstPays({ starts: false, plansAllowed: true })).toBeUndefined()
+  // Not read yet.
+  expect(firstPays({ starts: true, plansAllowed: undefined })).toBeUndefined()
+  const pays = paysFor({ ...bot, pays: undefined }, 'Acme', true)!
+  expect(nobodyPays(pays, { starts: false, desktop: true, taken: false })).toBe('Nobody pays for this bot yet. Connect your Claude plan in Settings first.')
+  expect(nobodyPays(pays, { starts: false, desktop: false, taken: false })).toBe('Nobody pays for this bot yet. Your Claude plan can pay for it in the desktop app.')
+})
+it('a company bot stays on the budget, whatever a personal one starts with', () => expect(paysFor({ ...bot, owner: 'company', pays: 'plan' }, 'Acme', true)?.payer).toBe('budget'))

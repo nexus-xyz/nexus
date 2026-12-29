@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { madeUpKey } from '../../scripts/release/statement.mjs'
-import { debIn, nameIn, notOurs, replacesOf, sourceOf } from './updateSource'
+import { debIn, nameIn, newerFeed, notOurs, replacesOf, sourceOf } from './updateSource'
 
 const feed = 'https://downloads.nexus.inc/desktop-oss/beta/0.0.0-beta.2'
 const key = madeUpKey().public
@@ -47,6 +47,18 @@ test('a download on Windows passes only with a valid signature of ours', async (
   expect(await notOurs('a.exe', 'Nexus', () => Promise.reject(new Error('blocked')))).toMatch(/could not be checked/)
 })
 
+test('Beta takes the newer release of both feeds, and one that does not answer hides nothing', () => {
+  const at = (version: string) => `version: ${version}\nfiles:\n  - url: ../${version}/a.zip\n`
+  expect(newerFeed(at('0.16.0'), at('0.16.0-beta.9'))).toBe('stable')
+  expect(newerFeed(at('0.16.0'), at('0.16.1-beta.1'))).toBe('beta')
+  expect(newerFeed(at('0.16.10'), at('0.16.9-beta.1'))).toBe('stable')
+  expect(newerFeed(at('0.16.0'), null)).toBe('stable')
+  expect([newerFeed(null, at('0.16.0-beta.9')), newerFeed(null, null)]).toEqual(['beta', 'beta'])
+  // A feed offers only versions of its own channel.
+  expect(newerFeed(at('0.17.0-beta.1'), at('0.16.0-beta.9'))).toBe('beta')
+  expect(newerFeed(at('0.16.0'), at('0.17.0'))).toBe('stable')
+})
+
 test('only a build for the place of the installed app says so, and each channel has its own feed and keys', () => {
   expect([replacesOf(null), replacesOf({ version: '0.1.0' }), replacesOf(beta()), replacesOf({ nexusUpdates: { replaces: true } })]).toEqual([null, null, null, null])
   const release = (more: Record<string, string>) => {
@@ -60,7 +72,9 @@ test('only a build for the place of the installed app says so, and each channel 
   const stable = release({ NEXUS_PLACE: 'installed', NEXUS_BUILD_VERSION: '0.16.0' })
   expect([beside.replaces, installed.replaces, stable.replaces]).toEqual([null, 'xyz.nexus.desktop', 'xyz.nexus.desktop'])
   expect([beside.id, installed.id]).toEqual(['xyz.nexus.desktop-electron', 'xyz.nexus.desktop-gpui'])
-  expect(Object.keys(stable.source!.channels)).toEqual(['stable'])
+  // The team's has no stable one. Every other build has both, for whoever chose Beta before the switch, or does later.
+  expect([beside, installed, stable].map(({ source }) => Object.keys(source!.channels))).toEqual([['beta'], ['stable', 'beta'], ['stable', 'beta']])
+  expect(stable.source).toEqual(installed.source)
   const feeds = [beside.source!.channels.beta!, installed.source!.channels.beta!, stable.source!.channels.stable!]
   expect(new Set(feeds.map((one) => one.feed)).size).toBe(3)
   // The downloads server serves a version's folder and nothing else.

@@ -43,6 +43,11 @@ pub struct Grant {
     /// the person resumes it in Settings.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub suspended: bool,
+    /// The program that the grant belongs to: its path, as the socket named it. Only that program's calls reach the
+    /// grant ([`Grants::same_program`]). None: a grant saved before grants knew their program, or one asked for by a
+    /// program the system did not name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<PathBuf>,
 }
 
 /// A grant as Settings shows it: no hash.
@@ -141,14 +146,20 @@ impl Grants {
 
     /// A new grant for `client`, asked for by one of the person's own processes ([`Grants::add_as`]).
     pub fn add(&mut self, client: &str, scope: Scope) -> Result<String, String> {
-        self.add_as(client, scope, false)
+        self.add_as(client, scope, false, None)
     }
 
     /// A new grant for `client` with a new token, which only the caller sees. It replaces the earlier grant of the same
     /// name and the same kind of caller (`from_session`: a process of one of the app's sessions, or not), so a new
     /// approval, such as read to act, leaves no old token. A session's request never replaces the person's grant, nor
-    /// the person's a session's.
-    pub fn add_as(&mut self, client: &str, scope: Scope, from_session: bool) -> Result<String, String> {
+    /// the person's a session's. `program`: the path of the program that asked; only it may use the grant.
+    pub fn add_as(
+        &mut self,
+        client: &str,
+        scope: Scope,
+        from_session: bool,
+        program: Option<PathBuf>,
+    ) -> Result<String, String> {
         let token = nexus_workbench::orchestra::grant::new_token();
         self.grants
             .retain(|grant| grant.client != client || grant.from_session != from_session);
@@ -161,9 +172,30 @@ impl Grants {
             last_used_at: None,
             from_session,
             suspended: false,
+            program,
         });
         self.save()?;
         Ok(token)
+    }
+
+    /// Whether `program` may use grant `id`: true for the program the grant belongs to. A grant that has none yet
+    /// (saved before grants knew their program) takes the first program the system names, and keeps it. `program`
+    /// None, the system did not name it: true only for a grant that has none.
+    pub fn same_program(&mut self, id: &str, program: Option<&Path>) -> bool {
+        let Some(grant) = self.grants.iter_mut().find(|grant| grant.id == id) else {
+            return false;
+        };
+        match (&grant.program, program) {
+            (Some(bound), Some(program)) => bound == program,
+            (Some(_), None) => false,
+            (None, None) => true,
+            (None, Some(program)) => {
+                grant.program = Some(program.to_path_buf());
+                // Saving can fail; the binding holds in memory until the app quits.
+                let _ = self.save();
+                true
+            }
+        }
     }
 
     pub fn revoke(&mut self, id: &str) -> Result<bool, String> {
@@ -248,10 +280,10 @@ mod tests {
     #[test]
     fn a_session_and_the_person_never_replace_each_others_grant() {
         let mut grants = Grants::default();
-        let persons = grants.add_as("script", Scope::Act, false).expect("add");
-        let sessions = grants.add_as("script", Scope::Read, true).expect("add");
+        let persons = grants.add_as("script", Scope::Act, false, None).expect("add");
+        let sessions = grants.add_as("script", Scope::Read, true, None).expect("add");
         assert!(grants.authorize(&persons).is_some());
-        let again = grants.add_as("script", Scope::Read, false).expect("add");
+        let again = grants.add_as("script", Scope::Read, false, None).expect("add");
         assert!(grants.authorize(&persons).is_none());
         assert!(grants.authorize(&sessions).is_some_and(|grant| grant.from_session));
         assert!(grants.authorize(&again).is_some_and(|grant| !grant.from_session));
@@ -271,15 +303,35 @@ mod tests {
             hash(token)
         );
         std::fs::write(&path, old).expect("write");
-        let mut grants = Grants::load(path);
+        let mut grants = Grants::load(path.clone());
         let grant = grants.authorize(token).expect("loaded");
         assert!(!grant.from_session);
-        grants.add_as("nexus CLI", Scope::Act, true).expect("add");
+        grants.add_as("nexus CLI", Scope::Act, true, None).expect("add");
         assert!(
             grants.authorize(token).is_some(),
             "a session's grant leaves the person's"
         );
+        // It has no program yet: the first program named takes it, and the file keeps that.
+        assert!(grants.same_program("g1", Some(Path::new("/usr/local/bin/nexus"))));
+        let mut again = Grants::load(path);
+        assert!(!again.same_program("g1", Some(Path::new("/tmp/other"))));
+        assert!(again.same_program("g1", Some(Path::new("/usr/local/bin/nexus"))));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A grant reaches only the program that asked for it, and never a program the system did not name.
+    #[test]
+    fn a_grant_belongs_to_the_program_that_asked_for_it() {
+        let mut grants = Grants::default();
+        let nexus = Path::new("/usr/local/bin/nexus");
+        let token = grants
+            .add_as("nexus CLI", Scope::Act, false, Some(nexus.to_path_buf()))
+            .expect("add");
+        let id = grants.authorize(&token).expect("granted").id;
+        assert!(grants.same_program(&id, Some(nexus)));
+        assert!(!grants.same_program(&id, Some(Path::new("/usr/bin/python3"))));
+        assert!(!grants.same_program(&id, None));
+        assert!(!grants.same_program("nope", Some(nexus)));
     }
 
     /// A suspended grant stays suspended in the file until the person resumes it.

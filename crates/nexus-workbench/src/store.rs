@@ -85,6 +85,8 @@ pub(crate) mod layout;
 mod mcp_commands;
 #[path = "store/person.rs"]
 pub(crate) mod person;
+#[path = "store/plan_back.rs"]
+mod plan_back;
 #[path = "store/schedule_person.rs"]
 pub(crate) mod schedule_person;
 pub use schedule_person::Owned as OwnedSchedule;
@@ -928,7 +930,7 @@ pub type RowCleaner = Arc<dyn Fn(&str) -> Result<Option<String>> + Send + Sync>;
 
 impl Store {
     /// The connection, for a test that counts what a read does.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(crate) fn db_mut(&mut self) -> &mut Connection {
         &mut self.db
     }
@@ -2032,7 +2034,7 @@ impl Store {
     pub(crate) fn clear_answered_seed(&self, thread_id: &str, seed: &str) -> Result<()> {
         self.db
             .execute(
-                "update threads set seed = null where id = ?1 and seed = ?2",
+                "update threads set seed = null, fork_from = null where id = ?1 and seed = ?2",
                 params![thread_id, seed],
             )
             .map_err(sql)?;
@@ -2083,6 +2085,7 @@ impl Store {
             .map_err(sql)?;
         startup_memory::delete(&tx, id)?;
         person::forget(&tx, id)?;
+        plan_back::forget(&tx, id)?;
         tx.execute("delete from threads where id = ?1", [id]).map_err(sql)?;
         tx.commit().map_err(sql)
     }
@@ -2365,6 +2368,21 @@ impl Store {
             ))
             .map_err(sql)?;
         let rows = statement.query_map([], Store::read_thread).map_err(sql)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(sql)
+    }
+
+    /// The sessions of project `project_id` that a person sees in it, in any scope: not archived, and no session's
+    /// linked session or side chat.
+    pub(crate) fn project_sessions(&self, project_id: &str) -> Result<Vec<String>> {
+        let mut statement = self
+            .db
+            .prepare(
+                "select id from known_threads
+                 where project_id = ?1 and archived = 0 and side_chat = 0 and parent_thread_id is null
+                 order by created_at",
+            )
+            .map_err(sql)?;
+        let rows = statement.query_map([project_id], |row| row.get(0)).map_err(sql)?;
         rows.collect::<std::result::Result<Vec<_>, _>>().map_err(sql)
     }
 
@@ -2925,6 +2943,7 @@ mod tests {
         old.summary.limited = Some(LimitStop {
             resets_at: Some(1_792_605_600_000),
             scheduled: true,
+            credits: false,
         });
         old.summary.spawned_by = Some("agent".into());
         old.summary.group_id = Some("g".into());
@@ -3245,6 +3264,7 @@ mod tests {
         session.summary.limited = Some(LimitStop {
             resets_at: Some(1_792_605_600_000),
             scheduled: true,
+            credits: false,
         });
         session.summary.aside = crate::snooze::Aside {
             snoozed_until: Some(9_000),
@@ -3258,6 +3278,7 @@ mod tests {
         session.summary.limited = Some(LimitStop {
             resets_at: Some(1_792_700_000_000),
             scheduled: false,
+            credits: false,
         });
         session.summary.aside = crate::snooze::Aside {
             snoozed_until: Some(7_000),

@@ -25,6 +25,7 @@ pub(crate) fn limit(row: &SessionRow) -> Option<LimitStop> {
     row.limited.as_ref().map(|limited| LimitStop {
         resets_at: limited.resets_at.as_ref().and_then(parsed),
         scheduled: limited.scheduled,
+        credits: limited.credits,
     })
 }
 

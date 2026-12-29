@@ -1,50 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  consentAccount, type ConsentAlert, consentAlert, consentStep, consentStore, type ConsentStorage, FRESH_SIGN_IN_MS, type KeptConsent,
-  launchPrompt, promptConsent, shouldAsk, turnOff,
+  consentAccount, consentStore, type ConsentStorage, type KeptConsent, launchPrompt, shouldAsk, turnOff,
 } from "./remote-control-consent";
 
 const now = Date.parse("2026-12-16T12:00:00Z");
-const ago = (ms: number) => new Date(now - ms).toISOString();
-
-describe("consentStep", () => {
-  it("asks with a sign-in from the last 18 hours, and asks for a sign-in otherwise", () => {
-    expect(consentStep(false, ago(FRESH_SIGN_IN_MS - 60_000), now)).toBe("ask");
-    expect(consentStep(false, ago(FRESH_SIGN_IN_MS), now)).toBe("sign_in_again");
-    // A sign-in kept before the phone recorded its time, or one dated in the future.
-    expect(consentStep(false, undefined, now)).toBe("sign_in_again");
-    expect(consentStep(false, ago(-60_000), now)).toBe("sign_in_again");
-  });
-
-  it("keeps consent already given, however old the sign-in", () => {
-    expect(consentStep(true, ago(FRESH_SIGN_IN_MS * 10), now)).toBe("on");
-  });
-});
-
-describe("consentAlert", () => {
-  const actions = () => ({ enable: vi.fn(), signInAgain: vi.fn() });
-  const press = (alert: ReturnType<typeof consentAlert>, text: string) => alert.buttons.find((button) => button.text === text)?.onPress?.();
-
-  it("enables with a fresh sign-in", () => {
-    const act = actions();
-    press(consentAlert("ask", "google", ["google", "email"], act), "Enable");
-    expect(act.enable).toHaveBeenCalled();
-  });
-
-  it("signs in again the way the person signed in, else offers each way", () => {
-    const act = actions();
-    const known = consentAlert("sign_in_again", "apple", ["apple", "google", "email"], act);
-    expect(known.buttons.map((button) => button.text)).toEqual(["Not now", "Sign in again"]);
-    press(known, "Sign in again");
-    expect(act.signInAgain).toHaveBeenLastCalledWith("apple");
-
-    const unknown = consentAlert("sign_in_again", undefined, ["google", "email"], act);
-    expect(unknown.buttons.map((button) => button.text)).toEqual(["Not now", "Continue with Google", "Continue with email"]);
-    press(unknown, "Continue with email");
-    expect(act.signInAgain).toHaveBeenLastCalledWith("email");
-  });
-});
-
 const ACCOUNT = consentAccount({ gateway: "https://gateway.test/", tenant: "ten_a", user: "usr_1" })!;
 const OTHER_ORG = consentAccount({ gateway: "https://gateway.test", tenant: "ten_b", user: "usr_1" })!;
 
@@ -78,7 +37,7 @@ describe("consentStore", () => {
   it("asks again in another organization, and records nothing until signed in to one", async () => {
     const storage = memory("on");
     const store = consentStore(storage);
-    expect(await store.grant(ago(60_000), now)).toBe(false);
+    expect(await store.grant()).toBe(false);
     store.setAccount(ACCOUNT);
     await store.load();
     expect(store.given()).toBe(true);
@@ -108,23 +67,20 @@ describe("consentStore", () => {
     expect(relaunched.given()).toBe(false);
     expect(relaunched.declined()).toBe(true);
 
-    expect(await relaunched.grant(ago(60_000), now)).toBe(true);
+    expect(await relaunched.grant()).toBe(true);
     expect(storage.value).toBe("on");
     expect(relaunched.declined()).toBe(false);
   });
 
-  it("stores the person's Enable only with a fresh sign-in, and tells its listeners", async () => {
+  it("stores the person's Enable, and tells its listeners", async () => {
     const storage = memory();
     const store = signedIn(storage);
     await store.load();
     const heard = vi.fn();
     store.subscribe(heard);
 
-    expect(await store.grant(ago(FRESH_SIGN_IN_MS + 1), now)).toBe(false);
-    expect(storage.write).not.toHaveBeenCalled();
     expect(store.given()).toBe(false);
-
-    expect(await store.grant(ago(60_000), now)).toBe(true);
+    expect(await store.grant()).toBe(true);
     expect(storage.value).toBe("on");
     expect(store.given()).toBe(true);
     expect(heard).toHaveBeenCalledTimes(1);
@@ -163,29 +119,6 @@ describe("shouldAsk", () => {
     expect(shouldAsk(false, true, open)).toBe(false);
     expect(shouldAsk(true, false, open)).toBe(false);
     expect(shouldAsk(undefined, false, open)).toBe(false);
-  });
-});
-
-describe("promptConsent", () => {
-  it("shows the storage disclosure after Sign in again, and grants only on Enable", async () => {
-    const shown: ConsentAlert[] = [];
-    const grant = vi.fn();
-    const renewedAt = new Date(now).toISOString();
-    promptConsent("sign_in_again", undefined, {
-      provider: "google",
-      methods: [],
-      show: (alert) => { shown.push(alert); },
-      grant,
-      signInAgain: async () => true,
-      failed: () => undefined,
-      now: () => renewedAt,
-    });
-    shown[0].buttons.find((button) => button.text === "Sign in again")!.onPress!();
-    await vi.waitFor(() => expect(shown).toHaveLength(2));
-    expect(shown[1].title).toBe("Enable Remote control on this phone?");
-    expect(grant).not.toHaveBeenCalled();
-    shown[1].buttons.find((button) => button.text === "Enable")!.onPress!();
-    expect(grant).toHaveBeenCalledWith(renewedAt);
   });
 });
 

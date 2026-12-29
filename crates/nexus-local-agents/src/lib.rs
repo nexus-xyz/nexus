@@ -312,20 +312,26 @@ pub fn command(bin: &Path) -> Command {
 fn agent_command(bin: &Path, args: &[&str], path: &str, env: &dyn Fn(&str) -> Option<String>, agent: Agent) -> Command {
     let mut command = crate::command(bin);
     command.args(args).env("PATH", path);
-    for name in agent.entry().billing.plan_overrides {
+    for name in check_env_removed(agent) {
         command.env_remove(name);
-    }
-    #[cfg(feature = "copilot")]
-    if agent == Agent::Copilot {
-        for name in agents::copilot::APPROVAL_ENV {
-            command.env_remove(name);
-        }
     }
     // HOME decides where the agent keeps its login; pass the caller's.
     if let Some(home) = env("HOME") {
         command.env("HOME", home);
     }
     command
+}
+
+/// What every version and sign-in check drops: the entry's plan overrides and the agent's own
+/// [`LocalAgentT::check_env_removed`].
+fn check_env_removed(agent: Agent) -> impl Iterator<Item = &'static str> {
+    agent
+        .entry()
+        .billing
+        .plan_overrides
+        .iter()
+        .chain(local(agent).check_env_removed())
+        .copied()
 }
 
 /// The version in `--version`'s output (`2.1.303 (Claude Code)`, `codex-cli 0.163.0`, `v1.2.3`).
@@ -372,23 +378,9 @@ fn settled_login(agent: Agent, home: Option<&str>) -> Option<Login> {
     local(agent).settled_login(home)
 }
 
-/// [`settled_login`] for a caller that knows the environment. Grok reads its sign-in from `GROK_HOME` when that is
-/// set, so its folder comes from the environment, not from `home` alone.
+/// [`settled_login`] for a caller that knows the environment ([`LocalAgentT::settled_login_in`]).
 fn settled_login_in(agent: Agent, home: Option<&str>, env: &dyn Fn(&str) -> Option<String>) -> Option<Login> {
-    #[cfg(feature = "copilot")]
-    if agent == Agent::Copilot {
-        return agents::copilot::login_in(home, env);
-    }
-    if agent != Agent::Grok {
-        return settled_login(agent, home);
-    }
-    let moved = agent.entry().profile.var.and_then(env).filter(|dir| !dir.is_empty());
-    let profile = match (moved, home.filter(|home| !home.is_empty())) {
-        (Some(dir), _) => PathBuf::from(dir),
-        (None, Some(home)) => shell::profile_under(agent, Path::new(home)),
-        (None, None) => return None,
-    };
-    agents::grok_login(&profile)
+    local(agent).settled_login_in(home, env)
 }
 
 /// Models that share a limit on the person's Google AI plan, as `agy`'s `/usage` lists them.
@@ -862,7 +854,7 @@ fn status_output_with_skip(
     let entry = agent.entry();
     entry.sign_in.status_args.ok_or(StatusSkip::NoCheck)?;
     let mut clean = env.clone();
-    for name in entry.billing.plan_overrides {
+    for name in check_env_removed(agent) {
         remove_env_var(&mut clean, name);
     }
     if browser == BrowserPolicy::NoLookup {
@@ -1391,6 +1383,41 @@ mod tests {
         assert!(status_output(Agent::Claude, &bin, &HashMap::new(), &dir).is_some());
         assert!(ran.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Copilot's checks drop its approval variables and read its sign-in from `COPILOT_HOME`; other agents keep both.
+    #[cfg(feature = "copilot")]
+    #[test]
+    fn copilot_checks_drop_approval_and_read_its_profile_variable() {
+        const APPROVAL: [&str; 2] = ["COPILOT_ALLOW_ALL", "COPILOT_ASSISTED_APPROVAL"];
+        let removed = |agent: Agent| -> Vec<String> {
+            agent_command(Path::new("agent"), &["--version"], "", &|_| None, agent)
+                .get_envs()
+                .filter(|(_, value)| value.is_none())
+                .map(|(name, _)| name.to_string_lossy().into_owned())
+                .collect()
+        };
+        for name in APPROVAL {
+            assert!(removed(Agent::Copilot).iter().any(|removed| removed == name), "{name}");
+            assert!(!removed(Agent::Claude).iter().any(|removed| removed == name), "{name}");
+        }
+
+        let home = tempfile::tempdir().expect("fixture home");
+        let profile = home.path().join("custom");
+        std::fs::create_dir(&profile).expect("fixture profile");
+        std::fs::write(
+            profile.join("config.json"),
+            r#"{"loggedInUsers":[{"login":"fixture"}]}"#,
+        )
+        .expect("sign-in");
+        let env = |name: &str| (name == "COPILOT_HOME").then(|| profile.to_string_lossy().into_owned());
+        let home = home.path().to_str();
+        assert_eq!(settled_login_in(Agent::Copilot, home, &env), Some(Login::Plan));
+        assert_eq!(settled_login_in(Agent::Copilot, home, &|_| None), None);
+        assert_eq!(
+            settled_login_in(Agent::Claude, home, &env),
+            settled_login(Agent::Claude, home)
+        );
     }
 
     const USAGE: &str = include_str!("../../nexus-client/tests/fixtures/agy-1.5.8-usage.json");

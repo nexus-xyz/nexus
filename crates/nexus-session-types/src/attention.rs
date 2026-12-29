@@ -317,6 +317,7 @@ mod tests {
     const STOP: Option<LimitStop> = Some(LimitStop {
         resets_at: Some(50),
         scheduled: true,
+        credits: false,
     });
 
     fn act(status: ThreadStatus, updated_at: i64) -> Activity {

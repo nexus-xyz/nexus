@@ -1,0 +1,5 @@
+[
+  {"kind": "transport", "path": "PDF_CORPUS/books/book-bio.pdf"},
+  {"kind": "open", "path": "PDF_CORPUS/books/book-bio.pdf", "runs": 3},
+  {"kind": "quick", "path": "PDF_CORPUS"}
+]

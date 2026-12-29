@@ -281,7 +281,7 @@ describe('a message whose session is not there', () => {
     await first
     expect(cameBack('s').map(([, { text, files }]) => [text, files?.length])).toEqual([['one', 1], ['two', undefined]])
     server.answers = {}
-    setAuth({ status: 'signed-in', account: { gateway: 'https://gw', user: 'ana', org: 'acme', orgName: null, userName: null, email: null, avatar: null } })
+    setAuth({ status: 'signed-in', account: { gateway: 'https://gw', user: 'ana', org: 'acme', orgName: null, userName: null, email: null } })
     await new Promise((done) => setTimeout(done, 20))
     expect(server.calls).toHaveLength(1)
   })

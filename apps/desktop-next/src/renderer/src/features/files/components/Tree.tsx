@@ -1,5 +1,9 @@
 import { useEffect, type KeyboardEvent, type ReactElement, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
+import { prepare } from '@/features/pdf'
+import { useServerOf } from '@/models/sessions'
+import { useGit } from '@/models/workbench/changes'
+import { isPdfPath } from '@/models/workbench/files'
 import { keepPlace, placeOf } from '@/models/places'
 import { Folder, FolderOpen } from 'lucide-react'
 import type { ChangeStatus } from '@shared/nexus-kit/protocol/types'
@@ -10,6 +14,8 @@ import { failed, notify } from '@/models/notices'
 import { openOverlay } from '@/models/overlay'
 import { keeps, uncommittedDiff } from '@/models/workbench/discard'
 import { Chevron, ContextMenu, ContextMenuItem, ContextMenuSeparator, Icon } from '@/ui'
+
+const ROW_HOVER_PREPARE_MS = 65
 
 const LETTERS: Record<string, [string, string]> = { added: ['A', 'text-success'], untracked: ['U', 'text-success'], deleted: ['D', 'text-destructive'], modified: ['M', 'text-waiting'], renamed: ['R', 'text-waiting'] }
 
@@ -28,6 +34,11 @@ export interface TreeProps {
 /** The folder's files. Only the rows on screen are drawn. */
 export function Tree({ session, rows, selected, status, folders, onToggle, onOpen }: TreeProps) {
   const scroll = useRef<HTMLDivElement>(null)
+  const folder = useGit(session).data?.folder
+  const local = useServerOf(session) === 'local'
+  const pressed = useRef<string>(undefined)
+  const hover = useRef<ReturnType<typeof setTimeout>>(undefined)
+  useEffect(() => () => clearTimeout(hover.current), [session, rows])
   const [at, setAt] = useState(0)
   // eslint-disable-next-line react-hooks/incompatible-library
   const virtual = useVirtualizer({ count: rows.length, getScrollElement: () => scroll.current, estimateSize: () => 26, overscan: 12 })
@@ -78,6 +89,7 @@ export function Tree({ session, rows, selected, status, folders, onToggle, onOpe
       <div className="relative" style={{ height: virtual.getTotalSize() }}>
         {virtual.getVirtualItems().map((item) => {
           const { node, depth, open } = rows[item.index]!
+          const pdf = !node.folder && isPdfPath(node.path)
           const mark = LETTERS[status?.get(node.path) ?? '']
           const Sign = node.folder ? (open ? FolderOpen : Folder) : signOf(node.name)
           const gone = status?.get(node.path) === 'deleted'
@@ -92,7 +104,31 @@ export function Tree({ session, rows, selected, status, folders, onToggle, onOpe
               aria-selected={selected === node.path}
               tabIndex={item.index === here ? 0 : -1}
               title={node.path}
+              onPointerEnter={pdf ? (event) => {
+                const row = event.currentTarget
+                clearTimeout(hover.current)
+                hover.current = setTimeout(() => {
+                  const pane = row.closest<HTMLElement>('[data-files-pane]')
+                  const width = pane?.querySelector<HTMLElement>('[data-file-view]')?.clientWidth ?? pane?.clientWidth
+                  const file = local && folder ? (node.path.startsWith('/') ? node.path : folder + '/' + node.path) : session + '/' + node.path
+                  if (width) prepare(session, node.path, width, file)
+                }, ROW_HOVER_PREPARE_MS)
+              } : undefined}
+              onPointerLeave={() => clearTimeout(hover.current)}
+              onPointerCancel={() => { pressed.current = undefined }}
+              onPointerDown={(event) => {
+                clearTimeout(hover.current)
+                pressed.current = undefined
+                if (!pdf || event.currentTarget.draggable || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+                pressed.current = node.path
+                setAt(item.index)
+                onOpen(node.path, false)
+              }}
               onClick={() => {
+                if (pressed.current === node.path) {
+                  pressed.current = undefined
+                  return
+                }
                 setAt(item.index)
                 if (!node.folder) onOpen(node.path, false)
                 // An ignored folder is not listed, so there is nothing to open.

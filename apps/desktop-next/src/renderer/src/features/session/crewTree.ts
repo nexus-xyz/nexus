@@ -1,6 +1,6 @@
 import type { SessionRow } from '@shared/nexus-kit/protocol/types'
 import type { Row } from '@/models/sessions'
-import { toolDetail, toolWords } from '@/lib/toolWords'
+import { askedOf, toolDetail, toolWords } from '@/lib/toolWords'
 import { type CardState, stateOf } from './subsessions'
 
 // Who works for a session, as one tree: the agent, the sub-agents its calls started and its subsessions
@@ -30,7 +30,7 @@ export interface AgentNode {
 
 type ToolRow = Extract<Row, { kind: 'tool' }>
 const isTask = (row: Row): row is ToolRow => row.kind === 'tool' && (row.name === 'Task' || row.name === 'Agent')
-export const stepLine = (row: ToolRow) => `${toolWords(row.name).done} ${toolDetail(row.input)}`.trim()
+export const stepLine = (row: ToolRow) => `${toolWords(row.name, row.input).done} ${toolDetail(askedOf(row.name, row.input))}`.trim()
 const TASK_STATE: Partial<Record<ToolRow['state'], CardState>> = { running: 'running', waiting: 'needs', failed: 'failed', stopped: 'stopped', denied: 'stopped' }
 const said = (value: unknown) => (typeof value === 'string' && value ? value : undefined)
 

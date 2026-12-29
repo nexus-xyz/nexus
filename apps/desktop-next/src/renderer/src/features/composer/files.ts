@@ -50,7 +50,7 @@ const PICTURES = new Set(['image/png', 'image/jpeg', 'image/webp'])
 
 /** A message that is being edited is not kept, so neither are its files. */
 const passing = (draft: string) => draft.startsWith('edit:')
-const useList = kept<Entry[]>('files', { words: true, session: (draft) => (draft === 'home' || draft === 'ask' || passing(draft) ? undefined : filesOfStart(draft)) })
+const useList = kept<Entry[]>('files', { words: true, session: (draft) => (draft === 'home' || draft === 'schedule' || draft === 'ask' || passing(draft) ? undefined : filesOfStart(draft)) })
 // The files of a cloud start's first message are kept until its agent runs.
 useCloudStarts.subscribe((now, was) => {
   for (const session of Object.keys(was)) if (!now[session]) clearFiles(startFiles(session))

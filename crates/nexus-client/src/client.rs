@@ -67,10 +67,32 @@ pub(crate) fn retry_transport(read: bool, error: &reqwest::Error) -> bool {
 /// change them.
 const NOT_RETRIED: [&str; 2] = ["not_configured", "cli_bundle_unavailable"];
 
+/// How long a connector run may take. Gateway gives `POST /v1/connectors/{name}/{operation}`, and its `…/read` twin,
+/// at least 125 s, so a client waits a little longer and reads Gateway's own answer.
+pub const CONNECTOR_RUN_TIMEOUT: Duration = Duration::from_secs(130);
+
+/// Whether a call runs a connector operation: a change, or its read twin.
+pub fn is_connector_run(method: &Method, path: &str) -> bool {
+    let path = path.split('?').next().unwrap_or(path);
+    crate::fence::is_connector_write(method, path)
+        || path
+            .strip_suffix("/read")
+            .is_some_and(|change| crate::fence::is_connector_write(method, change))
+}
+
+/// A call's limit: `timeout`, and at least [`CONNECTOR_RUN_TIMEOUT`] for a connector run.
+pub(crate) fn call_timeout(method: &Method, path: &str, timeout: Duration) -> Duration {
+    if is_connector_run(method, path) {
+        timeout.max(CONNECTOR_RUN_TIMEOUT)
+    } else {
+        timeout
+    }
+}
+
 /// Whether an answer may be sent again: [`retryable`], but for a read not a 503 whose `error.code` is in
-/// [`NOT_RETRIED`].
-pub(crate) fn retry_answer(read: bool, status: u16, text: &str) -> bool {
-    if !retryable(status, text) {
+/// [`NOT_RETRIED`], and for a connector run not a 504: Gateway gave the operation its whole deadline already.
+pub(crate) fn retry_answer(read: bool, connector_run: bool, status: u16, text: &str) -> bool {
+    if !retryable(status, text) || (connector_run && status == 504) {
         return false;
     }
     let code = serde_json::from_str::<Value>(text)
@@ -312,7 +334,7 @@ impl Client {
         let mut request = self
             .http
             .request(method.clone(), format!("{}{path}", self.base))
-            .timeout(self.options.timeout);
+            .timeout(call_timeout(method, path, self.options.timeout));
         for (name, value) in self.options.headers.iter().chain(extra) {
             request = request.header(name, value);
         }
@@ -446,7 +468,12 @@ impl Client {
                         continue;
                     }
                     if attempt + 1 < attempts
-                        && retry_answer(read, exchange.status, &String::from_utf8_lossy(&exchange.body))
+                        && retry_answer(
+                            read,
+                            is_connector_run(&method, path),
+                            exchange.status,
+                            &String::from_utf8_lossy(&exchange.body),
+                        )
                     {
                         let wait = retry_delay(attempt, read, retry_after(&exchange.headers));
                         tokio::time::sleep(wait).await;
@@ -732,18 +759,43 @@ mod tests {
     #[test]
     fn a_read_is_not_retried_when_gateway_lacks_the_feature() {
         let off = r#"{"error":{"message":"billing is off","code":"not_configured"}}"#;
-        assert!(!retry_answer(true, 503, off));
-        assert!(retry_answer(true, 503, r#"{"error":{"code":"draining"}}"#));
-        assert!(retry_answer(true, 502, "<html>"));
-        assert!(!retry_answer(true, 500, ""));
+        assert!(!retry_answer(true, false, 503, off));
+        assert!(retry_answer(true, false, 503, r#"{"error":{"code":"draining"}}"#));
+        assert!(retry_answer(true, false, 502, "<html>"));
+        assert!(!retry_answer(true, false, 500, ""));
         let no_bundle = r#"{"error":{"message":"no bundle","code":"cli_bundle_unavailable"}}"#;
-        assert!(!retry_answer(true, 503, no_bundle));
+        assert!(!retry_answer(true, false, 503, no_bundle));
         // Only the code counts, not the words in a message.
         assert!(retry_answer(
             true,
+            false,
             503,
             r#"{"error":{"message":"not_configured?","code":"draining"}}"#
         ));
+    }
+
+    #[test]
+    fn a_connector_run_waits_past_gateways_deadline_and_others_keep_theirs() {
+        let two_minutes = Duration::from_secs(120);
+        let limit = |method: Method, path| call_timeout(&method, path, two_minutes).as_secs();
+        assert_eq!(limit(Method::POST, "/v1/connectors/linear/issues/read"), 130);
+        assert_eq!(limit(Method::POST, "/v1/connectors/linear/comment_create?dry=1"), 130);
+        assert_eq!(limit(Method::GET, "/v1/connectors/linear"), 120);
+        assert_eq!(limit(Method::POST, "/v1/connectors/linear/issues/other"), 120);
+        assert_eq!(limit(Method::POST, "/v1/bots"), 120);
+        // A caller that waits longer still does.
+        let hour = Duration::from_secs(3600);
+        assert_eq!(
+            call_timeout(&Method::POST, "/v1/connectors/linear/issues/read", hour),
+            hour
+        );
+    }
+
+    #[test]
+    fn a_connector_runs_504_is_not_sent_again() {
+        assert!(!retry_answer(false, true, 504, ""));
+        assert!(retry_answer(false, true, 502, ""));
+        assert!(retry_answer(false, false, 504, ""));
     }
 
     #[test]

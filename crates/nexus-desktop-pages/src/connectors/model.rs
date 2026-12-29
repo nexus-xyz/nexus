@@ -134,8 +134,9 @@ pub(super) fn parse_fields(form: &wire::Form) -> Vec<Field> {
         .collect()
 }
 
+/// Reads the catalog's rows. Each row's presentation comes from the catalog cache, so call
+/// `agent_cards::remember_catalog` with the same answer first.
 pub(super) fn parse_connectors(answer: &Value) -> Vec<Connector> {
-    nexus_desktop_core::agent_cards::remember_catalog(answer);
     list(answer, "connectors")
         .iter()
         .filter_map(|entry| {

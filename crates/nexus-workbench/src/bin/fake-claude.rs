@@ -12,6 +12,7 @@
 //!   `nostep hold`, the turn works on until it is stopped, and the message is answered after the stop, as Claude Code
 //!   answers a message it got during a tool call that the stop cut short.
 //!   With `ticking`, it also runs `echo step` with Bash every 200 ms while it works, as a child at work logs events.
+//! - `mute`: streams no reply of its own. With `slow`, a message that arrives mid-turn is the first thing it answers.
 //! - `crash`: exits with code 3 at once.
 //! - `orphan`: starts a process that outlives it (`sleep 30`, its pid in `orphan.pid` in its folder), then exits with
 //!   code 3; with `holdout`, that process keeps the agent's output open, as a shell it started can; with `detach`
@@ -58,6 +59,9 @@
 //! - `nearlimit`: reports the plan's five-hour limit 95% used (a `rate_limit_event`), as a call near the limit does.
 //! - `hitlimit`: the plan refuses the call at its five-hour limit, as Claude Code 2.1 reports it: a rejected
 //!   `rate_limit_event` that resets at `FAKE_CLAUDE_RESETS_AT` (epoch seconds), and a failed result.
+//! - `paidcredits`: the plan is used up, and the call is paid with the person's usage credits (`isUsingOverage`). The
+//!   turn goes on, as Claude Code's does.
+//!   With `FAKE_CLAUDE_REFUSAL`, every turn fails with its text, as a call that Gateway refuses does.
 //! - `write`: writes the message to `msg-<n>.txt` in its folder as soon as it reads it, as a command would: no call names
 //!   the file. With `write-call`, a `Write` call does.
 //! - `autoturn`: starts a streamed continuation when `automatic-<session>` appears in the fake's memory folder.
@@ -279,6 +283,30 @@ fn initialize_settings_server(args: &[String], name: &str) {
     assert_eq!(reply["result"]["protocolVersion"], "2024-11-05");
 }
 
+/// The call that names a session: a run with its own system prompt and no saved transcript. `FAKE_CLAUDE_TITLE` is its
+/// answer; without it the call fails. With `FAKE_CLAUDE_TITLE_GATE`, it writes `<gate>.asked`, waits for `<gate>`, then
+/// answers and writes `<gate>.answered`, so a test can rename the session during the call.
+fn name_session() {
+    let mut asked = String::new();
+    let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut asked);
+    let Ok(title) = std::env::var("FAKE_CLAUDE_TITLE") else {
+        std::process::exit(1);
+    };
+    assert!(asked.contains("<message>"), "the first message: {asked}");
+    let gate = std::env::var("FAKE_CLAUDE_TITLE_GATE").ok();
+    if let Some(gate) = &gate {
+        let _ = std::fs::write(format!("{gate}.asked"), "");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !std::path::Path::new(gate).exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    out(json!({"type": "result", "subtype": "success", "is_error": false, "result": title}));
+    if let Some(gate) = &gate {
+        let _ = std::fs::write(format!("{gate}.answered"), "");
+    }
+}
+
 fn main() {
     if let Some(capture) = std::env::var_os("FAKE_PROMPT_CAPTURE") {
         let args: Vec<_> = std::env::args().collect();
@@ -297,6 +325,9 @@ fn main() {
             .unwrap_or_else(|| json!({"loggedIn": true, "authMethod": "claude.ai", "subscriptionType": "max"}));
         out(status);
         return;
+    }
+    if args.iter().any(|arg| arg == "--system-prompt") && args.iter().any(|arg| arg == "--no-session-persistence") {
+        return name_session();
     }
     record_launch(&args);
     if let Ok(server) = std::env::var("FAKE_CLAUDE_INIT_MCP") {
@@ -759,6 +790,23 @@ fn main() {
                 if text.contains("write") {
                     let _ = std::fs::write(format!("msg-{count}.txt"), format!("{text}\n"));
                 }
+                if let Ok(refusal) = std::env::var("FAKE_CLAUDE_REFUSAL") {
+                    out(
+                        json!({"type": "result", "subtype": "success", "is_error": true, "duration_ms": 1, "total_cost_usd": total_cost,
+                        "result": refusal, "session_id": session}),
+                    );
+                    continue;
+                }
+                if text.contains("paidcredits") {
+                    let resets_at = std::env::var("FAKE_CLAUDE_RESETS_AT")
+                        .ok()
+                        .and_then(|at| at.parse::<i64>().ok());
+                    out(
+                        json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "resetsAt": resets_at,
+                        "rateLimitType": "five_hour", "overageStatus": "allowed", "overageResetsAt": 1_893_456_000, "isUsingOverage": true,
+                        "unifiedWindows": {"five_hour": {"utilization": 1.0, "resetsAt": resets_at}}}}),
+                    );
+                }
                 if text.contains("hitlimit") {
                     let resets_at: i64 = std::env::var("FAKE_CLAUDE_RESETS_AT")
                         .ok()
@@ -1116,33 +1164,19 @@ fn main() {
                         "tool_use_id": call, "content": "Scheduled recurring job 86268602 (Every minute). Next run: Dec 25 3:14pm. Session-only (not written to disk, dies when Claude exits). Auto-expires after 30 days. Use CronDelete to cancel sooner."}]}}),
                     );
                 }
-                // Title tests provide the model's metadata response, without making a model call. A gate lets a
-                // manual rename finish before that response, so the race is deterministic.
-                if let Ok(title) = std::env::var("FAKE_CLAUDE_TITLE")
-                    && let Some(prefix) = text.lines().find(|line| line.starts_with("[nexus-title:"))
-                    && let Some((prefix, _)) = prefix.split_once("] ")
-                {
-                    if let Ok(gate) = std::env::var("FAKE_CLAUDE_TITLE_GATE") {
-                        let deadline = Instant::now() + Duration::from_secs(5);
-                        while !std::path::Path::new(&gate).exists() && Instant::now() < deadline {
-                            std::thread::sleep(Duration::from_millis(5));
-                        }
-                    }
-                    reply = format!("{prefix}] {title}\n\n{reply}");
-                }
                 let (first, rest) = reply.split_at(reply.len() / 2);
-                for chunk in [first, rest] {
+                for chunk in [first, rest].into_iter().filter(|_| !text.contains("mute")) {
                     out(
                         json!({"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": chunk}}}),
                     );
                 }
-                out({
+                if !text.contains("mute") {
                     let mut answer = json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": message_id, "content": [{"type": "text", "text": reply}]}});
                     if !no_uuid {
                         answer["uuid"] = json!(format!("{session}-a{count}"));
                     }
-                    answer
-                });
+                    out(answer);
+                }
                 if text.contains("manycalls") {
                     for n in 0..500 {
                         out(

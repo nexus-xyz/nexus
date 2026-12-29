@@ -4,7 +4,7 @@ import { describe, expect, it, test } from 'vitest'
 import type { Project, SessionRow } from '../nexus-kit/protocol/types'
 import {
   type Arrangement, DEFAULT_SECTION, eventNote, emptyArrangement, follow, limitBar, limitText, moves, parseReplyStreaming,
-  REPLY_STREAMING, type ReplyStreaming, resetsOn, Reveal, sessionSettings, sessionStatus, SessionView, type Sidebar, type SidebarGroup,
+  REPLY_STREAMING, type ReplyStreaming, resetsOn, resetsSoon, Reveal, sessionSettings, sessionStatus, SessionView, type Sidebar, type SidebarGroup,
   sidebarOf, type SidebarRow,
 } from '.'
 
@@ -100,6 +100,7 @@ describe('the usage limit', () => {
       const bar = limitBar({ state: 'running', archived: false, busy: false, openPrompts: 0, ...row })
       expect(bar ? { text: limitText(bar, when ?? ''), atReset: bar.atReset ?? null } : null).toEqual(wanted)
       if (when) expect(resetsOn(Date.parse(row.limited.resetsAt), now, 'UTC')).toBe(when)
+      if (when) expect(resetsSoon(Date.parse(row.limited.resetsAt), now, 'UTC')).toBe(when.replace('today ', ''))
     })
   }
 })

@@ -31,7 +31,7 @@ export function about(maker: PlanMaker): string {
 export function runsWhere(makers: readonly Pick<PlanMaker, 'plan' | 'onlyHere'>[] | undefined, signedIn: boolean): string {
   if (!signedIn || !makers) return 'Your sessions run on a connected plan.'
   const cloud = makers.filter(({ onlyHere }) => !onlyHere)
-  if (!cloud.length) return 'Your sessions on this computer run on a connected plan. Cloud sessions run on Nexus credits.'
+  if (!cloud.length) return "Your sessions on this computer run on a connected plan. Cloud sessions run on your organization's key."
   if (cloud.length === makers.length) return 'Your sessions run on a connected plan, in the cloud too.'
   return `Your sessions run on a connected plan. In the cloud, only a ${cloud.map(({ plan }) => plan).join(' or ')} plan works.`
 }

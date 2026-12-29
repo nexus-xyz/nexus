@@ -4,6 +4,7 @@ use crate::orchestra::{Grant, claude_terminal_operation};
 use crate::{Asked, Workbench};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::time::Duration;
 
 pub const NAMES: [&str; 8] = [
     "terminal_open",
@@ -133,6 +134,7 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, args: 
             .entry("wait_ms")
             .or_insert(json!(super::output_wait::RUN_WAIT_MS));
     }
+    cap_wait(&mut args, crate::orchestra::tool_wait_limit(workbench, caller));
     let (value, failed) = match workbench.terminal(caller, op, args, false).await {
         Ok(mut value) => {
             // The renderer uses exact bytes. Models receive text without a second, token-heavy byte array.
@@ -149,10 +151,53 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, args: 
     Some(json!({"content":[{"type":"text","text":value.to_string()}],"isError":failed}))
 }
 
+/// Lowers the call's `wait_ms` to `limit`, the caller's agent's own limit on one call. The call then answers in time
+/// with the command still running and its `next` cursor, and the agent reads on with `terminal_read`.
+fn cap_wait(args: &mut Value, limit: Option<Duration>) {
+    let Some(limit) = limit else { return };
+    let limit = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
+    if let Some(wait) = args.get_mut("wait_ms")
+        && wait.as_u64().is_some_and(|wait| wait > limit)
+    {
+        *wait = json!(limit);
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::definitions;
-    use serde_json::Value;
+    use super::{cap_wait, definitions};
+    use nexus_agents::Agent;
+    use nexus_local_agents::agents::local;
+    use serde_json::{Value, json};
+
+    fn capped(agent: Agent, args: Value) -> Value {
+        let mut args = args;
+        cap_wait(&mut args, local(agent).tool_wait_limit());
+        args
+    }
+
+    /// Vibe drops a call after 60 s, so its waits end at 50 s and the call answers with the `next` cursor.
+    #[cfg(feature = "vibe")]
+    #[test]
+    fn a_vibe_wait_ends_before_vibe_drops_the_call() {
+        let args = capped(Agent::Vibe, json!({"command": "sleep 90", "wait_ms": 120_000}));
+        assert_eq!(args["wait_ms"], 50_000);
+        assert_eq!(args["command"], "sleep 90");
+        let args = capped(Agent::Vibe, json!({"id": "t", "wait_ms": 5_000}));
+        assert_eq!(args["wait_ms"], 5_000);
+        // A read without a wait returns at once, as before.
+        assert_eq!(capped(Agent::Vibe, json!({"id": "t"})), json!({"id": "t"}));
+    }
+
+    #[test]
+    fn other_agents_keep_the_tools_own_wait() {
+        for agent in [Agent::Claude, Agent::Codex] {
+            assert_eq!(
+                capped(agent, json!({"id": "t", "wait_ms": 120_000}))["wait_ms"],
+                120_000
+            );
+        }
+    }
 
     fn run(steers_mid_turn: bool) -> Value {
         definitions(steers_mid_turn)

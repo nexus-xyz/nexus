@@ -1,5 +1,5 @@
 import { Plus } from 'lucide-react'
-import { useRef } from 'react'
+import { Suspense, useRef } from 'react'
 import { addFiles, Chips, cloudStop, useFiles } from '@/features/composer'
 import { Dictate } from '@/features/dictation'
 import { useLive, useServerOf } from '@/models/sessions'
@@ -30,7 +30,7 @@ export function EditMessage({ session }: { session: string }) {
       }}
     >
       <div className="rounded-lg bg-card ring-1 ring-ring-panel">
-        {files.length > 0 && <Chips draft={editDraft(session)} files={files} cloud={cloud} />}
+        <Suspense>{files.length > 0 && <Chips draft={editDraft(session)} files={files} cloud={cloud} />}</Suspense>
         <TextBox
           aria-label="Edit this message"
           autoFocus

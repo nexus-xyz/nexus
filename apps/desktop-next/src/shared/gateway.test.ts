@@ -38,6 +38,21 @@ it('the gate says what is missing, lets a sign-in through, and is open to a toke
   expect(sent).toEqual(['/v1/auth/device', '/v1/bots'])
 })
 
+it("a connector run waits past Gateway's 125 s deadline, and every other call keeps 20 s", async () => {
+  const waits = vi.spyOn(AbortSignal, 'timeout')
+  const gateway = new Gateway({ base: 'http://x', token: 't', client: 'desktop' })
+  const calls: [string, string][] = [
+    ['POST', '/v1/connectors/linear/issues/read'],
+    ['POST', '/v1/connectors/linear/comment_create'],
+    ['GET', '/v1/connectors/linear'],
+    ['POST', '/v1/connectors/linear/issues/other'],
+    ['POST', '/v1/bots'],
+  ]
+  for (const [method, path] of calls) await gateway.call(method, path, method === 'POST' ? {} : undefined).catch(() => {})
+  expect(waits.mock.calls.map(([ms]) => ms)).toEqual([130_000, 130_000, 20_000, 20_000, 20_000])
+  waits.mockRestore()
+})
+
 it('only the page on the website hears that an organization has the app no more', async () => {
   const answer = () => new Response(JSON.stringify({ error: { code: 'app_off', message: 'no' } }), { status: 403 })
   vi.stubGlobal('fetch', async () => answer())

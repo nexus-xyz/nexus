@@ -14,15 +14,39 @@
     "paths": {
       "@shared/*": [
         "./src/shared/*"
+      ],
+      "@/*": [
+        "./src/renderer/src/*"
       ]
     }
   },
+  "exclude": ["dev/pdf-bench/bench.ts", "dev/pdf-bench/book.ts"],
   "include": [
     "*.config.ts",
     "vite.renderer.ts",
     "vite.notices.ts",
     "package.json",
     "dev/**/*",
+    "src/renderer/src/models/workbench/bytes.ts",
+    "src/renderer/src/features/pdf/read/anchor.ts",
+    "src/renderer/src/features/pdf/read/blocks.ts",
+    "src/renderer/src/features/pdf/read/cite.ts",
+    "src/renderer/src/features/pdf/read/citation.ts",
+    "src/renderer/src/features/pdf/read/find.ts",
+    "src/renderer/src/features/pdf/read/glyphs.ts",
+    "src/renderer/src/features/pdf/read/indexBytes.ts",
+    "src/renderer/src/features/pdf/read/key.ts",
+    "src/renderer/src/features/pdf/read/key.worker.ts",
+    "src/renderer/src/features/pdf/read/labels.ts",
+    "src/renderer/src/features/pdf/read/labelsInfer.ts",
+    "src/renderer/src/features/pdf/read/marks.ts",
+    "src/renderer/src/features/pdf/read/outline.ts",
+    "src/renderer/src/features/pdf/read/pageIndex.ts",
+    "src/renderer/src/features/pdf/read/preview.ts",
+    "src/renderer/src/features/pdf/read/text.ts",
+    "src/renderer/src/features/pdf/read/textBlock.ts",
+    "src/renderer/src/features/pdf/read/theme.ts",
+    "src/renderer/src/features/pdf/read/xxh64.ts",
     "src/main/**/*",
     "src/host/**/*",
     "src/preload/**/*",
