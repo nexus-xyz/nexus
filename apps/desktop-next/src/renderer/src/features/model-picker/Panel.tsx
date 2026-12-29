@@ -1,5 +1,5 @@
 import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Pin, PinOff, Star } from 'lucide-react'
+import { KeyRound, Pin, PinOff, Star } from 'lucide-react'
 import { Install } from '@/features/plans'
 import { NeedsAccount } from '@/features/needs-account'
 import { useStanding } from '@/models/account'
@@ -32,7 +32,7 @@ const MORE = 'more'
 export type PanelProps = PickerProps & { onClose(): void }
 
 /** What the button opens: the accounts, the models of the one that is looked at, and how hard the model thinks. One size, always. */
-export function Panel({ at, agent, model, effort, fast, provider, account, session, moving, login, choices, refuses, main, onPick, onClose }: PanelProps) {
+export function Panel({ at, agent, model, effort, fast, provider, account, session, moving, login, ownKey, choices, refuses, main, onPick, onClose }: PanelProps) {
   const id = useId()
   const body = useRef<HTMLDivElement>(null)
   const pins = usePins((s) => s.pins)
@@ -43,7 +43,9 @@ export function Panel({ at, agent, model, effort, fast, provider, account, sessi
   const [on, setOn] = useState<string>()
   const [all, setAll] = useState(false)
   useTick(60_000)
-  const { accounts, moves, connect, current, offers, named, reading } = useOffers({ at, agent, provider, account, session, login, choices, view: viewed, open: true })
+  const { accounts, moves, connect, current, offers: every, named, reading } = useOffers({ at, agent, provider, account, session, login, ownKey, choices, view: viewed, open: true })
+  // The key pays for the agent of this session. The others show only where the session can go to them.
+  const offers = ownKey ? every.filter((one) => !one.account.ownKey || one.agent === agent || !refuses?.(one.agent)) : every
   const now = serverNow()
   const without = useStanding() === 'none'
   const ownCloud = useOwnCloud()
@@ -54,7 +56,7 @@ export function Panel({ at, agent, model, effort, fast, provider, account, sessi
   const joining = connect.find(({ key }) => key === view)
   const used = `${current}/${agent}/${model}`
 
-  const stays = (to: Account, runs: string) => (session && agent ? staysOn({ agent, current, moves }, to, runs, agentName, refuses) : undefined)
+  const stays = (to: Account, runs: string) => (session && agent ? staysOn({ agent, current, moves, ownKey: !!ownKey }, to, runs, agentName, refuses) : undefined)
   const whyOf = (row: PickRow) => row.why ?? stays(row.account, row.agent)
   const { rows, older } = useMemo(() => {
     if (search) return { rows: foundRows(offers, search, agentName, current), older: new Set<string>() }
@@ -135,7 +137,7 @@ export function Panel({ at, agent, model, effort, fast, provider, account, sessi
     onPick({ ...(bare.agent !== agent && { agent: bare.agent }), payer: 'subscription', provider: named(bare, bare.agent!), account: bare.id })
     return true
   }
-  const goes = session && !whole && agent && shown?.agent === agent && shown.key !== current ? moving?.(shown.id ?? '') : ownCloud && !session && at?.server === 'cloud' && view === NEXUS ? OWN_CLOUD : undefined
+  const goes = ownKey && view === NEXUS && current !== NEXUS ? ownKey.says : session && !whole && agent && shown?.agent === agent && shown.key !== current ? moving?.(shown.id ?? '') : ownCloud && !session && at?.server === 'cloud' && view === NEXUS ? OWN_CLOUD : undefined
   /** Rows of several agents, or of several accounts, each say whose they are. */
   const marked = !!search || !shown?.agent
   const rowId = (key: string) => `${id}-row-${key}`
@@ -245,12 +247,12 @@ const hintOf = (account: Account, now: number) => [account.name, account.about, 
 
 /** Whose models these are, and what is left to pay with. Without an account: the pins. */
 function Head({ account, spent, says }: { account: Account | undefined; spent: boolean; /** Why nothing can be picked, or what comes of a pick. */ says: string }): ReactNode {
-  const budget = useBudget(account?.key === NEXUS && !account.why)
+  const budget = useBudget(account?.key === NEXUS && !account.why && !account.ownKey)
   const about = account?.key === NEXUS && budget ? `${budget.figure} ${budget.rest}` : account?.about
   return (
     <div className="flex shrink-0 flex-col gap-1 px-3.5 pt-2.5 pb-1.5 text-xs text-muted-foreground">
       <p className="flex h-5 min-w-0 items-center gap-2.5">
-        <span className="flex size-4 shrink-0 items-center justify-center text-icon">{account ? <AgentMark of={account.agent ?? 'nexus'} /> : <Icon icon={Star} />}</span>
+        <span className="flex size-4 shrink-0 items-center justify-center text-icon">{account && !account.ownKey ? <AgentMark of={account.agent ?? 'nexus'} /> : <Icon icon={account ? KeyRound : Star} />}</span>
         <CutName className="text-sm font-medium text-foreground">{account?.name ?? 'Pinned'}</CutName>
         <span className="ml-auto shrink-0">
           {about ?? 'Press a number to pick one'}

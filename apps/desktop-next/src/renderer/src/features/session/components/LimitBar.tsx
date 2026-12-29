@@ -2,7 +2,8 @@ import { ChevronDown } from 'lucide-react'
 import { CONTINUE, CONTINUE_NOW, limitBar, limitText, resetsOn } from '@shared/view-models'
 import { useMachine } from '@/features/cloud-machines'
 import type { Next } from '@/features/model-picker'
-import { sendMessage, updateSession, useKeeps, useSessionRow } from '@/models/sessions'
+import { useOwnKey } from '@/models/ownKey'
+import { configureSession, sendMessage, updateSession, useKeeps, useSessionRow } from '@/models/sessions'
 import { now } from '@/services/core'
 import { Button, Icon, Menu, MenuContent, MenuItem, MenuTrigger, Pill } from '@/ui'
 import { switchAtLimit, useLimitLogins } from '../login'
@@ -41,6 +42,7 @@ export function LimitBar({ session }: { session: string }) {
   const asleep = useMachine(session)?.state === 'sleeping'
   const limit = bar && String(row.limited?.resetsAt ?? '')
   const { others, switched } = useLimitLogins(session, limit)
+  const key = useOwnKey(session)
   if (!bar) return null
   // The agent starts again on the other account, and what it left running would end with it: the engine waits for that.
   const waits = !!row.background
@@ -48,17 +50,20 @@ export function LimitBar({ session }: { session: string }) {
   const stands = waitsOn !== undefined && bar.resetsAt !== undefined && bar.resetsAt > now()
   const resets = bar.resetsAt === undefined ? '' : resetsOn(bar.resetsAt, now())
   const only = next.length === 1 && !stands ? next[0] : undefined
+  /** One press goes on now, on the organization's own key. The plan has nothing left to go on with before its reset. */
+  const paid = key && !key.until && !waits ? key : undefined
+  const spent = stands || (!!paid && bar.resetsAt !== undefined && bar.resetsAt > now())
   const stays = [...new Set(next.map(({ id }) => keeps(id)))]
   return (
     <Pill role="status" className="flex-col items-stretch gap-1">
-      <div className="flex items-center gap-2">
-        <span className="min-w-0 flex-1">{stands ? `${waitsOn || 'Your plan'} is used up, so this session waits. ${bar.scheduled ? 'It continues by itself' : 'The limit resets'} ${resets}.` : limitText(bar, resets)}</span>
+      <div className="flex items-center gap-2 max-sm:flex-wrap max-sm:justify-end">
+        <span className="min-w-0 flex-1 max-sm:basis-full">{stands ? `${waitsOn || 'Your plan'} is used up, so this session waits. ${bar.scheduled ? 'It continues by itself' : 'The limit resets'} ${resets}.` : limitText(bar, resets)}</span>
         {bar.atReset && (
           <Button size="sm" onClick={() => void updateSession(session, { continueAtReset: bar.atReset!.sends })}>
             {bar.atReset.label}
           </Button>
         )}
-        {!stands && (
+        {!spent && (
           <Button size="sm" onClick={() => sendMessage(session, CONTINUE)}>
             {CONTINUE_NOW}
           </Button>
@@ -76,6 +81,14 @@ export function LimitBar({ session }: { session: string }) {
           ) : (
             <Accounts of={next} label={stands ? 'Pick another account' : undefined} onPick={(one) => void moveTo(session, one, CONTINUE)} />
           )}
+        </div>
+      )}
+      {paid && (
+        <div className="flex items-center gap-2 border-t border-border pt-1 max-sm:flex-col max-sm:items-stretch">
+          <span className="min-w-0 flex-1 text-pretty">Or go on now. Your plan pays again once it resets.</span>
+          <Button size="sm" onClick={() => void configureSession(session, { via: 'nexus' })}>
+            Continue on {paid.name}
+          </Button>
         </div>
       )}
       {/* In the cloud the agent that runs keeps the account it started on, so nothing goes on by itself here. */}

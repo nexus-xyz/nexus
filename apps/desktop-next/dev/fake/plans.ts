@@ -26,7 +26,9 @@ const refused = (param: string, message: string) => ({ error: { type: 'invalid_r
 export class Plans {
   #agents: readonly AgentStatus[]
   /** What each session was moved to. */
-  readonly #sessions = new Map<string, { provider?: string; account?: string }>()
+  readonly #sessions = new Map<string, { provider?: string; account?: string; planPaysFrom?: string }>()
+  /** The sessions that no longer wait for a reset. */
+  readonly #went = new Set<string>()
 
   /** The sign-in with a code that runs. The engine's fake ends only one that the person gives a code back to, so it runs
    *  that one, and the app sees the other. */
@@ -34,12 +36,19 @@ export class Plans {
 
   /** Asks the server itself. */
   send: (call: string, args: Record<string, unknown>) => void = () => {}
+  /** Writes a line of the engine into the conversation. */
+  notice: (session: string, text: string) => Promise<void> = async () => {}
 
   readonly #leaves: Map<string, string>
 
   constructor(private readonly world: World, agents = world.local?.agents) {
     this.#agents = agents ?? []
     this.#leaves = new Map(Object.entries(world.leaves ?? {}))
+  }
+
+  /** The engine's fake refuses another payer, so a world says that this one takes it. */
+  get ownKey() {
+    return !!this.world.ownKey
   }
 
   /** The app's view of the agents: a code to type, and whose account the approved one is. */
@@ -101,6 +110,19 @@ export class Plans {
       this.#sessions.set(String(args.session), { ...this.#sessions.get(String(args.session)), account: String(account) })
       return { ...frame, args }
     }
+    // The person's press: the organization's own key pays until the plan resets, or the plan again.
+    if (frame.call === 'configureSession' && args.via && !args.agent) {
+      const { via, ...rest } = args
+      const id = String(args.session)
+      const row = this.world.local?.sessions?.find(({ row }) => row.id === id)?.row
+      const limits = row?.limited
+      this.#sessions.set(id, via === 'nexus' ? { provider: NEXUS, planPaysFrom: limits?.resetsAt ?? new Date(Date.now() + 5 * 3_600_000).toISOString() } : { provider: plan(String(row?.agent)), account: '', planPaysFrom: undefined })
+      if (via === 'nexus' && limits) {
+        this.#went.add(id)
+        void this.notice(id, "Your organization's key pays until your Claude plan resets today at 3:40 PM.").then(() => this.send('sendSessionMessage', { session: id, text: 'Continue where you left off.', idempotencyKey: `press:${id}` }))
+      }
+      return { ...frame, args: rest }
+    }
     // Its one list of payers has no plan: the account that a start names is checked and told of here.
     const { planAccount, ...rest } = args
     if ((frame.call === 'resolveSessionStart' || frame.call === 'createSession') && planAccount != null) {
@@ -137,6 +159,7 @@ export class Plans {
     const row = value as { id?: string; title?: string; details?: object }
     const pays = row.title !== undefined && row.id ? this.#sessions.get(row.id) : undefined
     if (pays) row.details = { ...row.details, ...pays }
+    if (row.title !== undefined && row.id && this.#went.has(row.id)) delete (row as { limited?: unknown }).limited
     // The engine's fake knows no background work.
     const background = row.title !== undefined && this.world.local?.sessions?.find((one) => one.row.id === row.id)?.row.background
     if (background) Object.assign(row, { background })
