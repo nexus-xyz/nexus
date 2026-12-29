@@ -11,16 +11,13 @@
 use std::io::{BufRead as _, IsTerminal as _, Write as _};
 
 use nexus_client::Client;
-use nexus_workbench::device_link::consent::{ASK, SIGN_IN_AGAIN, TITLE};
+use nexus_workbench::device_link::consent::{ASK, TITLE};
 use nexus_workbench::device_link::consent_answer::{Answerer, Standing};
 use nexus_workbench::session_sync::{GatewayBackend, KeyStore};
 use nexus_workbench::store::Store;
 
 use crate::files::{Credentials, Paths};
 use crate::gateway::client_options;
-
-/// The file in the host's folder that keeps the last `nexus-host login`, in Unix ms: a yes needs one within 18 hours.
-const SIGNED_IN_AT: &str = "last-sign-in";
 
 const USAGE: &str = "Usage: nexus-host remote-control [status | on [--yes] | off]";
 const ON: &str = "Remote control is on: Nexus servers hold this server's sessions for your other devices.";
@@ -30,20 +27,6 @@ const HOW: &str = "Nexus servers hold this server's sessions only after you agre
 const END_TO_END: &str =
     "Your organization keeps sessions end-to-end encrypted, so Nexus servers never hold them, and nothing is asked.";
 const NOT_TRUSTED: &str = "This server is not a trusted device yet: run `nexus-host login`, then `nexus-host pair`.";
-
-/// When the person last signed this server in, by its clock. None before the first `nexus-host login` that kept it.
-pub fn signed_in_at(paths: &Paths) -> Option<i64> {
-    std::fs::read_to_string(paths.dir.join(SIGNED_IN_AT))
-        .ok()?
-        .trim()
-        .parse()
-        .ok()
-}
-
-/// Keeps `at` as the last sign-in.
-pub fn mark_signed_in(paths: &Paths, at: i64) -> crate::Result<()> {
-    crate::files::save_private(&paths.dir.join(SIGNED_IN_AT), &format!("{at}\n"))
-}
 
 /// What a typed reply means: `y` or `yes` agrees, `n` or `no` declines, anything else leaves the question open.
 pub fn reply(line: &str) -> Option<bool> {
@@ -107,13 +90,7 @@ async fn settle(paths: &Paths, how: How) -> crate::Result<&'static str> {
             None => return Ok(NOT_NOW),
         },
     };
-    answerer
-        .answer(accept, signed_in_at(paths))
-        .await
-        .map_err(|error| match error.as_str() {
-            SIGN_IN_AGAIN => format!("{SIGN_IN_AGAIN} Run `nexus-host login`."),
-            _ => error,
-        })?;
+    answerer.answer(accept).await?;
     Ok(if accept { ON } else { OFF })
 }
 
@@ -195,14 +172,5 @@ mod tests {
         assert_eq!(reply("n\n"), Some(false));
         assert_eq!(reply("\n"), None, "Enter leaves it open");
         assert_eq!(reply("later"), None);
-    }
-
-    #[test]
-    fn the_sign_in_time_is_kept_beside_the_credentials() {
-        let dir = tempfile::tempdir().expect("folder");
-        let paths = Paths::at(dir.path().to_path_buf());
-        assert_eq!(signed_in_at(&paths), None, "no sign-in kept yet");
-        mark_signed_in(&paths, 1_800_000_000_000).expect("kept");
-        assert_eq!(signed_in_at(&paths), Some(1_800_000_000_000));
     }
 }

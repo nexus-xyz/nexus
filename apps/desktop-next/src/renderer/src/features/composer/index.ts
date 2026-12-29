@@ -1,6 +1,7 @@
 export { Composer, sendBox, type ComposerProps } from './Composer'
 export { ownCommand } from './commands'
 export { addFiles, clearFiles, cloudStop, filesOf, giveFiles, moveFiles, NEXUS_NO_FILES, notUploaded, OWN_NO_FILES, sendFile, upload, type Uploaded, uploadAgain, useFiles } from './files'
+export { ownerAndName, type ProjectFiles } from './projectFiles'
 export { useReturned } from './returned'
 export { Chip } from './Chip'
 export { Chips } from './Chips'

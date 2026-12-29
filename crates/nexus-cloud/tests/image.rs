@@ -1110,7 +1110,7 @@ fn the_image_installs_every_package_ci_builds_the_workspace_with() {
     let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"));
     let ci = apt_packages(&read(".github/workflows/crates.yml"));
     let image = apt_packages(&read("crates/nexus-cloud/scripts/cloud-image-install.sh"));
-    assert!(ci.contains(&"libgtk-3-dev".to_string()), "read CI's list: {ci:?}");
+    assert!(ci.contains(&"clang".to_string()), "read CI's list: {ci:?}");
     let missing: Vec<_> = ci.iter().filter(|package| !image.contains(package)).collect();
     assert!(
         missing.is_empty(),

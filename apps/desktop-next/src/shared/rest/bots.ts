@@ -192,14 +192,53 @@ export interface SetupChange {
   /** It holds something that this app can't show. */
   more: boolean
 }
+/** When each trigger of a change would have fired, as Gateway worked it out. */
+export interface PreviewTrigger {
+  /** Its place in `SetupChange.add`. */
+  index: number
+  kind: string
+  /** The next times a schedule fires, in ms, at most 3. */
+  nextRuns: number[]
+  /** Recent events that it would have taken. */
+  events: { at: number; summary: string }[]
+  /** Why it has no `events`. */
+  reason?: 'no_recent_events' | 'events_not_kept' | 'unknown'
+}
+export interface SetupPreview {
+  triggers: PreviewTrigger[]
+}
 export interface Proposal {
   id: string
   /** The run that made it. */
   run: string
-  state: 'open' | 'accepted' | 'replaced' | 'unknown'
+  /** `applied`: it set itself up without asking. An accepted or applied one can be undone until `undoUntil`. */
+  state: 'open' | 'accepted' | 'replaced' | 'applied' | 'undone' | 'rejected' | 'unknown'
   /** The bot changed since. */
   outdated: boolean
   change: SetupChange
+  preview?: SetupPreview
+  /** In ms, while it is in force and can still be undone. */
+  undoUntil?: number
+  /** In ms. */
+  createdAt?: number
+  settledAt?: number
+}
+/** A bot that another bot proposes to make, from what the person told it. */
+export interface NewBotProposal {
+  id: string
+  /** The bot whose chat it came from, and its run, when Gateway says. */
+  from?: string
+  run?: string
+  state: 'open' | 'accepted' | 'replaced' | 'rejected' | 'unknown'
+  name: string
+  job: string
+  projects: string[]
+  triggers: Trigger[]
+  /** In ms. */
+  createdAt?: number
+  settledAt?: number
+  /** The bot that the yes made. */
+  bot?: string
 }
 /** A Slack channel or a Linear team that Nexus's connector sees. */
 export interface Named {
@@ -256,6 +295,17 @@ declare module './api' {
     'bots.proposals': { params: One; result: Proposal[] }
     /** The person's yes to one. `zone`: theirs, for a schedule that names none. Again on an accepted one changes nothing. */
     'bots.acceptProposal': { params: One & { id: string; zone: string }; result: Proposal[] }
+    /** The person's no. */
+    'bots.rejectProposal': { params: One & { id: string }; result: Proposal[] }
+    /** Takes back an accepted or applied one while its time to undo lasts: the setup is as it was before. */
+    'bots.undoProposal': { params: One & { id: string }; result: Proposal[] }
+    /** When the triggers of a change would fire, and which recent events they would have taken. */
+    'bots.preview': { params: One & { change: SetupChange }; result: SetupPreview }
+    /** The new bots that bots proposed, decided ones too. Empty on a Gateway that has none. */
+    'bots.newProposals': { params: void; result: NewBotProposal[] }
+    /** The person's yes: it makes the bot. */
+    'bots.acceptNewBot': { params: { id: string; zone: string }; result: Bot }
+    'bots.rejectNewBot': { params: { id: string }; result: void }
     'bots.slackChannels': { params: void; result: Named[] }
     'bots.linearTeams': { params: void; result: Named[] }
   }
@@ -287,6 +337,12 @@ export default defineLater<'bots'>(
     'bots.removeTrigger': true,
     'bots.proposals': true,
     'bots.acceptProposal': true,
+    'bots.rejectProposal': true,
+    'bots.undoProposal': true,
+    'bots.preview': true,
+    'bots.newProposals': true,
+    'bots.acceptNewBot': true,
+    'bots.rejectNewBot': true,
     'bots.slackChannels': true,
     'bots.linearTeams': true,
   },

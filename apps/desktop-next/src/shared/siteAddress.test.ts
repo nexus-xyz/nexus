@@ -36,6 +36,7 @@ test('old addresses open what they were for', () => {
   expect(fromSite('/sessions/cloud')).toBe('/')
   expect(fromSite('/settings/connectors', '?view=requests')).toBe('/settings?section=connector-rules')
   expect(fromSite('/pages')).toBe('/library?tab=yours')
+  expect(fromSite('/artifacts/external')).toBe('/settings?section=external-shares')
   expect(fromSite('/artifacts/art_1')).toBe('/library?open=art_1')
   expect(fromSite('/pages/pag_1', '?v=3')).toBe('/library?v=3&open=page%3Apag_1')
   expect(fromSite('/board', '?channel=general&thread=4')).toBe('/channel/general?thread=4')

@@ -28,7 +28,7 @@ Use `clippy` instead of `check`, and do not build the app only to see that it co
 Write a test that fails before a bug fix.
 GPUI tests take a `TestAppContext` and run without a display.
 Look at a UI change in the running app before you open the PR.
-On Linux, run your build in a sandbox: [desktop-sandbox](../../../.agent/skills/desktop-sandbox/SKILL.md).
+On Linux, run your build in a sandbox with `--shell gpui`: [desktop-sandbox](../../../.agent/skills/desktop-sandbox/references/gpui.md).
 It never touches the person's app, mouse or keyboard, and it takes screenshots.
 On a machine with no display, such as a Nexus cloud machine, run it on Xvfb (`--screen xvfb`).
 The skill's "Screenshot a view on a machine with no display" section gives the steps.

@@ -17,6 +17,7 @@ import { attemptAfter, cloudSessionBody, cloudStartAttempt, cloudStartModels, cl
 import { cloudError, sessionMissing } from "@/cloud-sessions";
 import { CloudStartSourceRows, CloudTitleField, useCloudStartSource } from "@/cloud-start-fields";
 import { keepCloudStartFiles } from "@/cloud-start-files";
+import { useStartRecords } from "@/cloud-start-record";
 import { keepCloudStart, lastCloudStart, reportCloudStart, settleCloudStart } from "@/cloud-start-result";
 import { useCloud } from "@/cloud-store";
 import { clientIdentity, cloudDraft, forgetCloudDraft } from "@/connection-intent";
@@ -87,6 +88,7 @@ function CloudForm() {
       if (active.current) setConnecting(false);
     }
   };
+  const startRecords = useStartRecords();
   const pending = useRef(false);
   const consent = useConsentQuestion(core);
   const active = useRef(false);
@@ -156,7 +158,7 @@ function CloudForm() {
         } finally {
           steer.dispose();
         }
-      });
+      }, startRecords);
       if (body.repo) rememberRepo(body.repo);
       handoff?.started?.();
       if (!active.current) return reportCloudStart(core, { kind: "started", id: session.id });

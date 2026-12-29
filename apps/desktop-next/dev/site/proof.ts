@@ -252,7 +252,7 @@ async function walk() {
     site.takeOut()
     await page.getByText('You no longer have access to acme').waitFor()
     await page.screenshot({ path: join(out, 'no-access.png') })
-    await page.getByRole('button', { name: 'Sign out' }).click()
+    await page.getByRole('button', { name: 'Use another account' }).click()
     await at(page, '/app/sign-in')
   })
   tokens.push(...site.tokens())

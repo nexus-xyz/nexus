@@ -23,16 +23,21 @@ const INSTRUCTIONS = `# You are on a Nexus cloud machine
 - Keep secrets out of commits, logs and replies: tokens, keys, \`.env\` files, and anything in \`~/.nexus\`.
 `
 
+/** A connection to the engine of the person's own cloud machine, through Gateway's relay. Gateway checks who it is. */
+export function machineSocket({ base, token, client }: { base: string; token: string | null; client: string }, machine: string): WebSocket {
+  // It follows no redirect, so what goes over it goes to this address and no other.
+  return new WebSocket(`${base.replace(/^http/, 'ws').replace(/\/+$/, '')}/v1/cloud/machines/${seg(machine)}/connect`, {
+    headers: { authorization: `Bearer ${token}`, 'x-nexus-client': client },
+    handshakeTimeout: 20_000,
+    perMessageDeflate: false,
+  })
+}
+
 /** Writes the token on the machine, in a file that only its agents' service reads. False: the machine did not keep it. */
 export async function giveClaude(gateway: Gateway, machine: string, token: PlanToken): Promise<boolean> {
   const safe = gateway.forSecret()
   if (!safe) throw new Error("The connection to this Nexus server isn't encrypted, so your plan can't be connected.")
-  // It follows no redirect, so the token goes to this address and no other.
-  const socket = new WebSocket(`${safe.base.replace(/^http/, 'ws').replace(/\/+$/, '')}/v1/cloud/machines/${seg(machine)}/connect`, {
-    headers: { authorization: `Bearer ${safe.token}`, 'x-nexus-client': safe.client },
-    handshakeTimeout: 20_000,
-    perMessageDeflate: false,
-  })
+  const socket = machineSocket(safe, machine)
   // Gateway knows the person already, so the machine asks for no token of its own.
   const report = (await v1Call(socket, '', 'host_provision', { github: null, agentEnv: `CLAUDE_CODE_OAUTH_TOKEN=${token.reveal()}\n`, mcp: BROWSER, instructions: INSTRUCTIONS, gitCredential: true })) as { agentEnv?: unknown } | null
   return report?.agentEnv === 'written'

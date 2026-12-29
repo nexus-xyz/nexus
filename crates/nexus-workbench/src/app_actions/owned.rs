@@ -50,7 +50,7 @@ impl<'a> Owned<'a> {
         let args = || super::args_object(args);
         let check = |target: ThreadRecord| self.workbench.allow_nexus(caller, target.summary.agent);
         match action {
-            "session.archive" | "session.restore" | "session.pin" | "session.snooze" => {
+            "session.archive" | "session.restore" | "session.pin" | "session.snooze" | "session.stop" => {
                 for id in ids(&args()?, "session_ids")? {
                     check(self.session(&id)?)?;
                 }

@@ -77,9 +77,11 @@ def command(kind, size, window, script, parent_display=None):
     return command + ["--exit-with-session", script]
 
 
-def session_lines(kind, xdg_keys, app):
+def session_lines(kind, xdg_keys, app, app_bus=None):
     """The session script's lines. They tell D-Bus activation about the display, save what `shot` needs to reach the
-    screen, then run the app."""
+    screen, then run the app: one program, or a command line as a list.
+
+    `app_bus`: a D-Bus session for the app other than the screen's own (the person's, for `--share-keyring`)."""
     display_keys = ["DISPLAY", "XAUTHORITY"] if kind == XVFB else ["WAYLAND_DISPLAY"]
     lines = ["#!/bin/sh",
              f"dbus-update-activation-environment {' '.join([*display_keys, *xdg_keys])} 2>/dev/null",
@@ -87,7 +89,10 @@ def session_lines(kind, xdg_keys, app):
     if kind == XVFB:
         lines.append('printf "DISPLAY=%s\\nXAUTHORITY=%s\\n" "$DISPLAY" "$XAUTHORITY" '
                      f'> "$XDG_RUNTIME_DIR/{DISPLAY_FILE}"')
-    lines.append(f"exec {quote(app)}")
+    if app_bus:
+        lines.append(f"export DBUS_SESSION_BUS_ADDRESS={quote(app_bus)}")
+    argv = [app] if isinstance(app, str) else list(app)
+    lines.append("exec " + " ".join(quote(part) for part in argv))
     return lines
 
 

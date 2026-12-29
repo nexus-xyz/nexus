@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { cloudRefusal, cloudStop, MAX_FILE, refusal } from './files'
 import { ownCommand } from './commands'
+import { mentionable, ownerAndName } from './projectFiles'
 import { complete, foldersOf, recall, wordAt } from './words'
 
 describe('the word at the caret', () => {
@@ -14,6 +15,18 @@ describe('the word at the caret', () => {
     expect(complete('look at @src/lo please', word, '@src/login.ts')).toEqual({ text: 'look at @src/login.ts please', caret: 22 })
     expect(wordAt('a@b.com', 7)).toBeUndefined()
   })
+})
+
+it("offers a project's files where the new session finds them", () => {
+  const matches = [
+    { path: 'backend/src/main.rs', cloudPath: 'api/src/main.rs', tracked: true },
+    { path: 'web/src/draft.ts', cloudPath: 'web/src/draft.ts' },
+    { path: 'notes.md' },
+  ]
+  expect(mentionable(matches, false)).toEqual(['backend/src/main.rs', 'web/src/draft.ts', 'notes.md'])
+  // A cloud machine clones what git tracks, into the repository's own folder.
+  expect(mentionable(matches, true)).toEqual(['api/src/main.rs'])
+  expect(ownerAndName(['github.com/acme/web', 'gitlab.com/acme/api'])).toEqual(['acme/web'])
 })
 
 it('offers the folders on the way, and goes into one', () => {

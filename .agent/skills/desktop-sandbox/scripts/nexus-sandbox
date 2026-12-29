@@ -1,6 +1,7 @@
 #!/usr/bin/env -S python3 -I
 """nexus-sandbox: run a Nexus desktop build in a sandbox of its own, signed in as the person, and drive it without
-the person's mouse, keyboard or app. See .agent/skills/desktop-sandbox/SKILL.md."""
+the person's mouse, keyboard or app. The Electron app (apps/desktop-next) by default; the GPUI app with
+`--shell gpui`. See .agent/skills/desktop-sandbox/SKILL.md."""
 
 import argparse
 import fcntl
@@ -18,13 +19,24 @@ if sys.version_info < (3, 9):
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 import sandbox_client as client  # noqa: E402
+import sandbox_electron as electron  # noqa: E402
 import sandbox_screen as screen  # noqa: E402
-from sandbox_profile import (Fail, Profile, Source, marks, parse_env, prepare, root, saved_token,  # noqa: E402
-                             started_by, trust_project)
+from sandbox_profile import (Fail, Profile, Source, import_cli, marks, parse_env, prepare, root,  # noqa: E402
+                             saved_token, started_by, trust_project)
 
 DEV_BUILD = os.path.expanduser("~/.local/share/nexus-desktop-gpui-dev/current/nexus-desktop-gpui")
+ELECTRON = "electron"
+GPUI = "gpui"
+SHELLS = (ELECTRON, GPUI)
 UP_WAIT = 90
 DOWN_WAIT = 10
+
+
+def default_shell():
+    shell = os.environ.get("NEXUS_SANDBOX_SHELL") or ELECTRON
+    if shell not in SHELLS:
+        raise Fail(f"NEXUS_SANDBOX_SHELL={shell}: give one of {', '.join(SHELLS)}.")
+    return shell
 
 
 def main():
@@ -33,7 +45,11 @@ def main():
 
     up = commands.add_parser("up", help="start a sandbox (made on first use)")
     up.add_argument("name")
-    up.add_argument("--app", help=f"the nexus-desktop-gpui binary (default: the dev build, {DEV_BUILD})")
+    up.add_argument("--shell", choices=SHELLS,
+                    help="which app: electron (apps/desktop-next, the default) or gpui. NEXUS_SANDBOX_SHELL sets the "
+                         "default")
+    up.add_argument("--app", help="electron: an apps/desktop-next folder (default: this checkout's) or a packaged app's "
+                                  f"program. gpui: the nexus-desktop-gpui binary (default: the dev build, {DEV_BUILD})")
     up.add_argument("--window", action="store_true", help="show it in a window on the person's desktop")
     up.add_argument("--size", default="1440x900", help="screen size, WIDTHxHEIGHT (default 1440x900)")
     up.add_argument("--screen", choices=screen.KINDS,
@@ -43,6 +59,9 @@ def main():
     up.add_argument("--project", action="append", default=[], help="add this folder as a project (repeatable)")
     up.add_argument("--no-sign-in", action="store_true", help="start signed out: import nothing from the person")
     up.add_argument("--untrusted", action="store_true", help="do not trust the projects --project adds")
+    up.add_argument("--share-keyring", action="store_true",
+                    help="electron: run the app on the person's D-Bus session, so it reads the Claude plan tokens in "
+                         "their keyring. A Disconnect in the sandbox then removes the person's real token")
 
     for name, text in (("down", "stop a sandbox"), ("restart", "stop and start again, as it was"),
                        ("view", "restart in a window on the person's desktop"),
@@ -61,47 +80,77 @@ def main():
     run.add_argument("name")
     run.add_argument("argv", nargs=argparse.REMAINDER)
 
-    call = commands.add_parser("call", help="call an outside-access tool; `tools` lists them")
+    call = commands.add_parser("call", help="electron: a call of the core protocol (addProject, startSession, ...). "
+                                            "gpui: an outside-access tool. `tools` lists them")
     call.add_argument("name")
     call.add_argument("tool")
-    call.add_argument("arguments", nargs="?", default="{}", help="the tool's arguments as JSON")
+    call.add_argument("arguments", nargs="?", default="{}", help="the arguments as JSON")
+    call.add_argument("--cloud", action="store_true", help="electron: ask Gateway (cloud) instead of the engine")
+
+    app = commands.add_parser("app", help="electron: one of the app's own calls (window.nexus.call), such as app.info")
+    app.add_argument("name")
+    app.add_argument("method")
+    app.add_argument("params", nargs="?", help="its params as JSON")
+
+    evaluate = commands.add_parser("eval", help="electron: run JavaScript in the app's window; prints its value")
+    evaluate.add_argument("name")
+    evaluate.add_argument("js")
+
+    open_ = commands.add_parser("open", help="electron: open a view by its address, such as /settings")
+    open_.add_argument("name")
+    open_.add_argument("address")
 
     project = commands.add_parser("project", help="add a folder as a project")
     project.add_argument("name")
     project.add_argument("path")
     project.add_argument("--untrusted", action="store_true", help="do not trust the project")
 
-    shot = commands.add_parser("shot", help="screenshot the sandbox's screen")
+    shot = commands.add_parser("shot", help="screenshot the app's window (electron) or the sandbox's screen")
     shot.add_argument("name")
     shot.add_argument("out", nargs="?", help="PNG path (default: <sandbox>/shots/<time>.png)")
+    shot.add_argument("--screen", action="store_true", help="electron: the whole screen, not only the window")
 
-    tree = commands.add_parser("tree", help="the front window's accessibility tree (debug builds)")
+    tree = commands.add_parser("tree", help="the front window's accessibility tree (gpui: debug builds)")
     tree.add_argument("name")
+    tree.add_argument("--selector", help="electron: only this part of the page, as a CSS selector")
 
-    action = commands.add_parser("action", help="dispatch a GPUI action, or list them with `--list` (debug builds)")
+    action = commands.add_parser("action", help="gpui: dispatch a GPUI action, or list them with `--list` (debug "
+                                                "builds)")
     action.add_argument("name")
     action.add_argument("action", nargs="?")
     action.add_argument("data", nargs="?", help="the action's fields as JSON")
     action.add_argument("--list", action="store_true")
 
-    keys = commands.add_parser("keys", help="press keys in the app, such as 'tab ctrl-a' (debug builds)")
+    keys = commands.add_parser("keys", help="press keys in the app, such as 'tab ctrl-a' (gpui: debug builds)")
     keys.add_argument("name")
     keys.add_argument("keys")
 
-    type_ = commands.add_parser("type", help="type text into the focused field (debug builds)")
+    type_ = commands.add_parser("type", help="type text into the focused field (gpui: debug builds)")
     type_.add_argument("name")
     type_.add_argument("text")
 
-    click = commands.add_parser("click", help="left-click at X Y of the window, in logical pixels (debug builds)")
+    click = commands.add_parser("click", help="left-click at X Y of the window, in logical pixels, or (electron) on "
+                                              "what --role, --text or --selector names (gpui: debug builds)")
     click.add_argument("name")
-    click.add_argument("x", type=float)
-    click.add_argument("y", type=float)
+    click.add_argument("x", type=float, nargs="?")
+    click.add_argument("y", type=float, nargs="?")
+    click.add_argument("--role", help="electron: an ARIA role, such as button")
+    click.add_argument("--label", dest="label", help="electron: with --role, its accessible name")
+    click.add_argument("--text", help="electron: visible text")
+    click.add_argument("--selector", help="electron: a CSS selector")
+    click.add_argument("--exact", action="store_true", help="electron: match the name or text exactly")
+    click.add_argument("--nth", type=int, default=0, help="electron: which match, from 0")
 
     logs = commands.add_parser("logs", help="the app's and compositor's log")
     logs.add_argument("name")
     logs.add_argument("-n", type=int, default=60)
 
-    args = parser.parse_args()
+    args, rest = parser.parse_known_args()
+    # argparse fills an optional positional only before the flags: `shot NAME --screen OUT` leaves OUT over.
+    if args.command == "shot" and args.out is None and len(rest) == 1 and not rest[0].startswith("-"):
+        args.out, rest = rest[0], []
+    if rest:
+        parser.error(f"unrecognized arguments: {' '.join(rest)}")
     try:
         return COMMANDS[args.command](args) or 0
     except Fail as error:
@@ -110,6 +159,11 @@ def main():
 
 
 # ---------------------------------------------------------------------------------------------------- processes
+
+
+def shell_of(meta):
+    """The app a sandbox runs. Sandboxes made before Electron support ran the GPUI app."""
+    return meta.get("shell") or GPUI
 
 
 def require_linux(requested, window):
@@ -149,10 +203,17 @@ def alive(meta):
         return False
 
 
+def app_command(meta):
+    if shell_of(meta) == ELECTRON:
+        return electron.command(meta["electron"])
+    return meta["app"]
+
+
 def session_script(profile, meta):
     """What the screen runs: D-Bus activation learns the sandbox's display, then the app runs."""
     path = profile.path("session.sh")
-    lines = screen.session_lines(screen.kind_of(meta), list(profile.xdg), meta["app"])
+    lines = screen.session_lines(screen.kind_of(meta), list(profile.xdg), app_command(meta),
+                                 app_bus=meta.get("personBus") if meta.get("shareKeyring") else None)
     with open(path, "w", encoding="utf-8") as file:
         file.write("\n".join(lines) + "\n")
     os.chmod(path, 0o755)
@@ -169,15 +230,18 @@ def compositor(profile, meta, display):
 
 def app_env(profile, meta):
     env = {key: value for key, value in os.environ.items()
-           if not key.startswith(("XDG_", "WAYLAND_", "DBUS_", "NEXUS_")) and key != "DISPLAY"}
+           if not key.startswith(("XDG_", "WAYLAND_", "DBUS_", "NEXUS_", "ELECTRON_")) and key != "DISPLAY"}
     env.update(profile.xdg)
-    env.update({
-        # The file keychain: the sandbox's vault.json, never the person's.
-        "NEXUS_DESKTOP_KEYCHAIN": "file",
-        # Debug builds open their driver on a free port; release builds ignore it.
-        "NEXUS_DEBUG_DRIVER": "0",
-        "NEXUS_LOG": client.LOG_FILTER,
-    })
+    if shell_of(meta) == ELECTRON:
+        env.update(electron.env(profile, meta["electron"], meta.get("shareKeyring", False)))
+    else:
+        env.update({
+            # The file keychain: the sandbox's vault.json, never the person's.
+            "NEXUS_DESKTOP_KEYCHAIN": "file",
+            # Debug builds open their driver on a free port; release builds ignore it.
+            "NEXUS_DEBUG_DRIVER": "0",
+            "NEXUS_LOG": client.LOG_FILTER,
+        })
     env.update(screen.app_env(screen.kind_of(meta)))
     # The variables `up --env` asked for come last, so they win.
     env.update(meta.get("env") or {})
@@ -201,7 +265,8 @@ def start(profile, meta):
             os.unlink(stale)
     display = parent_display() if meta["window"] else None
     with open(profile.log(), "ab") as log:
-        log.write(f"\n=== up {time.strftime('%Y-%m-%d %H:%M:%S')} app={meta['app']}\n".encode())
+        what = meta["electron"]["path"] if shell_of(meta) == ELECTRON else meta["app"]
+        log.write(f"\n=== up {time.strftime('%Y-%m-%d %H:%M:%S')} shell={shell_of(meta)} app={what}\n".encode())
         # The sandbox's own folder as the working folder: the app and the MCP servers it starts write files there
         # (logs, caches), never into the checkout the agent called from.
         process = subprocess.Popen(compositor(profile, meta, display), env=app_env(profile, meta),
@@ -215,9 +280,18 @@ def start(profile, meta):
         if process.poll() is not None:
             raise Fail(f"the sandbox stopped as it started (exit {process.returncode}). See: nexus-sandbox logs "
                        f"{profile.name}")
-        if client.started(latest_start(profile), os.path.exists(profile.socket()), meta.get("signedIn", True)):
+        if shell_of(meta) == ELECTRON:
+            port = electron.debug_port(latest_start(profile))
+            if port is not None:
+                # The window is usable once the page says so (`html[data-ready]`).
+                left = max(5, int(deadline - time.monotonic()))
+                electron.drive(meta, port, {"cmd": "ready", "timeout": left * 1000}, timeout=left + 20)
+                return
+        elif client.started(latest_start(profile), os.path.exists(profile.socket()), meta.get("signedIn", True)):
             return
         time.sleep(0.5)
+    if shell_of(meta) == ELECTRON:
+        raise Fail(f"the app printed no debugging port in {UP_WAIT} s. See: nexus-sandbox logs {profile.name}")
     raise Fail(f"the app opened no outside-access socket in {UP_WAIT} s. See: nexus-sandbox logs {profile.name}")
 
 
@@ -231,7 +305,8 @@ def latest_start(profile):
 
 
 def stop(profile):
-    """Ends the sandbox: its process group, then every process it started outside the group."""
+    """Ends the sandbox: its process group, then every process it started outside the group (the Electron app's
+    engine among them: it is made to outlive the app)."""
     meta = profile.meta()
     was = alive(meta)
     if was:
@@ -320,29 +395,80 @@ def running(name):
     return profile
 
 
+def running_electron(name, command):
+    """A running Electron sandbox, and its debugging port."""
+    profile = running(name)
+    meta = profile.meta()
+    if shell_of(meta) != ELECTRON:
+        raise Fail(f"`{command}` is for the Electron app; {name} runs the GPUI app. There: `action`, `keys`, `type`, "
+                   "`click X Y` (see references/gpui.md).")
+    port = electron.debug_port(latest_start(profile))
+    if port is None:
+        raise Fail(f"the app in {name} printed no debugging port. See: nexus-sandbox logs {name}")
+    return profile, meta, port
+
+
+def drive(name, command, request):
+    _, meta, port = running_electron(name, command)
+    return electron.drive(meta, port, request)
+
+
 # ---------------------------------------------------------------------------------------------------- commands
 
 
 def cmd_up(args):
+    shell = args.shell or default_shell()
     kind = require_linux(args.screen, args.window)
     profile = Profile(args.name)
-    app = os.path.realpath(os.path.expanduser(args.app or DEV_BUILD))
-    if not os.access(app, os.X_OK):
-        raise Fail(f"{app} is not an executable app build. Build one (cargo build --profile fast -p "
-                   "nexus-desktop-gpui) and pass --app target/fast/nexus-desktop-gpui.")
     screen.parse_size(args.size)
     extra = parse_env(args.env)
+    meta = {"name": args.name, "shell": shell, "window": args.window, "size": args.size, "screen": kind,
+            "env": extra}
+    if shell == ELECTRON:
+        app = electron.resolve_app(args.app)
+        missing = electron.engine_missing(app, extra)
+        if missing:
+            raise Fail(missing)
+        meta["electron"] = app
+        if args.share_keyring:
+            bus = os.environ.get("DBUS_SESSION_BUS_ADDRESS")
+            if not bus:
+                raise Fail("--share-keyring needs your D-Bus session (DBUS_SESSION_BUS_ADDRESS is not set): this "
+                           "computer has no keyring to share.")
+            meta.update(shareKeyring=True, personBus=bus)
+    else:
+        if args.share_keyring:
+            raise Fail("--share-keyring is for the Electron app: the GPUI app keeps its sign-in in the sandbox's file.")
+        app = os.path.realpath(os.path.expanduser(args.app or DEV_BUILD))
+        if not os.access(app, os.X_OK):
+            raise Fail(f"{app} is not an executable app build. Build one (cargo build --profile fast -p "
+                       "nexus-desktop-gpui) and pass --app target/fast/nexus-desktop-gpui.")
+        meta["app"] = app
     with locked(profile):
         if alive(profile.meta()):
             raise Fail(f"sandbox {args.name} already runs. Stop it first, or use it as it is.")
-        summary = prepare(profile, Source(), sign_in=not args.no_sign_in)
-        meta = {"name": args.name, "app": app, "window": args.window, "size": args.size, "screen": kind,
-                "env": extra, "signedIn": summary["signedIn"]}
+        if shell == ELECTRON:
+            profile.make()
+            summary = electron.prepare(profile, electron.ElectronSource(), sign_in=not args.no_sign_in)
+            if not args.no_sign_in:
+                import_cli(profile, Source())
+        else:
+            summary = prepare(profile, Source(), sign_in=not args.no_sign_in)
+        meta["signedIn"] = summary["signedIn"]
         start(profile, meta)
     added = [add_project(profile, path, trust=not args.untrusted) for path in args.project]
-    report = {"sandbox": args.name, "app": app, "mode": "window" if args.window else "headless", "screen": kind,
-              "signedIn": summary["signedIn"], "accounts": summary["accounts"], "projects": added,
-              "folder": profile.dir, "env": profile.cli_env()}
+    report = {"sandbox": args.name, "shell": shell, "mode": "window" if args.window else "headless", "screen": kind,
+              "signedIn": summary["signedIn"], "projects": added, "folder": profile.dir}
+    if shell == ELECTRON:
+        # What the app says, not what was copied: `--env NEXUS_API_KEY` signs it in too, and a copied token can be
+        # one that Gateway no longer takes.
+        port = electron.debug_port(latest_start(profile))
+        auth = electron.drive(meta, port, {"cmd": "app", "method": "host.state"})["result"]["auth"]
+        report.update(signedIn=auth.get("status") == "signed-in", auth=auth.get("status"),
+                      app=meta["electron"]["path"], signIn=summary["signIn"],
+                      keyring="shared" if args.share_keyring else "sandbox")
+    else:
+        report.update(app=meta["app"], accounts=summary["accounts"], env=profile.cli_env())
     print(json.dumps(report, indent=2))
 
 
@@ -350,6 +476,17 @@ def add_project(profile, path, trust=True):
     """Adds the folder as a project and, unless asked not to, trusts it: sessions there then message each other and
     start subsessions without the person's "Trust project"."""
     folder = os.path.abspath(os.path.expanduser(path))
+    meta = profile.meta()
+    if shell_of(meta) == ELECTRON:
+        port = electron.debug_port(latest_start(profile))
+        # `picked`: as the app's own button says, the person chose this folder.
+        project = electron.drive(meta, port, {"cmd": "core", "call": "addProject",
+                                              "args": {"folder": folder, "picked": True,
+                                                       "idempotencyKey": f"nexus-sandbox-{folder}"}})["result"]["project"]
+        if trust:
+            electron.drive(meta, port, {"cmd": "app", "method": "local.trustFolder",
+                                        "params": {"project": project["id"], "trusted": True}})
+        return dict(project, trusted=trust)
     token = saved_token(profile)
     try:
         project = client.tool(profile.socket(), token, "add_project", {"path": folder})["project"]
@@ -409,7 +546,8 @@ def cmd_list(_args):
             continue
         state = "running" if alive(meta) else "stopped"
         mode = "window" if meta.get("window") else "headless"
-        print(f"{name:<24} {state:<8} {mode:<8} {screen.kind_of(meta):<5} {meta.get('app', '')}")
+        app = (meta.get("electron") or {}).get("path") if shell_of(meta) == ELECTRON else meta.get("app", "")
+        print(f"{name:<24} {state:<8} {shell_of(meta):<8} {mode:<8} {screen.kind_of(meta):<5} {app}")
     if not names:
         print(f"no sandboxes in {base}")
 
@@ -428,34 +566,70 @@ def cmd_exec(args):
     return subprocess.call(argv, env=env)
 
 
+def parse_json(text, what):
+    try:
+        return json.loads(text)
+    except ValueError as error:
+        raise Fail(f"{what} is not JSON: {error}") from error
+
+
 def cmd_call(args):
     profile = running(args.name)
+    if shell_of(profile.meta()) == ELECTRON:
+        if args.tool == "tools":
+            print(json.dumps(drive(args.name, "call", {"cmd": "calls"})["calls"], indent=2))
+            return
+        request = {"cmd": "core", "server": "cloud" if args.cloud else "local", "call": args.tool,
+                   "args": parse_json(args.arguments, "the arguments")}
+        print(json.dumps(drive(args.name, "call", request)["result"], indent=2))
+        return
     token = saved_token(profile)
     if args.tool == "tools":
         print(json.dumps(client.tools(profile.socket(), token), indent=2))
         return
-    try:
-        arguments = json.loads(args.arguments)
-    except ValueError as error:
-        raise Fail(f"the arguments are not JSON: {error}") from error
-    print(json.dumps(client.tool(profile.socket(), token, args.tool, arguments), indent=2))
+    print(json.dumps(client.tool(profile.socket(), token, args.tool, parse_json(args.arguments, "the arguments")),
+                     indent=2))
+
+
+def cmd_app(args):
+    params = parse_json(args.params, "the params") if args.params else None
+    print(json.dumps(drive(args.name, "app", {"cmd": "app", "method": args.method, "params": params})["result"],
+                     indent=2))
+
+
+def cmd_eval(args):
+    print(json.dumps(drive(args.name, "eval", {"cmd": "eval", "js": args.js})["result"], indent=2))
+
+
+def cmd_open(args):
+    print(json.dumps(drive(args.name, "open", {"cmd": "open", "address": args.address})))
 
 
 def cmd_project(args):
     print(json.dumps(add_project(running(args.name), args.path, trust=not args.untrusted), indent=2))
 
 
+def shot_path(profile, out):
+    path = os.path.abspath(out or profile.path("shots", time.strftime("%Y%m%d-%H%M%S") + ".png"))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if os.path.exists(path):
+        os.unlink(path)
+    return path
+
+
 def cmd_shot(args):
     profile = running(args.name)
     meta = profile.meta()
+    if shell_of(meta) == ELECTRON and not args.screen:
+        out = shot_path(profile, args.out)
+        drive(args.name, "shot", {"cmd": "shot", "out": out})
+        print(out)
+        return
     kind = screen.kind_of(meta)
     tool, package = screen.SHOT_TOOLS[kind]
     if not shutil.which(tool):
         raise Fail(f"screenshots need {package}.")
-    out = os.path.abspath(args.out or profile.path("shots", time.strftime("%Y%m%d-%H%M%S") + ".png"))
-    os.makedirs(os.path.dirname(out), exist_ok=True)
-    if os.path.exists(out):
-        os.unlink(out)
+    out = shot_path(profile, args.out)
     env = app_env(profile, meta)
     env.update(screen.shot_env(kind, read_run_file(profile, "bus.addr").strip(),
                                read_run_file(profile, screen.DISPLAY_FILE) if kind == screen.XVFB else None))
@@ -483,13 +657,26 @@ def driver_port(profile):
     return port
 
 
+def is_electron(name):
+    return shell_of(running(name).meta()) == ELECTRON
+
+
 def cmd_tree(args):
+    if is_electron(args.name):
+        request = {"cmd": "tree"}
+        if args.selector:
+            request["selector"] = args.selector
+        print(drive(args.name, "tree", request)["tree"])
+        return
     profile = running(args.name)
     print(json.dumps(client.driver(driver_port(profile), {"cmd": "tree"}), indent=2))
 
 
 def cmd_action(args):
     profile = running(args.name)
+    if shell_of(profile.meta()) == ELECTRON:
+        raise Fail("`action` dispatches GPUI actions; the Electron app has none. Use `click --role`, `keys`, `open "
+                   "ADDRESS`, `app METHOD` or `eval JS`.")
     port = driver_port(profile)
     if args.list or not args.action:
         print(json.dumps(client.driver(port, {"cmd": "actions"}), indent=2))
@@ -500,8 +687,35 @@ def cmd_action(args):
     print(json.dumps(client.driver(port, request), indent=2))
 
 
+def click_request(args):
+    """What `click` asks: a point, or (electron) a part of the page by role, text or selector."""
+    if args.x is not None and args.y is not None:
+        return {"cmd": "click", "x": args.x, "y": args.y}
+    if args.role:
+        request = {"cmd": "click", "role": args.role}
+        if args.label:
+            request["name"] = args.label
+    elif args.text:
+        request = {"cmd": "click", "text": args.text}
+    elif args.selector:
+        request = {"cmd": "click", "selector": args.selector}
+    else:
+        raise Fail("give X Y, or (electron) --role [--label], --text or --selector.")
+    request.update(exact=args.exact, nth=args.nth)
+    return request
+
+
 def cmd_input(args):
-    """keys, type and click: sent through the app's own event dispatch, so they never reach the person's desktop."""
+    """keys, type and click: sent through the app's own event dispatch (gpui) or Chromium's input (electron), so they
+    never reach the person's desktop."""
+    if is_electron(args.name):
+        request = {"keys": lambda: {"cmd": "keys", "keys": args.keys},
+                   "type": lambda: {"cmd": "type", "text": args.text},
+                   "click": lambda: click_request(args)}[args.command]()
+        print(json.dumps(drive(args.name, args.command, request)))
+        return
+    if args.command == "click" and (args.x is None or args.y is None):
+        raise Fail("the GPUI app takes `click NAME X Y` only.")
     profile = running(args.name)
     request = {"keys": lambda: {"cmd": "keys", "keys": args.keys},
                "type": lambda: {"cmd": "type", "text": args.text},
@@ -520,6 +734,7 @@ COMMANDS = {
     "up": cmd_up, "down": cmd_down, "restart": cmd_restart, "view": lambda args: cmd_restart(args, window=True),
     "hide": lambda args: cmd_restart(args, window=False),
     "list": cmd_list, "env": cmd_env, "exec": cmd_exec, "call": cmd_call, "project": cmd_project,
+    "app": cmd_app, "eval": cmd_eval, "open": cmd_open,
     "shot": cmd_shot, "tree": cmd_tree, "action": cmd_action, "logs": cmd_logs,
     "keys": cmd_input, "type": cmd_input, "click": cmd_input,
 }

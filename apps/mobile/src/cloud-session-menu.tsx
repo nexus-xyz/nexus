@@ -58,8 +58,10 @@ export type CloudEndWarningStep = Extract<CloudSessionMenuStep, { kind: "warning
  * The warning before Archive or Delete ends a machine that may hold work saved nowhere else, for a sheet: the
  * session's menu and a list row's long press (`cloud-row-menu.tsx`) show the same one.
  */
-export function CloudEndWarning({ step, onClose, onEnd }: {
+export function CloudEndWarning({ step, note, onClose, onEnd }: {
   step: CloudEndWarningStep;
+  /** What stays, said with what is deleted. */
+  note?: string;
   onClose: () => void;
   onEnd: (action: EndAction, force: boolean) => void;
 }) {
@@ -74,6 +76,7 @@ export function CloudEndWarning({ step, onClose, onEnd }: {
       <Footnote>The phone can't check. To keep that work, commit and push it first.</Footnote>
     </>}
     <Footnote>This permanently deletes the cloud machine and its files.</Footnote>
+    {note ? <Footnote>{note}</Footnote> : null}
     <SheetRow label="Keep the session" onPress={onClose} />
     <SheetRow label={step.action === "archive" ? "Archive anyway" : "Delete anyway"} tone="danger" onPress={() => onEnd(step.action, true)} />
   </>;

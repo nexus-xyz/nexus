@@ -15,7 +15,7 @@ import { useFoundAt } from '../find'
 import { Stored } from '../stored'
 import { changedLines, fileOf, fixRequest } from '../toolFile'
 import { CallLogo } from './CallLogo'
-import { RowView } from './RowView'
+import { AgentSteps } from './AgentSteps'
 import { StepRow } from './StepRow'
 import { canLeave, ToBackground } from './ToBackground'
 import { SentFiles } from './SentFiles'
@@ -103,13 +103,7 @@ export function ToolCall({ row, session }: { row: ToolRow; session: string }) {
           <Changes row={row} session={session} />
         </Suspense>
       </Collapse>
-      {row.children.length > 0 && (
-        <div className="flex flex-col gap-0.5 pl-5">
-          {row.children.map((child) => (
-            <RowView key={child.key} row={child} session={session} />
-          ))}
-        </div>
-      )}
+      {row.children.length > 0 && <AgentSteps rows={row.children} session={session} />}
     </div>
   )
 }

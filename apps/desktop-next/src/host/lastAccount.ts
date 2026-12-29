@@ -36,28 +36,6 @@ export function keptAccount(token: string): Account | undefined {
 export const forgetAccount = () => rmSync(file(), { force: true })
 
 /**
- * When the person last finished a sign-in to `gateway` here, in Unix ms: "Enable Remote control on this computer?" takes
- * a yes only within 18 hours of one (./remote.ts). A kept sign-in at a start is no new one.
- */
-const signedInFile = () => join(configDir(), 'last-sign-in.json')
-export function keepSignedIn(gateway: string, at = Date.now()) {
-  try {
-    mkdirSync(configDir(), { recursive: true, mode: 0o700 })
-    writeFileSync(signedInFile(), JSON.stringify({ gateway, at }), { mode: 0o600 })
-  } catch {
-    // Remote control then asks the person to sign in again before it turns on.
-  }
-}
-export function signedInAt(gateway: string): number | null {
-  try {
-    const kept = JSON.parse(readFileSync(signedInFile(), 'utf8')) as { gateway?: unknown; at?: unknown }
-    return kept.gateway === gateway && typeof kept.at === 'number' ? kept.at : null
-  } catch {
-    return null
-  }
-}
-
-/**
  * The organization that a person last had open here. The browser's sign-in page knows only the one that the browser had
  * open, so a new sign-in goes back to this one (./auth.ts). It stays after a sign-out: the person by a hash, no name.
  */
