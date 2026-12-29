@@ -95,6 +95,11 @@ impl Api {
                 Some(local) => wb.store().computer_prior(&identity.scope, &identity.user, local)?,
                 None => None,
             };
+            // The organization's key paid there only until the plan resets. A new session starts on the plan.
+            let prior = prior.map(|mut prior| {
+                prior.summary.via = crate::plan_then_key::lasting_payer(wb, &prior.summary).via;
+                prior
+            });
             if let Some((choice, saved_mode)) = choice(&here, project, prior.as_ref())? {
                 if selected == Some(choice.id.as_str()) {
                     selected_mode = saved_mode;

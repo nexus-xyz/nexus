@@ -145,10 +145,17 @@ fn resets_at(workbench: &Workbench, summary: &ThreadSummary) -> i64 {
         .unwrap_or(now + WINDOW_MS)
 }
 
-/// The model that answered last, as the agent named it.
+/// The model that answered last, as the agent named it: the one of the agent that runs, else of its last saved call.
 fn ran(workbench: &Workbench, thread_id: &str) -> Result<Option<String>> {
+    let live = workbench.live(thread_id);
+    if let Some(model) = live.and_then(|live| live.state().connection.model.clone()) {
+        return Ok(Some(model));
+    }
     let events = workbench.reader().events_after(thread_id, 0)?;
     Ok(events.into_iter().rev().find_map(|stored| match stored.event {
+        WbEvent::Usage {
+            model, parent: None, ..
+        } => Some(model),
         WbEvent::Session { model, .. } => model,
         _ => None,
     }))
@@ -212,7 +219,8 @@ fn goes_on_now() -> LimitStop {
 
 /// The plan's last turn ended at its limit, and the person had picked the key while it ran: the key takes it on.
 pub(crate) fn key_was_picked(workbench: &Workbench, thread_id: &str) -> Result<()> {
-    if way_back(workbench, &workbench.record(thread_id)?.summary).is_none() || works_in_background(workbench, thread_id) {
+    if way_back(workbench, &workbench.record(thread_id)?.summary).is_none() || works_in_background(workbench, thread_id)
+    {
         return Ok(());
     }
     workbench.change_at(thread_id, false, |record| {
