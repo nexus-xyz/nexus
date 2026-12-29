@@ -60,6 +60,9 @@ async function candidates(rest: Rest): Promise<Candidate[]> {
   ]
 }
 
+/** A server that is older than the call, or has it off: 404, or 405 where a wider route takes the path. */
+const missing = (error: unknown) => error instanceof GatewayError && (error.status === 404 || error.status === 405)
+
 const memberPath = ({ project, kind, id }: { project: string } & Subject) => `${one(project)}/members/${kind}/${seg(id)}`
 
 export default defineRest<'projects'>({
@@ -68,6 +71,23 @@ export default defineRest<'projects'>({
   'projects.create': async ({ name, personal }, rest) => readProject(await rest.post(PROJECTS, personal ? { name, ownerKind: 'person' } : { name })),
   'projects.rename': async ({ project, name }, rest) => void (await rest.patch(one(project), { name })),
   'projects.delete': async ({ project }, rest) => void (await rest.delete(one(project))),
+  'projects.description': async ({ project }, rest) => {
+    try {
+      return str(obj(await rest.get(`${one(project)}/description`)).description)
+    } catch (error) {
+      if (missing(error)) return null
+      throw error
+    }
+  },
+  'projects.saveDescription': async ({ project, text }, rest) => {
+    try {
+      await rest.put(`${one(project)}/description`, { description: text })
+      return true
+    } catch (error) {
+      if (missing(error)) return false
+      throw error
+    }
+  },
   'projects.linkedRepos': async (_p, rest) => readLinked(await rest.shared('/v1/github/repositories')),
   'projects.setRepo': async ({ project, repo, base }, rest) => void (await rest.put(`${one(project)}/repos/${seg(repo)}`, base === undefined ? undefined : { baseBranch: base })),
   'projects.removeRepo': async ({ project, repo }, rest) => void (await rest.delete(`${one(project)}/repos/${seg(repo)}`)),
@@ -95,8 +115,7 @@ export default defineRest<'projects'>({
     try {
       return { text: str(obj(await rest.get(`${one(project)}/instructions`)).text) }
     } catch (error) {
-      // Off: 404, or 405 where a wider route takes the path.
-      if (error instanceof GatewayError && (error.status === 404 || error.status === 405)) return null
+      if (missing(error)) return null
       throw error
     }
   },
