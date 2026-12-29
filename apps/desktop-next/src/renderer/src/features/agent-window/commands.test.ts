@@ -73,8 +73,22 @@ describe('an agent’s window commands', () => {
     expect(await answer('read_settings', { keys: ['theme', 'notifications', 'open-at-login'] })).toEqual({ ok: { settings: [{ key: 'theme', value: 'system' }, { key: 'notifications', unsupported: true }, { key: 'open-at-login', unsupported: true }] } })
   })
 
+  it('show a proposed interface at once, read it and undo it by its change_id, never waiting for the person', async () => {
+    const proposed = await answer('propose_interface', { change: { dark: { main: '#101014' } }, why: 'Calmer at night.' })
+    expect(proposed).toEqual({ ok: { shown: true, refusals: [], change_id: expect.stringMatching(/^ic_/) } })
+    expect(await answer('read_interface', {})).toEqual({ ok: { worn: null, pending: true } })
+    const id = (proposed as { ok: { change_id: string } }).ok.change_id
+    expect(await answer('undo_interface', { change_id: id })).toEqual({ ok: { change_id: id, changed: true } })
+    expect(await answer('undo_interface', { change_id: id })).toEqual({ ok: { change_id: id, changed: false } })
+    expect(await answer('read_interface', {})).toEqual({ ok: { worn: null, pending: false } })
+    expect(await answer('undo_interface', {})).toMatchObject({ error: { code: 'bad_input' } })
+    expect(await answer('propose_interface', { change: { dark: { nowhere: '#000000' } }, why: 'x' })).toEqual({
+      ok: { shown: false, refusals: [{ code: 'unknown_token', at: 'dark.nowhere', message: expect.any(String) }] },
+    })
+  })
+
   it('refuse at once, by name, what this app does not do yet and what it does not know', async () => {
-    for (const [command, name] of [['theme_layout', 'layout.theme'], ['fold_projects', 'project.fold'], ['create_project', 'project.create'], ['link_folder', 'project.link_folder'], ['unlink_folder', 'project.unlink_folder'], ['propose_interface', 'propose_interface'], ['read_interface', 'read_interface'], ['undo_interface', 'undo_interface'], ['newer_command', 'newer_command']]) {
+    for (const [command, name] of [['theme_layout', 'layout.theme'], ['fold_projects', 'project.fold'], ['create_project', 'project.create'], ['link_folder', 'project.link_folder'], ['unlink_folder', 'project.unlink_folder'], ['newer_command', 'newer_command']]) {
       const refused = await answer(command!, {})
       expect(refused, command).toMatchObject({ error: { code: 'unsupported' } })
       expect(JSON.stringify(refused)).toContain(name)
@@ -101,9 +115,9 @@ describe('the requests', () => {
   it('refuse in words that start with the code, as the agent reads them', async () => {
     const { takeWindowCommand } = await import('./take')
     sent.length = 0
-    takeWindowCommand({ id: 'ui_2', session: 's1', feature: 'window', command: 'propose_interface', args: { change: {}, why: 'calmer' } })
+    takeWindowCommand({ id: 'ui_2', session: 's1', feature: 'window', command: 'fold_projects', args: { folded: true } })
     await vi.waitFor(() => expect(sent).toHaveLength(1))
-    expect(sent[0]).toMatchObject({ call: 'answerUiRequest', args: { request: 'ui_2', error: expect.stringMatching(/^unsupported: propose_interface /) } })
+    expect(sent[0]).toMatchObject({ call: 'answerUiRequest', args: { request: 'ui_2', error: expect.stringMatching(/^unsupported: project\.fold /) } })
     expect(sent[0]).not.toHaveProperty('args.answer')
   })
 })

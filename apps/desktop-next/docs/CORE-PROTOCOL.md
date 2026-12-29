@@ -54,9 +54,17 @@ An agent's app actions that change the window (`do_app_action`: `window.read`, `
   that the engine's undo reads (`changed`, `was`, `open`). A refusal is an `error` whose words start with its code,
   such as `bad_input: …`.
 - A setting changes only when it is on the engine's allowlist and this app keeps it. Any other one, and each command
-  that this app does not do yet (`theme_layout`, `fold_projects`, the project ones, `propose_interface`,
-  `read_interface`, `undo_interface`, a command it does not know), is refused at once with `unsupported: …`, by name.
-  The engine never waits for this page.
+  that this app does not do yet (`theme_layout`, `fold_projects`, the project ones, a command it does not know), is
+  refused at once with `unsupported: …`, by name. The engine never waits for this page.
+- `propose_interface` answers at once (`features/agent-window/preview.ts`). The page checks the colours by the theme
+  rules of a catalog manifest (`lib/themeRules.ts`, after `crates/nexus-theme-rules`) and shows them as a preview, with
+  the agent's reason and **Keep** and **Discard**. Left alone, the preview goes back after 30 seconds. A new proposal
+  takes the place of one that waits. A change with a `layout` is refused, `unsupported` at `layout`, because nothing
+  here arranges from a theme's layout yet. The person's choice stays in the page: a kept change lasts in this window
+  until the agent's undo or until the person chooses colours in Settings. It is not saved.
+- `read_interface` answers `{worn, pending}`: the person's colours with what they kept over them (catalog token names),
+  or `null`, and whether a preview waits. `undo_interface` takes back a preview that waits, or the last change kept,
+  and answers `{change_id, changed}`.
 - A request that comes again after a reconnect, with the same `id`, is done once.
 
 ## Check it

@@ -8,6 +8,8 @@ const tokens: Record<string, [string, string]> = {
   'nx-icon': ['icon', 'icon'], 'nx-fg': ['foreground', 'text'], 'nx-fg-muted': ['muted-foreground', 'text-2'],
   'nx-fg-faint': ['faint', 'text-3'], 'nx-primary': ['primary', 'primary'], 'nx-on-primary': ['primary-foreground', 'on-primary'],
 }
+/** The colour this app draws for each catalog token it shows (`main` → `--color-background`). */
+export const catalogColours: Record<string, string> = Object.fromEntries(Object.values(tokens).map(([target, catalog]) => [catalog, target]))
 const modes = ['light', 'dark'] as const
 const hex = /^#[\da-f]{6}([\da-f]{2})?$/i
 
