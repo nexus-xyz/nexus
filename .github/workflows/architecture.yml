@@ -1,6 +1,8 @@
 # The architecture ratchet of the desktop app and the session engine (apps/desktop/scripts/architecture_check.py).
 # Python only, so it reports in seconds and does not wait for the Rust jobs. When a count grows, the log lists what is
 # new and where it should go.
+# The merge queue's own push to main skips the job: the queue lands a commit only after `ratchet` passed on that SHA.
+# The job saves no cache, so the push has nothing else to do. A direct push to main has no queue run, so it runs.
 name: architecture
 
 on:
@@ -14,52 +16,45 @@ on:
 permissions:
   contents: read
 
-# A pull request run cancels the one it replaces. A run on main never does: a release needs a finished green run
-# on the exact commit, so each push to main gets its own group.
+# A pull request run cancels the in-progress run it replaces.
+# Push runs use the commit SHA as their group key.
 concurrency:
   group: architecture-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # The paths whose change runs this workflow, the same as push's `paths:` above. Read by the changes job.
+  # The paths step uses the same paths as the push filter.
   CI_PATHS: >-
     apps/desktop/** crates/nexus-workbench/src/** .github/workflows/architecture.yml .github/scripts/ci_changed.py
 
 jobs:
-  # Whether this change touches CI_PATHS. The required checks must report on every pull request and merge group, so
-  # those events have no `paths:` filter: this job decides, and a skipped job counts as passed. A push to main keeps
-  # its `paths:` filter and always runs. A failed changes job runs the checks (outputs.run is then empty).
-  changes:
+  ratchet:
+    if: ${{ github.event_name != 'push' || github.actor != 'github-merge-queue[bot]' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      run: ${{ steps.paths.outputs.run }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           # A pull request's merge commit and its first parent, the base branch. A merge group fetches its base.
+          # The ratchet compares with the parent, so it needs both commits too.
           fetch-depth: 2
           persist-credentials: false
+      # The ratchet job reports on every pull request and merge group.
+      # The paths step skips the checks if no entry in CI_PATHS matches.
+      # A direct push that matches the workflow path filter runs the checks.
+      # The checks run if the path decision fails.
       - id: paths
+        continue-on-error: true
+        timeout-minutes: 5
         env:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
         run: |
           if [[ "$EVENT" == push ]]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           python3 .github/scripts/ci_changed.py "$BASE"
-
-  ratchet:
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      # Two commits of history: the check compares with the parent, which on a pull request is the base branch.
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          fetch-depth: 2
-          persist-credentials: false
       - name: Tests
+        if: ${{ steps.paths.outputs.run != 'false' }}
         run: python3 -m unittest apps/desktop/scripts/test_architecture_check.py
       - name: Ratchet
+        if: ${{ steps.paths.outputs.run != 'false' }}
         run: python3 apps/desktop/scripts/architecture_check.py

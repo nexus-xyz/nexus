@@ -95,6 +95,39 @@ impl Driver {
         out
     }
 
+    /// The earliest time the agent stops waiting on an approval.
+    pub(super) fn approval_due(&self) -> Option<tokio::time::Instant> {
+        self.asking.values().filter_map(|ask| ask.until).min()
+    }
+
+    /// Withdraws each approval the agent stopped waiting on, so a late answer runs nothing.
+    pub(super) fn expire_approvals(&mut self) -> Vec<Out> {
+        let now = tokio::time::Instant::now();
+        let mut out = Vec::new();
+        let mut calls = Vec::new();
+        self.asking.retain(|request_id, ask| {
+            if ask.until.is_none_or(|until| until > now) {
+                return true;
+            }
+            calls.extend(ask.call.clone());
+            out.push(Self::cancelled_approval(&ask.rpc));
+            out.push(Out::Cancelled {
+                request_id: request_id.clone(),
+            });
+            false
+        });
+        for call in calls {
+            self.open_calls.remove(&call);
+        }
+        if !out.is_empty() {
+            out.push(Out::Event(WbEvent::notice(format!(
+                "{} stopped waiting for your approval, so Nexus withdrew the request. The action did not run.",
+                self.profile.name
+            ))));
+        }
+        out
+    }
+
     pub(super) fn resolve_approval(&mut self, request_id: &str, allow: bool, picked: Option<&Value>) -> Vec<Out> {
         let Some(asking) = self.asking.remove(request_id) else {
             return Vec::new();
