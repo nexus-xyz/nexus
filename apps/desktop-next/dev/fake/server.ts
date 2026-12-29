@@ -169,7 +169,7 @@ export async function startFake({ port = 0, pace, page }: Options = {}): Promise
       // A relay of the website asks for the organization of the address: two tabs can be in two.
       const org = orgsOf(world).find(({ slug }) => slug === request.headers['x-fake-org'])
       if (org) orgHere(world).id = org.id
-      const asked = { world, query: searchParams, body: request.headers['x-board-filename'] ? Buffer.concat(chunks) : text ? JSON.parse(text) : undefined, headers: { ...request.headers, 'x-fake-world': decodeURIComponent(key) } }
+      const asked = { world, query: searchParams, body: request.headers['x-board-filename'] || request.headers['content-type']?.startsWith('image/') ? Buffer.concat(chunks) : text ? JSON.parse(text) : undefined, headers: { ...request.headers, 'x-fake-world': decodeURIComponent(key) } }
       // As Gateway: an editable resource's reads carry an ETag, and its edits demand that ETag back.
       const version = async () => {
         const read = find(table, `GET ${path}`)
