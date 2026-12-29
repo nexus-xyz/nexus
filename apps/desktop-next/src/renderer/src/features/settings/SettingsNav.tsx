@@ -157,10 +157,10 @@ export function SettingsNav() {
             {hits.map((hit, i) => (
               <button ref={i === at ? (row) => row?.scrollIntoView({ block: 'nearest' }) : undefined} key={hit.key} type="button" onClick={() => pick(hit)} className={cn('transition-state flex min-h-10 shrink-0 flex-col justify-center rounded-control px-2 text-left hover:bg-hover', i === at && 'bg-selected')}>
                 <span className="flex w-full items-center gap-1 text-sm text-foreground">
-                  <span className="truncate">{hit.label}</span>
+                  <span className="truncate" title={hit.label}>{hit.label}</span>
                   {('path' in hit.to || leaves(hit.to.section)) && <Icon icon={ArrowUpRight} size={15} className="shrink-0 text-faint" />}
                 </span>
-                {hit.where && <span className="w-full truncate text-xs text-faint">{hit.where}</span>}
+                {hit.where && <span className="w-full truncate text-xs text-faint" title={hit.where}>{hit.where}</span>}
               </button>
             ))}
             {hits.length === 0 && <p className="px-2 py-1.5 text-sm text-muted-foreground">Nothing found for “{query.trim()}”.</p>}

@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import type { AwakeChange, Keep } from '@shared/rest/cloud'
-import { More, Row, Section, useFailure, useSave } from '@/features/settings'
+import { More, Row, Section, SHARED, useFailure, useSave } from '@/features/settings'
 import { call } from '@/services/platform'
 import { Button, Select, Switch } from '@/ui'
 import { choices, minutesLabel } from './words'
@@ -28,7 +28,7 @@ export function CloudAwake() {
   if (read.isError && !settings)
     return (
       <Section anchor="sleep">
-        <Row label="Couldn't load the sleep settings" hint={read.error.message}>
+        <Row label={failure.shared ? SHARED : "Couldn't load the sleep settings"} hint={read.error.message}>
           <Button size="sm" onClick={failure.retryAll}>
             Try again
           </Button>

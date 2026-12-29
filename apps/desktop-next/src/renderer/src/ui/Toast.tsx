@@ -115,8 +115,8 @@ function Toast({ item: t, paused, onDismiss }: { item: ToastItem; paused: boolea
         <div data-toast-body className="flex items-center gap-3 p-4">
           {tone && <Icon icon={tone[0]} size={16} className={cn('shrink-0 self-start', tone[1])} />}
           <div role={t.tone === 'error' ? 'alert' : undefined} className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <div className="line-clamp-2 text-sm font-medium break-words text-foreground">{t.title}</div>
-            {t.description && <div className="line-clamp-4 text-sm break-words whitespace-pre-line text-muted-foreground">{t.description}</div>}
+            <div title={t.title} className="line-clamp-2 text-sm font-medium break-words text-foreground">{t.title}</div>
+            {t.description && <div title={t.description} className="line-clamp-4 text-sm break-words whitespace-pre-line text-muted-foreground">{t.description}</div>}
           </div>
           {t.action && (
             <button

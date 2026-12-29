@@ -1,5 +1,5 @@
 export * from './parts'
-export { useFailure } from './failure'
+export { SHARED, useFailure } from './failure'
 export { useWeb } from './web'
 export { Page, pageRow, WaitingLines } from './Page'
 /** The names the first pages used. */

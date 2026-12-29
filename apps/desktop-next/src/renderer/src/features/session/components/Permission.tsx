@@ -72,7 +72,8 @@ export function Permission({ session, prompt, more, agent }: CardProps) {
               </Button>
             </div>
           )}
-          {offered('deny') && (
+          {/* The reason field has its own Deny. A second one here would send a bare deny and drop the reason. */}
+          {offered('deny') && !denying && (
             <Button disabled={sent} onClick={() => void answer('deny')}>
               Deny
             </Button>

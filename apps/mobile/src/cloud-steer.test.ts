@@ -188,9 +188,32 @@ describe("steering a cloud session from the phone", () => {
     host.answer = (call) => call === "wb_threads" ? { ok: [] } : { error: "Unexpected call." };
     const client = core(host, [machine({ state: "sleeping", hostOnline: false }), machine()]);
     const steer = new CloudSteer(client, host.socket, async () => { host.refuse = false; });
-    await expect(cloudSideChats(steer, target).list()).resolves.toEqual([]);
+    await expect(cloudSideChats(steer, target).list(undefined, true)).resolves.toEqual([]);
     expect(client.wakeCloudMachine).toHaveBeenCalledWith(target.machineId, expect.any(String));
     expect(host.calls).toEqual([{ call: "wb_threads", args: {} }]);
+    steer.dispose();
+  });
+
+  it("does not wake a sleeping machine for a side chat poll, and wakes it for a message", async () => {
+    const host = new Host();
+    const client = core(host, [machine({ state: "sleeping", hostOnline: false }), machine({ state: "sleeping", hostOnline: false }), machine()]);
+    const steer = new CloudSteer(client, host.socket, async () => { host.refuse = false; });
+    const chats = cloudSideChats(steer, gateway);
+    const chat = { id: "t_side", title: "Side chat", createdAt: 1, sideChat: true, sourceThreadId: "t_1", status: "idle" } as const;
+    host.refuse = true;
+    await expect(chats.list([], false)).rejects.toThrow("asleep");
+    expect(client.wakeCloudMachine).not.toHaveBeenCalled();
+    await chats.send(chat, "What changed?");
+    expect(client.wakeCloudMachine).toHaveBeenCalledOnce();
+    steer.dispose();
+  });
+
+  it("keeps one stream when a poll and an action open it at the same time", async () => {
+    const host = new Host();
+    const steer = new CloudSteer(core(host), host.socket, async () => undefined);
+    const [read, action] = await Promise.all([steer.peek(gateway), steer.host(gateway)]);
+    expect(read).toBe(action);
+    expect(read.open()).toBe(true);
     steer.dispose();
   });
 

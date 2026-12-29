@@ -216,7 +216,7 @@ function Commands({ agent, gateway }: { agent: 'claude' | 'codex'; gateway?: str
   ]
   if (origin.startsWith('https://') && !origin.includes("'")) steps.unshift(['Install Nexus with Node.js 22.6 or later', `curl -fsSL '${origin}/install.sh' | bash`])
   return steps.map(([label, text]) => (
-    <Row key={label} label={label} hint={<code className="selectable break-all font-hint">{text}</code>}>
+    <Row key={label} label={label} hint={<code className="selectable break-words font-hint">{text}</code>}>
       <Button size="sm" aria-label={`Copy command: ${label}`} onClick={() => void navigator.clipboard.writeText(text).then(() => notify('Copied'), failed("Couldn't copy the command"))}>
         Copy
       </Button>

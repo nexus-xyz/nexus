@@ -464,6 +464,9 @@ export const desktop: Checks = {
       await left.getByText('Connect your subscriptions').waitFor()
       await left.getByText('Connect GitHub').click()
       await title('Connect GitHub')
+      // It was opened and not done, so it stays.
+      await page.getByRole('button', { name: 'Set up later' }).click()
+      await left.getByText('Connect GitHub').waitFor()
     },
   },
 

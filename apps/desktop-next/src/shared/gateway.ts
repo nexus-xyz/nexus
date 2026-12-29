@@ -56,6 +56,14 @@ function base64Of(bytes: Uint8Array): string {
 const OPEN = ['GET /', 'POST /v1/auth/device', 'POST /v1/auth/token', 'POST /v1/auth/logout', 'GET /v1/client-notices']
 const openTo = (method: string, path: string) => OPEN.includes(`${method} ${path}`)
 
+/** How long a call may take. A connector run (`POST /v1/connectors/{name}/{operation}`, or its `…/read` twin) may
+ *  take Gateway up to 125 s, so it waits a little longer: the person then reads Gateway's own answer, not this abort. */
+function waitOf(method: string, path: string): number {
+  const [, v1, connectors, ...rest] = path.replace(/\?.*/, '').split('/')
+  const run = method === 'POST' && v1 === 'v1' && connectors === 'connectors' && (rest.length === 2 || (rest.length === 3 && rest[2] === 'read'))
+  return run ? 130_000 : 20_000
+}
+
 /** How long one answer serves everybody who opens with the same question. */
 const HELD = 5_000
 /** A write that only says "I am here" or "I saw it" changes none of what is held. */
@@ -181,7 +189,7 @@ export class Gateway implements Rest {
     if (wait > 0) throw new GatewayError(busyWords(wait), 429, 'rate_limited', null, wait)
     let response: Response
     try {
-      response = await fetch(`${base}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(20_000), cache: 'no-store', ...(this.options.stays && { redirect: 'error' as const }) })
+      response = await fetch(`${base}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(waitOf(method, path)), cache: 'no-store', ...(this.options.stays && { redirect: 'error' as const }) })
     } catch (error) {
       throw new GatewayError((error as Error).name === 'TimeoutError' ? "Nexus didn't answer in time. Try again." : "Couldn't reach Nexus. Check your internet connection and try again.", 0, null, { cause: (error as Error).message })
     }

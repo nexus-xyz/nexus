@@ -4,7 +4,7 @@ import { useTick } from '@/lib/useTick'
 import { navigate } from '@/models/navigation'
 import { startInCloud } from '@/features/home'
 import { useCloudNotYet } from '@/features/safety'
-import { Row, Section, useFailure } from '@/features/settings'
+import { Row, Section, SHARED, useFailure } from '@/features/settings'
 import { now } from '@/services/core'
 import { Button, IconButton, Menu, MenuCheckItem, MenuContent, MenuItem, MenuLabel, MenuTrigger } from '@/ui'
 import { Ellipsis } from 'lucide-react'
@@ -36,7 +36,7 @@ export function Now() {
         </>
       }>
       {machines.isError && !machines.data ? (
-        <Row label="Couldn't load your cloud machines" hint={machines.error.message}>
+        <Row label={failure.shared ? SHARED : "Couldn't load your cloud machines"} hint={machines.error.message}>
           <Button size="sm" onClick={failure.retryAll}>
             Try again
           </Button>

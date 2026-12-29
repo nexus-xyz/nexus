@@ -166,7 +166,7 @@ export function Shell() {
       ref={pane}
       inert={!tool}
       aria-hidden={!tool || undefined}
-      className={cn(shown.drawer ? 'absolute inset-y-0 right-0 z-20 flex bg-cover shadow-pop' : cn('z-1 flex min-w-75 shrink', tool ? 'relative' : 'absolute inset-y-0 right-0'), shown.max && 'min-w-0 flex-1', !tool && shown.max && 'w-full bg-sheet')}
+      className={cn(shown.drawer ? 'absolute inset-y-0 right-0 z-20 flex bg-cover shadow-pop' : cn('z-1 flex min-w-70 shrink', tool ? 'relative' : 'absolute inset-y-0 right-0'), shown.max && 'min-w-0 flex-1', !tool && shown.max && 'w-full bg-sheet')}
       style={{
         // GPUI's drawer sizes: a page takes more than the other tools.
         width: shown.drawer ? `min(${shown.tool === 'artifacts' ? '600px' : '380px'}, calc(100% * ${shown.tool === 'artifacts' ? 1 : 0.92}))` : undefined,
@@ -228,7 +228,7 @@ export function Shell() {
             {/* Always the same element, so the session keeps its place, its scroll and the words in its box. */}
             <main
               ref={page}
-              className={cn('flex min-w-0 flex-col [anchor-name:--page]', ide ? cn('shrink-0 border-l border-border', !sizes.session && 'hidden!') : cn('flex-1', session && tool && !drawer && 'min-w-75!', max && 'hidden!'))}
+              className={cn('flex min-w-0 flex-col [anchor-name:--page]', ide ? cn('shrink-0 border-l border-border', !sizes.session && 'hidden!') : cn('flex-1', session && tool && !drawer && 'min-w-100!', max && 'hidden!'))}
               style={{ width: ide ? sessionWidth(room, sizes.width, sizes.files) : undefined, '--bar-slide': docked ? undefined : 'var(--panel-out)', '--bar-lead': docked || ide ? '0px' : lead, '--bar-trail': ide || (session && tool && !drawer) ? '0px' : trail } as CSSProperties}
             >
               {!session && <OfflineStrip />}

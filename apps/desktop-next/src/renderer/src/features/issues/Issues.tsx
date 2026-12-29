@@ -36,7 +36,7 @@ export function IssuesPage() {
             <li key={issue.id} className={pageRow}>
               <button type="button" disabled={!issue.url} title="Open in Linear" onClick={() => web.openUrl(issue.url)} className="flex min-w-0 flex-1 items-baseline gap-3 py-1.5 text-left text-sm">
                 <span className="min-w-18 shrink-0 text-faint tabular-nums">{issue.id}</span>
-                <span className="truncate font-medium text-foreground">{issue.title}</span>
+                <span title={issue.title} className="truncate font-medium text-foreground">{issue.title}</span>
               </button>
               {issue.state && <Badge>{issue.state}</Badge>}
               <Button size="sm" aria-label={`Start a session for ${issue.id}`} onClick={() => start(issue)}>
