@@ -7,6 +7,7 @@
 //
 //   node scripts/switch.mjs [<an earlier released package> <its version>] <the last one: .dmg, .exe or .tar.xz> <its version> [Electron's flags]
 //
+// SWITCH_CHANNEL: beta (the usual) or stable, as the person has it in the older app. A stable version may be on beta too.
 // First: node scripts/switch/pack.mjs. It installs a program and uses the real folders of whoever runs it, so only CI
 // may, or somebody who made a home for it: SWITCH_HOME=$HOME.
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
@@ -20,7 +21,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { ask, engine, madeFolders, startApp, until } from './packed.mjs'
 import { madeUpKey, signFile } from './release/statement.mjs'
 import { SYSTEMS } from './release/systems.mjs'
-import { FIRST, NEXT, redirect } from './switch/older.mjs'
+import { CHANNELS, redirect } from './switch/older.mjs'
 import { key as pressKey, namesSeen, picture, pictures, press, pressBox, settings, type, windowOf } from './switch/screen.mjs'
 
 const { platform, env } = process
@@ -34,7 +35,10 @@ const [released, OLD] = packages
 /** An earlier version comes first. */
 const steps = packages.length > 2
 const SITE = resolve('switched', 'site')
-const BETA = '/desktop-oss/beta'
+const CHANNEL = env.SWITCH_CHANNEL ?? 'beta'
+const { place: PLACE, feed: FEED, first: FIRST, next: NEXT } = CHANNELS[CHANNEL]
+/** What the pictures of this run are called. */
+const SHOT = CHANNEL === 'beta' && !OLD.includes('-') ? `${OLD}-on-beta` : OLD
 const { public: key, secret } = JSON.parse(readFileSync('switched/key.json', 'utf8'))
 const [GATEWAY, TOKEN] = ['http://127.0.0.1:47831', 'nexus-trial-key']
 
@@ -55,7 +59,7 @@ const proven = (what) => console.log(`✓ ${what}`)
 
 const me = { tenant: { id: 't_trial', slug: 'trial', name: 'Trial' }, user: { id: 'u_trial', name: 'Trial', email: 'trial@example.com' } }
 const ANSWERS = { '/v1/tenants/me': me, '/v1/auth/whoami': me, '/v1/orgs/settings': { agentSubscriptions: true }, '/v1/agents/sessions': { id: 'ags_trial' } }
-const at = (version) => join(SITE, 'desktop-oss', 'beta', version)
+const at = (version) => join(SITE, PLACE, version)
 const [ID, END] = SYSTEMS[mac ? `mac-${process.arch}` : windows ? 'windows' : 'linux']
 const LAST_FILE = `nexus-desktop-${LAST}-${END}`
 /** What the feed of today's app has under `next`, by name. Only the first is as the switch writes it. */
@@ -78,8 +82,8 @@ let ofLast = {}
 /** What is offered: nothing, one of NEXTS to the older app, `gone` when it was taken away, and `next` to this one. An
  *  earlier version is offered `last`, with the good one under `next`, which it must not see. */
 let offered
-/** `latest.json`, the feed of today's app. */
-const todays = () => JSON.stringify({ version: LAST, readsNext: true, notes: '', pub_date: '2026-12-28T00:00:00Z', channel: 'beta', commit: 'c', platforms: ofLast, ...(offered !== 'gone' && { next: { [ID]: NEXTS[offered] ?? NEXTS.good } }), downloads: {} })
+/** `latest.json`, the feed of today's app. The beta's has a beta, also for whoever is on a stable version that is newer. */
+const todays = () => JSON.stringify({ version: CHANNEL === 'beta' && !LAST.includes('-') ? '0.15.3-beta.9' : LAST, readsNext: true, notes: '', pub_date: '2026-12-28T00:00:00Z', channel: CHANNEL, commit: 'c', platforms: ofLast, ...(offered !== 'gone' && { next: { [ID]: NEXTS[offered] ?? NEXTS.good } }), downloads: {} })
 let feeds = 0
 let fetched = 0
 /** What happens to the next download of the older app: `cut` halfway, then perhaps `gone` from the feed, or `slow`, so that it needs longer than that app
@@ -93,13 +97,13 @@ createServer((request, response) => {
   asked.push(path)
   const send = (code, text) => response.writeHead(code, { 'content-type': 'application/json' }).end(text)
   if (ANSWERS[path] && request.headers.authorization === `Bearer ${TOKEN}`) return send(200, JSON.stringify(ANSWERS[path]))
-  const name = path.startsWith(`/feed${BETA}/`) && path.slice(`/feed${BETA}/`.length)
+  const name = path.startsWith(`/feed/${PLACE}/`) && path.slice(`/feed/${PLACE}/`.length)
   if (name === 'latest.json' && offered && offered !== 'next') {
     feeds++
     return send(200, todays())
   }
   // The feed of this app is in a folder of its own (electron-builder.release.cjs).
-  const file = name && (/^0\.0\.0-beta\.2\/latest[-a-z]*\.yml$/.test(name) ? offered === 'next' && join(at(NEXT), basename(name)) : /^\d+\.\d+\.\d+-beta\.\d+\/[^/]+$/.test(name) && join(SITE, 'desktop-oss', 'beta', name))
+  const file = name && (dirname(name) === FEED && /\/latest[-a-z]*\.yml$/.test(name) ? offered === 'next' && join(at(NEXT), basename(name)) : /^\d+\.\d+\.\d+(-beta\.\d+)?\/[^/]+$/.test(name) && join(SITE, PLACE, name))
   if (!file || !existsSync(file)) return send(404, '{"error":{"message":"not here"}}')
   const { size } = statSync(file)
   const [, from, to] = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? '') ?? []
@@ -159,7 +163,7 @@ async function publishLast() {
     macApp(last, join(folder, 'Nexus.app'))
     quiet('hdiutil', 'create', '-quiet', '-volname', 'Nexus', '-srcfolder', folder, '-format', 'UDZO', to)
   } else copyFileSync(last, to)
-  ofLast = { [ID]: { url: `${GATEWAY}/feed${BETA}/${LAST}/${LAST_FILE}`, signature: await signFile(secret, to, LAST, `timestamp:1\tfile:${LAST_FILE}\tversion:${LAST}`) } }
+  ofLast = { [ID]: { url: `${GATEWAY}/feed/${PLACE}/${LAST}/${LAST_FILE}`, signature: await signFile(secret, to, LAST, `timestamp:1\tfile:${LAST_FILE}\tversion:${LAST}`) } }
 }
 /** Installs it where a person has it. Returns the program. */
 function install() {
@@ -185,7 +189,7 @@ function install() {
 /** Someone is signed in, and past the first pages. */
 async function settle() {
   mkdirSync(was.own, { recursive: true })
-  writeFileSync(join(was.own, 'settings.json'), JSON.stringify({ gatewayUrl: GATEWAY, onboarding: { done: true }, updateChannel: 'beta', theme: 'dark' }))
+  writeFileSync(join(was.own, 'settings.json'), JSON.stringify({ gatewayUrl: GATEWAY, onboarding: { done: true }, ...(CHANNEL !== (OLD.includes('-') ? 'beta' : 'stable') && { updateChannel: CHANNEL }), theme: 'dark' }))
   if (platform === 'linux') {
     mkdirSync(join(config, 'xyz.nexus.desktop'), { recursive: true })
     return writeFileSync(join(config, 'xyz.nexus.desktop', 'vault.json'), JSON.stringify({ [GATEWAY]: TOKEN }), { mode: 0o600 })
@@ -267,7 +271,7 @@ async function begin(text, version = OLD) {
   await wait(1_500)
   if (!there()) pressBox(older.pid, 23, -27)
   await wait(1_500)
-  picture(`${OLD}-begin`)
+  picture(`${SHOT}-begin`)
 }
 async function endOlder() {
   if (older.exitCode !== null) return
@@ -345,17 +349,17 @@ try {
   }
   await openOlder(program)
   await wait(6_000)
-  picture(`${OLD}-1-open`)
+  picture(`${SHOT}-1-open`)
   await begin('say hello from before')
   await until('its answer', () => answers(was.data) === 1, { limit: 40_000 })
   proven(`${OLD}, as it was released, works, and has a session`)
-  picture(`${OLD}-2-session`)
+  picture(`${SHOT}-2-session`)
 
   if (steps) {
     await until(`the update to ${LAST}`, () => existsSync(join(was.updates, 'release.json')), { limit: 240_000 })
     if (asked.some((path) => path.includes(FIRST))) throw new Error('It saw the next app')
     await wait(4_000)
-    picture(`${OLD}-2-to-the-last`)
+    picture(`${SHOT}-2-to-the-last`)
     // It reads what the version before it wrote, as soon as it starts. Both are of one team, which made-up ones lack.
     if (mac) mayRead([resolve(program, '..', '..', '..'), join(tmpdir(), 'last', 'Nexus.app')])
     // It had the next app in its feed all along. The last version, which starts now, gets it below.
@@ -364,7 +368,7 @@ try {
     await until('its end', () => older.exitCode !== null || older.signalCode !== null, { limit: 60_000 })
     await until(`${LAST} in its place`, () => existsSync(program) && readFileSync(program).includes(LAST), { limit: 120_000 })
     await wait(10_000)
-    picture(`${OLD}-2-the-last`)
+    picture(`${SHOT}-2-the-last`)
     // It was started by the update. It goes on below, on the Mac as it is, elsewhere pointed to this computer first.
     if (windows) execFileSync('taskkill', ['/F', '/IM', `${PROGRAM}.exe`], { stdio: 'ignore' })
     else execFileSync('pkill', ['-9', '-f', program])
@@ -394,7 +398,7 @@ try {
       settings(older.pid)
       await wait(3_000)
     }
-    picture(`${OLD}-3-${index}-${what.split(' ')[0]}`)
+    picture(`${SHOT}-3-${index}-${what.split(' ')[0]}`)
     proven(`An app that is ${what} is not ${unread ? 'even asked for' : 'taken'}. The older one stays, and works on.`)
     await endOlder()
   }
@@ -406,7 +410,7 @@ try {
   await until('the next look at the feed', () => troubles.length === 1 && feeds > 1, { limit: 240_000 })
   await wait(5_000)
   if (!stayed() || asks !== 1) throw new Error(`It did not stay as it was after the offer was taken away: asked ${asks} times`)
-  picture(`${OLD}-3-gone`)
+  picture(`${SHOT}-3-gone`)
   proven('An offer that is taken away in the middle of the download leaves the older one as it is')
   await endOlder()
   const { id: projectId, scope } = rowsIn(was.data, 'select p.id, t.scope from projects p join threads t on t.project_id = p.id')[0]
@@ -436,14 +440,14 @@ try {
   pressKey(older.pid, 'Return')
   await until('the message that waits', () => rowsIn(was.data, USERS).some(({ text }) => text === 'and then this'), { limit: 15_000 })
   say(`an agent works, and a message waits (${JSON.stringify(rowsIn(was.data, "select name from sqlite_master where name = 'queued_turns'").length ? rowsIn(was.data, 'select * from queued_turns') : 'no list')})`)
-  picture(`${OLD}-4-ready`)
+  picture(`${SHOT}-4-ready`)
   const before = rowsIn(was.data, USERS)
 
   if (mac) mayRead([resolve(program, '..', '..', '..'), ...readdirSync('switched/apps').map((name) => resolve('switched/apps', name, 'Nexus.app'))])
   if (mac) say(`who may read: ${access()}`)
   press(older.pid, 66, 65)
   await wait(2_500)
-  picture(`${OLD}-5-asks`)
+  picture(`${SHOT}-5-asks`)
   if (older.exitCode !== null) throw new Error('It restarted without a question, with an agent at work')
   proven('With an agent at work it asks first')
   pressKey(older.pid, 'Tab')
@@ -454,12 +458,15 @@ try {
   proven(`${LAST} became ${FIRST} and started it by itself`)
   await until('its engine', () => existsSync(join(is.data, 'workbench.sqlite3')) && rowsIn(is.data, 'select 1 from schedules').length === 1, { limit: 60_000 })
   await wait(5_000)
-  picture(`${OLD}-6-new`)
+  picture(`${SHOT}-6-new`)
   if (starts(FIRST) !== 1) throw new Error('It started more than once')
   await endThis()
 
   await openThis(program, FIRST)
   proven('Still signed in, without a question')
+  const { prefs, channels } = await ask(page, 'app.desktop.state')
+  if (prefs.updates.channel !== CHANNEL || channels.length !== 2) throw new Error(`Its updates: ${JSON.stringify({ updates: prefs.updates, channels })}`)
+  proven(`It is on ${CHANNEL}, as before, and can change that`)
   const rows = await sessions()
   for (const title of new Set(before.map((row) => row.title))) if (!rows.some((row) => row.title === title)) throw new Error(`The session "${title}" is not there: ${JSON.stringify(rows)}`)
   await app.until('every word that was said', () => {
@@ -482,7 +489,7 @@ try {
     .until('the agent and the message that waited', async () => turns().filter(({ text }) => text === 'All done.').length >= 2 && !(await sessions()).some(({ busy }) => busy), 400_000)
     .catch(async (error) => Promise.reject(new Error(`${error.message} ${JSON.stringify(turns())} ${JSON.stringify(rowsIn(is.data, 'select * from queued_turns'))} ${JSON.stringify((await sessions()).map(({ title, busy, state }) => ({ title, busy, state })))}`)))
   proven('The agent goes on when the person says so, and the message that waited reached it')
-  await page.screenshot({ path: join(pictures, `${OLD}-7-again.png`) })
+  await page.screenshot({ path: join(pictures, `${SHOT}-7-again.png`) })
 
   offered = 'next'
   await ask(page, 'app.desktop.setPrefs', { updates: { automatic: false } })
@@ -496,13 +503,13 @@ try {
   void ask(page, 'app.desktop.restartToUpdate').catch(() => {})
   await until(`the start of ${NEXT}`, () => starts(NEXT) === 1, { limit: 180_000 })
   await wait(5_000)
-  picture(`${OLD}-8-next`)
+  picture(`${SHOT}-8-next`)
   await endThis()
   await openThis(program, NEXT)
   if ((await sessions()).length !== rows.length) throw new Error('A session is gone')
   await wait(2_000)
-  picture(`${OLD}-9-name`)
-  const names = await namesSeen({ pid: app.app.pid, program, shows: () => picture(`${OLD}-9-about`) })
+  picture(`${SHOT}-9-name`)
+  const names = await namesSeen({ pid: app.app.pid, program, version: NEXT, shows: () => picture(`${SHOT}-9-about`) })
   say(`its name: ${JSON.stringify(names)}`)
   const others = Object.entries(names).filter(([, name]) => !/^(.+ · )?Nexus$/.test(name ?? '') || /electron/i.test(name))
   if (others.length) throw new Error(`It is not called Nexus everywhere: ${JSON.stringify(names)}`)
@@ -510,7 +517,7 @@ try {
   proven(`${FIRST} updated itself to ${NEXT}, in the same place, and nothing was lost`)
 } catch (error) {
   process.exitCode = 1
-  picture(`${OLD}-fault`)
+  picture(`${SHOT}-fault`)
   const tail = (path) => (existsSync(path) ? readFileSync(path, 'utf8').slice(-4_000) : 'none')
   console.log(`✗ ${error.stack}\n\nThe older app said:\n${said.slice(-3_000)}\n\nThis app said:\n${app?.said().slice(-3_000)}\n\nIts log:\n${logged().slice(-4_000)}\n\nIts engine's log:\n${tail(join(is.data, 'service.log'))}\n\nAsked for:\n${asked.slice(-40).join('\n')}\n\nWho asks:\n${whoAsks()}\n\nThe keychain:\n${access()}`)
 }

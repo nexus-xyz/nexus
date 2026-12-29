@@ -5,9 +5,9 @@ export const STEPS = ['plan', 'github'] as const
 export type Step = (typeof STEPS)[number]
 export const NAMES: Record<Step, string> = { plan: 'Subscriptions', github: 'GitHub' }
 
-/** Which of them this person gets. Without an account their own git does what GitHub's step is for; in a browser there are
- *  no agents of a computer to sign in to. */
-export const stepsFor = ({ account, computer }: { account: boolean; computer: boolean }): Step[] => STEPS.filter((step) => (step === 'plan' ? computer : account))
+/** Which of them this person gets. Without an account their own git does what GitHub's step is for. `plans`: some plan can be
+ *  connected here, which in a browser is for the server to say. */
+export const stepsFor = ({ account, plans }: { account: boolean; plans: boolean }): Step[] => STEPS.filter((step) => (step === 'plan' ? plans : account))
 
 /** What to save when nothing is saved yet. Undefined: nothing. */
 export function firstRun(saved: DesktopPrefs['onboarding'], auth: AuthState, sawSignedOut: boolean): 'plan' | 'done' | undefined {

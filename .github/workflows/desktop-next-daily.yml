@@ -270,7 +270,7 @@ jobs:
       fail-fast: false
       matrix:
         # Empty: the one that ships now. In step with `old` below.
-        commit: ['', 23e98f01100eda32c3f6bcee7194146b0115803b, 295f519d91eddc3c82aaaee69f3854089f566c3a, d9155b9f40d1cf6c4d480e1d6a22679a11094680, a05dca41a52c8da1651e544cb7477b7623286055, 1d0a077fb7bfc8b563fd6fd8a362629cb99b7757]
+        commit: ['', d585a845bcd26113095a4b83062fd11daa491827, 23e98f01100eda32c3f6bcee7194146b0115803b, 295f519d91eddc3c82aaaee69f3854089f566c3a, d9155b9f40d1cf6c4d480e1d6a22679a11094680, a05dca41a52c8da1651e544cb7477b7623286055, 1d0a077fb7bfc8b563fd6fd8a362629cb99b7757]
     uses: ./.github/workflows/desktop-next-engine.yml
     with:
       commit: ${{ matrix.commit }}
@@ -287,7 +287,7 @@ jobs:
           - { system: mac-arm64, runner: macos-latest }
           - { system: windows-x64, runner: windows-latest }
         system: [linux-x64, mac-arm64, windows-x64]
-        old: [23e98f01100eda32c3f6bcee7194146b0115803b, 295f519d91eddc3c82aaaee69f3854089f566c3a, d9155b9f40d1cf6c4d480e1d6a22679a11094680, a05dca41a52c8da1651e544cb7477b7623286055, 1d0a077fb7bfc8b563fd6fd8a362629cb99b7757]
+        old: [d585a845bcd26113095a4b83062fd11daa491827, 23e98f01100eda32c3f6bcee7194146b0115803b, 295f519d91eddc3c82aaaee69f3854089f566c3a, d9155b9f40d1cf6c4d480e1d6a22679a11094680, a05dca41a52c8da1651e544cb7477b7623286055, 1d0a077fb7bfc8b563fd6fd8a362629cb99b7757]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     env:

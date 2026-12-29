@@ -4,35 +4,33 @@ import type { Choice } from '@shared/nexus-kit/protocol/types'
 import { modeWords, NEVER_ASKS, payWords } from '@/lib/agentWords'
 import { cn } from '@/lib/cn'
 import { plainError } from '@/lib/errorWords'
-import { navigate } from '@/models/navigation'
 import type { OverlayProps } from '@/models/registry'
-import { addSchedule, promptOf, updateSchedule, useSchedules } from '@/models/schedules'
+import { promptOf, updateSchedule, useSchedules } from '@/models/schedules'
 import { useLists } from '@/models/sessions'
 import { askStart } from '@/models/sessions/place'
 import { unanswered } from '@/services/unanswered'
 import { Button, Checkbox, Chevron, Collapse, FieldLabel, Input, Segmented, Select, Sheet, Skeleton, Textarea } from '@/ui'
-import { type Draft, draftOf, emptyDraft, requestOf, type Unit } from './draft'
+import { type Draft, draftOf, requestOf, type Unit } from './draft'
 import { DAYS, OVERLAPS } from './words'
 
-/** Makes a schedule, or changes one. */
-export function ScheduleForm({ schedule: id, project, close }: OverlayProps<'schedule'>) {
+/** Changes a schedule. A new one is made by talking (features/home, NewSchedule), and all of it can be changed here. */
+export function ScheduleForm({ schedule: id, close }: OverlayProps<'schedule'>) {
   const schedule = useSchedules((s) => s.list.find((one) => one.id === id))
   const projects = useLists((s) => s.projects)
   const local = projects.filter(({ server }) => server === 'local')
-  const prompt = useQuery({ queryKey: ['schedule', id, 'edit'], queryFn: () => promptOf(id!), enabled: !!id, staleTime: 0, gcTime: 0 })
-  if (id && (!schedule || prompt.data === undefined))
+  const prompt = useQuery({ queryKey: ['schedule', id, 'edit'], queryFn: () => promptOf(id), staleTime: 0, gcTime: 0 })
+  if (!schedule || prompt.data === undefined)
     return (
       <Sheet open onOpenChange={(open) => !open && close()} title="Edit schedule">
         {prompt.isError || !schedule ? <p className="text-sm text-destructive">{schedule ? prompt.error?.message : 'This schedule was deleted.'}</p> : <Skeleton width="60%" />}
       </Sheet>
     )
-  const start = schedule ? draftOf(schedule, prompt.data!) : emptyDraft(project ?? local[0]?.id ?? '')
-  return <Fields start={start} id={id} projects={local.map(({ id, name }) => ({ value: id, label: name }))} close={close} />
+  return <Fields start={draftOf(schedule, prompt.data)} id={id} projects={local.map(({ id, name }) => ({ value: id, label: name }))} close={close} />
 }
 
 const USUAL = '-'
 
-function Fields({ start, id, projects, close }: { start: Draft; id?: string; projects: { value: string; label: string }[]; close(): void }) {
+function Fields({ start, id, projects, close }: { start: Draft; id: string; projects: { value: string; label: string }[]; close(): void }) {
   const [draft, setDraft] = useState(start)
   const [more, setMore] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -60,11 +58,7 @@ function Fields({ start, id, projects, close }: { start: Draft; id?: string; pro
     if (typeof request === 'string') return setError(request)
     setSaving(true)
     try {
-      if (id) await updateSchedule(id, request)
-      else {
-        const made = await addSchedule({ ...request, repo: request.repo || undefined })
-        navigate('settings', { section: 'schedules', row: made.id })
-      }
+      await updateSchedule(id, request)
       close()
     } catch (failure) {
       setError(unanswered(failure) ? 'No reply from Nexus yet, so it may have been saved. Check the list before you save it again.' : plainError(failure instanceof Error ? failure.message : String(failure)).words)
@@ -75,7 +69,7 @@ function Fields({ start, id, projects, close }: { start: Draft; id?: string; pro
     <Sheet
       open
       onOpenChange={(open) => !open && !saving && close()}
-      title={id ? 'Edit schedule' : 'New schedule'}
+      title="Edit schedule"
       footer={
         <>
           {error && (
@@ -86,8 +80,8 @@ function Fields({ start, id, projects, close }: { start: Draft; id?: string; pro
           <Button disabled={saving} onClick={close}>
             Cancel
           </Button>
-          <Button variant="primary" loading={saving} disabled={!first && !id} onClick={() => void submit()}>
-            {id ? 'Save' : 'Add schedule'}
+          <Button variant="primary" loading={saving} onClick={() => void submit()}>
+            Save
           </Button>
         </>
       }

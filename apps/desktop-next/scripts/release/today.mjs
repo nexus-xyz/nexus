@@ -7,6 +7,7 @@
 // It writes `next.json` into the folder: those entries, kept beside the files. No app hears of them before
 // `bucket.mjs offer` puts them, or some of them, into `latest.json`.
 // Nothing here is from npm.
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -30,7 +31,10 @@ export function writeNext(folder, version, base) {
   const made = {}
   for (const [key, end, minimumSystem] of Object.values(SYSTEMS)) {
     const file = `nexus-desktop-${version}-${end}`
-    if (existsSync(join(folder, file))) made[key] = { version, url: `${base}/${file}`, signature: signatureOf(folder, file, version, key), minimumSystem }
+    if (!existsSync(join(folder, file))) continue
+    const bytes = readFileSync(join(folder, file))
+    // The hash and the size are for whoever has no app yet: nexus.inc/download and the install scripts, as in `downloads`.
+    made[key] = { version, url: `${base}/${file}`, signature: signatureOf(folder, file, version, key), minimumSystem, sha256: createHash('sha256').update(bytes).digest('hex'), size: bytes.length }
   }
   if (!Object.keys(made).length) throw new Error(`No file for today's app in ${folder}`)
   writeFileSync(join(folder, 'next.json'), `${JSON.stringify(made, null, 2)}\n`)

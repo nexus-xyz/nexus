@@ -4,7 +4,7 @@ import { scopedStore } from '@/models/scope'
 
 // The Channels tab reopens the conversation last on screen, and Work gives back the session or page it covered.
 export const CONVERSATION_ROUTES = ['channel', 'channels'] as const
-export const WORK_ROUTES = ['home', 'project', 'session', 'pull'] as const
+export const WORK_ROUTES = ['home', 'new-schedule', 'project', 'session', 'pull'] as const
 
 const useLast = scopedStore<{ channel?: Route; work?: Route }>(() => ({}))
 
