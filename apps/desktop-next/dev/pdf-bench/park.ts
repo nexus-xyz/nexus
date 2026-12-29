@@ -11,6 +11,7 @@ import { targetSpot, delta, footprint, passes } from './parkData'
 
 const REST_MS = 2000
 const PARK_MS = 8000
+const IN_PLACE_MS = 18_000
 /** Longer than any exit seen here. */
 const EXIT_MS = 40_000
 const painted = 'new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))'
@@ -69,6 +70,25 @@ export async function runPark(win: BrowserWindow, base: string, job: Job) {
   await run(painted)
   await sleep(REST_MS)
   const blank = sample()
+  if (job.inPlace) {
+    await win.loadURL(`${base}?job=${encodeURIComponent(JSON.stringify(job))}`)
+    const spot = targetSpot(await run('window.ready'))
+    if (job.fling) await run('readThrough()')
+    await sleep(REST_MS)
+    const live = sample()
+    await run('rest()')
+    // As long as the other design waits for its process to end.
+    await sleep(IN_PLACE_MS)
+    const parked = sample()
+    const wakeMs = await run('wake()')
+    await run('end()')
+    await sleep(IN_PLACE_MS)
+    const closed = sample()
+    return {
+      blank, live, parked, closed, ratio, spot, wakeMs, parkedMB: delta(blank.readerMB, parked.readerMB),
+      liveMB: delta(blank.readerMB, live.readerMB), closedMB: delta(blank.readerMB, closed.readerMB),
+    }
+  }
   const host = await open()
   const pid = host.osProcessId
   if (job.fling) await host.executeJavaScript('readThrough()')

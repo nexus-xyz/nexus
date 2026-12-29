@@ -3,6 +3,8 @@ export interface Job {
   resume?: { page: number; down: number }
   /** `park`: read the whole book first, and come back. */
   fling?: boolean
+  /** `park`: rest in the page itself: the book closes and its picture stays. Without it, the reader is a process of its own. */
+  inPlace?: boolean
   canvasControl?: boolean
   timeout?: number
   path: string

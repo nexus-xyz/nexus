@@ -1,4 +1,6 @@
 [
   {"kind": "park", "path": "PDF_SAMPLE"},
-  {"kind": "park", "path": "PDF_SAMPLE", "fling": true}
+  {"kind": "park", "path": "PDF_SAMPLE", "fling": true},
+  {"kind": "park", "path": "PDF_SAMPLE", "inPlace": true},
+  {"kind": "park", "path": "PDF_SAMPLE", "inPlace": true, "fling": true}
 ]

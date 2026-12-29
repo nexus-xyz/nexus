@@ -201,18 +201,11 @@ export async function runBook(job: Job, metrics: () => Promise<{ mainHeap: numbe
   }
 }
 
-// Both hosts use the same Book and the same light, fit-width reading.
+// The reader that the parking job parks, in a frame or in the page itself.
 export async function openHost(path: string, resume: Job['resume']) {
-  const source = new PdfSource(await prefetchPdfSource('bench', path))
-  performance.mark('host-bytes')
   const pane = document.querySelector<HTMLDivElement>('#pane')!
-  pane.replaceChildren()
-  pane.dataset.paper = 'light'
-  pane.style.setProperty('--color-page', 'white')
-  const book = new Book(pane, source, readingOf({ spot: resume }))
-  void book.opened.then(() => performance.mark('host-opened'))
-  void firstPixels(book, 0).then(() => performance.mark('host-pixels'))
   const target = resume ?? { page: 30, down: 0 }
+  let book: Book
   async function painted(page: number) {
     for (;;) {
       await frame()
@@ -222,36 +215,80 @@ export async function openHost(path: string, resume: Job['resume']) {
       if (box && box.bottom > 0 && box.top < pane.clientHeight && book.state.spot.page === page) return
     }
   }
+  async function open(spot: Job['resume']) {
+    const source = new PdfSource(await prefetchPdfSource('bench', path))
+    performance.mark('host-bytes')
+    pane.replaceChildren()
+    pane.dataset.paper = 'light'
+    pane.style.setProperty('--color-page', 'white')
+    book = new Book(pane, source, readingOf({ spot }))
+    void book.opened.then(() => performance.mark('host-opened'))
+    void firstPixels(book, 0).then(() => performance.mark('host-pixels'))
+  }
+  function picture() {
+    const image = new OffscreenCanvas(pane.clientWidth * devicePixelRatio, pane.clientHeight * devicePixelRatio)
+    const ctx = image.getContext('2d')!
+    ctx.scale(devicePixelRatio, devicePixelRatio)
+    ctx.fillStyle = getComputedStyle(document.body).backgroundColor
+    ctx.fillRect(0, 0, pane.clientWidth, pane.clientHeight)
+    for (const canvas of pane.querySelectorAll<HTMLCanvasElement>('.page canvas[data-themed]')) {
+      const box = canvas.getBoundingClientRect()
+      if (box.bottom > 0 && box.top < pane.clientHeight) ctx.drawImage(canvas, box.left, box.top, box.width, box.height)
+    }
+    return image.transferToImageBitmap()
+  }
+  await open(resume)
   if (!resume) {
     await painted(1)
-    book.jump(target)
+    book!.jump(target)
   }
   await painted(target.page)
   performance.mark('host-target')
+  let still: HTMLCanvasElement | undefined
+  let spot = book!.state.spot
   Object.assign(window, {
     steps: () => Object.fromEntries(performance.getEntriesByType('mark').filter(({ name }) => name.startsWith('host-')).map(({ name, startTime }) => [name.slice(5), Math.round(startTime)])),
     currentSpot: () => book.state.spot,
     snapshot() {
-      const image = new OffscreenCanvas(pane.clientWidth * devicePixelRatio, pane.clientHeight * devicePixelRatio)
-      const ctx = image.getContext('2d')!
-      ctx.scale(devicePixelRatio, devicePixelRatio)
-      ctx.fillStyle = getComputedStyle(document.body).backgroundColor
-      ctx.fillRect(0, 0, pane.clientWidth, pane.clientHeight)
-      for (const canvas of pane.querySelectorAll<HTMLCanvasElement>('.page canvas[data-themed]')) {
-        const box = canvas.getBoundingClientRect()
-        if (box.bottom > 0 && box.top < pane.clientHeight) ctx.drawImage(canvas, box.left, box.top, box.width, box.height)
-      }
-      const bitmap = image.transferToImageBitmap()
+      const bitmap = picture()
       parent.postMessage(bitmap, new URL(document.referrer).origin, [bitmap])
     },
-  })
-  Object.assign(window, {
     async readThrough() {
       await fling(book)
       book.jump(target)
       await painted(target.page)
       return true
     },
+    // The same in the page itself.
+    async rest() {
+      const bitmap = picture()
+      still = document.createElement('canvas')
+      still.width = bitmap.width
+      still.height = bitmap.height
+      still.style.cssText = `position:absolute;left:0;top:0;width:${pane.clientWidth}px;height:${pane.clientHeight}px`
+      still.getContext('bitmaprenderer')!.transferFromImageBitmap(bitmap)
+      document.body.append(still)
+      spot = book.state.spot
+      book.close()
+      pane.replaceChildren()
+      await frame()
+      return true
+    },
+    async wake() {
+      const start = now()
+      await open(spot)
+      await painted(spot.page)
+      still!.style.visibility = 'hidden'
+      await frame()
+      await frame()
+      return now() - start
+    },
+    end() {
+      still?.remove()
+      still = undefined
+      book.close()
+      pane.replaceChildren()
+    },
   })
-  return book.state.spot
+  return spot
 }
