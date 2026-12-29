@@ -1,10 +1,10 @@
 import { type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { sendingOf, useMachine } from '@/features/cloud-machines'
 import type { Decision } from '@shared/nexus-kit/protocol/types'
 import { type Answer, answerPrompt } from '@/models/sessions/answers'
 import type { Prompt } from '@/models/sessions'
 import { AgentMark, Button, Input } from '@/ui'
 import { mayAllow, mayClick, type Shown, show, typing } from '../approval'
+import { useSending } from '../sending'
 
 export interface CardProps {
   session: string
@@ -52,9 +52,6 @@ export function Card({ title, agent, place, note, error, more = 0, children, foo
     </section>
   )
 }
-
-/** The words of an answer on its way: no time limit ends it, as a cloud machine that sleeps wakes for it first. */
-export const useSending = (session: string) => sendingOf(useMachine(session))
 
 /** One answer goes out, whatever is pressed next. A failed one says why, and can be tried again. */
 export function useAnswer(session: string, request: string) {
