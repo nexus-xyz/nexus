@@ -1221,9 +1221,7 @@ fn run_again(
     path: &str,
     secrets: &dyn Fn() -> Result<Secrets, String>,
 ) -> Result<(), String> {
-    // Taken first, on the disk too: a script that stops the host does not run a third time, and one that filled the
-    // disk does not run again.
-    let began = setup.take_began();
+    let began = setup.began();
     if !clone::setup_cut_off(dest, home) || began.is_empty() {
         return Err(behind::CUT_OFF.into());
     }
@@ -1233,7 +1231,10 @@ fn run_again(
     install_script(dest, &script)?;
     let mut report = clone::RunReport::default();
     let others = setup.sibling_folders();
-    let ran = clone::setup_again(dest, &others, name, home, path, &secrets, &began, &mut report);
+    // On the disk before the script begins: one that stops the host does not run a third time, and one that filled the
+    // disk does not run again. Not sooner: a host that stops while it prepares the run still owes it.
+    let begins = || setup.begins_again();
+    let ran = clone::setup_again(dest, &others, name, home, path, &secrets, &began, &begins, &mut report);
     setup.reported(report);
     ran.unwrap_or_else(|| Err(behind::CUT_OFF.into()))
 }
