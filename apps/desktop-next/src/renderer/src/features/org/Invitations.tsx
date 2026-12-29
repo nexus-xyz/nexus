@@ -3,6 +3,7 @@ import { X } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { confirm, Note, Row, Section, Status } from '@/features/settings'
 import { useAccess } from '@/models/access'
+import { useBills } from '@/models/billing'
 import { navigate } from '@/models/navigation'
 import { failed, notify } from '@/models/notices'
 import { call } from '@/services/platform'
@@ -31,7 +32,7 @@ function useInviting() {
   const [report, setReport] = useState<Report>()
   const [sending, setSending] = useState<readonly string[]>()
   const pressed = useRef(false)
-  const canBill = access.can('org.billing')
+  const canBill = useBills()
 
   const finish = async (done: InviteAnswer, role: string) => {
     if (done.unsure) setReport({ error: `${done.unsure} Some invitations may have been sent. Look at the pending invitations before you send again.` })
