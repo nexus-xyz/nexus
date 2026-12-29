@@ -7,12 +7,13 @@ import subprocess
 import time
 import traceback
 
+import electron
 import host
 import resolve
 import slots
 import stamp
-from common import (APP, LAST, LOGS, TICKETS, WORKTREE, Fail, config, git, locked, now, read_includes, read_json,
-                    remote, requested, run, same_target, write_includes, write_json)
+from common import (APP, LAST, LOGS, TICKETS, WORKTREE, Fail, app_kind, config, git, locked, now, read_includes,
+                    read_json, remote, requested, run, same_target, write_includes, write_json)
 
 BASE = "refs/gpui-dev/main"
 MAX_BUILDS = 8
@@ -78,14 +79,16 @@ def ensure_worktree(cfg):
 def build(cfg, profile, cands):
     """Fills `cands` as it learns, so a failed build still reports each include."""
     ensure_worktree(cfg)
+    kind = app_kind(cfg)
     items = read_includes()
-    log(f"{len(items)} includes")
+    log(f"{len(items)} includes, app {kind}")
     cands.extend(resolve.candidates(items))
     resolve.fetch(cands)
     resolve.pin_shas(cands)
     main_sha = git("rev-parse", BASE)
     reset()
-    paths = stamp.build_paths(stamp.metadata(WORKTREE), WORKTREE)
+    meta = stamp.metadata(WORKTREE)
+    paths = stamp.electron_paths(meta, WORKTREE) if kind == "electron" else stamp.build_paths(meta, WORKTREE)
     for c in cands:
         if "state" in c:
             continue
@@ -117,14 +120,19 @@ def build(cfg, profile, cands):
     for c in active:
         c.setdefault("state", "in")
     head = git("rev-parse", "HEAD")
-    host_info, host_file = build_host()
-    log("packaging")
-    stage = package(profile)
+    if kind == "electron":
+        # The Electron app ships no host for servers and cloud machines, so the builder makes none.
+        host_info, host_file = {"state": "none", "reason": "the Electron build has no host for servers"}, None
+        stage = electron.stage()
+    else:
+        host_info, host_file = build_host()
+        log("packaging")
+        stage = package(profile)
     if host_file:
         host.place(stage, host_file)
     previous = read_json(LAST) or {}
     manifest = {
-        "built_at": now(), "main_sha": main_sha, "head_sha": head, "profile": profile, "stamp": svc,
+        "built_at": now(), "app": kind, "main_sha": main_sha, "head_sha": head, "profile": profile, "stamp": svc,
         "service_changed": bool(previous.get("stamp")) and previous.get("stamp") != svc,
         "host": host_info, "includes": [public(c) for c in cands],
     }
@@ -216,7 +224,12 @@ def conflict_reason(c, merged):
 def attempt(cfg, active, profile):
     """Merge `active` onto main and build. Returns (stamp, True) or (stamp, the error's last lines)."""
     merge_all(active, record=False)
-    svc, _paths = stamp.service_stamp(WORKTREE, stamp.metadata(WORKTREE), cfg.get("service_salt", ""))
+    meta, salt = stamp.metadata(WORKTREE), cfg.get("service_salt", "")
+    if app_kind(cfg) == "electron":
+        svc = stamp.engine_stamp(WORKTREE, meta, salt)
+        log(f"building {len(active)} includes, Electron, profile {profile}, engine {svc}")
+        return svc, electron.build(profile, cargo(), log)
+    svc, _paths = stamp.service_stamp(WORKTREE, meta, salt)
     log(f"building {len(active)} includes, profile {profile}, service {svc}")
     return svc, cargo_build(profile, svc)
 

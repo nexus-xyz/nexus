@@ -19,7 +19,13 @@ export function StatusMark({ mark, className }: { mark: Status; className?: stri
           ) : (
             <Round>{shapes[mark]}</Round>
           )}
-          {(mark === 'backgroundUnread' || mark === 'scheduledUnread') && (
+          {mark === 'backgroundUnread' && (
+            <Round className="absolute inset-0">
+              {/* Something new, in the middle of what goes on: a dot on the ring would stand in the orbit's way and cut the ring. */}
+              <circle cx="5" cy="5" r="1.75" className="fill-info" stroke="none" />
+            </Round>
+          )}
+          {mark === 'scheduledUnread' && (
             <Round className="absolute inset-0">
               {/* Something new, beside what it does. */}
               <circle cx="8.5" cy="1.5" r="2.25" className="fill-info stroke-sidebar" strokeWidth="1" />

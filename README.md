@@ -12,7 +12,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero-dark.png">
-    <img src="docs/assets/readme/hero-light.png" width="830" alt="The Nexus desktop app: the sidebar with sessions grouped by project, a Claude Code session that fixed a flaky checkout test, and the workbench showing the uncommitted changes.">
+    <img src="docs/assets/readme/hero-light.png" width="830" alt="The Nexus desktop app: the sidebar with sessions grouped by project, a Claude Code session that fixed a flaky checkout test, and the side pane with the changes.">
   </picture>
 </p>
 
@@ -37,8 +37,8 @@ Mistral Vibe runs on your computer only.
 Every session gets a workbench with a browser, a terminal, files and changes.
 You can follow and answer synced sessions from your phone.
 
-This repository holds the native desktop app for macOS, Linux and Windows, the `nexus` command line, and the phone app.
-The desktop app draws its interface on the GPU with [GPUI](https://www.gpui.rs), the UI framework behind the Zed editor.
+This repository holds the desktop app for macOS, Linux and Windows, the `nexus` command line, and the phone app.
+The desktop app is built with Electron. Its sessions run in a separate Rust service, so they go on when a window closes.
 
 <!--
   Demo video goes here: a short GIF or MP4 of one session from prompt to merged pull request.
@@ -88,24 +88,36 @@ Point it at another Gateway with the `NEXUS_URL` environment variable.
 <table>
 <tr>
 <td width="50%" valign="top">
-  <img src="docs/assets/readme/agents.png" width="100%" alt="The model picker: Auto or a specific agent and model, who pays for the session, the reasoning level and the permissions.">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/agents-dark.png">
+    <img src="docs/assets/readme/agents-light.png" width="100%" alt="The model picker: your Claude and ChatGPT accounts, the models of the chosen one, and how hard it thinks.">
+  </picture>
   <h3>Every agent, one place</h3>
   <p>Run Claude Code, Codex, Grok, OpenCode, Antigravity, Muse Code and Mistral Vibe in parallel sessions. Pick the agent and model per session. Pay with your own plan or your team's budget, where the agent supports it.</p>
 </td>
 <td width="50%" valign="top">
-  <img src="docs/assets/readme/workbench.png" width="100%" alt="The Changes tab of the workbench, showing the uncommitted diff of a test fix.">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/workbench-dark.png">
+    <img src="docs/assets/readme/workbench-light.png" width="100%" alt="The Changes tab beside a session, with the diff of each file.">
+  </picture>
   <h3>A workbench beside every session</h3>
   <p>Check the agent's work without leaving the conversation: a browser, terminals, files and changes, and the session's GitHub pull request with its checks, reviews and review threads.</p>
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
-  <img src="docs/assets/readme/sessions.png" width="100%" alt="The sidebar with projects, each listing its sessions, and the team budget left for this month.">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/sessions-dark.png">
+    <img src="docs/assets/readme/sessions-light.png" width="100%" alt="The sidebar with bots, and with projects that each list their sessions.">
+  </picture>
   <h3>Sessions grouped by project</h3>
   <p>Every session lives under its project, so you can see at a glance what each agent is working on and pick up where you left off.</p>
 </td>
 <td width="50%" valign="top">
-  <img src="docs/assets/readme/anywhere.png" width="100%" alt="The menu that picks where a session runs: this computer or a cloud machine.">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/anywhere-dark.png">
+    <img src="docs/assets/readme/anywhere-light.png" width="100%" alt="The menu that picks where a session runs: this computer, a cloud machine, a new worktree or the project folder.">
+  </picture>
   <h3>On your computer or in the cloud</h3>
   <p>Run a session on this computer, with your files and tools, or on a cloud machine that keeps working when your laptop sleeps.</p>
 </td>
@@ -123,16 +135,17 @@ Point it at another Gateway with the `NEXUS_URL` environment variable.
 
 ## How it works
 
-The app is one Rust crate that draws its windows with GPUI. A root `Workspace` view holds the sidebar, the main area,
-the side pane and the overlays. Calls to the Gateway go through `nexus-client`. Coding sessions, the workbench and
-the shared host service live in the `nexus-workbench`, `nexus-host` and `nexus-remote` crates. Embedded web pages run
-in CEF, in a separate web host process, so a page crash does not stop the app. [ARCHITECTURE.md](ARCHITECTURE.md)
-maps the repository, and the [contributor guide](docs/guides/contributing.md) says where code goes.
+The desktop app is in `apps/desktop-next`. Its page is a React app that also runs in a browser.
+Sessions on your computer run in `nexus-host`, a Rust service that goes on when the window closes.
+The app and the service speak one protocol, and cloud machines run the same service.
+Session logic is in the `nexus-workbench` crate. Calls to the Gateway from Rust go through `nexus-client`.
+[ARCHITECTURE.md](ARCHITECTURE.md) maps the repository.
+The app's own [guide](apps/desktop-next/docs/ARCHITECTURE.md) says how it is built.
 
 | Path | What it is |
 | --- | --- |
-| `apps/desktop` | Nexus Desktop. |
-| `apps/desktop-next` | The next Nexus Desktop, on Electron. Its [README](apps/desktop-next/README.md) says how to run it. |
+| `apps/desktop-next` | Nexus Desktop, on Electron. Its [README](apps/desktop-next/README.md) says how to run it. |
+| `apps/desktop` | The desktop app before it, on GPUI. It updates to the Electron app. |
 | `apps/cli` | The `nexus` CLI. See [The `nexus` CLI](#the-nexus-cli). |
 | `apps/mobile` | The phone app. See [The mobile app](#the-mobile-app). |
 | `packages/kit` | `@nexus/kit`, the TypeScript kit the phone app uses. |
@@ -140,6 +153,9 @@ maps the repository, and the [contributor guide](docs/guides/contributing.md) sa
 | `vendor/` | Patched copies of GPUI's crates, `global-hotkey` and `alacritty_terminal`. See [vendor/README.md](vendor/README.md). |
 
 ## Build from source
+
+To run the desktop app, follow [its start guide](apps/desktop-next/docs/START.md). It needs Node, and no Rust.
+The rest of this section builds the GPUI app that came before it.
 
 You need Rust 1.100, installed with [rustup](https://rustup.rs). `rust-toolchain.toml` pins it, so rustup installs it
 the first time you run `cargo` in the repository.

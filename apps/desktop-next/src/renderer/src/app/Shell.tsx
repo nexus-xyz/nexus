@@ -106,6 +106,7 @@ export function Shell() {
   }, [docked, stays, ide])
 
   // The pane comes in and goes as one panel, and the page goes with it: its text from its old left edge to the new one.
+  // One that took the window leaves the same way, over the page that comes back under it.
   // Only a press does it: another session has its own pane, there or not. A website is a view of its own that main lays
   // over the page: it does not slide.
   const pane = useRef<HTMLDivElement>(null)
@@ -116,7 +117,7 @@ export function Shell() {
   const [leaving, setLeaving] = useState<typeof now>()
   if (had.session !== session || had.tool !== tool || had.max !== max || had.drawer !== drawer) {
     setHad(now)
-    setLeaving(had.tool && !tool && had.session === session && !had.max && had.tool !== 'browser' ? had : undefined)
+    setLeaving(had.tool && !tool && had.session === session && had.tool !== 'browser' ? had : undefined)
   }
   const shown = session && tool ? now : leaving
   const last = useRef({ session, open: !!tool, max })
@@ -129,7 +130,7 @@ export function Shell() {
     last.current = { session, open: !!tool, max }
     const far = comeBack.current?.()
     comeBack.current = undefined
-    if (before.session !== session || before.open === !!tool || max || before.max) return
+    if (before.session !== session || before.open === !!tool || max) return
     // Beside the editor no text has to find its line again.
     if (ide || large) return void (tool || requestAnimationFrame(() => setLeaving(undefined)))
     const width = pane.current?.offsetWidth ?? 0
@@ -165,11 +166,11 @@ export function Shell() {
       ref={pane}
       inert={!tool}
       aria-hidden={!tool || undefined}
-      className={cn(shown.drawer ? 'absolute inset-y-0 right-0 z-20 flex bg-cover shadow-pop' : cn('z-1 flex min-w-75 shrink', tool ? 'relative' : 'absolute inset-y-0 right-0'), max && 'min-w-0 flex-1')}
+      className={cn(shown.drawer ? 'absolute inset-y-0 right-0 z-20 flex bg-cover shadow-pop' : cn('z-1 flex min-w-75 shrink', tool ? 'relative' : 'absolute inset-y-0 right-0'), shown.max && 'min-w-0 flex-1', !tool && shown.max && 'w-full bg-sheet')}
       style={{
         // GPUI's drawer sizes: a page takes more than the other tools.
         width: shown.drawer ? `min(${shown.tool === 'artifacts' ? '600px' : '380px'}, calc(100% * ${shown.tool === 'artifacts' ? 1 : 0.92}))` : undefined,
-        '--bar-lead': max && !docked && !ide ? lead : '0px',
+        '--bar-lead': shown.max && !docked && !ide ? lead : '0px',
         '--bar-trail': ide ? '0px' : trail,
       } as CSSProperties}
     >

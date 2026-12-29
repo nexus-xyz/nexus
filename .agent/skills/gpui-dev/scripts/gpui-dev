@@ -1,6 +1,7 @@
 #!/usr/bin/env -S python3 -I
-"""gpui-dev: the dev build of Nexus Desktop (GPUI). main plus an include list, built and installed so the
-"Nexus (dev)" launcher opens the newest green build. See .agent/skills/gpui-dev/SKILL.md."""
+"""gpui-dev: the dev build of Nexus Desktop: the Electron app, or the GPUI app with `install --app gpui`. main plus an
+include list, built and installed so the "Nexus (dev)" launcher opens the newest green build.
+See .agent/skills/gpui-dev/SKILL.md."""
 import argparse
 import json
 import os
@@ -17,9 +18,10 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 import builder  # noqa: E402
 import slots  # noqa: E402
-from common import (CONFIG, CURRENT, INCLUDES, LAST, LOGS, OLD_WORKTREES, RESOLVE, STATE, TICKETS,  # noqa: E402
-                    WIP_PREFIX, Fail, builder_running, git, locked, next_ticket, now, parse_ref, pick_remote,
-                    read_includes, read_json, requested, run, same_target, write_includes, write_json)
+from common import (APPS, CONFIG, CURRENT, DEFAULT_APP, INCLUDES, LAST, LOGS, OLD_WORKTREES,  # noqa: E402
+                    RESOLVE, STATE, TICKETS, WIP_PREFIX, Fail, app_kind, builder_running, git, locked, next_ticket,
+                    now, parse_ref, pick_remote, read_includes, read_json, requested, run, same_target,
+                    write_includes, write_json)
 
 _SETTINGS_HOME = (os.path.expanduser("~/Library/Application Support") if slots.MAC
                   else os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"))
@@ -32,6 +34,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("install", help="first run: config, launcher, `gpui-dev` on PATH")
     p.add_argument("--profile", choices=["release", "fast", "dist"])
+    p.add_argument("--app", choices=APPS, help="the app the dev build is (default: electron, or the one installed)")
     p = sub.add_parser("include", help="add includes and ask for a build")
     p.add_argument("refs", nargs="+", help=". | pr:<n> | <n> | branch:<name> | search:<query> | wip:<name>")
     p.add_argument("--wip", action="store_true", help="with `.`: include the worktree's uncommitted changes too")
@@ -71,10 +74,13 @@ def cmd_install(a):
             if not got:
                 raise Fail("a build is running: run `gpui-dev wait`, then install again")
             leave(cfg["repo"])
+    was = app_kind(cfg) if cfg.get("repo") else None
     cfg.update(repo=repo, remote=pick_remote(run(["git", "remote"], cwd=repo).split()), installed=now())
     cfg.setdefault("profile", "release")
     if a.profile:
         cfg["profile"] = a.profile
+    cfg["app"] = a.app or cfg.get("app") or DEFAULT_APP
+    kind = cfg["app"]
     write_json(CONFIG, cfg)
     script = os.path.realpath(__file__)
     bindir = os.path.expanduser("~/.local/bin")
@@ -83,15 +89,20 @@ def cmd_install(a):
     if os.path.lexists(link):
         os.remove(link)
     os.symlink(script, link)
-    entry = slots.write_launcher(repo)
+    entry = slots.write_launcher(repo, kind)
     if shutil.which("update-desktop-database"):
         subprocess.run(["update-desktop-database", os.path.dirname(entry)], capture_output=True)
-    print(f"config    {CONFIG} (repo {repo}, remote {cfg['remote']}, profile {cfg['profile']})")
+    print(f"config    {CONFIG} (repo {repo}, remote {cfg['remote']}, profile {cfg['profile']}, app {kind})")
     print(f"command   {link}")
     print(f"launcher  {entry}: \"Nexus (dev)\", opens {CURRENT}")
     if bindir not in os.environ.get("PATH", "").split(os.pathsep):
         print(f"\n{bindir} is not on your PATH: add it to your shell's profile to run `gpui-dev` by name.")
-    if not keep_agents_running():
+    if was and was != kind:
+        print(f"\nThe dev build was the {was} app. Run `gpui-dev build`: the launcher opens the {kind} app after it.")
+    if kind == "electron":
+        print("\nThe Electron dev build takes the GPUI app's sign-in, settings and sessions on its first start, and\n"
+              "ends that app's background service first. Open it when no agent of the GPUI app is at work.")
+    elif not keep_agents_running():
         print("\nTurn on Settings > App > \"Keep agents running when Nexus quits\" in Nexus, then restart it once.\n"
               "With it on, reopening the window keeps your agents running when a build changes only the UI.")
     print("\nNext: `gpui-dev include <ref>` (for your open PRs: `gpui-dev include \"search:author:@me\"`).")
@@ -234,7 +245,8 @@ def report(ticket, last):
     if not last.get("ok"):
         print(f"build failed: {last.get('error')}\nlog: {last.get('log')}")
         return 1
-    print(f"build {last['slot']} installed ({last['profile']}, main {last['main_sha'][:9]}, service {last['stamp']})")
+    print(f"build {last['slot']} installed ({last.get('app', 'gpui')}, {last['profile']}, main {last['main_sha'][:9]}, "
+          f"service {last['stamp']})")
     own = (read_json(os.path.join(TICKETS, f"{ticket}.json")) or {}).get("refs", [])
     code = 0
     for inc in last.get("includes", []):
@@ -244,7 +256,9 @@ def report(ticket, last):
         if inc.get("state") not in OK_STATES:
             code = 2
     print(host_line(last.get("host")))
-    if last.get("service_changed"):
+    if last.get("app") == "electron":
+        print("Quit and reopen Nexus (dev)." + (" Its engine changed too." if last.get("service_changed") else ""))
+    elif last.get("service_changed"):
         print("The service's code changed: reopen Nexus (dev); the service restarts once its agents are idle.")
     else:
         print("UI only: quit and reopen Nexus (dev). The service and its agents keep running.")
@@ -269,7 +283,8 @@ def cmd_status(a):
     last = read_json(LAST) or {}
     manifest = read_json(os.path.join(CURRENT, "DEV-BUILD.json")) or {}
     view = {
-        "installed": {k: manifest.get(k) for k in ("slot", "built_at", "main_sha", "profile", "stamp", "host")},
+        "app": app_kind(),
+        "installed": {k: manifest.get(k) for k in ("slot", "app", "built_at", "main_sha", "profile", "stamp", "host")},
         "queue": {"requested": requested(), "built": last.get("ticket", 0), "building": builder_running()},
         "last": {k: last.get(k) for k in ("ticket", "ok", "error", "log")},
         "includes": [{**i, "last": next((x for x in last.get("includes", []) if same_target(x["ref"], i["ref"])),
@@ -280,8 +295,9 @@ def cmd_status(a):
         print(json.dumps(view, indent=2))
         return 0
     i = view["installed"]
-    print(f"installed: build {i['slot']} ({i['profile']}, main {str(i['main_sha'])[:9]}, service {i['stamp']}, "
-          f"{i['built_at']})" if i["slot"] else "installed: nothing yet")
+    print(f"app: {view['app']} (`gpui-dev install --app electron|gpui` changes it)")
+    print(f"installed: build {i['slot']} ({i['app'] or 'gpui'}, {i['profile']}, main {str(i['main_sha'])[:9]}, "
+          f"service {i['stamp']}, {i['built_at']})" if i["slot"] else "installed: nothing yet")
     if i["slot"]:
         print(host_line(i["host"]))
     q = view["queue"]

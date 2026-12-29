@@ -24,19 +24,21 @@ export function setupWords({ status, version, commit, failedStep, needsGithub }:
 
 export interface Draft {
   name: string
+  description: string
   personal: boolean
   repos: readonly LinkedRepo[]
   people: readonly (Subject & { name: string; role: Role })[]
 }
-export type Step = { kind: 'create' } | { kind: 'repo'; repo: LinkedRepo } | { kind: 'person'; person: Subject & { name: string; role: Role } }
+export type Step = { kind: 'create' } | { kind: 'describe'; text: string } | { kind: 'repo'; repo: LinkedRepo } | { kind: 'person'; person: Subject & { name: string; role: Role } }
 
 /** The calls that make a project, in order. A personal project has no members. */
-export const stepsOf = ({ personal, repos, people }: Draft): Step[] => [
+export const stepsOf = ({ description, personal, repos, people }: Draft): Step[] => [
   { kind: 'create' },
+  ...(description.trim() ? [{ kind: 'describe', text: description.trim() } as const] : []),
   ...repos.map((repo): Step => ({ kind: 'repo', repo })),
   ...(personal ? [] : people.map((person): Step => ({ kind: 'person', person }))),
 ]
-export const stepWords = (step: Step) => (step.kind === 'create' ? 'Creating the project…' : step.kind === 'repo' ? `Adding ${step.repo.name}…` : `Adding ${step.person.name}…`)
+export const stepWords = (step: Step) => (step.kind === 'create' ? 'Creating the project…' : step.kind === 'describe' ? 'Saving the description…' : step.kind === 'repo' ? `Adding ${step.repo.name}…` : `Adding ${step.person.name}…`)
 
 /** Runs the steps. The project is made first; what fails after it is given back, to try only that again. */
 export async function runSteps(steps: readonly Step[], made: string | undefined, run: (step: Step, project: string | undefined) => Promise<string | void>, told: (step: Step) => void) {
