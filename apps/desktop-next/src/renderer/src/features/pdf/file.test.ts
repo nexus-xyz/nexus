@@ -20,7 +20,7 @@ const open = vi.hoisted(() => vi.fn(() => ({
   }),
   destroy: async () => {},
 })))
-vi.mock('pdfjs-dist', () => ({ getDocument: open, PDFWorker: { create: () => ({ destroy() {} }) } }))
+vi.mock('pdfjs-dist', () => ({ GlobalWorkerOptions: {}, getDocument: open, PDFWorker: { create: () => ({ destroy() {} }) } }))
 vi.mock('pdfjs-dist/build/pdf.worker.min.mjs?worker', () => ({ default: class { terminate() {} } }))
 
 afterEach(() => {
@@ -32,6 +32,13 @@ it('requests hardware acceleration when opening a PDF', () => {
   const file = openPdf(Uint8Array.of(1))
   expect(open).toHaveBeenCalledWith(expect.objectContaining({ enableHWA: true }))
   file.close()
+})
+
+it('reserves the renderer worker for viewer documents', () => {
+  openPdf(Uint8Array.of(1), { render: true }).close()
+  expect(open).toHaveBeenLastCalledWith(expect.objectContaining({ disableWorkerRendering: false }))
+  openPdf(Uint8Array.of(1)).close()
+  expect(open).toHaveBeenLastCalledWith(expect.objectContaining({ disableWorkerRendering: true }))
 })
 
 it('reuses quote text and printed labels only for identical bytes', async () => {

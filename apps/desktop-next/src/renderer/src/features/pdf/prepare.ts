@@ -1,7 +1,7 @@
 import { prefetchFile } from '@/models/workbench/files'
 import { call } from '@/services/platform'
 import { readingOf, within } from './reading'
-import { paint } from './read/theme'
+import { paint } from './read/themeGl'
 
 const PREPARE_KEEP_MS = 2_000
 const PREPARE_MAX_BYTES = 64 * 1024 ** 2

@@ -3,7 +3,7 @@ import { build } from 'esbuild'
 // Supply the worker and asset URLs normally supplied by Vite.
 export function bundleBench(outdir: string, write = true) {
   return build({
-    entryPoints: { bench: 'dev/pdf-bench/bench.ts', 'key.worker': 'src/renderer/src/features/pdf/read/key.worker.ts' },
+    entryPoints: { paintWorker: 'src/renderer/src/features/pdf/read/paintWorker.ts', bench: 'dev/pdf-bench/bench.ts', 'key.worker': 'src/renderer/src/features/pdf/read/key.worker.ts' },
     outdir,
     write,
     bundle: true,
@@ -15,6 +15,7 @@ export function bundleBench(outdir: string, write = true) {
     plugins: [{
       name: 'reader',
       setup(builder) {
+        builder.onResolve({ filter: /pdf\.renderer\.min\.mjs\?url$/ }, () => ({ path: 'renderer', namespace: 'reader' }))
         builder.onResolve({ filter: /\?worker$/ }, () => ({ path: 'worker', namespace: 'reader' }))
         builder.onResolve({ filter: /^@\/services\/pdfAssets$/ }, () => ({ path: 'assets', namespace: 'reader' }))
         builder.onResolve({ filter: /.*/ }, ({ importer, path }) => {
@@ -26,6 +27,7 @@ export function bundleBench(outdir: string, write = true) {
         builder.onLoad({ filter: /.*/, namespace: 'reader' }, ({ path }) => {
           const modules: Record<string, string> = {
             session: 'module.exports = { scopedStore() {}, kept() {} }',
+            renderer: "export default new URL('pdfjs/build/pdf.renderer.min.mjs', location.href).href",
             worker: "export default class extends Worker { constructor() { super('pdfjs/build/pdf.worker.min.mjs', { type: 'module' }) } }",
             assets: `export class Assets {
               async fetch({ filename }) {

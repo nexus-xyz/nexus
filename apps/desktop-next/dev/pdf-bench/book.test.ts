@@ -3,9 +3,9 @@ import { call, prime, release } from './platform'
 import { bundleBench } from './bundle'
 import { footprintMB, overlap } from './measure'
 
-it('bundles the reader, its styles and the notes worker for the hidden window', async () => {
+it('bundles the reader, its styles and the notes and paint workers for the hidden window', async () => {
   const { outputFiles } = await bundleBench('out', false)
-  expect(outputFiles?.map((file) => file.path.split(/[/\\]/).pop()).sort()).toEqual(['bench.css', 'bench.js', 'key.worker.js'])
+  expect(outputFiles?.map((file) => file.path.split(/[/\\]/).pop()).sort()).toEqual(['bench.css', 'bench.js', 'key.worker.js', 'paintWorker.js'])
 })
 
 it('clips tasks to the observation window', () => {
