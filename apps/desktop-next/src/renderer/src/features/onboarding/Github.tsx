@@ -86,9 +86,7 @@ export function Github() {
           </>
         )
       }
-    >
-      {done ? 'Cloud sessions can work on your repositories.' : 'Start sessions on your repositories, here and in the cloud.'}
-    </StepFrame>
+    />
   )
 }
 

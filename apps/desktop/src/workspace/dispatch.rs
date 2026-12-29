@@ -554,6 +554,12 @@ impl Workspace {
             WindowCommand::UnlinkFolder { project_id, if_rev } => {
                 super::agent_folder_link::link(self, project_id, None, false, *if_rev, cx)
             }
+            WindowCommand::ProposeInterface { .. }
+            | WindowCommand::ReadInterface
+            | WindowCommand::UndoInterface { .. } => Err(OrchError::new(
+                OrchCode::UiUnavailable,
+                "This Nexus window does not take interface proposals.",
+            )),
             // It answers once the project is made, so it comes through `agent_create_project` (`windows/agent.rs`).
             WindowCommand::CreateProject { .. } => Err(OrchError::new(
                 OrchCode::BadInput,

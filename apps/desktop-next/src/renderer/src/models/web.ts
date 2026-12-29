@@ -46,7 +46,7 @@ export const agentBrowses = (session: string) => touched(session, { tool: 'brows
 export function startWeb() {
   if (!platform().has.desktop) return
   // These work also while a website has the keyboard.
-  const tellKeys = () => void call('app.web.keys', { keys: surface === 'app' ? commands.all().flatMap(({ keys }) => keys ?? []) : [] })
+  const tellKeys = () => void call('app.web.keys', { keys: surface === 'app' ? commands.every().flatMap(({ keys }) => keys ?? []) : [] })
   tellKeys()
   // The commands get their new keys right after.
   useBindings.subscribe(() => queueMicrotask(tellKeys))

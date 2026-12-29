@@ -333,6 +333,8 @@ pub enum OrchCode {
     /// An app action would change a setting that managed policy holds on this computer: the person cannot change it
     /// either.
     PolicyLocked,
+    /// The Nexus window that took a command does not do that command.
+    Unsupported,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

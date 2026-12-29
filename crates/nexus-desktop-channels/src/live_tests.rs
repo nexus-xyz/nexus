@@ -1,5 +1,5 @@
 //! Explicit loopback test for an empty Board. No saved account or real credential is involved.
-use super::{Board, Channels, Session, runtime};
+use super::{Board, Channels, Destination, Session, composer::Pane, outbox::Delivery, runtime};
 use crate::gateway::account::AccountGateway;
 use gpui_kit::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
 use nexus_board_client::NewMessage;
@@ -88,15 +88,23 @@ fn send_save_and_follow_a_thread(cx: &mut TestAppContext) {
         view.read_with(cx, |v, _| v.channel_box.editor.draft.files.len() == 1)
     });
     view.update_in(cx, |v, window, cx| {
-        v.send(super::composer::Pane::Channel, window, cx);
-        assert!(v.writing.is_some());
+        v.send(Pane::Channel, window, cx);
+        assert_eq!(
+            v.timeline.item_count(),
+            1,
+            "the post must show before the server answers"
+        );
+        assert!(v.roots.is_empty(), "a pending post is not yet server history");
+        let pending = &v.local_posts(Pane::Channel)[0];
+        assert_eq!(pending.message.text, "A post with a file");
+        assert_eq!(pending.message.attachments[0].name, "note.txt");
         assert!(v.channel_box.input.read(cx).value().is_empty());
         v.channel_box
             .input
             .update(cx, |s, cx| s.set_value("Channel draft", window, cx));
     });
     wait_for(cx, "the post", |cx| {
-        view.read_with(cx, |v, _| v.roots.len() == 1 && v.writing.is_none())
+        view.read_with(cx, |v, _| v.roots.len() == 1 && v.local_posts(Pane::Channel).is_empty())
     });
     let root = view.read_with(cx, |v, _| {
         let message = &v.roots[0].message;
@@ -128,7 +136,15 @@ fn send_save_and_follow_a_thread(cx: &mut TestAppContext) {
         assert_eq!(v.reply_box.input.read(cx).value().to_string(), "My reply");
         assert_eq!(v.channel_box.input.read(cx).value().to_string(), "Channel draft");
     });
-    click(cx, "board-send-reply");
+    view.update_in(cx, |v, window, cx| {
+        v.send(Pane::Thread, window, cx);
+        assert_eq!(v.replies.item_count(), 2);
+        assert_eq!(v.timeline.item_count(), 1);
+        assert_eq!(
+            v.local_posts(Pane::Thread)[0].message.re.as_deref(),
+            Some(root.as_str())
+        );
+    });
     wait_for(cx, "first reply", |cx| view.read_with(cx, |v, _| v.thread.len() == 2));
     runtime()
         .block_on(peer.post(&NewMessage::reply(&root, "Second client")))
@@ -183,8 +199,21 @@ fn start_a_private_conversation_and_find_a_reply(cx: &mut TestAppContext) {
         path.to_owned()
     });
     type_text(cx, &view, "For our project");
-    click(cx, "board-send");
-    wait_for(cx, "a DM", |cx| view.read_with(cx, |v, _| v.roots.len() == 1));
+    view.update_in(cx, |v, window, cx| {
+        v.send(Pane::Channel, window, cx);
+        assert_eq!(v.local_posts(Pane::Channel)[0].message.channel, path);
+        assert_eq!(v.timeline.item_count(), 1);
+        // Two intentional sends must stay distinct, even with identical text
+        // and no server response between them.
+        v.channel_box
+            .input
+            .update(cx, |s, cx| s.set_value("For our project", window, cx));
+        v.send(Pane::Channel, window, cx);
+        assert_eq!(v.timeline.item_count(), 2);
+    });
+    wait_for(cx, "both DMs", |cx| {
+        view.read_with(cx, |v, _| v.roots.len() == 2 && v.local_posts(Pane::Channel).is_empty())
+    });
     let root = view.read_with(cx, |v, _| v.roots[0].message.id.clone());
     runtime().block_on(async {
         let rooms = peer.direct_messages().await.expect("the teammate's rooms");
@@ -225,6 +254,65 @@ fn start_a_private_conversation_and_find_a_reply(cx: &mut TestAppContext) {
         assert_eq!(v.destination.root.as_deref(), Some(root.as_str()));
         assert_eq!(v.thread[1].text, "violet itinerary");
         assert!(!v.requests_session("@nexus keep this private"));
+    });
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the disposable Board on BOARD_TEST_PORT"]
+fn unsent_post_retries_in_place_without_replacing_the_next_draft(cx: &mut TestAppContext) {
+    let (view, cx, url) = board_window(cx);
+    let original = view.read_with(cx, |v, _| v.board().expect("local board"));
+    let file = runtime()
+        .block_on(original.upload("notes.txt", "text/plain", b"Notes".to_vec()))
+        .expect("test file");
+    let request = view.update_in(cx, |v, w, cx| {
+        v.feed = None;
+        v.select(
+            Destination {
+                path: Some("retry-test".into()),
+                root: None,
+            },
+            w,
+            cx,
+        );
+        v.session.as_mut().expect("session").board = Board::new(&url, "invalid-fixture").expect("local board");
+        v.channel_box.editor.draft.files.push(file.clone());
+        v.channel_box.input.update(cx, |s, cx| s.set_value("Original", w, cx));
+        v.send(Pane::Channel, w, cx);
+        let request = v.local_posts(Pane::Channel)[0].request();
+        v.channel_box.input.update(cx, |s, cx| s.set_value("Next draft", w, cx));
+        request
+    });
+    wait_for(cx, "inline send error", |cx| {
+        view.read_with(cx, |v, _| {
+            v.local_posts(Pane::Channel)
+                .first()
+                .is_some_and(|m| matches!(m.delivery, Delivery::Failed(_)))
+        })
+    });
+    // Reproduce a lost confirmation. Board has the original message, but
+    // neither the POST response nor a live snapshot has reached the UI.
+    let accepted = runtime().block_on(original.post(&request)).expect("accepted by Board");
+    view.update(cx, |v, cx| {
+        v.session.as_mut().expect("session").board = original;
+        assert_eq!(v.channel_box.input.read(cx).value().to_string(), "Next draft");
+        assert!(v.channel_box.editor.draft.files.is_empty());
+        assert_eq!(v.local_posts(Pane::Channel)[0].request(), request);
+        assert_eq!(v.timeline.item_count(), 1);
+    });
+    click(cx, "board-retry-post");
+    wait_for(cx, "saved retry", |cx| {
+        view.read_with(cx, |v, _| {
+            !v.loading && v.roots.len() == 1 && v.local_posts(Pane::Channel).is_empty()
+        })
+    });
+    view.read_with(cx, |v, cx| {
+        assert_eq!(v.timeline.item_count(), 1);
+        assert_eq!(v.roots[0].message.id, accepted.id);
+        assert_eq!(v.roots[0].message.text, "Original");
+        assert_eq!(v.roots[0].message.labels, request.labels);
+        assert_eq!(v.roots[0].message.attachments, [file]);
+        assert_eq!(v.channel_box.input.read(cx).value().to_string(), "Next draft");
     });
 }
 

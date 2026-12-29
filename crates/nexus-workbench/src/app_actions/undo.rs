@@ -141,6 +141,8 @@ pub fn done_text(id: &str, result: &Value) -> String {
             };
             format!("set {} to {value}", result["key"].as_str().unwrap_or("a setting"))
         }
+        "interface.propose" if result["shown"] == true => "proposed an interface change".to_string(),
+        "interface.propose" => "proposed an interface change the window did not show".to_string(),
         UNDO => "undid an earlier change".to_string(),
         id => format!("ran {id}"),
     }

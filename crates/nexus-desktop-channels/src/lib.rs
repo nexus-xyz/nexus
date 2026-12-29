@@ -9,8 +9,10 @@ mod link;
 mod members;
 mod mentions;
 mod nexus;
+mod outbox;
 mod platform;
 mod position;
+mod posting;
 mod sessions;
 mod spoken;
 mod unread;
@@ -127,6 +129,7 @@ pub struct Channels {
     reply_box: Composer,
     deleting: Option<String>,
     drafts: HashMap<Destination, composer::Draft>,
+    outbox: outbox::Outbox,
     bookmarks: HashMap<Destination, position::Bookmark>,
     loading: bool,
     problem: Option<String>,
@@ -168,6 +171,7 @@ impl Channels {
             reply_box: Composer::new(Pane::Thread, window, cx),
             deleting: None,
             drafts: Default::default(),
+            outbox: Default::default(),
             bookmarks: Default::default(),
             loading: false,
             problem: None,
@@ -314,16 +318,16 @@ impl Channels {
             self.save_draft(Pane::Channel, cx);
             self.roots.clear();
             self.first_new = None;
-            self.timeline.reset(0);
-            self.timeline.set_follow_mode(FollowMode::Tail);
         }
-        self.thread.clear();
-        self.replies.reset(0);
-        self.replies.set_follow_mode(FollowMode::Tail);
         self.destination = destination;
         if channel_changed {
+            self.timeline.reset(self.local_posts(Pane::Channel).len());
+            self.timeline.set_follow_mode(FollowMode::Tail);
             self.restore_draft(Pane::Channel, window, cx);
         }
+        self.thread.clear();
+        self.replies.reset(self.local_posts(Pane::Thread).len());
+        self.replies.set_follow_mode(FollowMode::Tail);
         self.restore_draft(Pane::Thread, window, cx);
         self.lookup_session(cx);
     }
@@ -385,6 +389,7 @@ impl Channels {
                             feed::Update::Snapshot(roots, replies) => {
                                 this.loading = false;
                                 this.problem = None;
+                                this.acknowledge_outbox(&roots, &replies);
                                 if this.roots != roots {
                                     if this.first_new.is_none() && !this.roots.is_empty() {
                                         this.first_new = first_incoming(
@@ -423,8 +428,8 @@ impl Channels {
                                 ) {
                                     this.roots.clear();
                                     this.thread.clear();
-                                    this.timeline.reset(0);
-                                    this.replies.reset(0);
+                                    this.timeline.reset(this.local_posts(Pane::Channel).len());
+                                    this.replies.reset(this.local_posts(Pane::Thread).len());
                                 }
                             }
                         }
