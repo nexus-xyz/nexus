@@ -27,6 +27,7 @@ use nexus_workbench::event::{SessionAgent, Usage, Via};
 use nexus_workbench::local_acp::LOCAL_ONLY;
 use nexus_workbench::nexus_runtime;
 use nexus_workbench::process::{self, Shell};
+use nexus_workbench::project_env::Secrets;
 use nexus_workbench::project_links::CloudInstructions;
 use nexus_workbench::provider::LocalProvidersOptIn;
 use nexus_workbench::session_scope::SessionScope;
@@ -158,19 +159,21 @@ pub(crate) async fn refused_wait(wait: Duration, changed: impl Fn() -> bool) {
     }
 }
 
-/// On a cloud machine, adds the project's secrets for the run to an agent's environment ([`crate::project_secrets`]):
-/// names it has already win. When Nexus cannot give them, the agent does not start, and the reason holds no value.
-/// Elsewhere (no `cloud.json` in `dir`), nothing is asked.
-async fn project_secrets_into(dir: &Path, agent: &str, env: &mut HashMap<String, String>) -> Result<(), String> {
-    let secrets = crate::project_secrets::FromNexus::in_dir(dir)
-        .fetch(nexus_workbench::project_env::Phase::Run)
+/// On a cloud machine, the project's secrets for an agent's run ([`crate::project_secrets`]). When Nexus cannot give them,
+/// the agent does not start, and the reason holds no value. Elsewhere (no `cloud.json` in `dir`), nothing is asked.
+async fn project_secrets_for(dir: &Path, agent: &str) -> Result<Secrets, String> {
+    crate::project_secrets::FromNexus::in_dir(dir)
+        .for_agent()
         .await
-        .map_err(|why| format!("{agent} can't start: Nexus did not give this project's secrets ({why}). Try again."))?;
-    let added = crate::project_secrets::add_to(env, &secrets);
+        .map_err(|why| format!("{agent} can't start: Nexus did not give this project's secrets ({why}). Try again."))
+}
+
+/// Adds the project's secrets to an agent's environment: names it has already win.
+fn add_project_secrets(secrets: &Secrets, agent: &str, env: &mut HashMap<String, String>) {
+    let added = crate::project_secrets::add_to(env, secrets);
     if added > 0 {
         eprintln!("nexus-host: {agent} starts with {added} of the project's secrets");
     }
-    Ok(())
 }
 
 /// The environment agents start with: the host's, with a `PATH` that also has where agents are usually installed
@@ -722,6 +725,12 @@ impl HeadlessHost {
         }
     }
 
+    /// The credentials file this host follows: only a server does.
+    fn followed_credentials(&self) -> Option<PathBuf> {
+        let path = self.credentials.read().ok().and_then(|path| path.clone());
+        path.filter(|_| self.on_server)
+    }
+
     /// Signs in again when the credentials file holds another token, and returns true when it did. Gateway rewrites
     /// that file with a fresh token when a cloud machine wakes, and this process keeps its memory (and its first
     /// sign-in) across a wake. Only a server follows the file (never the app's own service). A file that is gone or
@@ -731,11 +740,9 @@ impl HeadlessHost {
     /// they were, because a wake changes the token and never the person or the organization. A host that started with no
     /// token has nothing to keep, so it takes the file's Gateway and organization too.
     pub fn reload_credentials(&self) -> bool {
-        if !self.on_server {
+        let Some(path) = self.followed_credentials() else {
             return false;
-        }
-        let path = self.credentials.read().ok().and_then(|path| path.clone());
-        let Some(path) = path else { return false };
+        };
         let current = self.current();
         let token = current.token.as_deref().unwrap_or_default();
         let Some(fresh) = crate::files::changed_credentials(&path, token) else {
@@ -1055,6 +1062,7 @@ impl Host for HeadlessHost {
         // A wake writes a fresh token: this launch uses it at once, not on the next heartbeat.
         self.reload_credentials();
         let sign_in = self.current();
+        let credentials = self.followed_credentials();
         let data = self.data.clone();
         let known_prices = self.prices.clone();
         let plans_cache = self.plans_cache.clone();
@@ -1158,9 +1166,6 @@ impl Host for HeadlessHost {
                     host_binary()
                 ));
             };
-            if let Some(secrets) = &history_secrets {
-                secrets.remember([token.as_str()]);
-            }
             if request.scope != scope {
                 return Err(format!(
                     "This session belongs to another organization than the one this machine is signed in to, so \
@@ -1169,6 +1174,22 @@ impl Host for HeadlessHost {
             }
             if let Some(refused) = files.launch_refusal(request.agent, request.via) {
                 return Err(refused);
+            }
+            // On a cloud machine, the first question to Nexus, before all others of this start: after a wake it waits until
+            // Nexus is reached and takes the machine's key. A key that a wake wrote meanwhile is the one the others use.
+            let project_secrets = project_secrets_for(&data, agent).await?;
+            let renewed = credentials
+                .as_deref()
+                .and_then(|path| crate::files::changed_credentials(path, &token));
+            let (client, token) = match renewed {
+                Some(fresh) => (
+                    Client::new(client_options(&gateway, Some(fresh.token.clone()))),
+                    fresh.token,
+                ),
+                None => (client, token),
+            };
+            if let Some(secrets) = &history_secrets {
+                secrets.remember([token.as_str()]);
             }
             // The ChatGPT login the person connected to Nexus, when the session names one: asked at each start, so a login
             // that was disconnected or renewed since counts now. A refusal stops the start: no other login, no other payer.
@@ -1280,8 +1301,7 @@ impl Host for HeadlessHost {
                     commit_trailer::add(&mut env, Surface::Desktop);
                 }
                 env.extend(fence_env.iter().cloned());
-                // On a cloud machine, the project's secrets for the run, asked of Nexus now: none elsewhere.
-                project_secrets_into(&data, agent, &mut env).await?;
+                add_project_secrets(&project_secrets, agent, &mut env);
                 // The agent's tools key where Gateway offers one; the host's own key otherwise. On a cloud machine
                 // the agent never runs on the machine's key: no tools key, no launch.
                 let policy = if cloud {
@@ -1430,7 +1450,8 @@ impl Host for HeadlessHost {
             };
             let (tools_key, tools_token) = (tools.minted(), tools.key(&token));
             let machine_client = &client;
-            let (request, gateway, token, data, history_secrets) = (
+            let (project_secrets, request, gateway, token, data, history_secrets) = (
+                &project_secrets,
                 &request,
                 gateway.as_str(),
                 token.as_str(),
@@ -1464,8 +1485,8 @@ impl Host for HeadlessHost {
                 if let Some((variable, token)) = account_token {
                     env.insert(variable.into(), token);
                 }
-                // On a cloud machine, the project's secrets for the run, after the person's own files: theirs win.
-                project_secrets_into(data, agent, &mut env).await?;
+                // After the person's own files: theirs win.
+                add_project_secrets(project_secrets, agent, &mut env);
                 files.nexus_cli(gateway, tools_token, &mut env);
                 // The skills this machine wrote for the session, recorded against its agent session.
                 if cloud {

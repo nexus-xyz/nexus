@@ -25,6 +25,9 @@ use crate::files::Credentials;
 /// or its new sign-in arrived: Gateway brings that within 40 seconds or puts the machine back to sleep.
 const WAIT: Duration = Duration::from_secs(60);
 
+/// How long an agent's start waits for the same: a person may sit in front of it, so no longer than a wake needs.
+const AGENT_WAIT: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 45 });
+
 /// Between two tries.
 const PAUSE: Duration = Duration::from_secs(1);
 
@@ -51,13 +54,14 @@ impl FromNexus {
         }
     }
 
-    /// The secrets for `phase`. Ok and empty when this is no cloud machine or the machine has no project. An error is
-    /// why they could not be had, in Nexus's words: it never holds a value.
-    pub async fn fetch(&self, phase: Phase) -> Result<Secrets, String> {
-        self.ask(phase).await.map_err(|refused| refused.why)
+    /// The secrets for an agent's start, asked again for [`AGENT_WAIT`] while Nexus may still give them. Ok and empty
+    /// when this is no cloud machine or the machine has no project. An error is why they could not be had, in Nexus's
+    /// words: it never holds a value.
+    pub async fn for_agent(&self) -> Result<Secrets, String> {
+        until_answered(AGENT_WAIT, || self.ask(Phase::Run)).await
     }
 
-    /// [`FromNexus::fetch`], asked once. The key is read each time: a wake replaces it.
+    /// The secrets for `phase`, asked once. The key is read each time: a wake replaces it.
     async fn ask(&self, phase: Phase) -> Result<Secrets, Refused> {
         let Some(file) = CloudFile::load(&self.cloud) else {
             return Ok(Secrets::default());
@@ -273,10 +277,10 @@ mod tests {
     async fn a_host_that_is_no_cloud_machine_asks_nothing() {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
         let source = FromNexus::in_dir(dir.path());
-        assert_eq!(source.fetch(Phase::Run).await, Ok(Secrets::default()));
+        assert_eq!(source.for_agent().await, Ok(Secrets::default()));
         // A cloud machine without its Nexus key cannot ask, and says so.
         std::fs::write(dir.path().join("cloud.json"), r#"{"machineId":"cm_1"}"#).unwrap_or_else(|e| panic!("{e}"));
-        let why = source.fetch(Phase::Setup).await.err().unwrap_or_default();
+        let why = source.for_agent().await.err().unwrap_or_default();
         assert!(why.contains("no Nexus key"), "{why}");
     }
 }
