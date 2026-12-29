@@ -46,19 +46,16 @@ export function start(port: MessagePort, open: Open) {
 
   let version = 0
   const down = new Set<number>()
-  /** In a field with words. The page number keeps the keyboard after a jump, and is no reason to stay. */
-  function typing() {
-    const field = document.activeElement
-    if (!field?.matches('input,textarea,[contenteditable=true]')) return false
-    if (!field.matches('[aria-label="Page"]')) return true
-    ;(field as HTMLInputElement).setSelectionRange(0, 0)
-    return false
+  /** In a field with words, or with words selected. The page number keeps the keyboard after a jump: it is neither. */
+  function atWords() {
+    const field = document.activeElement?.matches('input,textarea,[contenteditable=true]') && document.activeElement
+    return field ? !field.matches('[aria-label="Page"]') : !!document.getSelection()?.toString()
   }
   function idle() {
     const live = currentLive
     return !!live && canRest(live.notebook.book.state, live.notebook.state, live.notebook.book.recognizing || live.overlay || down.size > 0 || bridge.busy() ||
       !!document.querySelector('[role="menu"], [role="dialog"], [role="listbox"], [data-state="open"][aria-expanded="true"]') ||
-      typing() || !!document.getSelection()?.toString())
+      atWords())
   }
   let sent = false
   const activity = () => {
