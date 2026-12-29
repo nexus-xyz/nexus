@@ -2,7 +2,7 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { useBackground } from '@/features/backgrounds'
 import { commands, currentArrangement, menuEntries, PUBLIC_IDS, railTabs, setArrangement, slotEntries, tools } from '@/models/registry'
 import { setPlatform } from '@/services/platform'
-import { chooseMode, forgetMode, MODES, type ModeId, useMode } from './modes'
+import { chooseMode, forgetMode, MODES, type ModeId, sameArrangement, useMode } from './modes'
 
 beforeAll(async () => {
   setPlatform({ os: 'linux', has: {} } as never)
@@ -57,6 +57,18 @@ describe('work modes', () => {
     expect(currentArrangement()).toBe(theirs)
     expect(useBackground.getState().pick).toBe('orbits')
     expect(useMode.getState().mode).toBeUndefined()
+  })
+
+  it("compares layouts by value: after a restart the mode's layout is a copy, and None still puts back the person's", () => {
+    const theirs = { hide: ['tool:artifacts'] }
+    setArrangement(theirs)
+    chooseMode('research')
+    // As read back from disk: the same lists in another object.
+    setArrangement(JSON.parse(JSON.stringify(MODES.research.arrangement)))
+    chooseMode('none')
+    expect(currentArrangement()).toBe(theirs)
+    expect(sameArrangement(null, { hide: [], order: [] })).toBe(true)
+    expect(sameArrangement(MODES.chat.arrangement, MODES.research.arrangement)).toBe(false)
   })
 
   it('keeps a background the person picked while in a mode', () => {

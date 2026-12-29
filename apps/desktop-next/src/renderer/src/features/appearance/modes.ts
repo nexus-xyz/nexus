@@ -73,6 +73,9 @@ const save = (next: Saved) => {
   writeJson(KEY, next)
 }
 
+/** The same hides and order, whichever object holds them. No arrangement is the same as an empty one. */
+export const sameArrangement = (a: Arrangement | null, b: Arrangement | null) => JSON.stringify([a?.hide ?? [], a?.order ?? []]) === JSON.stringify([b?.hide ?? [], b?.order ?? []])
+
 /** Wears a mode, or with `none` takes it off and puts back what the person had while the mode left it as it was. */
 export function chooseMode(id: ModeId | 'none') {
   const { mode, before } = useMode.getState()
@@ -81,7 +84,7 @@ export function chooseMode(id: ModeId | 'none') {
   const now = { arrangement: currentArrangement(), background: useBackground.getState().pick }
   // What the person changed while in a mode is theirs.
   const theirs = {
-    arrangement: worn && now.arrangement === worn.arrangement ? (before?.arrangement ?? null) : now.arrangement,
+    arrangement: worn && sameArrangement(now.arrangement, worn.arrangement) ? (before?.arrangement ?? null) : now.arrangement,
     background: worn && now.background === worn.background ? (before?.background ?? 'none') : now.background,
   }
   if (id === 'none') {
