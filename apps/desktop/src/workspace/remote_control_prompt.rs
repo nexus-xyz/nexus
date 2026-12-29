@@ -10,10 +10,7 @@ use gpui_kit::*;
 use nexus_workbench::device_link::consent::{self, ASK, TITLE};
 use nexus_workbench::session_sync::control::Settings;
 
-use super::Workspace;
 use crate::pages::ui;
-
-const SIGN_IN_AGAIN: &str = "To turn it on, sign in again first. Nexus asks for a sign-in within the last 18 hours.";
 
 /// How many times, and how far apart, the question looks for Gateway's word on end-to-end encryption.
 const GATEWAY_READS: usize = 12;
@@ -29,47 +26,16 @@ fn shows(settings: &Settings, dismissed: bool) -> bool {
     !dismissed && consent::asks(settings)
 }
 
-/// What the question asks of its window.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum RemoteControlEvent {
-    /// The last sign-in is too old for a yes: sign in again.
-    SignInAgain,
-}
-
-impl EventEmitter<RemoteControlEvent> for RemoteControlPrompt {}
-
 /// The question, as its own view: whether it is open, and where an answer stands.
 #[derive(Default)]
 pub struct RemoteControlPrompt {
     open: bool,
-    /// The last sign-in is recent enough for a yes.
-    fresh: bool,
-    signed_in_at: Option<i64>,
     projects: Option<nexus_desktop_sessions::code_run::Projects>,
     busy: bool,
     problem: Option<SharedString>,
 }
 
 impl RemoteControlPrompt {
-    pub(super) fn mount(
-        subscriptions: &mut Vec<Subscription>,
-        window: &mut Window,
-        cx: &mut Context<Workspace>,
-    ) -> Entity<Self> {
-        let prompt = cx.new(|_| Self::default());
-        subscriptions.push(cx.subscribe_in(
-            &prompt,
-            window,
-            |this, _, event: &RemoteControlEvent, _, cx| match event {
-                RemoteControlEvent::SignInAgain => {
-                    this.request_sign_out();
-                    cx.notify();
-                }
-            },
-        ));
-        prompt
-    }
-
     fn not_now(&mut self, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -88,7 +54,7 @@ impl RemoteControlPrompt {
         }
         self.busy = true;
         self.problem = None;
-        let request = projects.answer_remote_control(true, self.signed_in_at);
+        let request = projects.answer_remote_control(true);
         cx.spawn(async move |this, cx| {
             let answer = request
                 .await
@@ -108,20 +74,14 @@ impl RemoteControlPrompt {
 
 impl RemoteControlPrompt {
     /// After a sign-in, and at start once signed in: asks the question when it is open for this account here.
-    /// `projects` is the code runner's, and `signed_in_at` when the app last signed in to this Gateway.
-    pub(super) fn ask(
-        &mut self,
-        projects: Option<nexus_desktop_sessions::code_run::Projects>,
-        signed_in_at: Option<i64>,
-        cx: &mut Context<Self>,
-    ) {
+    /// `projects` is the code runner's.
+    pub(super) fn ask(&mut self, projects: Option<nexus_desktop_sessions::code_run::Projects>, cx: &mut Context<Self>) {
         if DISMISSED.load(Ordering::Relaxed) {
             return;
         }
         let Some(projects) = projects else {
             return;
         };
-        let fresh = consent::sign_in_fresh(signed_in_at, nexus_desktop_services::clock::now_ms());
         cx.spawn(async move |prompt, cx| {
             // Gateway's word on end-to-end encryption comes from the link host just after a sign-in: wait for it.
             let mut settings = None;
@@ -153,8 +113,6 @@ impl RemoteControlPrompt {
                 }
                 *prompt = RemoteControlPrompt {
                     open: true,
-                    fresh,
-                    signed_in_at,
                     projects: Some(projects.clone()),
                     busy: false,
                     problem: None,
@@ -173,10 +131,7 @@ impl Render for RemoteControlPrompt {
         }
         // The workspace sets the window's colours before its children draw (`pages::Theme`).
         let palette = crate::pages::palette(cx);
-        let action = if !self.fresh {
-            ui::primary_button("remote-control-sign-in", "Sign in again", palette)
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(RemoteControlEvent::SignInAgain)))
-        } else if self.busy {
+        let action = if self.busy {
             ui::disabled_button("remote-control-enable", "Enabling…", palette)
         } else {
             ui::primary_button("remote-control-enable", "Enable", palette)
@@ -201,11 +156,7 @@ impl Render for RemoteControlPrompt {
                     .text_color(palette.strong)
                     .child(TITLE),
             )
-            .child(div().text_size(px(13.)).text_color(palette.muted).child(if self.fresh {
-                ASK
-            } else {
-                SIGN_IN_AGAIN
-            }))
+            .child(div().text_size(px(13.)).text_color(palette.muted).child(ASK))
             .when_some(self.problem.clone(), |dialog, problem| {
                 dialog.child(div().text_size(px(12.)).text_color(palette.destructive).child(problem))
             })

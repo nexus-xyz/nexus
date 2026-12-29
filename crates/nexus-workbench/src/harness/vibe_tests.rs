@@ -2,7 +2,7 @@ use super::*;
 use crate::mcp_servers::{AppServers, SessionMcp};
 use crate::orchestra::Toolsets;
 use serde_json::json;
-use std::{collections::HashMap, path::PathBuf};
+use std::collections::HashMap;
 
 fn tools(terminal: bool) -> SessionMcp {
     SessionMcp {
@@ -226,7 +226,7 @@ fn finds_acp_at_each_install_location_and_refuses_vibe_alone() {
     let root = tempfile::tempdir().expect("test directory");
     let cwd = root.path();
     let write = |relative| {
-        let path: PathBuf = cwd.join(relative);
+        let path: std::path::PathBuf = cwd.join(relative);
         std::fs::create_dir_all(path.parent().expect("fixture parent")).expect("fixture folder");
         crate::process::write_fake_script(&path, "#!/bin/sh\n");
         path

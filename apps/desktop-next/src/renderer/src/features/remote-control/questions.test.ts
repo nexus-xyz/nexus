@@ -13,25 +13,15 @@ const phone = { deviceId: 'dev_phone', name: 'iPhone', askedAt: 10 }
 const none = new Set<string>()
 
 describe('what Remote control asks', () => {
-  it('asks once whether to turn it on, after a sign-in', () => {
-    const question = nextQuestion(view({}), none)
-    expect(question).toEqual({ kind: 'consent' })
-    expect(titleOf(question!)).toBe('Enable Remote control on this computer?')
-    // "Not now" holds for the run, and an answer ends it.
-    expect(nextQuestion(view({}), new Set([keyOf(question!)]))).toBeNull()
-    expect(nextQuestion(view({ consent: true, enabled: true }), none)).toBeNull()
-    expect(nextQuestion(view({ consent: false }), none)).toBeNull()
-  })
-
-  it('never asks an organization that keeps sessions end-to-end encrypted, nor before Gateway said', () => {
-    expect(nextQuestion(view({ endToEnd: true }), none)).toBeNull()
-    expect(nextQuestion(view({ endToEnd: undefined }), none)).toBeNull()
+  it('never offers it by itself', () => {
+    expect(nextQuestion(view({}), none)).toBeNull()
+    expect(nextQuestion(view({}, { freshSignIn: false }), none)).toBeNull()
   })
 
   it('asks nothing while it cannot work', () => {
-    expect(nextQuestion(view({ available: false }), none)).toBeNull()
+    expect(nextQuestion(view({ available: false, turnOnAsks: [phone] }), none)).toBeNull()
     expect(nextQuestion(view(null), none)).toBeNull()
-    expect(nextQuestion(view({}, { blocked: 'update' }), none)).toBeNull()
+    expect(nextQuestion(view({ turnOnAsks: [phone] }, { blocked: 'update' }), none)).toBeNull()
     expect(nextQuestion(null, none)).toBeNull()
   })
 

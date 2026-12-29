@@ -15,14 +15,16 @@ export function giveBack(id: string) {
   const one = startNow(id)
   if (!one) return
   const spec = one.spec as Spec | undefined
-  const to = spec?.way === 'nexus' ? spec.draft : 'home'
+  const to = spec?.way === 'nexus' ? spec.draft : (spec?.from ?? 'home')
   const words = spec ? spec.words : one.text
   addToDraft(to, [words, ...(one.rest ?? [])].map((text) => text.trim()).filter(Boolean).join('\n\n'))
   moveDraft(id, to)
   for (const box of [startFiles(id), id]) moveFiles(box, to)
   // It may run: the same words are that start.
   if (spec?.way === 'again' && one.failed?.unsure) keepAgain(spec.again)
-  if (spec?.way === 'project') {
+  if (to === 'schedule') {
+    // Its page has its own choices.
+  } else if (spec?.way === 'project') {
     if (spec.repo) pickRepository(spec.repo)
     else keepLast(spec.none ? NONE : spec.project!.id)
     useChosen.setState({ ...spec.chosen, of: spec.none || spec.repo ? undefined : spec.project?.id }, true)
@@ -46,5 +48,6 @@ export function giveBack(id: string) {
   if (refused && to === 'home') useRefused.setState({ refused })
   if (!there) return
   if (to === 'home') replaceRoute('home')
+  else if (to === 'schedule') replaceRoute('new-schedule', { project: spec?.way === 'project' ? spec.project?.id : undefined })
   else replaceRoute('nexus')
 }

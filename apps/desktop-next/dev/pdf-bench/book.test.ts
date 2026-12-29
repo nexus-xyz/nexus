@@ -1,0 +1,46 @@
+import { expect, it, vi } from 'vitest'
+import { call, prime, release } from './platform'
+import { bundleBench } from './bundle'
+import { footprintMB, overlap } from './measure'
+
+it('bundles the reader, its styles and the notes worker for the hidden window', async () => {
+  const { outputFiles } = await bundleBench('out', false)
+  expect(outputFiles?.map((file) => file.path.split(/[/\\]/).pop()).sort()).toEqual(['bench.css', 'bench.js', 'key.worker.js'])
+})
+
+it('clips tasks to the observation window', () => {
+  expect(overlap(10, 100, 20, 80)).toBe(60)
+  expect(overlap(40, 90, 20, 80)).toBe(40)
+  expect(overlap(90, 100, 20, 80)).toBe(0)
+})
+
+it('converts footprint units and preserves missing measurements', () => {
+  expect(footprintMB('Footprint: 1.5 GB')).toBe(1536)
+  expect(footprintMB('Footprint: 512 KB')).toBe(0.5)
+  expect(footprintMB('Footprint: 120 MB')).toBe(120)
+  expect(footprintMB('permission denied')).toBeNull()
+})
+
+it('restores only matching cache entries across windows', async () => {
+  const saved = new Map<string, Uint8Array<ArrayBuffer>>()
+  vi.stubGlobal('fetch', async (path: string, init?: { body: Uint8Array }) => {
+    const key = new URL(path, 'http://localhost/').searchParams.get('k')
+    if (key === null) return Response.json([...saved.keys()])
+    if (init?.body instanceof Uint8Array) saved.set(key, init.body.slice())
+    return new Response(saved.get(key))
+  })
+  const entry = { key: 'sample', part: 'index', version: 1 } as const
+  try {
+    const bytes = new Uint8Array([0, 255])
+    await call('app.pdf.cachePut', { ...entry, bytes })
+    await release(true)
+    expect(await call('app.pdf.cacheGet', entry)).toBeNull()
+    expect(await prime()).toBe(1)
+    expect(await call('app.pdf.cacheGet', entry)).toEqual(bytes)
+    expect(await call('app.pdf.cacheGet', { ...entry, version: 2 })).toBeNull()
+    expect(await call('app.pdf.cacheGet', { ...entry, part: 'marks' })).toBeNull()
+  } finally {
+    await release(false)
+    vi.unstubAllGlobals()
+  }
+})

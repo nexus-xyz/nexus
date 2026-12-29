@@ -27,7 +27,7 @@ export function Schedules() {
   // Not known yet whose they are: none, or the one that is open here missing, says nothing.
   if (!loaded || (unsure && (picked || !list.length))) return <Waiting what="schedules" />
   const add = projects && (
-    <Button size="sm" icon={Plus} variant="primary" onClick={() => openOverlay('schedule', {})}>
+    <Button size="sm" icon={Plus} variant="primary" onClick={() => navigate('new-schedule', {})}>
       New schedule
     </Button>
   )
@@ -164,7 +164,7 @@ function Facts({ schedule }: { schedule: Schedule }) {
     ['Runs', timesOf(schedule.when)],
     ['Agent', [agentName(agent), model ? modelName(model) : 'Default model', effort && `${effort} effort`].filter(Boolean).join(', ')],
     ['Permissions', never ? <span className="font-medium text-warning">{modeWords(mode)}</span> : modeWords(mode)],
-    ['Billed to', payWords(provider)],
+    ['Billed to', payWords(provider, agent)],
     ['Folder', worktree ? `A new worktree for each run${repo ? `, from ${repo}` : ''}` : 'The project folder'],
     ['Maximum runs per day', String(runsPerDay)],
     ['Run late if missed', catchUp ? 'Yes' : 'No'],

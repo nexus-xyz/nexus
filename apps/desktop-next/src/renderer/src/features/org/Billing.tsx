@@ -11,7 +11,7 @@ import { limitProblem, purchaseProblem, topupProblem } from '@shared/rest/billin
 import { billingNotices, brand, cardName } from './billingNotices'
 import { ACTIONS, chargeNotice, isOff, noReceipts, payAsYouGo, payAsYouGoAsk } from './charge'
 import { FreePeriod } from './FreePeriod'
-import { day, usd } from './format'
+import { day, usd, utcDay } from './format'
 import { metersOf } from './freeUsage'
 import { Meters } from './Meters'
 import { Plans, SeatsSection } from './Plans'
@@ -19,7 +19,7 @@ import { rereadMs, useStripe } from './stripeReturn'
 import { buyCredits, canRepeat, checkedReceipts, useUnanswered } from './purchase'
 
 export function Billing() {
-  const summary = useQuery({ queryKey: ['billing'], queryFn: () => call('billing.summary'), refetchOnWindowFocus: 'always', refetchInterval: (query) => rereadMs(query.state.data) })
+  const summary = useQuery({ queryKey: ['billing'], queryFn: () => call('billing.summary'), refetchOnWindowFocus: 'always', refetchInterval: (query) => rereadMs(query.state.data) || (query.state.data?.planHold === 'settling' && 10_000) })
   // Nothing to try again: this server takes no payments.
   if (!summary.data && isOff(summary.error)) return <EmptyState icon={CreditCard} title="Billing isn't on yet" description="Nexus doesn't take payments here yet, so nothing is charged." />
   return (
@@ -132,6 +132,19 @@ function Sections({ data }: { data: Summary }) {
   return (
     <>
       {data.testMode && <Note>Stripe test mode: no real money moves.</Note>}
+      {data.pricingChange && (
+        <Note>
+          Nexus pricing and the Customer Terms {Date.parse(data.pricingChange) > now.getTime() ? 'change' : 'changed'} on {utcDay(data.pricingChange)}.{' '}
+          <button type="button" className="underline" onClick={() => web.openSite('/pricing')}>
+            See the new prices
+          </button>{' '}
+          and the{' '}
+          <button type="button" className="underline" onClick={() => web.openSite('/legal/customer-terms')}>
+            Customer Terms
+          </button>
+          .
+        </Note>
+      )}
       {data.pastDue && (
         <Note tone="danger">
           The invoice for {data.pastDue.period} is unpaid. {data.pastDue.blockedFrom && `Model calls stop on ${day(data.pastDue.blockedFrom)} unless it is paid. `}

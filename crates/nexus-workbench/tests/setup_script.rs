@@ -398,11 +398,7 @@ async fn a_failed_setup_is_shown_and_the_agent_starts_anyway() {
         .collect();
     let read = sessions
         .iter()
-        .find(|lines| {
-            lines
-                .first()
-                .is_some_and(|l| l.starts_with("First  [Nexus desktop navigation metadata]"))
-        })
+        .find(|lines| lines.first().is_some_and(|line| line == "First"))
         .unwrap_or_else(|| panic!("no session read \"First\" first: {sessions:#?}"));
     assert_eq!(read[1..], ["Second", "Third"]);
     let users: Vec<&str> = events

@@ -33,6 +33,10 @@ impl Harness for Nexus {
         crate::nexus::args(start)
     }
 
+    fn titler(&self) -> crate::titler::Titler {
+        crate::titler::Titler::GatewayChat
+    }
+
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
         Box::new(crate::nexus::Driver::new(start))
     }

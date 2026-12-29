@@ -6,7 +6,7 @@ import day from './worlds/default'
 // The worlds of the model picker: the same day, with no plan connected, one, or four.
 
 const HOUR = 3_600_000
-const at = (hours: number) => new Date(Date.now() + hours * HOUR).toISOString()
+export const at = (hours: number) => new Date(Date.now() + hours * HOUR).toISOString()
 const left = (session: number, weekly: number) => [
   { label: 'Session', usedPercent: 100 - session, resetsAt: at(2.4) },
   { label: 'Weekly', usedPercent: 100 - weekly, resetsAt: at(74) },

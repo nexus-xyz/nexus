@@ -1,3 +1,4 @@
+import { Suspense } from 'react'
 import { NeedsAccount } from '@/features/needs-account'
 import { Section } from '@/features/settings'
 import { useAccess } from '@/models/access'
@@ -18,7 +19,9 @@ export function CloudMachines() {
         <PlansRow />
         <LocalRunner />
       </Section>
-      <OwnClouds />
+      <Suspense>
+        <OwnClouds scope="me" />
+      </Suspense>
     </>
   )
 }

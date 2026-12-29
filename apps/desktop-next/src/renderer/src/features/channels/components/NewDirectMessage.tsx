@@ -1,10 +1,12 @@
 import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
+import { PersonAvatar } from '@/features/faces'
 import { navigate } from '@/models/navigation'
 import type { OverlayProps } from '@/models/registry'
 import { call } from '@/services/platform'
-import { Avatar, Button, Checkbox, Dialog, EmptyState, SearchField } from '@/ui'
+import { Button, Checkbox, Dialog, EmptyState, SearchField } from '@/ui'
 import { refresh, useBoard } from '../board'
+import { userOf } from '../people'
 
 /** Picks one or two people, and opens the conversation with them. */
 export function NewDirectMessage({ close }: OverlayProps<'new-direct-message'>) {
@@ -42,7 +44,7 @@ export function NewDirectMessage({ close }: OverlayProps<'new-direct-message'>) 
         {shown.map((person) => (
           <label key={person.actor} className="transition-state flex h-10 shrink-0 items-center gap-2 rounded-sm px-2 hover:bg-hover">
             <Checkbox checked={picked.includes(person.actor)} onCheckedChange={() => toggle(person.actor)} />
-            <Avatar name={person.name} />
+            <PersonAvatar person={userOf(person.actor)} name={person.name} />
             <span className="min-w-0 flex-1 truncate text-sm">{person.name}</span>
             <span className="text-xs text-faint">@{person.handle}</span>
           </label>

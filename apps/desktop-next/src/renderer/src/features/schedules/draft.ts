@@ -1,5 +1,5 @@
 import type { Schedule, ScheduleTimes } from '@shared/nexus-kit/protocol/types'
-import type { NewSchedule } from '@/models/schedules'
+import type { ScheduleChange } from '@/models/schedules'
 import { clockOf } from './words'
 
 // The form of a schedule, and what it sends.
@@ -17,7 +17,6 @@ export interface Draft {
   unit: Unit
   days: number[]
   at: string
-  /** Undefined: what a new session of the project gets. */
   agent?: string
   /** Undefined: the agent's own. */
   model?: string
@@ -93,7 +92,7 @@ function timesOf({ kind, every, unit, days, at }: Draft): ScheduleTimes | string
 }
 
 /** What the draft asks for, or what to fix first. */
-export function requestOf(draft: Draft): NewSchedule | string {
+export function requestOf(draft: Draft): ScheduleChange | string {
   if (!draft.project) return 'Pick a project.'
   const prompt = draft.prompt.trim()
   if (!prompt) return 'Write the message that each run starts with.'

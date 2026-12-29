@@ -17,11 +17,13 @@ import { font, text, useTheme } from "./theme";
 import { useCloud } from "./cloud-store";
 
 /** Run on is available only before a session starts. Existing sessions keep their origin. */
-export function RunOn({ computerId, draft = "", attachments, onLeaveChat, canRunOnComputer = true, disabled = false, compact = false }: {
+export function RunOn({ computerId, draft = "", attachments, onLeaveChat, onCloudStarted, canRunOnComputer = true, disabled = false, compact = false }: {
   computerId?: string;
   draft?: string;
   attachments?: () => readonly CloudAttachment[];
   onLeaveChat?: () => void;
+  /** A Cloud session started with this draft. The chat can still be open under the form. */
+  onCloudStarted?: () => void;
   canRunOnComputer?: boolean;
   disabled?: boolean;
   /** Only the computer's mark and name, for a composer that already says where it runs. */
@@ -57,7 +59,7 @@ export function RunOn({ computerId, draft = "", attachments, onLeaveChat, canRun
         <RemoteChoice icon="compose" label="Nexus" detail="Ask here, with no computer" selected={!computerId} onPress={() => choose()} />
         {cloud.availability === "ready" ? <RemoteChoice icon="globe" label="Cloud" detail="Run an agent in a cloud sandbox" opens onPress={() => {
           if (disabled) return;
-          keepCloudDraft(core, { text: draft, attachments: attachments?.() ?? [], started: onLeaveChat });
+          keepCloudDraft(core, { text: draft, attachments: attachments?.() ?? [], started: onCloudStarted });
           setOpen(false);
           haptic("selection");
           router.push("/cloud-sessions/new");

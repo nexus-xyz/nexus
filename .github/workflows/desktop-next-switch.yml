@@ -51,7 +51,7 @@ jobs:
           - { system: mac-arm64, runner: macos-latest, arch: arm64, end: macos-arm64.dmg }
           - { system: mac-x64, runner: macos-15-intel, arch: x64, end: macos-x86_64.dmg }
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     defaults:
       run:
         working-directory: apps/desktop-next
@@ -81,9 +81,6 @@ jobs:
           sudo apt-get install -yq xvfb fuse3 xdotool imagemagick dbus-x11 mesa-vulkan-drivers libxkbcommon-x11-0 libxcb-cursor0
           # Ubuntu lets no program make a sandbox of its own by default, and both apps have one.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: The two versions that take the place
-        timeout-minutes: 15
-        run: node scripts/switch/pack.mjs ${{ matrix.arch }}
       # What a person has just before the switch: the version that each feed offers now. It must look at the system before
       # it takes the next app (`readsNext`). Until such a version is out there is no switch to prove.
       - name: Today's app, as each channel has it
@@ -113,6 +110,10 @@ jobs:
           echo "::error::The switch is not proven for every channel that was asked for."
           exit 1
 
+      - name: The versions that take the place, two for each channel
+        if: steps.today.outputs.beta || steps.today.outputs.stable
+        timeout-minutes: 25
+        run: node scripts/switch/pack.mjs ${{ matrix.arch }} beta ${{ steps.today.outputs.stable && 'stable' }}
       - name: From the beta
         if: ${{ !cancelled() && steps.today.outputs.beta }}
         timeout-minutes: 20
@@ -130,7 +131,17 @@ jobs:
           VERSION: ${{ steps.today.outputs.stable }}
         run: |
           if [ "$RUNNER_OS" = Linux ]; then on=(dbus-run-session -- xvfb-run -a -s '-screen 0 1280x800x24'); fi
-          ${on[@]+"${on[@]}"} node scripts/switch.mjs "nexus-desktop-$VERSION-$END" "$VERSION"
+          SWITCH_CHANNEL=stable ${on[@]+"${on[@]}"} node scripts/switch.mjs "nexus-desktop-$VERSION-$END" "$VERSION"
+      # Beta reads both feeds, so whoever chose it may have the newest stable version when the switch of beta comes.
+      - name: From the stable one, for somebody who chose Beta
+        if: ${{ !cancelled() && steps.today.outputs.stable }}
+        timeout-minutes: 20
+        shell: bash
+        env:
+          VERSION: ${{ steps.today.outputs.stable }}
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then on=(dbus-run-session -- xvfb-run -a -s '-screen 0 1280x800x24'); fi
+          SWITCH_CHANNEL=beta ${on[@]+"${on[@]}"} node scripts/switch.mjs "nexus-desktop-$VERSION-$END" "$VERSION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:

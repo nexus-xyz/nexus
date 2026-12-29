@@ -70,6 +70,24 @@ export default {
       await page.getByRole('complementary', { name: 'Thread' }).waitFor()
     },
   },
+  // Opened with the keyboard, the thread takes the focus; otherwise it stays on the conversation hidden under it.
+  'thread-focus': {
+    world: 'channels',
+    path: '/channel/general',
+    size: [900, 640],
+    run: async (page) => {
+      await page.getByRole('button', { name: /repl(y|ies)$/ }).first().focus()
+      await page.keyboard.press('Enter')
+      await page.getByRole('complementary', { name: 'Thread' }).waitFor()
+      const focus = await page.evaluate(() => {
+        const el = document.activeElement as HTMLElement | null
+        const r = el?.getBoundingClientRect()
+        const under = r && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+        return { inside: !!el?.closest('aside[aria-label="Thread"]'), shown: !!under?.closest('aside[aria-label="Thread"]') }
+      })
+      if (!focus.inside || !focus.shown) throw new Error('Focus stays on the conversation behind the thread')
+    },
+  },
   nexus: {
     world: 'channels',
     path: '/channel/general',

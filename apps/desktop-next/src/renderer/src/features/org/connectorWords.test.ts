@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { categoriesOf, disconnectAsk, groupOf, inOrder, isFound, ownerOf, shelfOf, splitRequests, statusOf, tabOf } from './connectorWords'
+import { canConnect, categoriesOf, disconnectAsk, groupOf, inOrder, isFound, levelsFor, ownerOf, shelfOf, splitRequests, statusOf, tabOf } from './connectorWords'
 import type { Availability, Connection, Connector, ConnectorRequest } from '@shared/rest/connections'
 
 const connector = (over: Partial<Connector> = {}): Connector => ({ id: 'linear', name: 'Linear', purpose: '', category: '', oauth: true, offered: true, usable: 'yes', connects: ['user'], fields: [], about: '', ...over })
@@ -29,6 +29,15 @@ describe('where a connector sits', () => {
     expect(statusOf(connector({ usable: 'no' }), [account])?.text).toBe('Turned off')
     expect(statusOf(connector({ usable: 'unknown' }), [account])?.text).toBe("Couldn't check access")
     expect(statusOf(connector(), [], false)?.text).toBe('Personal accounts off')
+  })
+})
+
+describe('a way to connect', () => {
+  const key = { name: 'token', label: 'Token', description: '', example: '', secret: true, required: true }
+  it('is a sign-in or a key, and a connector can have neither', () => {
+    expect(canConnect(connector())).toBe(true)
+    expect(canConnect(connector({ oauth: false, fields: [key] }))).toBe(true)
+    expect(canConnect(connector({ oauth: false }))).toBe(false)
   })
 })
 
@@ -63,6 +72,12 @@ describe('finding a connector', () => {
     const rule = (over: Partial<Availability>): Availability => ({ name: 'a', availability: 'available', teams: [], byDefault: false, offered: true, ...over })
     expect([rule({}), rule({ availability: 'disabled' }), rule({ availability: 'disabled', offered: false })].map(groupOf)).toEqual(['on', 'off', 'preview'])
     expect((['connected', 'byOrg', 'unavailable', 'preview', 'off'] as const).map(tabOf)).toEqual(['connected', 'connected', 'discover', 'preview', 'off'])
+  })
+  it('offers only the access that can be saved, and shows the one set now', () => {
+    const offers = (availability: string, choices?: string[]) => levelsFor({ availability, choices }).map((level) => `${level.value}${'disabled' in level && level.disabled ? ' (no)' : ''}`)
+    expect(offers('disabled')).toEqual(['disabled', 'available', 'enabled_for_all'])
+    expect(offers('disabled', ['disabled', 'enabled_for_all'])).toEqual(['disabled', 'enabled_for_all'])
+    expect(offers('available', ['disabled', 'enabled_for_all'])).toEqual(['disabled', 'available (no)', 'enabled_for_all'])
   })
   it('has the ones to reconnect first', () => {
     const one = (name: string, status: Connection['status']) => ({ name, accounts: [{ ...account, status }] })

@@ -3,6 +3,7 @@ import type { WatchItem } from '@shared/nexus-kit/protocol/client'
 import type { AccountChanged, ProjectsChanged, SessionRow, SessionsChanged } from '@shared/nexus-kit/protocol/types'
 
 const watches: ((item: WatchItem<SessionsChanged>) => void)[] = []
+const statuses: ((status: { kind: string }) => void)[] = []
 const projects: ((item: WatchItem<ProjectsChanged>) => void)[] = []
 const listed: unknown[] = []
 /** How often the engine was asked for its projects, and what holds its answer back. */
@@ -11,7 +12,9 @@ const has = { localEngine: false }
 const accounts: ((item: WatchItem<AccountChanged>) => void)[] = []
 vi.mock('@/services/core', () => ({
   newKey: () => 'k',
+  refusesOrg: ({ error }: { error?: { code?: string } }) => error?.code === 'core_socket_off',
   core: () => ({
+    statusChanges: (onItem: (typeof statuses)[number]) => (statuses.push(onItem), () => {}),
     watchProjects: (onItem: (typeof projects)[number]) => (projects.push(onItem), { end() {} }),
     watchSessions: (_filter: unknown, onItem: (typeof watches)[number]) => (watches.push(onItem), { end() {} }),
     watchAccount: (onItem: (typeof accounts)[number]) => (accounts.push(onItem), { end() {} }),
@@ -34,6 +37,36 @@ it('says when a list was refused, and asks again on "Try again"', () => {
 })
 
 const row = (id: string, more = {}) => ({ id, title: id, parent: null, ...more }) as unknown as SessionRow
+
+it('says a list did not load once its connection stays shut, and no longer when a list arrives', async () => {
+  vi.useFakeTimers()
+  retryLists()
+  const says = statuses.at(-1)!
+  says({ kind: 'waiting' })
+  vi.advanceTimersByTime(3_000)
+  // It tries again meanwhile, and that starts no new wait.
+  says({ kind: 'connecting' })
+  says({ kind: 'waiting' })
+  expect(useLists.getState().failed).toEqual({})
+  vi.advanceTimersByTime(1_000)
+  expect(useLists.getState().failed).toEqual({ cloud: true })
+  vi.useRealTimers()
+  watches.at(-1)!({ kind: 'push', push: { rows: [row('s1')], reset: true, more: false } } as unknown as WatchItem<SessionsChanged>)
+  await vi.waitFor(() => expect(useLists.getState().loaded.cloud).toBe(true))
+  expect(useLists.getState().failed).toEqual({})
+})
+
+it('a connection that opens in a moment, or refuses the organization, is no failure', () => {
+  vi.useFakeTimers()
+  for (const then of [{ kind: 'up' }, { kind: 'stopped', error: { code: 'core_socket_off' } }]) {
+    retryLists()
+    statuses.at(-1)!({ kind: 'waiting' })
+    statuses.at(-1)!(then)
+    vi.advanceTimersByTime(10_000)
+    expect(useLists.getState().failed).toEqual({})
+  }
+  vi.useRealTimers()
+})
 
 it('a session has a machine as soon as its server says so, and no longer when it does not', async () => {
   retryLists()

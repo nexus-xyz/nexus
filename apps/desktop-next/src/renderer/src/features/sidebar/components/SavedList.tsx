@@ -23,7 +23,7 @@ export const SavedList = memo(function SavedList() {
   for (const row of away) {
     const folder = projects.find(({ id }) => id === row.project)
     const group = folder?.group && projects.find(({ id }) => id === folder.group)
-    const name = row.project === workspace ? '' : (group || folder)?.name ?? ''
+    const name = row.server === 'nexus' ? 'Nexus' : row.project === workspace ? '' : (group || folder)?.name ?? ''
     groups.set(name, [...(groups.get(name) ?? []), row])
   }
   return (
@@ -48,11 +48,11 @@ export const SavedList = memo(function SavedList() {
       {/* Sessions in no project come first, as in the live list. */}
       {[...groups].sort(([a], [b]) => Number(a !== '') - Number(b !== '')).map(([name, rows]) => (
         <div key={name}>
-          {name && <h3 className="mt-2 flex h-row items-center truncate pr-2 pl-8 text-row font-medium text-muted-foreground">{name}</h3>}
+          {name && <h3 title={name} className="mt-2 flex h-row items-center truncate pr-2 pl-8 text-row font-medium text-muted-foreground">{name}</h3>}
           <ul>
             {rows.map((row) => (
               <li key={row.id} className="flex h-line items-center pr-2 pl-8 text-row text-faint">
-                <span className="fade-end min-w-0 flex-1">{row.title}</span>
+                <span title={row.title} className="fade-end min-w-0 flex-1">{row.title}</span>
               </li>
             ))}
           </ul>

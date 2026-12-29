@@ -1,6 +1,7 @@
 # The checks of the Electron app (apps/desktop-next): types, lint, unit tests, and the main path in a real window.
 # desktop.yml calls this on a pull request and in the merge queue, only when apps/desktop-next changed, and its required
-# check `desktop (all systems)` waits for it. On main it runs by itself: a release needs a green run on its commit. There are no secrets and no real account: everything runs on fakes.
+# check `desktop (all systems)` waits for it. On main it runs by itself: a release needs a green run on its commit.
+# The checks have no secrets and no real account: everything runs on fakes. Only `web-dev` may hold one, on a push to main.
 name: desktop-next
 
 on:
@@ -107,7 +108,6 @@ jobs:
         include:
           - { name: tests, run: 'npm run check -- tests' }
           # Apart: on two processors the pages of the second would starve the start that the first counts.
-          # scripts/web/size.sh waits for the first by its name.
           - { name: draws and size, run: 'npm run check -- "website build" draws' }
           - { name: website asks once, run: 'npm run check -- "website asks"' }
           # In parts: in one job it was the longest check of a pull request.
@@ -146,6 +146,84 @@ jobs:
             apps/desktop-next/out/shots/
           if-no-files-found: ignore
           retention-days: 7
+
+  # The website's files, built without credentials and scanned, once every check of `works` is green. Only on a push to main.
+  web-check:
+    needs: works
+    # `!cancelled()`, because a skipped `keep-fake` would skip this too.
+    if: ${{ !cancelled() && needs.works.result == 'success' && github.repository == 'nexus-xyz/nexus' && github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+    name: website files
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/desktop-next-set-up
+      - run: |
+          node --test scripts/web/*.test.mjs
+          npm run build:site
+          node scripts/web/files.mjs
+      - name: Scan the built files before sharing them
+        run: |
+          curl -fsSL --retry 3 https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o "$RUNNER_TEMP/leaks.tar.gz"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/leaks.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/leaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" dir out/site --redact --config scripts/web/gitleaks.toml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site
+          path: apps/desktop-next/out/site
+          if-no-files-found: error
+          retention-days: 1
+
+  # Moves the website's dev address to them. desktop-next-web.yml moves production, by hand. A release needs a green run
+  # of this workflow, so a failure at the web host does not make the run red: it shows on this job.
+  web-dev:
+    needs: web-check
+    if: ${{ !cancelled() && needs.web-check.result == 'success' && github.repository == 'nexus-xyz/nexus' && github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+    name: website on dev
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    continue-on-error: true
+    environment: desktop-next-web-dev
+    # One move of an address at a time, with those of desktop-next-web.yml.
+    concurrency:
+      group: desktop-next-web-addresses
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site
+          path: apps/desktop-next/out/site
+      - name: Move the address and check every file
+        env:
+          WEB_DEV_HOST: ${{ vars.WEB_DEV_HOST }}
+          WEB_LIVE_HOST: ${{ vars.WEB_LIVE_HOST }}
+          WEB_PREVIOUS_HOST: ${{ vars.WEB_PREVIOUS_HOST }}
+          VERCEL_TOKEN: ${{ secrets.DESKTOP_NEXT_WEB_TOKEN }}
+          ACTION: dev
+          COMMIT: ${{ github.sha }}
+        run: |
+          newer=$(git rev-list -1 --first-parent "$GITHUB_SHA..origin/main" -- . '../../.github/actions/desktop-next-*' ../../.github/workflows/desktop-next.yml)
+          if [[ -n "$newer" ]]; then
+            echo 'A newer app change is on main. Leaving dev alone.'
+            exit 0
+          fi
+          node scripts/web/release.mjs
 
   # How long a session takes to open on a real engine. desktop-next-engine.yml keeps one for each commit of the engine.
   # A commit that has none yet is not measured: the next pull request is.

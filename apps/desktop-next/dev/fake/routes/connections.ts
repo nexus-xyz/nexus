@@ -23,7 +23,9 @@ const CATALOG = [
 export const accounts = () => [{ connector: 'linear', account: 'a1', identity: 'sam@example.com', scope: 'user', status: 'active' }, { connector: 'github', account: 'mine', identity: 'sam-dev', scope: 'user', status: 'active' }, { connector: 'github', account: 'o1', identity: 'acme-bot', scope: 'org', status: 'active' }]
 /** Who the browser is signed in as at the service, so which account an approval brings. */
 export const browser = () => ({ account: 'mine', identity: 'sam-dev' })
-const rules = () => CATALOG.map((c) => ({ name: c.name, availability: c.name === 'stripe' ? 'disabled' : c.connects.includes('user') ? 'available' : 'enabled_for_all', teams: [] as string[], default: true, offered: c.offered, version: '1' }))
+/** What a save takes, by the same rule as the PUT below. */
+const choices = ({ connects, offered }: { connects: string[]; offered: boolean }) => ['disabled', ...(offered && (!connects.length || connects.includes('user')) ? ['available'] : []), ...(offered && (!connects.length || connects.includes('org')) ? ['enabled_for_all'] : [])]
+const rules = () => CATALOG.map((c) => ({ name: c.name, availability: c.name === 'stripe' ? 'disabled' : c.connects.includes('user') ? 'available' : 'enabled_for_all', teams: [] as string[], default: true, offered: c.offered, choices: choices(c), version: '1' }))
 const agentWrites = () => ({ enabled: true })
 const writes = () => ({ enabled: false, default: true, operations: [] as { connector: string; operation: string }[] })
 /** The accounts that Nexus works with, as the agent service tells them: three lists of the tools' own words, without a name. */
@@ -98,12 +100,17 @@ export default {
     needScope(body)
     const { scope } = body as { scope: string }
     const all = part(world, 'connections', accounts)
+    const names = [params.name!, ...((body as { with?: string[] }).with ?? [])]
+    if (names.length > 1 && (scope !== 'user' || names.some((name) => !name.startsWith('g')))) throw new Refused(400, 'invalid_request', 'these connectors do not share one approval: connect each by itself')
+    if (names.length > 1 && world.rest?.oneApproval === false) throw new Refused(400, 'invalid_request', 'an OAuth connection takes only scope, not with')
     if (world.approves)
       setTimeout(() => {
-        const who = part(world, 'browser', browser)
-        const old = all.find((one) => one.connector === params.name && one.scope === scope && one.account === who.account)
-        if (old) old.status = 'active'
-        else all.push({ connector: params.name!, ...who, scope, status: 'active' })
+        for (const connector of names) {
+          const who = (world.rest?.approvedAs as Record<string, ReturnType<typeof browser>> | undefined)?.[connector] ?? part(world, 'browser', browser)
+          const old = all.find((one) => one.connector === connector && one.scope === scope && one.account === who.account)
+          if (old) old.status = 'active'
+          else all.push({ connector, ...who, scope, status: 'active' })
+        }
       }, world.approves)
     return { authorizeUrl: `https://auth.example/${params.name}` }
   },

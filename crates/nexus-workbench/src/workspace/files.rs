@@ -165,8 +165,10 @@ fn outermost(mut all: Vec<Candidate>) -> Vec<Candidate> {
 /// A file below a folder, or a folder that git does not go into.
 pub(super) struct Candidate {
     /// From the session's folder.
-    path: String,
-    ignored: bool,
+    pub(super) path: String,
+    pub(super) ignored: bool,
+    /// Git tracks it. Outside a repository nothing is.
+    pub(super) tracked: bool,
     folder: bool,
 }
 
@@ -178,6 +180,11 @@ fn candidates(folder: &Inside) -> Found<Vec<Candidate>> {
     Ok(files)
 }
 
+/// [`candidates`] in the folder `path` of `root`, with paths from `root`.
+pub(super) fn files_in(root: &Path, path: &str) -> Found<Vec<Candidate>> {
+    candidates(&folder(root, path)?)
+}
+
 /// What is below `folder`, by path.
 fn below(folder: &Inside) -> Found<Vec<Candidate>> {
     let dir = &folder.full;
@@ -185,7 +192,7 @@ fn below(folder: &Inside) -> Found<Vec<Candidate>> {
     let inside_ignored =
         git::in_repo(dir) && !folder.relative.is_empty() && git::git(dir, &["check-ignore", "--quiet", "."]).is_ok();
     if git::in_repo(dir) && !inside_ignored {
-        let mut add = |args: &[&str], ignored: bool| -> Found<()> {
+        let mut add = |args: &[&str], ignored: bool, tracked: bool| -> Found<()> {
             let mut all = vec!["ls-files", "-z", "--exclude-standard"];
             all.extend(args);
             let listed = git::git(dir, &all);
@@ -198,21 +205,25 @@ fn below(folder: &Inside) -> Found<Vec<Candidate>> {
                     .map(|name| Candidate {
                         path: join(&folder.relative, name.trim_end_matches('/')),
                         ignored,
+                        tracked,
                         // An ignored folder, or another repository.
                         folder: name.ends_with('/'),
                     }),
             );
             Ok(())
         };
-        add(&["--cached", "--others"], false)?;
-        add(&["--others", "--ignored", "--directory"], true)?;
+        add(&["--cached"], false, true)?;
+        add(&["--others"], false, false)?;
+        add(&["--others", "--ignored", "--directory"], true, false)?;
     } else {
         files.extend(crate::files::walk(dir).into_iter().map(|name| Candidate {
             path: join(&folder.relative, &name),
             ignored: inside_ignored,
+            tracked: false,
             folder: false,
         }));
     }
+    // Stable: of the same path listed twice, the tracked one stays.
     files.sort_by(|a, b| a.path.cmp(&b.path));
     // A file with a merge conflict is listed once for each side.
     files.dedup_by(|a, b| a.path == b.path);

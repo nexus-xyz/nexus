@@ -179,8 +179,9 @@ jobs:
           architecture: ${{ matrix.node }}
       - name: The app
         working-directory: apps/desktop-next
+        # No install scripts: the one of Bun stops the Intel build, because it wants the Apple part under Rosetta. The build uses no Bun.
         run: |
-          npm ci --no-audit --no-fund --loglevel=error
+          npm ci --ignore-scripts --no-audit --no-fund --loglevel=error
           npm run build
           npx electron-builder --config electron-builder.release.cjs --publish never ${{ matrix.pack }}
         env:

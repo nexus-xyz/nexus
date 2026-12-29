@@ -49,6 +49,9 @@ const SERVICE = [
   'POST /agent/vault/asks/*/approve',
   'POST /agent/vault/asks/*/decline',
   'GET /agent/intro',
+  'GET /agent/routines',
+  'POST /agent/routines',
+  'DELETE /agent/routines/*',
   'POST /agent/intro/seen',
 ]
 

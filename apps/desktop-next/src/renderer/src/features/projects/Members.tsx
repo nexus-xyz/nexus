@@ -2,10 +2,11 @@ import { useQuery } from '@tanstack/react-query'
 import { X } from 'lucide-react'
 import { useState } from 'react'
 import type { Candidate, GatewayProject, ProjectMember, Role } from '@shared/rest/projects'
+import { PersonAvatar } from '@/features/faces'
 import { confirm, Loaded, Note, Row, Section, useSave } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { call } from '@/services/platform'
-import { Avatar, Button, IconButton, Select } from '@/ui'
+import { Button, IconButton, Select } from '@/ui'
 import { Checklist } from './Checklist'
 import { canJoin, who } from './words'
 
@@ -41,7 +42,7 @@ function List({ project, rows, people }: { project: GatewayProject; rows: Projec
         const known = people.find(({ kind, id }) => kind === row.kind && id === row.id)
         const name = who(known, row)
         return (
-          <Row key={`${row.kind}:${row.id}`} lead={<Avatar name={name} square={row.kind === 'team'} />} label={name} hint={row.id === userId ? 'You' : row.kind === 'team' ? `Team${known ? ` · ${known.detail}` : ''}` : known?.detail}>
+          <Row key={`${row.kind}:${row.id}`} lead={<PersonAvatar person={row.kind === 'team' ? undefined : row.id} name={name} square={row.kind === 'team'} />} label={name} hint={row.id === userId ? 'You' : row.kind === 'team' ? `Team${known ? ` · ${known.detail}` : ''}` : known?.detail}>
             <Select label={`Role of ${name}`} value={row.role} options={ROLES} disabled={!project.admin || busy} onValueChange={(role) => role !== row.role && void save(() => call('projects.setMember', { project: project.id, kind: row.kind, id: row.id, role }))} />
             {project.admin && (
               <IconButton

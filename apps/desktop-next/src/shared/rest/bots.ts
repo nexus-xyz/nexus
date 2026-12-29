@@ -12,6 +12,8 @@ export interface Bot {
   nexus: boolean
   name: string
   job: string
+  /** What it said first, when it was made. */
+  greeting?: string
   avatar: string
   owner: 'person' | 'company' | 'unknown'
   agent: string
@@ -21,6 +23,8 @@ export interface Bot {
   pays?: BotPays
   runsOn: 'cloud' | 'byoc' | 'unknown'
   projects: string[]
+  /** Who sees it: the members of its projects, or its owner only. */
+  audience?: 'projects' | 'private' | 'unknown'
   trust: Trust
   runsPerHour?: number
   paused: boolean
@@ -29,7 +33,7 @@ export interface Bot {
 export type RunStatus = 'queued' | 'running' | 'done' | 'failed' | 'needs_decision' | 'cancelled' | 'expired' | 'unknown'
 export type RunSource = 'time' | 'github' | 'slack' | 'linear' | 'webhook' | 'mention' | 'chat' | 'bot' | 'manual' | 'unknown'
 export interface RunReason {
-  code: 'waiting_for_computer' | 'no_plan' | 'plan_used_up' | 'budget_limit' | 'cloud_unavailable' | 'start_failed' | 'delivery_uncertain' | 'history_off' | 'unknown'
+  code: 'waiting_for_computer' | 'no_plan' | 'plan_unsupported' | 'plan_used_up' | 'budget_limit' | 'cloud_unavailable' | 'start_failed' | 'delivery_uncertain' | 'history_off' | 'unknown'
   until?: number
   level?: string
   limitMicros?: number
@@ -148,6 +152,7 @@ export type RunSteps =
 export interface NewBot {
   name: string
   job: string
+  greeting?: string
   owner: 'person' | 'company'
   agent: string
   avatar?: string
@@ -165,12 +170,75 @@ export interface BotChange {
   name?: string
   job?: string
   projects?: string[]
+  audience?: 'projects' | 'private'
   trust?: Trust
   agent?: string
   model?: string | null
   effort?: string | null
   fast?: boolean
   pays?: 'plan' | 'credits'
+}
+/** What a bot proposes to change of itself, from what its owner told it. An absent field stays as it is. */
+export interface SetupChange {
+  instructions?: string
+  /** Every project it works in from then on. */
+  projects?: string[]
+  /** An empty `timezone`: the person's own. */
+  add: Trigger[]
+  /** The ids of triggers that go. */
+  remove: string[]
+  /** Services it needs that are not connected. */
+  connect: string[]
+  /** It holds something that this app can't show. */
+  more: boolean
+}
+/** When each trigger of a change would have fired, as Gateway worked it out. */
+export interface PreviewTrigger {
+  /** Its place in `SetupChange.add`. */
+  index: number
+  kind: string
+  /** The next times a schedule fires, in ms, at most 3. */
+  nextRuns: number[]
+  /** Recent events that it would have taken. */
+  events: { at: number; summary: string }[]
+  /** Why it has no `events`. */
+  reason?: 'no_recent_events' | 'events_not_kept' | 'unknown'
+}
+export interface SetupPreview {
+  triggers: PreviewTrigger[]
+}
+export interface Proposal {
+  id: string
+  /** The run that made it. */
+  run: string
+  /** `applied`: it set itself up without asking. An accepted or applied one can be undone until `undoUntil`. */
+  state: 'open' | 'accepted' | 'replaced' | 'applied' | 'undone' | 'rejected' | 'unknown'
+  /** The bot changed since. */
+  outdated: boolean
+  change: SetupChange
+  preview?: SetupPreview
+  /** In ms, while it is in force and can still be undone. */
+  undoUntil?: number
+  /** In ms. */
+  createdAt?: number
+  settledAt?: number
+}
+/** A bot that another bot proposes to make, from what the person told it. */
+export interface NewBotProposal {
+  id: string
+  /** The bot whose chat it came from, and its run, when Gateway says. */
+  from?: string
+  run?: string
+  state: 'open' | 'accepted' | 'replaced' | 'rejected' | 'unknown'
+  name: string
+  job: string
+  projects: string[]
+  triggers: Trigger[]
+  /** In ms. */
+  createdAt?: number
+  settledAt?: number
+  /** The bot that the yes made. */
+  bot?: string
 }
 /** A Slack channel or a Linear team that Nexus's connector sees. */
 export interface Named {
@@ -223,6 +291,21 @@ declare module './api' {
     /** It replaces the whole trigger. */
     'bots.setTrigger': { params: One & { id: string; trigger: TriggerRequest }; result: void }
     'bots.removeTrigger': { params: One & { id: string }; result: void }
+    /** The newest first. */
+    'bots.proposals': { params: One; result: Proposal[] }
+    /** The person's yes to one. `zone`: theirs, for a schedule that names none. Again on an accepted one changes nothing. */
+    'bots.acceptProposal': { params: One & { id: string; zone: string }; result: Proposal[] }
+    /** The person's no. */
+    'bots.rejectProposal': { params: One & { id: string }; result: Proposal[] }
+    /** Takes back an accepted or applied one while its time to undo lasts: the setup is as it was before. */
+    'bots.undoProposal': { params: One & { id: string }; result: Proposal[] }
+    /** When the triggers of a change would fire, and which recent events they would have taken. */
+    'bots.preview': { params: One & { change: SetupChange }; result: SetupPreview }
+    /** The new bots that bots proposed, decided ones too. Empty on a Gateway that has none. */
+    'bots.newProposals': { params: void; result: NewBotProposal[] }
+    /** The person's yes: it makes the bot. */
+    'bots.acceptNewBot': { params: { id: string; zone: string }; result: Bot }
+    'bots.rejectNewBot': { params: { id: string }; result: void }
     'bots.slackChannels': { params: void; result: Named[] }
     'bots.linearTeams': { params: void; result: Named[] }
   }
@@ -252,6 +335,14 @@ export default defineLater<'bots'>(
     'bots.addTrigger': true,
     'bots.setTrigger': true,
     'bots.removeTrigger': true,
+    'bots.proposals': true,
+    'bots.acceptProposal': true,
+    'bots.rejectProposal': true,
+    'bots.undoProposal': true,
+    'bots.preview': true,
+    'bots.newProposals': true,
+    'bots.acceptNewBot': true,
+    'bots.rejectNewBot': true,
     'bots.slackChannels': true,
     'bots.linearTeams': true,
   },

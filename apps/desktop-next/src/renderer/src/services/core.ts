@@ -1,5 +1,6 @@
 import type { CoreServerName } from '@shared/core'
 import type { Client, Status } from '@shared/nexus-kit/protocol/client'
+import type { UiRequest } from '@shared/nexus-kit/protocol/types'
 import { Limits, PatientClient } from './limits'
 import { platform } from './platform'
 
@@ -13,9 +14,14 @@ const NAME = import.meta.env.VITE_NEXUS_CLIENT ?? 'nexus-desktop-electron'
 /** What this page does for an agent: the card for a secret (features/session). The card shows from the session's prompt,
  *  so the request itself needs nothing. */
 const SCREEN_WORK = { secret: () => {} }
+/** What answers an agent's window command (features/agent-window). Until it is there, each one is refused at once: the
+ *  engine must never wait for this page. */
+let windowWork = (request: UiRequest): void => void core('local').call('answerUiRequest', { request: request.id, error: 'ui_unavailable: The Nexus window is still opening. Try again in a moment.' }).catch(() => {})
+export const doWindowWork = (work: (request: UiRequest) => void) => void (windowWork = work)
 /** On this computer it also shows the review of an agent that is the person's own (features/session/components/OwnAgent.tsx).
- *  Only an app that says so is asked for one, and sees the sessions of such agents. */
-const HERE = { ...SCREEN_WORK, customAgents: () => {} }
+ *  Only an app that says so is asked for one, and sees the sessions of such agents. It does an agent's window commands
+ *  too: only the engine here runs app actions, so only it sends them. */
+const HERE = { ...SCREEN_WORK, customAgents: () => {}, window: (request: UiRequest) => windowWork(request) }
 
 /** The client for `server`. It connects on first use and stays connected. */
 export function core(server: CoreServerName): Client {

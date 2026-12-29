@@ -4,6 +4,7 @@
 
 - Port 47800: Gateway. It gives a made-up git credential, as Gateway does for a session's push, and answers model calls
   with the command a message names as run: `COMMAND`, step after step until its output says WORK DONE, then a closing line.
+  The call that names a session gets a name.
   Anything else is not found, as for a machine whose Gateway has that part off.
 - Port 47801: GitHub over https, reached as a proxy (`http.proxy`), so git and the host's credential helper see the real
   name `github.com` and no request can leave the machine. It serves FOLDER/repo.git to who brings the credential and
@@ -11,6 +12,7 @@
   the real GitHub, without the made-up credential. Nothing can be pushed there.
 
 FOLDER/credential is the made-up credential, made here. FOLDER/standin.log has one line per request: never its body.
+For a command whose last word names the work, it also has what the host told that agent of the project's setup.
 """
 
 import base64
@@ -31,6 +33,16 @@ FOLDER = os.path.abspath(sys.argv[1])
 # `any` as the second argument: free ports, for a computer that runs other programs too. Both go to the file `ports`.
 GATEWAY, GITHUB = (0, 0) if sys.argv[2:] == ["any"] else (47800, 47801)
 TERMINAL = "mcp__nexus_app__terminal_run"
+REPOSITORY = "mcp__nexus_app__get_repository"
+# The name that the model gives a session. cloud-image-check-session.py looks for it.
+NAMED = "Check how a session gets its name"
+# What the host tells an agent of the project's setup (nexus-workbench's `behind.rs`), and the word for it in the log.
+SETUP = [
+    ("runs", "The project's setup still runs in the background."),
+    ("ended", "The project's setup ended."),
+    ("failed", "The project's setup failed."),
+    ("cut", "so the setup was cut off."),
+]
 
 
 def at(name):
@@ -101,7 +113,14 @@ class Gateway(Handler):
         path = self.path.split("?")[0]
         body = self.body()
         if re.fullmatch(r"/v1/cloud/machines/[^/]+/git-credential", path):
-            log("gateway: a credential for", json.loads(body).get("repo"))
+            repo = json.loads(body).get("repo")
+            log("gateway: a credential for", repo)
+            try:
+                with open(at("refused")) as file:
+                    if repo in file.read().split():
+                        return self.json(403, {"error": {"type": "permission_error", "code": "forbidden", "message": "you cannot reach this repository"}})
+            except OSError:
+                pass
             return self.json(200, {"repo": "check/project", "username": "x-access-token", "password": CREDENTIAL})
         if re.fullmatch(r"/v1/cloud/machines/[^/]+/setup-token", path):
             log("gateway: a token for the clone")
@@ -125,17 +144,38 @@ class Gateway(Handler):
         # What the person last asked to run, again and again until its output says it is done. The host may add words of its
         # own right behind the person's.
         command, steps, done = None, 0, False
+        # The repository the person last asked to fetch, and what the tool answered.
+        fetch, answered = None, None
         for message in messages:
             content = message["content"]
             if message["role"] != "user":
                 continue
-            if found := re.search(r"run: `([^`]*)`", words(content)):
-                command, steps, done = found.group(1).strip(), 0, False
+            if found := re.search(r"fetch: `([^`]*)`", words(content)):
+                command, fetch, answered = None, found.group(1), None
+            elif found := re.search(r"run: `([^`]*)`", words(content)):
+                command, fetch, steps, done = found.group(1).strip(), None, 0, False
+            elif fetch and isinstance(content, list) and (results := [b for b in content if b.get("type") == "tool_result"]):
+                text = results[-1].get("content") or ""
+                answered = {"text": text if isinstance(text, str) else words(text), "error": bool(results[-1].get("is_error"))}
             elif isinstance(content, list) and any(b.get("type") == "tool_result" for b in content):
                 steps, done = steps + 1, "WORK DONE" in json.dumps(content)
+        # Claude Code may name a tool in its prompt and load its schema only when the agent asks for it.
+        if REPOSITORY in json.dumps(ask):
+            log("model: get_repository is offered")
+        if fetch and answered and tools:
+            log("model: fetch answered:", json.dumps(answered))
+        told = [word for word, text in SETUP if text in json.dumps(messages)]
+        if command and told and tools:
+            log("model:", command.split()[-1], "was told of the setup:", *told)
+        wanted = fetch is not None and answered is None and tools > 0
         run = command is not None and tools > 0 and not done and steps < 400
         log(f"model: {len(messages)} messages, {tools} tools, answers", f"with step {steps + 1}" if run else "with text")
-        if run:
+        if wanted:
+            run = True
+            arguments = {"repository": fetch}
+            block = {"type": "tool_use", "id": "toolu_" + secrets.token_hex(8), "name": REPOSITORY, "input": {}}
+            delta = {"type": "input_json_delta", "partial_json": json.dumps(arguments)}
+        elif run:
             # The host gives its agents this tool in place of their own shell.
             arguments = {"command": f"{command} {steps + 1}", "request_id": "rq-" + secrets.token_hex(4)}
             block = {"type": "tool_use", "id": "toolu_" + secrets.token_hex(8), "name": TERMINAL, "input": {}}
@@ -143,6 +183,10 @@ class Gateway(Handler):
         else:
             block = {"type": "text", "text": ""}
             text = "the work ended" if tools else "<block>no</block>"
+            # The call that names a session (nexus-workbench's titler.rs). It has no tools.
+            if not tools and "You name coding sessions" in json.dumps(ask.get("system")):
+                log("model: names the session")
+                text = NAMED
             delta = {"type": "text_delta", "text": text}
         stop = "tool_use" if run else "end_turn"
         message = {"id": "msg_" + secrets.token_hex(8), "type": "message", "role": "assistant", "model": ask.get("model"),

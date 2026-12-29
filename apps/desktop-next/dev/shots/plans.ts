@@ -70,7 +70,32 @@ async function tooEarly(page: Page) {
   return starts
 }
 
+const openModels = async (page: Page) => {
+  await page.locator('main').getByRole('button', { name: /^Model:/ }).waitFor()
+  await page.keyboard.press('ControlOrMeta+/')
+  await page.getByRole('combobox', { name: 'Search models' }).waitFor()
+}
+
 export default {
+  // The organization has no provider key: a plan is the only way, and nothing else is offered.
+  noKey: {
+    world: 'cloud-no-key',
+    path: '/?project=pr_docs',
+    run: async (page) => {
+      await send(page)
+      await card(page).getByRole('button', { name: 'Connect Claude' }).waitFor()
+      assert.equal(await card(page).getByRole('button', { name: /this time$/ }).count(), 0)
+    },
+  },
+  noKeyModels: {
+    world: 'cloud-no-key',
+    path: '/?project=pr_docs',
+    run: async (page) => {
+      await openModels(page)
+      await page.getByRole('tab', { name: /^Nexus/ }).click()
+      await page.getByText('There is no provider key for these agents yet.').waitFor()
+    },
+  },
   connect: {
     world: 'cloud-plan',
     path: '/?project=pr_docs',
@@ -357,7 +382,7 @@ export default {
     world: 'cloud-off',
     path: '/settings?section=agents',
     run: async (page) => {
-      await page.getByText('Cloud sessions run on Nexus credits.').waitFor()
+      await page.getByText("Cloud sessions run on your organization's key.").waitFor()
       const claude = page.getByRole('listitem', { name: 'Claude', exact: true })
       await claude.getByText('Not available in the cloud right now').first().waitFor()
       assert.equal(await page.getByRole('main').getByRole('button', { name: /^Connect/ }).count(), 0)
@@ -375,7 +400,7 @@ export default {
       await send(page)
       const box = page.getByRole('region', { name: 'Claude in the cloud' })
       await box.getByText("can't be used in the cloud right now").waitFor()
-      await box.getByRole('button', { name: 'Use Nexus credits this time' }).waitFor()
+      await box.getByRole('button', { name: "Use your organization's key this time" }).waitFor()
       assert.equal(await box.getByRole('button', { name: /^Connect/ }).count(), 0)
       assert.deepEqual(starts, [])
     },
@@ -433,11 +458,32 @@ export default {
       assert.deepEqual(starts, [])
     },
   },
+  // A cloud that takes them: they go up first, and the start names them.
+  filesGo: {
+    world: 'cloud-plan-files',
+    path: '/?project=pr_docs',
+    run: async (page) => {
+      const starts: string[] = []
+      page.on('request', (request) => request.method() === 'POST' && request.url().includes('/v1/sessions') && starts.push(request.postData() ?? ''))
+      await page.locator('main').getByRole('button', { name: /Opus/ }).last().waitFor()
+      await page.getByRole('textbox').fill('Make the quick start shorter')
+      await page.locator('main input[type=file]').setInputFiles({ name: 'log.txt', mimeType: 'text/plain', buffer: Buffer.from('x') })
+      await page.waitForTimeout(500)
+      assert.equal(await page.getByText("A cloud session on your own plan can't take files yet.").count(), 0)
+      const start = page.getByRole('button', { name: 'Start', exact: true })
+      await page.getByRole('textbox').press('Enter')
+      await start.or(page.locator('#root')).first().waitFor()
+      if (await start.isVisible()) await start.click()
+      await page.waitForURL(/#\/session\/(?!new_)/)
+      assert.equal(starts.length, 1)
+      assert.match(starts[0]!, /"attachments":\["[^"]+"\]/)
+    },
+  },
   // At the limit in the cloud: the account can change, and nothing goes on before its agent starts again.
   sessionLimit: {
     world: 'cloud-session-limit',
     path: '/session/cs_docs',
-    run: async (page) => void (await page.getByRole('button', { name: 'Switch account' }).waitFor()),
+    run: async (page) => void (await page.getByRole('button', { name: 'Switch to ana@personal.dev' }).waitFor()),
   },
   sessionLimitSwitched: {
     world: 'cloud-session-limit',
@@ -445,8 +491,8 @@ export default {
     run: async (page) => {
       const changes: string[] = []
       page.on('request', (request) => request.method() === 'PUT' && request.url().endsWith('/plan-login') && changes.push(request.postData() ?? ''))
-      await page.getByRole('button', { name: 'Switch account' }).click()
-      await page.getByText('Switched to ana@personal.dev.').waitFor()
+      await page.getByRole('button', { name: 'Switch to ana@personal.dev' }).click()
+      await page.getByText(/^Switched to ana@personal\.dev\./).waitFor()
       assert.deepEqual(changes, ['{"loginId":"pln_2"}'])
     },
   },

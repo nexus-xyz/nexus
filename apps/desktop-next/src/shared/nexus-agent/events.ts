@@ -1,6 +1,6 @@
 import type { EventBody } from '../nexus-kit/protocol/types'
 import { list, num, obj, str, strings } from '../rest/read'
-import { cardsOf, consentOf, holdOf, type NexusCard, rememberedOf, safeUrl, type Write, writeOf } from './cards'
+import { cardsOf, consentOf, holdOf, type NexusCard, rememberedOf, safeUrl, seenOf, type Write, writeOf } from './cards'
 
 // What Nexus answered, as the events a session's transcript is made of. `nexusCard` and `nexusSources` are ours: the
 // core protocol has no words for them.
@@ -14,6 +14,8 @@ export interface Said {
 
 const event = (kind: string, more: object): EventBody => ({ kind, ...more }) as EventBody
 export const cardEvent = (id: string, card: NexusCard) => event('nexusCard', { id, card })
+/** What it saw in one turn is one card, which grows while it looks. */
+export const seenId = (turn: string) => `${turn}:seen`
 export const notice = (text: string) => event('notice', { text })
 
 /** `id`: names this answer. Its first text takes `${id}:0`, the id that its words streamed under. */
@@ -29,6 +31,8 @@ export function saidOf(messages: unknown, id: string): Said {
     const words = str(message.text)
     switch (message.kind) {
       case 'answer': {
+        const seen = seenOf(message.seen)
+        if (seen.length) events.push(cardEvent(seenId(id), { type: 'seen', seen }))
         text(words)
         if (str(message.model) && message.model !== 'none') events.push(event('usage', { model: str(message.model) }))
         costUsd = (costUsd ?? 0) + (num(message.costUsd) ?? 0)

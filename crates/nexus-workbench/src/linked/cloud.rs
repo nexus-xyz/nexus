@@ -306,6 +306,7 @@ impl Workbench {
             return refuse(OrchCode::Halted, refusal);
         }
         self.allow_nexus(&parent, child.agent)?;
+        super::agent_may_spend(&parent.summary, child.agent)?;
         let ceiling = self.cloud_parent_checks(&parent)?;
         let key = match &child.key {
             Some(key) if key.is_empty() || key.chars().count() > MAX_KEY => {

@@ -13,10 +13,11 @@ import { CloudPayerRow, useCloudPayer } from "@/cloud-payer-row";
 import { CloudProjectPickerRow, useCloudProjectPicker } from "@/cloud-project-picker-row";
 import { rememberCloudRepo } from "@/cloud-repo-picker";
 import { CloudRepoPickerRow } from "@/cloud-repo-picker-row";
-import { attemptAfter, cloudSessionBody, cloudStartAttempt, cloudStartModels, cloudStartTarget, NO_REPO_UNAVAILABLE, noRepoRefusal, unavailablePayer, type CloudStartAttempt } from "@/cloud-session-start";
+import { attemptAfter, cloudSessionBody, cloudStartAttempt, cloudStartModels, cloudStartTarget, NO_REPO_UNAVAILABLE, noRepoRefusal, unavailablePayer } from "@/cloud-session-start";
 import { cloudError, sessionMissing } from "@/cloud-sessions";
 import { CloudStartSourceRows, CloudTitleField, useCloudStartSource } from "@/cloud-start-fields";
 import { keepCloudStartFiles } from "@/cloud-start-files";
+import { keepCloudStart, lastCloudStart, reportCloudStart, settleCloudStart } from "@/cloud-start-result";
 import { useCloud } from "@/cloud-store";
 import { clientIdentity, cloudDraft, forgetCloudDraft } from "@/connection-intent";
 import { keptConsent, useConsentQuestion } from "@/consent-sheet";
@@ -88,7 +89,6 @@ function CloudForm() {
   };
   const pending = useRef(false);
   const consent = useConsentQuestion(core);
-  const last = useRef<CloudStartAttempt | null>(null);
   const active = useRef(false);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   const ready = cloud.availability === "ready" && !off;
@@ -138,8 +138,8 @@ function CloudForm() {
       return;
     }
     const files = cloudRelayFiles(attachments.items);
-    const attempt = cloudStartAttempt(body, last.current);
-    last.current = attempt;
+    const attempt = cloudStartAttempt(body, lastCloudStart(core));
+    keepCloudStart(core, attempt);
     setSubmitting(true);
     setError("");
     setGithubAction(undefined);
@@ -148,6 +148,7 @@ function CloudForm() {
     try {
       const session = await core.createCloudSession(body, { idempotencyKey: attempt.id, githubAccount });
       created = true;
+      settleCloudStart(core, attempt, null);
       keepCloudStartFiles(core, session.id, files, async (target, text, files, queued) => {
         const steer = createCloudSteer(core);
         try {
@@ -156,14 +157,15 @@ function CloudForm() {
           steer.dispose();
         }
       });
-      if (!active.current) return;
       if (body.repo) rememberRepo(body.repo);
       handoff?.started?.();
+      if (!active.current) return reportCloudStart(core, { kind: "started", id: session.id });
       haptic("success");
       router.replace({ pathname: "/cloud-sessions/[id]", params: { id: session.id } });
     } catch (error) {
-      last.current = attemptAfter(attempt, error);
-      if (!active.current) return;
+      const next = attemptAfter(attempt, error);
+      settleCloudStart(core, attempt, next);
+      if (!active.current) return reportCloudStart(core, { kind: next ? "unconfirmed" : "failed", message: cloudError(error, source === "project" ? "project" : "list") });
       if (noRepoRefusal(error, body)) {
         refuseNoRepo();
         setError(NO_REPO_UNAVAILABLE);

@@ -60,6 +60,11 @@ fn cut_by(event: &WbEvent) -> Option<Cut> {
     }
 }
 
+/// The row says that a stop of the host cut the turn before it.
+pub(crate) fn is_cut(event: &WbEvent) -> bool {
+    cut_by(event).is_some()
+}
+
 /// The resume of the turn the log's last stop cut: the machine restarted when the machine's shutdown cut it, else
 /// Nexus did.
 fn resume_notice(events: &[StoredEvent]) -> WbEvent {
@@ -429,6 +434,8 @@ impl Workbench {
             };
             let mut owed: Vec<i64> = still_owed(&events, &owed).into_iter().map(|(seq, _)| seq).collect();
             let untaken = untaken::after_stop(self, &record, &events, &owed);
+            // One that waits for its plan's reset goes on then, not now.
+            let may_cut = may_cut && !crate::past_plan::holds(self, &record.summary);
             let work = newest_work(&events).filter(|_| {
                 may_cut && !untaken.stays && should_resume(&events, crate::linked::Halt::of(&record).is_some(), now)
             });

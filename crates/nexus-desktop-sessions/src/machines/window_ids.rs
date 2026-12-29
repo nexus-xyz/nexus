@@ -87,7 +87,10 @@ pub(super) fn to_app(ids: &MachineIds, call: WindowCall) -> Result<WindowCall, O
         | WindowCommand::SidePane { .. }
         | WindowCommand::ReadSettings { .. }
         | WindowCommand::SetSetting { .. }
-        | WindowCommand::ThemeLayout { .. }) => command,
+        | WindowCommand::ThemeLayout { .. }
+        | WindowCommand::ProposeInterface { .. }
+        | WindowCommand::ReadInterface
+        | WindowCommand::UndoInterface { .. }) => command,
     };
     Ok(WindowCall { caller, command })
 }

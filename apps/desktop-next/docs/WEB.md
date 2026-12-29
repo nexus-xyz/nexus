@@ -24,6 +24,7 @@ This file says what the page expects from the website around it. `dev/site/serve
 | `agent` | What stands before `/agent/…`, the calls of Nexus. Left out where there is no agent service, and then the app shows no Nexus |
 | `signIn`, `signOut` | The website's pages for both |
 | `owns` | The pages the app draws |
+| `fresh` | The person made their account in the last seven days. Left out for everybody else, and then the app asks nothing about a first run |
 | `links` | Pages that stay on the website and that this person can open now. The website leaves out what is switched off, so no link is dead |
 
 The app refuses boot data that names another site: the person's cookie goes with each call.

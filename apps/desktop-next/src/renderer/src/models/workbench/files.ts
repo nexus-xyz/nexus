@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
-import type { ChangeStatus, FileEntry, FileMatch } from '@shared/nexus-kit/protocol/types'
+import type { ChangeStatus, FileEntry, FileMatch, ReadSessionFileAnswer } from '@shared/nexus-kit/protocol/types'
 import { queryClient } from '@/services/query'
 import { bySession, kept } from '../kept'
 import { scopedStore } from '../scope'
@@ -77,7 +77,8 @@ export const TEXT_LIMIT = 1024 * 1024
 /** Pictures and PDFs for the preview. */
 export const MEDIA_LIMIT = 16 * 1024 * 1024
 export const VIDEO_LIMIT = 50 * 1024 * 1024
-export const PDF_LIMIT = 64 * 1024 * 1024
+// pdf.js opens what fits in one buffer. Reading ranges on demand will remove this limit.
+export const PDF_LIMIT = 2 * 1024 ** 3
 
 export interface FileContent {
   bytes: Uint8Array
@@ -94,33 +95,87 @@ const MEDIA = /\.(png|jpe?g|gif|webp|avif|bmp|ico|pdf)$/i
 export const VIDEO = /\.(mp4|webm|mov)$/i
 export const isPdfPath = (path: string) => /\.pdf$/i.test(path)
 
-/** Reads a file whole, or its first megabyte. A file that changes between two pages is read again. */
-export async function readFile(session: string, path: string, tries = 0): Promise<FileContent> {
-  const most = VIDEO.test(path) ? VIDEO_LIMIT : /\.pdf$/i.test(path) ? PDF_LIMIT : MEDIA.test(path) ? MEDIA_LIMIT : TEXT_LIMIT
-  const parts: Uint8Array[] = []
+const READ_AHEAD = 8
+
+function pageBytes(page: ReadSessionFileAnswer) {
+  return page.encoding === 'base64' ? decode(page.content) : new TextEncoder().encode(page.content)
+}
+
+/** Replay ordered engine answers for the transport benchmark. */
+export function assemble(frames: readonly string[]): Uint8Array {
+  let bytes: Uint8Array | undefined
   let offset = 0
-  let sha256 = ''
-  for (;;) {
-    const page = await inSession(session, 'readSessionFile', { path, offset })
-    if (sha256 && page.sha256 !== sha256) {
+  for (const frame of frames) {
+    const { result } = JSON.parse(frame) as { result: ReadSessionFileAnswer }
+    bytes ??= new Uint8Array(result.size)
+    const part = pageBytes(result)
+    bytes.set(part, offset)
+    offset += part.length
+  }
+  if (offset !== bytes?.length) throw new Error('Incomplete file')
+  return bytes
+}
+
+/** Read up to the preview limit. Start over if the file changes between ranges. */
+export async function readFile(session: string, path: string, tries = 0): Promise<FileContent> {
+  const pdf = isPdfPath(path)
+  const most = VIDEO.test(path) ? VIDEO_LIMIT : pdf ? PDF_LIMIT : MEDIA.test(path) ? MEDIA_LIMIT : TEXT_LIMIT
+  const first = await inSession(session, 'readSessionFile', { path, offset: 0 })
+  const { size, sha256, mediaType } = first
+  if (pdf && size > PDF_LIMIT) {
+    return { bytes: new Uint8Array(0), sha256, size, mediaType: mediaType ?? undefined, cut: true }
+  }
+  const part = pageBytes(first)
+  const length = Math.min(size, most)
+  let bytes = part.subarray(0, most)
+  if (first.nextOffset != null && part.length < length) {
+    if (!part.length) throw new Error('The file read returned no data.')
+    bytes = new Uint8Array(length)
+    bytes.set(part)
+    let next = first.nextOffset
+    let stopped = false
+    const binary = first.encoding === 'base64'
+    async function readRanges() {
+      while (!stopped && next < length) {
+        let offset = next
+        // Text follows the engine's character boundaries. Binary workers claim disjoint ranges.
+        const end = binary ? Math.min(offset + part.length, length) : length
+        next = end
+        while (!stopped && offset < end) {
+          const page = await inSession(session, 'readSessionFile', binary
+            ? { path, offset, length: end - offset }
+            : { path, offset })
+          if (page.sha256 !== sha256) {
+            stopped = true
+            return
+          }
+          const data = pageBytes(page)
+          bytes.set(data.subarray(0, end - offset), offset)
+          // Even a binary file can contain a short UTF-8 range.
+          if (page.nextOffset == null) {
+            if (offset + data.length < end) stopped = true
+            return
+          }
+          if (page.nextOffset <= offset) throw new Error('The file read returned no data.')
+          offset = page.nextOffset
+        }
+      }
+    }
+    const workers = binary ? Math.min(READ_AHEAD, Math.ceil((length - next) / part.length)) : 1
+    try {
+      await Promise.all(Array.from({ length: workers }, readRanges))
+    } catch (error) {
+      // Pending requests can finish, but no worker should claim another range.
+      stopped = true
+      throw error
+    }
+    if (stopped) {
       if (tries > 2) throw new Error('The file keeps changing. Try again in a moment.')
       return readFile(session, path, tries + 1)
     }
-    sha256 = page.sha256
-    const part = page.encoding === 'base64' ? decode(page.content) : new TextEncoder().encode(page.content)
-    parts.push(part)
-    offset = page.nextOffset ?? offset + part.length
-    if (page.nextOffset == null || offset >= most) {
-      const bytes = new Uint8Array(parts.reduce((sum, one) => sum + one.length, 0))
-      let at = 0
-      for (const one of parts) {
-        bytes.set(one, at)
-        at += one.length
-      }
-      const cut = page.nextOffset != null
-      return { bytes, text: asText(bytes, cut), sha256, size: page.size, mediaType: page.mediaType ?? undefined, cut }
-    }
   }
+  const cut = first.nextOffset != null && size > most
+  return { bytes, text: pdf ? undefined : asText(bytes, cut), sha256, size, mediaType: mediaType ?? undefined, cut }
 }
 
 function asText(bytes: Uint8Array, cut: boolean): string | undefined {
@@ -133,8 +188,18 @@ function asText(bytes: Uint8Array, cut: boolean): string | undefined {
   }
 }
 
-export const useFile = (session: string, path: string) =>
-  useQuery({ queryKey: key(session, 'file', path), queryFn: () => readFile(session, path), staleTime: 0, gcTime: 60_000, retry: false })
+const PREFETCH_FRESH_MS = 5_000
+
+const fileQuery = (session: string, path: string) => ({
+  queryKey: key(session, 'file', path),
+  queryFn: () => readFile(session, path),
+  staleTime: isPdfPath(path) ? PREFETCH_FRESH_MS : 0,
+  gcTime: isPdfPath(path) ? PREFETCH_FRESH_MS : 60_000,
+  retry: false,
+})
+
+export const prefetchFile = (session: string, path: string) => queryClient.fetchQuery(fileQuery(session, path))
+export const useFile = (session: string, path: string) => useQuery(fileQuery(session, path))
 
 export async function writeFile(session: string, path: string, text: string, baseSha256: string | null) {
   const most = Math.min(TEXT_LIMIT, limit(session, 'fileBytes', TEXT_LIMIT))

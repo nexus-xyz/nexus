@@ -98,6 +98,7 @@ describe("the settings' list", () => {
       ['Environments: Cloud machines', '> Sleep'],
       ['Privacy'],
       ['Advanced', '> Hooks', '> Nexus server', '> Servers', '> History', '> API keys', '> Developer apps'],
+      ['About and updates'],
     ])
     expect(list(access(), 'org')).toEqual([
       ['Overview'],
@@ -279,8 +280,11 @@ const WANTED: [string, string][] = [
   ['codex conversations', 'privacy:history'],
   ['crash reports', 'privacy:error-reports'],
   ['run a command after a turn', 'hooks'],
-  ['update', 'computer:updates'],
-  ['beta', 'computer:update-channel'],
+  ['update', 'about:updates'],
+  ['software update', 'about:updates'],
+  ['version', 'about:updates'],
+  ['about', 'about'],
+  ['beta', 'about:update-channel'],
   ['start at login', 'computer:login'],
   ['vim', 'computer:vim'],
   ['clear cookies', 'computer:websites'],
@@ -339,15 +343,21 @@ describe('the search', () => {
   })
   it('finds the own cloud only for who may change it, on a Gateway that offers one', () => {
     const daytona = () => first('daytona').map(({ key }) => key.split(':').slice(0, 2).join(':'))[0]
-    queryClient.setQueryData(['ownClouds', 'boat'], null)
-    queryClient.setQueryData(['ownClouds', 'daytona'], { connected: false, image: '', region: '' })
+    queryClient.setQueryData(['ownClouds', 'org', 'boat'], null)
+    queryClient.setQueryData(['ownClouds', 'org', 'daytona'], { connected: false, image: '', region: '' })
+    queryClient.setQueryData(['ownClouds', 'me', 'boat'], null)
+    queryClient.setQueryData(['ownClouds', 'me', 'daytona'], null)
     queryClient.setQueryData(['me'], { permissions: ['org.settings'] })
-    expect(daytona()).toBe('cloud-machines:own-cloud')
+    expect(daytona()).toBe('cloud-policy:own-cloud')
     queryClient.setQueryData(['me'], { permissions: [] })
     expect(daytona()).toBeUndefined()
     queryClient.setQueryData(['me'], { permissions: ['org.settings'] })
-    queryClient.setQueryData(['ownClouds', 'daytona'], null)
+    queryClient.setQueryData(['ownClouds', 'org', 'daytona'], null)
     expect(daytona()).toBeUndefined()
+    // The person's own cloud is on their own page, whatever they may change in the organization.
+    queryClient.setQueryData(['me'], { permissions: [] })
+    queryClient.setQueryData(['ownClouds', 'me', 'daytona'], { connected: false, image: '', region: '' })
+    expect(daytona()).toBe('cloud-machines:own-cloud')
     queryClient.removeQueries({ queryKey: ['ownClouds'] })
     queryClient.removeQueries({ queryKey: ['me'] })
   })

@@ -1,13 +1,16 @@
 import { useQueries, useQuery } from '@tanstack/react-query'
 import type { Choice, Place } from '@shared/nexus-kit/protocol/types'
+import { resetsSoon } from '@shared/view-models'
+import { planOf } from '@/lib/format'
 import { useAccess } from '@/models/access'
 import { useAgents } from '@/models/agents'
 import type { SessionLogin } from '@shared/rest/sessionLogin'
 import { useCloudPlans, useKept } from '@/models/cloudPlans'
 import { OWN, useOwnAgents } from '@/models/ownAgents'
+import type { OwnKey } from '@/models/ownKey'
 import { usePlans } from '@/models/plans'
 import { projectOrNone } from '@/models/sessions/place'
-import { core, type CoreServerName } from '@/services/core'
+import { core, type CoreServerName, now } from '@/services/core'
 import { call, platform } from '@/services/platform'
 import { type Account, accountKey, accountsOf, agentsOn, keyOf, missingOf, NEXUS, offersOf, providerOf } from './accounts'
 import { loginsOf, movesSessions } from './goesOn'
@@ -30,12 +33,18 @@ interface From {
   account?: string | null
   session?: boolean
   login?: SessionLogin
+  ownKey?: OwnKey
+  nexusCan?: boolean
+  creditsUntil?: string
   choices: { agent: readonly Choice[]; model: readonly Choice[] } | undefined
   /** The account whose models show. */
   view: string | undefined
   /** False: only what is known already. Nothing is asked for a closed picker. */
   open: boolean
 }
+
+/** "Until 3:40 PM", "Until tomorrow at 9:00 AM" */
+const untilReset = (at: string) => `Until ${resetsSoon(Date.parse(at), now()).replace(/^at /, '')}`
 
 interface Answer {
   providers: string[]
@@ -56,7 +65,7 @@ const asks = ({ server, project, where }: PickerPlace, agent: string, provider?:
 })
 
 /** Who can pay here and what each of them runs, as the servers say it. */
-export function useOffers({ at, agent, provider, account, session, login, choices, view, open }: From) {
+export function useOffers({ at, agent, provider, account, session, login, ownKey, nexusCan, creditsUntil, choices, view, open }: From) {
   const access = useAccess()
   const { signedIn, personal, orgName } = access
   const here = at?.server === 'local' && at.where?.kind !== 'cloud' && platform().has.localEngine
@@ -82,11 +91,13 @@ export function useOffers({ at, agent, provider, account, session, login, choice
     // An open session has the login that it started with, and is offered no other one unless the server lets it change.
     cloud: at?.server !== 'cloud' || at.where?.kind !== 'cloud' ? undefined : session ? login && { offered: [], logins: loginsOf(kept ?? [], agent, login) } : at.where.machine ? undefined : cloud,
   }
-  const paid = accountsOf(from)
-  const accounts = mine.length ? [...paid, MINE] : paid
+  const all = accountsOf(from)
+  const paid = ownKey ? all.map((one) => (one.key === NEXUS ? { ...one, name: ownKey.name.replace(/^y/, 'Y'), about: ownKey.until ? untilReset(ownKey.until) : 'Until your plan resets', ownKey: true as const } : one)) : nexusCan ? all.map((one) => (one.key === NEXUS ? { ...one, name: 'Nexus credits' } : one)) : all
   // What the server left open is the agent's usual payer on this computer. In the cloud that is Nexus.
   const usual = provider ?? (agent && (answerOf(agent)?.payer ?? (here && (!signedIn || rules?.agents.find((one) => one.agent === agent)?.route === 'subscription') ? 'subscription' : NEXUS)))
   const current = agent === OWN ? MINE.key : login && agent ? accountKey(agent, login.id) : keyOf(paid, agent, usual, account)
+  const payers = creditsUntil ? paid.map((one) => (one.key === current ? { ...one, name: one.key === NEXUS ? 'Nexus credits' : `${planOf(one.agent)} usage credits`, about: untilReset(creditsUntil), limits: [], ends: true as const } : one)) : paid
+  const accounts = mine.length ? [...payers, MINE] : payers
   const viewed = accounts.find(({ key }) => key === (view ?? current))
 
   // OpenCode runs other models when another one pays: then the list of the one on screen is read for itself.
@@ -98,7 +109,7 @@ export function useOffers({ at, agent, provider, account, session, login, choice
     const own = one === viewed ? exact[others.indexOf(runs)]?.data : undefined
     return (own ?? answerOf(runs))?.models ?? (runs === agent ? choices?.model : undefined)
   }
-  const offers = paid.flatMap((one) => agentsOn(from, one).map((runs): Models => ({ account: one, agent: runs, models: modelsOn(one, runs) })))
+  const offers = payers.flatMap((one) => agentsOn(from, one).map((runs): Models => ({ account: one, agent: runs, models: modelsOn(one, runs) })))
   if (mine.length) offers.push({ account: MINE, agent: OWN, models: mine.map(({ id, name }) => ({ value: id, name })), whys: Object.fromEntries(mine.map(({ id, problem }) => [id, problem ?? undefined])) })
   /** The payer as a start names it, where the server listed it. */
   const named = (one: Account, runs: string) => (answerOf(runs)?.providers.includes(providerOf(one)) ? providerOf(one) : undefined)

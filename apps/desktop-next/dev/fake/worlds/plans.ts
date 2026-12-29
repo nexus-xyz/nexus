@@ -8,7 +8,7 @@ const plan = (agent: string, name: string, plan: string, install: string) => ({
   install,
   route: 'gateway',
   from: 'default',
-  routes: [{ route: 'gateway', available: true, access: 'nexus' }, { route: 'subscription', available: true, plan }],
+  routes: [{ route: 'gateway', available: true, access: 'byok' }, { route: 'subscription', available: true, plan }],
 })
 
 /** The first day. Claude is connected on this computer already, and ChatGPT could be. */

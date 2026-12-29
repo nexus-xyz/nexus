@@ -1,8 +1,9 @@
 # The phone app (apps/mobile) and the kit it bundles (packages/kit). Unsigned, no secrets: the kit's typecheck, the tests
 # of both (vitest at the repository root), the app's typecheck and its public Expo config, then the Maestro flows
-# (apps/mobile/.maestro) on an Android emulator and an iOS Simulator. A debug build loads its JavaScript from Metro, so
-# a pull request reuses the debug build of the same native inputs (dependencies, config, plugins, native modules,
-# patches, targets) from the cache, and builds only when they change. main always builds, and fills the cache.
+# (apps/mobile/.maestro) on an Android emulator and an iOS Simulator. Debug builds load JavaScript from Metro.
+# The cache key covers dependencies, config, plugins, native modules, patches, targets, assets and this file. Android
+# reuses the debug APK on pull requests and main. It builds and saves the APK on a cache miss. iOS reuses the cached
+# Simulator app on pull requests. Main always builds the Simulator app.
 name: mobile
 
 on:
@@ -34,12 +35,12 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      # What the native builds read. The debug builds below are cached under this hash. Bump `v1` when a build step
-      # changes.
+      # What the native builds read, and this file, which has their build steps. The debug builds below are cached under
+      # this hash. Bump `v1` to force a new build.
       - name: Native inputs
         id: native
         env:
-          KEY: ${{ hashFiles('apps/mobile/package.json', 'apps/mobile/package-lock.json', 'apps/mobile/app.json', 'apps/mobile/app.config.ts', 'apps/mobile/plugins/**', 'apps/mobile/modules/**', 'apps/mobile/patches/**', 'apps/mobile/targets/**') }}
+          KEY: ${{ hashFiles('apps/mobile/package.json', 'apps/mobile/package-lock.json', 'apps/mobile/app.json', 'apps/mobile/app.config.ts', 'apps/mobile/plugins/**', 'apps/mobile/modules/**', 'apps/mobile/patches/**', 'apps/mobile/targets/**', 'apps/mobile/assets/**', '.github/workflows/mobile.yml') }}
         run: echo "key=v1-$KEY" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -85,10 +86,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      # A pull request takes the debug APK of the same native inputs from the cache. main always builds.
+      # Restore the debug APK on pull requests and main. Build and save the APK on a cache miss.
       - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         id: apk
-        if: github.event_name == 'pull_request'
         with:
           path: apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk
           key: android-debug-apk-${{ needs.checks.outputs.native }}

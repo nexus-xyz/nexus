@@ -1,4 +1,4 @@
-import { Star } from 'lucide-react'
+import { KeyRound, Star } from 'lucide-react'
 import { cn } from '@/lib/cn'
 import { agentName } from '@/lib/format'
 import { AgentMark, Highlight, Icon, Tooltip } from '@/ui'
@@ -41,7 +41,7 @@ export function Rail({ id, pins, accounts, connect, view, current, active, spent
         <Tooltip key={account.key} label={hintOf(account)} side="left">
           <button type="button" role="tab" id={`${id}-${account.key}`} tabIndex={-1} aria-label={hintOf(account)} aria-selected={view === account.key} aria-current={account.key === current || undefined} className={cn(item, account.tag ? 'h-11' : 'h-9')} onClick={() => onView(account.key)}>
             {account.key === current && <span aria-hidden className="absolute top-1/2 -left-2 h-4 w-0.75 -translate-y-1/2 rounded-full bg-primary" />}
-            <AgentMark of={account.agent ?? 'nexus'} size={18} className={cn((!!account.why || spent(account)) && 'opacity-45')} />
+            {account.ownKey ? <Icon icon={KeyRound} size={18} className="text-icon" /> : <AgentMark of={account.agent ?? 'nexus'} size={18} className={cn((!!account.why || spent(account)) && 'opacity-45')} />}
             {account.tag && <span className="text-xs leading-none text-muted-foreground">{account.tag}</span>}
           </button>
         </Tooltip>

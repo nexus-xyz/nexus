@@ -139,6 +139,21 @@ export class CloudSteer {
     return this.opening;
   }
 
+  /** Opens the session's host stream for a read nobody asked for. It never wakes the machine. */
+  async peek(target: SteerTarget): Promise<CloudRelay> {
+    if (this.closed) throw new Error("The session's screen closed.");
+    if (this.relay?.open()) return this.relay;
+    if (this.opening) return this.opening;
+    const { machineId } = target;
+    if (!machineId) throw new Error("This session's machine isn't ready yet. Try again in a moment.");
+    try {
+      return await this.dial(machineId);
+    } catch (error) {
+      const state = this.closed ? undefined : await this.core.cloudMachine(machineId).then((machine) => machine.state, () => undefined);
+      throw state === "sleeping" || state === "stopping" ? new Error("This session's machine is asleep. Retry wakes it.") : error;
+    }
+  }
+
   private async connect(target: SteerTarget, onWake?: () => void): Promise<CloudRelay> {
     const machineId = target.machineId;
     if (!machineId || !target.threadId) throw new Error("This session's machine isn't ready yet. Try again in a moment.");
@@ -170,6 +185,11 @@ export class CloudSteer {
     if (this.closed) {
       relay.close();
       throw new Error("The session's screen closed.");
+    }
+    // A read and an action can dial at the same time: keep one stream.
+    if (this.relay?.open()) {
+      relay.close();
+      return this.relay;
     }
     this.relay = relay;
     return relay;

@@ -10,9 +10,10 @@ use std::{
 
 use uuid::Uuid;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::event::WbEvent;
 use crate::{
     Result,
-    event::WbEvent,
     session_marks::Marks,
     stream_snapshot::{self, Partial},
 };

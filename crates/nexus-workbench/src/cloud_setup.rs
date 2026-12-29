@@ -59,9 +59,12 @@ pub use changes::Changes;
 pub(crate) mod behind;
 pub(crate) mod changes;
 mod history;
+mod later;
 mod siblings;
 
 use history::ClonedBy;
+pub use later::{Got, Later, Listed};
+pub(crate) use later::{fetching_note, not_installed_note, not_installed_row};
 
 /// Where the repository goes on the machine without a project folder: the home folder, as the apps' cloud clone
 /// (`CLONE_PARENT`).
@@ -261,6 +264,9 @@ struct Saved {
     /// What the script that runs behind the sessions began with, until it ran again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     began: Vec<clone::Began>,
+    /// The installs of the repositories that were fetched later, until each ended well ([`later`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    installs: Vec<later::Owed>,
 }
 
 #[derive(Default)]
@@ -288,6 +294,15 @@ struct Inner {
     siblings: Vec<Sibling>,
     /// The primary's folder and base branch, as Gateway gave them.
     checkout: Checkout,
+    /// The other repositories are fetched when the task needs them ([`later`]).
+    fetch_later: bool,
+    /// The installs of those that arrived, by folder.
+    installs: std::collections::HashMap<String, later::Install>,
+    /// What a host that starts again needs to know of them.
+    owed: Vec<later::Owed>,
+    /// One late clone at a time, and one late install: installs share the setup's user.
+    fetch_lock: Arc<Mutex<()>>,
+    install_lock: Arc<Mutex<()>>,
     sibling_paths: Vec<PathBuf>,
     left_out: Vec<LeftOut>,
     /// Which repository cloned into each folder ([`history`]).
@@ -328,6 +343,7 @@ fn script_lives() -> bool {
 }
 
 /// How often the host tries to end what is left of a setup that is over.
+#[cfg(target_os = "linux")]
 const LET_GO: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The machine's setup: one per host. Cloned, it is the same.
@@ -380,6 +396,9 @@ impl Setup {
             inner.changes = saved.changes.clone();
             inner.changes_told = saved.changes_told;
             inner.end = saved.end.clone();
+            // Before any agent asks for one: it waits for an install that runs again.
+            inner.installs = saved.installs.iter().map(later::Owed::known).collect();
+            inner.owed = saved.installs.clone();
         }
         let start = match saved {
             // Cut off behind its sessions, which go on. The clone holds their work now.
@@ -630,6 +649,15 @@ impl Setup {
         Some((path, env))
     }
 
+    /// The environment for a hook that was taken ([`Setup::take_resume`]), as it is now. None when the host supplies none
+    /// any more: the hook does not run then, and may be taken again.
+    pub(crate) fn resume_env_now(&self) -> Option<Vec<(String, String)>> {
+        let mut inner = self.inner();
+        let env = inner.resume_env.clone().and_then(|env| env());
+        inner.resuming = env.is_some();
+        env
+    }
+
     pub(crate) fn resumed(&self, outcome: Result<(), String>) {
         let mut inner = self.inner();
         inner.resuming = false;
@@ -803,6 +831,7 @@ impl Setup {
     }
 
     /// Whether nothing is held any more. `end` tries to end what is left; a setup that began again ends it itself.
+    #[cfg(any(target_os = "linux", test))]
     fn let_go(&self, end: &dyn Fn() -> bool) -> bool {
         // Locked meanwhile, so no setup begins again while `end` runs.
         let mut inner = self.inner();
@@ -893,13 +922,24 @@ impl Setup {
 
     /// Where it stands, with `project` to read the ready one's project.
     pub fn view(&self, project: impl FnOnce(&str) -> Option<Project>) -> View {
+        let later = self.fetches_later();
         let (phase, repo, left_out, repos, start) = {
             let inner = self.inner();
             let repos = inner.repo.iter().map(|repo| RepoView::of(repo, &inner.checkout));
+            // A repository the machine has not fetched yet is not one the setup checked out.
+            let fetched = |view: &RepoView| {
+                !later
+                    || inner
+                        .path
+                        .as_deref()
+                        .and_then(Path::parent)
+                        .is_some_and(|root| root.join(&view.folder).join(".git").is_dir())
+            };
             let siblings = inner
                 .siblings
                 .iter()
-                .map(|sibling| RepoView::of(&sibling.repo, &sibling.checkout));
+                .map(|sibling| RepoView::of(&sibling.repo, &sibling.checkout))
+                .filter(fetched);
             (
                 inner.phase.clone().unwrap_or(Phase::Idle),
                 inner.repo.clone(),
@@ -1021,6 +1061,7 @@ fn save(inner: &Inner, state: &str) -> bool {
             .unwrap_or_default(),
         end: inner.end.clone().filter(|_| !inner.changes_told),
         began: inner.began.clone(),
+        installs: inner.owed.clone(),
     };
     let text = serde_json::to_string_pretty(&saved).unwrap_or_default();
     if let Some(folder) = file.parent() {
@@ -1198,9 +1239,7 @@ fn run_again(
     path: &str,
     secrets: &dyn Fn() -> Result<Secrets, String>,
 ) -> Result<(), String> {
-    // Taken first, on the disk too: a script that stops the host does not run a third time, and one that filled the
-    // disk does not run again.
-    let began = setup.take_began();
+    let began = setup.began();
     if !clone::setup_cut_off(dest, home) || began.is_empty() {
         return Err(behind::CUT_OFF.into());
     }
@@ -1210,7 +1249,10 @@ fn run_again(
     install_script(dest, &script)?;
     let mut report = clone::RunReport::default();
     let others = setup.sibling_folders();
-    let ran = clone::setup_again(dest, &others, name, home, path, &secrets, &began, &mut report);
+    // On the disk before the script begins: one that stops the host does not run a third time, and one that filled the
+    // disk does not run again. Not sooner: a host that stops while it prepares the run still owes it.
+    let begins = || setup.begins_again();
+    let ran = clone::setup_again(dest, &others, name, home, path, &secrets, &began, &begins, &mut report);
     setup.reported(report);
     ran.unwrap_or_else(|| Err(behind::CUT_OFF.into()))
 }
@@ -1307,8 +1349,9 @@ fn run_with(
                     setup.cloned_into(&dest, repo);
                     Ok((dest, false))
                 };
-                let (dest, saved_copy) =
-                    siblings::clone_together(setup, siblings, &plan.name, place, fetch, stop, primary)?;
+                // Fetched later, the others are not cloned now: the agent fetches the ones its task needs ([`later`]).
+                let now = if setup.fetches_later() { &[] } else { siblings };
+                let (dest, saved_copy) = siblings::clone_together(setup, now, &plan.name, place, fetch, stop, primary)?;
                 // Not for a saved copy, which took no clone of its own: only a clone is timed.
                 if !saved_copy {
                     setup.clone_finished();
@@ -2824,6 +2867,31 @@ mod tests {
         assert!(!resume(&running, &other, limit));
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&other);
+    }
+
+    /// The hook waits for the project's secrets once it is taken: it runs with the credentials that are there then, and
+    /// not at all when they are gone.
+    #[cfg(unix)]
+    #[test]
+    fn a_taken_resume_reads_its_environment_again() {
+        let home = dir("resume-again");
+        let (setup, _) = ready_with(&home, Some(vec![("GH_TOKEN".into(), "first".into())]));
+        assert!(setup.take_resume().is_some());
+        let second = vec![("GH_TOKEN".to_string(), "second".to_string())];
+        setup.set_resume_env(Arc::new({
+            let second = second.clone();
+            move || Some(second.clone())
+        }));
+        assert_eq!(setup.resume_env_now(), Some(second.clone()));
+        assert!(setup.take_resume().is_none(), "it still runs");
+        setup.set_resume_env(Arc::new(|| None));
+        assert_eq!(setup.resume_env_now(), None);
+        setup.set_resume_env(Arc::new(move || Some(second.clone())));
+        assert!(
+            setup.take_resume().is_some(),
+            "it runs once there are credentials again"
+        );
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// On a machine that never runs it, the hook stays off with every credential in, and only a repository that has one
