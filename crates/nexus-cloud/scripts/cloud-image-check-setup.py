@@ -418,7 +418,8 @@ def end_script(sign_in, *threads, row="done"):
     check(good and bool(note("ended")), "the script ran to its end, and the setup ended")
     for thread in threads:
         wait_for("its row", 30, lambda: rows(thread)[-1:] == [row])
-        check(rows(thread)[-1:] == [row], f"the session shows that the setup is {row} ({rows(thread)})")
+        if not check(rows(thread)[-1:] == [row], f"the session shows that the setup is {row} ({rows(thread)})"):
+            say("its rows say:", [event.get("output") for event in session.events(thread) if event["kind"] == "setup"])
     wait_for("the sign-in", 30, lambda: sign_in.taken)
     ended = note("ended").strip()
     good = bool(ended) and sign_in.taken is not None and sign_in.taken >= float(ended)
