@@ -161,6 +161,7 @@ const server = http.createServer((req, res) => {
     return res.end(`<!doctype html><meta charset=utf-8><link rel=stylesheet href="${[...READERS, 'park'].includes(jobs[at - 1].kind) ? 'bench.css' : 'pdfjs/web/pdf_viewer.css'}"><style>html,body{margin:0;background:#888}#pane{position:absolute;left:0;top:0;width:${W}px;height:${H}px;overflow:auto}</style><div id=pane><div class=pdfViewer></div></div><script type=module src="bench.js"></script>`)
   }
   if (url.pathname === '/bench.js') return send(res, process.env.PDF_BENCH_JS)
+  if (url.pathname === '/pdf.worker.js') return send(res, path.join(path.dirname(process.env.PDF_BENCH_JS), 'pdf.worker.js'))
   if (url.pathname === '/bench.css') return send(res, path.join(path.dirname(process.env.PDF_BENCH_JS), 'bench.css'))
   if (url.pathname === '/paintWorker.ts') return send(res, path.join(path.dirname(process.env.PDF_BENCH_JS), 'paintWorker.js'))
   if (url.pathname === '/index.worker.ts') return send(res, path.join(path.dirname(process.env.PDF_BENCH_JS), 'index.worker.js'))

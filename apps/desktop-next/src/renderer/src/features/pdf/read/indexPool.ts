@@ -64,6 +64,7 @@ export class IndexPool {
       await Promise.all(Array.from({ length: Math.min(this.pages, this.workers) }, run))
     } finally {
       stopped = true
+      this.spare()
     }
   }
 
@@ -84,7 +85,8 @@ export class IndexPool {
       while (this.foreground.length || this.background.length) {
         let port = [...this.ports].find(([, job]) => !job)?.[0]
         if (!port) {
-          if (this.ports.size >= this.workers) return
+          // Pages in view come one or two at a time: one worker keeps up with them.
+          if (this.ports.size >= (this.background.length ? this.workers : 1)) return
           const worker = new Worker(new URL('./index.worker.ts', import.meta.url), { type: 'module' })
           port = worker
           this.ports.set(port, undefined)
@@ -131,6 +133,15 @@ export class IndexPool {
     if ('error' in reply) job.reject(new Error(reply.error))
     else job.resolve(reply)
     if (!this.pending.size) this.idle = setTimeout(() => this.stop(), IDLE_MS)
+  }
+
+  /** Each worker holds the file and what pdf.js made of it. Once the whole file is read, one stays for the pages in view. */
+  private spare() {
+    for (const [port, job] of this.ports) {
+      if (job || this.ports.size === 1) continue
+      port.terminate()
+      this.ports.delete(port)
+    }
   }
 
   private stop() {
