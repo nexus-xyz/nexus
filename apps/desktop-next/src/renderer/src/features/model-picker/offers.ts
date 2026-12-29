@@ -91,7 +91,7 @@ export function useOffers({ at, agent, provider, account, session, login, ownKey
   // What the server left open is the agent's usual payer on this computer. In the cloud that is Nexus.
   const usual = provider ?? (agent && (answerOf(agent)?.payer ?? (here && (!signedIn || rules?.agents.find((one) => one.agent === agent)?.route === 'subscription') ? 'subscription' : NEXUS)))
   const current = agent === OWN ? MINE.key : login && agent ? accountKey(agent, login.id) : keyOf(paid, agent, usual, account)
-  const payers = creditsUntil ? paid.map((one) => (one.key === current ? { ...one, about: `Credits until ${resetsOn(Date.parse(creditsUntil), now())}`, limits: [] } : one)) : paid
+  const payers = creditsUntil ? paid.map((one) => (one.key === current ? { ...one, about: `Credits until ${resetsOn(Date.parse(creditsUntil), now())}`, limits: [], ends: true as const } : one)) : paid
   const accounts = mine.length ? [...payers, MINE] : payers
   const viewed = accounts.find(({ key }) => key === (view ?? current))
 

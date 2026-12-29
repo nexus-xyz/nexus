@@ -26,7 +26,7 @@ const refused = (param: string, message: string) => ({ error: { type: 'invalid_r
 export class Plans {
   #agents: readonly AgentStatus[]
   /** What each session was moved to. */
-  readonly #sessions = new Map<string, { provider?: string; account?: string; planPaysFrom?: string; planCreditsUntil?: string }>()
+  readonly #sessions = new Map<string, { provider?: string; account?: string; planPaysFrom?: string; planCreditsUntil?: string; planAgent?: string }>()
   /** The sessions that no longer wait for a reset. */
   readonly #went = new Set<string>()
 
@@ -49,6 +49,10 @@ export class Plans {
   /** The engine's fake refuses another payer, so a world says that this one takes it. */
   get ownKey() {
     return !!this.world.ownKey
+  }
+
+  get nexusGoesOn() {
+    return !!this.world.nexusGoesOn
   }
 
   /** The app's view of the agents: a code to type, and whose account the approved one is. */
@@ -119,10 +123,11 @@ export class Plans {
       const until = limits?.resetsAt ?? new Date(Date.now() + 5 * 3_600_000).toISOString()
       const name = row?.agent === 'codex' ? 'ChatGPT' : 'Claude'
       if (via === 'planCredits') this.#sessions.set(id, { planCreditsUntil: until })
+      else if (via === 'nexusAgent') this.#sessions.set(id, { provider: NEXUS, planPaysFrom: until, planAgent: String(row?.agent) })
       else this.#sessions.set(id, via === 'nexus' ? { provider: NEXUS, planPaysFrom: until } : { provider: plan(String(row?.agent)), account: '', planPaysFrom: undefined })
       if (via !== 'subscription' && limits) {
         this.#went.add(id)
-        void this.notice(id, `${via === 'nexus' ? "Your organization's key pays" : `Your ${name} usage credits pay`} until your ${name} plan resets today at 3:40 PM.`).then(() => this.send('sendSessionMessage', { session: id, text: 'Continue where you left off.', idempotencyKey: `press:${id}` }))
+        void this.notice(id, `${via === 'nexus' ? "Your organization's key pays" : via === 'nexusAgent' ? 'Nexus goes on with this on credits' : `Your ${name} usage credits pay`} until your ${name} plan resets today at 3:40 PM.`).then(() => this.send('sendSessionMessage', { session: id, text: 'Continue where you left off.', idempotencyKey: `press:${id}` }))
       }
       return { ...frame, args: rest }
     }
@@ -162,6 +167,7 @@ export class Plans {
     const row = value as { id?: string; title?: string; details?: object }
     const pays = row.title !== undefined && row.id ? this.#sessions.get(row.id) : undefined
     if (pays) row.details = { ...row.details, ...pays }
+    if (pays?.planAgent) Object.assign(row, { agent: 'nexus', model: 'anthropic/claude-opus-5.6' })
     if (row.title !== undefined && row.id && this.#went.has(row.id)) delete (row as { limited?: unknown }).limited
     // The engine's fake knows no background work.
     const background = row.title !== undefined && this.world.local?.sessions?.find((one) => one.row.id === row.id)?.row.background

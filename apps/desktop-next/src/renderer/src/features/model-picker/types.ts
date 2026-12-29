@@ -38,6 +38,8 @@ export interface PickerProps {
   ownKey?: OwnKey & { says: string }
   /** The credits of the session's own plan pay past its limit until then: the person said so. */
   creditsUntil?: string
+  /** Nexus's own agent can go on with this open session, on credits: what comes of the pick. */
+  nexusSays?: string
   /** The plan login that an open cloud session runs on. Undefined: none, and it can get none. */
   login?: SessionLogin
   /** Absent: this model has one speed. */

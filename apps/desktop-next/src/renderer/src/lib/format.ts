@@ -99,7 +99,7 @@ export const agentOf = ({ agent, customAgent }: { agent?: string | null; customA
 /** A model as people call it: "Opus 5.6" for `claude-opus-5-6`. One whose name says nothing more stays as it is. */
 export function modelName(id: string): string {
   const bare = id.split('/').at(-1)!
-  const claude = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(bare)
+  const claude = /^claude-([a-z]+)-(\d+)(?:[-.](\d{1,2}))?(?:-\d{8})?$/.exec(bare)
   if (claude) return `${capital(claude[1]!)} ${claude[2]}${claude[3] ? `.${claude[3]}` : ''}`
   const gpt = /^gpt-([\d.]+)((?:-[a-z]+)*)$/.exec(bare)
   return gpt ? `GPT-${gpt[1]}${gpt[2]!.replace(/-([a-z]+)/g, (_, word: string) => ` ${capital(word)}`)}` : bare

@@ -26,7 +26,7 @@ it('gives a logo to the server of a service, and not to one that only has its na
 
 describe('format', () => {
   it('calls a model what people call it', () => {
-    expect(['claude-opus-5-6', 'anthropic/claude-haiku-4-5-20251001', 'claude-fable-5', 'gpt-6-codex', 'o3', 'qwen3:8b'].map(modelName)).toEqual(['Opus 5.6', 'Haiku 4.5', 'Fable 5', 'GPT-6 Codex', 'o3', 'qwen3:8b'])
+    expect(['claude-opus-5-6', 'anthropic/claude-haiku-4-5-20251001', 'anthropic/claude-opus-5.6', 'claude-fable-5', 'gpt-6-codex', 'o3', 'qwen3:8b'].map(modelName)).toEqual(['Opus 5.6', 'Haiku 4.5', 'Opus 5.6', 'Fable 5', 'GPT-6 Codex', 'o3', 'qwen3:8b'])
   })
   it('writes times as people do', () => {
     expect([age(0, 30_000), age(0, 5 * 60_000), age(0, 26 * 3_600_000)]).toEqual(['now', '5m', '1d'])

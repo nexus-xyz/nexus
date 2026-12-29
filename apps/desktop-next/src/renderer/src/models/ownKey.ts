@@ -22,7 +22,7 @@ export function useOwnKey(session: string): OwnKey | undefined {
   const { signedIn, personal, orgName } = useAccess()
   const offered = useOffered('ownKey')
   const onPlan = !!row?.details?.provider?.startsWith('subscription')
-  const until = row?.details?.planPaysFrom ?? undefined
+  const until = row?.details?.planAgent ? undefined : (row?.details?.planPaysFrom ?? undefined)
   // The engine moves a running conversation to another login only for these agents.
   const moves = useAgents((s) => !!s.agents?.find(({ agent }) => agent === row?.agent)?.can?.includes('moveSession'))
   const asks = here && !!offered && signedIn && (until !== undefined || (onPlan && moves))

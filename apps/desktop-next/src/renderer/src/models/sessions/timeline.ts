@@ -490,6 +490,8 @@ export class Timeline {
         return true
       }
       case 'agentSwitched':
+        // Nexus's own agent takes over only until the plan resets, and the engine says until when and who pays.
+        if ([event.from, event.to].includes('nexus') && text(event.text)) return note(text(event.text))
         return note(`Switched to ${text(event.to) || text(event.agent) || 'another agent'}`)
       case 'notice': {
         const { forMakers, resumed, cut } = noticeOf(event)

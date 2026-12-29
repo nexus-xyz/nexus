@@ -29,6 +29,7 @@ const row = { project: 'pr_app', minutes: 1, model: 'claude-opus-5-6' }
 export default {
   ...one,
   ownKey: true,
+  nexusGoesOn: true,
   rest: { ...one.rest, agents: allowed },
   local: {
     ...one.local!,

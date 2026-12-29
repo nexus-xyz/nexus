@@ -15,6 +15,8 @@ export interface Budget {
   /** The share that is left, 0 to 100. Undefined: there is no limit to take a share of. */
   left?: number
   caption: string
+  /** Nothing is left: every call is refused. */
+  spent?: true
   /** "Jan 1", of a budget with a limit. */
   resets?: string
 }
@@ -29,7 +31,7 @@ export function budgetOf(spend: Spend | undefined, own: PersonBudget | undefined
   // A member is told only what is left for them.
   if (spend.budgetUsd === null) {
     if (spend.remainingUsd === null) return { figure: dollarsOf(spend.spentUsd), rest: 'spent this month', caption: 'No personal limit' }
-    return { figure: limitText(Math.max(0, spend.remainingUsd)), rest: 'left for you', caption: `Your budget${spend.resetsAt ? ` · resets ${day(spend.resetsAt)}` : ''}`, ...(spend.resetsAt && { resets: day(spend.resetsAt) }) }
+    return { figure: limitText(Math.max(0, spend.remainingUsd)), rest: 'left for you', ...(spend.remainingUsd <= 0 && { spent: true as const }), caption: `Your budget${spend.resetsAt ? ` · resets ${day(spend.resetsAt)}` : ''}`, ...(spend.resetsAt && { resets: day(spend.resetsAt) }) }
   }
   if (!own) return undefined
   const next = day(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)))
@@ -39,6 +41,7 @@ export function budgetOf(spend: Spend | undefined, own: PersonBudget | undefined
   return {
     figure: limitText(left),
     rest: `left of your ${limitText(own.limitUsd)}`,
+    ...(left === 0 && { spent: true as const }),
     left: own.limitUsd > 0 ? Math.round((left / own.limitUsd) * 100) : 0,
     caption: `Your budget · ${resets}`,
     resets: next,

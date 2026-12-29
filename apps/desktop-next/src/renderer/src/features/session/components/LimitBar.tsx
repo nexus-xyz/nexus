@@ -3,6 +3,7 @@ import { CONTINUE, CONTINUE_NOW, limitBar, limitText, resetsOn } from '@shared/v
 import { useMachine } from '@/features/cloud-machines'
 import type { Next } from '@/features/model-picker'
 import { planOf } from '@/lib/format'
+import { letNexusGoOn, useNexusGoesOn } from '@/models/nexusGoesOn'
 import { useOwnKey } from '@/models/ownKey'
 import { configureSession, sendMessage, updateSession, useKeeps, useSessionRow } from '@/models/sessions'
 import { now } from '@/services/core'
@@ -44,6 +45,7 @@ export function LimitBar({ session }: { session: string }) {
   const limit = bar && String(row.limited?.resetsAt ?? '')
   const { others, switched } = useLimitLogins(session, limit)
   const key = useOwnKey(session)
+  const nexus = useNexusGoesOn(session).can
   if (!bar) return null
   // The agent starts again on the other account, and what it left running would end with it: the engine waits for that.
   const waits = !!row.background
@@ -58,7 +60,7 @@ export function LimitBar({ session }: { session: string }) {
   const plan = planOf(row.agent)
   /** The last answer was whole, so only what the person sends now waits. */
   const whole = credits && row.lastTurn?.state === 'done'
-  const spent = stands || credits || (!!paid && bar.resetsAt !== undefined && bar.resetsAt > now())
+  const spent = stands || credits || ((!!paid || nexus) && bar.resetsAt !== undefined && bar.resetsAt > now())
   const stays = [...new Set(next.map(({ id }) => keeps(id)))]
   return (
     <Pill role="status" className="flex-col items-stretch gap-1">
@@ -102,6 +104,14 @@ export function LimitBar({ session }: { session: string }) {
               Continue on {plan} usage credits
             </Button>
           )}
+        </div>
+      )}
+      {nexus && (
+        <div className="flex items-center gap-2 border-t border-border pt-1 max-sm:flex-col max-sm:items-stretch">
+          <span className="min-w-0 flex-1 text-pretty">Or let Nexus go on now. It uses Nexus credits until your plan resets.</span>
+          <Button size="sm" onClick={() => void letNexusGoOn(session)}>
+            Continue with Nexus
+          </Button>
         </div>
       )}
       {/* In the cloud the agent that runs keeps the account it started on, so nothing goes on by itself here. */}
