@@ -21,6 +21,7 @@ import { Painter } from './read/painter'
 import type { PageTheme } from './read/theme'
 import { paint } from './read/themeGl'
 import { SlowPages } from './read/slowPages'
+import { Pace } from './read/pace'
 import { pageWindow } from './read/window'
 import type { OcrLine } from '@shared/pdfOcr'
 import { ocrText, scanLayer } from './read/ocrText'
@@ -108,6 +109,9 @@ const BLANK: BookState = { pages: 0, failed: false, spot: { page: 1, down: 0 }, 
 /** Before a book is open. */
 export const NO_BOOK = createStore<BookState>(() => BLANK)
 
+interface Layer {
+  render(options: object): Promise<void>
+}
 interface PageView {
   id: number
   renderingState: number
@@ -115,6 +119,8 @@ interface PageView {
   div: HTMLElement
   canvas?: HTMLCanvasElement
   detailView?: { canvas?: HTMLCanvasElement } | null
+  textLayer?: Layer | null
+  annotationLayer?: Layer | null
   reset(options?: object): void
 }
 interface Visible {
@@ -257,8 +263,30 @@ export class Book {
     // Letters in three colours for a flat screen's pixels would turn into fringes on other paper. pdf.js asks for its
     // context after this, and gets the first one made.
     const slow = new SlowPages(this.key, this.off.signal, () => this.state)
+    const pace = (this.pace = new Pace(this.host, this.off.signal))
+    const waits = new WeakSet<Layer>()
+    /** Its words and links are thousands of elements a page, and most of what a fast scroll would leave behind. */
+    const whenRead = (view: PageView, name: 'textLayer' | 'annotationLayer') => {
+      const layer = view[name]
+      if (!layer || waits.has(layer)) return
+      waits.add(layer)
+      const render = layer.render.bind(layer)
+      layer.render = async (options) => {
+        const settled = pace.settled()
+        if (settled) {
+          await settled
+          if (this.gone || view[name] !== layer) {
+            if (name === 'textLayer') throw new pdfjs.AbortException('The page is gone.')
+            return
+          }
+        }
+        return render(options)
+      }
+    }
     bus.on('pagerender', ({ source }: { source: PageView }) => {
       const { canvas } = source
+      whenRead(source, 'textLayer')
+      whenRead(source, 'annotationLayer')
       if (this.state.theme !== 'light') canvas?.getContext('2d', { alpha: true })
       if (canvas && !this.locked && this.view(source.id) === source) slow.start(source)
     })
@@ -266,6 +294,8 @@ export class Book {
     bus.on('pagerendered', async ({ source, cssTransform, isDetailView, error }: { source: PageView; cssTransform?: boolean; isDetailView?: boolean; error?: unknown }) => {
       const { canvas } = source
       if (!canvas) return
+      // pdf.js goes on to the next page once this one has its layers. They may wait.
+      if (pace.fast) queue.renderHighestPriority(undefined as never)
       if (cssTransform) {
         if (!isDetailView) slow.finish(source, canvas, true)
         return
@@ -401,6 +431,8 @@ export class Book {
 
   private trim?: (frames: Frame[]) => void
   private looking = 0
+  private pace?: Pace
+  private lookAgain?: Promise<void>
   /** Reads which pages are in view, once a frame. */
   private look() {
     this.looking ||= requestAnimationFrame(() => {
@@ -419,6 +451,14 @@ export class Book {
       const same = frames.length === this.state.frames.length && frames.every((frame, n) => (Object.keys(frame) as (keyof Frame)[]).every((key) => frame[key] === this.state.frames[n]![key]))
       this.trim?.(frames)
       this.set({ ...(!same && { frames }), ...((spot.page !== this.state.spot.page || spot.down !== this.state.spot.down) && { spot }) })
+      const settled = this.pace?.settled()
+      if (settled) {
+        this.lookAgain ??= settled.then(() => {
+          this.lookAgain = undefined
+          this.look()
+        })
+        return
+      }
       for (const { page } of frames) {
         if (!this.texts.has(page)) void this.text(page).catch(() => {})
         else this.drawScan(page)
