@@ -106,15 +106,15 @@ it('releases idle workers and reopens the file on demand', async () => {
   pool.close()
 })
 
-it('keeps one worker once the whole file is read, and for the pages in view', async () => {
+it('keeps no worker once the whole file is read, and starts one for a page after that', async () => {
   const start = vi.fn(open)
   const { terminate } = fakeIndexWorker(start)
   const pool = new IndexPool(bytes, 3, 3)
   await pool.all(1, vi.fn())
   expect(start).toHaveBeenCalledTimes(3)
-  expect(terminate).toHaveBeenCalledTimes(2)
+  expect(terminate).toHaveBeenCalledTimes(3)
   await Promise.all([1, 2, 3].map((n) => pool.page(n)))
-  expect(start).toHaveBeenCalledTimes(3)
+  expect(start).toHaveBeenCalledTimes(4)
   pool.close()
 })
 

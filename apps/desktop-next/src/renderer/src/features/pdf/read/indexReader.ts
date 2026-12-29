@@ -18,7 +18,7 @@ function indexed({ content, viewport, scan }: Content, measure: Measure) {
 }
 
 /** Keep pdf.js objects on their own thread. Only the text and the scale-one geometry cross over. */
-async function readContent(pdf: PDFDocumentProxy, n: number): Promise<Content> {
+async function readContent(pdf: PDFDocumentProxy, n: number, release: boolean): Promise<Content> {
   const page = await pdf.getPage(n)
   try {
     const content = await page.getTextContent({ includeMarkedContent: true, disableNormalization: true })
@@ -27,8 +27,13 @@ async function readContent(pdf: PDFDocumentProxy, n: number): Promise<Content> {
     const scan = blank && await drawsImage(page)
     return { content, scan, viewport: { width, height, transform } }
   } finally {
-    page.cleanup()
+    if (release) page.cleanup()
   }
+}
+
+/** One page from a document that is open for drawing too: what it drew stays. */
+export async function readHere(pdf: PDFDocumentProxy, n: number, measure: Measure) {
+  return indexed(await readContent(pdf, n, false), measure)
 }
 
 export function indexReader(open: (bytes: Uint8Array, password?: string, size?: number) => Promise<PDFDocumentProxy>, measure: Measure) {
@@ -43,7 +48,7 @@ export function indexReader(open: (bytes: Uint8Array, password?: string, size?: 
     const { n, mode } = request
     try {
       const pdf = await document
-      const { text, index } = indexed(await readContent(pdf, n), measure)
+      const { text, index } = indexed(await readContent(pdf, n, true), measure)
       return { n, index, text: mode === 'text' ? text : undefined }
     } catch (error) {
       return { n, error: String(error) }

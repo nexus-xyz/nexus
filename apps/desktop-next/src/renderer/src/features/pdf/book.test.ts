@@ -29,6 +29,11 @@ vi.mock('pdfjs-dist/web/pdf_viewer.mjs', () => ({
 }))
 vi.mock('./read/alias', () => ({ cachedIdentity: vi.fn(), saveIdentity: vi.fn(async () => {}) }))
 vi.mock('./cache', () => ({ cachedIndex: vi.fn(), saveIndex: vi.fn(), cachedScan: vi.fn(), saveScan: vi.fn() }))
+// The pages that are read, apart from those that are drawn.
+vi.mock('./read/indexReader', async (load) => {
+  const real = await load<typeof import('./read/indexReader')>()
+  return { ...real, readHere: (_: unknown, n: number, measure: () => number) => real.readHere({ getPage: fake.page } as unknown as PDFDocumentProxy, n, measure) }
+})
 vi.mock('./file', () => ({
   measure: () => 1,
   openPdf: () => ({

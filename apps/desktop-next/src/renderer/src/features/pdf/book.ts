@@ -9,6 +9,7 @@ import { countWords, findOn, type Matches, MOST, noMatches, query, stepped, with
 import { Blocks } from './read/blocks'
 import { glyphAtOffset, type PageText } from './read/glyphs'
 import { IndexPool } from './read/indexPool'
+import { readHere } from './read/indexReader'
 import { jumped, NO_TRAIL, type Trail, travelled } from './read/history'
 import { type Labels, printedLabels } from './read/labels'
 import { inferLabels } from './read/labelsInfer'
@@ -42,6 +43,8 @@ const parts = import('pdfjs-dist/web/pdf_viewer.mjs')
 
 /** pdf.js's scale is of a page at 96 pixels an inch; ours is pixels a point. */
 const POINT = 0.75
+/** Pixels for each of the page's own, while pages fly by. */
+const SOFT = 1
 /** Pages whose letters are held. Of the others only the words are. */
 const HELD = 6
 /** Notes need folded offsets after eviction. Find restores the original spelling before building snippets. */
@@ -122,6 +125,9 @@ interface PageView {
   textLayer?: Layer | null
   annotationLayer?: Layer | null
   reset(options?: object): void
+  scale: number
+  outputScale?: { sx: number; sy: number }
+  update(options: { scale: number }): void
 }
 interface Visible {
   views: { id: number }[]
@@ -221,14 +227,41 @@ export class Book {
     const queue = viewer.renderingQueue!
     const first = queue.getHighestPriority.bind(queue)
     let down = true
+    const pace = (this.pace = new Pace(this.host, this.off.signal))
+    const soft = new WeakSet<PageView>()
+    /** A page that flies by gets a quarter of its pixels, and all of them when it can be read. */
+    const sharpness = (view: PageView) => {
+      if (view.renderingState !== RenderingStates.INITIAL || pace.fast === soft.has(view)) return view
+      if (pace.fast) {
+        const scale = new pdfjs.OutputScale()
+        // Whole pixels of the page only: a fraction would move the pages under it.
+        if (scale.sx <= SOFT || (view.outputScale && view.outputScale.sx < scale.sx)) return view
+        scale.sx = scale.sy = SOFT
+        view.outputScale = scale
+        soft.add(view)
+      } else {
+        soft.delete(view)
+        view.update({ scale: view.scale })
+      }
+      return view
+    }
+    const sharpen = () => {
+      for (const view of viewer.getCachedPageViews() as Set<PageView>) {
+        if (!soft.has(view) || view.renderingState !== RenderingStates.FINISHED) continue
+        soft.delete(view)
+        view.update({ scale: view.scale })
+      }
+      viewer.update()
+    }
+    this.sharpen = sharpen
     queue.getHighestPriority = (visible: Visible, views: PageView[], forward, extra, noDetail) => {
       down = forward
       const priority = first(visible, views, forward, extra, noDetail)
-      if (priority) return priority
+      if (priority) return sharpness(priority)
       const { ahead } = pageWindow(visible.views.map(({ id }) => id), forward, views.length)
       for (const page of ahead) {
         const view = views[page - 1]!
-        if (view.renderingState !== RenderingStates.FINISHED) return view
+        if (view.renderingState !== RenderingStates.FINISHED) return sharpness(view)
       }
       return null
     }
@@ -263,7 +296,6 @@ export class Book {
     // Letters in three colours for a flat screen's pixels would turn into fringes on other paper. pdf.js asks for its
     // context after this, and gets the first one made.
     const slow = new SlowPages(this.key, this.off.signal, () => this.state)
-    const pace = (this.pace = new Pace(this.host, this.off.signal))
     const waits = new WeakSet<Layer>()
     /** Its words and links are thousands of elements a page, and most of what a fast scroll would leave behind. */
     const whenRead = (view: PageView, name: 'textLayer' | 'annotationLayer') => {
@@ -306,7 +338,7 @@ export class Book {
         await this.painter.draw(canvas, theme, current)
         if (!current()) return
       }
-      if (!isDetailView) slow.finish(source, canvas, !!error)
+      if (!isDetailView) slow.finish(source, canvas, !!error || soft.has(source))
       this.allowMarks?.(afterFirstPaint(this.openedAt))
       this.allowMarks = undefined
       canvas.dataset.themed = ''
@@ -407,6 +439,7 @@ export class Book {
     this.file?.close()
     this.pages?.remove()
     this.trim = undefined
+    this.sharpen = undefined
     this.viewer = undefined
     this.links = undefined
     this.pdf = undefined
@@ -433,6 +466,7 @@ export class Book {
   private looking = 0
   private pace?: Pace
   private lookAgain?: Promise<void>
+  private sharpen?: () => void
   /** Reads which pages are in view, once a frame. */
   private look() {
     this.looking ||= requestAnimationFrame(() => {
@@ -455,6 +489,7 @@ export class Book {
       if (settled) {
         this.lookAgain ??= settled.then(() => {
           this.lookAgain = undefined
+          this.sharpen?.()
           this.look()
         })
         return
@@ -686,13 +721,20 @@ export class Book {
     return (this.pool ??= new IndexPool(this.bytes, this.pdf.numPages, undefined, this.password))
   }
 
+  /** Pages come one or two at a time: the document that draws them reads them too. A worker of its own costs 150 MB. */
+  private read(number: number) {
+    if (this.indexing) return this.reader.page(number)
+    if (!this.pdf || this.gone) throw new Error('The PDF is not open.')
+    return readHere(this.pdf, number, measure)
+  }
+
   /** Read a sample without evicting pages in view or changing the read count. */
   private async letters(number: number): Promise<PageText> {
-    return (await this.reader.page(number)).text
+    return (await this.read(number)).text
   }
 
   private async readPage(number: number): Promise<PageText> {
-    const { text: native, index: fresh } = await this.reader.page(number)
+    const { text: native, index: fresh } = await this.read(number)
     let text = native
     if (fresh.scan && !this.gone) {
       // A complete disk index can arrive before the page's selection geometry.

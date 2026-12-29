@@ -135,10 +135,10 @@ export class IndexPool {
     if (!this.pending.size) this.idle = setTimeout(() => this.stop(), IDLE_MS)
   }
 
-  /** Each worker holds the file and what pdf.js made of it. Once the whole file is read, one stays for the pages in view. */
+  /** Each worker holds the file and what pdf.js made of it, some 150 MB. Once the whole file is read, none is needed. */
   private spare() {
     for (const [port, job] of this.ports) {
-      if (job || this.ports.size === 1) continue
+      if (job) continue
       port.terminate()
       this.ports.delete(port)
     }
