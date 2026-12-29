@@ -7,7 +7,8 @@ import { DocText, type Leaf } from './read/anchor'
 import { type Info, oneLine } from './read/citation'
 import { countWords, findOn, type Matches, MOST, noMatches, query, stepped, withPages } from './read/find'
 import { Blocks } from './read/blocks'
-import { glyphAtOffset, type PageText, pageText } from './read/glyphs'
+import { layerGlyph } from './read/layer'
+import { type PageText, pageText } from './read/glyphs'
 import { jumped, NO_TRAIL, type Trail, travelled } from './read/history'
 import { type Labels, printedLabels } from './read/labels'
 import { inferLabels } from './read/labelsInfer'
@@ -99,6 +100,7 @@ export const NO_BOOK = createStore<BookState>(() => BLANK)
 
 interface PageView {
   id: number
+  textLayer?: { div: HTMLElement; highlighter: { textDivs: Node[] | null } }
   renderingState: number
   destroy(): void
   div: HTMLElement
@@ -129,7 +131,6 @@ export class Book {
   private pages?: HTMLElement
   /** Where to be once every page's size is known, unless the person scrolled. */
   private aim?: Spot
-  private runs = new WeakMap<Element, Map<Node, number>>()
 
   private keyed?: Promise<string>
   get key() {
@@ -842,16 +843,9 @@ export class Book {
     const layer = (node instanceof Element ? node : node.parentElement)?.closest('.textLayer')
     const page = Number(layer?.closest<HTMLElement>('.page')?.dataset.pageNumber)
     const text = this.texts.get(page)
-    if (!layer || !text) return
-    let runs = this.runs.get(layer)
-    if (!runs) this.runs.set(layer, (runs = new Map([...layer.querySelectorAll('span[role=presentation]')].map((span, n) => [span as Node, n]))))
-    const span = node instanceof Element ? node : node.parentElement!
-    const own = runs.get(span)
-    if (own !== undefined) return { page: page - 1, glyph: glyphAtOffset(text, own, node instanceof Element && offset ? Infinity : offset) }
-    // Between spans: the first one after this place.
-    const at = node.childNodes[offset] ?? node
-    for (const [one, n] of runs) if (at.compareDocumentPosition(one) & (Node.DOCUMENT_POSITION_FOLLOWING | Node.DOCUMENT_POSITION_CONTAINED_BY) || one === at) return { page: page - 1, glyph: text.runs[n]!.first }
-    return { page: page - 1, glyph: text.glyphs.length }
+    const drawn = this.view(page)?.textLayer
+    if (!text || !drawn || drawn.div !== layer || !drawn.highlighter.textDivs) return
+    return { page: page - 1, glyph: layerGlyph(text, drawn.highlighter.textDivs, node, offset) }
   }
   clearSelection() {
     if (this.state.selection) this.set({ selection: undefined })
