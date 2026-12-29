@@ -8,12 +8,15 @@ import { CALL, timing } from "@/motion";
 import { font, text, type Theme } from "@/theme";
 import type { CallNotice } from "@/voice-call";
 
+const ACTION: Record<CallNotice["action"], string> = { settings: "Open Settings", text: "Switch to text", dismiss: "Dismiss" };
+
 /**
- * A call's notice above the composer (board M5): what went wrong and its one action, Open Settings or Switch to text.
+ * A call's notice above the composer (board M5): what went wrong and its one action: Open Settings, Switch to text or
+ * Dismiss.
  * It rises 8 pt and fades in over 220 ms, and leaves faster, 160 ms, sinking 4 pt. A notice that goes while it comes
  * turns back from where it is. The dock grows upward, so the composer stays put.
  */
-export function CallNoticeView({ notice, theme, onText }: { notice: CallNotice | undefined; theme: Theme; onText: () => void }) {
+export function CallNoticeView({ notice, theme, onText, onDismiss }: { notice: CallNotice | undefined; theme: Theme; onText: () => void; onDismiss: () => void }) {
   // The words stay while it leaves.
   const [kept, setKept] = useState(notice);
   const progress = useSharedValue(0);
@@ -37,7 +40,7 @@ export function CallNoticeView({ notice, theme, onText }: { notice: CallNotice |
     transform: [{ translateY: (1 - progress.get()) * (leaving.get() ? CALL.notice.sink : CALL.notice.rise) }],
   }));
   if (!kept) return null;
-  const settings = kept.action === "settings";
+  const { action } = kept;
   return (
     <Reanimated.View style={[styles.notice, { backgroundColor: theme.card, borderColor: theme.border }, style]} accessibilityRole="alert">
       <Icon name="warning" size={15} color={theme.danger} />
@@ -48,14 +51,15 @@ export function CallNoticeView({ notice, theme, onText }: { notice: CallNotice |
       <Pressable
         onPress={() => {
           haptic("tap");
-          if (settings) void Linking.openSettings();
+          if (action === "settings") void Linking.openSettings();
+          else if (action === "dismiss") onDismiss();
           else onText();
         }}
         style={({ pressed }) => [styles.action, { borderColor: theme.border }, pressed && styles.pressed]}
         accessibilityRole="button"
         hitSlop={6}
       >
-        <Text style={[styles.actionText, { color: theme.foreground }]}>{settings ? "Open Settings" : "Switch to text"}</Text>
+        <Text style={[styles.actionText, { color: theme.foreground }]}>{ACTION[action]}</Text>
       </Pressable>
     </Reanimated.View>
   );

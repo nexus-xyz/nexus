@@ -54,14 +54,17 @@ TestFlight ("TestFlight" below).
 - **Voice calls in the composer** (Assistant A18): a build with `EXPO_PUBLIC_NEXUS_AGENT_VOICE=on` (the release workflow sets it from the `mobile-release` environment's `NEXUS_MOBILE_AGENT_VOICE`) shows a round
   voice button in Send's place while the box is empty, in the Assistant and in Chat. During a call the composer is the
   call bar (`src/voice-composer.tsx`). The state word stands in for the placeholder. The mic becomes Talk: tap it to
-  talk and tap again to send, or hold it while you talk. End, with three dots that show the state, ends the call.
+  talk and tap again to send, or hold it while you talk. Mute, before Talk, stops listening until you unmute. End, with
+  three dots that show the state, ends the call. The state words are the desktop's (`src/voice-call.ts`), with
+  Working and Reconnecting where the screen knows them.
   Typing still works, and Send puts the text in the same conversation. The thread is the transcript: each spoken turn is
-  your message, marked Spoken, and Nexus's answer shows only the words already said while it speaks.
+  your message, marked Spoken, and Nexus's answer shows only the words already said while it speaks, each word fading
+  in as it begins.
   Each sentence is said as soon as it is written (`src/voice-sentences.ts`). The Gateway's voice fetches the next
   sentence while one plays (`src/voice-gateway.ts`). The voice says no Markdown, code or links. A refusal is one short
   line, and its next step shows in the thread; the call then waits on you. A failed ask is one short line too, and the
-  detail is in the thread. A refused microphone or a recognizer error shows a notice above the composer
-  (`src/voice-notice.tsx`). `src/voice.ts` runs the turns. The phone's own recognizer makes the words (expo-speech-recognition), on the phone when it can. When it
+  detail is in the thread. A refused microphone, a recognizer error, a poor connection or used-up voice minutes shows
+  a notice above the composer (`src/voice-notice.tsx`). `src/voice.ts` runs the turns. The phone's own recognizer makes the words (expo-speech-recognition), on the phone when it can. When it
   cannot, Apple's or the phone's speech service hears the audio, and the first press says so. iOS speaks in a
   playback session, so the silent switch does not mute the answer. Android speaks at the media volume. A tone picks one of A17's
   voices, as a pitch and a rate. Until the app reads the profile's tone, Calm's voice speaks. A build without the

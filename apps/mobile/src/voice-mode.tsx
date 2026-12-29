@@ -86,6 +86,12 @@ export interface VoiceView {
   problem: string | undefined;
   /** The voice's level, 0 to 1, for the End pill's dots. */
   level: SharedValue<number>;
+  /** The person muted the call: the Talk button does nothing until they unmute. */
+  muted: boolean;
+  toggleMute: () => void;
+  /** The Gateway's voice minutes ran out during this call, and the person has not dismissed the notice. */
+  usedUp: boolean;
+  dismissUsedUp: () => void;
   /** Starts a call and listens at once. */
   start: () => void;
   /** The Talk button: tap to talk and tap again to send, hold while talking, or tap to talk over Nexus. */
@@ -109,6 +115,8 @@ export function useVoiceMode(ask: (words: string, text: (delta: string) => void)
   const [state, setState] = useState<VoiceState>("ready");
   const [said, setSaid] = useState("");
   const [problem, setProblem] = useState<string>();
+  const [muted, setMuted] = useState(false);
+  const [usedUp, setUsedUp] = useState(false);
   const level = useSharedValue(0);
   const engine = useRef<VoiceMode>(undefined);
   const pressedAt = useRef(0);
@@ -134,6 +142,8 @@ export function useVoiceMode(ask: (words: string, text: (delta: string) => void)
     engine.current?.end();
     setSaid("");
     setProblem(undefined);
+    setMuted(false);
+    setUsedUp(false);
     setState("ready");
     const onDevice = recognizer.supportsOnDeviceRecognition();
     engine.current = createVoiceMode(
@@ -144,6 +154,7 @@ export function useVoiceMode(ask: (words: string, text: (delta: string) => void)
           load: loadSound,
           fallback: phoneSpeaker(tone),
           session: () => (Platform.OS === "ios" ? setAudioModeAsync(SPEAKING_AUDIO) : Promise.resolve()),
+          usedUp: () => setUsedUp(true),
         }),
         onDevice,
         allow: () => allowHearing(onDevice),
@@ -200,9 +211,16 @@ export function useVoiceMode(ask: (words: string, text: (delta: string) => void)
   }, [close]);
   // The word is announced on a change, never while it listens: the microphone would hear it.
   useEffect(() => {
-    if (open && state !== "listening") AccessibilityInfo.announceForAccessibility(callWord(state, assistant));
-  }, [open, state, assistant]);
+    if (open && state !== "listening") AccessibilityInfo.announceForAccessibility(callWord(state, assistant, { muted }));
+  }, [open, state, assistant, muted]);
 
   const release = useCallback(() => engine.current?.release(Date.now() - pressedAt.current), []);
-  return { open, state, said, problem, level, start, press, release, close };
+  // The engine stops listening at once when muted, and ignores Talk until unmuted.
+  const toggleMute = useCallback(() => {
+    const next = !muted;
+    engine.current?.mute(next);
+    setMuted(next);
+  }, [muted]);
+  const dismissUsedUp = useCallback(() => setUsedUp(false), []);
+  return { open, state, said, problem, level, muted, toggleMute, usedUp, dismissUsedUp, start, press, release, close };
 }

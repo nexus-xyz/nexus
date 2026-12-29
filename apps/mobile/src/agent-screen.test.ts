@@ -136,7 +136,7 @@ vi.mock("@/voice-mode", () => ({
   voiceAvailable: false,
 }));
 // The call's controls and notice draw nothing here: voice is off in this build.
-vi.mock("@/voice-composer", () => ({ CallSwap: () => null, CallWord: () => null, EndPill: () => null, TalkButton: () => null, VoiceButton: () => null, END_SLOT: 78, MIC_SLOT: 44 }));
+vi.mock("@/voice-composer", () => ({ CallOnly: () => null, CallSwap: () => null, CallWord: () => null, EndPill: () => null, MuteButton: () => null, TalkButton: () => null, VoiceButton: () => null, END_SLOT: 78, MIC_SLOT: 44 }));
 vi.mock("@/voice-notice", () => ({ CallNoticeView: () => null }));
 
 let host: HTMLDivElement;

@@ -39,7 +39,8 @@ import { UNANSWERED, type VoiceReply } from "@/voice";
 import { spokenText } from "@/voice-spoken";
 import { SpokenLabel } from "@/spoken-label";
 import { callNotice, callWord } from "@/voice-call";
-import { CallSwap, CallWord, END_SLOT, EndPill, MIC_SLOT, TalkButton, VoiceButton } from "@/voice-composer";
+import { CallOnly, CallSwap, CallWord, END_SLOT, EndPill, MIC_SLOT, MuteButton, TalkButton, VoiceButton } from "@/voice-composer";
+import { SpokenWords } from "@/voice-words";
 import { useVoiceMode, voiceAvailable } from "@/voice-mode";
 import { CallNoticeView } from "@/voice-notice";
 import { PastedFiles, type Pasted } from "@/pasted-files";
@@ -1020,6 +1021,8 @@ export default function Session() {
   });
   const calling = voice.open;
   const revealing = calling && (voice.state === "thinking" || voice.state === "speaking");
+  // Working: the answer searches the web. Chat has no retry after a network failure, so it never says Reconnecting.
+  const callFlags = { muted: voice.muted, working: searchingWeb };
   const micButton = <MicButton view={dictation} theme={theme} onPress={() => dictation.toggle(draft, selection.current)} />;
   const canStartVoice = voiceAvailable && !busy && !dictating(dictation) && dictation.state !== "finishing";
   const startVoice = () => {
@@ -1112,7 +1115,7 @@ export default function Session() {
                 {refusal ? (
                   <PlanNotice title={phoneTitle(refusal.title)} body={refusal.body} open={refusal.open} ask={refusal.ask} theme={theme} />
                 ) : said !== undefined ? (
-                  said ? <AnswerProse message={{ ...shownAnswer(item), content: said }} theme={theme} /> : <Thinking theme={theme} label="Thinking" />
+                  said ? <SpokenWords text={said} style={[styles.spoken, { color: theme.foreground }]} /> : <Thinking theme={theme} label="Thinking" />
                 ) : item.content ? (
                   <AnswerProse message={shownAnswer(item)} theme={theme} />
                 ) : item.stopped || searching ? null : (
@@ -1201,7 +1204,12 @@ export default function Session() {
           {reference ? <ComposerReferences query={reference.query} pending={referencePending} onPick={(read) => addReference(read, reference)}
             onClose={() => setDismissedReference(draft)} /> : null}
           {slash !== null ? <SlashMenu entries={[...skills, ...COMMANDS]} query={slash} onPick={pickSlash} /> : null}
-          <CallNoticeView notice={calling ? callNotice(voice.problem) : undefined} theme={theme} onText={voice.close} />
+          <CallNoticeView
+            notice={calling ? callNotice(voice.problem, { ...callFlags, usedUp: voice.usedUp }) : undefined}
+            theme={theme}
+            onText={voice.close}
+            onDismiss={voice.dismissUsedUp}
+          />
           <Composer theme={theme} focused={focused} box={lines > 1 || pastes.length > 0}>
             {!id ? <RunOn canRunOnComputer={!attached.images.length && !pastes.length} draft={draft}
               attachments={() => cloudDraftAttachments(attached.images, pastes)} disabled={attached.preparing || referencePending}
@@ -1226,7 +1234,7 @@ export default function Session() {
                   // What works: skills after a slash. @ for context comes when the phone has it. During a call the state
                   // word stands in for it.
                   placeholder={calling ? undefined : "Build anything · @ context · / skills"}
-                  accessibilityHint={calling ? callWord(voice.state, "Nexus") : undefined}
+                  accessibilityHint={calling ? callWord(voice.state, "Nexus", callFlags) : undefined}
                   placeholderTextColor={theme.muted}
                   multiline
                   scrollEnabled
@@ -1235,7 +1243,7 @@ export default function Session() {
                   testID="chat-composer-input"
                 />
               </GestureDetector>
-              {calling && !draft ? <CallWord state={voice.state} assistant="Nexus" theme={theme} style={styles.input} /> : null}
+              {calling && !draft ? <CallWord state={voice.state} assistant="Nexus" flags={callFlags} theme={theme} style={styles.input} /> : null}
               {/* From the third line, the editor (P65·A): 16 pt in muted, at the box's top right, in a 44 pt target. */}
               {lines >= EXPAND_FROM ? (
                 <Pressable
@@ -1306,12 +1314,15 @@ export default function Session() {
                 // Voice in the mic's and Send's places (M1–M4): Talk fades in for the mic and End for the voice button,
                 // each pair in a slot of its own width, so nothing shifts. During a call, Send follows once you type.
                 <>
+                  <CallOnly calling={calling} width={MIC_SLOT}>
+                    <MuteButton view={voice} theme={theme} />
+                  </CallOnly>
                   <CallSwap calling={calling} width={MIC_SLOT} idle={micButton} call={<TalkButton view={voice} theme={theme} assistant="Nexus" />} />
                   <CallSwap
                     calling={calling}
                     width={END_SLOT}
                     idle={canStartVoice && !sendable ? <VoiceButton theme={theme} assistant="Nexus" onPress={startVoice} /> : sendButton(true)}
-                    call={<EndPill view={voice} theme={theme} />}
+                    call={<EndPill view={voice} theme={theme} flags={callFlags} />}
                   />
                   {calling && sendable ? sendButton(true) : null}
                 </>
@@ -1512,6 +1523,8 @@ const styles = StyleSheet.create({
   grow: { flexGrow: 1 },
   feed: { paddingHorizontal: 16 },
   body: { ...text.base, fontFamily: font.regular },
+  // The spoken answer's words, as AnswerProse sets its text.
+  spoken: { ...text.reading, fontFamily: font.regular },
   quoteTitle: { ...text.body, fontFamily: font.medium, paddingHorizontal: 20, paddingTop: 12 },
   quotePreview: { maxHeight: 200, marginHorizontal: 20, marginVertical: 12 },
   preparingFiles: { ...text.caption, fontFamily: font.regular, paddingHorizontal: 12, paddingTop: 8 },

@@ -46,7 +46,7 @@ import { useToast } from "@/toast";
 import { useReachable } from "@/use-reachable";
 import { spokenReply, UNANSWERED } from "@/voice";
 import { callNotice, callWord } from "@/voice-call";
-import { CallSwap, CallWord, END_SLOT, EndPill, MIC_SLOT, TalkButton, VoiceButton } from "@/voice-composer";
+import { CallOnly, CallSwap, CallWord, END_SLOT, EndPill, MIC_SLOT, MuteButton, TalkButton, VoiceButton } from "@/voice-composer";
 import { useVoiceMode, voiceAvailable } from "@/voice-mode";
 import { CallNoticeView } from "@/voice-notice";
 import { useAssistantName } from "@/use-assistant-name";
@@ -542,6 +542,8 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
   const calling = voice.open;
   // While Nexus says a voice turn's answer, the thread shows the words said so far (`voice-reveal.ts`), then all of it.
   const revealing = calling && voice.state === "speaking";
+  // Working: a step of the spoken turn runs. Reconnecting: a send failed at the network, and the screen tries again.
+  const callFlags = { muted: voice.muted, working: Boolean(draft?.spoken && draft.step), reconnecting: offline };
   const startCall = () => {
     haptic("tap");
     voice.start();
@@ -654,7 +656,7 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
               <Fragment key={entry.id}>
                 {day}
                 {/* Already on screen as it streamed, so it does not fade in again. */}
-                <NexusDraft draft={{ text: voice.said }} name={name} theme={theme} fresh={false} />
+                <NexusDraft draft={{ text: voice.said }} name={name} theme={theme} fresh={false} spoken />
               </Fragment>
             ) : (
               <Fragment key={entry.id}>
@@ -675,7 +677,13 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
               </Fragment>
             );
           })}
-          {draft ? <NexusDraft draft={draft.spoken && (revealing || (calling && voice.state === "thinking")) ? { ...draft, text: voice.said } : draft} name={name} theme={theme} /> : null}
+          {draft ? (
+            draft.spoken && (revealing || (calling && voice.state === "thinking")) ? (
+              <NexusDraft draft={{ ...draft, text: voice.said }} name={name} theme={theme} spoken />
+            ) : (
+              <NexusDraft draft={draft} name={name} theme={theme} />
+            )
+          ) : null}
           {offline ? <OfflineLine theme={theme} /> : null}
           {/* Paused (A11·b): read again as each answer lands; nothing while it runs. */}
           <PausedBar agent={agent} revision={entries.length} theme={theme} />
@@ -699,7 +707,12 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
           }
         />
         <View style={styles.dock} pointerEvents="box-none" onLayout={(e) => setDock(e.nativeEvent.layout.height)}>
-          <CallNoticeView notice={calling ? callNotice(voice.problem) : undefined} theme={theme} onText={voice.close} />
+          <CallNoticeView
+            notice={calling ? callNotice(voice.problem, { ...callFlags, usedUp: voice.usedUp }) : undefined}
+            theme={theme}
+            onText={voice.close}
+            onDismiss={voice.dismissUsedUp}
+          />
           <Composer
             theme={theme}
             focused={focused}
@@ -722,20 +735,23 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
                   editable={!busy || calling}
                   style={[styles.input, { color: theme.foreground }]}
                   accessibilityLabel={`Message ${assistant}`}
-                  accessibilityHint={calling ? callWord(voice.state, assistant) : undefined}
+                  accessibilityHint={calling ? callWord(voice.state, assistant, callFlags) : undefined}
                 />
-                {calling && !draftText ? <CallWord state={voice.state} assistant={assistant} theme={theme} style={styles.input} /> : null}
+                {calling && !draftText ? <CallWord state={voice.state} assistant={assistant} flags={callFlags} theme={theme} style={styles.input} /> : null}
               </View>
               {/* Voice in dictation's and Send's places (M1–M4): Talk fades in for the mic and End for the voice button, each
                   pair in a slot of its own width, so nothing shifts. During a call, Send follows once you type. */}
               {voiceAvailable ? (
                 <>
+                  <CallOnly calling={calling} width={MIC_SLOT}>
+                    <MuteButton view={voice} theme={theme} />
+                  </CallOnly>
                   <CallSwap calling={calling} width={MIC_SLOT} idle={null} call={<TalkButton view={voice} theme={theme} assistant={assistant} />} />
                   <CallSwap
                     calling={calling}
                     width={END_SLOT}
                     idle={busy || sendable || loading ? sendOrStop : <VoiceButton theme={theme} assistant={assistant} onPress={startCall} />}
-                    call={<EndPill view={voice} theme={theme} />}
+                    call={<EndPill view={voice} theme={theme} flags={callFlags} />}
                   />
                   {calling && sendable && !busy ? sendOrStop : null}
                 </>

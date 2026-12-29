@@ -14,6 +14,7 @@ import { NexusMark } from "@/nexus-mark";
 import { font, mono, text, type Theme } from "@/theme";
 import { QuickReplies, StepLine } from "@/thread-cards";
 import { useAssistantName } from "@/use-assistant-name";
+import { SpokenWords } from "@/voice-words";
 
 /**
  * The Assistant's thread as the Session canon's transcript (ASSISTANT.md, "How the thread looks"; the Assistant
@@ -198,14 +199,14 @@ export function NexusTurn({
 
 /**
  * The answer being written: the live step line while a tool runs ("Searching Linear"), or "Thinking" until the words
- * start. Then the words, as prose.
+ * start. Then the words, as prose. `spoken`: the words the voice has said so far, each fading in as it begins.
  */
-export function NexusDraft({ draft, name, theme, fresh = true }: { draft: { text: string; model?: string; step?: string }; name: (model: string) => string; theme: Theme; fresh?: boolean }) {
+export function NexusDraft({ draft, name, theme, fresh = true, spoken = false }: { draft: { text: string; model?: string; step?: string }; name: (model: string) => string; theme: Theme; fresh?: boolean; spoken?: boolean }) {
   return (
     <NexusSide fresh={fresh}>
       {draft.text ? (
         <View style={styles.answer} accessibilityLabel="The answer, as it is written">
-          <Markdown source={draft.text} linkHosts />
+          {spoken ? <SpokenWords text={draft.text} style={[styles.words, { color: theme.foreground }]} /> : <Markdown source={draft.text} linkHosts />}
           {draft.model ? <Text style={[styles.meta, { color: theme.tertiary }]}>{name(draft.model)}</Text> : null}
         </View>
       ) : (
