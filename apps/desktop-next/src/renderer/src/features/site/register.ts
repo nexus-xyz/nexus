@@ -9,8 +9,8 @@ import { site } from '@/services/site'
 
 const MORE = { label: 'More on Nexus', icon: Globe }
 site?.links?.forEach(({ id, label, path }, order) => {
-  // The Nexus command and sidebar already open the assistant here.
-  if (id === 'assistant') return
+  // The app has these itself: Nexus in the sidebar, and Apps in Settings.
+  if (id === 'assistant' || id === 'apps') return
   // In a tab of its own: this one keeps the place.
   const run = () => void call('app.openExternal', { url: `${location.origin}${asWebsite(path)}` })
   defineCommand({ id: `site.${id}`, label, icon: Globe, group: MORE.label, order, run })
