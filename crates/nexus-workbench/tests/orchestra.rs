@@ -1106,7 +1106,7 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
                 let server = format!(
                     "mcp_servers.nexus_app={{url=\"{url}\",bearer_token_env_var=\"NEXUS_APP_MCP_TOKEN\",\
                      tool_timeout_sec=660,startup_timeout_sec=10,default_tools_approval_mode=\"approve\",\
-                     tools={{schedule_session={{approval_mode=\"prompt\"}},cancel_schedule={{approval_mode=\"prompt\"}}}}}}"
+                     tools={{cancel_schedule={{approval_mode=\"prompt\"}}}}}}"
                 );
                 let at_server = launch.args.iter().position(|arg| *arg == server).unwrap_or_else(|| {
                     panic!("{:?}", launch.args);
@@ -1146,6 +1146,7 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
                 "mcp__nexus_app__inbox_status",
                 "mcp__nexus_app__inbox_edit",
                 "mcp__nexus_app__inbox_read",
+                "mcp__nexus_app__schedule_session",
                 "mcp__nexus_app__list_schedules",
                 "mcp__nexus_app__request_schedule_enable",
                 "mcp__nexus_app__check_usage",
