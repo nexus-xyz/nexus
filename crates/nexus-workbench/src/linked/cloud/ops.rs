@@ -5,11 +5,11 @@
 //! ([`history::last_turn`]). With that history off, its result is its end: stopped or failed. A wait's receipt confirms
 //! a cloud result as it confirms a local one ([`crate::linked::results::cloud_ways`]).
 
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use super::history::{self, CloudTurn};
 use super::{CloudChild, CloudSession, CloudSessions, CloudState, NO_ARCHIVE, NO_CLOUD, refusal_error};
-use crate::Workbench;
 use crate::event::ThreadStatus;
 use crate::linked::results::cloud_ways::SUPERSEDED;
 use crate::linked::results::{
@@ -17,6 +17,7 @@ use crate::linked::results::{
     unpageable_preview,
 };
 use crate::linked::{Halt, MAX_CLOUD_PROMPT, OrchCode, OrchError, refuse};
+use crate::{Live, Workbench};
 
 /// How often a wait reads a cloud child again.
 const POLL: Duration = Duration::from_secs(2);
@@ -267,9 +268,11 @@ impl Workbench {
         let cloud_wait = self.cloud_wait(parent_id, &cloud_ids, wait.mode, deadline);
         if !has_local {
             // A wait of its own, so a newer wait replaces it and its answer has a receipt to confirm.
-            let guard = self.open_cloud_wait(parent_id, &cloud_ids);
+            let (guard, _) = self.open_slot(parent_id, self.run_of(parent_id), cloud_ids.clone());
             let (results, running) = cloud_wait.await?;
-            let receipt = self.answer_cloud_wait(guard, &results);
+            let receipt = guard.receipt();
+            guard.disarm();
+            let receipt = self.carry_cloud(parent_id, &receipt, &results).then_some(receipt);
             return Ok(cloud_answer(receipt, results, running, deadline));
         }
         let local_wait = self.wait_children(
@@ -301,7 +304,10 @@ impl Workbench {
                 };
                 // The local wait went away above and put back what it carried.
                 let (results, running) = cloud?;
-                let receipt = self.carry_cloud_after_local(parent_id, &cloud_ids, &results);
+                let receipt =
+                    self.links()
+                        .carry_cloud_after_local(parent_id, self.run_of(parent_id), &cloud_ids, &results);
+                self.emit_summary(parent_id);
                 Ok(cloud_answer(receipt, results, running, deadline))
             }
         }
@@ -343,6 +349,20 @@ impl Workbench {
             }
             tokio::time::sleep_until(deadline.min(tokio::time::Instant::now() + POLL)).await;
         }
+    }
+
+    /// [`crate::linked::results::Links::carry_cloud`], and the parent's summary shows the answered wait.
+    fn carry_cloud(&self, parent_id: &str, receipt: &str, results: &[(SessionResult, bool)]) -> bool {
+        let carried = self.links().carry_cloud(parent_id, receipt, results);
+        self.emit_summary(parent_id);
+        carried
+    }
+
+    /// The parent's run, for a wait it opens. None when it has none.
+    fn run_of(&self, parent_id: &str) -> Weak<Live> {
+        self.live(parent_id)
+            .map(|live| Arc::downgrade(&live))
+            .unwrap_or_default()
     }
 }
 

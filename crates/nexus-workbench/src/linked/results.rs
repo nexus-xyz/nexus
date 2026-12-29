@@ -1009,7 +1009,7 @@ impl Drop for ResultTurn {
 }
 
 impl Workbench {
-    fn links(&self) -> MutexGuard<'_, Links> {
+    pub(crate) fn links(&self) -> MutexGuard<'_, Links> {
         self.inner.links.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
@@ -2402,7 +2402,7 @@ impl Workbench {
 
     /// Opens a wait of `parent_id` over `covered`. It replaces the parent's wait before it, which puts back what it
     /// carried. The guard puts back what this wait carries if its call goes away before it answers.
-    fn open_slot(&self, parent_id: &str, run: Weak<Live>, covered: Vec<String>) -> (WaitGuard, Arc<Notify>) {
+    pub(crate) fn open_slot(&self, parent_id: &str, run: Weak<Live>, covered: Vec<String>) -> (WaitGuard, Arc<Notify>) {
         let (id, notify) = {
             let mut links = self.links();
             links.next += 1;
