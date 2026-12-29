@@ -19,6 +19,7 @@ on:
       - apps/desktop-next/electron-builder.unsigned.cjs
       - apps/desktop-next/electron.vite.config.ts
       - apps/desktop-next/vite.notices.ts
+      - apps/desktop-next/vite.renderer.ts
       - apps/desktop-next/package.json
       - apps/desktop-next/package-lock.json
       - apps/desktop-next/NOTICE
@@ -27,6 +28,7 @@ on:
       - apps/desktop-next/scripts/sign-mac.cjs
       - apps/desktop-next/scripts/opens.mjs
       - apps/desktop-next/scripts/packed.mjs
+      - apps/desktop-next/dev/steps*.mjs
       # It names the commit of the engine. Pull requests, `npm run get` and a release wait for that engine.
       - apps/desktop-next/src/shared/nexus-kit/README.md
       - .github/workflows/desktop-next-build.yml
@@ -40,9 +42,10 @@ permissions:
   contents: read
   actions: read
 
-# One at a time: it finishes, and of the pushes meanwhile only the newest is built.
+# One at a time: it finishes, and of the pushes meanwhile only the newest is built. The nightly run has a group of its own:
+# a push would take its place in the queue, and then nobody hears of a failure.
 concurrency:
-  group: desktop-next-build-${{ github.ref }}
+  group: desktop-next-build-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
   cancel-in-progress: false
 
 defaults:
