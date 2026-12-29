@@ -80,6 +80,8 @@ export class Notebook {
     readonly book: Book,
     readonly bytes: Uint8Array | PdfSource,
     private readonly file: string,
+    /** It was open a moment ago: nothing waits for its pages. */
+    private readonly again = false,
   ) {
     void this.open()
   }
@@ -91,17 +93,17 @@ export class Notebook {
   }
 
   history() {
-    return { past: this.past, future: this.future }
+    return { past: this.past, future: this.future, places: [...this.state.places] }
   }
-  restoreHistory({ past, future }: ReturnType<Notebook['history']>) {
+  restoreHistory({ past, future, places }: ReturnType<Notebook['history']>) {
     this.past = past
     this.future = future
-    this.set({ undo: past.length, redo: future.length })
+    this.set({ undo: past.length, redo: future.length, places: new Map(places) })
   }
 
   private async open() {
     // The pages come first.
-    await new Promise((done) => setTimeout(done, 200))
+    if (!this.again) await new Promise((done) => setTimeout(done, 200))
     if (this.gone) return
     const key = await this.book.key.catch(() => undefined)
     if (!key || this.gone) return

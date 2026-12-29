@@ -109,7 +109,7 @@ export function Reader({ openOutside, source, path, file, forAgent, onAsk, quote
           if (now.spot !== was.spot || now.zoom !== was.zoom || now.layout !== was.layout || now.theme !== was.theme) timer ??= setTimeout(keep, 1000)
         })
         resumeSearch(made, place?.search)
-        notes = new Notebook(made, bytes, file)
+        notes = new Notebook(made, bytes, file, !!session?.visit)
         if (session?.visit) restore(notes, session.visit)
         setNotebook(notes)
       })
@@ -480,24 +480,22 @@ function OpenError({ book, openOutside, onAgain }: { book: Book; openOutside?: (
   const input = useRef<HTMLInputElement>(null)
   const { failure } = book.state
   if (failure === 'password' || failure === 'wrong-password') {
+    const unlock = () => {
+      const field = input.current!
+      if (!field.value) return field.focus()
+      book.unlock(field.value)
+      field.value = ''
+    }
     return (
       <EmptyState
         className="h-full"
         title={failure === 'password' ? 'This PDF is password protected' : "That password didn't work"}
         action={
-          <form
-            className="flex items-center gap-2"
-            autoComplete="off"
-            onSubmit={(event) => {
-              event.preventDefault()
-              const field = input.current!
-              book.unlock(field.value)
-              field.value = ''
-            }}
-          >
-            <Input ref={input} type="password" aria-label="Password" placeholder="Password" autoComplete="off" autoFocus required />
-            <Button type="submit">Open</Button>
-          </form>
+          // Not a form: the frame that the reader may be in is not allowed to send one.
+          <div className="flex items-center gap-2">
+            <Input ref={input} type="password" aria-label="Password" placeholder="Password" autoComplete="off" autoFocus onKeyDown={(event) => event.key === 'Enter' && !event.nativeEvent.isComposing && unlock()} />
+            <Button onClick={unlock}>Open</Button>
+          </div>
         }
       />
     )

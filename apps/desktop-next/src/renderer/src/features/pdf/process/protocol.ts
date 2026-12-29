@@ -8,6 +8,7 @@ import type { OcrLine } from '@shared/pdfOcr'
 import { validLines } from '@shared/pdfOcr'
 import type { PageText } from '../read/glyphs'
 import type { Trail } from '../read/history'
+import type { Part } from '../notebook'
 import type { Reading } from '../reading'
 import { HELD_INPUTS } from './input'
 import { webLink } from '../xfa/messages'
@@ -25,6 +26,8 @@ export interface Visit {
   texts: [number, PageText][]
   past: (readonly Note[])[]
   future: (readonly Note[])[]
+  /** Where each marked passage is, so that it need not be looked for again. */
+  places: [string, readonly Part[]][]
   tab?: 'contents' | 'notes'
 }
 export interface Look { theme: string; size: string; ground: string; reduce: boolean }
@@ -79,6 +82,7 @@ const visit = (v: unknown) => object(v) && reading(v.reading) && positive(v.widt
     && Number.isInteger(entry.depth) && Number.isInteger(entry.end) && (entry.to === undefined || spot(entry.to)))
   && Array.isArray(v.scans) && v.scans.every(pair => Array.isArray(pair) && positive(pair[0]) && validLines(pair[1]))
   && Array.isArray(v.texts) && v.texts.every(pair => Array.isArray(pair) && positive(pair[0]) && letters(pair[1]))
+  && Array.isArray(v.places) && v.places.every(pair => Array.isArray(pair) && text(pair[0]) && Array.isArray(pair[1]) && pair[1].every(part => object(part) && positive(part.page) && Number.isInteger(part.first) && Number.isInteger(part.last)))
   && object(v.trail) && [v.trail.back, v.trail.forward].every(a => Array.isArray(a) && a.every(spot))
   && [v.past, v.future].every(a => Array.isArray(a) && a.every(notes)) && (v.tab === undefined || v.tab === 'contents' || v.tab === 'notes')
 const look = (v: unknown) => object(v) && text(v.theme) && text(v.size) && text(v.ground) && bool(v.reduce)

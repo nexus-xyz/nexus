@@ -77,7 +77,7 @@ function setup() {
     pane.rest()
     port.receive({
       kind: 'picture', password: 'temporary', label: 'PDF, page 5 of 64',
-      visit: { reading: FRESH, width: 500, top: 100, left: 7, typed: 'quasar', trail: { back: [], forward: [] }, past: [], future: [], outline: [], scans: [], texts: [] },
+      visit: { reading: FRESH, width: 500, top: 100, left: 7, typed: 'quasar', trail: { back: [], forward: [] }, past: [], future: [], outline: [], scans: [], texts: [], places: [] },
     })
     await vi.advanceTimersByTimeAsync(0)
     expect(pictures[0]?.attributes.get('aria-label')).toBe('PDF, page 5 of 64')
