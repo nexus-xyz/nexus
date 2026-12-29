@@ -8,7 +8,7 @@ import { Button, Select, Sheet, Switch } from '@/ui'
 import { ServiceGlyph } from '@/ui/ServiceMark'
 import type { Availability, ChatPolicy, Connection, Connector } from '@shared/rest/connections'
 import { opensToAll, orderedTeams } from './connectorTeams'
-import { canConnect, groupOf, GROUPS, inOrder, noWay } from './connectorWords'
+import { canConnect, groupOf, GROUPS, inOrder, LEVELS, levelsFor, noWay } from './connectorWords'
 import { Account, DRAWER, KeyForm, useConnect } from './ConnectorAccounts'
 import { useConnectorFilters } from './ConnectorFilters'
 import { backToTile, ConnectorShelf, ConnectorTile } from './ConnectorTile'
@@ -18,11 +18,6 @@ import { RefreshConnectors, useAccounts, useCatalog } from './Connections'
 import { AutomationGrants, WorkspaceInstalls } from './ConnectorInstalls'
 import { WriteChoice } from './WriteChoice'
 
-const LEVELS = [
-  { value: 'disabled', label: 'Off' },
-  { value: 'available', label: 'Personal accounts only' },
-  { value: 'enabled_for_all', label: 'Everyone' },
-]
 const TABS = ['all', 'on', 'off', 'preview'] as const
 
 /** What an answer means for the people here. */
@@ -129,7 +124,7 @@ function useChange(rule: Availability, name: string) {
 function Level({ rule, name }: { rule: Availability; name: string }) {
   const change = useChange(rule, name)
   // Off keeps the teams: turned on again, it is not suddenly for everyone.
-  return <Select label={`Access to ${name}`} value={rule.availability} options={LEVELS} onValueChange={(availability) => change(availability, rule.teams)} />
+  return <Select label={`Access to ${name}`} value={rule.availability} options={levelsFor(rule)} onValueChange={(availability) => change(availability, rule.teams)} />
 }
 
 interface Facts {

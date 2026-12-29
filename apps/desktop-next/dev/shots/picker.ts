@@ -383,12 +383,12 @@ export default {
   sixWeekOut: looksAt('six', /ChatGPT.*Used up$/),
   key: looksAt('odd', /API key/),
   // The ring beside it follows the account that is picked, before the first message.
-  ring: ringOf('six', /^di\.with/, /Fable/, /Week · Fable: 8% left/),
+  ring: ringOf('six', /^di\.with/, /Fable/, /Week · Fable: 92% used/),
   // With no room for all of it, it scrolls.
-  ringLow: { ...ringOf('six', /^di\.with/, /Fable/, /Week · Fable: 8% left/), size: [1000, 640] },
+  ringLow: { ...ringOf('six', /^di\.with/, /Fable/, /Week · Fable: 92% used/), size: [1000, 640] },
   ringOut: ringOf('six', /^ed@/, /Opus/, /5 hours: used up/),
-  ringFull: ringOf('six', /^bo@/, /Opus/, /100% left/),
-  ringOld: ringOf('odd', /^old@/, /Opus/, /Week: 38% left/),
+  ringFull: ringOf('six', /^bo@/, /Opus/, /0% used/),
+  ringOld: ringOf('odd', /^old@/, /Opus/, /Week: 62% used/),
   ringSwitch: {
     world: 'accounts-leaves',
     run: async (page) => {

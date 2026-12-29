@@ -52,6 +52,15 @@ export function disconnectAsk(connector: string, account: Connection, org: strin
   return { title: `Disconnect your ${connector} account?`, body: `This removes ${account.label} for you only.${shares ? ` The account that ${org} shares stays connected.` : ''}` }
 }
 
+export const LEVELS = [
+  { value: 'disabled', label: 'Off' },
+  { value: 'available', label: 'Personal accounts only' },
+  { value: 'enabled_for_all', label: 'Everyone' },
+]
+/** The access to choose from: what Gateway would save, or all when it does not say. The one set now always shows, and cannot be picked again when it is no choice any more. */
+export const levelsFor = ({ availability, choices }: Pick<Availability, 'availability' | 'choices'>) =>
+  !choices ? LEVELS : LEVELS.filter(({ value }) => choices.includes(value) || value === availability).map((level) => ({ ...level, disabled: !choices.includes(level.value) }))
+
 export type Group = 'on' | 'off' | 'preview'
 /** The organization's page: the same connectors, by who can use them. */
 export const GROUPS: { id: Group; title: string; note?: string }[] = [

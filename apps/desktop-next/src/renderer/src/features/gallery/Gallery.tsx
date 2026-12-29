@@ -114,9 +114,9 @@ const Row = ({ children }: { children: ReactNode }) => <div className="flex flex
 const MARKS: Status[] = ['running', 'you', 'unread', 'failed', 'asleep', 'background', 'backgroundUnread', 'scheduled', 'scheduledUnread']
 
 const LIMITS: LimitLeft[] = [
-  { name: '5 hours', left: 62, low: false, resets: 'today at 5:20 PM', back: '5:20 PM' },
-  { name: 'Week', left: 9, low: true, resets: 'Mon at 9:00 AM', back: 'Mon' },
-  { name: 'Week · Fable', left: 0, low: true, resets: 'Mon at 9:00 AM', back: 'Mon' },
+  { name: '5 hours', left: 62, used: 38, low: false, resets: 'today at 5:20 PM', back: '5:20 PM' },
+  { name: 'Week', left: 9, used: 91, low: true, resets: 'Mon at 9:00 AM', back: 'Mon' },
+  { name: 'Week · Fable', left: 0, used: 100, low: true, resets: 'Mon at 9:00 AM', back: 'Mon' },
 ]
 
 const SAMPLE = `Here is the **plan**, with \`inline code\`:
@@ -347,7 +347,7 @@ function Sections() {
           />
         </ConnectorGrid>
       </Section>
-      <Section title="LimitBars · Meter (what is left)">
+      <Section title="LimitBars · Meter (what is used)">
         <LimitBars of={LIMITS} />
         <LimitBars of={LIMITS.slice(0, 2)} className="max-w-80" />
         <Meter {...LIMITS[1]!} className="max-w-80" />

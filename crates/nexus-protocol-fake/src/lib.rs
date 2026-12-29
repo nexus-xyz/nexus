@@ -38,6 +38,7 @@ mod machines;
 mod mcp_servers;
 mod own_computer;
 mod own_worktrees;
+mod project_files;
 mod project_settings;
 mod projects;
 mod pull_requests;
@@ -196,6 +197,8 @@ pub struct FakeServer {
     start: SetupStart,
     orgs: Vec<Org>,
     projects: Vec<Project>,
+    /// Some projects' folders, by the project's id.
+    project_folders: BTreeMap<String, nexus_protocol::conformance::SetupWorkspace>,
     machines: Vec<Machine>,
     agents: Vec<AgentStatus>,
     custom: custom_agents::CustomAgents,
@@ -280,6 +283,7 @@ impl FakeServer {
                 Feature::AgentWork,
                 Feature::SessionDetails,
                 Feature::ProjectSettings,
+                Feature::ProjectFiles,
                 Feature::CloudProjects,
                 Feature::CloudClones,
                 Feature::NestedSessions,
@@ -482,6 +486,7 @@ impl Target for FakeServer {
         self.start = setup.start.clone().unwrap_or_default();
         self.orgs.clone_from(&setup.orgs);
         self.projects.clone_from(&setup.projects);
+        self.project_folders.clone_from(&setup.project_folders);
         self.machines.clone_from(&setup.machines);
         self.schedules.clone_from(&setup.schedules);
         self.agents.clone_from(&setup.agents);

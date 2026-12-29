@@ -1,7 +1,7 @@
 import { GatewayError } from '../../gateway'
 import { optionalMillis } from '../../view-models/time'
 import { defineRest, type Rest } from '../api'
-import type { Bot, Conversation, Named, Proposal, Run, RunEvent, RunSteps, Trigger, Turn } from '../bots'
+import type { Bot, Conversation, Named, NewBotProposal, Proposal, Run, RunEvent, RunSteps, Schedule, SetupChange, SetupPreview, Trigger, Turn } from '../bots'
 import { bool, list, num, obj, query, seg, str, strings } from '../read'
 
 // Bots, as crates/nexus-client/src/{bots,bot_sessions,bot_triggers,bot_work,connector_reads}.rs names the routes and
@@ -140,29 +140,93 @@ export function readTrigger(answer: unknown): Trigger | null {
 }
 
 const CHANGES = ['instructions', 'projects', 'addTriggers', 'removeTriggers', 'connect']
+const ASKED = ['kind', 'prompt', 'schedule', 'filter']
+/** A trigger that is not there yet has no id. Its place in the list is one. */
+const askedTriggers = (raw: unknown) => list(raw).flatMap((one, i) => readTrigger({ enabled: true, ...one, id: `new${i}` }) ?? [])
+
+/** A time in epoch ms. An ISO time is read too. */
+const millis = (value: unknown) => (typeof value === 'number' ? num(value) : at(value))
+const MOST_RUNS = 3
+
+/** Undefined: no preview, or one this app can't read. */
+export function readPreview(answer: unknown): SetupPreview | undefined {
+  const p = obj(answer)
+  if (!Array.isArray(p.triggers)) return undefined
+  return {
+    triggers: list(p.triggers).flatMap((t) => {
+      const index = num(t.index)
+      if (index === undefined) return []
+      return [
+        {
+          index,
+          kind: str(t.kind),
+          nextRuns: (Array.isArray(t.nextRuns) ? t.nextRuns : []).flatMap((run) => millis(run) ?? []).slice(0, MOST_RUNS),
+          events: list(t.events).flatMap((e) => {
+            const when = millis(e.at)
+            return when === undefined ? [] : [{ at: when, summary: str(e.summary) }]
+          }),
+          reason: words(t.reason) === undefined ? undefined : oneOf(t.reason, 'no_recent_events', 'events_not_kept'),
+        },
+      ]
+    }),
+  }
+}
+
 export function readProposal(answer: unknown): Proposal | null {
   const p = obj(answer)
   const change = obj(p.change)
   if (!str(p.id)) return null
   const asked = list(change.addTriggers)
-  // A trigger that is not there yet has no id. Its place in the list is one.
-  const add = asked.flatMap((raw, i) => readTrigger({ enabled: true, ...raw, id: `new${i}` }) ?? [])
   return {
     id: str(p.id),
     run: str(p.runId),
-    state: oneOf(p.state, 'open', 'accepted', 'replaced'),
+    state: oneOf(p.state, 'open', 'accepted', 'replaced', 'applied', 'undone', 'rejected'),
     outdated: bool(p.outdated),
     change: {
       instructions: words(change.instructions),
       projects: change.projects === undefined ? undefined : strings(change.projects),
-      add,
+      add: askedTriggers(asked),
       remove: strings(change.removeTriggers),
       connect: strings(change.connect),
-      more: Object.keys(change).some((key) => !CHANGES.includes(key)) || asked.some((raw) => Object.keys(raw).some((key) => !['kind', 'prompt', 'schedule', 'filter'].includes(key))),
+      more: Object.keys(change).some((key) => !CHANGES.includes(key)) || asked.some((raw) => Object.keys(raw).some((key) => !ASKED.includes(key))),
     },
+    preview: readPreview(p.preview),
+    undoUntil: millis(p.undoUntil),
+    createdAt: millis(p.createdAt),
+    settledAt: millis(p.settledAt),
   }
 }
 const proposalsOf = (answer: unknown) => list(obj(answer).proposals).flatMap((raw) => readProposal(raw) ?? [])
+
+/** An empty zone is left out: the person's own. */
+const wireSchedule = ({ everySeconds, cron, timezone }: Schedule) => ({ ...(everySeconds !== undefined && { everySeconds }), ...(cron && { cron }), ...(timezone && { timezone }) })
+/** A change as Gateway takes it: what the reader made of it, back. */
+export const wireChange = ({ instructions, projects, add, remove, connect }: SetupChange) => ({
+  ...(instructions !== undefined && { instructions }),
+  ...(projects && { projects }),
+  ...(add.length && { addTriggers: add.map(({ kind, prompt, schedule, filter }) => ({ kind, prompt, ...(schedule && { schedule: wireSchedule(schedule) }), ...(filter && { filter }) })) }),
+  ...(remove.length && { removeTriggers: remove }),
+  ...(connect.length && { connect }),
+})
+
+export function readNewBot(answer: unknown): NewBotProposal | null {
+  const n = obj(answer)
+  if (!str(n.id)) return null
+  return {
+    id: str(n.id),
+    // Not in every Gateway's answer: without them the proposal shows on the Nexus page.
+    from: words(n.fromBotId),
+    run: words(n.runId),
+    state: oneOf(n.state, 'open', 'accepted', 'replaced', 'rejected'),
+    name: str(n.name),
+    job: str(n.job),
+    projects: strings(n.projects),
+    triggers: askedTriggers(n.triggers),
+    createdAt: millis(n.createdAt),
+    settledAt: millis(n.settledAt),
+    bot: words(n.botId),
+  }
+}
 
 const had = (bot: Bot | null): Bot => {
   if (!bot) throw new GatewayError("Couldn't load the bot. Try again.", 502, null, null)
@@ -293,6 +357,24 @@ export default defineRest<'bots'>({
   'bots.removeTrigger': async ({ bot, id }, rest) => void (await rest.delete(`${one(bot)}/triggers/${seg(id)}`)),
   'bots.proposals': async ({ bot }, rest) => proposalsOf(await rest.get(`${one(bot)}/setup`)),
   'bots.acceptProposal': async ({ bot, id, zone }, rest) => proposalsOf(await rest.post(`${one(bot)}/setup/proposals/${seg(id)}/accept`, { timezone: zone })),
+  'bots.rejectProposal': async ({ bot, id }, rest) => proposalsOf(await rest.post(`${one(bot)}/setup/proposals/${seg(id)}/reject`, {})),
+  'bots.undoProposal': async ({ bot, id }, rest) => proposalsOf(await rest.post(`${one(bot)}/setup/proposals/${seg(id)}/undo`, {})),
+  'bots.preview': async ({ bot, change }, rest) => {
+    const preview = readPreview(await rest.post(`${one(bot)}/setup/preview`, wireChange(change)))
+    if (!preview) throw new GatewayError("Couldn't load the preview. Try again.", 502, null, null)
+    return preview
+  },
+  'bots.newProposals': async (_p, rest) => {
+    try {
+      return list(obj(await rest.get(`${BOTS}/proposals`)).proposals).flatMap((raw) => readNewBot(raw) ?? [])
+    } catch (error) {
+      // An older Gateway: no bot proposes another there.
+      if (error instanceof GatewayError && error.status === 404) return []
+      throw error
+    }
+  },
+  'bots.acceptNewBot': async ({ id, zone }, rest) => had(readBot(obj(await rest.post(`${BOTS}/proposals/${seg(id)}/accept`, { timezone: zone })).bot)),
+  'bots.rejectNewBot': async ({ id }, rest) => void (await rest.post(`${BOTS}/proposals/${seg(id)}/reject`, {})),
   'bots.slackChannels': (_p, rest) =>
     everyPage(async (after) => {
       const page = obj(await rest.post('/v1/connectors/slack/channels/read', { limit: 200, ...(after ? { after } : {}) }))
