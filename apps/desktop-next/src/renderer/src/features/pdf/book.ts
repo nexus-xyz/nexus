@@ -60,6 +60,7 @@ export interface Selection {
 export interface BookState {
   pages: number
   failed: boolean
+  xfaDrawn?: boolean
   failure?: ReturnType<typeof openFailure> | 'xfa'
   /** The page in view, and how far down its first line is. */
   spot: Spot
@@ -256,6 +257,20 @@ export class Book {
     void this.load(password)
   }
 
+  #formPassword?: string
+
+  sendForm(port: MessagePort) {
+    if (this.gone || this.state.failure !== 'xfa') return
+    const data = new Uint8Array(this.bytes)
+    port.postMessage({ data, password: this.#formPassword }, [data.buffer])
+    this.#formPassword = undefined
+  }
+
+  formResult(xfaDrawn: boolean) {
+    this.#formPassword = undefined
+    if (!this.gone) this.set({ xfaDrawn })
+  }
+
   private async load(password?: string) {
     let pdf: PDFDocumentProxy
     try {
@@ -272,6 +287,7 @@ export class Book {
     this.index.length = pdf.numPages
     this.viewer!.setDocument(pdf)
     this.links!.setDocument(pdf)
+    if (pdf.isPureXfa && globalThis.location?.protocol === 'app:') this.#formPassword = password
     this.set({ pages: pdf.numPages, failed: pdf.isPureXfa, failure: pdf.isPureXfa ? 'xfa' : undefined })
     this.tellOpen()
     // None of these may hold up reading, or stop it.
@@ -282,7 +298,10 @@ export class Book {
     void pdf.getMetadata().then(({ info }) => {
       const fields = info as Record<string, unknown>
       // With XFA rendering disabled, pdf.js only reports the form in metadata.
-      if (fields.IsXFAPresent && !fields.IsAcroFormPresent) this.set({ failed: true, failure: 'xfa' })
+      if (!this.gone && !pdf.isPureXfa && fields.IsXFAPresent && !fields.IsAcroFormPresent) {
+        if (globalThis.location?.protocol === 'app:') this.#formPassword = password
+        this.set({ failed: true, failure: 'xfa' })
+      }
       this.set({ info: { title: oneLine(fields.Title), author: oneLine(fields.Author) } })
     }, () => {})
     void pdf
@@ -294,6 +313,7 @@ export class Book {
   close() {
     if (this.gone) return
     this.gone = true
+    this.#formPassword = undefined
     this.off.abort()
     this.watch.disconnect()
     if (this.looking) cancelAnimationFrame(this.looking)

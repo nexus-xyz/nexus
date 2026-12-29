@@ -14,6 +14,7 @@ import { citation, cited } from '../read/citation'
 import { pageName } from '../read/labels'
 import { zoomOfWheel } from '../read/textBlock'
 import { readingOf, SIDEBAR } from '../reading'
+import { XfaFrame } from '../xfa/XfaFrame'
 import '../pages.css'
 import { Contents } from './Contents'
 import { DrawBar } from './Draw'
@@ -161,6 +162,7 @@ export function Reader({ openOutside, sha256, bytes, path, file, forAgent, onAsk
   }
 
   const state = useStore(book?.store ?? NO_BOOK)
+  const form = state.xfaDrawn
   const { pages, page, labels, info, outline, selection, finding, trail, theme, frames } = state
   const { tool, selected } = useStore(notebook?.store ?? NO_NOTES)
   const preview = useLinkPreview(book)
@@ -237,7 +239,7 @@ export function Reader({ openOutside, sha256, bytes, path, file, forAgent, onAsk
   }, [])
 
   const keys = (event: KeyboardEvent) => {
-    if (!book?.state.pages || !notebook) return
+    if (form || !book?.state.pages || !notebook) return
     const mod = platform().os === 'mac' ? event.metaKey : event.ctrlKey
     const key = event.key.toLowerCase()
     const typing = (event.target as Element).matches('input, textarea')
@@ -367,12 +369,12 @@ export function Reader({ openOutside, sha256, bytes, path, file, forAgent, onAsk
 
   return (
     <div ref={root} data-pdf data-paper={theme} className="flex h-full min-h-0 flex-col" onKeyDown={keys} onKeyUp={(event) => event.key === 'Shift' && book?.state.choosing && setTimeout(() => book.select(false))}>
-      {notebook && pages > 0 ? <Toolbar notebook={notebook} narrow={width < NARROW} sidebar={open} onSidebar={() => toggle()} /> : <div className="h-9 shrink-0 border-b border-border" />}
-      {state.failure === 'xfa' && <div role="status" className="shrink-0 border-b border-border px-3 py-2 text-sm">This is a form made for Adobe Reader. Its pages may be empty here.</div>}
+      {!form && (notebook && pages > 0 ? <Toolbar notebook={notebook} narrow={width < NARROW} sidebar={open} onSidebar={() => toggle()} /> : <div className="h-9 shrink-0 border-b border-border" />)}
+      {state.failure === 'xfa' && <div role="status" className="shrink-0 border-b border-border px-3 py-2 text-sm">{form ? "This form is shown as it is filled in here. Notes and highlights don't work on it." : 'This is a form made for Adobe Reader. Its pages may be empty here.'}</div>}
       <div className="relative flex min-h-0 flex-1">
-        {list}
+        {!form && list}
         <div className="relative min-w-0 flex-1 overflow-hidden bg-well">
-          {book && finding && <FindBar book={book} onClose={closeFind} />}
+          {!form && book && finding && <FindBar book={book} onClose={closeFind} />}
           {state.failed && !pages && book ? <OpenError book={book} openOutside={openOutside} /> : !frames.length && <Skeleton className="m-4 h-64" />}
           <ContextMenu
             content={
@@ -416,18 +418,19 @@ export function Reader({ openOutside, sha256, bytes, path, file, forAgent, onAsk
               onPointerLeave={preview.onPointerLeave}
               onScroll={preview.shown && preview.close}
               className="selectable absolute inset-0 overflow-auto outline-none focus-visible:ring-1 focus-visible:ring-focus focus-visible:ring-inset"
-              hidden={state.failed && !pages}
+              hidden={form || (state.failed && !pages)}
             >
-              {notebook && <Marks notebook={notebook} onCopy={() => copy(true)} onAsk={onAsk && ask} />}
+              {!form && notebook && <Marks notebook={notebook} onCopy={() => copy(true)} onAsk={onAsk && ask} />}
             </div>
           </ContextMenu>
+          {book && <XfaFrame book={book} onLink={setLink} />}
           {sha256 && !quote && !state.failed && <FirstPage key={sha256} path={path} sha256={sha256} file={file} host={host} />}
-          {notebook && pages > 0 && <Flags notebook={notebook} height={height} />}
-          {notebook && <Unpinned notebook={notebook} open={unpinned} onOpenChange={setUnpinned} />}
-          {notebook && <DrawBar notebook={notebook} />}
-          {notebook && <ImportBar notebook={notebook} />}
-          {preview.card}
-          {book && back && (
+          {!form && notebook && pages > 0 && <Flags notebook={notebook} height={height} />}
+          {!form && notebook && <Unpinned notebook={notebook} open={unpinned} onOpenChange={setUnpinned} />}
+          {!form && notebook && <DrawBar notebook={notebook} />}
+          {!form && notebook && <ImportBar notebook={notebook} />}
+          {!form && preview.card}
+          {!form && book && back && (
             <Button size="sm" icon={Undo2} title={keysLabel('Mod+[')} className="absolute bottom-3 left-3 z-10 animate-arrive bg-menu shadow-pop" onClick={() => (book.travel('back'), focus())}>
               Back to page {pageName(labels, back.page)}
             </Button>
