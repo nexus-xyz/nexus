@@ -14,7 +14,7 @@ import { navigate } from '@/models/navigation'
 import { openTool } from '@/models/pane'
 import { failureOf } from '../failure'
 import { askAgain } from '../again'
-import { offerGaveResult, questionOf } from '../conversation'
+import { questionOf } from '../conversation'
 import { useCanGoBack } from './States'
 import { plainError } from '@/lib/errorWords'
 import { useAccess } from '@/models/access'
@@ -45,12 +45,12 @@ const StartedRow = part<{ row: ToolRow; session: string }>(() => import('./Subse
 const EditMessage = part(() => import('./EditMessage').then((m) => m.EditMessage))
 const TrustNote = part<{ session: string; text: string }>(() => import('./TrustNote').then((m) => m.TrustNote))
 
-const MorningLook = part(() => import('./Work').then((m) => m.MorningLook))
+const AfterResult = part(() => import('./Work').then((m) => m.AfterResult))
 
-/** Once work that Nexus offered gave something, it asks whether to look for more. */
-function AfterResult({ session }: { session: string }) {
-  const asks = useLive(session, ({ rows }) => offerGaveResult(rows))
-  return asks ? <Suspense><MorningLook session={session} /></Suspense> : null
+/** Under the last turn of a session in which Nexus offered work. */
+function Offered({ session }: { session: string }) {
+  const offered = useLive(session, ({ settled }) => settled.some((row) => row.kind === 'nexus' && row.card.type === 'offers'))
+  return offered ? <Suspense><AfterResult session={session} /></Suspense> : null
 }
 
 /** One row of the transcript. A row that did not change is the same object, so it does not draw again. */
@@ -88,7 +88,7 @@ export const RowView = memo(function RowView({ row, session, latest }: { row: Ro
       return (
         <>
           <TurnEnd row={row} session={session} latest={latest ?? false} />
-          {latest && <AfterResult session={session} />}
+          {latest && <Offered session={session} />}
         </>
       )
     case 'call':

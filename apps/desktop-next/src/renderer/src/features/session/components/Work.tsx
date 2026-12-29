@@ -13,6 +13,7 @@ import { sendMessage, useLive } from '@/models/sessions'
 import { call } from '@/services/platform'
 import { AgentMark, Button, Spinner } from '@/ui'
 import { ServiceGlyph } from '@/ui/ServiceMark'
+import { offerGaveResult } from '../offered'
 
 // Nexus looks for work it can take on: its greeting, what it saw, and what it offers. Nothing starts before the person
 // says so, and each offer names the places it comes from.
@@ -125,8 +126,13 @@ function OfferCard({ offer: { title, why, how, connectors }, first, session, at 
 /** The person was asked once, and said not now. */
 const useNoLook = kept<true>('no-morning-look')
 
+/** Once work that Nexus offered gave something, it asks whether to look for more. */
+export function AfterResult({ session }: { session: string }) {
+  return useLive(session, ({ rows }) => offerGaveResult(rows)) ? <MorningLook session={session} /> : null
+}
+
 /** Asked after the first result, never before, and nothing runs until the first morning. */
-export function MorningLook({ session }: { session: string }) {
+function MorningLook({ session }: { session: string }) {
   const client = useQueryClient()
   const key = ['nexus', 'look', useScopeEpoch()]
   const look = useQuery({ queryKey: key, queryFn: () => call('nexus.look'), retry: false, staleTime: 60_000 }).data
