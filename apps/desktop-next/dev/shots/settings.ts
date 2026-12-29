@@ -94,6 +94,10 @@ export default {
           await page.waitForFunction(() => !document.querySelector('[role="status"][aria-label^="Loading"]'))
           const said = await page.getByText('Nexus could not be reached.').count()
           if (said !== 1) throw new Error(`Said ${said} times`)
+          if (section === 'cloud-machines') {
+            await page.getByText("Couldn't load parts of this page").waitFor()
+            if (await page.getByText('Your own cloud', { exact: true }).isVisible()) throw new Error('A title stands over nothing')
+          }
         },
       },
     ]),

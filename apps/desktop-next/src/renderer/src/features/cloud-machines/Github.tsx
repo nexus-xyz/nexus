@@ -1,6 +1,6 @@
 import { ExternalLink } from 'lucide-react'
 import { accountsOf, countOf, useGithubTrip } from '@/models/github'
-import { Row, useFailure } from '@/features/settings'
+import { Row, SHARED, useFailure } from '@/features/settings'
 import { plain } from '@/models/desktop'
 import { Button, Spinner } from '@/ui'
 import { ServiceMark } from '@/ui/ServiceMark'
@@ -11,10 +11,10 @@ const LOGO = <ServiceMark id="github" name="GitHub" />
 export function Github() {
   const { app, accounts, own, need, unread, waits, asked, error, start, open, again, stop } = useGithubTrip()
   const failure = useFailure(unread ? plain(unread).message : undefined, () => Promise.all([app.refetch(), accounts.refetch()]))
-  if (failure.said) return null
+  if (failure.said) return <span hidden data-said />
   if (unread)
     return (
-      <Row lead={LOGO} label="GitHub" hint={`Couldn't check your GitHub connection. ${plain(unread).message}`}>
+      <Row lead={failure.shared ? undefined : LOGO} label={failure.shared ? SHARED : 'GitHub'} hint={failure.shared ? plain(unread).message : `Couldn't check your GitHub connection. ${plain(unread).message}`}>
         <Button size="sm" loading={app.isFetching || accounts.isFetching} onClick={failure.retryAll}>
           Try again
         </Button>

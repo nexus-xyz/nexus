@@ -7,7 +7,7 @@ import { useNavigation } from '@/models/navigation'
 import { openOverlay } from '@/models/overlay'
 import { site } from '@/services/site'
 import { Button, Chevron, Collapse, EmptyState, Icon, type IconType, SearchField, Skeleton, Spinner, useLate } from '@/ui'
-import { useFailure } from './failure'
+import { SHARED, useFailure } from './failure'
 
 // The parts every settings page and every page like it is made of, so they all look the same.
 
@@ -20,8 +20,8 @@ export const CardTitle = ({ className, children }: { className?: string; childre
 /** A card of rows. Its name stands over it, `hint` under the name, `foot` under the card. */
 export function Section({ title, hint, foot, action, anchor, children }: { title?: string; hint?: ReactNode; foot?: ReactNode; action?: ReactNode; anchor?: string; children: ReactNode }) {
   return (
-    // A card whose only content is a failure that is said elsewhere on the page is left out.
-    <section aria-label={title} data-anchor={anchor} className={cn('mb-5 rounded-md [&:has(>[data-card]>[data-said]:only-child)]:hidden', title && 'not-first:mt-8')}>
+    // A card with nothing but failures that are said elsewhere on the page is left out.
+    <section aria-label={title} data-anchor={anchor} className={cn('mb-5 rounded-md [&:has(>[data-card]>[data-said]):not(:has(>[data-card]>:not([data-said])))]:hidden', title && 'not-first:mt-8')}>
       {(title || action) && (
         // Without a title or a button there is only "Saved", which shows in the gap over the card.
         <div className={cn('mb-2.5 flex gap-3', hint ? 'items-end' : 'min-h-5 items-center', !title && 'not-has-[button]:mb-0 not-has-[button]:h-0 not-has-[button]:min-h-0 not-has-[button]:items-end')}>
@@ -361,15 +361,17 @@ export function Loaded<T>({ query, what, rows, empty, isEmpty, children }: { que
       return failure.said ? (
         <span hidden data-said />
       ) : (
-        <EmptyState
-          title={`Couldn't load ${what}`}
-          description={query.error.message}
-          action={
-            <Button size="sm" loading={query.isFetching} onClick={failure.retryAll}>
-              Try again
-            </Button>
-          }
-        />
+        <div role="alert">
+          <EmptyState
+            title={failure.shared ? SHARED : `Couldn't load ${what}`}
+            description={query.error.message}
+            action={
+              <Button size="sm" loading={query.isFetching} onClick={failure.retryAll}>
+                Try again
+              </Button>
+            }
+          />
+        </div>
       )
     return <Waiting what={what} rows={rows} />
   }
