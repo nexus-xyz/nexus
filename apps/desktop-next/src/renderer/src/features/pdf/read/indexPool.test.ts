@@ -106,6 +106,18 @@ it('releases idle workers and reopens the file on demand', async () => {
   pool.close()
 })
 
+it('keeps one worker once the whole file is read, and for the pages in view', async () => {
+  const start = vi.fn(open)
+  const { terminate } = fakeIndexWorker(start)
+  const pool = new IndexPool(bytes, 3, 3)
+  await pool.all(1, vi.fn())
+  expect(start).toHaveBeenCalledTimes(3)
+  expect(terminate).toHaveBeenCalledTimes(2)
+  await Promise.all([1, 2, 3].map((n) => pool.page(n)))
+  expect(start).toHaveBeenCalledTimes(3)
+  pool.close()
+})
+
 it('hands the password of a locked file to each worker', async () => {
   const start = vi.fn((data: Uint8Array, _password?: string) => open(data))
   fakeIndexWorker(start)

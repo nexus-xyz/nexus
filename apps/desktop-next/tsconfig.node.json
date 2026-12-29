@@ -25,6 +25,7 @@
     "*.config.ts",
     "vite.renderer.ts",
     "vite.notices.ts",
+    "vite.pdfWorker.ts",
     "package.json",
     "dev/**/*",
     "src/renderer/src/models/workbench/bytes.ts",

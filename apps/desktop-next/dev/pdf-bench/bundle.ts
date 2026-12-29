@@ -1,4 +1,6 @@
 import { build } from 'esbuild'
+import { readFileSync } from 'node:fs'
+import { plainStreams } from '../../vite.pdfWorker'
 
 export const timedTheme = `import * as theme from '@/features/pdf/read/themeGl'
   export * from '@/features/pdf/read/themeGl'
@@ -25,6 +27,7 @@ export function bundleBench(outdir: string, write = true) {
       name: 'reader',
       setup(builder) {
         builder.onResolve({ filter: /^@\/models\/(notices|errors)$/ }, () => ({ path: 'notices', namespace: 'reader' }))
+        builder.onLoad({ filter: /pdfjs-dist\/build\/pdf\.worker\.mjs$/ }, ({ path }) => ({ contents: plainStreams(readFileSync(path, 'utf8')) }))
         builder.onResolve({ filter: /\?worker$/ }, () => ({ path: 'worker', namespace: 'reader' }))
         builder.onResolve({ filter: /^@\/services\/pdfAssets$/ }, () => ({ path: 'assets', namespace: 'reader' }))
         builder.onResolve({ filter: /.*/ }, ({ importer, path }) => {
@@ -65,7 +68,7 @@ export function bundleBench(outdir: string, write = true) {
               const Buffer = ({ content, encoding }) => (encoding === 'base64' ? Math.floor(content.length * 3 / 4) : content.length)`,
             // What recolouring a page still costs the page's own thread.
             theme: timedTheme,
-            worker: "export default class extends Worker { constructor() { super('pdfjs/build/pdf.worker.min.mjs', { type: 'module' }) } }",
+            worker: "export default class extends Worker { constructor() { super('pdf.worker.js', { type: 'module' }) } }",
             assets: `export class Assets {
               async fetch({ filename }) {
                 const dir = filename.endsWith('.bcmap') ? 'cmaps' : filename.endsWith('.wasm') ? 'wasm' : 'standard_fonts'
