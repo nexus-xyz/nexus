@@ -20,7 +20,7 @@ import { plainError } from '@/lib/errorWords'
 import { useAccess } from '@/models/access'
 import { part, type ToolRow } from '@/models/registry'
 import { openPicker } from '@/features/model-picker'
-import { StopLine, stopOf } from '@/features/pay'
+import { useStopped } from '@/features/pay'
 import { cn } from '@/lib/cn'
 import { segments } from '@/lib/quote'
 import { useAfterDraw } from '@/lib/useAfterDraw'
@@ -141,8 +141,10 @@ function Asked({ row }: { row: Extract<Row, { kind: 'tool' }> }) {
 /** A failure in words. One that money or a limit explains says what to do about it. */
 function Problem({ text, detail }: { text: string; detail?: string }) {
   const { orgName } = useAccess()
-  const stop = stopOf(text, orgName)
-  if (stop) return <StopLine stop={stop} />
+  const { stopped, loading } = useStopped(true)
+  if (loading) return null
+  const stop = stopped?.stopOf(text, orgName)
+  if (stopped && stop) return <stopped.StopLine stop={stop} />
   const plain = plainError(text)
   /** "Codex is not installed on this computer. Install it with `…`, then try again." */
   const install = /not installed[^`]*`([^`]+)`/.exec(plain.words)?.[1]
@@ -289,7 +291,8 @@ function TurnEnd({ row: { key, seq, status, at, durationMs, costUsd, used, error
   const ready = useAfterDraw() || latest
   const wrong = status === 'error' || status === 'failed'
   const { orgName } = useAccess()
-  const stop = error ? stopOf(error, orgName) : undefined
+  const { stopped, loading } = useStopped(!!error)
+  const stop = error ? stopped?.stopOf(error, orgName) : undefined
   const [listed, setListed] = useState(false)
   const help = error && !stop ? failureOf(error) : undefined
   const failed = wrong && !help?.waits
@@ -310,9 +313,10 @@ function TurnEnd({ row: { key, seq, status, at, durationMs, costUsd, used, error
   // A turn that ended well needs no words: how long it took and what it cost are at its time, which shows with the pointer.
   const well = !failed && status !== 'interrupted' && !help
   const facts = [at && exactTime(at), well && words, ...took].filter(Boolean).join(' · ')
+  if (loading) return null
   return (
     <div className="flex flex-col gap-1">
-      {stop && <StopLine stop={stop} onRetry={latest && failed ? () => void retry() : undefined} onPickModel={latest ? () => openPicker(true) : undefined} />}
+      {stopped && stop && <stopped.StopLine stop={stop} onRetry={latest && failed ? () => void retry() : undefined} onPickModel={latest ? () => openPicker(true) : undefined} />}
       <Made session={session} turn={key} seq={seq} />
       <div className={cn('group/turn flex min-h-7 flex-wrap items-center gap-x-2 text-xs', failed && !stop ? 'text-destructive' : 'text-faint')}>
         {sources.length > 0 && (
