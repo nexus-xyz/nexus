@@ -75,8 +75,6 @@ export function Work() {
           </p>
         </>
       }
-    >
-      Nexus finds work it can do for you. It asks before it sends or changes anything.
-    </StepFrame>
+    />
   )
 }

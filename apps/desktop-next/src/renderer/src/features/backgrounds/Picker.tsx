@@ -8,11 +8,12 @@ import convergence from './tiles/convergence.webp'
 import eclipse from './tiles/eclipse.webp'
 import horizon from './tiles/horizon.webp'
 import lattice from './tiles/lattice.webp'
+import meadow from './tiles/meadow.webp'
 import moire from './tiles/moire.webp'
 import orbits from './tiles/orbits.webp'
 
-const TILES = { eclipse, lattice, orbits, convergence, moire, horizon }
-const NAMES: [Pick, string][] = [['none', 'None'], ['eclipse', 'Eclipse'], ['lattice', 'Lattice'], ['orbits', 'Orbits'], ['convergence', 'Convergence'], ['moire', 'Moiré'], ['horizon', 'Horizon'], ['daily', 'Daily']]
+const TILES = { eclipse, lattice, orbits, convergence, moire, horizon, meadow }
+const NAMES: [Pick, string][] = [['none', 'None'], ['eclipse', 'Eclipse'], ['lattice', 'Lattice'], ['orbits', 'Orbits'], ['convergence', 'Convergence'], ['moire', 'Moiré'], ['horizon', 'Horizon'], ['meadow', 'Meadow'], ['daily', 'Daily']]
 
 export function Picker() {
   const { pick, strength, motion } = useChoice()

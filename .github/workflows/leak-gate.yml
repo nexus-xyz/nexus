@@ -26,6 +26,12 @@ concurrency:
   group: leak-gate-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# A download from GitHub that stalls (under 1 KB a second for a minute) fails, and checkout tries again. Without this it
+# waits until the job's time limit, and the pull request loses its place in the merge queue.
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
   leak-gate:
     runs-on: ubuntu-latest

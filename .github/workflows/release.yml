@@ -766,6 +766,8 @@ jobs:
           service_account: ${{ steps.secrets.outputs.account }}
       - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
       - name: Move the feed back
+        # With `pipefail`, unlike GitHub's own default: a refused move must not end as `tee` does.
+        shell: bash
         env:
           BUCKET: ${{ vars.DOWNLOADS_BUCKET }}
         run: |

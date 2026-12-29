@@ -20,5 +20,5 @@ defineRoute({ id: 'settings', path: '/settings', title: 'Settings', restore: fal
   const [{ Settings }] = await Promise.all([import('./Settings'), settingsPages().then(() => Promise.all(OWN.map((id) => loadPart(settingsSections.get(id)?.component))))])
   return Settings
 }), list: part(() => Promise.all([import('./SettingsNav'), settingsPages()]).then(([m]) => m.SettingsNav)) })
-defineCommand({ id: 'settings.open', label: 'Settings', icon: Settings, keys: 'Mod+,', group: 'Window', run: () => navigate('settings') })
+defineCommand({ id: 'settings.open', label: 'Settings', icon: Settings, keys: 'Mod+,', group: 'Window', fixed: true, run: () => navigate('settings') })
 defineMenuItem({ id: 'person.settings', menu: 'person', label: 'Settings', icon: Settings, keys: 'Mod+,', order: 10, run: () => navigate('settings') })

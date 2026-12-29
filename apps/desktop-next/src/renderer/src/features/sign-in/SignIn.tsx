@@ -107,7 +107,7 @@ export function SignIn() {
         )
       }
     >
-      {expired ? 'Nothing was lost.' : first && 'Sign in or create your account.'}
+      {expired && 'Nothing was lost.'}
     </Door>
   )
 }
@@ -132,7 +132,7 @@ function OnSite({ expired }: { expired: boolean }) {
     )
   return (
     <Door key="site" title={expired ? 'Your sign-in expired' : 'Sign in to Nexus'} next={{ label: 'Sign in', run: () => void signIn() }}>
-      {expired ? 'Sign in again to get back to where you were. What you wrote is kept.' : 'Sign in to see your sessions and projects.'}
+      {expired && 'Sign in again to get back to where you were. What you wrote is kept.'}
     </Door>
   )
 }

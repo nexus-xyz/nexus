@@ -70,6 +70,8 @@ All of these come from `@/models/registry`. An `id` is used once: a second one f
 When no slot fits, add one to `Slots` in `models/registry/index.ts` and draw it with `<Slot name=… />`.
 That beats an edit in another feature's view.
 
+A layout may hide or reorder tools, commands, rail tabs, items of the session menu and slots ([ARRANGEMENT.md](ARRANGEMENT.md)). Give `fixed: true` to what a person must always reach, and to a slot part that nothing else opens. Read what the person sees with `all()` or `use()`, and what exists with `every()` or `get(id)`.
+
 Rules that lint checks:
 
 - A layer imports only from the ones below it: `app`, `features`, `models`, `services`, `ui`, `lib`.

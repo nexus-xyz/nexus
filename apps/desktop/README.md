@@ -15,6 +15,7 @@ The shared crates are in `crates/`, members of this Cargo workspace: `nexus-work
 - Lists your recent chat sessions, grouped by day (Today, Yesterday, Previous 7 days and so on), and opens one.
   Search filters them by title.
 - Shows [Board](docs/development.md#test-nexus-board) automatically when you sign in to the pilot organization on beta.
+  Messages appear as soon as you send them. If a send fails, choose **Retry** or **Discard** under the message.
   Use the folder button beside **Channels** to group channels on this computer.
   Drag a channel onto a group or right-click it to move it.
   Drag the divider to resize a thread. In workspaces with thread sessions enabled, send a request with

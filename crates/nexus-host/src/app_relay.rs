@@ -26,7 +26,8 @@
 //! app's own socket. When a run ends, the app hears it ([`RUN_ENDED_EVENT`]) and closes the run's card and files.
 //!
 //! The service's `do_app_action` hands an agent's window command to the app the same way ([`AppRelay::window`],
-//! [`WINDOW_EVENT`]): with no app connected, no window takes it, and the agent hears `ui_unavailable`.
+//! [`WINDOW_EVENT`]). With no version 1 app connected, a version 2 app that offers `window` takes it as a `uiRequest`;
+//! with neither, no window takes it, and the agent hears `ui_unavailable`.
 
 use nexus_task::SpawnBoxed;
 use std::collections::HashMap;
@@ -46,7 +47,7 @@ use nexus_workbench::app_socket::{
 use nexus_workbench::app_tools::{SECRET_MAX_NAME, SECRET_MAX_REASON, SECRET_TOOL_NAME, SECRET_TTL};
 use nexus_workbench::browser_routing;
 use nexus_workbench::event::SessionAgent;
-use nexus_workbench::linked::OrchError;
+use nexus_workbench::linked::{OrchCode, OrchError};
 use nexus_workbench::mcp_servers::{
     self, BROWSER, BROWSER_WAIT, Handed, MEMORY_TOOLS, MEMORY_WAIT, REPLY_WAIT, SECRET_TOOLS, SECRET_WAIT,
 };
@@ -97,6 +98,25 @@ pub type Current = Arc<dyn Fn() -> (String, String) + Send + Sync>;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The `uiRequest` a version 2 app gets for window command `call`: `command` is its name (`propose_interface`), and
+/// `args` its other fields.
+fn window_request(call: &WindowCall) -> Result<nexus_protocol::session::UiRequest, OrchError> {
+    let Ok(Value::Object(mut args)) = serde_json::to_value(&call.command) else {
+        return Err(OrchError::from("The window command did not encode.".to_string()));
+    };
+    let command = match args.remove("command") {
+        Some(Value::String(command)) => command,
+        _ => return Err(OrchError::from("The window command has no name.".to_string())),
+    };
+    Ok(nexus_protocol::session::UiRequest {
+        id: format!("ui_{}", uuid::Uuid::now_v7().simple()),
+        session: Some(call.caller.clone()),
+        feature: Feature::Window,
+        command,
+        args: Value::Object(args),
+    })
 }
 
 pub(crate) enum FileLocation {
@@ -615,7 +635,7 @@ impl AppRelay {
     /// in time, no window took it: `ui_unavailable`.
     pub fn window(&self, call: WindowCall, scope: &str) -> Result<Value, OrchError> {
         if self.hub.clients() == 0 {
-            return Err(window::unavailable());
+            return self.window_in_app(call);
         }
         let relayed = WindowRelayed {
             id: self.next.fetch_add(1, Ordering::SeqCst),
@@ -629,6 +649,32 @@ impl AppRelay {
         let reply = answer.recv_timeout(relayed.call.command.wait() + Duration::from_secs(5));
         lock(&self.waiting).remove(&relayed.id);
         reply.map_or_else(|_| Err(window::unavailable()), window::from_reply)
+    }
+
+    /// A window command for a version 2 app that offers `window` (docs/protocol, "Requests to an app"): a `uiRequest`
+    /// whose `command` is the command's name and `args` its other fields. It waits for no running agent, since the
+    /// person's Undo may send it after the agent's turn. A command for no session, or no such app, or no answer in
+    /// time: `ui_unavailable`.
+    fn window_in_app(&self, call: WindowCall) -> Result<Value, OrchError> {
+        let Some((_, runtime)) = self.server.get() else {
+            return Err(window::unavailable());
+        };
+        if call.caller.is_empty() || !self.hub.v2.offers(&Feature::Window) {
+            return Err(window::unavailable());
+        }
+        let wait = call.command.wait();
+        let request = window_request(&call)?;
+        let (clients, (sender, answer)) = (self.hub.v2.clone(), mpsc::channel());
+        runtime.spawn_boxed(async move {
+            let _ = sender.send(clients.ask_app(request, wait).await);
+        });
+        match answer.recv_timeout(wait + Duration::from_secs(5)) {
+            // A refusal comes as `{"error": {code, message}}`, or as `error` text that starts with its code.
+            Ok(Ok(answer)) => window::app_refusal(&answer).map_or(Ok(answer), Err),
+            Ok(Err(Unanswered::Failed(why))) => Err(window::app_error(why)),
+            Ok(Err(Unanswered::Denied)) => Err(OrchError::new(OrchCode::Declined, "The person said no.")),
+            Ok(Err(_)) | Err(_) => Err(window::unavailable()),
+        }
     }
 
     /// The app's answer as the agent gets it. A `request_secret` value the app handed back is written to a file here

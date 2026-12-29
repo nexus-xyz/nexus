@@ -46,7 +46,7 @@ function useChannelsTab() {
   return without || !!board || (board === undefined && on)
 }
 
-defineRailTab({ id: 'work', label: 'Work', icon: House, order: 10, list: Work, routes: WORK_ROUTES, open: openWork })
+defineRailTab({ id: 'work', label: 'Work', icon: House, order: 10, fixed: true, list: Work, routes: WORK_ROUTES, open: openWork })
 defineRailTab({ id: 'channels', label: 'Channels', icon: MessageCircle, order: 20, account: true, list: part(() => import('./components/Channels').then((m) => m.Channels)), routes: CONVERSATION_ROUTES, useShown: useChannelsTab, useDot: useUnreadDirect, open: openChannels })
 watchConversations()
 defineOverlay({ id: 'move-to-section', component: part(() => import('./components/MoveToSection').then((m) => m.MoveToSection)) })
@@ -86,7 +86,7 @@ defineCommand({
     openFind()
   },
 })
-defineCommand({ id: 'account.switch', label: 'Switch account', icon: Users, keys: 'Account+O', group: 'Window', when: () => useAccount.getState().auth.status === 'signed-in', run: switchAccount })
+defineCommand({ id: 'account.switch', label: 'Switch account', icon: Users, keys: 'Account+O', group: 'Window', fixed: true, when: () => useAccount.getState().auth.status === 'signed-in', run: switchAccount })
 defineCommand({ id: 'section.new', label: 'New section', icon: LayoutList, group: 'Sessions', run: () => void newSection() })
 
 defineMenuItem({ id: 'project.new-session', menu: 'project', label: 'New session', icon: SquarePen, order: 10, run: ({ project }) => navigate('home', { project }) })

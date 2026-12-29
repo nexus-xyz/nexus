@@ -225,6 +225,91 @@ async fn a_secret_from_an_app_goes_to_a_file() {
     assert!(log.contains("request_secret") && !log.contains("sk-fixture"), "{log}");
 }
 
+/// With no version 1 app, an agent's window command goes to a version 2 app that offers `window`: `command` is its
+/// name and `args` its fields. It waits for no running agent. Without such an app, it is refused at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_window_command_goes_to_an_app_that_offers_window() {
+    use nexus_workbench::app_actions::{WindowCall, WindowCommand};
+    use nexus_workbench::linked::OrchCode;
+    let mut host = made(&["a"], json!({})).await;
+    let current = || ("gw|org_1".to_owned(), "me".to_owned());
+    let relay = AppRelay::bind(host.server.hub.clone(), Arc::new(current)).expect("bound");
+    relay.serves(&host.server);
+    let send = |command: WindowCommand| {
+        let relay = relay.clone();
+        let call = WindowCall {
+            caller: "a".into(),
+            command,
+        };
+        nexus_task::spawn_blocking(move || relay.window(call, "gw|org_1"))
+    };
+    let refused = send(WindowCommand::ReadInterface).await.expect("ran");
+    assert_eq!(refused.map_err(|error| error.code), Err(OrchCode::UiUnavailable));
+
+    host.connect().await;
+    host.send(json!({"hello": {"protocol": 2, "token": "t", "features": ["window"]}}))
+        .await;
+    assert!(comes(&mut host).await["hello"].is_object());
+    let change = json!({"dark": {"main": "#000000"}});
+    let asked = send(WindowCommand::ProposeInterface {
+        change: change.clone(),
+        why: "Night.".into(),
+    });
+    let request = comes(&mut host).await;
+    assert_eq!(request["event"], "uiRequest", "{request}");
+    let payload = &request["payload"];
+    assert_eq!(
+        (&payload["feature"], &payload["command"], &payload["session"]),
+        (&json!("window"), &json!("propose_interface"), &json!("a"))
+    );
+    assert_eq!(payload["args"], json!({"change": change, "why": "Night."}));
+    let shown = json!({"shown": true, "refusals": []});
+    let answer = json!({"request": payload["id"], "answer": shown});
+    host.send(json!({"id": 1, "call": "answerUiRequest", "args": answer}))
+        .await;
+    assert_eq!(comes(&mut host).await["ok"], json!({}));
+    assert_eq!(asked.await.expect("ran"), Ok(shown));
+
+    // The app's refusal reaches the agent in its words.
+    let asked = send(WindowCommand::UndoInterface { change_id: "c1".into() });
+    let request = comes(&mut host).await;
+    assert_eq!(request["payload"]["command"], "undo_interface");
+    assert_eq!(request["payload"]["args"], json!({"change_id": "c1"}));
+    let answer = json!({"request": request["payload"]["id"], "error": "Nothing to take back."});
+    host.send(json!({"id": 2, "call": "answerUiRequest", "args": answer}))
+        .await;
+    assert_eq!(comes(&mut host).await["ok"], json!({}));
+    let failed = asked.await.expect("ran").expect_err("refused");
+    assert_eq!(
+        (failed.code, failed.message.as_str()),
+        (OrchCode::Failed, "Nothing to take back.")
+    );
+
+    // A refusal keeps its code: as `error` text that starts with it, or as `{"error": {code, message}}`.
+    for (id, closing) in [
+        (3, json!({"error": "unsupported: This window has no themes."})),
+        (
+            4,
+            json!({"answer": {"error": {"code": "unsupported", "message": "This window has no themes."}}}),
+        ),
+    ] {
+        let asked = send(WindowCommand::ReadInterface);
+        let request = comes(&mut host).await;
+        assert_eq!(request["payload"]["command"], "read_interface");
+        let mut answer = closing.clone();
+        answer["request"] = request["payload"]["id"].clone();
+        host.send(json!({"id": id, "call": "answerUiRequest", "args": answer}))
+            .await;
+        assert_eq!(comes(&mut host).await["ok"], json!({}));
+        let refused = asked.await.expect("ran").expect_err("refused");
+        assert_eq!(
+            (refused.code, refused.message.as_str()),
+            (OrchCode::Unsupported, "This window has no themes."),
+            "{closing}"
+        );
+    }
+}
+
 fn browser(id: &str) -> Value {
     json!({"id": id, "feature": "browser", "command": "browser_read", "args": {}, "summary": "browser_read",
         "waitMs": 600_000})

@@ -6,7 +6,8 @@ import { AREAS, areaOf, listedShortcut } from './shown'
 
 /** Every shortcut on one sheet, in the groups of Settings. */
 export function CheatSheet({ close }: OverlayProps<'shortcuts'>) {
-  const listed = commands.use().filter((command) => command.keys && listedShortcut(command))
+  // A command that a layout hides keeps its shortcut, so the sheet lists it too.
+  const listed = commands.useEvery().filter((command) => command.keys && listedShortcut(command))
   const groups = AREAS.map((area) => [area, listed.filter((command) => areaOf(command) === area)] as const).filter(([, list]) => list.length)
   return (
     <Dialog open onOpenChange={(open) => !open && close()} title="Keyboard shortcuts" className="w-[min(760px,calc(100vw-32px))]">

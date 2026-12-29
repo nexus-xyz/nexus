@@ -329,6 +329,23 @@ class MoveFeedBackTests(unittest.TestCase):
                 self.assertIn(message, result.stderr)
                 self.assertEqual(self.feed(), "0.11.3")
 
+    def test_the_offer_of_the_next_app_stays(self):
+        offer = {"darwin-aarch64-dmg": {"version": "0.16.0"}, "linux-x86_64-tarball": {"version": "0.16.0"}}
+        self.put("0.11.2/latest.json", {"version": "0.11.2", "readsNext": True})
+        self.put("latest.json", {"version": "0.11.3", "readsNext": True, "next": offer})
+        result = self.move("0.11.2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        now = json.loads((self.root / "bucket/desktop/stable/latest.json").read_text())
+        self.assertEqual(now, {"version": "0.11.2", "readsNext": True, "next": offer})
+        self.assertIn("still offers the next app 0.16.0", result.stdout)
+
+    def test_refuses_a_version_that_cannot_read_the_offer(self):
+        self.put("latest.json", {"version": "0.11.3", "readsNext": True, "next": {"windows-x86_64-exe": {"version": "0.16.0"}}})
+        result = self.move("0.11.2")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("switch_to off", result.stderr)
+        self.assertEqual(self.feed(), "0.11.3")
+
     def test_never_moves_forward(self):
         self.put("latest.json", {"version": "0.11.2"})
         result = self.move("0.11.3")

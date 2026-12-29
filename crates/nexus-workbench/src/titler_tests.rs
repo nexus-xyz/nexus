@@ -148,3 +148,34 @@ fn no_name_and_no_text_for_the_model_shows_a_key() {
         Some("Fix the expired login token")
     );
 }
+
+/// The app's own folders, with the person's sign-in, are closed to every start of an agent.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_cli_that_names_starts_in_the_agent_sandbox_or_not_at_all() {
+    crate::agent_sandbox::tests::install_fixture();
+    let folder = tempfile::tempdir().expect("folder");
+    let program = folder.path().join("agent-sandbox-probe-test");
+    crate::process::write_fake_script(
+        &program,
+        r#"#!/bin/sh
+cat > /dev/null
+printf '{"type":"result","subtype":"success","is_error":false,"result":"box %s"}\n' "$SANDBOXED"
+"#,
+    );
+    let mut spawn = Spawn {
+        program,
+        args: vec![],
+        env: [("PATH".to_string(), "/usr/bin:/bin".to_string())].into(),
+        cwd: folder.path().into(),
+    };
+    let mut run = Run::default();
+    let answer = run.ask(Titler::ClaudeCli, spawn.clone(), "The first message").await;
+    assert_eq!(answer.as_deref(), Some("box 1"));
+    run.end(true).await;
+
+    spawn.env.insert("BLOCK_PROBE".into(), "1".into());
+    let mut run = Run::default();
+    assert_eq!(run.ask(Titler::ClaudeCli, spawn, "The first message").await, None);
+    assert!(run.child.is_none(), "it started without its sandbox");
+}

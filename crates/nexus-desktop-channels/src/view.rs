@@ -96,8 +96,14 @@ impl Channels {
                                     messages: None,
                                     threads: None,
                                 });
-                                this.destination.path = Some("general".into());
-                                this.restore_draft(Pane::Channel, w, cx);
+                                this.select(
+                                    Destination {
+                                        path: Some("general".into()),
+                                        root: None,
+                                    },
+                                    w,
+                                    cx,
+                                );
                                 this.focus_current(w, cx);
                             })),
                     )

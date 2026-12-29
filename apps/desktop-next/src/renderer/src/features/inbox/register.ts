@@ -16,6 +16,7 @@ defineRailTab({
   label: 'Inbox',
   icon: Inbox,
   order: 30,
+  fixed: true,
   account: true,
   routes: ['inbox', 'issues'],
   useDot: useNewUnread,
@@ -28,6 +29,7 @@ defineCommand({
   icon: Inbox,
   keys: 'Mod+Shift+I',
   group: 'Go to',
+  fixed: true,
   when: () => !goesWithout(),
   run: () => navigate('inbox', {}),
 })
