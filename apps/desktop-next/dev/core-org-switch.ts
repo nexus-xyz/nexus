@@ -134,7 +134,8 @@ app.onChange((view) => {
 })
 const core = app.core()
 const page = new Client(
-  { client: { name: 'page', version: '0' }, tokens: async () => (await core.token()) ?? Promise.reject(new Error('Signed out.')) },
+  // It shows reviews of agents of the person's own, as the app's window does (src/renderer/src/services/core.ts).
+  { client: { name: 'page', version: '0' }, tokens: async () => (await core.token()) ?? Promise.reject(new Error('Signed out.')), screenWork: { customAgents: () => {} } },
   {
     open: (events) => {
       const made = wsTransport(async () => core.open()).open(events)
@@ -243,6 +244,56 @@ function whole(what: string, org: string, seen: { last: number }) {
   })
 }
 
+/** `probe-acp.mjs`: an agent of the person's own. The engine runs it with the project's folder as its own. */
+const acpAgent = new URL('probe-acp.mjs', import.meta.url).pathname
+type AcpProbe = { n: number; list?: number; current?: number; said?: string; error?: string }
+const acpProbes = (folder: string): AcpProbe[] =>
+  existsSync(join(folder, 'acp-probes.jsonl'))
+    ? readFileSync(join(folder, 'acp-probes.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line) as AcpProbe)
+    : []
+async function acpProbe(folder: string, n: number) {
+  writeFileSync(join(folder, `acp-probe-${n}`), '')
+  await until(`agent of the person's own, probe ${n}`, () => acpProbes(folder).some((one) => one.n === n), 60_000).catch((error: Error) =>
+    Promise.reject(new Error(`${error.message}, with ${acpAgents()} agent(s) of the person's own running`)),
+  )
+  return acpProbes(folder).find((one) => one.n === n)!
+}
+/** The run's Nexus tools answer, for its own session. */
+function acpWorks(answer: AcpProbe, session: string, when: string) {
+  assert.equal(answer.list, 200, `${when}: the run's tools were refused: ${JSON.stringify(answer)}`)
+  assert.equal(answer.current, 200, `${when}: the run's tool call was refused: ${JSON.stringify(answer)}`)
+  assert.ok(answer.said?.includes(session), `${when}: the tool did not answer for the run's session: ${JSON.stringify(answer)}`)
+}
+const acpAgents = () => execFileSync('ps', ['-eo', 'args='], { encoding: 'utf8' }).split('\n').filter((line) => line.includes('probe-acp.mjs')).length
+
+/**
+ * In the person's `folder`, the agent of a session proposes `probe-acp.mjs` as an agent of their own, and the person
+ * approves what the review shows, as in the app's window (features/agents). Answers the approved agent's id.
+ */
+async function approvedAcpAgent(project: string) {
+  for (const name of readdirSync(home)) if (name.startsWith('probe')) rmSync(join(home, name))
+  probed = 0
+  // The person approves an installed program, not a launcher such as node with a script.
+  const command = join(home, 'bin', 'probe-acp')
+  writeFileSync(command, `#!/bin/sh\nexec '${process.execPath}' '${acpAgent}' "$@"\n`, { mode: 0o755 })
+  const profile = { version: 1, name: 'Probe', protocol: 'acp', command, nexusTools: { enabled: true, groups: ['memory'] } }
+  writeFileSync(join(home, 'acp-profile.json'), JSON.stringify(profile))
+  const { row } = await call('createSession', { project, text: 'set up my own agent', agent: 'claude', provider: 'subscription:claude:own', worktree: false })
+  await until('the proposal', () => probes().some((one) => one.n === 0), 60_000)
+  const { proposed } = probes().find((one) => one.n === 0) as { proposed?: string }
+  assert.match(proposed ?? '', /pending/, `the proposal does not wait for the person: ${proposed}`)
+  let request: string | undefined
+  await until('the request of the proposal', async () => (request = (await call('getSession', { session: row.id })).requests?.find(({ kind }) => kind === 'customAgent')?.id))
+  const review = await call('reviewCustomAgent', { request: request! })
+  assert.ok(review.review, `the review shows a problem: ${review.problem}`)
+  const { agent } = await call('approveCustomAgent', { review: review.review })
+  rmSync(join(home, 'acp-profile.json'))
+  const ended = turnEnded(row.id)
+  writeFileSync(join(home, 'probe-end'), '')
+  await ended
+  return agent
+}
+
 const bakery = token('ada', 'bakery')
 const steps: Record<string, () => Promise<void>> = {
   'an agent keeps its tools while its person is in another organization, and when they come back': async () => {
@@ -340,6 +391,34 @@ const steps: Record<string, () => Promise<void>> = {
       Promise.reject(new Error(`${error.message}: ${next} is not in ${JSON.stringify(back)}`)),
     )
     assert.ok((await call('listSchedules', {})).schedules.some((one) => JSON.stringify(one).includes(schedule)), 'the schedule is not in its organization')
+  },
+  "an agent of the person's own keeps running and keeps its tools across a switch away and back, and stops for another person": async () => {
+    const own = token('ada', 'bakery')
+    await signIn(own)
+    const folder = join(home, `workshop-${Date.now()}`)
+    await mkdir(folder)
+    const { project } = await call('addProject', { folder, picked: true })
+    const agent = await approvedAcpAgent(project.id)
+    const before = acpAgents()
+    const { session } = await call('startCustomAgent', { agent, project: project.id, text: 'work with the tools' })
+    await until('the agent of the person\'s own starts its tools', () => acpProbes(folder).some((one) => one.n === 0), 60_000)
+    acpWorks(acpProbes(folder).find((one) => one.n === 0)!, session, 'at its start')
+    acpWorks(await acpProbe(folder, 1), session, 'in its own organization')
+
+    const away = await move(token('ada', 'library'))
+    assert.deepEqual(away.filter((state) => state !== 'ready'), [], `the switch showed the windows ${away.join(' → ')}`)
+    acpWorks(await acpProbe(folder, 2), session, 'while the person is in another organization')
+    assert.equal(acpAgents(), before + 1, 'the agent of the person\'s own stopped')
+
+    await move(own)
+    acpWorks(await acpProbe(folder, 3), session, 'back in its own organization')
+    await move(token('ada', 'library'))
+    await move(token('ada', 'bakery'))
+    acpWorks(await acpProbe(folder, 4), session, 'back with a new sign-in')
+    assert.equal(acpAgents(), before + 1, 'the agent of the person\'s own stopped')
+
+    await signIn(token('bob', 'bakery'))
+    await until('the agent of the one before stops', () => acpAgents() === before, 30_000)
   },
   'another person: the agents of the one before stop, and nothing of theirs works on': async () => {
     await signIn(token('ada', 'bakery'))

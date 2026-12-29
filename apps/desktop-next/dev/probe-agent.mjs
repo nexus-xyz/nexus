@@ -1,9 +1,10 @@
 // A made-up `claude` that uses the MCP servers the engine gives its run, as Claude Code does, for `npm run
 // org-switch:check` (./core-org-switch.ts). Its first message starts one long turn. In that turn it starts each stdio
-// server once (the launcher starts each only once a run), starts a long command in the session's terminal through
-// `nexus_app`, and then calls the tools again each time the check asks (`$HOME/probe-<n>`), until `$HOME/probe-end`.
-// A probe file that names a tool calls that tool instead. Each answer is a line of `$HOME/probes.jsonl`, and a message
-// of the session's. A first message that says "say hello" is a short turn instead.
+// server once (the launcher starts each only once a run), proposes an agent of the person's own when the check left one
+// (`$HOME/acp-profile.json`), starts a long command in the session's terminal through `nexus_app`, and then calls the
+// tools again each time the check asks (`$HOME/probe-<n>`), until `$HOME/probe-end`. A probe file that names a tool
+// calls that tool instead. Each answer is a line of `$HOME/probes.jsonl`, and a message of the session's. A first
+// message that says "say hello" is a short turn instead.
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, readFileSync } from 'node:fs'
@@ -82,11 +83,19 @@ function stdio(name, server) {
 /** What a tool call answered, as the check reads it. A refused credential says so in words. */
 const said = (answer) => JSON.stringify(answer?.error ?? answer?.result ?? answer).slice(0, 600)
 
+/** With `$HOME/acp-profile.json`, the agent proposes it as an agent of the person's own, as one asked to set one up. */
+async function propose(app) {
+  const file = join(homedir(), 'acp-profile.json')
+  if (!app || !existsSync(file)) return undefined
+  return said(await http(app, 'tools/call', { name: 'do_app_action', arguments: { id: 'acp.setup.propose', args: { profile: readFileSync(file, 'utf8') } } }))
+}
+
 async function shift() {
   const app = servers.nexus_app
   const browser = servers.nexus_browser?.command ? stdio('nexus_browser', servers.nexus_browser) : undefined
   await browser?.ready
-  note({ n: 0, servers: Object.keys(servers), terminal: app ? said(await http(app, 'tools/call', { name: 'terminal_run', arguments: { command: 'sleep 600', request_id: 'oven', wait_ms: 0, keep_running: true } })) : 'no nexus_app' })
+  const proposed = await propose(app)
+  note({ n: 0, servers: Object.keys(servers), proposed, terminal: app ? said(await http(app, 'tools/call', { name: 'terminal_run', arguments: { command: 'sleep 600', request_id: 'oven', wait_ms: 0, keep_running: true } })) : 'no nexus_app' })
   for (let n = 1; !existsSync(join(homedir(), 'probe-end')); ) {
     if (!existsSync(join(homedir(), `probe-${n}`))) {
       await wait(100)
