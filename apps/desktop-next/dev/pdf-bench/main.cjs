@@ -13,12 +13,14 @@ app.commandLine.appendSwitch('js-flags', '--expose-gc')
 app.commandLine.appendSwitch('disable-renderer-backgrounding')
 app.commandLine.appendSwitch('disable-background-timer-throttling')
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows')
-if (process.env.VISIBLE !== '1') app.dock?.hide()
 // The page is local and runs only the bench. Its renderer otherwise warns about the missing policy on every job.
 process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = 'true'
 const assets = path.resolve(__dirname, '../../node_modules/pdfjs-dist')
 const [jobsFile, outFile] = process.argv.slice(-2)
 const jobs = JSON.parse(fs.readFileSync(jobsFile, 'utf8'))
+const parking = jobs.some(job => job.kind === 'park')
+if (parking || process.env.VISIBLE !== '1') app.dock?.hide()
+if (parking) app.commandLine.appendSwitch('site-per-process')
 const DEFAULT_TIMEOUT_MS = 300_000
 const BETWEEN_JOBS_MS = 1500
 const OVERRIDE_WAIT_MS = 1000
@@ -148,11 +150,15 @@ const server = http.createServer((req, res) => {
   if (!prefix || !url.pathname.startsWith(prefix)) return res.writeHead(404).end()
   url.pathname = url.pathname.slice(prefix.length - 1)
   const p = url.searchParams.get('p')
+  if (url.pathname === '/shell' && jobs[at - 1].kind === 'park') {
+    res.writeHead(200, { 'content-type': 'text/html' })
+    return res.end(`<!doctype html><style>body{margin:0;background:#888}canvas,iframe{position:absolute;inset:0;border:0;width:${W}px;height:${H}px}</style><canvas></canvas>`)
+  }
   if (url.pathname === '/') {
     res.writeHead(200, { 'content-type': 'text/html' })
     // An empty pane, drawn for some frames: what a window costs before there is a reader in it.
     if (jobs[at - 1].kind === 'blank') return res.end(`<!doctype html><style>html{background:#888}#pane{position:absolute;inset:0 auto auto 0;width:${W}px;height:${H}px;background:#fff}</style><div id=pane></div><script>let n=0;(function draw(){document.getElementById('pane').style.background=n%2?'#fff':'#fefefe';if(++n<60)requestAnimationFrame(draw)})()</script>`)
-    return res.end(`<!doctype html><meta charset=utf-8><link rel=stylesheet href="${READERS.includes(jobs[at - 1].kind) ? 'bench.css' : 'pdfjs/web/pdf_viewer.css'}"><style>html,body{margin:0;background:#888}#pane{position:absolute;left:0;top:0;width:${W}px;height:${H}px;overflow:auto}</style><div id=pane><div class=pdfViewer></div></div><script type=module src="bench.js"></script>`)
+    return res.end(`<!doctype html><meta charset=utf-8><link rel=stylesheet href="${[...READERS, 'park'].includes(jobs[at - 1].kind) ? 'bench.css' : 'pdfjs/web/pdf_viewer.css'}"><style>html,body{margin:0;background:#888}#pane{position:absolute;left:0;top:0;width:${W}px;height:${H}px;overflow:auto}</style><div id=pane><div class=pdfViewer></div></div><script type=module src="bench.js"></script>`)
   }
   if (url.pathname === '/bench.js') return send(res, process.env.PDF_BENCH_JS)
   if (url.pathname === '/bench.css') return send(res, path.join(path.dirname(process.env.PDF_BENCH_JS), 'bench.css'))
@@ -327,6 +333,13 @@ async function next() {
   try {
     await makeWindow(current)
     if (current !== prefix) return
+    if (job.kind === 'park') {
+      const { runPark } = require(path.join(path.dirname(process.env.PDF_BENCH_JS), 'park.cjs'))
+      const base = `http://127.0.0.1:${server.address().port}${current}`
+      const result = await runPark(win, base, job, { x: 0, y: 0, width: W, height: H })
+      finish(current, { result })
+      return
+    }
     if (READERS.includes(job.kind)) {
       // The override answers only once the page's widget takes the new size, and a hidden widget may never take it, or
       // not before a page loads. The browser keeps the override and applies it to the page; the job reports the ratio.
@@ -350,7 +363,7 @@ app.whenReady().then(async () => {
 })
 
 async function makeWindow(current) {
-  win = new BrowserWindow({ width: W + 40, height: H + 40, x: 40, y: 40, show: !READERS.includes(jobs[at - 1].kind) && process.env.VISIBLE === '1', focusable: false, webPreferences: { backgroundThrottling: false, paintWhenInitiallyHidden: true, sandbox: true, contextIsolation: true } })
+  win = new BrowserWindow({ width: W + 40, height: H + 40, x: 40, y: 40, show: !parking && !READERS.includes(jobs[at - 1].kind) && process.env.VISIBLE === '1', focusable: false, paintWhenInitiallyHidden: true, webPreferences: { backgroundThrottling: false, sandbox: true, contextIsolation: true } })
   win.webContents.on('console-message', (event) => {
     const message = event.message ?? event
     if (typeof message === 'string' && /error|Error|warn/i.test(message)) console.log('PAGE', message.slice(0, 300))

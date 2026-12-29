@@ -209,6 +209,13 @@ async function vectorScroll(pdf: PDFDocumentProxy) {
 }
 
 const jobs: Record<Job['kind'], () => Promise<object>> = {
+  async park() {
+    const ready = import('./book').then(async ({ openHost }) => openHost(await bytesOf(job.path), job.resume))
+    Object.assign(window, { ready })
+    // The shell owns reporting and ends this host by destroying its renderer.
+    return new Promise<never>(() => {})
+  },
+
   async book() {
     return (await import('./book')).runBook(job, metrics)
   },

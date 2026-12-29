@@ -1,5 +1,7 @@
 export interface Job {
-  kind: 'baseline' | 'micro' | 'transport' | 'open' | 'render' | 'compute' | 'parallel' | 'text' | 'quick' | 'viewer' | 'book' | 'reader' | 'blank' | 'vector'
+  kind: 'baseline' | 'micro' | 'transport' | 'open' | 'render' | 'compute' | 'parallel' | 'text' | 'quick' | 'viewer' | 'book' | 'reader' | 'blank' | 'vector' | 'park'
+  host?: 'iframe' | 'view'
+  resume?: { page: number; down: number }
   canvasControl?: boolean
   timeout?: number
   path: string
