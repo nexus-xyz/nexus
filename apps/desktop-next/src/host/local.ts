@@ -28,6 +28,8 @@ const START_WAIT_MS = 20_000
 const STOP_WAIT_MS = 15_000
 /** One that the person's update asked to stop, as long as today's Desktop waits. */
 const UPDATE_STOP_MS = 60_000
+/** How long an engine may run before the app that started it has written its note. */
+const NOTE_WAIT_MS = 1_000
 /** A credential store can be slow. */
 const FORGET_WAIT_MS = 20_000
 /** How long a new engine may take from its address to its first answer. */
@@ -495,15 +497,20 @@ export class LocalService {
    * new one, unless it is known that nobody is signed in to it and nothing of an account runs there.
    */
   #freeEngine = () => this.#whileEnding(this.#endSignedIn())
-  async #endSignedIn(): Promise<void> {
+  async #endSignedIn(deadline = Date.now() + STOP_WAIT_MS): Promise<void> {
     const p = servicePaths()
+    // Another app may have started it this moment. The note that nobody is signed in to it comes right after its address.
+    for (const until = Date.now() + NOTE_WAIT_MS; serviceRunning(p) && !this.#runningEngine() && Date.now() < until; ) await new Promise((r) => setTimeout(r, POLL_MS))
     if (!serviceRunning(p)) return
     const engine = this.#runningEngine()
     if (engine?.free) return
+    const pid = lockPid(p.hostLock)
     if (engine && !this.#child) process.kill(engine.pid, 'SIGTERM')
     else this.#stopEngine()
-    for (const deadline = Date.now() + STOP_WAIT_MS; Date.now() < deadline; ) {
+    while (Date.now() < deadline) {
       if (!lockHeld(p.hostLock)) return
+      // It is gone, and another app already started the next one.
+      if (lockPid(p.hostLock) !== pid) return this.#endSignedIn(deadline)
       await new Promise((r) => setTimeout(r, POLL_MS))
     }
     throw new EngineFailed(problemOf('no-answer', p.log, "Nexus couldn't close the background service of your last sign-in."))

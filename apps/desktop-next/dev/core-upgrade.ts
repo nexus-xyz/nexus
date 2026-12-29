@@ -974,6 +974,40 @@ const steps: Record<string, () => Promise<void>> = {
     local.stop()
     await engine.end('SIGKILL')
   },
+  'an engine that another app started this moment stays, also before its note is there': async () => {
+    const one = await Engine.start(after!)
+    const pid = Engine.pid()
+    const file = join(dataDir(), 'run', 'engine.json')
+    const note = readFileSync(file)
+    rmSync(file)
+    const starts = Engine.start(after!)
+    await wait(300)
+    writeFileSync(file, note)
+    const two = await starts
+    assert.deepEqual([Engine.pid(), alive(pid)], [pid, true])
+    two.leave()
+    await one.end()
+  },
+  'two apps start at once, and somebody is still signed in to the engine that runs: both go on with one engine': async () => {
+    for (let round = 0; round < 5; round++) {
+      const first = await Engine.start(after!)
+      const file = join(dataDir(), 'run', 'engine.json')
+      writeFileSync(file, JSON.stringify({ ...(JSON.parse(readFileSync(file, 'utf8')) as object), free: false }))
+      first.leave()
+      const heard: string[] = []
+      const hears = { ...SOON, heard: (state: string) => heard.push(state) }
+      const [one, two] = await Promise.all([Engine.start(after!, hears), Engine.start(after!, hears)])
+      assert.ok(!heard.includes('no-service'), `an error was shown: ${JSON.stringify([heard, one.local.view, two.local.view])}`)
+      if (windows) await wait(1_500)
+      const now = () => JSON.parse(readFileSync(file, 'utf8')) as { pid: number; free: boolean }
+      await until('an engine with nobody signed in', () => now().free && alive(now().pid), 5_000)
+      const { pid } = now()
+      await wait(500)
+      assert.deepEqual([now().pid, alive(pid)], [pid, true])
+      two.leave()
+      await one.end()
+    }
+  },
   'two apps start at once: one engine': async () => {
     const heard: string[] = []
     const hears = { ...SOON, heard: (state: string) => heard.push(state) }
