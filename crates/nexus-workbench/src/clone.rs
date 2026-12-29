@@ -3028,7 +3028,7 @@ fn ssh_refused(said: &str) -> bool {
 }
 
 /// What went wrong, for a person: git's `fatal:` and `error:` lines, with what to do when it could not sign in.
-fn failure(url: &str, said: &str) -> String {
+pub(crate) fn failure(url: &str, said: &str) -> String {
     if ssh_refused(said) {
         return format!(
             "The host refused this machine's SSH key, or its host key isn't known yet ({}). Add the key to the host, \

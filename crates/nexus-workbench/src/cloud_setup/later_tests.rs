@@ -245,6 +245,17 @@ async fn a_name_outside_the_project_or_a_failed_clone_leaves_nothing() {
 }
 
 #[test]
+fn a_refused_clone_does_not_send_a_cloud_agent_to_sign_in() {
+    let said = "fatal: could not read Username for 'https://github.com': terminal prompts disabled";
+    let why = crate::clone::failure("https://github.com/acme/web.git", said);
+    let told = super::not_fetched("acme/web", &why);
+    assert!(told.contains("acme/web") && told.contains("no access"), "{told}");
+    assert!(!told.contains("gh auth"), "{told}");
+    // Another failure keeps git's words.
+    assert!(super::not_fetched("acme/web", "the disk is full").ends_with("the disk is full"));
+}
+
+#[test]
 fn an_instructions_link_that_leads_out_of_the_repository_is_not_read() {
     let home = dir("later-link");
     let repo = home.join("repo");

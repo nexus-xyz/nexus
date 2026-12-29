@@ -13,6 +13,7 @@ pub mod handed_subsessions;
 pub mod http;
 pub(crate) use http::{CREW_INSTRUCTIONS, REPORT_INSTRUCTIONS, TERMINAL_INSTRUCTIONS};
 pub mod bot_memory;
+pub mod bot_setup;
 mod bot_turn;
 pub mod bots;
 pub mod get_repository;
@@ -209,6 +210,9 @@ pub(crate) fn definitions(
     if toolsets.bot_memory {
         listed.extend(bot_memory::definitions());
     }
+    if toolsets.bot_setup {
+        listed.extend(bot_setup::definitions());
+    }
     if toolsets.awake {
         listed.push(keep_awake::definition());
     }
@@ -270,6 +274,10 @@ fn inject_tools(spawn: &mut Spawn, agent: SessionAgent, tools: AppTools, grant: 
             // Pre-allowed: Gateway holds each call to the run's own bot, and a read-only run to reads.
             if grant.toolsets.bot_memory {
                 allowed.extend(bot_memory::NAMES.iter().map(|name| format!("mcp__{SERVER}__{name}")));
+            }
+            // Pre-allowed: a proposal changes nothing. The owner's own accept, on Gateway, does.
+            if grant.toolsets.bot_setup {
+                allowed.extend(bot_setup::NAMES.iter().map(|name| format!("mcp__{SERVER}__{name}")));
             }
             // Pre-allowed: a hold is bounded, the person sees it, and they end it.
             if grant.toolsets.awake {
@@ -531,6 +539,12 @@ impl Workbench {
             _ => AppToolAccess::Full,
         };
         mcp.app_servers.tool_access = access;
+        // Every agent on a cloud machine, when Gateway serves them: Gateway admits only a bot's run.
+        let on_cloud = self.machine_awake().is_some();
+        let (bot_memory, bot_setup) = tokio::join!(
+            bot_memory::offered(on_cloud, self.inner.host.bots_gateway()),
+            bot_setup::offered(on_cloud, self.inner.host.bots_gateway()),
+        );
         let toolsets = access.restrict(Toolsets {
             crew: self.crew_enabled(summary),
             report: summary.parent_thread_id.is_some(),
@@ -551,10 +565,10 @@ impl Workbench {
             // Only an agent that asks the person per call gets them: create_bot and set_bots_policy always ask first.
             bots: grants_app_actions(&tools) && self.bots_on().await,
             // Every agent on a cloud machine: the machine is the session's own.
-            awake: self.machine_awake().is_some(),
+            awake: on_cloud,
             repositories: self.later_repositories().is_some(),
-            // Every agent on a cloud machine, when Gateway serves bot memory: Gateway admits only a bot's run.
-            bot_memory: bot_memory::offered(self.machine_awake().is_some(), self.inner.host.bots_gateway()).await,
+            bot_memory,
+            bot_setup,
             ..Toolsets::default()
         });
         if !toolsets.crew
@@ -564,6 +578,7 @@ impl Workbench {
             && !toolsets.bots
             && !toolsets.bot_memory
             && !toolsets.repositories
+            && !toolsets.bot_setup
         {
             return;
         }

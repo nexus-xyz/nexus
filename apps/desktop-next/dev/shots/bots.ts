@@ -136,6 +136,20 @@ export default {
       await on.getByRole('radio', { name: /^Claude plan/, checked: true }).waitFor()
     },
   },
+  // Nobody picked who pays: the plan does, as it does for a session.
+  'plan-first': {
+    world: 'bots-plan',
+    path: page('bot_shepherd'),
+    run: async (on) => {
+      await withPlan(on)
+      await newBot(on)
+      await on.getByLabel('Name', { exact: true }).fill('Changelog')
+      await on.getByLabel('Instructions', { exact: true }).fill('Write the changelog each Friday.')
+      await on.getByRole('button', { name: 'Create bot' }).click()
+      await on.getByRole('heading', { name: 'Changelog' }).first().waitFor()
+      await on.getByRole('button', { name: 'Billed to: Claude plan' }).waitFor()
+    },
+  },
   'plan-runs': {
     world: 'bots-plan',
     path: page('bot_docs'),

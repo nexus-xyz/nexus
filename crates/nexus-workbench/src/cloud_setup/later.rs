@@ -242,7 +242,7 @@ impl Later {
         clone::remove_clone(&staging);
         std::fs::create_dir_all(self.home.join(STAGING))
             .map_err(|error| format!("Could not make a folder for the clone: {error}"))?;
-        clone::clone_into_place(&plan, &staging, &dest, &self.path)?;
+        clone::clone_into_place(&plan, &staging, &dest, &self.path).map_err(|why| not_fetched(&repo.repo, &why))?;
         // Before the lock goes: whoever finds the folder next finds the install too.
         self.setup.set_install(&repo.folder, Install::Running);
         Ok(true)
@@ -268,6 +268,19 @@ impl Later {
         .await
         .unwrap_or_else(|error| Install::Failed(error.to_string()));
         self.setup.set_install(folder, ran);
+    }
+}
+
+/// Why `repo` did not arrive, for the agent. The hint for a person's own computer, to sign in with `gh`, says
+/// nothing on a cloud machine: there Gateway hands git the person's GitHub access.
+pub(super) fn not_fetched(repo: &str, why: &str) -> String {
+    if why.contains("`gh auth login`") {
+        format!(
+            "Could not get {repo}: GitHub gave no access to it. The person may not be able to read it, or it no \
+             longer exists. Tell them; do not ask them for a token."
+        )
+    } else {
+        format!("Could not get {repo}: {why}")
     }
 }
 
