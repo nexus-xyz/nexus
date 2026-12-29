@@ -12,6 +12,7 @@ use std::time::Duration;
 use nexus_task::SpawnBoxed;
 
 use crate::Workbench;
+use crate::event::ThreadStatus;
 use crate::session_owner::{Maker, SessionOwner};
 
 /// How long a background sign-in outlives its last run: what the run started meanwhile, such as its parent's next
@@ -119,11 +120,23 @@ impl Workbench {
         });
     }
 
-    /// How many agents run in each organization now, the one shown or not.
+    /// How many agents work now in each organization the person holds: the one shown, and each one with a background
+    /// sign-in. An agent that waits for its next message does not count, nor one of an organization whose sign-in went,
+    /// such as the one before another person's sign-in, while it stops.
     pub fn live_runs_by_scope(&self) -> BTreeMap<String, usize> {
         let mut runs = BTreeMap::new();
-        for (_, live) in self.all_live() {
-            *runs.entry(live.scope.scope().to_owned()).or_insert(0) += 1;
+        for (thread, live) in self.all_live() {
+            let scope = live.scope.scope();
+            let working = matches!(
+                self.store().thread(&thread),
+                Ok(Some(record)) if matches!(
+                    record.summary.status,
+                    ThreadStatus::Starting | ThreadStatus::Running | ThreadStatus::Approval
+                )
+            );
+            if working && self.holds_scope(scope) {
+                *runs.entry(scope.to_owned()).or_insert(0) += 1;
+            }
         }
         runs
     }
