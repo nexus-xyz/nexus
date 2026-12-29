@@ -1,12 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
 import { X } from 'lucide-react'
 import { useState } from 'react'
-import { cn } from '@/lib/cn'
 import { confirm, Figure, Loaded, Row, Section, Table, useSave } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { replaceRoute, useNavigation } from '@/models/navigation'
 import { call } from '@/services/platform'
 import { Badge, Button, Input, SearchField, Select, Switch } from '@/ui'
+import { Meter } from '@/ui/Meter'
 import type { Budgets, Group, Report, Spend } from '@shared/rest/usage'
 import { count, estimateOf, isUsd, resetDay, tokens, usd } from './format'
 import { movers } from './movers'
@@ -157,11 +157,11 @@ function Left({ spend: s }: { spend: Spend }) {
         ? `${usd(left)} left for you this ${name}${until}`
         : `Used up. New calls are blocked ${s.resetsAt ? `until ${resetDay(s.resetsAt)}` : `for the rest of the ${name}`}, unless an owner or admin raises your limit. Your own plans and keys keep working.`
   // Gateway tells a member nothing of the organization's spend: what they used is in their own line of the budgets.
-  if (!me) return <Section>{left !== null && left > 0 ? <Figure value={usd(left)} of={`left for you this ${name}${until}`} /> : <Row label={said} />}</Section>
+  if (!me) return <Section>{left !== null && left > 0 ? <Figure label={`Left for you this ${name}`} value={usd(left)} of={s.resetsAt && `Resets ${resetDay(s.resetsAt)}`} /> : <Row label={said} />}</Section>
   return (
     <Section>
-      <Figure value={usd(me.spentUsd)} of={me.limitUsd === null ? 'spent this month' : `spent this month, of your ${usd(me.limitUsd)} limit`}>
-        <p className="mt-1 text-hint text-muted-foreground">{said}</p>
+      <Figure label="You spent this month" value={usd(me.spentUsd)} of={me.limitUsd !== null && `of your ${usd(me.limitUsd)} limit`}>
+        <p className="text-sm text-muted-foreground">{said}</p>
       </Figure>
     </Section>
   )
@@ -173,14 +173,12 @@ function Budget({ spend: s }: { spend: Spend }) {
   const whose = useAccess().personal ? 'your' : "the organization's"
   return (
     <Section>
-      <Figure value={usd(s.spentUsd)} of={s.budgetUsd === null ? spent.toLowerCase() : `${spent.toLowerCase()}, of ${whose} ${usd(s.budgetUsd)} ${budget} budget`}>
+      <Figure label={spent} value={usd(s.spentUsd)} of={s.budgetUsd !== null && `of ${whose} ${usd(s.budgetUsd)} ${budget} budget`}>
         {s.budgetUsd === null ? (
-          <p className="mt-1 text-hint text-muted-foreground">No {budget} budget is set. Set one in Budgets.</p>
+          <p className="text-sm text-muted-foreground">No {budget} budget is set. Set one in Budgets.</p>
         ) : (
           <>
-            <div role="meter" aria-label="Budget used" aria-valuemin={0} aria-valuemax={s.budgetUsd} aria-valuenow={s.spentUsd} className="mt-3 mb-2.5 h-2 overflow-hidden rounded-full bg-muted">
-              <div className={cn('h-full rounded-full', s.spentUsd >= s.budgetUsd ? 'bg-destructive' : s.spentUsd > s.budgetUsd * 0.8 ? 'bg-waiting' : 'bg-primary')} style={{ width: `${Math.min(100, (s.spentUsd / (s.budgetUsd || 1)) * 100)}%` }} />
-            </div>
+            <Meter big label="Budget used" text={`${usd(s.spentUsd)} of ${usd(s.budgetUsd)}`} used={Math.round((s.spentUsd / (s.budgetUsd || 1)) * 100)} low={s.spentUsd > s.budgetUsd * 0.8} className="my-1.5" />
             <div className="flex flex-wrap justify-between gap-x-4 text-hint text-muted-foreground tabular-nums">
               <span>
                 {usd(s.reservedUsd)} reserved for calls in progress · {usd(left)} left
@@ -318,6 +316,7 @@ function Groups({ report, what, range, open }: { report: Report; what: string; r
   const total = report.groups.length > 1
   return (
     <Table
+      figures
       label={`Spend by ${what.toLowerCase()}`}
       rows={report.groups}
       rowKey={(g) => (g.direct ? `${g.key} itself` : g.key)}
@@ -332,7 +331,7 @@ function Groups({ report, what, range, open }: { report: Report; what: string; r
         { head: 'Trend', wide: 'very', cell: (g) => <Trend values={every.map((date) => by.get(date)?.[g.key] ?? 0)} /> },
         { head: 'Share', end: true, cell: (g) => percent(g.share) },
         { head: 'Calls', end: true, foot: total ? count(report.calls) : undefined, cell: (g) => count(g.calls) },
-        { head: 'Errors', end: true, foot: total ? count(report.failed) : undefined, cell: (g) => count(g.failed) },
+        { head: 'Errors', end: true, wide: true, foot: total ? count(report.failed) : undefined, cell: (g) => count(g.failed) },
         { head: 'Error rate', end: true, wide: 'very', cell: (g) => (g.errorRate === null ? '–' : percent(g.errorRate)) },
         { head: 'Tokens in / out', end: true, wide: 'very', foot: total ? `${count(report.inputTokens)} / ${count(report.outputTokens)}` : undefined, cell: (g) => `${count(g.inputTokens)} / ${count(g.outputTokens)}` },
         { head: 'Per call', end: true, wide: true, foot: total && report.calls ? usd(report.spentUsd / report.calls) : undefined, cell: (g) => (g.calls ? usd(g.spentUsd / g.calls) : '–') },

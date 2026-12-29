@@ -122,6 +122,7 @@ function ModelCalls() {
                 </div>
               )}
               <Table
+                figures
                 label="Calls"
                 rows={listed}
                 rowKey={(c) => c.id}

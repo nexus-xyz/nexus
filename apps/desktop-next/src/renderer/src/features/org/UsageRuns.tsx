@@ -85,6 +85,7 @@ export function UsageRuns() {
           {(data) => (
           <>
             <Table
+              figures
               label="Agent sessions"
               rows={data.pages.flatMap((p) => p.runs)}
               rowKey={(r) => r.id}

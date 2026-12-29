@@ -287,7 +287,7 @@ export const Facts = ({ facts }: { facts: readonly (Fact | null | false)[] }) =>
         <div key={label} className="-ml-px min-w-32 flex-1 border-l border-border px-4 py-3">
           <dt className="text-hint text-muted-foreground">{label}</dt>
           <dd className="mt-0.5 flex flex-wrap items-baseline gap-x-2">
-            <span className="text-md font-medium text-foreground tabular-nums">{value}</span>
+            <span className="font-mono text-title text-foreground tabular-nums">{value}</span>
             {beside && <span className="text-xs text-faint">{beside}</span>}
           </dd>
         </div>
