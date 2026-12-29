@@ -4,4 +4,12 @@ const { join } = require('node:path')
 const { sign } = require('app-builder-lib/out/codeSign/macCodeSign')
 
 const ENGINE = { entitlements: join(__dirname, '..', 'build', 'entitlements.mac.engine.plist') }
-exports.sign = (options) => sign({ ...options, optionsForFile: (file) => ({ ...options.optionsForFile(file), ...(file.endsWith('/Contents/Resources/bin/nexus-host') && ENGINE) }) })
+exports.sign = (options) => sign({
+  ...options,
+  optionsForFile(file) {
+    const defaults = options.optionsForFile(file)
+    if (file.endsWith('/Contents/Resources/bin/nexus-host')) return { ...defaults, ...ENGINE }
+    if (file.endsWith('/Contents/Resources/bin/nexus-ocr')) return { ...defaults, entitlements: [] }
+    return defaults
+  },
+})

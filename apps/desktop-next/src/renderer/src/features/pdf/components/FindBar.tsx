@@ -13,7 +13,7 @@ const ROW = 28
 
 /** Find, over the top right of the pages. It takes the whole width of a narrow pane, and its list never more than a third of the height. */
 export function FindBar({ book, onClose }: { book: Book; onClose(): void }) {
-  const { typed, matches, noText } = useStore(book.store)
+  const { typed, matches, noText, scanning } = useStore(book.store)
   const [words, setWords] = useState(book.typing ?? typed)
   const [list, setList] = useState(false)
   const field = useRef<HTMLInputElement>(null)
@@ -68,6 +68,7 @@ export function FindBar({ book, onClose }: { book: Book; onClose(): void }) {
         )}
         <IconButton size="sm" icon={X} label="Close find" shortcut={keyCaps('Escape')} onClick={onClose} />
       </div>
+      {scanning && <span role="status" className="px-2 pb-2 text-xs text-muted-foreground tabular-nums">Reading the scanned pages… {scanning.done} of {scanning.total}</span>}
       {list && matches && !none && <Results book={book} matches={matches} />}
     </div>
   )

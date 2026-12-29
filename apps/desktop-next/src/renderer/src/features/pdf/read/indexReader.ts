@@ -1,3 +1,4 @@
+import { drawsImage } from './scan'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { type Measure, pageText, type PageText } from './glyphs'
 import { indexPage, type PageIndex } from './pageIndex'
@@ -5,13 +6,15 @@ import { indexPage, type PageIndex } from './pageIndex'
 export type RangeRequest = { type: 'range'; id: number; begin: number; end: number }
 export type RangeAnswer = { type: 'range'; id: number; bytes: Uint8Array }
 export type Request = { type: 'open'; bytes: Uint8Array; size?: number; password?: string } | { type: 'page'; n: number; mode: 'content' | 'index' | 'text' }
-export type Content = { content: Parameters<typeof pageText>[0]; viewport: Parameters<typeof pageText>[1] }
+export type Content = { scan?: boolean; content: Parameters<typeof pageText>[0]; viewport: Parameters<typeof pageText>[1] }
 export type Read = { index: PageIndex; text?: PageText }
 export type Reply = { n: number } & (Content | Read | { error: string })
 
-export function indexed({ content, viewport }: Content, measure: Measure) {
+export function indexed({ content, viewport, scan }: Content, measure: Measure) {
   const text = pageText(content, viewport, measure)
-  return { text, index: indexPage(text.glyphs) }
+  const index = indexPage(text.glyphs)
+  if (scan && !text.glyphs.some(glyph => glyph.text.trim())) index.scan = { width: text.width, height: text.height }
+  return { text, index }
 }
 
 /** Keep pdf.js objects on their own thread. Only the text and the scale-one geometry cross over. */
@@ -20,7 +23,9 @@ async function readContent(pdf: PDFDocumentProxy, n: number): Promise<Content> {
   try {
     const content = await page.getTextContent({ includeMarkedContent: true, disableNormalization: true })
     const { width, height, transform } = page.getViewport({ scale: 1 })
-    return { content, viewport: { width, height, transform } }
+    const blank = !content.items.some(item => 'str' in item && item.str.trim())
+    const scan = blank && await drawsImage(page)
+    return { content, scan, viewport: { width, height, transform } }
   } finally {
     page.cleanup()
   }

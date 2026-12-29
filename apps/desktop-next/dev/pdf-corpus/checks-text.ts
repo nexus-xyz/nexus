@@ -10,7 +10,7 @@ import { centre, type Ctx, drawPage, edgeBand, fail, gramAgreement, glyphsInRect
 import { type Block, blockText, blockWords, type Line, lineText, linesOf, type PageTruth, readPlain, type Rect } from './truth'
 
 // The corpus runner's checks of the page's text: open, text, select, copy, hyphen, find, cite and anchors. Everything the
-// reader computes comes from its own functions; the expected answer comes from poppler, never from the code under test.
+// reader computes comes from its own functions; the expected words come from Poppler or Vision's raw observations.
 
 /** The most one page may take to draw, as the reader's own bar says. */
 const SLOWEST_PAGE_MS = 5_000
@@ -43,7 +43,7 @@ export async function text(ctx: Ctx): Promise<Outcome> {
   if (!ctx.poppler) return NO_POPPLER
   const scores: [number, number][] = []
   for (const page of await ctx.sample()) {
-    const truth = ctx.truth(page)
+    const truth = ctx.wordReference(page)
     if (!truth) continue
     const theirs = prose(truth.plain)
     if (theirs.length < 60) continue
@@ -53,7 +53,7 @@ export async function text(ctx: Ctx): Promise<Outcome> {
   const mean = scores.reduce((sum, [, score]) => sum + score, 0) / scores.length
   const low = scores.filter(([, score]) => score < 0.7).map(([page]) => page)
   const worst = scores.reduce((a, b) => (b[1] < a[1] ? b : a))
-  const detail = `${scores.length} pages: poppler's 6-word runs found in the reader's text ${(mean * 100).toFixed(0)}% on average, worst page ${worst[0]} at ${(worst[1] * 100).toFixed(0)}%`
+  const detail = `${scores.length} pages: reference 6-word runs found in the reader's text ${(mean * 100).toFixed(0)}% on average, worst page ${worst[0]} at ${(worst[1] * 100).toFixed(0)}%`
   return mean >= 0.85 && low.length * 4 <= scores.length ? pass(detail) : fail(`${detail}; below 70% on pages ${pagesText(low)}`)
 }
 
@@ -87,7 +87,7 @@ function paragraphLike(blocks: readonly Block[], block: Block): boolean {
 export async function trials(ctx: Ctx, pages: number): Promise<Trial[]> {
   const out: Trial[] = []
   for (const page of (await ctx.sample()).slice(0, pages)) {
-    const truth = ctx.truth(page)
+    const truth = ctx.wordReference(page)
     if (!truth) continue
     const { glyphs } = await ctx.text(page)
     const chosen = truth.blocks.filter((block) => block.lines.length >= 3 && blockWords(block).length >= 25 && paragraphLike(truth.blocks, block))
@@ -147,7 +147,7 @@ export async function select(ctx: Ctx): Promise<Outcome> {
     const why: string[] = []
     if (longest >= 2 || foreign.length > Math.max(2, Math.floor((got.length * 3) / 100))) why.push(`the text holds ${foreign.length} words from outside the paragraph (${foreign.slice(0, 5).join(' ')})`)
     // What is tinted: no line box may sit on another block.
-    const truthPage = ctx.truth(trial.page)
+    const truthPage = ctx.wordReference(trial.page)
     if (truthPage) {
       const { glyphs } = await ctx.text(trial.page)
       const leaf = { glyphs, height: (await ctx.size(trial.page))[1], blocks: await ctx.blocks(trial.page) }
@@ -183,11 +183,11 @@ function runningLines(ctx: Ctx, page: number): string[] {
         return middle < edge || middle > truth.size[1] - edge
       })
       .map(lineText)
-  const own = ctx.truth(page)
+  const own = ctx.wordReference(page)
   if (!own) return []
   const others: string[][] = []
   for (let other = Math.max(page - 3, 1); other <= Math.min(page + 3, ctx.pages); other++) {
-    const truth = other === page ? undefined : ctx.truth(other)
+    const truth = other === page ? undefined : ctx.wordReference(other)
     if (truth) others.push(band(truth).map(masked))
   }
   return band(own).filter((line) => {
@@ -307,7 +307,7 @@ export async function hyphen(ctx: Ctx): Promise<Outcome> {
   let [seen, whole, compound, copyKept] = [0, 0, 0, 0]
   const missing: string[] = []
   for (const page of await ctx.sample()) {
-    const truth = ctx.truth(page)
+    const truth = ctx.wordReference(page)
     if (!truth) continue
     const index = await ctx.index(page)
     const { glyphs } = await ctx.text(page)
@@ -334,7 +334,7 @@ export async function hyphen(ctx: Ctx): Promise<Outcome> {
   const started = Date.now()
   for (const page of pageEndHyphens(ctx)) {
     if (over >= 6 || Date.now() - started > 60_000) break
-    const [now, next] = [ctx.truth(page), ctx.truth(page + 1)]
+    const [now, next] = [ctx.wordReference(page), ctx.wordReference(page + 1)]
     if (!now || !next) continue
     // The lowest body line of the page that ends on a hyphen, and the highest body line of the next page.
     const end = bodyLines(now)
@@ -368,7 +368,7 @@ export async function find(ctx: Ctx): Promise<Outcome> {
   let [asked, boxes, boxesOk, off] = [0, 0, 0, 0]
   const bad: string[] = []
   for (const page of await ctx.sample()) {
-    const truth = ctx.truth(page)
+    const truth = ctx.wordReference(page)
     if (!truth) continue
     const index = await ctx.index(page)
     const { glyphs } = await ctx.text(page)
@@ -390,7 +390,7 @@ export async function find(ctx: Ctx): Promise<Outcome> {
       const hits = findOn(page - 1, index, wanted, MOST)
       if (Math.abs(hits.length - count) > Math.max(1, Math.floor(count / 10))) {
         off++
-        if (bad.length < 4) bad.push(`p.${page} ${JSON.stringify(word)}: ${hits.length} hits, poppler counts ${count}`)
+        if (bad.length < 4) bad.push(`p.${page} ${JSON.stringify(word)}: ${hits.length} hits, the reference counts ${count}`)
       }
       for (const hit of hits.slice(0, 3)) {
         const glyph = glyphs[hit.first]
@@ -404,7 +404,7 @@ export async function find(ctx: Ctx): Promise<Outcome> {
     }
   }
   if (asked === 0) return skip('no word of five letters or more on the sampled pages')
-  const detail = `${asked} words searched, ${asked - off} counts agree with poppler's; ${boxesOk} of ${boxes} hit boxes sit on the word`
+  const detail = `${asked} words searched, ${asked - off} counts agree with the reference; ${boxesOk} of ${boxes} hit boxes sit on the word`
   return off === 0 && boxesOk * 10 >= boxes * 9 ? pass(detail) : fail(`${detail}; ${bad.join(' | ')}`)
 }
 
@@ -436,7 +436,7 @@ export async function cite(ctx: Ctx): Promise<Outcome> {
   let [tried, verified, shiftedTried, shiftedVerified] = [0, 0, 0, 0]
   const bad: string[] = []
   for (const page of sampled) {
-    const truth = ctx.truth(page)
+    const truth = ctx.wordReference(page)
     if (!truth) continue
     const all = sentences(truth.plain)
     if (!all.length) continue
@@ -454,7 +454,7 @@ export async function cite(ctx: Ctx): Promise<Outcome> {
       for (const other of [page + 1, page - 1]) {
         if (other < 1 || other > n || pageTyped(ctx.labels, label(other)) !== other) continue
         // Near the same words on that page too (a repeated line, a templated sentence): a near match is right.
-        const onOther = ctx.truth(other)
+        const onOther = ctx.wordReference(other)
         if (onOther && gramAgreement(words(sentence), words(onOther.plain), 3) >= 0.6) continue
         shiftedTried++
         const [moved] = checkCitations(`[p.${label(other)}: "${sentence}"]`, n, (at) => folded.get(at) ?? '', ctx.labels)
@@ -498,7 +498,7 @@ export async function anchors(ctx: Ctx): Promise<Outcome> {
   const indexes = new Map<number, PageIndex>()
   try {
     const pdf = await again.pdf
-    for (const page of have) indexes.set(page, indexPage((await readText(pdf, page)).glyphs))
+    for (const page of have) indexes.set(page, indexPage((await ctx.reopenedText(pdf, page)).glyphs))
   } catch (error) {
     return fail(`reopening: ${error instanceof Error ? error.message : String(error)}`)
   } finally {

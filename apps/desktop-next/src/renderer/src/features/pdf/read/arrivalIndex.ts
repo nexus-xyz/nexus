@@ -1,3 +1,4 @@
+import { drawsImage } from './scan'
 import { cachedIdentity, saveIdentity } from './alias'
 import { cachedIndex, cachedMarks, saveIndex, saveMarks } from '../cache'
 import { pageText } from './glyphs'
@@ -15,6 +16,7 @@ export async function indexPdf(bytes: Uint8Array, sha256: string, signal: AbortS
   await idle()
   // The reader may have filled either cache already.
   const cached = await cachedIndex(key)
+  let complete = true
   const needText = !cached?.length || !cached.every(Boolean)
   await idle()
   const needMarks = !(await cachedMarks(key))
@@ -35,11 +37,16 @@ export async function indexPdf(bytes: Uint8Array, sha256: string, signal: AbortS
           await idle()
           const text = pageText(content, page.getViewport({ scale: 1 }), measure)
           await idle()
+          if (!text.glyphs.some(glyph => glyph.text.trim()) && await drawsImage(page)) {
+            page.cleanup()
+            break
+          }
           pages.push(indexPage(text.glyphs))
           page.cleanup()
         }
         await idle()
-        await saveIndex(key, pages)
+        if (pages.length === pdf.numPages) await saveIndex(key, pages)
+        else complete = false
       }
       if (needMarks) {
         const marks: OtherMark[] = []
@@ -56,5 +63,5 @@ export async function indexPdf(bytes: Uint8Array, sha256: string, signal: AbortS
     }
   }
   await idle()
-  await saveIdentity(sha256, { key, id: idOf(bytes), indexed: INDEX_FORMAT })
+  await saveIdentity(sha256, { key, id: idOf(bytes), indexed: complete ? INDEX_FORMAT : undefined })
 }

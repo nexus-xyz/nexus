@@ -3,13 +3,15 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { fakeIndexWorker } from './read/fakeIndexWorker'
 import { Book } from './book'
 import { FRESH } from './reading'
-import { cachedIndex, saveIndex } from './cache'
+import { cachedIndex, saveIndex, cachedScan, saveScan } from './cache'
 import { cachedIdentity, saveIdentity } from './read/alias'
 
 const fake = vi.hoisted(() => ({
+  call: vi.fn(), render: vi.fn(), view: vi.fn(),
   metadata: vi.fn(async () => ({ info: {} })), viewer: vi.fn(), links: vi.fn(), cleanup: vi.fn(), close: vi.fn(), page: vi.fn(),
 }))
-vi.mock('pdfjs-dist', () => ({ AnnotationMode: { ENABLE_STORAGE: 1 } }))
+vi.mock('@/services/platform', () => ({ call: fake.call }))
+vi.mock('pdfjs-dist', () => ({ OPS: { paintImageXObject: 85 }, AnnotationMode: { ENABLE_STORAGE: 1 } }))
 vi.mock('pdfjs-dist/web/pdf_viewer.mjs', () => ({
   EventBus: class { on() {} },
   PDFLinkService: class {
@@ -19,19 +21,20 @@ vi.mock('pdfjs-dist/web/pdf_viewer.mjs', () => ({
   },
   PDFViewer: class {
     renderingQueue = { getHighestPriority() {} }
+    getPageView = fake.view
     setDocument = fake.viewer
     cleanup = fake.cleanup
   },
   RenderingStates: {},
 }))
 vi.mock('./read/alias', () => ({ cachedIdentity: vi.fn(), saveIdentity: vi.fn(async () => {}) }))
-vi.mock('./cache', () => ({ cachedIndex: vi.fn(), saveIndex: vi.fn() }))
+vi.mock('./cache', () => ({ cachedIndex: vi.fn(), saveIndex: vi.fn(), cachedScan: vi.fn(), saveScan: vi.fn() }))
 vi.mock('./file', () => ({
   measure: () => 1,
   openPdf: () => ({
     close: fake.close,
     pdf: Promise.resolve({
-      numPages: 11, getPage: vi.fn(() => { throw new Error('Unexpected render document read') }),
+      numPages: 11, getPage: fake.render,
       getPageLabels: async () => Array(11).fill('i'),
       getMetadata: fake.metadata,
       getOutline: async () => null,
@@ -221,4 +224,131 @@ it('reopens changed bytes at the same page and zoom with the pending search', as
   await book.opened
   expect(book.state).toMatchObject({ page: 5, spot, zoom, finding: true, typed: 'Tea' })
   expect(book.asksCursor).toBe(false)
+})
+
+const lines = [{ text: 'A😀B', box: [0, 0, 1, 0.2] as [number, number, number, number], words: [], confidence: 1 }]
+function scan() {
+  const ordinary = fake.page.getMockImplementation()!
+  fake.page.mockImplementation(async n => n !== 1 ? ordinary(n) : {
+    cleanup() {},
+    getViewport: () => ({ width: 100, height: 100, transform: [1, 0, 0, 1, 0, 0] }),
+    getTextContent: async () => ({ items: [], styles: {} }),
+    getOperatorList: async () => ({ fnArray: [85] }),
+  })
+  fake.render.mockResolvedValue({
+    cleanup: vi.fn(),
+    getViewport: ({ scale }: { scale: number }) => ({ width: 100 * scale, height: 100 * scale }),
+    render: () => ({ promise: Promise.resolve() }),
+  })
+  fake.call.mockResolvedValue(lines)
+  vi.stubGlobal('document', { createElement: () => ({ toBlob: (done: (blob: Blob) => void) => done(new Blob()) }) })
+}
+
+it('reads the scan cache first, recognizes once and finds only the image page', async () => {
+  scan()
+  book.findAgain('A😀', true)
+  await book.readAll()
+  expect(cachedScan).toHaveBeenCalledBefore(fake.call)
+  expect(fake.call).toHaveBeenCalledExactlyOnceWith('app.pdf.ocr', expect.objectContaining({ page: 1, width: 200, height: 200 }))
+  expect(saveScan).toHaveBeenCalledWith(await book.key, 1, lines)
+  expect(book.state.matches?.hits.map(hit => hit.page)).toEqual([0])
+  expect(book.state.matches?.left).toBe(0)
+  expect((await book.text(1)).glyphs.map(g => g.text)).toEqual(['A', '😀', 'B'])
+  expect(fake.call).toHaveBeenCalledOnce()
+  expect(saveIndex).toHaveBeenCalledOnce()
+})
+
+it('reuses cached words and maps a selection after an emoji to the next letter', async () => {
+  scan()
+  class NodeStub {
+    dataset = { pageNumber: '1', themed: '' }
+    style = { setProperty() {} }
+    children: NodeStub[] = []
+    className = ''
+    textContent = ''
+    parent?: NodeStub
+    append(child: NodeStub) { this.children.push(child); child.parent = this }
+    setAttribute() {}
+    closest(selector: string): NodeStub | undefined {
+      return this.className.split(' ').includes(selector.slice(1)) ? this : this.parent?.closest(selector)
+    }
+    querySelector() { return this.children[0] }
+    querySelectorAll() { return this.children }
+  }
+  const div = new NodeStub()
+  div.className = 'page'
+  fake.view.mockReturnValue({ div, canvas: new NodeStub() })
+  vi.stubGlobal('Element', NodeStub)
+  vi.stubGlobal('document', { createElement: () => new NodeStub() })
+  vi.mocked(cachedScan).mockResolvedValueOnce(lines)
+  book.store.setState({ frames: [{ page: 1, left: 0, top: 0, height: 100, width: 100, scale: 1 }] })
+  await book.text(1)
+  await book['scanning']
+  const span = div.children[0]!.children[0]!
+  expect(span.textContent).toBe('A😀B')
+  expect(book['markOf']({ parentElement: span } as unknown as Node, 3)).toEqual({ page: 0, glyph: 2 })
+  expect(fake.render).not.toHaveBeenCalled()
+  expect(fake.call).not.toHaveBeenCalled()
+})
+
+it('never reads or saves scan data for a locked file', async () => {
+  scan()
+  book['password'] = 'example'
+  book.openFind()
+  await book.readAll()
+  expect(fake.call).toHaveBeenCalledOnce()
+  expect(cachedScan).not.toHaveBeenCalled()
+  expect(saveScan).not.toHaveBeenCalled()
+  expect(saveIndex).not.toHaveBeenCalled()
+})
+
+it('does not persist an incomplete index when recognition is unavailable', async () => {
+  scan()
+  fake.call.mockResolvedValueOnce(null)
+  book.findAgain('missing', true)
+  await book.readAll()
+  expect(book.state.matches?.left).toBe(0)
+  expect(saveIndex).not.toHaveBeenCalled()
+})
+
+it('drops a visible scan that leaves before idle and resumes it for find', async () => {
+  scan()
+  fake.view.mockReturnValue({ canvas: { dataset: { themed: '' } } })
+  book.store.setState({ frames: [{ page: 1, left: 0, top: 0, height: 100, width: 100, scale: 1 }] })
+  await book.text(1)
+  book.store.setState({ frames: [] })
+  await book['scanning']
+  expect(fake.call).not.toHaveBeenCalled()
+  book.openFind()
+  await book.readAll()
+  expect(fake.call).toHaveBeenCalledOnce()
+})
+
+it('waits for recognition before reporting that a scan has no text', async () => {
+  scan()
+  const empty = Promise.withResolvers<[]>()
+  fake.call.mockReturnValueOnce(empty.promise)
+  const ordinary = fake.page.getMockImplementation()!
+  fake.page.mockImplementation(async n => {
+    const page = await ordinary(1)
+    return n === 1 ? page : { ...page, getOperatorList: async () => ({ fnArray: [] }) }
+  })
+  book.openFind()
+  await vi.waitFor(() => expect(book.state.scanning).toEqual({ done: 0, total: 1 }))
+  expect(book.state.noText).toBe(false)
+  empty.resolve([])
+  await book.readAll()
+  expect(book.state.noText).toBe(true)
+  expect(book.state.scanning).toBeUndefined()
+})
+
+it('stops background recognition once the note has a place', async () => {
+  scan()
+  const page = fake.page.getMockImplementation()!
+  fake.page.mockImplementation(() => page(1))
+  await book.readAll(() => !book.leaf(1))
+  expect(fake.call).toHaveBeenCalledOnce()
+  expect(book.leaf(1)?.text).toBe('a😀b')
+  expect(book.leaf(2)).toBeUndefined()
+  expect(saveIndex).not.toHaveBeenCalled()
 })

@@ -75,7 +75,7 @@ const isRun = (item: TextItem | TextMarkedContent): item is TextItem => 'str' in
 const split = typeof Intl === 'object' && 'Segmenter' in Intl ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : undefined
 /** The letters of a run as a reader sees them: an accent stays with its letter. */
 // eslint-disable-next-line no-control-regex
-const letters = (text: string) => (/^[\x00-\x7f]*$/.test(text) ? [...text] : split ? Array.from(split.segment(text), (one) => one.segment) : [...text])
+export const letters = (text: string) => (/^[\x00-\x7f]*$/.test(text) ? [...text] : split ? Array.from(split.segment(text), (one) => one.segment) : [...text])
 
 /** `transform` puts the PDF's own space on the page as drawn, at one pixel a point (pdf.js's viewport at scale 1). */
 export function pageText(content: TextContent, viewport: { width: number; height: number; transform: number[] }, measure: Measure): PageText {

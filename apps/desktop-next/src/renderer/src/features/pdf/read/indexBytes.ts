@@ -1,7 +1,7 @@
 import type { Lead, PageIndex } from './pageIndex'
 
 // Bump when pageText or indexPage changes. Notes count positions in this text.
-export const INDEX_FORMAT = 1
+export const INDEX_FORMAT = 2
 const MAGIC = 0x58494450 // PDIX, little endian
 const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })

@@ -45,3 +45,11 @@
 [data-tool="eraser"] {
   touch-action: none;
 }
+
+[data-paper] .ocrLayer {
+  font-family: sans-serif;
+  pointer-events: none;
+}
+[data-paper] .ocrLayer span {
+  pointer-events: auto;
+}

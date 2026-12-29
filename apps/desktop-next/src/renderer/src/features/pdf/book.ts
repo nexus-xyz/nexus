@@ -13,7 +13,7 @@ import { jumped, NO_TRAIL, type Trail, travelled } from './read/history'
 import { type Labels, printedLabels } from './read/labels'
 import { inferLabels } from './read/labelsInfer'
 import { type Entry, type Item, readOutline, type Spot } from './read/outline'
-import { fold, glyphsIn, type PageIndex } from './read/pageIndex'
+import { fold, glyphsIn, indexPage, type PageIndex } from './read/pageIndex'
 import { afterFirstPaint, marksByWindow, marksIdle } from './read/marks'
 import { AROUND, inOrder, type Mark, NO_PAGE, ordered, type Page, runningLines, runsOn, type Span, textAcross } from './read/text'
 import { between, fitted, type Pose, textBlock } from './read/textBlock'
@@ -22,7 +22,10 @@ import type { PageTheme } from './read/theme'
 import { paint } from './read/themeGl'
 import { SlowPages } from './read/slowPages'
 import { pageWindow } from './read/window'
-import { cachedIndex, saveIndex } from './cache'
+import type { OcrLine } from '@shared/pdfOcr'
+import { ocrText, scanLayer } from './read/ocrText'
+import { recognize } from './read/recognize'
+import { cachedIndex, cachedScan, saveIndex } from './cache'
 import { keyOf, sourceIdentity } from './read/key'
 import { cachedIdentity, saveIdentity } from './read/alias'
 import type { PdfSource } from './source'
@@ -87,6 +90,7 @@ export interface BookState {
   matches?: Matches
   /** Every page was read, and none has words: a scan. */
   noText: boolean
+  scanning?: { done: number; total: number }
   /** Counts the pages whose letters came, so that what lies on them draws. */
   read: number
   /** What a followed quote shows on its page for a moment. `sure`: the words are there. */
@@ -359,6 +363,7 @@ export class Book {
     if (this.gone) return
     this.gone = true
     this.off.abort()
+    this.allowMarks?.(Promise.resolve())
     this.painter.close()
     this.watch.disconnect()
     if (this.looking) cancelAnimationFrame(this.looking)
@@ -382,6 +387,7 @@ export class Book {
     this.password = undefined
     this.waiting.clear()
     this.asked.clear()
+    this.scans.clear()
     this.texts.clear()
     this.index.length = 0
   }
@@ -412,7 +418,11 @@ export class Book {
       const same = frames.length === this.state.frames.length && frames.every((frame, n) => (Object.keys(frame) as (keyof Frame)[]).every((key) => frame[key] === this.state.frames[n]![key]))
       this.trim?.(frames)
       this.set({ ...(!same && { frames }), ...((spot.page !== this.state.spot.page || spot.down !== this.state.spot.down) && { spot }) })
-      for (const frame of frames) if (!this.texts.has(frame.page)) void this.text(frame.page).catch(() => {})
+      for (const { page } of frames) {
+        if (!this.texts.has(page)) void this.text(page).catch(() => {})
+        else this.drawScan(page)
+      }
+      void this.scanPages()
     })
   }
 
@@ -641,11 +651,21 @@ export class Book {
   }
 
   private async readPage(number: number): Promise<PageText> {
-    const { text, index: fresh } = await this.reader.page(number)
+    const { text: native, index: fresh } = await this.reader.page(number)
+    let text = native
+    if (fresh.scan && !this.gone) {
+      // A complete disk index can arrive before the page's selection geometry.
+      if (!this.scans.has(number) && this.index[number - 1]?.folded && !this.locked) {
+        const lines = await cachedScan(await this.key, number)
+        if (lines && !this.gone) this.scans.set(number, lines)
+      }
+      const lines = this.scans.get(number)
+      if (lines) text = ocrText(lines, native, measure)
+    }
     if (this.gone) return text
     this.texts.set(number, text)
     const index = this.index[number - 1]
-    if (!index || index.textStarts === NO_SNIPPET) this.index[number - 1] = fresh
+    if (!index || index.textStarts === NO_SNIPPET || fresh.scan) this.index[number - 1] = text === native ? fresh : indexPage(text.glyphs)
     for (const old of this.texts.keys()) {
       if (this.texts.size <= HELD) break
       if (this.state.frames.some((frame) => frame.page === old)) continue
@@ -653,9 +673,78 @@ export class Book {
       this.trimIndex(old - 1)
     }
     this.set({ read: this.state.read + 1 })
+    if (fresh.scan) {
+      this.drawScan(number)
+      void this.scanPages()
+    }
     return text
   }
   held = (page: number) => this.texts.get(page)
+
+  private readonly scans = new Map<number, OcrLine[]>()
+  private scanning?: Promise<void>
+  private unavailable = false
+  private readonly failedScans = new Set<number>()
+
+  private drawScan(page: number) {
+    if (!this.scans.has(page) || !this.state.frames.some(frame => frame.page === page)) return
+    const view = this.view(page)
+    const text = this.texts.get(page)
+    if (view?.canvas?.dataset.themed !== undefined && text) scanLayer(view.div, text, measure)
+  }
+
+  private lookingForWords() {
+    return this.state.finding || !!this.wanted || this.waiting.size > 0
+  }
+
+  private nextScan() {
+    if (this.gone || this.unavailable || this.state.failure) return
+    const ready = (page: number) => this.index[page - 1]?.scan && !this.failedScans.has(page)
+    for (const { page } of this.state.frames) {
+      if (ready(page) && this.view(page)?.canvas?.dataset.themed !== undefined) return page
+    }
+    if (!this.state.scanning || !this.lookingForWords()) return
+    for (let i = 0; i < this.state.pages; i++) {
+      const page = (this.state.page - 1 + i) % this.state.pages + 1
+      if (ready(page) && !this.state.frames.some(frame => frame.page === page)) return page
+    }
+  }
+
+  private scanPages() {
+    if (!this.scanning && this.nextScan()) this.scanning = this.scanNext().finally(() => { this.scanning = undefined })
+    return this.scanning
+  }
+
+  private async scanNext() {
+    while (this.pdf && this.nextScan()) {
+      await marksIdle()
+      const page = this.nextScan()
+      if (!page) return
+      const size = this.index[page - 1]!.scan!
+      try {
+        const key = await this.key
+        if (this.gone) return
+        const lines = await recognize(this.pdf, key, page, this.locked, () => this.nextScan() === page)
+        if (this.gone) return
+        if (lines === undefined) continue
+        if (lines === null) {
+          this.unavailable = true
+          return
+        }
+        this.scans.set(page, lines)
+        const text = ocrText(lines, size, measure)
+        this.index[page - 1] = indexPage(text.glyphs)
+        if (this.texts.has(page)) this.texts.set(page, text)
+        this.drawScan(page)
+        const progress = this.state.scanning
+        this.set({ read: this.state.read + 1, scanning: progress && { ...progress, done: progress.done + 1 } })
+        this.searchOn([page - 1])
+        this.notifyReaders()
+      } catch {
+        this.failedScans.add(page)
+      }
+    }
+  }
 
   private indexing = false
   private trimIndex(at: number) {
@@ -667,7 +756,7 @@ export class Book {
   }
 
   /** Read the pages nearest the current page first. */
-  readAll(each?: () => void): Promise<void> {
+  readAll(each?: () => boolean | void): Promise<void> {
     if (each) this.waiting.add(each)
     return (this.reading ??= this.opened.then(async () => {
       this.indexing = true
@@ -684,7 +773,10 @@ export class Book {
   /** Once the file's pages can be asked for. Never, for one that does not open. */
   private tellOpen!: () => void
   readonly opened = new Promise<void>((done) => (this.tellOpen = done))
-  private readonly waiting = new Set<() => void>()
+  private readonly waiting = new Set<() => boolean | void>()
+  private notifyReaders() {
+    for (const each of this.waiting) if (each() === false) this.waiting.delete(each)
+  }
   private reading?: Promise<void>
   private async readEach() {
     if (!this.pdf) return
@@ -698,16 +790,34 @@ export class Book {
     if (this.gone) return
     const cached = this.locked ? null : await cachedIndex(key)
     if (this.gone) return
-    if (cached?.length === pages && cached.every(Boolean)) {
-      for (let at = 0; at < pages; at++) this.index[at] = cached[at]
+    const complete = cached?.length === pages && cached.every(Boolean)
+    if (complete) {
+      for (let at = 0; at < pages; at++) {
+        // A page can already be waiting for its selection layer when the saved index arrives.
+        if (!this.index[at]?.scan) this.index[at] = cached[at]
+      }
       this.searchOn(cached.map((_, at) => at))
-      for (const each of this.waiting) each()
+      this.notifyReaders()
     } else {
       await this.readMissing(pages)
-      if (!this.gone && !this.locked) void saveIndex(key, this.index)
+    }
+    const total = this.index.filter(index => index?.scan).length
+    if (total && this.lookingForWords() && !this.unavailable) {
+      if (this.state.frames.length && this.allowMarks) await this.marksReady
+      if (this.gone) return
+      this.set({ scanning: { done: 0, total } })
+      await this.scanPages()
+      this.set({ scanning: undefined })
     }
     this.waiting.clear()
-    if (!this.gone) this.set({ noText: this.index.every((page) => !page?.folded.trim()) })
+    if (this.gone) return
+    const pending = this.index.flatMap((page, at) => page?.scan ? [at] : [])
+    if (!pending.length && !this.locked && !complete) void saveIndex(key, this.index)
+    if (pending.length) {
+      this.searchOn(pending)
+      this.reading = undefined
+    }
+    this.set({ noText: (!pending.length || this.unavailable) && this.index.every(page => !page?.folded.trim()) })
   }
 
   private async readMissing(pages: number) {
@@ -716,11 +826,12 @@ export class Book {
     let remaining = pages
     await this.reader.all(this.state.page, (n, index) => {
       if (this.gone) return
-      this.index[n - 1] = index
+      const lines = index.scan && this.scans.get(n)
+      this.index[n - 1] = lines && index.scan ? indexPage(ocrText(lines, index.scan, measure).glyphs) : index
       found.push(n - 1)
       if (--remaining && performance.now() - since < 60) return
       this.searchOn(found)
-      for (const each of this.waiting) each()
+      this.notifyReaders()
       found = []
       since = performance.now()
     }, (n) => {
@@ -732,7 +843,7 @@ export class Book {
   /** A page's words as passages are found in them, once it was read. */
   leaf(page: number): Leaf | undefined {
     const index = this.index[page - 1]
-    return index && { text: index.folded, lead: index.lead }
+    return index && !index.scan ? { text: index.folded, lead: index.lead } : undefined
   }
   whole = () => new DocText(Array.from({ length: this.state.pages }, (_, n) => this.leaf(n + 1)))
 
@@ -753,7 +864,7 @@ export class Book {
     let room = MOST + 1
     const found = [...pages].sort((a, b) => a - b).flatMap((page) => {
       const index = this.index[page]
-      if (!index || index.textStarts === NO_SNIPPET || matches.searched[page]) return []
+      if (!index || (index.scan && !this.unavailable && !this.failedScans.has(page + 1)) || index.textStarts === NO_SNIPPET || matches.searched[page]) return []
       const hits = findOn(page, index, this.wanted!, room)
       room -= hits.length
       return [{ page, hits }]

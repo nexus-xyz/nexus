@@ -1,3 +1,4 @@
+import { pdfOcr } from './pdfOcr'
 import { matchesFolder } from './matchesFolder'
 import { mkdir } from 'node:fs/promises'
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, type IpcMainInvokeEvent } from 'electron'
@@ -57,6 +58,7 @@ const allowed = (surface: Surface, method: string) => (surface === 'pill' ? meth
 let pdfFolder: ReturnType<typeof pdfFiles> | undefined
 const pdfs = async () => (pdfFolder ??= pdfFiles(app.getPath('userData'), join(app.getPath('appData'), 'nexus-desktop-gpui'), (await policy()).localSaving))
 let cache: Promise<ReturnType<typeof pdfCache>> | undefined
+let recognize: ReturnType<typeof pdfOcr> | undefined
 const cachedPdfs = () => (cache ??= policy().then(({ localSaving }) => pdfCache(join(app.getPath('userData'), 'pdf-cache'), undefined, localSaving)))
 const drafts = () => draftFiles(join(app.getPath('userData'), 'draft-files'))
 
@@ -70,6 +72,10 @@ const handlers: Handlers = {
   'app.draftFile.drop': ({ scope, id }) => drafts().drop(scope, id),
   'app.draftFile.sweep': ({ scope, keep }) => drafts().sweep(scope, keep),
   'app.jpegOf': ({ data }) => jpegOf(data),
+  'app.pdf.ocr': image => {
+    const resources = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'resources')
+    return (recognize ??= pdfOcr(join(resources, 'bin', 'nexus-ocr')))(image)
+  },
   'app.pdf.cacheGet': async ({ key, part, version }) => (await cachedPdfs()).get(key, part, version),
   'app.pdf.cachePut': async ({ key, part, version, bytes }) => (await cachedPdfs()).put(key, part, version, bytes),
   'app.pdf.reading': async ({ file }) => (await pdfs()).reading(file),

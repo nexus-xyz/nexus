@@ -133,7 +133,11 @@ export class Notebook {
       if (found.size) this.set({ places: new Map([...this.state.places, ...found]) })
     }
     near(open())
-    await book.readAll(() => near(open()))
+    if (!open().length) return
+    await book.readAll(() => {
+      near(open())
+      return !this.gone && open().length > 0
+    })
     if (this.gone) return
     const rest = open()
     if (!rest.length) return
