@@ -25,7 +25,7 @@ asks for it: `gpui-dev install --app gpui`. `gpui-dev install --app electron` go
   `package-lock.json` changes.
 - An include is relevant when it touches `apps/desktop-next` or a crate of `nexus-host`.
 - The service stamp is a hash of the engine's crates.
-- Servers and cloud machines get the release host: the builder makes no musl host for the Electron app.
+- The builder makes no musl host for servers and cloud machines in the Electron build.
 
 ## Install once
 

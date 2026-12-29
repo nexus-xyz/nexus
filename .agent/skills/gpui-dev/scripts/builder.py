@@ -121,8 +121,8 @@ def build(cfg, profile, cands):
         c.setdefault("state", "in")
     head = git("rev-parse", "HEAD")
     if kind == "electron":
-        # The Electron app has no place for a host of ours: servers and cloud machines get the release host.
-        host_info, host_file = {"state": "none", "reason": "the Electron app installs the release host"}, None
+        # The Electron app ships no host for servers and cloud machines, so the builder makes none.
+        host_info, host_file = {"state": "none", "reason": "the Electron build has no host for servers"}, None
         stage = electron.stage()
     else:
         host_info, host_file = build_host()
