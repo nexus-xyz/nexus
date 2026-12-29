@@ -13,7 +13,7 @@ declare module '@/models/registry' {
     confirm: { ask: Ask }
   }
 }
-const OWN = ['appearance', 'shortcuts', 'computer', 'notifications']
+const OWN = ['appearance', 'shortcuts', 'computer', 'notifications', 'about']
 defineOverlay({ id: 'confirm', component: part(() => import('./Confirm').then((m) => m.Confirm)) })
 defineRoute({ id: 'settings', path: '/settings', title: 'Settings', restore: false, anywhere: ({ section }) => ({ section }), component: part(async () => {
   // What this computer keeps needs nobody's answer, so its pages come with the view, and are in its first frame.

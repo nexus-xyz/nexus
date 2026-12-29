@@ -1,6 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { DangerRow, More, Row, Section, Waiting } from '@/features/settings'
-import { UpdateRows } from '@/features/updates'
 import { setFollowEdits, setVim, useSettings } from '@/models/settings'
 import { plain, setPrefs, useDesktop } from '@/models/desktop'
 import { failed } from '@/models/notices'
@@ -20,7 +19,6 @@ export function ThisComputer() {
   const claim = (on: boolean) => void call('app.desktop.claimLinks', { on }).catch((error: unknown) => failed("Couldn't change it")(plain(error)))
   return (
     <>
-      <UpdateRows state={state} />
       <Section title="While agents work" foot="To change when one session keeps it awake, right-click it in the sidebar.">
         <Row anchor="awake" label="Keep this computer awake" hint="It still sleeps when you close the lid.">
           <Switch label="Keep this computer awake" checked={prefs.keepAwake} onCheckedChange={(keepAwake) => void setPrefs({ keepAwake })} />

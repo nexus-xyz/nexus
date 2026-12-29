@@ -125,7 +125,8 @@ export const pictures: Record<string, { size?: [number, number]; world?: string;
       await page.waitForTimeout(500)
     }),
   },
-  'settings-app': { env: async (home, base) => ({ ...engine(base), ...(await updateFeed(home)) }), scene: open('/settings?section=computer') },
+  'settings-app': { env: async (home, base) => ({ ...engine(base), ...(await updateFeed(home)) }), scene: open('/settings?section=about') },
+  'settings-computer': { scene: open('/settings?section=computer') },
   'settings-app-narrow': { size: [900, 700], scene: open('/settings?section=computer&row=links') },
   // It writes the git settings of the test's own home.
   'settings-co-author': {

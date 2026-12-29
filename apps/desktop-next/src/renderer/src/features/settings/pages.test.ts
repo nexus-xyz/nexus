@@ -98,6 +98,7 @@ describe("the settings' list", () => {
       ['Environments: Cloud machines', '> Sleep'],
       ['Privacy'],
       ['Advanced', '> Hooks', '> Nexus server', '> Servers', '> History', '> API keys', '> Developer apps'],
+      ['About and updates'],
     ])
     expect(list(access(), 'org')).toEqual([
       ['Overview'],
@@ -279,8 +280,11 @@ const WANTED: [string, string][] = [
   ['codex conversations', 'privacy:history'],
   ['crash reports', 'privacy:error-reports'],
   ['run a command after a turn', 'hooks'],
-  ['update', 'computer:updates'],
-  ['beta', 'computer:update-channel'],
+  ['update', 'about:updates'],
+  ['software update', 'about:updates'],
+  ['version', 'about:updates'],
+  ['about', 'about'],
+  ['beta', 'about:update-channel'],
   ['start at login', 'computer:login'],
   ['vim', 'computer:vim'],
   ['clear cookies', 'computer:websites'],
