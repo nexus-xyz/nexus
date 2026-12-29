@@ -10,6 +10,8 @@ import { fromReader, type Open, type ToPane, type ToReader, type Visit } from '.
 const origin = 'app://pdf'
 const FRAME_KEEP_MS = 2_000
 const CLOSE_GRACE_MS = 2_000
+/** The pane has round corners: a point there is of what is behind it. */
+const CORNER_PX = 16
 function createFrame() {
   const frame = document.createElement('iframe')
   frame.title = 'PDF'
@@ -186,7 +188,8 @@ export class Pane {
       case 'notice': return notify(data.title, { tone: data.tone })
       case 'ask': return this.props.onAsk?.(data.words)
       case 'openOutside': return this.props.openOutside?.()
-      case 'key': return this.host.dispatchEvent(new KeyboardEvent('keydown', { ...data.event, bubbles: true, cancelable: true }))
+      // Only a frame that has the keyboard can hand keys on: they reach the app's shortcuts.
+      case 'key': return document.activeElement === this.frame && this.host.dispatchEvent(new KeyboardEvent('keydown', { ...data.event, bubbles: true, cancelable: true }))
       case 'state':
         this.confirm?.(data.idle)
         this.confirm = undefined
@@ -217,8 +220,8 @@ export class Pane {
     if (!frame || document.querySelector('[role="dialog"], [role="menu"]')) return
     const { x, y, width, height } = frame.getBoundingClientRect()
     if (!width || !height) return
-    for (const dx of [1, width / 2, width - 1]) {
-      for (const dy of [1, height / 2, height - 1]) {
+    for (const dx of [CORNER_PX, width / 2, width - CORNER_PX]) {
+      for (const dy of [CORNER_PX, height / 2, height - CORNER_PX]) {
         if (document.elementFromPoint(x + dx, y + dy) !== frame) return
       }
     }
