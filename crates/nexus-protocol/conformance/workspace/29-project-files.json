@@ -1,0 +1,47 @@
+{
+  "name": "project-files",
+  "about": "Before any session runs in a project, the app finds its files by name. Paths are relative to the project's folder. With the organization's project's repositories, only the folder's clones of them count, and each file also has the path a cloud session finds it at: the repository's folder as the cloud names it, even when the clone here has another name. tracked says that git tracks the file. A search by text, or of a project that is not there, gets invalid_request.",
+  "covers": ["projects", "workspace", "errors"],
+  "needs": [],
+  "setup": {
+    "projects": [{"id": "pr_shop", "name": "Shop", "org": null}],
+    "projectFolders": {"pr_shop": {
+      "repository": false,
+      "repositories": ["web", "backend"],
+      "origins": {"web": "acme/web", "backend": "acme/api"},
+      "files": {
+        "web/src/app.ts": {"text": "app\n"},
+        "web/src/draft.ts": {"text": "draft\n", "git": "untracked"},
+        "backend/src/main.rs": {"text": "main\n"},
+        "logs/src.log": {"text": "log\n"}
+      }
+    }}
+  },
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "searchProjectFiles", "args": {"project": "pr_shop", "query": "SRC", "by": "name", "repositories": ["acme/web", "acme/api"]}}},
+    {"expect": {"id": 1, "ok": {"matches": [
+      {"path": "backend/src/main.rs", "cloudPath": "api/src/main.rs", "tracked": true},
+      {"path": "web/src/app.ts", "cloudPath": "web/src/app.ts", "tracked": true},
+      {"path": "web/src/draft.ts", "cloudPath": "web/src/draft.ts", "tracked": "$absent"}
+    ], "next": "$absent"}}},
+    {"send": {"id": 2, "call": "searchProjectFiles", "args": {"project": "pr_shop", "query": "api/", "by": "name", "repositories": ["acme/web", "acme/api"]}}},
+    {"expect": {"id": 2, "ok": {"matches": [{"path": "backend/src/main.rs", "cloudPath": "api/src/main.rs"}]}}},
+    {"send": {"id": 3, "call": "searchProjectFiles", "args": {"project": "pr_shop", "query": "src", "by": "name"}}},
+    {"expect": {"id": 3, "ok": {"matches": [
+      {"path": "backend/src/main.rs", "cloudPath": "$absent"},
+      {"path": "logs/src.log", "cloudPath": "$absent"},
+      {"path": "web/src/app.ts", "cloudPath": "$absent"},
+      {"path": "web/src/draft.ts", "cloudPath": "$absent"}
+    ]}}},
+    {"send": {"id": 4, "call": "searchProjectFiles", "args": {"project": "pr_shop", "query": "src", "by": "name", "repositories": ["acme/web", "acme/api"], "limit": 2}}},
+    {"expect": {"id": 4, "ok": {"matches": [{"path": "backend/src/main.rs"}, {"path": "web/src/app.ts"}], "next": "$save:more"}}},
+    {"send": {"id": 5, "call": "searchProjectFiles", "args": {"project": "pr_shop", "query": "src", "by": "name", "repositories": ["acme/web", "acme/api"], "limit": 2, "cursor": "$var:more"}}},
+    {"expect": {"id": 5, "ok": {"matches": [{"path": "web/src/draft.ts"}], "next": "$absent"}}},
+    {"send": {"id": 6, "call": "searchProjectFiles", "args": {"project": "pr_none", "query": "src", "by": "name"}}},
+    {"expect": {"id": 6, "error": {"type": "invalid_request_error", "code": "invalid_request", "param": "project"}}},
+    {"send": {"id": 7, "call": "searchProjectFiles", "args": {"project": "pr_shop", "query": "src", "by": "text"}}},
+    {"expect": {"id": 7, "error": {"type": "invalid_request_error", "code": "invalid_request", "param": "by"}}}
+  ]
+}

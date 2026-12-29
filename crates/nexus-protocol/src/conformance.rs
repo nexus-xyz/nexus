@@ -105,6 +105,9 @@ pub struct Setup {
     /// The projects the person can see.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<Project>,
+    /// The folders of some of `projects`, by project id, for a fake: a real engine has the person's own folders.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_folders: BTreeMap<String, SetupWorkspace>,
     /// The person's cloud machines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub machines: Vec<Machine>,
@@ -207,6 +210,10 @@ pub struct SetupWorkspace {
     /// The folders right inside that have a repository of their own, each like the folder's. Only with no `repository`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repositories: Vec<String>,
+    /// The `origin` of a repository, as GitHub's `owner/name`: the folder's own by the empty path, or one of
+    /// `repositories` by its name. Absent: the repository has no `origin`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub origins: BTreeMap<String, String>,
     /// By path.
     #[serde(default)]
     pub files: BTreeMap<String, SetupFile>,
@@ -223,6 +230,7 @@ impl Default for SetupWorkspace {
         SetupWorkspace {
             repository: true,
             repositories: Vec::new(),
+            origins: BTreeMap::new(),
             files: BTreeMap::new(),
             links: BTreeMap::new(),
             outside: BTreeMap::new(),
@@ -745,6 +753,8 @@ const BUNDLED: &[(&str, &str)] = bundle![
     "workspace/26-watch-git",
     "workspace/27-delete-file",
     "workspace/28-delete-file-owner-only",
+    "workspace/29-project-files",
+    "workspace/30-project-files-owner-only",
 ];
 
 /// Every scenario, from the crate itself. For a server in another repository, whose tests have no checkout of this one.
