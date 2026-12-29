@@ -17,7 +17,7 @@ nexus-desktop-services = { path = "../nexus-desktop-services" }
 nexus-remote = { path = "../nexus-remote" }
 nexus-workbench = { path = "../nexus-workbench", features = ["opencode"] }
 serde_json = { version = "=1.0.157", features = ["preserve_order"] }
-tokio = { version = "=1.53.3", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
+tokio = { version = "=1.55.0", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
 log = { version = "=0.4.35", features = ["std"] }
 
 # The OS inhibitors (src/inhibit/): the calls keepawake 0.6.1 made, without its zbus 5 (RUSTSEC-2026-0724).

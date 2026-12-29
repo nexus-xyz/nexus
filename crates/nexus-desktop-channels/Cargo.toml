@@ -31,7 +31,7 @@ nexus-client-core = { workspace = true }
 nexus-desktop-ui = { path = "../nexus-desktop-ui" }
 # A person's color, the divider's rules and the file types.
 nexus-desktop-values = { path = "../nexus-desktop-values" }
-tokio = { version = "=1.53.3", features = ["sync", "macros"] }
+tokio = { version = "=1.55.0", features = ["sync", "macros"] }
 futures = "=0.3.34"
 web-time = "=1.1.0"
 # A message's time in this computer's time zone (`view/display.rs`).
