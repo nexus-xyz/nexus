@@ -1,10 +1,10 @@
 # A release of the Electron app (apps/desktop-next), from main and by hand. apps/desktop-next/docs/RELEASE.md says how.
 #
-# Four kinds of job, kept apart, as in release.yml:
+# Separate jobs, as in release.yml:
 #   build     packs the app for each system. It runs npm and cargo, so it holds no secret and no identity. The engine is
 #             the one that main compiled and signed (desktop-next-build.yml), or compiled here when there is none.
-#   sign      signs what they made with the secrets of `release`: Apple's, and our updater key. It runs nothing from npm
-#             and has no way to the bucket.
+#   sign-mac  signs and notarizes both Mac apps as soon as they are packed.
+#   sign      signs all systems for the updaters. Neither signing job runs npm or can publish.
 #   open      opens the final files as a person does, and runs a session. It holds nothing either.
 #   publish   a job in release.yml, because the bucket's identity is only given to that file on main. It holds no
 #             signing secret, checks each name, hash and signature, and uploads.
@@ -95,7 +95,8 @@ jobs:
           MOVE_BACK_TO: ${{ inputs.move_back_to }}
         run: node scripts/release/plan.mjs
 
-  build:
+  # Separate matrices let Apple start without waiting for Windows or Linux. Both use the same unsigned build steps.
+  build-mac:
     needs: plan
     if: needs.plan.outputs.kind == 'release'
     name: build (${{ matrix.system }})
@@ -106,23 +107,20 @@ jobs:
           # For Intel, on an Apple chip, which compiles the engine in half the time. Its Node is the Intel one (Rosetta), so npm
           # brings the parts for that chip, as on an Intel Mac. `open` below still opens the app on an Intel Mac.
           - { system: mac-x64, runner: macos-15, target: x86_64-apple-darwin, pack: '--mac dir --x64', node: x64 }
-          - { system: windows-x64, runner: windows-2022, target: x86_64-pc-windows-msvc, pack: "--win ${{ inputs.place == 'installed' && 'dir' || 'nsis' }} --x64" }
-          # An old one: what is built there also runs on older systems.
-          - { system: linux-x64, runner: ubuntu-22.04, target: x86_64-unknown-linux-gnu, pack: "--linux AppImage ${{ inputs.place == 'beside' && 'deb' || '' }} --x64" }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
-    permissions:
+    permissions: &build-permissions
       contents: read
       actions: read # the engine that main already built
       attestations: read # and GitHub's signature on it
-    env:
+    env: &build-env
       NEXUS_BUILD_VERSION: ${{ needs.plan.outputs.version }}
       NEXUS_PLACE: ${{ inputs.place }}
       NEXUS_SIGNING: later
       # As in today's beta (release.yml). Neither is a secret.
       NEXUS_DESKTOP_BETA_BOARD_ORIGIN: ${{ vars.NEXUS_DESKTOP_BETA_BOARD_ORIGIN }}
       NEXUS_DESKTOP_BETA_BOARD_ORG_SHA256: ${{ vars.NEXUS_DESKTOP_BETA_BOARD_ORG_SHA256 }}
-    steps:
+    steps: &build-steps
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ needs.plan.outputs.sha }}
@@ -223,16 +221,32 @@ jobs:
           retention-days: 1
           compression-level: 0
 
-  # The only job with a signing secret. Each step gets only those it names. It has no identity, and runs nothing from npm.
-  sign:
-    needs: [plan, build]
+  build:
+    needs: plan
+    if: needs.plan.outputs.kind == 'release'
+    name: build (${{ matrix.system }})
+    strategy:
+      matrix:
+        include:
+          - { system: windows-x64, runner: windows-2022, target: x86_64-pc-windows-msvc, node: x64, pack: "--win ${{ inputs.place == 'installed' && 'dir' || 'nsis' }} --x64" }
+          # An old one: what is built there also runs on older systems.
+          - { system: linux-x64, runner: ubuntu-22.04, target: x86_64-unknown-linux-gnu, node: x64, pack: "--linux AppImage ${{ inputs.place == 'beside' && 'deb' || '' }} --x64" }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions: *build-permissions
+    env: *build-env
+    steps: *build-steps
+
+  sign-mac:
+    needs: [plan, build-mac]
     runs-on: macos-26
     timeout-minutes: 90
     environment: release
     permissions:
       contents: read
+    outputs:
+      artifact: ${{ steps.mac.outputs.artifact-id }}
     env:
-      CHANNEL: ${{ inputs.channel }}
       PLACE: ${{ inputs.place }}
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
@@ -242,11 +256,11 @@ jobs:
           persist-credentials: false
       - name: Set the paths
         run: |
-          { echo "OUT=$RUNNER_TEMP/out"; echo "KEYCHAIN=$RUNNER_TEMP/release.keychain-db"; echo "KEYS=$RUNNER_TEMP/keys"; } >> "$GITHUB_ENV"
+          { echo "OUT=$RUNNER_TEMP/out"; echo "KEYCHAIN=$RUNNER_TEMP/release.keychain-db"; } >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/out"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: unsigned-next-*
+          pattern: unsigned-next-mac-*
           path: ${{ runner.temp }}/unsigned
           merge-multiple: true
       # The app has copies of the lists that today's app has: the same keys sign the updates of both.
@@ -310,8 +324,58 @@ jobs:
             cp "$OUT"/*-macos-"$arch".{dmg,zip} "$RUNNER_TEMP/look-$arch/"
             apps/desktop-next/scripts/release/verify-mac.sh "$RUNNER_TEMP/look-$arch" "$IDENTITY"
           done
+      - name: Remove the keychain and Apple credentials
+        if: always()
+        run: |
+          security delete-keychain "$KEYCHAIN" 2> /dev/null || true
+          rm -f "${RUNNER_TEMP:?}/certificate.p12" "${RUNNER_TEMP:?}/notary.p8"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: mac
+        with:
+          name: signed-next-mac
+          path: ${{ runner.temp }}/out/*
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  sign:
+    needs: [plan, sign-mac, build]
+    runs-on: macos-26
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+    env:
+      CHANNEL: ${{ inputs.channel }}
+      PLACE: ${{ inputs.place }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - name: Set the paths
+        run: |
+          { echo "OUT=$RUNNER_TEMP/out"; echo "KEYS=$RUNNER_TEMP/keys"; } >> "$GITHUB_ENV"
+      # Take exactly the artifact that passed Apple's checks. Never extract unsigned files over it.
+      - parallel:
+          - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+            with:
+              artifact-ids: ${{ needs.sign-mac.outputs.artifact || 'missing' }}
+              path: ${{ runner.temp }}/out
+          - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+            with:
+              pattern: unsigned-next-{windows,linux}-x64
+              path: ${{ runner.temp }}/unsigned
+              merge-multiple: true
       - name: The files that Apple does not sign
-        run: find "$RUNNER_TEMP/unsigned" -type f ! -name '*.tar' -exec mv {} "$OUT/" \;
+        run: |
+          for file in "$RUNNER_TEMP"/unsigned/*; do
+            case "$file" in
+              *.exe|*.AppImage|*.deb|*.tar.xz) mv "$file" "$OUT/" ;;
+              *) echo "::error::Unexpected unsigned file: $file"; exit 1 ;;
+            esac
+          done
       # The same program, by the same hash, as in release.yml.
       - name: Install minisign
         env:
@@ -369,11 +433,9 @@ jobs:
           if-no-files-found: error
           retention-days: 3
           compression-level: 0
-      - name: Remove the keychain and the keys
+      - name: Remove the updater key
         if: always()
-        run: |
-          security delete-keychain "$KEYCHAIN" 2> /dev/null || true
-          rm -f "${KEYS:?}/updater.key" "${KEYS:?}/password" "${RUNNER_TEMP:?}/certificate.p12" "${RUNNER_TEMP:?}/notary.p8"
+        run: rm -f "${KEYS:?}/updater.key" "${KEYS:?}/password"
 
   # The final files, as a person gets them.
   open:
