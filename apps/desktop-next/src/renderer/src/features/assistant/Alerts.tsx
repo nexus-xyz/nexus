@@ -4,7 +4,8 @@ import { useScopeEpoch } from '@/models/scope'
 import { call } from '@/services/platform'
 import { Select, Switch } from '@/ui'
 import type { Cadence, Watch, WatchChange } from '@shared/nexus-agent/settings'
-import { useWatches } from './parts'
+import { hourOf } from '@shared/nexus-agent/words'
+import { useLook, useWatches } from './parts'
 import { alertLine, CADENCE, firedText, targetName, whenText } from './words'
 
 const at = (time: string) => new Date(time).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
@@ -23,6 +24,20 @@ export function Alerts({ open }: { open(id: string): void }) {
         </Row>
       ))}
       {view.watches.length === 0 && <Row label="No alerts" />}
+    </Section>
+  )
+}
+
+/** On since the person said yes in a session. There is nothing to show before that, and it is asked for there. */
+export function MorningLook() {
+  const on = useLook().data?.on
+  const { save, status, busy } = useSave(['nexus', 'look'])
+  if (!on) return null
+  return (
+    <Section title="Suggestions" action={status}>
+      <Row label="Look for work every weekday morning" hint={`At ${hourOf(on.at)}. Nexus only suggests, and you decide what starts.`}>
+        <Switch label="Look for work every weekday morning" disabled={busy} checked onCheckedChange={() => void save(() => call('nexus.stopLook', { id: on.id }))} />
+      </Row>
     </Section>
   )
 }

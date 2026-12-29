@@ -1,11 +1,10 @@
 import * as D from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
-import { type ComponentProps, type ReactNode, useRef } from 'react'
+import { type ReactNode, useRef } from 'react'
 import { cn } from '@/lib/cn'
 import { stayWhereTheyAre } from './afterClose'
 import { Button, IconButton } from './Button'
 import { Comes } from './Comes'
-import { InDialog } from './cover'
 import { useLeave } from './motion'
 import { usePortalContainer } from './portal'
 
@@ -28,13 +27,6 @@ function Shade({ quick }: { quick?: boolean }) {
     </D.Overlay>
   )
 }
-
-/** A menu in it knows that the page is blocked (cover.ts). */
-const Content = (props: ComponentProps<typeof D.Content>) => (
-  <InDialog.Provider value>
-    <D.Content {...props} />
-  </InDialog.Provider>
-)
 
 interface ModalProps {
   open: boolean
@@ -62,7 +54,7 @@ export function Dialog({ open, onOpenChange, title, mark, description, children,
     <D.Root open={open} onOpenChange={onOpenChange}>
       <D.Portal container={container}>
         <Shade />
-        <Content
+        <D.Content
           onCloseAutoFocus={stayWhereTheyAre}
           onEscapeKeyDown={onEscape}
           data-rises
@@ -93,7 +85,7 @@ export function Dialog({ open, onOpenChange, title, mark, description, children,
             </div>
           )}
           <Leaves />
-        </Content>
+        </D.Content>
       </D.Portal>
     </D.Root>
   )
@@ -114,11 +106,11 @@ export function Modal({ title, onClose, children, className }: { title: string; 
     <D.Root open onOpenChange={(open) => !open && onClose()}>
       <D.Portal container={container}>
         <Shade quick />
-        <Content onCloseAutoFocus={stayWhereTheyAre} aria-describedby={undefined} onOpenAutoFocus={focusOwn} className={cn('animate-quick fixed left-1/2 z-50 flex -translate-x-1/2 flex-col overflow-hidden rounded-lg bg-menu floats shadow-pop ring-1 ring-ring-menu outline-none', className)}>
+        <D.Content onCloseAutoFocus={stayWhereTheyAre} aria-describedby={undefined} onOpenAutoFocus={focusOwn} className={cn('animate-quick fixed left-1/2 z-50 flex -translate-x-1/2 flex-col overflow-hidden rounded-lg bg-menu floats shadow-pop ring-1 ring-ring-menu outline-none', className)}>
           <D.Title className="sr-only">{title}</D.Title>
           <Comes>{children}</Comes>
           <Leaves quick />
-        </Content>
+        </D.Content>
       </D.Portal>
     </D.Root>
   )
@@ -131,7 +123,7 @@ export function Sheet({ open, onOpenChange, title, mark, description, children, 
     <D.Root open={open} onOpenChange={onOpenChange}>
       <D.Portal container={container}>
         <Shade />
-        <Content onCloseAutoFocus={stayWhereTheyAre} className={cn('animate-sheet fixed top-2 right-2 bottom-2 z-50 flex w-[min(420px,calc(100vw-32px))] flex-col rounded-lg bg-menu floats shadow-pop ring-1 ring-ring-menu outline-none', className)}>
+        <D.Content onCloseAutoFocus={stayWhereTheyAre} className={cn('animate-sheet fixed top-2 right-2 bottom-2 z-50 flex w-[min(420px,calc(100vw-32px))] flex-col rounded-lg bg-menu floats shadow-pop ring-1 ring-ring-menu outline-none', className)}>
           <div className="flex h-head shrink-0 items-center gap-2 border-b border-border pr-2 pl-4">
             {mark}
             <D.Title className="min-w-0 flex-1 truncate text-base font-semibold text-foreground">{title}</D.Title>
@@ -143,7 +135,7 @@ export function Sheet({ open, onOpenChange, title, mark, description, children, 
           <div className="scroll-y min-h-0 flex-1 p-4"><Comes>{children}</Comes></div>
           {footer && <div className="flex justify-end gap-2 border-t border-border p-3">{footer}</div>}
           <Leaves sheet />
-        </Content>
+        </D.Content>
       </D.Portal>
     </D.Root>
   )

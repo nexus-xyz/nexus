@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::codex_computer_use;
-use crate::driver::{Background, InputOrigin, Out, Protocol, QueuedTurn, Say, Start, cap};
+use crate::driver::{Background, InputOrigin, Out, PastPlan, Protocol, QueuedTurn, Say, Start, cap};
 use crate::event::{Effort, Image, PermissionMode, PermissionSuggestion, TaskDetail, TaskStatus, Usage, WbEvent};
 use crate::harness::Harness;
 use crate::harness::codex::{collaboration_mode, policy, reviewer, sandbox_policy};
@@ -1028,6 +1028,7 @@ impl Driver {
                 weekly_resets: None,
                 refused: true,
                 resets_at: self.limit_resets,
+                past_plan: None,
             });
         }
         out.push(Out::Result {
@@ -1068,6 +1069,14 @@ impl Driver {
             .filter(|(_, used, _)| *used >= 100.0)
             .filter_map(|(.., resets)| *resets)
             .max();
+        // Past a used-up window Codex takes the person's credits without a question. It reports the window and the
+        // credits after each call, so the next call is the first one paid.
+        let credits = |field: &str| limits.pointer(&format!("/credits/{field}")).and_then(Value::as_bool) == Some(true);
+        let used_up = windows.iter().any(|(_, used, _)| *used >= 100.0);
+        let past_plan = (used_up && (credits("hasCredits") || credits("unlimited"))).then_some(PastPlan {
+            used_up,
+            resets_at: self.limit_resets,
+        });
         vec![Out::RateLimit {
             session: used(300),
             weekly: used(10_080),
@@ -1075,6 +1084,7 @@ impl Driver {
             weekly_resets: resets(10_080),
             refused: false,
             resets_at: None,
+            past_plan,
         }]
     }
 
@@ -2918,6 +2928,31 @@ mod tests {
     }
 
     #[test]
+    fn a_used_up_window_with_credits_is_past_the_plan() {
+        let mut c = codex(false);
+        let mut past = |used: f64, credits: Value| {
+            let update = json!({"method":"account/rateLimits/updated","params":{"rateLimits":{
+                "primary":{"usedPercent":used,"windowDurationMins":300,"resetsAt":10}, "credits": credits}}});
+            match lines(&mut c, &[update]).as_slice() {
+                [Out::RateLimit { past_plan, .. }] => past_plan.map(|past| past.resets_at),
+                other => panic!("{other:?}"),
+            }
+        };
+        let some = json!({"hasCredits": true, "unlimited": false, "balance": "12"});
+        assert_eq!(past(100.0, some.clone()), Some(Some(10_000)));
+        assert_eq!(
+            past(100.0, json!({"hasCredits": false, "unlimited": true})),
+            Some(Some(10_000))
+        );
+        assert_eq!(past(99.0, some), None);
+        assert_eq!(
+            past(100.0, json!({"hasCredits": false, "unlimited": false, "balance": "0"})),
+            None
+        );
+        assert_eq!(past(100.0, Value::Null), None);
+    }
+
+    #[test]
     fn a_turn_the_plan_refused_says_when_its_limit_resets() {
         let mut c = codex(false);
         running(&mut c);
@@ -2935,7 +2970,8 @@ mod tests {
                 session_resets: Some(1_792_605_600_000),
                 weekly_resets: Some(1_793_000_000_000),
                 refused: false,
-                resets_at: None
+                resets_at: None,
+                past_plan: None,
             }]
         );
         let out = lines(

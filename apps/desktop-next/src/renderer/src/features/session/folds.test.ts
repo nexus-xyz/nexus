@@ -33,6 +33,19 @@ describe('work folds', () => {
     expect(drawn([tool('Task')])).toEqual(['Task'])
   })
 
+  it('says the services by name, with their logos, and counts the other tools', () => {
+    const head = (...names: string[]) => {
+      const [item] = fold(names.map((name) => tool(name)), none, none, false)
+      return item?.kind === 'head' ? [item.label, item.marks?.split('\n')] : undefined
+    }
+    const [linear, slack, github, notes] = ['mcp__linear__list_issues', 'mcp__claude_ai_Slack__slack_read_channel', 'mcp__github__get_file', 'mcp__notes__search']
+    expect(head(linear, linear, linear)).toEqual(['Used Linear 3 times', ['Linear']])
+    expect(head('Read', linear, 'Bash')).toEqual(['Explored a file, used Linear, ran a command', ['Linear']])
+    expect(head(linear, slack, linear, 'load_skill')).toEqual(['Used Linear and Slack, used another tool', ['Linear', 'Slack']])
+    expect(head(linear, slack, github, notes)).toEqual(['Used Linear, Slack and 2 more', ['Linear', 'Slack', 'GitHub']])
+    expect(head('load_skill', 'web_search')).toEqual(['Used 2 tools', undefined])
+  })
+
   it('shows forty steps of a long card', () => {
     const rows = Array.from({ length: 45 }, () => tool('Read'))
     const card = `card:${rows[0]!.key}`

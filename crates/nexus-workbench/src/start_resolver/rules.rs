@@ -160,6 +160,8 @@ pub struct Paying<'a> {
     pub signed_out: bool,
     /// The organization lets sessions run on a person's own plan.
     pub plans_allowed: bool,
+    /// Nobody said yet if it does. The plan is then no wrong guess: the launch asks, and a refusal costs nothing.
+    pub plans_unheard: bool,
     /// Gateway's answer to `GET /v1/agents/access`.
     pub access: Option<&'a Value>,
     /// The person's pick for the agent.
@@ -168,7 +170,7 @@ pub struct Paying<'a> {
     pub any_agent: bool,
     /// The start makes a cloud machine.
     pub on_cloud: bool,
-    /// This computer is signed in to a plan of the agent's.
+    /// The person has a plan of the agent's that the start can run on.
     pub has_plan: bool,
 }
 
@@ -180,6 +182,13 @@ pub fn usual_payer(agent: SessionAgent, paying: &Paying) -> (Via, StartSource) {
     }
     if agent == SessionAgent::Nexus {
         return (Via::Nexus, Default);
+    }
+    if paying.plans_unheard {
+        match paying.picked {
+            Some(Via::Subscription) => return (Via::Subscription, Person),
+            None if paying.has_plan => return (Via::Subscription, Default),
+            _ => {}
+        }
     }
     // The agent signs in on the machine itself, so its plan is the default only when the person has one.
     if paying.on_cloud && paying.picked.is_none() && cloud_agent(agent).device_sign_in() {
@@ -193,8 +202,23 @@ pub fn usual_payer(agent: SessionAgent, paying: &Paying) -> (Via, StartSource) {
     match paying.picked {
         Some(Via::Subscription) if !paying.plans_allowed => (Via::Nexus, Policy),
         Some(via) => (via, Person),
-        None => gateways_route(paying.access.filter(|_| paying.plans_allowed), agent),
+        None => match gateways_route(paying.access.filter(|_| paying.plans_allowed), agent) {
+            // Nobody chose to pay for it, and the person has a plan that can.
+            (Via::Nexus, Default) if paying.plans_allowed && paying.has_plan && plan_runs(paying.access, agent) => {
+                (Via::Subscription, Default)
+            }
+            route => route,
+        },
     }
+}
+
+/// Whether Gateway lets `agent` run on a plan. Without its answer, nothing speaks against it.
+fn plan_runs(access: Option<&Value>, agent: SessionAgent) -> bool {
+    agent.coding().is_some_and(|coding| {
+        let entry = nexus_client::agent_setup::agent_entry(access, coding);
+        nexus_client::agent_setup::route_of(&entry, Route::Subscription)
+            .is_none_or(|route| route["available"] != Value::Bool(false))
+    })
 }
 
 /// The route when the person picked none. Without Gateway's answer (`access`) it is the organization's. Else the one
