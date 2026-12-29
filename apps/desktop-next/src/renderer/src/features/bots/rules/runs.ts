@@ -67,7 +67,9 @@ function waitsFor(reason: RunReason | undefined): Note | undefined {
     case 'plan_used_up':
       return { trouble: false, title: `Your Claude plan is used up${reason.until === undefined ? '' : ` until ${clockAt(reason.until)}`}`, detail: 'The run starts then. To start it now, change billing.', act: 'switch-account' }
     case 'no_plan':
-      return { trouble: false, title: 'Connect your Claude plan to start this', detail: 'Or change billing under the message box.', act: 'connect' }
+      return { trouble: false, title: 'Waiting for your Claude plan', detail: 'Connect it and keep the desktop app open, or change billing.', act: 'connect' }
+    case 'plan_unsupported':
+      return { trouble: false, title: 'No plan can run this agent in the cloud', detail: 'Pick another agent, or who pays.', act: 'switch-account' }
     case 'waiting_for_computer':
       return { trouble: false, title: 'Waiting for your computer' }
   }

@@ -181,6 +181,13 @@ person() {
   # Beyond the wait for the change: the agent, the terminal and the pushes end their work.
   ended "$dir" $((seconds + grace * 2 + 240)) || { bad="$bad $1"; say "the session ($1) did not go well"; }
 }
+# engine_log: how the host started since the machine's last boot, by the clock that the checks print as `up`. A host that
+# ends and starts again shows here. Nobody is signed in here, and long numbers and addresses are cut out anyway.
+engine_log() {
+  say "the host's log since the boot:"
+  run_on "$machine" 'sudo -n journalctl -b -o short-monotonic --no-pager _UID="$(id -u)" | grep -E "nexus-host| sh\[[0-9]+\]: |systemd\[[0-9]+\]: (Queued|Reached target (basic|default)|Startup|Reload)" \
+    | sed -E "s/([0-9]{1,3}\.){3}[0-9]{1,3}|[0-9a-f]{12,}/*/g" | grep -vE "Could not reach Nexus|Gateway is unreachable" | cut -c1-400 | head -n 120' 60 >&2 || say "it could not be read"
+}
 # beside NAME ARGUMENTS SECONDS FAILURE: runs cloud-image-check-NAME.py on the machine, with the session's helpers, the
 # stand-in and waits.py beside it. $sign_in, when set, goes along as `sign-in`, and $program as itself.
 sign_in=""
@@ -200,7 +207,8 @@ beside() {
   dir="$(sed -n 1p "$auth.dir")"
   rm -f "$auth.dir"
   case "$dir" in /*/.nexus-image-check) ;; *) fail "the check did not say where it writes" ;; esac
-  ended "$dir" "$3" || fail "$4"
+  # What the host said tells why, and the machine is gone after this.
+  ended "$dir" "$3" || { engine_log; fail "$4"; }
 }
 
 # early new|again: a session that starts while the setup script runs, and after a sleep the same one again. The program
@@ -252,13 +260,6 @@ cat /proc/sys/kernel/random/boot_id
 # What a layer over a clone needs.
 echo "kernel $(uname -r), $(mount --version), overlay: $(grep -c overlay /proc/filesystems)"
 LOOK' 60 >&2 || true
-}
-# engine_log: how the host started since the machine's last boot, by the clock that the checks print as `up`. A host that
-# ends and starts again shows here. Nobody is signed in here, and long numbers and addresses are cut out anyway.
-engine_log() {
-  say "the host's log since the boot:"
-  run_on "$machine" 'sudo -n journalctl -b -o short-monotonic --no-pager _UID="$(id -u)" | grep -E "nexus-host| sh\[[0-9]+\]: |systemd\[[0-9]+\]: (Queued|Reached target (basic|default)|Startup|Reload)" \
-    | sed -E "s/([0-9]{1,3}\.){3}[0-9]{1,3}|[0-9a-f]{12,}/*/g" | cut -c1-240 | head -n 60' 60 >&2 || say "it could not be read"
 }
 wake=0
 while [ "$wake" -lt "$wakes" ]; do
