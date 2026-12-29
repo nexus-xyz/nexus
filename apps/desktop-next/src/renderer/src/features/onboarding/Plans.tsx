@@ -73,16 +73,16 @@ export function Plans() {
             <p className="rounded-md px-4 py-3 text-sm text-pretty text-muted-foreground bg-sunk shadow-sunk">Your organization doesn&apos;t allow personal subscriptions, so it pays for your agents.</p>
           ) : (
             up && (
-              <ul aria-label="Your subscriptions" className="scroll-y max-h-[max(9rem,min(24rem,calc(100vh-32rem)))] divide-y divide-border rounded-md bg-sunk px-4 shadow-sunk">
+              <ul aria-label="Your subscriptions" className="scroll-y max-h-[max(9rem,min(24rem,calc(100vh-25rem)))] divide-y divide-border rounded-md bg-sunk px-4 shadow-sunk">
                 {makers ? makers.map((maker) => <PlanRow key={maker.agent} maker={maker} connects={connects} locked={maker.forbidden} />) : WAITING.map((one) => <PlanWaiting key={one} />)}
               </ul>
             )
           )}
-          {allowed && under && !connects.agent && <p className="-mt-1 px-1 text-sm text-pretty text-muted-foreground">{under}</p>}
+          {allowed && under && !connects.agent && <p className="-mt-2 text-sm text-pretty text-muted-foreground">{under}</p>}
         </>
       }
     >
-      {signedIn && !ownCloud && makers?.every(({ onlyHere }) => !onlyHere) ? 'Use the plans you already pay for, on this computer and in the cloud.' : 'Use the plans you already pay for, on this computer.'}
+      {signedIn && !ownCloud && makers?.every(({ onlyHere }) => !onlyHere) ? 'Use the plans you already pay for, here and in the cloud.' : 'Use the plans you already pay for, on this computer.'}
     </StepFrame>
   )
 }

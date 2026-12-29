@@ -142,3 +142,5 @@ export function foldedRange(index: PageIndex, a: number, b: number): [number, nu
   while (end > start && index.folded[end - 1] === ' ') end--
   return [start, end]
 }
+
+export { INDEX_FORMAT, indexFromBytes, indexToBytes } from './indexBytes'

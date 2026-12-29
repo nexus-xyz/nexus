@@ -1,8 +1,9 @@
+import { Plus } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import { cn } from '@/lib/cn'
 import { startOn } from '@/models/agents'
 import type { PlanAccount, PlanMaker } from '@/models/plans'
-import { Button, Collapse, Skeleton } from '@/ui'
+import { Button, Collapse, IconButton, Skeleton } from '@/ui'
 import { LimitsWaiting } from '@/ui/Meter'
 import { About, Accounts, AddAccount, CloudToo, type Manages, MarkTile, Yes } from './Accounts'
 import { ConnectingPlan } from './ConnectingPlan'
@@ -53,13 +54,14 @@ export function PlanRow({ maker, connects, locked, cloudToo, manage }: { maker: 
               <span className="truncate">{plan}</span>
               {connected && !several && <Yes />}
             </div>
-            <div className="mt-0.5 truncate text-hint text-muted-foreground">{about(maker)}</div>
+            <div className="mt-0.5 text-hint text-muted-foreground max-sm:wrap-anywhere sm:truncate">{about(maker)}</div>
             {problem && !missing && <div className="mt-0.5 text-hint text-warning">{problem}</div>}
             {cloudToo && can && !connected && !maker.onlyHere && <CloudToo plan={plan} />}
             {only && !several && <About words={[only.off && !isHere(only) && !only.ended && 'Not available in the cloud right now']} ended={endedWords(maker, only)} />}
           </div>
           {can && !several && next?.kind === 'connect' && connect(only, plan)}
-          {more && <AddAccount plan={plan} add={() => connects.connect(maker)} />}
+          {/* Its words would take the room of the plan's name. */}
+          {more && <IconButton icon={Plus} label={`Add ${plan} account`} onClick={() => connects.connect(maker)} />}
           {next?.kind === 'install' && <InstallStep name={name} command={next.command} />}
         </div>
       )}

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, Clock, Lock, TriangleAlert } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
 import type { Bot, Run } from '@shared/rest/bots'
 import { OpensDown } from '@/features/composer'
 import { LANE, Said, StoredRows } from '@/features/session'
@@ -16,13 +17,16 @@ import { useLate } from '@/ui/Loaded'
 import { StartHead } from '@/ui/StartHead'
 import { BotMark } from '../Facet'
 import { canChange } from '../rules/bots'
+import { asksForJob, waitsForTrigger } from '../rules/hello'
 import { type Act, closedLine, type Line, live, type Note, refuses, sessionOf, type Standing, stand } from '../rules/runs'
 import { rowsOf, stoppedIn } from '../rules/steps'
 import { aloneLine, firstLine, isQuiet, itemsOf, quietLine, workersOf } from '../rules/turns'
 import { NEWEST, sendTo, type Steps, takeBack, useChat, useSteps } from './chatRuns'
 import { Composer } from './Composer'
+import { Hello, NoTrigger } from './Hello'
 import { useModelMarks } from './marks'
 import { useGauge, usePays } from './pay'
+import { triggersQuery } from './triggers'
 import { EventRow, Faint, Fold, WorkerCard } from './Turns'
 
 /** The bot's one chat: each message or trigger, and what the run it started did. */
@@ -37,6 +41,13 @@ export function Chat({ bot }: { bot: Bot }) {
   const shown = stands.filter(({ place }) => place === 'chat').reverse()
   // Until it is known where the box belongs it is not seen, unless that takes long.
   const late = useLate(!!runs)
+  const admin = useAdmin()
+  // A new bot speaks at once: there is nothing to wait for before its greeting.
+  const asks = asksForJob(bot)
+  const ready = !!runs || asks
+  const mine = canChange(bot, admin)
+  const triggers = useQuery({ ...triggersQuery(bot.id), enabled: mine && !!bot.greeting && !asks }).data
+  const waits = waitsForTrigger(bot, shown.map(({ run }) => run), triggers)
   if (!runs && error)
     return (
       <div className="flex min-h-0 flex-1 items-center justify-center">
@@ -44,25 +55,27 @@ export function Chat({ bot }: { bot: Bot }) {
       </div>
     )
   // The first look is that of a new session. The first message takes the box to the foot.
-  const first = !!runs && !shown.length
+  const first = !!runs && !shown.length && !bot.greeting
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {first ? (
         <StartHead mark={<BotMark bot={bot} size={40} className="text-foreground" />} name={bot.name} line={bot.job || 'Message it, or wait for a trigger.'} />
       ) : (
-        <Loaded ready={!!runs} placeholder={<Opening />} className="flex min-h-0 flex-1 flex-col">
+        <Loaded ready={ready} placeholder={<Opening />} className="flex min-h-0 flex-1 flex-col">
           <Runs>
+            {bot.greeting && <Hello bot={bot} examples={asks && mine && !shown.length} />}
             {itemsOf(shown.map(({ run }) => run)).map((item, n) => {
               const view = (run: Run, first: boolean) => (
-                <RunView key={run.id} bot={bot} run={run} line={shown.find((one) => one.run === run)!.line} runs={runs!} first={first} chat={chat} steps={steps.get(run.id)} all={steps} show={() => setAsked((all) => new Set(all).add(run.id))} />
+                <RunView key={run.id} bot={bot} run={run} line={shown.find((one) => one.run === run)!.line} runs={runs!} first={first} chat={chat} steps={steps.get(run.id)} all={steps} show={() => setAsked((all) => new Set(all).add(run.id))} noTrigger={run.id === waits} />
               )
-              return item.kind === 'run' ? view(item.run, n === 0) : <Fold key={item.key} runs={item.runs} title={item.title} source={item.source} first={n === 0}>{item.runs.map((run) => view(run, false))}</Fold>
+              const top = n === 0 && !bot.greeting
+              return item.kind === 'run' ? view(item.run, top) : <Fold key={item.key} runs={item.runs} title={item.title} source={item.source} first={top}>{item.runs.map((run) => view(run, false))}</Fold>
             })}
           </Runs>
         </Loaded>
       )}
       <OpensDown when={first}>
-        <div className={cn('flex shrink-0 flex-col', !runs && !late && 'opacity-0')}>
+        <div className={cn('flex shrink-0 flex-col', !ready && !late && 'opacity-0')}>
           <Composer bot={bot} chat={chat} runs={runs ?? []} queued={stands.filter(({ place }) => place === 'queue').map(({ run }) => run).reverse()} steps={steps} />
         </div>
       </OpensDown>
@@ -123,7 +136,7 @@ function Runs({ children }: { children: React.ReactNode }) {
 
 const NO_ROWS: readonly Row[] = []
 
-function RunView({ bot, run, runs, line, chat, steps, all, first, show }: Pick<Standing, 'line'> & { bot: Bot; run: Run; runs: readonly Run[]; chat: string | undefined; steps: ReturnType<Steps['get']>; all: Steps; first: boolean; show(): void }) {
+function RunView({ bot, run, runs, line, chat, steps, all, first, noTrigger, show }: Pick<Standing, 'line'> & { noTrigger: boolean; bot: Bot; run: Run; runs: readonly Run[]; chat: string | undefined; steps: ReturnType<Steps['get']>; all: Steps; first: boolean; show(): void }) {
   const { orgName } = useAccess()
   const [asked, setAsked] = useState(false)
   const log = steps?.log
@@ -192,6 +205,7 @@ function RunView({ bot, run, runs, line, chat, steps, all, first, show }: Pick<S
           </div>
         )}
       </div>
+      {noTrigger && <NoTrigger bot={bot} />}
       <Workers run={run} runs={runs} steps={all} />
       {mark && (
         <div className="pt-3.5">

@@ -138,7 +138,7 @@ export default {
   'POST /v1/bots': (request) => {
     const s = read(request, 'POST /v1/bots')
     keyed(request)
-    const body = only(request.body, 'name', 'job', 'avatar', 'ownerKind', 'runsOn', 'projects', 'audience', 'trust', ...CHOICE)
+    const body = only(request.body, 'name', 'job', 'greeting', 'avatar', 'ownerKind', 'runsOn', 'projects', 'audience', 'trust', ...CHOICE)
     if (body.ownerKind === 'company' && !admin(request.world)) throw new Refused(403, 'forbidden', 'Only an admin can make a company bot.')
     if (body.ownerKind === 'company' && body.pays === 'plan') throw new Refused(400, 'company_bot_pays_budget', "A company bot can't use a personal plan.")
     fits(body)
@@ -164,7 +164,7 @@ export default {
   'GET /v1/bots/:bot': (request) => theBot(read(request, 'GET /v1/bots/:bot'), request.params.bot),
   'PATCH /v1/bots/:bot': (request) => {
     const bot = mine(request, read(request, 'PATCH /v1/bots/:bot'))
-    const next = { ...bot, ...only(request.body, 'name', 'job', 'projects', 'trust', ...CHOICE) }
+    const next = { ...bot, ...only(request.body, 'name', 'job', 'projects', 'audience', 'trust', ...CHOICE) }
     if (next.ownerKind === 'company' && next.pays === 'plan') throw new Refused(400, 'company_bot_pays_budget', "A company bot can't use a personal plan.")
     fits(next)
     return Object.assign(bot, next)
