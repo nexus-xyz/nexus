@@ -6,9 +6,9 @@ signed in: standin.py (cloud-image-check-standin.py) plays Nexus and GitHub on t
 Once boat changed what is mounted at the home folder (at most SECONDS), the host starts as on a new machine whose
 Nexus lets the agent start early. The setup script (LOOK) says what its user can use of the machine. In the middle of it
 an agent commits and pushes, and then the host is killed: the script must run once more, with the repository as it was
-at first, and end well. SIGN_IN is the program that the preparation over SSH runs for a sign-in (nexus-cloud's
-`BOT_ENV`): asked twice a second with a made-up one, it must write nothing before the script ended. Exit 0 when all of
-that is so.
+at first, and end well. Nexus is away for the first seconds of the next host. SIGN_IN is the program that the
+preparation over SSH runs for a sign-in (nexus-cloud's `BOT_ENV`): asked twice a second with a made-up one, it must
+write nothing before the script ended. Exit 0 when all of that is so.
 
 With `at-once` nothing waits for that change, as on a person's new machine: the script and the agent start on the first
 home folder, and the script goes on until the folder changed. It looks once more then, and the agent commits and pushes
@@ -356,13 +356,20 @@ def cut_off(now, words, sign_in):
     check(setup()["setupRuns"] is True and sign_in.taken is None, f"the script still runs and the sign-in waits (asked {sign_in.asked} times)")
 
     process = session.host_process()
+    # As after a wake: the host is there before it can reach Nexus.
+    good, said = shell("systemctl", "--user", "stop", session.STAND_IN)
+    check(good, f"Nexus is away while the host starts {said}")
     shell("systemctl", "--user", "kill", "-s", "SIGKILL", "nexus-host.service")
     say("the host was killed in the middle of the script")
     back = wait_for("the next host", 60, lambda: session.host_process() not in ("0", "", process) and App())
     check(back, "the host is back")
     # For a moment the new host has not looked at its setup yet, and says that there is none.
     wait_for("its setup", 5, lambda: setup()["state"] != "idle")
-    check(setup()["setupRuns"] is True, "the script runs behind the session again")
+    time.sleep(5)
+    check(setup()["setupRuns"] is True, "the setup waits for Nexus")
+    good, said = shell("systemctl", "--user", "start", session.STAND_IN)
+    check(good, f"Nexus is back {said}")
+    check(wait_for("the second run", 60, lambda: note("look-2")) and setup()["setupRuns"] is True, "the script runs behind the session again")
     wait_for("its row", 10, lambda: rows(thread)[-1:] == ["running"])
     check(rows(thread)[-1:] == ["running"], f"the session shows that the setup runs again ({rows(thread)})")
     looked(2, ["first"])

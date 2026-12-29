@@ -1047,6 +1047,7 @@ pub fn project_setup(
         end: END_SETUP_USER,
         early,
         began: None,
+        begins: None,
     };
     end_earlier_run(name)?;
     run_setup(dest, others, home, path, &run, secrets, progress, report)
@@ -1095,6 +1096,7 @@ pub(crate) fn run_project_setup(
         end: END_SETUP_USER,
         early: None,
         began: None,
+        begins: None,
     };
     run_setup(
         dest,
@@ -1126,6 +1128,7 @@ pub(crate) fn run_project_setup_with(
         end: END_SETUP_USER,
         early: None,
         began: None,
+        begins: None,
     };
     let result = run_setup(dest, &[], home, path, &run, secrets, &|_| {}, &mut report);
     (result, report.failure)
@@ -1149,6 +1152,7 @@ pub(crate) fn run_project_setup_as_user(
         end: END_SETUP_USER,
         early: None,
         began: None,
+        begins: None,
     };
     let mut report = RunReport::default();
     if let Err(why) = end_earlier_run(run.name) {
@@ -1176,6 +1180,7 @@ pub(crate) fn run_project_setup_early(
         end,
         early: Some(early),
         began: None,
+        begins: None,
     };
     let mut report = RunReport::default();
     let none = Secrets::default();
@@ -1202,6 +1207,7 @@ pub(crate) fn run_project_setup_ending(
         end,
         early: None,
         began: None,
+        begins: None,
     };
     let mut report = RunReport::default();
     let secrets = Secrets::default();
@@ -1282,7 +1288,8 @@ pub(crate) fn setup_cut_off(dest: &Path, home: &Path) -> bool {
 
 /// Runs the script of a setup that was cut off beside the agent again, with the repositories as they were when it
 /// `began`. The clones are the agent's meanwhile: the run gets copies, or None: it did not start, as this
-/// machine cannot keep it apart now. Call it after [`setup_cut_off`].
+/// machine cannot keep it apart now, or `begins`, asked right before the script begins, said no. Call it after
+/// [`setup_cut_off`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn setup_again(
     dest: &Path,
@@ -1292,6 +1299,7 @@ pub(crate) fn setup_again(
     path: &str,
     secrets: &Secrets,
     began: &[Began],
+    begins: &dyn Fn() -> bool,
     report: &mut RunReport,
 ) -> Option<Result<(), String>> {
     let run = Run {
@@ -1302,6 +1310,7 @@ pub(crate) fn setup_again(
         end: END_SETUP_USER,
         early: None,
         began: Some(began),
+        begins: Some(begins),
     };
     let ran = run_setup(dest, others, home, path, &run, secrets, &|_| {}, report);
     (!report.not_apart).then_some(ran)
@@ -1328,6 +1337,8 @@ struct Run<'a> {
     /// What a run that was cut off began with, one for each repository. An agent works in the clones: this run
     /// goes apart from it or not at all.
     began: Option<&'a [Began]>,
+    /// Asked once all is ready, right before the script begins: false, and it does not.
+    begins: Option<&'a dyn Fn() -> bool>,
 }
 
 /// Runs the script at `dest`'s [`SAVED_SETUP`] in the project's folder ([`project_folder`]); as its own OS user when
@@ -1352,6 +1363,7 @@ fn run_setup(
         end,
         early: _,
         began,
+        begins,
     } = *run;
     let script = dest.join(SAVED_SETUP);
     if !executable(&script) {
@@ -1468,6 +1480,10 @@ fn run_setup(
             }
             return Err(format!("{why}. Its output is in ~/{SETUP_LOG}."));
         }
+    }
+    if begins.is_some_and(|begins| !begins()) {
+        report.not_apart = true;
+        return Err(format!("{name} could not run: that it began could not be saved."));
     }
     let mut ended = Ok(());
     let ran = if separate {

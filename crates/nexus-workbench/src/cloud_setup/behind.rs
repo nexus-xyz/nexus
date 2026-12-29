@@ -106,12 +106,17 @@ impl Setup {
         behind.map(|behind| behind.sessions.clone()).unwrap_or_default()
     }
 
-    /// What the script that was cut off began with, once: from then on, it does not run again. Nothing when that cannot
-    /// be saved.
-    pub(super) fn take_began(&self) -> Vec<Began> {
+    /// What the script that was cut off began with. Nothing when it may not run again.
+    pub(super) fn began(&self) -> Vec<Began> {
+        self.inner().began.clone()
+    }
+
+    /// The script begins again: from here on it does not once more. False when that cannot be saved: it must not begin
+    /// then. A host that stops before this finds the setup as it was.
+    pub(super) fn begins_again(&self) -> bool {
         let mut inner = self.inner();
-        let began = std::mem::take(&mut inner.began);
-        if save(&inner, "ready") { began } else { Vec::new() }
+        inner.began = Vec::new();
+        save(&inner, "ready")
     }
 
     /// Session `thread_id` was told the setup runs. False when the setup ended meanwhile.
