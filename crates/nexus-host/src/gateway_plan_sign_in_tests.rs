@@ -296,3 +296,26 @@ async fn a_start_without_the_projects_secrets_stops_and_says_why() {
     assert!(refused.contains("This project is closed"), "{refused}");
     assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
+
+/// The picked account's sign-in is not on the machine. The machine knows that by itself, so the person hears it at once,
+/// also while Nexus gives no answer.
+#[tokio::test]
+async fn a_token_account_with_no_sign_in_is_refused_before_nexus_is_asked() {
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = asked.clone();
+    let gateway = gateway_with(move |_, _| {
+        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Some((503, json!({})))
+    })
+    .await;
+    let (dir, host, gateway) = machine_on(gateway, Duration::from_millis(300));
+    let account = LaunchRequest {
+        account_dir: Some(dir.path().join("accounts/claude/c_7")),
+        ..request(&gateway, dir.path(), Via::Subscription)
+    };
+    let Err(refused) = host.launch(account).await else {
+        panic!("started on another account");
+    };
+    assert!(refused.contains("has no plan sign-in"), "{refused}");
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+}

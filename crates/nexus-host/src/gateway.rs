@@ -1175,6 +1175,16 @@ impl Host for HeadlessHost {
             if let Some(refused) = files.launch_refusal(request.agent, request.via) {
                 return Err(refused);
             }
+            // A token account's sign-in is on the machine already (the app sends it with the pick), or the launch is
+            // refused: never on another account, never signed out. The machine knows that without Nexus.
+            let account_sign_in = match request.account_dir.as_deref().filter(|dir| accounts::is_token_dir(dir)) {
+                Some(dir) => Some(
+                    files
+                        .plan_account_token(request.agent, dir)
+                        .ok_or_else(|| AgentFiles::no_plan_sign_in(request.agent))?,
+                ),
+                None => None,
+            };
             // On a cloud machine, the first question to Nexus, before all others of this start: after a wake it waits until
             // Nexus is reached and takes the machine's key. A key that a wake wrote meanwhile is the one the others use.
             let project_secrets = project_secrets_for(&data, agent).await?;
@@ -1248,21 +1258,14 @@ impl Host for HeadlessHost {
                     .await
                     .ok_or_else(|| AgentFiles::no_device_sign_in(request.agent))?;
             }
-            // A token account's sign-in is on the machine already (the app sends it with the pick), or the launch is
-            // refused: never on another account, never signed out.
-            let account_token = match request.account_dir.as_deref().filter(|dir| accounts::is_token_dir(dir)) {
-                Some(dir) => Some(
-                    files
-                        .plan_account_token(request.agent, dir)
-                        .ok_or_else(|| AgentFiles::no_plan_sign_in(request.agent))?,
-                ),
-                None => from_app.map(|token| {
+            let account_token = account_sign_in.or_else(|| {
+                from_app.map(|token| {
                     (
                         nexus_credentials::plan_sign_in::ANTHROPIC_TOKEN_ENV,
                         token.as_str().to_string(),
                     )
-                }),
-            };
+                })
+            });
             // Inside a native session, the agent starts only while this machine holds the session, with its fence in the
             // environment for the Nexus MCP server's connector changes.
             let fence = match &runners {
@@ -2743,20 +2746,46 @@ mod tests {
         );
     }
 
+    /// A Gateway that answers 404 to everything.
+    fn gateway_with_nothing() -> String {
+        use std::io::{BufRead as _, Write as _};
+        nexus_client::install_tls();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("address"));
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let _ = std::io::BufReader::new(&stream).read_line(&mut String::new());
+                let _ = stream.write_all(
+                    b"HTTP/1.1 404 X\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+                );
+                // The rest of the request, so that closing does not cut the answer off.
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+                let _ = std::io::copy(&mut stream, &mut std::io::sink());
+            }
+        });
+        url
+    }
+
     /// Codex on a ChatGPT plan was refused on a cloud machine until 2026-12-16. Now it waits for the machine's own
-    /// sign-in, and with none it is refused after the wait with the way out, before Gateway is asked. Team API never
+    /// sign-in, and with none it is refused after the wait with the way out, before Gateway opens a session. Team API never
     /// waits.
     #[test]
     fn a_cloud_machine_refuses_codex_on_a_chatgpt_plan_only_without_its_sign_in() {
         let dir = std::env::temp_dir().join(format!("nh-cloud-plan-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(dir.join("cloud.json"), r#"{"machineId":"bx_1"}"#);
+        let gateway = gateway_with_nothing();
         let credentials = crate::files::Credentials {
-            gateway: "https://gateway.invalid".into(),
+            gateway: gateway.clone(),
             token: "nx_test".into(),
             org: Some("acme".into()),
             label: "test".into(),
         };
+        // A cloud machine has its own key, and asks for the project's secrets with it: this one has no project.
+        credentials
+            .save(&dir.join(nexus_credentials::machine_key::CREDENTIALS_FILE))
+            .expect("the machine's key");
         let mut host = HeadlessHost::new(
             Some(&credentials),
             dir.clone(),
@@ -2777,7 +2806,7 @@ mod tests {
             provider: None,
             account_dir: None,
             args: Vec::new(),
-            scope: "https://gateway.invalid|acme".into(),
+            scope: format!("{gateway}|acme").into(),
             prompt_counts: None,
             memory_sharing: Default::default(),
         };
@@ -2795,7 +2824,7 @@ mod tests {
                 .is_some_and(|e| e.contains("not signed in on this cloud machine") && e.contains("Team API")),
             "{refused:?}"
         );
-        // Through Nexus it goes on (and fails later here, at the unreachable Gateway or a missing Codex, not on the plan).
+        // Through Nexus it goes on (and fails later here, at the Gateway or a missing Codex, not on the plan).
         let other = launch(Via::Nexus);
         assert!(other.as_deref().is_none_or(|e| !e.contains("Team API")), "{other:?}");
         let _ = std::fs::remove_dir_all(dir);
