@@ -11,7 +11,7 @@ import { KIND, itemLine, itemLink } from './published'
 
 /** What the person published in the catalog, and the way to publish an MCP server. Skills and themes have theirs where they are. */
 export function PublishedItems() {
-  const items = useQuery({ queryKey: ['published'], queryFn: () => call('published.list') })
+  const items = useQuery({ queryKey: ['skills', 'published', 'own'], queryFn: () => call('published.list') })
   const refused = useQuery({ queryKey: ['catalog', 'kinds'], queryFn: () => call('catalog.refusedKinds') })
   const [open, setOpen] = useState(false)
   if (!items.data) return null

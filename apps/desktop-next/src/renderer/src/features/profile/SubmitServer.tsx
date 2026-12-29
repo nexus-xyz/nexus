@@ -8,7 +8,7 @@ import { ShareItem } from './PublishedItems'
 
 /** Puts an MCP server in the catalog, or its next version when the person published one at that address. */
 export function SubmitServer({ published, close }: { published: Published[]; close(): void }) {
-  const save = useSave(['published'])
+  const save = useSave(['skills', 'published'])
   const [form, setForm] = useState(EMPTY_SERVER)
   const [own, setOwn] = useState(false)
   // Nobody is told what is wrong with a field before they leave it.
