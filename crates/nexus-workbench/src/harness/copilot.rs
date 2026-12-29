@@ -130,6 +130,7 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     wait_for_tool_kind: false,
     mcp_result_wrapper: None,
     own_turn_quiet: Duration::ZERO,
+    approval_deadline: None,
 };
 
 const APP_ACTION: &str = "mcp__nexus_app__do_app_action";

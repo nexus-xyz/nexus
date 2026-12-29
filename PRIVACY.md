@@ -143,7 +143,7 @@ It has its own setting: Settings › Privacy › "Send crash and error reports".
 | --- | --- | --- |
 | `category` | always `crash` | `crash` |
 | `message` | your note, if you write one, at most 4,000 characters | `It crashed when I closed a tab` |
-| `appVersion`, `platform`, `osVersion` | the app's version and your operating system | `0.42.0`, `macos`, `15.1` |
+| `appVersion`, `platform`, `osVersion` | the app's version, your operating system, and its version (major and minor only) | `0.42.0`, `macos`, `15.1` |
 | `crash.kind`, `crash.fatal` | always `crash` and `true` | `crash`, `true` |
 | `crash.name` | the error's name, at most 120 characters | `panic` |
 | `crash.message` | the first line of the error, at most 200 characters, with anything that looks like a secret removed | `index out of bounds` |

@@ -198,4 +198,10 @@ impl LocalAgentT for Vibe {
     fn tool_wait_limit(&self) -> Option<Duration> {
         Some(Duration::from_secs(50))
     }
+
+    /// Vibe's 60 second limit also covers the wait for the person's approval, and it sends no cancel when it ends.
+    /// 55 seconds lets an answer reach Vibe before it gives up.
+    fn approval_deadline(&self) -> Option<Duration> {
+        Some(Duration::from_secs(55))
+    }
 }
