@@ -248,6 +248,7 @@ pub mod terminal;
 pub mod tied_spawn;
 mod timers;
 mod title;
+mod titler;
 mod tool_images;
 pub use nexus_session_types::tool_rows;
 pub mod turn_control;
@@ -872,6 +873,9 @@ pub struct Config {
     /// A cloud machine's hold and keep-awake settings ([`machine_awake`]), which its heartbeat reads. None elsewhere, and
     /// by default.
     pub machine_awake: Option<Arc<machine_awake::MachineAwake>>,
+    /// A cloud machine's repositories that are fetched when the task needs them ([`cloud_setup::Later`]). None
+    /// elsewhere, and by default.
+    pub later_repositories: Option<cloud_setup::Later>,
     /// The desktop app's link folder on this machine, for `nexus devices serve`. While the desktop app does not run, a
     /// host vouched for on the desktop's computer hosts the link under that computer ([`device_link`]). None elsewhere,
     /// and by default.
@@ -918,6 +922,7 @@ impl Default for Config {
             control_records: Vec::new(),
             resume_cut_turns: false,
             machine_awake: None,
+            later_repositories: None,
             desktop_link: None,
             remote_control_asks: false,
         }
@@ -2631,6 +2636,23 @@ fn conversation_block(mut lines: Vec<String>) -> String {
 }
 
 impl Workbench {
+    pub(crate) fn set_later_repositories(&self, later: cloud_setup::Later) {
+        let mut config = self
+            .inner
+            .config
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        config.later_repositories = Some(later);
+    }
+
+    /// The repositories of this machine's project that can be fetched; None when they were all cloned at boot.
+    pub(crate) fn later_repositories(&self) -> Option<cloud_setup::Later> {
+        self.config()
+            .later_repositories
+            .clone()
+            .filter(|later| !later.list().is_empty())
+    }
+
     /// Opens the workbench over `store`. Sessions that were busy when the app last stopped are marked interrupted.
     pub fn new(store: Store, host: Arc<dyn Host>, config: Config) -> Result<Workbench> {
         Self::new_with_catalog(store, host, config, None)
@@ -6652,7 +6674,11 @@ impl Workbench {
         // A folder that is no repository but holds the project's repositories: the agent is told what it has
         // (project_place.rs). Then the project's own instructions, when Claude Code won't load them itself.
         let place = matches!(instruction_channel, harness::Instructions::All { .. })
-            .then(|| project_place::note(&project.name, &cwd))
+            .then(|| {
+                let later = self.later_repositories().filter(|later| later.is_project(&cwd));
+                let later = later.map(|later| later.list()).unwrap_or_default();
+                project_place::note(&project.name, &cwd, &later)
+            })
             .flatten();
         // The Made with Nexus footer, decided for this folder (attribution.rs); its check runs the GitHub CLI.
         let footer = match instruction_channel {
@@ -6755,12 +6781,16 @@ impl Workbench {
         let (steps, payer_check) = self.inner.host.test_launch_steps(steps, payer_check);
         let mut steps = steps;
         let kills_when_closed_early = steps.as_ref().is_some_and(|steps| steps.kills_when_closed_early());
-        // A new conversation asks its agent for a title, and so does a fork's first start: a side chat forked at its
-        // session's end resumes the session's conversation, but is still a new session the agent names.
-        let protocol = if !resumed && record.automatic_title {
-            title::wrap(protocol, &short_id())
-        } else {
-            title::hide(protocol)
+        // A new conversation gets a title, and so does a fork's first start: a side chat forked at its session's end
+        // resumes the session's conversation, but is still a new session to name.
+        let titler = titler::Titler::of(self, &record, resumed);
+        let to_name = match &first {
+            Say::User { text, .. } | Say::Steer { text, .. } => Some(text.clone()),
+            _ => None,
+        };
+        let protocol = match titler {
+            titler::Titler::OwnAnswer => title::wrap(protocol, &short_id()),
+            _ => title::hide(protocol),
         };
         let (tx, rx) = mpsc::unbounded_channel();
         let (exited_tx, exited) = watch::channel(false);
@@ -7217,6 +7247,8 @@ impl Workbench {
             }
         };
         start_timing::mark("launch");
+        // The session's program and login, before its tools and project settings are added.
+        let titling = to_name.map(|text| (launch.spawn.clone(), text));
         // OpenCode's limit on the project's own config (claude_trust.rs), over anything the host set.
         #[cfg(feature = "opencode")]
         if agent == SessionAgent::Opencode && !trust.env.is_empty() {
@@ -7668,6 +7700,9 @@ impl Workbench {
             self.arm_live_result_resume(&thread_id, &live);
             let owner = live.saved_provider.then(|| self.inner.host.clone());
             live.protocol().child_ready();
+            if let Some((spawn, text)) = titling {
+                titler::begin(self, &thread_id, titler, spawn, (seq, &text), live.exited.clone());
+            }
             nexus_task::spawn(async move {
                 while let Some(input) = rx.recv().await {
                     match input {
@@ -7961,11 +7996,7 @@ impl Workbench {
             Out::AppToolsUnavailable => live.state().grant = None,
             Out::Title(text) => {
                 if let Some(title) = title::clean(&text) {
-                    self.change(thread_id, |record| {
-                        if record.automatic_title {
-                            record.summary.title = title;
-                        }
-                    })?;
+                    titler::give(self, thread_id, title, None);
                 }
             }
             Out::WithdrawDraft { id, parent } => {

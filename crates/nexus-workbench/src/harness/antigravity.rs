@@ -387,6 +387,10 @@ impl Harness for Antigravity {
         args(start.mode, run.sandbox, run.auto_offered)
     }
 
+    fn titler(&self) -> crate::titler::Titler {
+        crate::titler::Titler::OwnAnswer
+    }
+
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
         Box::new(Driver::new(start, ACP_PROFILE))
     }

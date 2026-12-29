@@ -11,14 +11,13 @@ import { now } from '@/services/core'
 import { call } from '@/services/platform'
 import { useTick } from '@/lib/useTick'
 import { agentName, modelName } from '@/lib/format'
-import { askedOf, serviceOf, toolDetail, toolWords } from '@/lib/toolWords'
 import { cn } from '@/lib/cn'
 import { AgentMark, Button, Chevron, Icon, Spinner } from '@/ui'
 import { forPerson, isPlan, isSecret } from '../prompts'
 import { isQuestion } from '../questions'
 import { ACTION_WORDS, type Action, actionsOf, attemptActions, attemptState, branchLine, type CardState, changesOf, compareHeader, fanOutOf, live, mergeWords, promptsOf, startedOf, stateOf, timeOf, WORDS } from '../subsessions'
-import { CallLogo } from './CallLogo'
 import { stopCrew } from './CrewLine'
+import { callNow, LiveCall, liveCall } from './LiveCall'
 import { Requests } from './Permission'
 import { PlanBody } from './PlanBody'
 
@@ -143,14 +142,7 @@ function Now({ child, state, agent }: { child: string; state: CardState; agent?:
     return <p className="truncate text-sm text-muted-foreground">{prompts[0]?.summary || 'Needs your input in its own session'}</p>
   }
   const last = rows.findLast((one) => one.kind === 'tool')
-  const doing = last?.kind === 'tool' && last.state === 'running' ? `${toolWords(last.name, last.input).now} ${toolDetail(askedOf(last.name, last.input))}` : 'Starting…'
-  const service = last?.kind === 'tool' && last.state === 'running' ? serviceOf(last.name, last.input) : undefined
-  return (
-    <p className="flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground">
-      {service && <CallLogo service={service} />}
-      <span className="truncate">{doing}</span>
-    </p>
-  )
+  return <LiveCall still call={last?.state === 'running' ? callNow(last, true) : liveCall('Starting…')} className="gap-1.5 text-sm text-muted-foreground" />
 }
 
 /** The open body of a running card: its task, what it did and its plan. */
