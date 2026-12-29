@@ -2,14 +2,14 @@
 # how readable text must be, which ids a layout may name and hide. Pure: no UI toolkit, no I/O, and it builds for
 # wasm32-unknown-unknown, so the web and phone apps can run the same rules later. `fixtures/` holds the cases every
 # implementation must agree on (README.md). Dependencies take semver ranges, never an exact pin, so another workspace
-# that depends on this crate by git keeps its own versions. Its own rust-version, not the workspace's, for the same
-# reason: a workspace on an older toolchain still builds it (checked with 1.97.1).
+# that depends on this crate by git keeps its own versions. For the same reason it claims WIRE_RUST, not the
+# workspace's rust-version (WIRE_CRATES in .github/workflows/crates.yml), so an older toolchain still builds it.
 [package]
 name = "nexus-theme-rules"
 description = "Nexus's colour theme and layout rules, shared by every app."
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.97"
+rust-version = "1.94"
 publish = false
 license = "MIT"
 
