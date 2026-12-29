@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useOnItsWay } from '@/models/sessions'
-import { useSending } from './Card'
+import { useSending } from '../sending'
 
 /** Most messages arrive sooner than this, in ms: words for each would only flash. */
 const QUICK = 1_200

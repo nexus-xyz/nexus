@@ -7,7 +7,7 @@ import { OfflineStrip } from '@/features/safety'
 import { useStanding } from '@/models/account'
 import { answered, cue, inView } from '@/models/cue'
 import { placeOf } from '@/models/places'
-import { arrivedAs, hasEnded, isStart, readBack, useHeldBack, useLists, useLive, useLost, useNeverRan, useProject, useServerOf, useSessionRow, retryLists, useMoved, viewOf } from '@/models/sessions'
+import { arrivedAs, hasEnded, isStart, readBack, useHeldBack, useLists, useFamily, useLive, useLost, useNeverRan, useProject, useServerOf, useSessionRow, retryLists, useMoved, viewOf } from '@/models/sessions'
 import { holdParts, part } from '@/models/registry'
 import { Slot } from '@/models/registry/Slot'
 import { navigate, replaceRoute } from '@/models/navigation'
@@ -16,7 +16,6 @@ import { toggleIdeSession, useIsIde } from '@/models/ide'
 import { BoxSide, Button, EmptyState, IconButton, Pills, ViewBar } from '@/ui'
 import { useTitle } from '@/lib/useTitle'
 import { call, platform } from '@/services/platform'
-import { Subsessions } from './components/Family'
 import { AllowBar } from './components/AllowBar'
 import { usePaid } from './components/SessionPickers'
 import { LowPlan } from '@/features/gauge'
@@ -36,6 +35,7 @@ const LimitBar = part(() => import('./components/LimitBar').then((m) => m.LimitB
 const MovedBar = part(() => import('./components/MovedBar').then((m) => m.MovedBar))
 const Queue = part(() => import('./components/Queue').then((m) => m.Queue))
 const NotSent = part(() => import('./components/NotSent').then((m) => m.NotSent))
+const Subsessions = part(() => import('./components/Family').then((m) => m.Subsessions))
 /** Fetched ahead when the app is idle, so the keys after Ctrl+F reach it. */
 const FindBar = part<{ session: string }>(() => import('./components/FindBar').then((m) => m.FindBar))
 
@@ -120,6 +120,7 @@ function Open({ session, compact }: { session: string; compact?: boolean }) {
   const ended = useLive(session, (s) => (s.phase.kind === 'ended' ? s.phase.error.message : undefined))
   const row = useSessionRow(session)
   const moved = useMoved(session)
+  const handed = useFamily(session).some((one) => one.parent === session)
   // Then the transcript says it, with a way to try again, and a message can still go.
   const unread = useLive(session, (s) => s.rows.length === 0) && row?.where.kind === 'cloud'
   const finding = useTarget((s) => s.finding)
@@ -188,7 +189,7 @@ function Open({ session, compact }: { session: string; compact?: boolean }) {
         <div data-bottom-bar className={`${LANE} flex shrink-0 flex-col gap-2 pt-1 pb-(--page-foot,16px)`}>
           {!begins && (
             <>
-              <Subsessions session={session} />
+              <Suspense>{handed && <Subsessions session={session} />}</Suspense>
               <Pills>
                 {/* One whose plan was stopped has nothing to wake. */}
                 {closed !== 'stopped' && <Slot name="session.tray" session={session} />}

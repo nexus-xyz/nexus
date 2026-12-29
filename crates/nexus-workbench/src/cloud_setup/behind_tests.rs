@@ -1,6 +1,5 @@
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use super::*;
 use crate::cloud_setup::Start;
@@ -190,7 +189,7 @@ fn the_wait_command_ends_with_the_setup_and_prints_how_it_went() {
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap_or_else(|e| panic!("{e}"));
-    std::thread::sleep(Duration::from_millis(300));
+    std::thread::sleep(std::time::Duration::from_millis(300));
     assert!(waiting.try_wait().is_ok_and(|ended| ended.is_none()), "it did not wait");
     close_wait(&home, "The setup failed").unwrap_or_else(|e| panic!("{e}"));
     let out = waiting.wait_with_output().unwrap_or_else(|e| panic!("{e}"));

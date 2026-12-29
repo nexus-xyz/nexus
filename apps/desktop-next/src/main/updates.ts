@@ -1,4 +1,4 @@
-import { app, autoUpdater as squirrel, dialog } from 'electron'
+import { app, autoUpdater as squirrel, dialog, net } from 'electron'
 import type { AppUpdater, NsisUpdater, UpdateInfo } from 'electron-updater'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
@@ -11,7 +11,7 @@ import { rememberAgents } from './leftovers'
 import { localAtWork } from './news'
 import { openOutside } from './security'
 import { notSigned } from './signature'
-import { type Channel, debIn, notOurs, replacesOf, type Source, sourceOf } from './updateSource'
+import { type Channel, debIn, type Feed, newerFeed, notOurs, replacesOf, type Source, sourceOf } from './updateSource'
 
 // Updates, with electron-updater. It checks the download against the hash of the feed. Whose it is, on a Mac the system
 // asks of the app's own signature. On Windows and Linux ./signature.ts asks before the download may be installed, also
@@ -46,7 +46,21 @@ const channel = () => {
   const all = updateChannels()
   return all.find((one) => one === prefs().updates.channel) ?? all[0]!
 }
-const feed = () => source()!.channels[channel()]!
+/** The feed that the last look was in: its keys check what came from there. */
+let looksIn: Channel | undefined
+const feed = () => source()!.channels[looksIn ?? channel()]!
+
+/** What the updater reads there. */
+const FILE = `latest${process.platform === 'darwin' ? '-mac' : process.platform === 'linux' ? '-linux' : ''}.yml`
+async function whereToLook(): Promise<Channel> {
+  const { stable, beta } = source()!.channels
+  if (channel() === 'stable' || !stable || !beta) return channel()
+  const read = async ({ feed }: Feed) => {
+    const answer = await net.fetch(`${feed}/${FILE}`, { cache: 'no-store', signal: AbortSignal.timeout(20_000) })
+    return answer.ok ? answer.text() : null
+  }
+  return newerFeed(...((await Promise.all([stable, beta].map((one) => read(one).catch(() => null)))) as [string | null, string | null]))
+}
 
 /** A .deb belongs to the system: installing one takes the administrator's password each time. So the person gets the file. */
 export const updatesByHand = process.platform === 'linux' && !process.env.APPIMAGE
@@ -96,7 +110,6 @@ async function load(): Promise<AppUpdater> {
   made.updateConfigPath = config
   // The name comes from the app itself, not from that file, which other programs can write.
   if (publisher) (made as NsisUpdater).verifyUpdateCodeSignature = (_names, file) => notOurs(file, publisher)
-  point()
   made.on('checking-for-update', () => move({ phase: 'checking' }))
   made.on('update-not-available', () => move({ phase: 'idle', checkedAt: (checkedAt = Date.now()) }))
   let version = ''
@@ -143,15 +156,16 @@ async function load(): Promise<AppUpdater> {
   })
   return made
 }
-function point() {
-  // The downloads server answers one range at a time.
-  updater?.setFeedURL({ provider: 'generic', url: feed().feed, useMultipleRangeRequest: false })
-}
 
 export async function checkForUpdates() {
   if (state.phase === 'off' || state.phase === 'checking' || state.phase === 'downloading' || state.phase === 'ready') return
+  const updater = await load()
+  move({ phase: 'checking' })
+  looksIn = await whereToLook()
+  // The downloads server answers one range at a time.
+  updater.setFeedURL({ provider: 'generic', url: feed().feed, useMultipleRangeRequest: false })
   // A refusal also comes as an `error` event, and so does a download that fails.
-  const found = await (await load()).checkForUpdates().catch(() => null)
+  const found = await updater.checkForUpdates().catch(() => null)
   found?.downloadPromise?.catch(() => {})
 }
 export async function restartToUpdate() {
@@ -179,7 +193,6 @@ export function startUpdates(changed: () => void) {
   setInterval(regularly, EVERY).unref()
   onPrefs((now, before) => {
     if (now.updates.channel === before.updates.channel) return
-    point()
     if (state.phase === 'idle' || state.phase === 'error' || state.phase === 'available') void checkForUpdates()
   })
 }
