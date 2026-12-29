@@ -464,7 +464,7 @@ export default {
       const pdf = page.getByRole('document', { name: /^PDF/ })
       await pdf.locator('.textLayer span').first().waitFor()
       await pdf.focus()
-      await page.keyboard.press('Control+f')
+      await page.keyboard.press('ControlOrMeta+f')
       await page.getByRole('searchbox', { name: 'Find in this PDF' }).fill('handbook')
       await page.getByRole('status').getByText('1 of 1').waitFor()
     },
