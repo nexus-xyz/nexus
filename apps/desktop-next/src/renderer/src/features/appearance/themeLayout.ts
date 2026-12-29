@@ -63,8 +63,11 @@ async function openPage(url: string): Promise<boolean> {
   return openAddress(session, url, true).catch(() => false)
 }
 
-/** The question before a theme with a page is worn here: its host only, never the path. */
-export const question = (host: string, onStart: boolean) => (onStart ? `This theme opens ${host} when Nexus starts.` : `This theme opens ${host} in the Browser.`)
+/**
+ * The question before a theme with a page is worn here: its host only, never the path. Nothing opens the page by itself
+ * yet, so it says what Open does, whatever the layout's `openOnStart`.
+ */
+export const question = (host: string) => `This theme suggests ${host}. You can open it in the Browser.`
 
 /**
  * Picking `theme` here: the question to ask first, or null when the rules ask nothing (no page, or one this device
@@ -73,9 +76,9 @@ export const question = (host: string, onStart: boolean) => (onStart ? `This the
 export function askBeforeWearing(theme: unknown): { question: string; apply(save: () => Promise<boolean>): Promise<boolean> } | null {
   const notice = pageNotice(nameOf(theme), theme, answerOf, 'picked')
   if (notice?.decision !== 'ask') return null
-  const { hash, onStart } = notice.page
+  const { hash } = notice.page
   return {
-    question: question(notice.host, onStart),
+    question: question(notice.host),
     async apply(save) {
       applying.add(hash)
       try {
@@ -91,12 +94,16 @@ export function askBeforeWearing(theme: unknown): { question: string; apply(save
 
 const nameOf = (theme: unknown) => String((theme as { name?: unknown } | null)?.name ?? 'theme')
 
-/** `theme` arrived worn (from the account, or at start): offer its page when the rules say so. */
+/**
+ * `theme` arrived worn (from the account, or at start): offer its page when the rules say so. Not now keeps this
+ * version's page closed on this device for good (the rules' `closed`); a new version of the theme asks again. Closing
+ * the notice answers nothing.
+ */
 export function offerPage(theme: unknown) {
   const notice = isDefaultInterface() ? null : pageNotice(nameOf(theme), theme, answerOf, 'synced')
   if (notice?.decision !== 'offer') return dropAbout(NOTICE)
   const { page, host } = notice
-  notify(`${page.name} wants to open ${host}.`, {
+  notify(`${page.name} suggests ${host}.`, {
     stays: true,
     about: NOTICE,
     action: {
@@ -104,5 +111,6 @@ export function offerPage(theme: unknown) {
       // Agreed only once the page is open: on the home screen nothing opens, and the theme asks again next time.
       run: () => void openPage(page.url).then((opened) => opened && answers.put(page.hash, 'agreed')),
     },
+    other: { label: 'Not now', run: () => answers.put(page.hash, 'not_now') },
   })
 }

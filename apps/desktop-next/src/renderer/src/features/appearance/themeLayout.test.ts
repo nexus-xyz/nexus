@@ -24,7 +24,7 @@ defineTool({ id: 'agents', label: 'Agents', icon: Globe, order: 60, component: b
 defineSlot({ slot: 'session.header', id: 'terminal', component: () => null })
 defineMenuItem({ id: 'session.terminal', menu: 'session', label: 'Open in terminal', run: () => {} })
 
-const theme = (layout?: unknown, more: Partial<Palette> = {}): Palette => ({ version: 1, name: 'Research', dark: { 'nx-bg': '#000000', 'nx-fg': '#ffffff' }, ...more, ...(layout === undefined ? {} : { layout }) })
+const theme = (layout?: unknown, more: Partial<Palette> = {}): Palette => ({ version: 1, name: 'Reading', dark: { 'nx-bg': '#000000', 'nx-fg': '#ffffff' }, ...more, ...(layout === undefined ? {} : { layout }) })
 /** Browser first; Files and the terminal left out. */
 const focused = { sidePane: { tabs: ['browser', 'changes', 'artifacts', 'agents', 'side-chat'] } }
 const shown = () => tools.all().map(({ id }) => id)
@@ -72,7 +72,7 @@ describe("a theme's layout", () => {
 
 describe("a theme's page", () => {
   const withPage = (url: string, openOnStart?: boolean, more: Partial<Palette> = {}) => theme({ focus: { tool: 'browser', url, ...(openOnStart === undefined ? {} : { openOnStart }) } }, more)
-  const notices = () => useNotices.getState().map(({ title, action }) => [title, action?.label])
+  const notices = () => useNotices.getState().map(({ title, action, other }) => [title, action?.label, other?.label])
   const open = async () => {
     useNotices.getState().find(({ action }) => action?.label === 'Open')!.action!.run()
     await new Promise((resolve) => setTimeout(resolve, 0))
@@ -93,8 +93,9 @@ describe("a theme's page", () => {
   it('asks first when it is picked here, with the host and never the path, and keeps Apply only once the theme is saved', async () => {
     const picked = withPage('https://arxiv.org/list/cs.AI/recent')
     const ask = askBeforeWearing(picked)
-    expect(ask?.question).toBe('This theme opens arxiv.org when Nexus starts.')
-    expect(askBeforeWearing(withPage('https://arxiv.org/x', false))?.question).toBe('This theme opens arxiv.org in the Browser.')
+    // Nothing opens the page by itself yet: the question says what Open does, with or without `openOnStart`.
+    expect(ask?.question).toBe('This theme suggests arxiv.org. You can open it in the Browser.')
+    expect(askBeforeWearing(withPage('https://arxiv.org/x', false))?.question).toBe('This theme suggests arxiv.org. You can open it in the Browser.')
     // The save failed: nothing is kept, and it asks again.
     expect(await ask!.apply(async () => false)).toBe(false)
     expect(askBeforeWearing(picked)).not.toBeNull()
@@ -123,12 +124,12 @@ describe("a theme's page", () => {
   it('offers it when it arrives already worn, and again for a new version', async () => {
     here.session = 's1'
     offerPage(withPage('https://example.org/a'))
-    expect(notices()).toEqual([['Research wants to open example.org.', 'Open']])
+    expect(notices()).toEqual([['Reading suggests example.org.', 'Open', 'Not now']])
     await open()
     offerPage(withPage('https://example.org/a'))
     expect(notices()).toEqual([])
     offerPage(withPage('https://example.org/b'))
-    expect(notices()).toEqual([['Research wants to open example.org.', 'Open']])
+    expect(notices()).toEqual([['Reading suggests example.org.', 'Open', 'Not now']])
     // Gone with the theme.
     offerPage(undefined)
     expect(notices()).toEqual([])
@@ -156,7 +157,29 @@ describe("a theme's page", () => {
     expect(notices()).toEqual([])
     offerPage(withPage('https://old.example/'))
     offerPage(withPage('https://new.example/'))
-    expect(notices()).toEqual([['Research wants to open new.example.', 'Open']])
+    expect(notices()).toEqual([['Reading suggests new.example.', 'Open', 'Not now']])
+  })
+
+  it('remembers Not now for this version on this device; a new version, or a pick in Settings, asks again', () => {
+    const one = withPage('https://later.example/a')
+    offerPage(one)
+    useNotices.getState()[0]!.other!.run()
+    useNotices.setState([], true)
+    offerPage(one)
+    expect(notices()).toEqual([])
+    // The same theme with a new page is a new version.
+    offerPage(withPage('https://later.example/b'))
+    expect(notices()).toEqual([['Reading suggests later.example.', 'Open', 'Not now']])
+    // Picked by hand after Not now: asked again, as the rules say.
+    expect(askBeforeWearing(one)).not.toBeNull()
+  })
+
+  it('answers nothing when the notice is only closed', () => {
+    const one = withPage('https://closed.example/')
+    offerPage(one)
+    useNotices.setState([], true)
+    offerPage(one)
+    expect(notices()).toHaveLength(1)
   })
 
   it('offers nothing for a page that waits for the Browser', () => {

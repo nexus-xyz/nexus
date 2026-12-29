@@ -17,7 +17,7 @@ defineTool({ id: 'changes', label: 'Changes', icon: Globe, order: 10, component:
 defineTool({ id: 'files', label: 'Files', icon: Globe, order: 20, component: body })
 
 it('wears no layout and offers no page in a default-interface window', async () => {
-  const theme = { version: 1 as const, name: 'Research', dark: { 'nx-bg': '#000000', 'nx-fg': '#ffffff' }, layout: { focus: { tool: 'browser', url: 'https://example.org/' }, sidePane: { tabs: ['browser', 'changes', 'artifacts', 'agents', 'side-chat'] } } }
+  const theme = { version: 1 as const, name: 'Reading', dark: { 'nx-bg': '#000000', 'nx-fg': '#ffffff' }, layout: { focus: { tool: 'browser', url: 'https://example.org/' }, sidePane: { tabs: ['browser', 'changes', 'artifacts', 'agents', 'side-chat'] } } }
   chosenPalette.put('current', theme)
   await new Promise((resolve) => setTimeout(resolve, 50))
   wearLayout(theme)
