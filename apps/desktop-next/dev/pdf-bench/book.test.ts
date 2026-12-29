@@ -17,6 +17,13 @@ it.each(['bytes', 'ranges'])('extracts text in the bundled index worker from %s'
     const { parentPort, workerData } = require('node:worker_threads')
     const { DOMMatrix, createCanvas } = require('@napi-rs/canvas')
     globalThis.DOMMatrix = DOMMatrix
+    // The app's Chromium has all of these, and older versions of Node do not.
+    for (const kind of [Map, WeakMap]) kind.prototype.getOrInsertComputed ??= function (key, make) {
+      if (!this.has(key)) this.set(key, make(key))
+      return this.get(key)
+    }
+    Promise.try ??= async (work, ...args) => work(...args)
+    Uint8Array.prototype.toHex ??= function () { return Buffer.from(this).toString('hex') }
     globalThis.OffscreenCanvas = class { constructor() { return createCanvas(1, 1) } }
     globalThis.process = undefined
     globalThis.self = globalThis

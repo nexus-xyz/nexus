@@ -37,8 +37,9 @@ const read = indexReader((data, password, size) => {
 
 self.onmessage = async ({ data }: MessageEvent<Request | RangeAnswer>) => {
   if (data.type === 'range') {
-    pending.get(data.id)?.(data.bytes)
+    const arrived = pending.get(data.id)
     pending.delete(data.id)
+    if (typeof arrived === 'function') arrived(data.bytes)
     return
   }
   const reply = await read(data)
