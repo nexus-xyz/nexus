@@ -45,3 +45,9 @@
 [data-tool="eraser"] {
   touch-action: none;
 }
+
+/* pdf.js fits a two-page spread into the pane as if the pages met edge to edge, then adds 3.5 px at the
+   spread and 5 px at each side of each page. Fit width left the right page 23 px past the edge. */
+[data-pdf] .pdfViewer.removePageBorders .spread {
+  margin-inline: 0;
+}
