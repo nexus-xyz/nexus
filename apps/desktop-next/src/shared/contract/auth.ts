@@ -14,7 +14,6 @@ export interface Account {
   orgName: string | null
   userName: string | null
   email: string | null
-  avatar: string | null
 }
 
 /** With none of the three, the person signed out or was never here. At most one of them is set. */

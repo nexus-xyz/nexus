@@ -4,6 +4,7 @@ import { actionName } from '@/features/connector-actions'
 import { confirm, Row, Section, useSave, useWeb } from '@/features/settings'
 import { call } from '@/services/platform'
 import { Button, Checkbox, Select } from '@/ui'
+import { ServiceMark } from '@/ui/ServiceMark'
 import type { Grants, Vendor } from '@shared/rest/integrations'
 import { useCatalog } from './Connections'
 
@@ -22,7 +23,7 @@ export function WorkspaceInstalls({ vendor, anchor }: { vendor: Vendor; anchor: 
       {!query.data && <Row label={query.isPending ? 'Loading workspaces…' : 'Workspace connections are unavailable'} />}
       {query.data?.length === 0 && <Row label="No workspaces connected" />}
       {query.data?.map(({ id, name, pending }) => (
-        <Row key={id} label={name || title} hint={pending ? 'Finish confirmation in the install tab.' : 'Connected'}>
+        <Row key={id} lead={<ServiceMark id={vendor} name={vendor} />} label={name || title} hint={pending ? 'Finish confirmation in the install tab.' : 'Connected'}>
           <Button size="sm" onClick={() => confirm({
             title: `Disconnect ${name || title}?`, body: 'Everyone in the organization will lose this connection.', action: 'Disconnect', danger: true,
             run: async () => {

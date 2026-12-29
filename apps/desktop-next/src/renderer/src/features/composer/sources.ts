@@ -14,6 +14,8 @@ export interface Suggestion {
   label: string
   hint?: string
   group: string
+  /** An account's service, for its logo. */
+  service?: string
 }
 
 /** A line under the list: how the skills stand. */
@@ -63,7 +65,7 @@ export function useSuggestions(word: Word | undefined, session: string | undefin
     // By the start of any of its words, as names are looked for.
     const has = (text = '') => text.toLowerCase().split(/[\s/._-]+/).some((part) => part.startsWith(query)) || text.toLowerCase().startsWith(query)
     return {
-      items: items.filter(({ label, detail }) => has(label) || has(detail)).map(({ kind, id, name, label, detail }) => ({ id: `${kind}:${id}`, insert: `@${name}`, label, hint: detail, group: MINE[kind] })),
+      items: items.filter(({ label, detail }) => has(label) || has(detail)).map(({ kind, id, name, label, detail }) => ({ id: `${kind}:${id}`, insert: `@${name}`, label, hint: detail, group: MINE[kind], ...(kind === 'connector' && { service: id }) })),
       loading: own.isLoading,
       error: own.isError ? own.error.message : undefined,
       note: missing.length ? { text: `Did not load: ${missing.map((kind) => MINE[kind]).join(', ')}`, retry: () => void own.refetch() } : undefined,

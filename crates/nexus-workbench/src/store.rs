@@ -2032,7 +2032,7 @@ impl Store {
     pub(crate) fn clear_answered_seed(&self, thread_id: &str, seed: &str) -> Result<()> {
         self.db
             .execute(
-                "update threads set seed = null where id = ?1 and seed = ?2",
+                "update threads set seed = null, fork_from = null where id = ?1 and seed = ?2",
                 params![thread_id, seed],
             )
             .map_err(sql)?;

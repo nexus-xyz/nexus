@@ -16,7 +16,7 @@ use crate::{
 /// The saved text still owed to this conversation.
 pub(super) struct PendingSeed {
     text: String,
-    prompted: bool,
+    pub(super) prompted: bool,
 }
 
 impl PendingSeed {
@@ -80,6 +80,19 @@ impl Workbench {
             _ => None,
         });
         self.restart_conversation(record, events, sending, rewound(files.flatten()))
+    }
+
+    /// A revert before the agent answered its saved text: the next prompt carries only what the revert kept.
+    pub(crate) fn reseed_after_revert(&self, thread_id: &str, files: u32) -> Result<()> {
+        let store = self.store();
+        let mut record = store.thread(thread_id)?.ok_or("This session no longer exists.")?;
+        if record.seed.is_none() {
+            return Ok(());
+        }
+        let events = store.events_after(thread_id, 0)?;
+        drop(store);
+        let sending = events.last().map_or(1, |event| event.seq + 1);
+        self.restart_conversation(&mut record, &events, sending, rewound(Some(files)))
     }
 
     /// Starts a new native conversation for the message numbered `sending`, told first what was said before it, after

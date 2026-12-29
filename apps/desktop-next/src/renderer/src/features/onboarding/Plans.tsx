@@ -58,7 +58,7 @@ export function Plans() {
   }
   const up = !computer || engine === 'ready' || engine === 'starting'
   const some = !!makers?.some(isConnected)
-  const under = some || (up && !makers && allowed) ? undefined : !signedIn ? 'No subscription? Nexus credits and cloud machines come with an account.' : offline ? "You're offline. You can do this later." : access.error ? "Couldn't check billing for your agents. You can set it later in Settings › Agents and plans." : without(access.data)
+  const under = some || (up && !makers && allowed) ? undefined : !signedIn ? 'No subscription? With an account you can add a provider key, or work with Nexus.' : offline ? "You're offline. You can do this later." : access.error ? "Couldn't check billing for your agents. You can set it later in Settings › Agents and plans." : without(access.data)
   return (
     <StepFrame
       step="plan"

@@ -1,9 +1,10 @@
 import { Info, Users } from 'lucide-react'
+import { PersonAvatar } from '@/features/faces'
 import { navigate } from '@/models/navigation'
 import { openOverlay } from '@/models/overlay'
 import { setTeamOpen, useSettings } from '@/models/settings'
 import { cn } from '@/lib/cn'
-import { Avatar, Chevron, Icon, IconButton } from '@/ui'
+import { Chevron, Icon, IconButton } from '@/ui'
 import type { Teammate } from '@shared/rest/team'
 import { useTeam } from './presence'
 import { useWatching } from './watching'
@@ -75,7 +76,7 @@ function Row({ member, status, you, watch }: { member: Teammate; status?: string
       {...(watch && { type: 'button', onClick: () => openOverlay('team-sessions', { person: member.id }) })}
       className={cn('flex min-h-8 w-full items-center gap-2 rounded-control px-2 text-left text-sm', watch && 'transition-state hover:bg-hover', member.online ? 'text-foreground' : 'text-faint')}
     >
-      <Avatar name={name} size={20} className={cn('bg-selected!', !member.online && 'opacity-55')} />
+      <PersonAvatar person={member.id} name={name} size={20} className={cn('bg-selected!', !member.online && 'opacity-55')} />
       <span className="flex min-w-0 flex-1 flex-col py-0.5 leading-tight">
         <span className="flex min-w-0 items-baseline gap-1.5">
           <span className="truncate">{name}</span>

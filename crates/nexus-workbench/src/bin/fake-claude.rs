@@ -12,6 +12,7 @@
 //!   `nostep hold`, the turn works on until it is stopped, and the message is answered after the stop, as Claude Code
 //!   answers a message it got during a tool call that the stop cut short.
 //!   With `ticking`, it also runs `echo step` with Bash every 200 ms while it works, as a child at work logs events.
+//! - `mute`: streams no reply of its own. With `slow`, a message that arrives mid-turn is the first thing it answers.
 //! - `crash`: exits with code 3 at once.
 //! - `orphan`: starts a process that outlives it (`sleep 30`, its pid in `orphan.pid` in its folder), then exits with
 //!   code 3; with `holdout`, that process keeps the agent's output open, as a shell it started can; with `detach`
@@ -1131,18 +1132,18 @@ fn main() {
                     reply = format!("{prefix}] {title}\n\n{reply}");
                 }
                 let (first, rest) = reply.split_at(reply.len() / 2);
-                for chunk in [first, rest] {
+                for chunk in [first, rest].into_iter().filter(|_| !text.contains("mute")) {
                     out(
                         json!({"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": chunk}}}),
                     );
                 }
-                out({
+                if !text.contains("mute") {
                     let mut answer = json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": message_id, "content": [{"type": "text", "text": reply}]}});
                     if !no_uuid {
                         answer["uuid"] = json!(format!("{session}-a{count}"));
                     }
-                    answer
-                });
+                    out(answer);
+                }
                 if text.contains("manycalls") {
                     for n in 0..500 {
                         out(
