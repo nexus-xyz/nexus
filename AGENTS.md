@@ -87,3 +87,18 @@ Read these before you change code:
    [apps/desktop/docs/code-guide.md](apps/desktop/docs/code-guide.md).
 3. [docs/README.md](docs/README.md): the index of every other doc.
 4. [.agent/README.md](.agent/README.md): agent skills, workflows, prompts and memory.
+
+## CI
+
+Open each PR as a draft. On a draft, the `crates`, `cli`, `desktop` and `web` workflows run only lint checks.
+Mark it ready once, when the work is done and the checks below pass. That starts the full run on the same commit.
+Do not push to find out whether the code compiles. Before each push, run these for each crate you changed:
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked -p <crate> --all-targets --all-features -- -D warnings
+cargo nextest run --locked -p <crate> --all-features
+```
+
+For `nexus-cli`, omit `--all-features`. For `nexus-desktop-gpui`, omit `-- -D warnings` too, and filter the tests by module.
+If a draft needs the full run, add the `full-ci` label or ask a maintainer to add it.
