@@ -1,4 +1,4 @@
-import { type ReactNode, type Ref, Suspense, useRef, useState } from 'react'
+import { type ReactNode, Suspense, useRef, useState } from 'react'
 import { type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bell, Brain, Check, CircleAlert, Clock3, ExternalLink, type LucideIcon, Mail, SquareTerminal, X } from 'lucide-react'
 import type { Consent, Hold, NexusCard } from '@shared/nexus-agent/cards'
@@ -12,9 +12,11 @@ import { part } from '@/models/registry'
 import { sendMessage, useLive, useSessionRow } from '@/models/sessions'
 import { call } from '@/services/platform'
 import { Button, Icon } from '@/ui'
+import { GETS_STARTED, LOOKS_AGAIN } from '@shared/nexus-agent/words'
 import { useHold } from '../hold'
 import { CATALOG, ServiceLogo } from './ServiceLogo'
 import { SubsessionCard } from './Subsession'
+import { Offers, OtherWays, Panel, SeenCard } from './Work'
 
 // What Nexus adds under an answer: what it did elsewhere, what it remembered, what it needs, the sessions it started.
 
@@ -37,7 +39,11 @@ export function NexusCards({ card, session, at }: { card: NexusCard; session: st
     case 'remembered':
       return card.notes.map((note) => <Remembered key={note.id} note={note} />)
     case 'connect':
-      return card.connects.map((one) => <Connect key={one.connector} {...one} session={session} at={at} />)
+      return <Connects card={card} session={session} at={at} />
+    case 'seen':
+      return <SeenCard card={card} session={session} at={at} />
+    case 'offers':
+      return <Offers card={card} session={session} at={at} />
     case 'session':
       return <Started card={card} session={session} />
     case 'draft':
@@ -67,11 +73,9 @@ export function NexusCards({ card, session, at }: { card: NexusCard; session: st
 }
 
 interface LineProps {
-  icon?: LucideIcon
+  icon: LucideIcon
   /** The connector it is about: its logo leads, and the icon goes to what became of it. */
   service?: string
-  /** Leads in place of the icon, in the middle of the line. */
-  lead?: ReactNode
   bad?: boolean
   words: string
   /** The words no longer hold. */
@@ -79,14 +83,13 @@ interface LineProps {
   /** Under the words. */
   detail?: string
   children?: ReactNode
-  ref?: Ref<HTMLDivElement>
 }
 /** A line with a mark, words, and what can be done about it. That stands in the middle of the whole line, however many lines the words take. */
-function Line({ icon, service, lead, bad, words, gone, detail, children, ref }: LineProps) {
-  const mark = icon && <Icon icon={icon} size={14} className={cn('shrink-0', bad ? 'text-destructive' : 'text-icon')} />
+function Line({ icon, service, bad, words, gone, detail, children }: LineProps) {
+  const mark = <Icon icon={icon} size={14} className={cn('shrink-0', bad ? 'text-destructive' : 'text-icon')} />
   return (
-    <div ref={ref} className={cn('mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-md bg-card py-1.5 pr-1.5 text-sm ring-1 ring-ring-panel first:mt-0', lead ? 'pl-2' : 'pl-3')}>
-      {lead ?? <span className="flex h-7 w-4 shrink-0 items-center justify-center self-start">{service ? <ServiceLogo connector={service} /> : mark}</span>}
+    <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-md bg-card py-1.5 pr-1.5 pl-3 text-sm ring-1 ring-ring-panel first:mt-0">
+      <span className="flex h-7 w-4 shrink-0 items-center justify-center self-start">{service ? <ServiceLogo connector={service} /> : mark}</span>
       <div className="selectable min-w-32 flex-1 py-1 break-words">
         <p className={gone ? 'text-faint line-through' : 'text-foreground'}>{showHidden(words)}</p>
         {detail && <p className="text-xs text-pretty text-muted-foreground">{detail}</p>}
@@ -186,17 +189,49 @@ function inSight(element: Element): boolean {
   return document.visibilityState === 'visible' && element.contains(document.elementFromPoint(left + width / 2, top + height / 2))
 }
 
-/** An account that Nexus needs. */
-const Connect = ({ session, at, ...needs }: Of<'connect'>['connects'][number] & At) => (
-  <ConnectLine {...needs}>
-    <AskAgain session={session} at={at} />
-  </ConnectLine>
-)
+const useMine = () => useQuery({ queryKey: ['connections', 'mine'], queryFn: () => call('connections.list') }).data
+const active = (mine: ReturnType<typeof useMine>, connector: string) => !!mine?.some((one) => one.connector === connector && one.status === 'active')
 
-/** The person connects an account from here and stays in the conversation. `children`: what comes after it is connected. */
-export function ConnectLine({ connector, label, line, children }: Omit<Of<'connect'>['connects'][number], 'url'> & { children?: ReactNode }) {
+/** The accounts that Nexus needs. The person connects them from here and stays in the conversation. */
+function Connects({ card: { connects }, session, at }: { card: Of<'connect'> } & At) {
+  const mine = useMine()
+  const has = (connector: string) => active(mine, connector)
+  // Nexus looked for work and saw nothing yet: one more look covers all that was connected meanwhile.
+  const finds = useLive(session, ({ rows }) => rows.slice(0, Math.max(rows.findIndex(({ key }) => key === at), 0)).findLast((row) => row.kind === 'user')?.finds)
+  const last = useLive(session, (s) => !s.turn && s.rows.findLast((row) => row.kind === 'nexus' || row.kind === 'user')?.key === at)
+  return (
+    <>
+      <Panel className="divide-y divide-border">
+        {connects.map((one) => (
+          <Connect key={one.connector} {...one} connected={has(one.connector)}>
+            {!finds && <AskAgain session={session} at={at} />}
+          </Connect>
+        ))}
+      </Panel>
+      {finds && last && connects.some(({ connector }) => has(connector)) ? (
+        <Button size="sm" variant="primary" className="mt-3" onClick={() => sendMessage(session, LOOKS_AGAIN)}>
+          Look for work now
+        </Button>
+      ) : (
+        finds === GETS_STARTED && last && <OtherWays />
+      )}
+    </>
+  )
+}
+
+/** One account by itself. The person connects it from here and stays in the conversation. */
+export function ConnectLine(needs: Omit<Of<'connect'>['connects'][number], 'url'>) {
+  const mine = useMine()
+  return (
+    <Panel className="mt-1.5">
+      <Connect {...needs} connected={active(mine, needs.connector)} />
+    </Panel>
+  )
+}
+
+/** `children`: what comes after it is connected. */
+function Connect({ connector, label, line, connected, children }: Omit<Of<'connect'>['connects'][number], 'url'> & { connected: boolean; children?: ReactNode }) {
   const client = useQueryClient()
-  const connected = useQuery({ queryKey: ['connections', 'mine'], queryFn: () => call('connections.list') }).data?.some((one) => one.connector === connector && one.status === 'active')
   const [busy, setBusy] = useState(false)
   const card = useRef<HTMLDivElement>(null)
   const start = async () => {
@@ -210,18 +245,23 @@ export function ConnectLine({ connector, label, line, children }: Omit<Of<'conne
     start().catch(failed(`Couldn't connect ${label}`)).finally(() => setBusy(false))
   }
   return (
-    <Line ref={card} lead={<ServiceLogo connector={connector} tile />} words={label} detail={showHidden(line)}>
+    <div ref={card} className="flex min-h-[54px] flex-wrap items-center gap-x-3 gap-y-1 py-2 pr-3 pl-3.5">
+      <ServiceLogo connector={connector} tile />
+      <span className="min-w-40 flex-1">
+        <span className="selectable block leading-[19px] break-words text-foreground">{showHidden(label)}</span>
+        <span className="selectable block text-hint text-pretty text-muted-foreground">{showHidden(line)}</span>
+      </span>
       {connected ? (
         <>
           <State live>Connected</State>
           {children}
         </>
       ) : (
-        <Button size="sm" loading={busy} onClick={press}>
-          Connect {showHidden(label)}
+        <Button size="sm" loading={busy} aria-label={`Connect ${showHidden(label)}`} onClick={press}>
+          Connect
         </Button>
       )}
-    </Line>
+    </div>
   )
 }
 

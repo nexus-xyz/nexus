@@ -9,7 +9,7 @@ const dialog = (page: Page) => page.getByRole('dialog')
 const main = (page: Page) => page.getByRole('main')
 const edit = async (page: Page) => {
   await main(page).getByRole('button', { name: 'Edit' }).click()
-  await dialog(page).getByRole('combobox', { name: 'Billing' }).getByText('Nexus credits').waitFor()
+  await dialog(page).getByRole('combobox', { name: 'Billing' }).getByText("Your organization's key").waitFor()
 }
 const EXAMPLE = 'Every Friday, update the packages and open a pull request'
 /** The conversation of a new one is ready to send. */

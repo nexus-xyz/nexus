@@ -4,6 +4,7 @@ import { AskAdmin, useSave } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { call } from '@/services/platform'
 import { Badge, Button, Dialog, Select, Textarea } from '@/ui'
+import { ServiceGlyph } from '@/ui/ServiceMark'
 import type { ConnectorRequest, Connector } from '@shared/rest/connections'
 import { day } from './format'
 
@@ -52,6 +53,7 @@ function AskForm({ connector, close }: { connector: Connector; close(): void }) 
       open
       onOpenChange={(now) => !now && close()}
       title={`Ask to use ${connector.name}`}
+      mark={<ServiceGlyph id={connector.id} name={connector.name} drawn={connector.drawn} />}
       description="Owners and admins decide. You'll get the answer in your inbox."
       cancel="Cancel"
       footer={

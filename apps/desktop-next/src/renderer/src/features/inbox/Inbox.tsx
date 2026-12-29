@@ -9,6 +9,7 @@ import { call } from '@/services/platform'
 import { cn } from '@/lib/cn'
 import { age } from '@/lib/format'
 import { Button, Chevron, EmptyState, Icon, IconButton, Tabs, TabsList, TabsTrigger } from '@/ui'
+import { ServiceGlyph } from '@/ui/ServiceMark'
 import { useSessionEntries } from './data'
 import { actionsOf, emptyOf, entriesOf, type Entry, type Group, groupsOf, type Kind, VIEWS, viewOf } from './items'
 import { useInbox } from './pages'
@@ -116,6 +117,8 @@ export function InboxPage({ view: asked }: { view?: string }) {
   )
 }
 
+const Mark = ({ entry: { service, kind, needsYou } }: { entry: Entry }) => (service ? <ServiceGlyph id={service} name={service} size="size-4" /> : <Icon icon={ICONS[kind]} className={needsYou ? 'text-waiting' : 'text-icon'} />)
+
 type Marking = (rows: Entry[], what: 'read' | 'done') => Promise<void>
 
 function Many({ group, mark }: { group: Group; mark: Marking }) {
@@ -126,7 +129,7 @@ function Many({ group, mark }: { group: Group; mark: Marking }) {
     <li>
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={cn(pageRow, 'w-[calc(100%+16px)] py-1.5 text-left')}>
         <span aria-hidden className={`size-1.5 shrink-0 rounded-full ${unread ? 'bg-info' : ''}`} />
-        <Icon icon={ICONS[head.kind]} className={head.needsYou ? 'text-waiting' : 'text-icon'} />
+        <Mark entry={head} />
         <span className="min-w-0 flex-1">
           <span className={`block truncate text-sm ${unread ? 'font-medium text-foreground' : 'text-secondary'}`}>{group.title}</span>
           <span className="block truncate text-xs text-faint">{head.context}</span>
@@ -159,7 +162,7 @@ function One({ entry, mark }: { entry: Entry; mark: Marking }) {
   return (
     <li className={cn(pageRow, 'group/item')}>
       <span aria-hidden className={`size-1.5 shrink-0 rounded-full ${entry.read ? '' : 'bg-info'}`} />
-      <Icon icon={ICONS[entry.kind]} className={entry.needsYou ? 'text-waiting' : 'text-icon'} />
+      <Mark entry={entry} />
       <button type="button" onClick={open} className="min-w-0 flex-1 py-1.5 text-left">
         <span className={`block truncate text-sm ${entry.read ? 'text-secondary' : 'font-medium text-foreground'}`}>
           {entry.title}

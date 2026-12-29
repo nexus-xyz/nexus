@@ -52,7 +52,23 @@ export interface Consent {
   org: boolean
 }
 
+/** Something Nexus understood while it looked for work, and the places it saw it in. */
+export interface Seen {
+  text: string
+  connectors: readonly string[]
+}
+/** Work that Nexus can take on. Its title, sent as a message, starts it. */
+export interface Offer {
+  title: string
+  why?: string
+  how?: string
+  connectors: readonly string[]
+}
+
 export type NexusCard =
+  /** `now`: what it does this moment. Without it the look is over. */
+  | { type: 'seen'; seen: readonly Seen[]; now?: string }
+  | { type: 'offers'; offers: readonly Offer[] }
   /** `question`: what the person had asked, to ask it again after the request expired. */
   | { type: 'write'; write: Write; state: WriteState; text?: string; url?: string; hold?: Hold; always?: boolean; consent?: Consent; question?: string }
   | { type: 'held'; text: string; hold: Hold }
@@ -165,11 +181,27 @@ export function textsOf(value: unknown): Extract<NexusCard, { type: 'draft' }>[]
   return [...once.values()].slice(0, 3)
 }
 
+const line = (value: unknown, most: number) => str(value).replace(/\s+/g, ' ').trim().slice(0, most)
+const CONNECTOR = /^[a-z0-9][a-z0-9-]{0,63}$/
+const placesOf = (value: unknown) => [...new Set(strings(value).filter((one) => CONNECTOR.test(one)))].slice(0, 6)
+
+export function seenOf(value: unknown): Seen[] {
+  return list(value).flatMap((one) => (line(one.text, 200) ? [{ text: line(one.text, 200), connectors: placesOf(one.connectors) }] : [])).slice(0, 4)
+}
+function offersOf(value: unknown): Offer[] {
+  const once = new Map<string, Offer>()
+  // The title is what is sent back, so it stays as it came.
+  for (const one of list(value)) if (line(one.title, 200) && !once.has(str(one.title))) once.set(str(one.title), { title: str(one.title), why: line(one.why, 400) || undefined, how: line(one.how, 400) || undefined, connectors: placesOf(one.connectors) })
+  return [...once.values()].slice(0, 3)
+}
+
 const sentence = (text: string) => `${text.replace(/\s+/g, ' ').trim().slice(0, 200).replace(/[.\s]+$/, '')}.`
 
 /** The cards that follow an answer's text, in the order they are shown. */
 export function cardsOf(answer: Record<string, unknown>): NexusCard[] {
   const cards: NexusCard[] = []
+  const offers = offersOf(answer.proposals)
+  if (offers.length) cards.push({ type: 'offers', offers })
   for (const one of list(answer.sessions)) {
     const url = safeUrl(one.url)
     // The rest open another app, or a page this app has itself.

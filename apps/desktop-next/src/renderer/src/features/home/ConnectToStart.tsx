@@ -1,14 +1,17 @@
 import { type ReactNode, useEffect } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { AllowDevice, PlanRow, PlanWaiting, useConnecting } from '@/features/plans'
+import { hasKey, throughNexus } from '@/lib/payers'
 import { lookAtAgents } from '@/models/agents'
 import { OWN_CLOUD } from '@shared/planLogins'
 import { useCloudPlans, useKept, useOwnCloud } from '@/models/cloudPlans'
 import { cancelPlan, usePlans } from '@/models/plans'
 import { Button } from '@/ui'
+import { ACCESS } from './startWith'
 
 export interface ToStart {
   agent: string
-  /** It cannot be connected now: Nexus pays, or nothing starts. */
+  /** It cannot be connected now: the organization's key pays, or nothing starts. */
   off?: boolean
   /** The login that was picked. No other one goes on by itself. */
   plan?: string
@@ -29,6 +32,7 @@ export function ConnectToStart({ agent, off, plan: picked, answer, here }: Props
   const login = plans.logins.find((one) => one.agent === agent && (!picked || one.id === picked))?.id
   const allow = useKept(({ view }) => !!view?.confirm)
   const ownCloud = useOwnCloud()
+  const access = useQuery({ ...ACCESS, retry: false }).data
   useEffect(lookAtAgents, [])
   // One that works again after it was off was not on the screen: the person looks and sends again.
   useEffect(() => void (login && answer(off ? undefined : login)), [login, off, answer])
@@ -64,9 +68,11 @@ export function ConnectToStart({ agent, off, plan: picked, answer, here }: Props
           Not now
         </Button>
         {here}
-        <Button size="sm" variant="ghost" onClick={() => leave(null)}>
-          Use Nexus credits this time
-        </Button>
+        {hasKey(access, agent) !== false && (
+          <Button size="sm" variant="ghost" onClick={() => leave(null)}>
+            Use {throughNexus(agent)} this time
+          </Button>
+        )}
       </div>
     </section>
   )

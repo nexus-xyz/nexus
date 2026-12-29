@@ -1,5 +1,6 @@
 import type { AgentAccess } from '@shared/rest/agents'
 import { planLocked } from '@shared/rest/agentsWords'
+import { hasKey } from '@/lib/payers'
 import { isConnected } from '@/features/plans'
 import type { PlanMaker } from '@/models/plans'
 
@@ -13,7 +14,5 @@ export const toPlans = ({ agents, plansAllowed }: AgentAccess, makers: readonly 
 
 /** The line under the list: what runs without a subscription. Undefined: nothing does yet, or it is not known. */
 export function without(access: AgentAccess | undefined): string | undefined {
-  const payers = access?.agents.flatMap(({ routes }) => routes.filter(({ route, available }) => route === 'gateway' && available).map((one) => one.access)) ?? []
-  if (!payers.length) return undefined
-  return payers.every((one) => one === 'byok') ? "No subscription? Continue: your agents use your organization's key." : 'No subscription? Continue with Nexus credits.'
+  return access?.agents.some(({ agent }) => hasKey(access, agent)) ? "No subscription? Continue: your agents use your organization's key." : undefined
 }

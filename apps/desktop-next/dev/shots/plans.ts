@@ -70,7 +70,32 @@ async function tooEarly(page: Page) {
   return starts
 }
 
+const openModels = async (page: Page) => {
+  await page.locator('main').getByRole('button', { name: /^Model:/ }).waitFor()
+  await page.keyboard.press('ControlOrMeta+/')
+  await page.getByRole('combobox', { name: 'Search models' }).waitFor()
+}
+
 export default {
+  // The organization has no provider key: a plan is the only way, and nothing else is offered.
+  noKey: {
+    world: 'cloud-no-key',
+    path: '/?project=pr_docs',
+    run: async (page) => {
+      await send(page)
+      await card(page).getByRole('button', { name: 'Connect Claude' }).waitFor()
+      assert.equal(await card(page).getByRole('button', { name: /this time$/ }).count(), 0)
+    },
+  },
+  noKeyModels: {
+    world: 'cloud-no-key',
+    path: '/?project=pr_docs',
+    run: async (page) => {
+      await openModels(page)
+      await page.getByRole('tab', { name: /^Nexus/ }).click()
+      await page.getByText('There is no provider key for these agents yet.').waitFor()
+    },
+  },
   connect: {
     world: 'cloud-plan',
     path: '/?project=pr_docs',
@@ -357,7 +382,7 @@ export default {
     world: 'cloud-off',
     path: '/settings?section=agents',
     run: async (page) => {
-      await page.getByText('Cloud sessions run on Nexus credits.').waitFor()
+      await page.getByText("Cloud sessions run on your organization's key.").waitFor()
       const claude = page.getByRole('listitem', { name: 'Claude', exact: true })
       await claude.getByText('Not available in the cloud right now').first().waitFor()
       assert.equal(await page.getByRole('main').getByRole('button', { name: /^Connect/ }).count(), 0)
@@ -375,7 +400,7 @@ export default {
       await send(page)
       const box = page.getByRole('region', { name: 'Claude in the cloud' })
       await box.getByText("can't be used in the cloud right now").waitFor()
-      await box.getByRole('button', { name: 'Use Nexus credits this time' }).waitFor()
+      await box.getByRole('button', { name: "Use your organization's key this time" }).waitFor()
       assert.equal(await box.getByRole('button', { name: /^Connect/ }).count(), 0)
       assert.deepEqual(starts, [])
     },

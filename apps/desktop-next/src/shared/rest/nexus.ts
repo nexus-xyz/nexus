@@ -54,6 +54,8 @@ declare module './api' {
     'nexus.intro': { params: void; result: Intro | null }
     /** Nobody has told the service yet that this person met Nexus, on any device. */
     'nexus.firstOpen': { params: void; result: boolean }
+    /** Its service can look for work in what the person connected. */
+    'nexus.finds': { params: void; result: boolean }
     'nexus.introSeen': { params: void; result: void }
 
     'nexus.memory': { params: void; result: MemoryView | null }
@@ -111,7 +113,7 @@ declare module './api' {
 
 export default defineLater<'nexus'>(
   {
-    'nexus.context': true, 'nexus.firstOpen': true, 'nexus.runsOn': true, 'nexus.setRunsOn': true, 'nexus.meetings': true, 'nexus.setMeetings': true, 'nexus.voice': true, 'nexus.setVoice': true, 'nexus.model': true, 'nexus.setModel': true, 'nexus.brief': true, 'nexus.intro': true, 'nexus.introSeen': true, 'nexus.memory': true, 'nexus.addNote': true, 'nexus.editNote': true, 'nexus.forgetNote': true, 'nexus.forgetAll': true, 'nexus.learn': true, 'nexus.importNotes': true, 'nexus.undoImport': true,
+    'nexus.context': true, 'nexus.firstOpen': true, 'nexus.runsOn': true, 'nexus.setRunsOn': true, 'nexus.meetings': true, 'nexus.setMeetings': true, 'nexus.voice': true, 'nexus.setVoice': true, 'nexus.model': true, 'nexus.setModel': true, 'nexus.brief': true, 'nexus.intro': true, 'nexus.finds': true, 'nexus.introSeen': true, 'nexus.memory': true, 'nexus.addNote': true, 'nexus.editNote': true, 'nexus.forgetNote': true, 'nexus.forgetAll': true, 'nexus.learn': true, 'nexus.importNotes': true, 'nexus.undoImport': true,
     'nexus.approvals': true, 'nexus.summarizes': true, 'nexus.setSummarizes': true, 'nexus.setSigns': true, 'nexus.setSpendLine': true, 'nexus.setTrust': true, 'nexus.forgetRules': true, 'nexus.privacy': true, 'nexus.paused': true, 'nexus.pause': true, 'nexus.revoke': true, 'nexus.vault': true, 'nexus.vaultUses': true, 'nexus.limitLogin': true, 'nexus.freezeCard': true, 'nexus.allowLogin': true, 'nexus.declineLogin': true,
     'nexus.watches': true, 'nexus.watch': true, 'nexus.keepWatch': true, 'nexus.changeWatch': true, 'nexus.deleteWatch': true, 'nexus.inviteCode': true, 'nexus.children': true, 'nexus.takeOver': true, 'nexus.hold': true, 'nexus.undoHold': true,
   },

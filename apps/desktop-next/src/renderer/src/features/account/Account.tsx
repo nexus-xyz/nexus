@@ -1,11 +1,12 @@
 import { useState } from 'react'
+import { PersonAvatar } from '@/features/faces'
 import { NeedsAccount } from '@/features/needs-account'
 import { Row, Section, useWeb } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { useSignedIn } from '@/models/account'
 import { orgName, pickOrg, useOrgs } from '@/models/orgs'
 import { site } from '@/services/site'
-import { Avatar, Button, Select } from '@/ui'
+import { Button, Select } from '@/ui'
 import { leave } from './leave'
 
 /** Who is signed in, and the organization they work in. */
@@ -27,7 +28,7 @@ export function Account() {
     <>
       <Section foot={site ? undefined : 'Signing out also signs out any other Nexus app on this computer.'}>
         <Row
-          lead={<Avatar name={account.userName ?? account.email} src={account.avatar} size={40} />}
+          lead={<PersonAvatar person={account.user} name={account.userName ?? account.email} size={40} />}
           label={<span className="font-medium">{account.userName ?? account.email}</span>}
           hint={account.userName && account.email}
         >

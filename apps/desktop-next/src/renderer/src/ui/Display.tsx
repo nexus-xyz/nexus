@@ -1,5 +1,5 @@
 import * as A from '@radix-ui/react-avatar'
-import type { ReactNode } from 'react'
+import { type ReactNode, useState } from 'react'
 import { cn } from '@/lib/cn'
 import { initials } from '@/lib/format'
 import { useOwnPicture } from './Picture'
@@ -9,11 +9,16 @@ import { Swap } from './Swap'
 
 export function Avatar({ name, src, size = 24, square, className }: { name: string | null | undefined; src?: string | null; size?: number; square?: boolean; className?: string }) {
   const picture = useOwnPicture(src)
+  const [broken, setBroken] = useState<string>()
+  // Already in the page, such as a photo this device keeps: it is there with the first frame, and no initials before it.
+  const here = picture?.startsWith('data:') && picture !== broken ? picture : undefined
   return (
     <A.Root className={cn('inline-flex shrink-0 items-center justify-center overflow-hidden bg-muted select-none', square ? 'rounded-sm' : 'rounded-full', className)} style={{ width: size, height: size }}>
-      {picture && <A.Image src={picture} alt="" className="size-full object-cover" />}
+      {here ? <img src={here} alt="" draggable={false} onError={() => setBroken(here)} className="size-full object-cover" /> : <>
+      {picture && picture !== broken && <A.Image src={picture} alt="" className="size-full object-cover" />}
       {/* Drawn by CSS: a drawing of the name, and no words that a button around it would have to say. */}
       <A.Fallback className="font-semibold text-secondary before:content-[attr(data-initials)]" style={{ fontSize: Math.max(9, Math.round(size * 0.38)) }} data-initials={initials(name)} />
+      </>}
     </A.Root>
   )
 }

@@ -41,6 +41,6 @@ it('names the cloud only for the plans that the server takes there', () => {
   const chatgpt = maker({ agent: 'codex', plan: 'ChatGPT' })
   expect(runsWhere([maker(), chatgpt], true)).toBe('Your sessions run on a connected plan, in the cloud too.')
   expect(runsWhere([maker({ onlyHere: true }), chatgpt], true)).toBe('Your sessions run on a connected plan. In the cloud, only a ChatGPT plan works.')
-  expect(runsWhere([maker({ onlyHere: true })], true)).toBe('Your sessions on this computer run on a connected plan. Cloud sessions run on Nexus credits.')
+  expect(runsWhere([maker({ onlyHere: true })], true)).toBe("Your sessions on this computer run on a connected plan. Cloud sessions run on your organization's key.")
   expect(runsWhere([maker()], false)).toBe('Your sessions run on a connected plan.')
 })
