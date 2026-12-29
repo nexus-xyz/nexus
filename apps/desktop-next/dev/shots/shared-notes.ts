@@ -61,6 +61,16 @@ export default {
     await page.getByText('Moved 2 notes to ana/api-old').waitFor()
     await main(page).getByText('No notes for acme/website').waitFor()
   }),
+  /** The "All projects" filter has none of its own, while notes for repositories stay. */
+  'all-projects-empty': with_(async (page) => {
+    await choose(page, 'Show notes for', 'All projects')
+    await page.getByRole('checkbox', { name: 'Select “Use pnpm in every project, not npm.”' }).click()
+    await page.getByRole('checkbox', { name: 'Select “Ana wants short commit messages, in English.”' }).click()
+    await press(main(page), 'Delete')
+    await press(dialog(page), 'Delete')
+    await closed(page)
+    await main(page).getByText('No notes for all projects').waitFor()
+  }),
   add: with_(async (page) => {
     await press(main(page), 'Add note')
     await dialog(page).getByRole('textbox', { name: 'Note' }).fill('Release notes are written in the past tense.')
