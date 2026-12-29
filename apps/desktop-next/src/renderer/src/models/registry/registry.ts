@@ -55,6 +55,9 @@ export function arrange<T extends Entry>(sorted: readonly T[], name: ArrangedReg
 let arrangement: Arrangement | null = null
 const resets = new Set<() => void>()
 
+/** The arrangement worn now, the same object that was set. `null`: the default interface. */
+export const currentArrangement = () => arrangement
+
 /** Changes what the arranged registries show, at once and without a reload. `null`: the default interface, which a window opened with it keeps. */
 export function setArrangement(next: Arrangement | null) {
   arrangement = defaultInterface ? null : next

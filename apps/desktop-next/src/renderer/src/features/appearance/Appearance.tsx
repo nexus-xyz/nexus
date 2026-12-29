@@ -9,6 +9,7 @@ import { defaultInterface, leaveDefaultInterface, restoreDefaultInterface } from
 import { platform } from '@/services/platform'
 import { Button, Collapse, Switch } from '@/ui'
 import { Range } from './Range'
+import { chooseMode, type ModeId, MODES, useMode } from './modes'
 import { MiniWindow, ReplyPicture, Tiles, WidthPicture } from './Tiles'
 import { Transparency } from './Transparency'
 
@@ -52,6 +53,7 @@ export function Appearance() {
         <Row label="Agent logos" anchor="agent-logos"><Switch label="Agent logos" checked={useSettings((s) => s.agentLogos)} onCheckedChange={(agentLogos) => useSettings.setState({ agentLogos })} /></Row>
       </Section>
       <Colours />
+      <WorkMode />
       <Section title="Conversation">
         <Width />
         <Block label="Reply streaming" anchor="replies">
@@ -103,6 +105,27 @@ const Halves = () => (
     </span>
   </>
 )
+
+const MODE_TILES = [
+  { value: 'none' as const, label: 'None', picture: <MiniWindow /> },
+  ...(Object.keys(MODES) as ModeId[]).map((value) => ({ value, label: MODES[value].label, picture: <MiniWindow /> })),
+]
+
+/** A layout and a background for a way of working. Hidden tools stay in the palette's search. */
+function WorkMode() {
+  const mode = useMode((s) => s.mode)
+  return (
+    <Section>
+      <Block
+        label="Work mode"
+        anchor="work-mode"
+        hint={mode ? MODES[mode].about : 'Fit the layout and background to a way of working. Your colors stay the same.'}
+      >
+        <Tiles low label="Work mode" value={mode ?? 'none'} onPick={chooseMode} options={MODE_TILES} />
+      </Block>
+    </Section>
+  )
+}
 
 function TextSize() {
   const zoom = useSettings((s) => s.zoom)

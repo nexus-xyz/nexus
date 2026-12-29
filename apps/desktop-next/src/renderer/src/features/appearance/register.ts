@@ -1,4 +1,5 @@
 import { chosenPalette, nexusColours } from './chosenPalette'
+import { forgetMode, wearSavedMode } from './modes'
 import { Moon, RotateCcw, Sun } from 'lucide-react'
 import { restoreBackground } from '@/features/backgrounds'
 import { defaultInterface, leaveDefaultInterface, onRestore, restoreDefaultInterface } from '@/models/interface'
@@ -18,6 +19,8 @@ onRestore(() => {
   chosenPalette.put('current', undefined)
 })
 onRestore(restoreBackground)
+onRestore(forgetMode)
+wearSavedMode()
 
 // A new window or a switch of account can restore the colors without asking the server at startup.
 chosenPalette.subscribe(({ current }, previous) => {
