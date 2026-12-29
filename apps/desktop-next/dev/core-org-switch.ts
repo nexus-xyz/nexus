@@ -181,7 +181,10 @@ function works(answer: Awaited<ReturnType<typeof probe>>, when: string) {
   assert.doesNotMatch(answer.browser ?? '', /invalid or expired/i, `${when}: the browser's credential was refused: ${answer.browser}`)
 }
 /** The programs running from `file`: this check's own, as another copy of the repository may run its check at the same time. */
-const running = (file: string) => execFileSync('ps', ['-eo', 'args='], { encoding: 'utf8' }).split('\n').filter((line) => line.includes(file))
+const running = (file: string) =>
+  execFileSync('ps', ['-eo', 'args='], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+    .split('\n')
+    .filter((line) => line.includes(file))
 const agents = () => running(new URL('probe-agent.mjs', import.meta.url).pathname).filter((line) => line.includes('--input-format')).length
 
 async function working() {
