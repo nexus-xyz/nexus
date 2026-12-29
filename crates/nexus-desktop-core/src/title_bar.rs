@@ -87,7 +87,11 @@ pub fn linux() -> DoubleClick {
 }
 
 /// How long `gsettings get` may take before the default is used.
+#[cfg(not(test))]
 const GSETTINGS_LIMIT: Duration = Duration::from_secs(2);
+/// The tests check the value, not the speed: a busy CI runner can take over 2 s to start `sh`.
+#[cfg(test)]
+const GSETTINGS_LIMIT: Duration = Duration::from_secs(30);
 
 /// [`linux`] with its environment and its `gsettings` command (the program and its first arguments) given.
 fn linux_with(env: &dyn Fn(&str) -> Option<OsString>, gsettings: &[&str]) -> DoubleClick {
