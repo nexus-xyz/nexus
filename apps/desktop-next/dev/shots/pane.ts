@@ -5,6 +5,26 @@ const at = { world: 'workbench', path: '/session/cs_bench' }
 const show = (page: Page) => page.getByRole('button', { name: 'Show the side pane' }).click()
 
 export default {
+  /** A wide pane leaves the page enough room: its title and notices are whole in a 1280 window. */
+  wide: {
+    ...at,
+    size: [1280, 900],
+    settings: { paneWidth: 700 },
+    run: async (page) => {
+      await show(page)
+      for (const text of ['Fix the login redirect', 'Project settings are off', '1 command needs your approval to run'])
+        await page.getByText(text).first().waitFor()
+      const cut = await page.evaluate(() => {
+        const words = ['Fix the login redirect', 'Project settings are off', '1 command needs your approval to run']
+        return words.flatMap((text) => {
+          const el = Array.from(document.querySelectorAll('h1, span')).find((one) => one.textContent?.trim() === text && one.children.length === 0)
+          if (!el || el.clientWidth === 0 || el.scrollWidth <= el.clientWidth + 1) return []
+          return [{ text, has: el.clientWidth, needs: el.scrollWidth }]
+        })
+      })
+      if (cut.length) throw new Error(`Cut beside a wide pane: ${cut.map(({ text, has, needs }) => `${text} ${has}/${needs}`).join(', ')}`)
+    },
+  },
   /** A closed pane has its tools in the right-click menu of its button. */
   overview: { ...at, run: async (page) => { await page.getByRole('button', { name: 'Show the side pane' }).click({ button: 'right' }); await page.getByRole('menuitem', { name: /Changes/ }).waitFor() } },
   'overview-narrow': { ...at, size: [700, 800], run: async (page) => { await page.getByRole('button', { name: 'Show the side pane' }).click({ button: 'right' }); await page.getByRole('menuitem', { name: /Files/ }).click(); await page.getByRole('tab', { name: /Files/ }).waitFor() } },

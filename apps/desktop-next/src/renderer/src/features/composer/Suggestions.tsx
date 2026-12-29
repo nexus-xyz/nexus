@@ -30,6 +30,16 @@ export function Suggestions({ id, items, active, loading, error, note, onPick, o
   return (
     <div ref={list} id={id} role="listbox" aria-label="Suggestions" className={cn(down ? 'top-full mt-1.5' : 'bottom-full mb-1.5', 'animate-pop scroll-y absolute inset-x-0 isolate z-30 flex max-h-72 flex-col rounded-md bg-menu floats p-1.5 shadow-pop ring-1 ring-ring-menu')}>
       <Highlight of='[aria-selected="true"]' className="highlight-quick" />
+      {note && (
+        <div role="status" className="sticky top-0 z-10 -mx-1.5 -mt-1.5 flex min-h-8 shrink-0 items-center gap-2 rounded-t-md bg-menu px-3.5 text-xs text-muted-foreground">
+          <span className="min-w-0 flex-1">{note.text}</span>
+          {note.retry && (
+            <Button size="sm" variant="ghost" onPointerDown={(e) => e.preventDefault()} onClick={note.retry}>
+              Try again
+            </Button>
+          )}
+        </div>
+      )}
       {items.map((item, at) => (
         <div key={item.id} className="contents">
           {item.group !== items[at - 1]?.group && <PickerLabel>{item.group}</PickerLabel>}
@@ -55,16 +65,6 @@ export function Suggestions({ id, items, active, loading, error, note, onPick, o
         <div className="flex min-h-8 items-center gap-2 px-2 text-sm text-muted-foreground">
           {loading ? <Spinner size={14} /> : null}
           {loading ? 'Searching…' : (error ?? 'Nothing matches')}
-        </div>
-      )}
-      {note && (
-        <div role="status" className="flex min-h-8 shrink-0 items-center gap-2 px-2 text-xs text-muted-foreground">
-          <span className="min-w-0 flex-1">{note.text}</span>
-          {note.retry && (
-            <Button size="sm" variant="ghost" onPointerDown={(e) => e.preventDefault()} onClick={note.retry}>
-              Try again
-            </Button>
-          )}
         </div>
       )}
     </div>

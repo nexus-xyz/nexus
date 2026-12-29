@@ -25,9 +25,9 @@ export function ProjectPage({ project: id, tab = 'general' }: { project: string;
         {(data) => (
           <>
             <div className="mb-6 flex flex-wrap items-center gap-2">
-              <div className="scroll-x max-w-full">
+              <div className="max-w-full min-w-0">
                 <Tabs activationMode="manual" value={shown} onValueChange={(next) => navigate('project', { project: id, tab: next })}>
-                  <TabsList>
+                  <TabsList className="scroll-x scroll-edges-x max-w-full [&>[role=tab]]:shrink-0">
                     {Object.entries(TABS).filter(([key]) => key !== 'here' || platform().has.localEngine).map(([key, [label]]) => (
                       <TabsTrigger key={key} value={key}>
                         {label}

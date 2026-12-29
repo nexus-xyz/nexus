@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { AuthState } from '@shared/contract'
-import { after, at, before, firstRun, owed, stepsFor } from './steps'
+import { after, at, before, firstRun, leftOf, owed, stepsFor } from './steps'
 
 const signedIn = { status: 'signed-in', account: {} } as AuthState
 const without: AuthState = { status: 'signed-out', none: true }
@@ -28,4 +28,10 @@ test('set up later keeps what is left, once', () => {
   expect(owed(all, 'plan', [])).toEqual(['plan', 'github', 'work'])
   expect(owed(alone, 'plan', [])).toEqual(['plan'])
   expect(owed(all, 'github', ['plan', 'github'])).toEqual(['plan', 'github', 'work'])
+})
+test('Finish setup keeps a step until it is done, and lists none that this person has no use for', () => {
+  expect(leftOf(all, ['work', 'plan', 'github'], [])).toEqual(['plan', 'github', 'work'])
+  expect(leftOf(all, ['plan', 'github'], ['github', 'work'])).toEqual(['plan'])
+  expect(leftOf(alone, ['plan', 'github', 'work'], [])).toEqual(['plan'])
+  expect(leftOf(all, ['a-step-of-before'], [])).toEqual([])
 })

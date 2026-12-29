@@ -73,6 +73,7 @@ export default {
     path: '/?project=pr_docs',
     run: async (page) => {
       await starts(page, 'Shorten the quick start, but this one sticks')
+      assert.equal(await page.getByRole('heading', { level: 1 }).getAttribute('title'), 'Shorten the quick start, but this one sticks')
       await meanwhile(page, 'Keep the old anchors working', 'Then open a pull request')
       await page.getByText('Downloading the code').waitFor()
     },

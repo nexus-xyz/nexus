@@ -13,8 +13,10 @@ const nameOf = (watch: Watch) => [targetName(watch.target), watch.title].filter(
 
 /** What Nexus watches for this person (GPUI's Watches). A service that keeps none has no such section here. */
 export function Alerts({ open }: { open(id: string): void }) {
-  const view = useWatches().data
+  const query = useWatches()
   const { save, status, busy } = useSave(['nexus', 'watches'])
+  if (query.isError && !query.data) return <Section title="Alerts"><Loaded query={query} what="the alerts">{() => null}</Loaded></Section>
+  const view = query.data
   if (!view) return null
   return (
     <Section title="Alerts" hint="Nexus tells you when something happens. An alert never acts by itself." foot={`Ask Nexus to make one, such as “Tell me when PR #482 merges”. ${view.max} at most.`} anchor="alerts" action={status}>

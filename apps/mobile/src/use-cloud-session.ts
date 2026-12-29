@@ -81,6 +81,9 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string, o
   // A history read is in flight: an announcement that comes during it asks for one more read after it.
   const reading = useRef(false);
   const asking = useRef<{ signal: AbortSignal; machineId: string | null; threadId: string | null } | undefined>(undefined);
+  // The history read that failed last. Gateway announces an append once, and no poll runs while the stream is open.
+  const failedRead = useRef<{ machineId: string; threadId: string } | undefined>(undefined);
+  const retryHistory = useRef<() => void>(() => undefined);
   // A push names a machine and its thread. When Gateway started that session, it is read as the session (`cs_…`), so a
   // message goes through Gateway's route; `owner` is looked for once.
   const owner = useRef<string | null | undefined>(id.startsWith("cs_") ? id : undefined);
@@ -134,11 +137,14 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string, o
       if (!signal.aborted && after !== undefined && latest.lastSeq !== null && (latest.events.at(-1)?.seq ?? after) !== latest.lastSeq) {
         latest = await core.cloudHistoryEvents(machineId, threadId, { limit: PAGE_SIZE }, signal);
       }
-      if (!signal.aborted) { updateHistory(latest); setHistoryError(""); followCore.current(); }
+      if (!signal.aborted) { failedRead.current = undefined; updateHistory(latest); setHistoryError(""); retryHistory.current(); followCore.current(); }
     } catch (error) {
       if (signal.aborted) return;
-      if (error instanceof CoreError && (error.status === 403 || error.status === 404)) showHistory(undefined);
+      const refused = error instanceof CoreError && (error.status === 403 || error.status === 404);
+      if (refused) showHistory(undefined);
+      failedRead.current = refused ? undefined : { machineId, threadId };
       setHistoryError(cloudError(error, "session"));
+      retryHistory.current();
     }
   };
 
@@ -227,6 +233,8 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string, o
     let stream: AbortController | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let step = 0;
+    let historyRetry: ReturnType<typeof setTimeout> | undefined;
+    let historyStep = 0;
     const active = () => !controller.signal.aborted && AppState.currentState === "active";
 
     /** One read, then the next one after the poll's delay. A refresh asked for during a read runs right after it. */
@@ -250,6 +258,18 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string, o
     const readNow = () => {
       if (active() && !streaming && !running && timer === undefined) void poll();
       else if (active() && !streaming && running) again = true;
+    };
+
+    /** Reads the failed history again after a wait, while the stream is open. Without the stream, the poll does it. */
+    retryHistory.current = () => {
+      if (!failedRead.current) { clearTimeout(historyRetry); historyRetry = undefined; historyStep = 0; return; }
+      if (!active() || !streaming || historyRetry !== undefined) return;
+      historyRetry = setTimeout(() => {
+        historyRetry = undefined;
+        const failed = failedRead.current;
+        if (failed && active() && streaming) void readHistory(controller.signal, failed.machineId, failed.threadId);
+      }, STREAM_BACKOFF_MS[Math.min(historyStep, STREAM_BACKOFF_MS.length - 1)]);
+      historyStep += 1;
     };
 
     /** The last event held of the session's thread, which is where its stream starts. */
@@ -285,6 +305,7 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string, o
           streaming = true;
           clearTimeout(timer);
           timer = undefined;
+          retryHistory.current();
         });
       } catch (error) {
         if (!stop.signal.aborted && error instanceof CoreError && error.status === 404) pollOnly = true;
@@ -366,8 +387,9 @@ export function useCloudSession(core: CoreClient, id: string, thread?: string, o
       else { clearTimeout(timer); timer = undefined; clearTimeout(retry); stream?.abort(); leaveCore(); }
     });
     return () => {
-      controller.abort(); clearTimeout(timer); clearTimeout(retry); listener.remove(); leaveCore();
+      controller.abort(); clearTimeout(timer); clearTimeout(retry); clearTimeout(historyRetry); listener.remove(); leaveCore();
       followNow.current = () => undefined;
+      retryHistory.current = () => undefined;
       followCore.current = () => undefined;
     };
   }, [read, readHistory, showSession, core, id, canStream, openCore]));

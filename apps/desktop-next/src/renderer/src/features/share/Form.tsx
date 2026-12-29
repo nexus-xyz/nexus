@@ -46,12 +46,12 @@ export function Form({ session, sharing, ends, busy, answers, run }: { session: 
             role="radio"
             aria-checked={audience === kind}
             disabled={!!off || !!busy}
-            className={cn('transition-state flex min-h-12 items-center gap-3 rounded-control px-2 py-1.5 text-left hover:bg-hover active:bg-pressed disabled:pointer-events-none', audience === kind && 'bg-selected', !!off && 'opacity-60')}
+            className={cn('transition-state flex min-h-12 items-center gap-3 rounded-control px-2 py-1.5 text-left hover:bg-hover active:bg-pressed disabled:pointer-events-none', audience === kind && 'bg-selected', !!off && 'text-muted-foreground [&>svg]:opacity-50')}
             onClick={() => set({ audience: kind })}
           >
             <Icon icon={icon} className="text-icon" />
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className="text-sm text-foreground">{title}</span>
+              <span className={cn('text-sm', !off && 'text-foreground')}>{title}</span>
               <span className="text-xs text-muted-foreground">{off ?? detail}</span>
             </span>
           </button>

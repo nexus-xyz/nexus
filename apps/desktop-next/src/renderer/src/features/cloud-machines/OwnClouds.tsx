@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
 import { ExternalLink } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { confirm, FormRow, Row, Section, useFailure, useSave } from '@/features/settings'
+import { confirm, FormRow, Row, Section, SHARED, useFailure, useSave } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { plain } from '@/models/desktop'
 import { call } from '@/services/platform'
@@ -54,9 +54,9 @@ export function OwnClouds({ scope }: { scope: CloudScope }) {
 function Unread({ name, query }: { name: string; query: UseQueryResult<unknown> }) {
   const reason = query.isError ? plain(query.error).message : undefined
   const failure = useFailure(reason, () => query.refetch())
-  if (failure.said) return null
+  if (failure.said) return <span hidden data-said />
   return (
-    <Row label={name} lead={<ServiceMark id={name} name={name} />} hint={`Couldn't check. ${reason ?? ''}`.trim()}>
+    <Row label={failure.shared ? SHARED : name} lead={failure.shared ? undefined : <ServiceMark id={name} name={name} />} hint={failure.shared ? reason : `Couldn't check. ${reason ?? ''}`.trim()}>
       <Button size="sm" loading={query.isFetching} onClick={failure.retryAll}>
         Try again
       </Button>
