@@ -7,12 +7,15 @@ import type { PdfQuote } from '@/models/pdf'
 import { call, platform } from '@/services/platform'
 import { Button, ContextMenu, ContextMenuItem, Dialog, EmptyState, Input, Skeleton, Splitter, Tabs, TabsContent, TabsList, TabsTrigger } from '@/ui'
 import { HUES } from '@shared/pdfNotes'
+import type { PdfHead } from '@/models/workbench/files'
+import { PdfSource } from '../source'
 import { Book, type Frame, NO_BOOK } from '../book'
 import { Notebook, type NotebookState } from '../notebook'
 import { question } from '../read/ask'
 import { citation, cited } from '../read/citation'
 import { pageName } from '../read/labels'
 import { zoomOfWheel } from '../read/textBlock'
+import { placeIn, resumeSearch } from '../resume'
 import { readingOf, SIDEBAR } from '../reading'
 import { XfaFrame } from '../xfa/XfaFrame'
 import '../pages.css'
@@ -38,8 +41,7 @@ const NARROW = 400
 
 export interface ReaderProps {
   openOutside?(): void
-  sha256?: string
-  bytes: Uint8Array
+  source: PdfHead
   /** The file's name, for a citation. */
   path: string
   /** What its place is kept under: its whole path on this computer, or the session's name for it. */
@@ -52,7 +54,8 @@ export interface ReaderProps {
   quote?: PdfQuote
 }
 
-export function Reader({ openOutside, sha256, bytes, path, file, forAgent, onAsk, quote }: ReaderProps) {
+export function Reader({ openOutside, source, path, file, forAgent, onAsk, quote }: ReaderProps) {
+  const { sha256 } = source
   const root = useRef<HTMLDivElement>(null)
   const host = useRef<HTMLDivElement>(null)
   const [notebook, setNotebook] = useState<Notebook>()
@@ -63,8 +66,7 @@ export function Reader({ openOutside, sha256, bytes, path, file, forAgent, onAsk
   const [contents, setContents] = useState({ open: false, width: SIDEBAR.usual })
   const [width, setWidth] = useState(1000)
   const panel = useRef(contents)
-  /** The search that was open when this file was read again. */
-  const sought = useRef<{ file: string; typed: string; there: boolean; cursor: boolean }>(undefined)
+  const last = useRef<{ file: string; place: ReturnType<typeof placeIn> }>(undefined)
 
   // What was read last is there again: after a restart, and when the file changed on disk.
   useEffect(() => {
@@ -78,31 +80,24 @@ export function Reader({ openOutside, sha256, bytes, path, file, forAgent, onAsk
       timer = undefined
       notes?.write()
       if (!made?.state.pages) return
-      const { spot, zoom, layout, theme } = made.state
-      void call('app.pdf.keepReading', { file, reading: { spot, zoom, mode: layout, contents: panel.current, theme } }).catch(() => {})
+      const place = placeIn(made, panel.current, !!document.activeElement?.closest('[data-pdf-find]'))
+      last.current = { file, place }
+      void call('app.pdf.keepReading', { file, reading: place.reading }).catch(() => {})
     }
     void call('app.pdf.reading', { file })
       .catch(() => null)
       .then((kept) => {
         if (gone) return
-        const reading = readingOf(kept)
+        const place = last.current?.file === file ? last.current.place : undefined
+        const reading = place?.reading ?? readingOf(kept)
         panel.current = reading.contents
         setContents(reading.contents)
+        const bytes = new PdfSource(source)
         made = new Book(host.current!, bytes, reading)
         unsubscribe = made.store.subscribe((now, was) => {
           if (now.spot !== was.spot || now.zoom !== was.zoom || now.layout !== was.layout || now.theme !== was.theme) timer ??= setTimeout(keep, 1000)
         })
-        const search = sought.current?.file === file ? sought.current : undefined
-        if (search) {
-          const next = made
-          next.asksCursor = search.cursor
-          next.type(search.typed)
-          const stop = next.store.subscribe(({ pages }) => {
-            if (!pages) return
-            stop()
-            next.findAgain(search.typed, search.there)
-          })
-        }
+        resumeSearch(made, place?.search)
         notes = new Notebook(made, bytes, file)
         setNotebook(notes)
       })
@@ -111,14 +106,12 @@ export function Reader({ openOutside, sha256, bytes, path, file, forAgent, onAsk
       gone = true
       window.removeEventListener('pagehide', keep)
       keep()
-      // One that was still opening leaves the search as it was.
-      if (made?.state.pages) sought.current = made.state.finding ? { file, typed: made.typing ?? made.state.typed, there: (made.typing ?? made.state.typed) === made.state.typed && !!made.state.matches?.hits.length, cursor: !!document.activeElement?.closest('[data-pdf-find]') } : undefined
       unsubscribe?.()
       notes?.close()
       made?.close()
       setNotebook(undefined)
     }
-  }, [bytes, file])
+  }, [source, file])
   const show = (next: typeof contents) => {
     panel.current = next
     setContents(next)

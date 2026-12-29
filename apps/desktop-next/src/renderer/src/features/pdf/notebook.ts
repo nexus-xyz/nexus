@@ -8,6 +8,7 @@ import { cardPlace } from './read/cardPlace'
 import { LEAST_STEP, REACH, Stroke, touches } from './read/ink'
 import type { Box } from './read/glyphs'
 import { cachedMarks, saveMarks } from './cache'
+import type { PdfSource } from './source'
 import { idOf } from './read/key'
 import { inPageOrder, pointOf } from './read/notesList'
 import { glyphsUnder, type OtherMark, sameNote } from './read/marks'
@@ -77,7 +78,7 @@ export class Notebook {
 
   constructor(
     readonly book: Book,
-    readonly bytes: Uint8Array,
+    readonly bytes: Uint8Array | PdfSource,
     private readonly file: string,
   ) {
     void this.open()
@@ -93,9 +94,9 @@ export class Notebook {
     // The pages come first.
     await new Promise((done) => setTimeout(done, 200))
     if (this.gone) return
-    const key = await this.book.key
-    if (this.gone) return
-    this.of = { key, id: idOf(this.bytes), file: this.file }
+    const key = await this.book.key.catch(() => undefined)
+    if (!key || this.gone) return
+    this.of = { key, id: this.bytes instanceof Uint8Array ? idOf(this.bytes) : this.book.id, file: this.file }
     const { notes, carried } = await call('app.pdf.notes', this.of).catch(() => ({ notes: [], carried: false }))
     if (this.gone) return
     // What was made in the meantime stays.

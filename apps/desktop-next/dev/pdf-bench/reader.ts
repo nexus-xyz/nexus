@@ -1,16 +1,17 @@
+import { PdfSource } from '@/features/pdf/source'
 import { Book } from '@/features/pdf/book'
 import { Notebook } from '@/features/pdf/notebook'
 import { prepare, take } from '@/features/pdf/prepare'
 import { FRESH, readingOf } from '@/features/pdf/reading'
 import { PAPER } from '@/features/pdf/read/theme'
 import '@/features/pdf/pages.css'
-import { prefetchFile } from '@/models/workbench/files'
+import { prefetchPdfSource } from '@/models/workbench/files'
 import { firstPixels, fling, frame, now, sleep } from './book'
 import type { Job } from './job'
 import { depth, type Read } from './measure'
 import { call, prime, release } from './platform'
 
-// The whole way from a press on a file to a closed reader, over the app's own `readFile` and a made-up engine.
+// The whole way from a press on a file to a closed reader, over the app's own `prefetchPdfSource` and a made-up engine.
 
 const SESSION = 'bench'
 /** The marks scan and the late GPU work are over by then. */
@@ -50,7 +51,7 @@ async function readThrough(job: Job) {
   const { host, theme } = pane(job)
   const reading = { ...readingOf(await call('app.pdf.reading')), theme }
   const start = now()
-  const { bytes } = await prefetchFile(SESSION, job.path)
+  const bytes = new PdfSource(await prefetchPdfSource(SESSION, job.path))
   const bytesMs = now() - start
   const book = new Book(host, bytes, reading)
   const pixels = firstPixels(book, start)
@@ -101,7 +102,8 @@ async function hoverThenPress(job: Job) {
   prepare(SESSION, job.path, host.clientWidth, file)
   await sleep(job.hoverMs ?? HOVER_MS)
   const pressed = now()
-  const { bytes, sha256 } = await prefetchFile(SESSION, job.path)
+  const bytes = new PdfSource(await prefetchPdfSource(SESSION, job.path))
+  const { sha256 } = bytes
   const bitmap = take(job.path, sha256, file)
   const book = new Book(host, bytes, readingOf(null))
   const pixels = firstPixels(book, pressed)

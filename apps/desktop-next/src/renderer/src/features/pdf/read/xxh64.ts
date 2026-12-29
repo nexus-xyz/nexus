@@ -33,9 +33,11 @@ function round(aHi: number, aLo: number, laneHi: number, laneLo: number) {
   times(hi, lo, P1[0], P1[1])
 }
 
-export function* hashing(bytes: Uint8Array, seed: number): Generator<void, string> {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  const size = bytes.length
+// All parts except the last end at a stripe boundary.
+export function* stripes(size: number, seed: number): Generator<void, string, Uint8Array> {
+  let bytes = yield
+  let view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  let remaining = size
   let at = 0
   if (size >= 32) {
     const sums = new Int32Array(8)
@@ -50,14 +52,19 @@ export function* hashing(bytes: Uint8Array, seed: number): Generator<void, strin
     start(4, [0, 0])
     times(P1[0], P1[1], -1, -1)
     start(6, [hi, lo])
-    while (at + 32 <= size) {
-      for (const stop = Math.min(size - 31, at + 4_194_304); at < stop; at += 32)
+    for (;;) {
+      for (; at + 32 <= bytes.length; at += 32) {
         for (let n = 0; n < 8; n += 2) {
           round(sums[n]!, sums[n + 1]!, view.getInt32(at + n * 4 + 4, true), view.getInt32(at + n * 4, true))
           sums[n] = hi
           sums[n + 1] = lo
         }
-      yield
+      }
+      remaining -= bytes.length
+      if (!remaining) break
+      bytes = yield
+      view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+      at = 0
     }
     let [h, l] = [0, 0]
     for (const [n, by] of [1, 7, 12, 18].entries()) {
@@ -74,14 +81,14 @@ export function* hashing(bytes: Uint8Array, seed: number): Generator<void, strin
   } else plus(0, seed, P5[0], P5[1])
   plus(hi, lo, 0, size)
   let [h, l] = [hi, lo]
-  for (; at + 8 <= size; at += 8) {
+  for (; at + 8 <= bytes.length; at += 8) {
     round(0, 0, view.getInt32(at + 4, true), view.getInt32(at, true))
     turned(h ^ hi, l ^ lo, 27)
     times(hi, lo, P1[0], P1[1])
     plus(hi, lo, P4[0], P4[1])
     ;[h, l] = [hi, lo]
   }
-  if (at + 4 <= size) {
+  if (at + 4 <= bytes.length) {
     times(0, view.getInt32(at, true), P1[0], P1[1])
     turned(h ^ hi, l ^ lo, 23)
     times(hi, lo, P2[0], P2[1])
@@ -89,7 +96,7 @@ export function* hashing(bytes: Uint8Array, seed: number): Generator<void, strin
     ;[h, l] = [hi, lo]
     at += 4
   }
-  for (; at < size; at++) {
+  for (; at < bytes.length; at++) {
     times(0, bytes[at]!, P5[0], P5[1])
     turned(h ^ hi, l ^ lo, 11)
     times(hi, lo, P1[0], P1[1])
@@ -103,6 +110,17 @@ export function* hashing(bytes: Uint8Array, seed: number): Generator<void, strin
   times(h, l, P3[0], P3[1])
   l = lo ^ hi
   return [hi, l].map((half) => (half >>> 0).toString(16).padStart(8, '0')).join('')
+}
+
+export function* hashing(bytes: Uint8Array, seed: number): Generator<void, string> {
+  const work = stripes(bytes.length, seed)
+  work.next()
+  const chunk = 4_194_304
+  for (let at = 0; ; at += chunk) {
+    const step = work.next(bytes.subarray(at, at + chunk))
+    if (step.done) return step.value
+    yield
+  }
 }
 
 export function xxh64(bytes: Uint8Array, seed: number): string {

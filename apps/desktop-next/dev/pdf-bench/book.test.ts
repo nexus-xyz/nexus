@@ -10,7 +10,7 @@ it('bundles the reader, its styles and its workers for the hidden window', async
   expect(outputFiles?.map((file) => file.path.split(/[/\\]/).pop()).sort()).toEqual(['bench.css', 'bench.js', 'index.worker.js', 'key.worker.js', 'paintWorker.js'])
 })
 
-it('extracts text in the bundled index worker without a window or a nested worker', async () => {
+it.each(['bytes', 'ranges'])('extracts text in the bundled index worker from %s', async (mode) => {
   const { outputFiles } = await bundleBench('out', false)
   const script = outputFiles!.find((file) => file.path.endsWith('index.worker.js'))!
   const worker = new Worker(`
@@ -28,13 +28,23 @@ it('extracts text in the bundled index worker without a window or a nested worke
     import(workerData).then(() => parentPort.on('message', data => self.onmessage({ data })))
   `, { eval: true, workerData: 'data:text/javascript;base64,' + Buffer.from(script.contents).toString('base64') })
   try {
+    const bytes = Uint8Array.from(Buffer.from(pdfOf(1), 'base64'))
+    const requests: number[][] = []
     const result = new Promise((resolve, reject) => {
       worker.on('error', reject)
-      worker.on('message', (reply) => { if (reply.n) resolve(reply) })
+      worker.on('message', (reply) => {
+        if (reply.n) resolve(reply)
+        if (reply.type === 'range') {
+          const { id, begin, end } = reply
+          requests.push([begin, end])
+          worker.postMessage({ type: 'range', id, bytes: bytes.slice(begin, end) })
+        }
+      })
     })
-    worker.postMessage({ type: 'open', bytes: Uint8Array.from(Buffer.from(pdfOf(1), 'base64')) })
+    worker.postMessage(mode === 'bytes' ? { type: 'open', bytes } : { type: 'open', bytes: new Uint8Array(), size: bytes.length })
     worker.postMessage({ type: 'page', n: 1, mode: 'index' })
     expect(await result).toMatchObject({ index: { folded: 'handbook, page 1.' } })
+    expect(requests).toEqual(mode === 'bytes' ? [] : [[0, bytes.length]])
   } finally {
     await worker.terminate()
   }
@@ -82,4 +92,28 @@ it('counts the reads that waited for one another, not those that went together',
   expect(depth([])).toBe(0)
   expect(depth([read(0, 5), read(5, 9), read(5, 8), read(6, 7)])).toBe(2)
   expect(depth([read(9, 12), read(0, 5), read(5, 9)])).toBe(3)
+})
+
+it('streams both notes hashes and a split trailer through the bundled key worker', async () => {
+  const { keyOf } = await import('../../src/renderer/src/features/pdf/read/key')
+  const { outputFiles } = await bundleBench('out', false)
+  const script = outputFiles!.find((file) => file.path.endsWith('key.worker.js'))!
+  const worker = new Worker(`
+    const { parentPort, workerData } = require('node:worker_threads')
+    globalThis.self = globalThis
+    globalThis.postMessage = data => parentPort.postMessage(data)
+    import(workerData).then(() => parentPort.on('message', data => self.onmessage({ data })))
+  `, { eval: true, workerData: 'data:text/javascript;base64,' + Buffer.from(script.contents).toString('base64') })
+  try {
+    const bytes = new TextEncoder().encode(' '.repeat(31) + '/ID [<0123456789abcdef>]')
+    const part = (data: Uint8Array<ArrayBuffer>) => new Promise((resolve, reject) => {
+      worker.once('error', reject)
+      worker.once('message', resolve)
+      worker.postMessage({ size: bytes.length, bytes: data }, [data.buffer])
+    })
+    expect(await part(bytes.slice(0, 32))).toBeUndefined()
+    expect(await part(bytes.slice(32))).toEqual({ key: await keyOf(bytes), id: '0123456789abcdef' })
+  } finally {
+    await worker.terminate()
+  }
 })

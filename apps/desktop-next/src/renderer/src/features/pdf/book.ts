@@ -23,7 +23,9 @@ import { paint } from './read/themeGl'
 import { SlowPages } from './read/slowPages'
 import { pageWindow } from './read/window'
 import { cachedIndex, saveIndex } from './cache'
-import { keyOf } from './read/key'
+import { keyOf, sourceIdentity } from './read/key'
+import { cachedIdentity, saveIdentity } from './read/alias'
+import type { PdfSource } from './source'
 import { measure, openFailure, openPdf } from './file'
 import { type Layout, type Reading, SCALES, within, type Zoom } from './reading'
 
@@ -145,14 +147,34 @@ export class Book {
   }
 
   private keyed?: Promise<string>
+  id?: string
   get key() {
-    return (this.keyed ??= keyOf(this.bytes))
+    return (this.keyed ??= this.bytes instanceof Uint8Array ? keyOf(this.bytes) : this.identify(this.bytes))
   }
 
-  constructor(host: HTMLDivElement, private bytes: Uint8Array, reading: Reading) {
+  private async identify(source: PdfSource) {
+    const known = await cachedIdentity(source.sha256)
+    if (known) {
+      this.id = known.id
+      return known.key
+    }
+    await this.marksReady
+    await marksIdle()
+    const identity = await sourceIdentity(source)
+    this.id = identity.id
+    if (!this.gone && !this.locked) void saveIdentity(source.sha256, identity).catch(() => {})
+    return identity.key
+  }
+
+  constructor(host: HTMLDivElement, private bytes: Uint8Array | PdfSource, reading: Reading) {
     this.host = host
     this.store = createStore<BookState>(() => ({ ...BLANK, spot: reading.spot, page: reading.spot.page, zoom: reading.zoom, layout: reading.mode, theme: reading.theme }))
     this.watch = new ResizeObserver(() => this.fit())
+    if (!(bytes instanceof Uint8Array)) bytes.onError(() => {
+      if (this.gone) return
+      this.pool?.close()
+      this.set({ failed: true, failure: 'unavailable' })
+    })
     void this.open(reading)
   }
 
@@ -279,8 +301,12 @@ export class Book {
 
   sendForm(port: MessagePort) {
     if (this.gone || this.state.failure !== 'xfa') return
-    const data = new Uint8Array(this.bytes)
-    port.postMessage({ data, password: this.password }, [data.buffer])
+    const bytes = this.bytes
+    const send = (data: Uint8Array) => {
+      if (!this.gone) port.postMessage({ data, password: this.password }, [data.buffer])
+    }
+    if (bytes instanceof Uint8Array) send(new Uint8Array(bytes))
+    else void bytes.whole().then(send, () => {})
   }
 
   formResult(xfaDrawn: boolean) {
@@ -296,9 +322,10 @@ export class Book {
       if (this.gone) return
       this.file?.close()
       this.file = undefined
-      return this.set({ failed: true, failure: openFailure(error, this.bytes) })
+      if (this.state.failure === 'unavailable') return
+      return this.set({ failed: true, failure: openFailure(error, this.bytes instanceof Uint8Array ? this.bytes : this.bytes.head) })
     }
-    if (this.gone) return
+    if (this.gone || this.state.failure === 'unavailable') return
     this.password = password
     this.pdf = pdf
     this.index.length = pdf.numPages
@@ -309,7 +336,12 @@ export class Book {
     // None of these may hold up reading, or stop it.
     void pdf
       .getPageLabels()
-      .then((labels) => printedLabels(labels, pdf.numPages) ?? inferLabels(pdf.numPages, (page) => this.letters(page)))
+      .then(async (labels) => {
+        const printed = printedLabels(labels, pdf.numPages)
+        if (printed) return printed
+        if (!(this.bytes instanceof Uint8Array)) await this.marksReady
+        if (!this.gone) return inferLabels(pdf.numPages, (page) => this.letters(page))
+      })
       .then((labels) => this.set({ labels }), () => {})
     void pdf.getMetadata().then(({ info }) => {
       const fields = info as Record<string, unknown>
@@ -345,6 +377,7 @@ export class Book {
     this.file = undefined
     this.pages = undefined
     this.keyed = undefined
+    if (!(this.bytes instanceof Uint8Array)) this.bytes.close()
     this.bytes = new Uint8Array()
     this.password = undefined
     this.waiting.clear()
@@ -641,7 +674,7 @@ export class Book {
       try {
         await this.readEach()
       } catch (error) {
-        if (!this.gone) throw error
+        if (!this.gone && this.state.failure !== 'unavailable') throw error
       } finally {
         this.indexing = false
         this.index.forEach((_, at) => this.trimIndex(at))
@@ -656,6 +689,11 @@ export class Book {
   private async readEach() {
     if (!this.pdf) return
     const pages = this.pdf.numPages
+    if (!(this.bytes instanceof Uint8Array)) {
+      await this.marksReady
+      await marksIdle()
+      if (this.gone) return
+    }
     const key = await this.key
     if (this.gone) return
     const cached = this.locked ? null : await cachedIndex(key)

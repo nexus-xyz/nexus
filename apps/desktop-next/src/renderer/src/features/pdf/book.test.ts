@@ -4,6 +4,7 @@ import { fakeIndexWorker } from './read/fakeIndexWorker'
 import { Book } from './book'
 import { FRESH } from './reading'
 import { cachedIndex, saveIndex } from './cache'
+import { cachedIdentity, saveIdentity } from './read/alias'
 
 const fake = vi.hoisted(() => ({
   metadata: vi.fn(async () => ({ info: {} })), viewer: vi.fn(), links: vi.fn(), cleanup: vi.fn(), close: vi.fn(), page: vi.fn(),
@@ -23,6 +24,7 @@ vi.mock('pdfjs-dist/web/pdf_viewer.mjs', () => ({
   },
   RenderingStates: {},
 }))
+vi.mock('./read/alias', () => ({ cachedIdentity: vi.fn(), saveIdentity: vi.fn(async () => {}) }))
 vi.mock('./cache', () => ({ cachedIndex: vi.fn(), saveIndex: vi.fn() }))
 vi.mock('./file', () => ({
   measure: () => 1,
@@ -69,7 +71,7 @@ it('detaches the document and releases the viewer before closing the file', asyn
   expect(fake.cleanup).toHaveBeenCalledBefore(fake.close)
   expect(book['viewer']).toBeUndefined()
   expect(book['keyed']).toBeUndefined()
-  expect(book['bytes'].length).toBe(0)
+  expect(book['bytes']).toEqual(new Uint8Array())
 })
 
 it('evicts letters ten pages back and restores the original spelling for find', async () => {
@@ -157,4 +159,66 @@ it('keeps the regular reader when both form types are present', async () => {
   await Promise.resolve()
   expect(book.state.failure).toBeUndefined()
   expect(book.state.pages).toBe(11)
+})
+
+it('reports a range failure before opening and after the first page', async () => {
+  const { bytesSource } = await import('./source')
+  for (const early of [true, false]) {
+    const source = bytesSource(Uint8Array.of(1))
+    const reader = new Book(document.createElement('div'), source, FRESH)
+    if (!early) {
+      await reader.opened
+      reader['allowMarks']?.(Promise.resolve())
+    }
+    source.close(new Error('Offline'))
+    expect(reader.state).toMatchObject({ failed: true, failure: 'unavailable' })
+    reader.close()
+  }
+})
+
+it('restores the notes key and id from an alias without reading another block', async () => {
+  const { bytesSource } = await import('./source')
+  const source = bytesSource(Uint8Array.of(1))
+  const read = vi.spyOn(source, 'read')
+  const key = '1-' + 'a'.repeat(32)
+  const id = '0123456789abcdef'
+  vi.mocked(cachedIdentity).mockResolvedValueOnce({ key, id })
+  book.close()
+  book = new Book(document.createElement('div'), source, FRESH)
+  expect(await book.key).toBe(key)
+  expect(book.id).toBe(id)
+  expect(read).not.toHaveBeenCalled()
+})
+
+it('waits for paint before hashing and never saves an alias for a locked source', async () => {
+  const { bytesSource } = await import('./source')
+  const source = bytesSource(Uint8Array.of(1))
+  const read = vi.spyOn(source, 'read')
+  book.close()
+  book = new Book(document.createElement('div'), source, FRESH)
+  await book.opened
+  book.store.setState({ failure: 'password' })
+  book.unlock('example')
+  await vi.waitFor(() => expect(book.locked).toBe(true))
+  expect(read).not.toHaveBeenCalled()
+  book['allowMarks']?.(Promise.resolve())
+  expect(await book.key).toMatch(/^1-/)
+  expect(read).toHaveBeenCalledOnce()
+  expect(saveIdentity).not.toHaveBeenCalled()
+})
+
+it('reopens changed bytes at the same page and zoom with the pending search', async () => {
+  const { placeIn, resumeSearch } = await import('./resume')
+  const { bytesSource } = await import('./source')
+  const spot = { page: 5, down: 0.25 }
+  const zoom = { scale: 1.5 }
+  book.store.setState({ spot, zoom, finding: true, typed: 'Te' })
+  book.type('Tea')
+  const place = placeIn(book, FRESH.contents, false)
+  book.close()
+  book = new Book(document.createElement('div'), bytesSource(Uint8Array.of(2)), place.reading)
+  resumeSearch(book, place.search)
+  await book.opened
+  expect(book.state).toMatchObject({ page: 5, spot, zoom, finding: true, typed: 'Tea' })
+  expect(book.asksCursor).toBe(false)
 })

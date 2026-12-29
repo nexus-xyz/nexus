@@ -1,5 +1,6 @@
+import type { PdfSource } from '../source'
 import type { Measure } from './glyphs'
-import { indexed, type Read, type Reply, type Request } from './indexReader'
+import { indexed, type Read, type Reply, type Request, type RangeRequest, type RangeAnswer } from './indexReader'
 import type { PageIndex } from './pageIndex'
 
 const IDLE_MS = 10_000
@@ -25,7 +26,7 @@ export class IndexPool {
   private closed = false
 
   constructor(
-    private bytes: Uint8Array,
+    private bytes: Uint8Array | PdfSource,
     private readonly pages: number,
     private readonly workers = Math.max(1, Math.min(navigator.hardwareConcurrency - 2 || 1, MAX_WORKERS)),
     // Until worker fonts match the page across the corpus, measure on the page.
@@ -93,13 +94,21 @@ export class IndexPool {
           const worker = new Worker(new URL('./index.worker.ts', import.meta.url), { type: 'module' })
           port = worker
           this.ports.set(port, undefined)
-          port.onmessage = ({ data }: MessageEvent<Reply>) => {
+          port.onmessage = ({ data }: MessageEvent<Reply | RangeRequest | { type: 'failed' }>) => {
             // pdf.js also announces its own port with a ready message.
             if ('n' in data) this.answer(worker, data)
+            else if (data.type === 'failed') this.lose(worker)
+            else if (data.type === 'range' && !(this.bytes instanceof Uint8Array)) {
+              const { begin, end, id } = data
+              void this.bytes.read(begin, end).then((bytes) => {
+                if (this.ports.has(worker)) worker.postMessage({ type: 'range', id, bytes } satisfies RangeAnswer, [bytes.buffer])
+              }).catch(() => this.lose(worker))
+            }
           }
           port.onerror = port.onmessageerror = () => this.lose(worker)
-          const bytes = this.bytes.slice()
-          port.postMessage({ type: 'open', bytes, password: this.password } satisfies Request, [bytes.buffer])
+          const bytes = this.bytes instanceof Uint8Array ? this.bytes.slice() : new Uint8Array()
+          const size = this.bytes instanceof Uint8Array ? undefined : this.bytes.size
+          port.postMessage({ type: 'open', bytes, size, password: this.password } satisfies Request, [bytes.buffer])
         }
         const job = this.foreground.shift() ?? this.background.shift()!
         this.ports.set(port, job)

@@ -1,3 +1,5 @@
+import { ranges } from './range'
+import type { PdfSource } from './source'
 import * as pdfjs from 'pdfjs-dist'
 import rendererUrl from 'pdfjs-dist/build/pdf.renderer.min.mjs?url'
 import PdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?worker'
@@ -12,18 +14,32 @@ import { type Labels, printedLabels } from './read/labels'
  * Opens a file in a worker of its own. It is untrusted: no scripts and no forms that run, and nothing from the
  * network. What pdf.js needs for old fonts and pictures comes with the app.
  */
-export function openPdf(bytes: Uint8Array, { password, render = false }: { password?: string; render?: boolean } = {}) {
+export function openPdf(bytes: Uint8Array | PdfSource, { password, render = false }: { password?: string; render?: boolean } = {}) {
   if (render) pdfjs.GlobalWorkerOptions.rendererSrc = rendererUrl
   const port = new PdfWorker()
   const worker = pdfjs.PDFWorker.create({ port })
   // pdf.js takes the buffer for its worker: give it a copy.
-  const task = pdfjs.getDocument({ data: bytes.slice(), password, worker, disableWorkerRendering: !render, enableHWA: true, BinaryDataFactory: Assets, useWorkerFetch: false, enableXfa: false, isEvalSupported: false } as Parameters<typeof pdfjs.getDocument>[0])
-  const close = () =>
-    void task.destroy().finally(() => {
+  const failure = Promise.withResolvers<never>()
+  const input = bytes instanceof Uint8Array ? { data: bytes.slice() } : ranges(bytes, (error) => bytes.close(error))
+  const options = { ...input, password, worker, disableWorkerRendering: !render, enableHWA: true, BinaryDataFactory: Assets, useWorkerFetch: false, enableXfa: false, isEvalSupported: false }
+  const task = pdfjs.getDocument(options)
+  let closed = false
+  let unsubscribe: (() => void) | undefined
+  const close = () => {
+    if (closed) return
+    closed = true
+    unsubscribe?.()
+    if ('range' in input) input.range.abort()
+    void task.destroy().catch(() => {}).finally(() => {
       worker.destroy()
       port.terminate()
     })
-  return { pdf: task.promise, close }
+  }
+  if (!(bytes instanceof Uint8Array)) unsubscribe = bytes.onError((error) => {
+    failure.reject(error)
+    close()
+  })
+  return { pdf: Promise.race([task.promise, failure.promise]), close }
 }
 
 // Match the header search window in pdf.js.

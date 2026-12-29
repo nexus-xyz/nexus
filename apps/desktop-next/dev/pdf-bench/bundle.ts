@@ -30,6 +30,7 @@ export function bundleBench(outdir: string, write = true) {
             // The engine is main.cjs. The query keeps an answer for as long as the app's does.
             session: `const kept = new Map()
               module.exports = {
+                limit(_session, _name, usual) { return usual },
                 scopedStore() {},
                 kept() {},
                 async inSession(_session, _name, { path, offset, length }) {

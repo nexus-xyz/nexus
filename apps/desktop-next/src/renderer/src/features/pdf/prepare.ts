@@ -1,4 +1,5 @@
-import { prefetchFile } from '@/models/workbench/files'
+import { prefetchPdfSource } from '@/models/workbench/files'
+import { PdfSource } from './source'
 import { call } from '@/services/platform'
 import { readingOf, within } from './reading'
 import { paint } from './read/themeGl'
@@ -55,14 +56,18 @@ export function prepare(session: string, path: string, paneWidth: number, file =
 async function draw(entry: Slot, width: number) {
   const { session, path, file } = entry
   const [data, kept, { openPdf }] = await Promise.all([
-    prefetchFile(session, path),
+    prefetchPdfSource(session, path),
     call('app.pdf.reading', { file }).catch(() => null),
     import('./file'),
   ])
   const reading = readingOf(kept)
   if (slot !== entry || data.cut || data.size > PREPARE_MAX_BYTES || reading.spot.down || width <= 0) return
-  const document = openPdf(data.bytes)
-  entry.close = document.close
+  const source = new PdfSource(data)
+  const document = openPdf(source)
+  entry.close = () => {
+    document.close()
+    source.close()
+  }
   try {
     const pdf = await document.pdf
     if (slot !== entry) return
@@ -83,8 +88,8 @@ async function draw(entry: Slot, width: number) {
     entry.ready = { sha256: data.sha256, bitmap: canvas.transferToImageBitmap() }
   } finally {
     if (slot === entry) {
+      entry.close()
       entry.close = undefined
-      document.close()
     }
   }
 }

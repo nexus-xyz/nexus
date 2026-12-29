@@ -102,3 +102,31 @@ it('shares one worker across readers and stops it only after the last reply', as
     vi.useRealTimers()
   }
 })
+
+it('keeps the notes key and trailer id across stripes and block edges', async () => {
+  const { bytesSource } = await import('../source')
+  const { sourceIdentity } = await import('./key')
+  const block = 512 * 1024
+  for (const size of [...Array.from({ length: 101 }, (_, i) => i), block - 1, block, block + 1, block + 99]) {
+    const bytes = Uint8Array.from({ length: size }, (_, i) => i)
+    if (size > block + 50) bytes.set(text('/ID [<123456789abcdef0>]'), block - 2)
+    expect(await sourceIdentity(bytesSource(bytes))).toEqual({ key: await keyOf(bytes), id: idOf(bytes) })
+  }
+})
+
+it('finishes the notes key on the page if the stream worker fails', async () => {
+  const { bytesSource } = await import('../source')
+  const { sourceIdentity } = await import('./key')
+  const bytes = text('/ID [<0123456789abcdef>]')
+  const key = await keyOf(bytes)
+  vi.stubGlobal('Worker', class {
+    onerror!: () => void
+    postMessage() { this.onerror() }
+    terminate() {}
+  })
+  try {
+    expect(await sourceIdentity(bytesSource(bytes))).toEqual({ key, id: idOf(bytes) })
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
