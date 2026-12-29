@@ -293,10 +293,6 @@ impl Workspace {
         self.composer.edit(cx, |composer, _| composer.focused = focused);
         let body = match self.auth {
             _ if self.panel_settings.is_some() => self.render_panel_settings(palette, cx).into_any_element(),
-            // A voice call shows in place of the chat, the panel's full height under its head (`chat_voice.rs`).
-            Auth::SignedIn if let Some(pane) = super::chat_voice::pane(self, cx) => {
-                div().size_full().child(pane).into_any_element()
-            }
             Auth::SignedIn
                 if matches!(self.view, View::Chat)
                     && self.open_chat.entries(cx).is_empty()

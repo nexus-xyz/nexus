@@ -6189,7 +6189,7 @@ dependencies = [
 
 [[package]]
 name = "nexus-desktop-gpui"
-version = "0.15.5"
+version = "0.15.6"
 dependencies = [
  "alsa",
  "anyhow",

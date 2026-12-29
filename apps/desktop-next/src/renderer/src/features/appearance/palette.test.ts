@@ -82,6 +82,17 @@ describe('a colour theme', () => {
     expect(refusal(imported)).toMatch(/\(low_contrast at light\.nx-fg on nx-bg/)
     expect(manifest(imported)).toEqual({})
   })
+
+  it('that comes with Nexus passes the rules', async () => {
+    const [{ refusal }, { BUILT_IN }] = [await import('./palette'), await import('./builtIn')]
+    for (const { id, theme } of BUILT_IN) expect(refusal(theme), id).toBeUndefined()
+  })
+
+  it('of VS Code, with comments, becomes one of ours and passes the rules', async () => {
+    const { readPalette } = await import('./palette')
+    const theme = readPalette('// Night\n{ "name": "Night", "type": "dark", "colors": { "editor.background": "#1B1030", "editor.foreground": "#f0e8ff", } }')
+    expect(theme).toMatchObject({ version: 1, name: 'Night', dark: { 'nx-bg': '#1b1030', 'nx-fg': '#f0e8ff' } })
+  })
 })
 
 const person: AuthState = { status: 'signed-in', account: { gateway: 'https://gw', user: 'ana', org: 'acme', orgName: null, userName: null, email: null } }

@@ -409,6 +409,67 @@ fn a_message_that_did_not_go_out_comes_back_when_the_sign_in_ends(cx: &mut TestA
     });
 }
 
+/// The sign-in ends, and the person looks at the sample chats in the same page.
+fn sample_after_sign_out(app: &Entity<NexusWeb>, cx: &mut VisualTestContext) {
+    app.update(cx, |app, cx| app.asked(Err(Failure::SignedOut), &Route::default(), cx));
+    draw(cx);
+    app.update(cx, |app, cx| app.start_preview(cx));
+    draw(cx);
+}
+
+#[gpui_kit::test]
+fn a_list_that_comes_after_the_sign_in_ended_does_not_show(cx: &mut TestAppContext) {
+    let (app, mut server, _, cx) = signed_in(Some("cs_1"), cx);
+    sample_after_sign_out(&app, cx);
+    let samples = listed(&app, cx);
+    server.emit(json!({"kind": "user", "text": "Late"}), cx);
+    draw(cx);
+    assert_eq!(listed(&app, cx), samples);
+    assert!(
+        samples
+            .iter()
+            .all(|title| title != "Release plan" && title != "Trip to Lisbon")
+    );
+}
+
+#[gpui_kit::test]
+fn the_sample_chats_start_without_the_text_of_the_session_before(cx: &mut TestAppContext) {
+    let (app, _server, _, cx) = signed_in(None, cx);
+    cx.simulate_input("private words");
+    sample_after_sign_out(&app, cx);
+    assert_eq!(draft(&app, cx), "");
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" });
+    assert_eq!(draft(&app, cx), "", "undo does not bring it back");
+}
+
+#[gpui_kit::test]
+fn a_sign_in_that_answers_late_does_not_enter_the_sample_chats(cx: &mut TestAppContext) {
+    let (app, _server, _, cx) = signed_in(Some("cs_1"), cx);
+    sample_after_sign_out(&app, cx);
+    let samples = listed(&app, cx);
+    app.update(cx, |app, cx| app.asked(Ok(session()), &Route::default(), cx));
+    draw(cx);
+    assert_eq!(listed(&app, cx), samples);
+    app.read_with(cx, |app, _| {
+        assert!(app.session().is_none(), "nobody is signed in here")
+    });
+}
+
+#[gpui_kit::test]
+fn the_sample_chats_do_not_offer_the_accounts_of_the_session_before(cx: &mut TestAppContext) {
+    let (app, _server, _, cx) = signed_in(Some("cs_1"), cx);
+    app.update(cx, |app, _| {
+        app.read_orgs = Some(Rc::new(|| {
+            futures::future::ready(Ok(json!({"orgs": []}))).boxed_local()
+        }));
+    });
+    sample_after_sign_out(&app, cx);
+    app.read_with(cx, |app, _| {
+        assert!(app.read_orgs.is_none());
+        assert!(app.org.is_none(), "sample text is not kept as the organization's");
+    });
+}
+
 #[gpui_kit::test]
 fn a_server_error_at_sign_in_keeps_the_window(cx: &mut TestAppContext) {
     let (app, mut server, _, cx) = signed_in(Some("cs_1"), cx);

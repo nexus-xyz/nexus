@@ -796,6 +796,10 @@ impl NexusWeb {
     /// nexus.inc answered: with a token, the first one or a new one, or why not.
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
     pub(crate) fn asked(&mut self, answer: Result<Session, Failure>, route: &Route, cx: &mut Context<Self>) {
+        // It is for the sign-in from before the sample chats.
+        if self.preview {
+            return;
+        }
         match answer {
             Ok(mut session) => {
                 self.cloud.update(cx, |cloud, cx| cloud.signed_in(None, cx));
@@ -917,12 +921,37 @@ impl NexusWeb {
 
     /// The preview: sample chats and written answers, no Gateway.
     pub fn start_preview(&mut self, cx: &mut Context<Self>) {
+        self.forget_sign_in();
         self.preview = true;
         self.phase = Phase::Ready;
         self.cloud.update(cx, |cloud, cx| cloud.show_samples(cx));
         self.new_chat_draft(cx);
         self.set_address(false);
         cx.notify();
+    }
+
+    /// Drops what a sign-in on this page left, so that the preview is as on a page where nobody signed in. The unsent
+    /// text stays in the tab's storage for the next sign-in: with no `org`, the preview does not write there.
+    fn forget_sign_in(&mut self) {
+        #[cfg(target_family = "wasm")]
+        {
+            self._sign_in = None;
+        }
+        self.session = None;
+        self.org = None;
+        self.read_orgs = None;
+        self.reading_orgs = None;
+        self.shell.org_menu = None;
+        self.inbox = Inbox::default();
+        self.channels = ChannelsOpen::default();
+        self.assistant = AssistantOpen::default();
+        self.usage = crate::usage::UsageOpen::default();
+        self.start = crate::start::Start::default();
+        self.skills = Skills::default();
+        self.search = None;
+        self.paste_note = None;
+        self.error = None;
+        self.drafts = Drafts::emptied();
     }
 
     /// An empty chat on the right, made on Gateway with its first message.

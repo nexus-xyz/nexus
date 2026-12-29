@@ -1,4 +1,4 @@
-//! The voice pane in a window with no display (`voice-pane.test.ts`): fake ears, a fake agent API and a fake voice.
+//! The live call in a window with no display: fake ears, a fake agent API and a fake voice.
 
 use std::cell::RefCell;
 
@@ -6,10 +6,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use futures::channel::mpsc::{UnboundedSender, unbounded};
-use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{AppContext as _, Entity, Keystroke, TestAppContext, VisualTestContext};
 use nexus_desktop_core::agent::Message;
 
-use super::{Heard, Hearing, Senses, Speaker, VoiceEvent, VoicePane, VoiceState};
+use super::{Heard, Hearing, Senses, Speaker, VoiceCall, VoiceEvent, VoiceState};
 use nexus_desktop_models::agent::{Chunk, Stream};
 
 #[derive(Default)]
@@ -23,6 +23,8 @@ struct World {
     speaking: bool,
     /// The words the voice has begun, as it reports them.
     words: Option<usize>,
+    /// The Gateway said the voice minutes are used up.
+    used_up: bool,
 }
 
 #[derive(Clone, Default)]
@@ -77,6 +79,10 @@ impl Speaker for Fake {
             ..Default::default()
         }
     }
+
+    fn used_up(&self) -> bool {
+        self.0.borrow().used_up
+    }
 }
 
 impl Fake {
@@ -87,7 +93,7 @@ impl Fake {
             .last()
             .expect("open ears")
             .unbounded_send(heard)
-            .expect("the pane listens");
+            .expect("the call listens");
     }
 
     /// The agent API answers the last ask with `messages`, in conversation `c-1`.
@@ -103,7 +109,7 @@ impl Fake {
             Chunk::Data(format!("event: done\ndata: {done}\n\n").into_bytes()),
             Chunk::End,
         ] {
-            out.unbounded_send(chunk).expect("the pane reads the answer");
+            out.unbounded_send(chunk).expect("the call reads the answer");
         }
     }
 
@@ -115,11 +121,11 @@ impl Fake {
             status: 200,
             content_type: "text/event-stream".into(),
         })
-        .expect("the pane reads the answer");
+        .expect("the call reads the answer");
         for delta in deltas {
             let data = serde_json::json!({ "delta": delta });
             out.unbounded_send(Chunk::Data(format!("event: text\ndata: {data}\n\n").into_bytes()))
-                .expect("the pane reads the answer");
+                .expect("the call reads the answer");
         }
     }
 
@@ -132,7 +138,7 @@ impl Fake {
             Chunk::Data(format!("event: done\ndata: {done}\n\n").into_bytes()),
             Chunk::End,
         ] {
-            out.unbounded_send(chunk).expect("the pane reads the answer");
+            out.unbounded_send(chunk).expect("the call reads the answer");
         }
     }
 
@@ -141,11 +147,11 @@ impl Fake {
     }
 }
 
-/// A window with an open pane whose ears opened, and every event it sent.
+/// A window with a call whose ears opened, its state word settled, and every event it sent.
 fn pane(
     cx: &mut TestAppContext,
 ) -> (
-    Entity<VoicePane>,
+    Entity<VoiceCall>,
     Fake,
     Rc<RefCell<Vec<VoiceEvent>>>,
     &mut VisualTestContext,
@@ -158,7 +164,7 @@ fn open(
     cx: &mut TestAppContext,
     session: bool,
 ) -> (
-    Entity<VoicePane>,
+    Entity<VoiceCall>,
     Fake,
     Rc<RefCell<Vec<VoiceEvent>>>,
     &mut VisualTestContext,
@@ -174,9 +180,12 @@ fn open(
             ),
         ));
     });
-    let (pane, cx) = cx.add_window_view(move |window, cx| match session {
-        true => VoicePane::for_place(Rc::new(senses), Box::new(speaker), "session", window, cx),
-        false => VoicePane::new(Rc::new(senses), Box::new(speaker), None, window, cx),
+    let cx = cx.add_empty_window();
+    let pane = cx.update(|_, cx| {
+        cx.new(|cx| match session {
+            true => VoiceCall::for_place(Rc::new(senses), Box::new(speaker), "session", cx),
+            false => VoiceCall::new(Rc::new(senses), Box::new(speaker), None, cx),
+        })
     });
     let events = Rc::new(RefCell::new(Vec::new()));
     let seen = events.clone();
@@ -189,16 +198,37 @@ fn open(
     assert_eq!(fake.0.borrow().ears.len(), 1, "the microphone opens when voice starts");
     fake.hear(Heard::Opened);
     cx.run_until_parked();
+    // "Starting…" holds, then "Listening…" does.
+    for _ in 0..2 {
+        cx.executor()
+            .advance_clock(Duration::from_millis(super::composer::WORD_HOLD_MS as u64));
+        cx.run_until_parked();
+    }
     (pane, fake, events, cx)
 }
 
-fn state(pane: &Entity<VoicePane>, cx: &mut VisualTestContext) -> VoiceState {
+fn state(pane: &Entity<VoiceCall>, cx: &mut VisualTestContext) -> VoiceState {
     pane.read_with(cx, |pane, _| pane.state())
 }
 
-fn shows(selector: &'static str, cx: &mut VisualTestContext) -> bool {
-    cx.update(|window, cx| window.draw(cx).clear(cx));
-    cx.debug_bounds(selector).is_some()
+fn word(pane: &Entity<VoiceCall>, cx: &mut VisualTestContext) -> &'static str {
+    pane.read_with(cx, |pane, _| pane.word().word.text)
+}
+
+fn key(pane: &Entity<VoiceCall>, key: &'static str, box_empty: bool, cx: &mut VisualTestContext) -> bool {
+    let keystroke = Keystroke::parse(key).expect("a key");
+    pane.update(cx, |pane, cx| pane.key(&keystroke, box_empty, cx))
+}
+
+fn answered(events: &Rc<RefCell<Vec<VoiceEvent>>>) -> Vec<Vec<Message>> {
+    events
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            VoiceEvent::Answered(messages) => Some(messages.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 const WRITE: &str = r#"[{ "kind": "answer", "text": "Here's the text. Send it?", "model": "m" },
@@ -209,7 +239,7 @@ const WRITE: &str = r#"[{ "kind": "answer", "text": "Here's the text. Send it?",
 fn speaking(
     cx: &mut TestAppContext,
 ) -> (
-    Entity<VoicePane>,
+    Entity<VoiceCall>,
     Fake,
     Rc<RefCell<Vec<VoiceEvent>>>,
     &mut VisualTestContext,
@@ -225,123 +255,55 @@ fn speaking(
 }
 
 #[gpui_kit::test]
-fn it_listens_with_the_pane_focused_and_mute_type_end_in_order(cx: &mut TestAppContext) {
-    let (pane, _, _, cx) = pane(cx);
-    assert_eq!(state(&pane, cx), VoiceState::Listening);
-    let focused = cx.update(|window, cx| pane.read(cx).focus.is_focused(window));
-    assert!(focused, "the pane takes the focus, not End");
-    cx.update(|window, cx| window.draw(cx).clear(cx));
-    let mute = cx.debug_bounds("voice-mute").expect("Mute");
-    let typing = cx.debug_bounds("voice-type").expect("Type");
-    let end = cx.debug_bounds("voice-end").expect("End");
-    assert!(mute.left() < typing.left() && typing.left() < end.left());
-}
-
-/// Draws the window twice: the caption's fade follows the layout of the frame before.
-fn settle(cx: &mut VisualTestContext) {
-    for _ in 0..2 {
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.run_until_parked();
-    }
-    cx.update(|window, cx| window.draw(cx).clear(cx));
-}
-
-#[gpui_kit::test]
-fn mute_type_end_are_round_buttons_in_one_row_with_their_names_under_them(cx: &mut TestAppContext) {
-    let (_, _, _, cx) = pane(cx);
-    cx.update(|window, cx| window.draw(cx).clear(cx));
-    let buttons = ["voice-mute", "voice-type", "voice-end"].map(|id| cx.debug_bounds(id).expect(id));
-    let [mute, typing, end] = buttons;
-    // One row, in order, the same size, and spaced alike.
-    assert!(mute.right() < typing.left() && typing.right() < end.left());
-    for button in [typing, end] {
-        assert!((button.top() - mute.top()).abs() < gpui_kit::px(0.5), "{button:?}");
-        assert_eq!(button.size, mute.size);
-    }
-    assert!(((typing.left() - mute.right()) - (end.left() - typing.right())).abs() < gpui_kit::px(0.5));
-    // Each holds a 52 px disc and its name under it: taller than the disc.
-    assert!(mute.size.width >= gpui_kit::px(super::DISC), "{mute:?}");
-    assert!(mute.size.height > gpui_kit::px(super::DISC + 8.), "{mute:?}");
-    // The row is centred in the pane.
-    let pane = cx.debug_bounds("voice-pane").expect("the pane");
-    let middle = (mute.left() + end.right()) / 2.;
-    assert!(
-        (middle - pane.center().x).abs() < gpui_kit::px(1.),
-        "{middle:?} in {pane:?}"
-    );
-    // Each name sits under its disc, centred on it.
-    for (id, disc, name) in [
-        ("voice-mute", "voice-mute-disc", "voice-mute-name"),
-        ("voice-type", "voice-type-disc", "voice-type-name"),
-        ("voice-end", "voice-end-disc", "voice-end-name"),
-    ] {
-        let disc = cx.debug_bounds(disc).expect("a disc");
-        let name = cx.debug_bounds(name).expect("a name");
-        assert_eq!(disc.size.width, gpui_kit::px(super::DISC));
-        assert!(
-            name.top() >= disc.bottom() + gpui_kit::px(8.) - gpui_kit::px(0.5),
-            "{name:?} under {disc:?}"
-        );
-        assert!((name.center().x - disc.center().x).abs() < gpui_kit::px(1.), "{id}");
-    }
-}
-
-#[gpui_kit::test]
-fn a_short_answer_has_no_fade_and_a_long_one_fades_its_top(cx: &mut TestAppContext) {
-    let (_, fake, _, cx) = pane(cx);
+fn the_box_says_listening_once_the_ears_open_and_each_word_holds_300_ms(cx: &mut TestAppContext) {
+    let (pane, fake, _, cx) = pane(cx);
+    assert_eq!(word(&pane, cx), "Listening…");
     fake.hear(Heard::Turn("Is it raining?".into()));
     cx.run_until_parked();
-    fake.answer(serde_json::json!([{ "kind": "answer", "text": "No.", "model": "m" }]));
-    cx.run_until_parked();
-    settle(cx);
-    assert!(cx.debug_bounds("voice-caption-said").is_some());
-    assert!(
-        cx.debug_bounds("voice-caption-fade").is_none(),
-        "nothing is cut, so nothing fades"
+    assert_eq!(state(&pane, cx), VoiceState::Thinking);
+    assert_eq!(
+        word(&pane, cx),
+        "Thinking…",
+        "Listening held long enough: it changes at once"
     );
-    fake.finish_speaking();
-    cx.executor().advance_clock(Duration::from_millis(500));
-    fake.hear(Heard::Turn("Tell me about Perelman.".into()));
+    pane.update(cx, |pane, cx| pane.toggle_mute(cx));
     cx.run_until_parked();
-    fake.answer(serde_json::json!([{ "kind": "answer", "text": long_answer(), "model": "m" }]));
+    assert_eq!(word(&pane, cx), "Thinking…", "a word holds 300 ms before the next");
+    cx.executor()
+        .advance_clock(Duration::from_millis(super::composer::WORD_HOLD_MS as u64));
     cx.run_until_parked();
-    settle(cx);
-    let room = cx.debug_bounds("voice-caption-said-room").expect("the room");
-    let fade = cx.debug_bounds("voice-caption-fade").expect("the top fades");
-    assert_eq!(fade.top(), room.top());
-    assert_eq!(fade.size.width, room.size.width);
-    assert!((fade.size.height - gpui_kit::px(super::SAID_LINE)).abs() < gpui_kit::px(0.5));
-}
-
-#[test]
-fn the_caption_is_cut_only_when_it_starts_above_its_room() {
-    use gpui_kit::{Bounds, point, px, size};
-    let text = |top: f32| Bounds::new(point(px(0.), px(top)), size(px(300.), px(200.)));
-    assert!(super::cut_above(text(40.), px(100.)));
-    assert!(!super::cut_above(text(100.), px(100.)));
-    assert!(
-        !super::cut_above(text(99.8), px(100.)),
-        "half a pixel of rounding is not a cut"
-    );
+    assert_eq!(word(&pane, cx), "Muted. Nexus can't hear you");
+    let shown = pane.read_with(cx, |pane, _| pane.word());
+    assert_eq!(shown.previous.map(|word| word.text), Some("Thinking…"));
 }
 
 #[gpui_kit::test]
-fn a_spoken_turn_is_asked_in_the_conversation_said_and_captioned_both_sides(cx: &mut TestAppContext) {
+fn a_spoken_turn_lands_at_once_and_its_answer_once_the_voice_is_done(cx: &mut TestAppContext) {
     let (pane, fake, events, cx) = speaking(cx);
     let body = fake.0.borrow().asks[0].0.clone();
     assert!(body.contains("Tell Ana, Dev and Sam about Friday."), "{body}");
+    assert!(events.borrow().contains(&VoiceEvent::Heard {
+        words: "Tell Ana, Dev and Sam about Friday.".into(),
+        spoken: true,
+    }));
     assert_eq!(
         fake.0.borrow().said,
         ["Here's the text. Send it? Text Ana, Dev and Sam. That needs your approval in the thread."]
     );
-    assert!(shows("voice-caption-you", cx) && shows("voice-caption-nexus", cx));
     assert!(events.borrow().contains(&VoiceEvent::Kept("c-1".into())));
-    // The voice ends: it rests on Needs you, the dot under the mark.
+    assert!(answered(&events).is_empty(), "the words never run ahead of the voice");
+    assert!(pane.read_with(cx, |pane, _| pane.reveal().is_some()));
+    // The voice ends: the answer and its approval card land, and the call rests on Needs you.
     fake.finish_speaking();
     cx.executor().advance_clock(Duration::from_millis(500));
     cx.run_until_parked();
     assert_eq!(state(&pane, cx), VoiceState::NeedsYou);
-    assert!(shows("voice-mark-dot", cx));
+    let landed = answered(&events);
+    assert!(
+        matches!(landed.as_slice(), [messages] if matches!(messages.last(), Some(Message::PendingAction { card, .. }) if card == "c1")),
+        "{landed:?}"
+    );
+    assert!(pane.read_with(cx, |pane, _| pane.reveal().is_none()));
     // The next turn continues the conversation.
     fake.hear(Heard::Turn("And book the Uber.".into()));
     cx.run_until_parked();
@@ -365,6 +327,13 @@ fn a_code_sessions_turn_is_relayed_not_asked_and_its_answer_said(cx: &mut TestAp
     });
     let (turn, words) = relayed.expect("the turn goes to the session");
     assert_eq!(words, "Run the tests.");
+    assert!(
+        !events
+            .borrow()
+            .iter()
+            .any(|event| matches!(event, VoiceEvent::Heard { .. })),
+        "the session's own thread shows the message"
+    );
     pane.update(cx, |pane, cx| {
         pane.answered(
             turn,
@@ -379,15 +348,24 @@ fn a_code_sessions_turn_is_relayed_not_asked_and_its_answer_said(cx: &mut TestAp
     cx.run_until_parked();
     assert_eq!(state(&pane, cx), VoiceState::Speaking);
     assert_eq!(fake.0.borrow().said, ["All tests pass."]);
-    assert!(shows("voice-caption-you", cx) && shows("voice-caption-nexus", cx));
 }
 
 #[gpui_kit::test]
-fn space_talks_over_nexus_and_it_rests_after_600_ms(cx: &mut TestAppContext) {
-    let (pane, fake, _, cx) = speaking(cx);
-    cx.simulate_keystrokes("space");
+fn space_talks_over_nexus_only_with_an_empty_box_and_it_rests_after_600_ms(cx: &mut TestAppContext) {
+    let (pane, fake, events, cx) = speaking(cx);
+    assert!(
+        !key(&pane, "space", false, cx),
+        "a space in typed words is the person's"
+    );
+    assert!(key(&pane, "space", true, cx));
     assert_eq!(state(&pane, cx), VoiceState::Interrupted);
+    assert_eq!(
+        word(&pane, cx),
+        "Listening…",
+        "a change from the keyboard shows at once, though the word before it has not held 300 ms"
+    );
     assert_eq!(fake.0.borrow().stops, 1);
+    assert_eq!(answered(&events).len(), 1, "the answer talked over lands");
     cx.executor().advance_clock(Duration::from_millis(YIELD_MS - 1));
     cx.run_until_parked();
     assert_eq!(state(&pane, cx), VoiceState::Interrupted, "it yields 600 ms");
@@ -398,22 +376,26 @@ fn space_talks_over_nexus_and_it_rests_after_600_ms(cx: &mut TestAppContext) {
     fake.hear(Heard::Words("and book".into()));
     cx.run_until_parked();
     assert_eq!(state(&pane, cx), VoiceState::Listening);
+    assert!(
+        !key(&pane, "space", true, cx),
+        "Space interrupts only while Nexus speaks"
+    );
 }
 
 #[gpui_kit::test]
-fn esc_leaves_voice_and_lands_the_card_and_the_write(cx: &mut TestAppContext) {
+fn esc_ends_the_call_from_the_keyboard_and_lands_the_card(cx: &mut TestAppContext) {
     let (pane, fake, events, cx) = speaking(cx);
-    cx.simulate_keystrokes("escape");
-    assert!(pane.read_with(cx, |pane, _| pane.ended()));
+    assert!(key(&pane, "escape", false, cx));
+    assert!(pane.read_with(cx, |pane, _| pane.ended() && pane.keyed()));
     assert_eq!(fake.0.borrow().stops, 1, "the voice stops at once");
+    assert_eq!(answered(&events).len(), 1, "the write lands before the card");
     let events = events.borrow();
-    let Some(VoiceEvent::Ended { summary, writes }) = events.last() else {
+    let Some(VoiceEvent::Ended { summary, used_up }) = events.last() else {
         panic!("the call ended: {events:?}")
     };
     let summary = summary.as_ref().expect("a card");
-    assert!(summary.acted);
+    assert!(summary.acted && !used_up);
     assert_eq!(summary.done, ["Text Ana, Dev and Sam: waits for your approval"]);
-    assert!(matches!(writes.as_slice(), [Message::PendingAction { card, .. }] if card == "c1"));
 }
 
 #[gpui_kit::test]
@@ -431,24 +413,28 @@ fn an_answer_still_coming_lands_once_it_arrives(cx: &mut TestAppContext) {
     fake.answer(serde_json::json!([{ "kind": "answer", "text": "Booked: Nopa, Friday at 7:30.", "model": "m" }]));
     cx.run_until_parked();
     assert!(fake.0.borrow().said.is_empty(), "an answer after the end is not spoken");
+    assert_eq!(answered(&events).len(), 1, "it lands in the thread");
     let events = events.borrow();
-    let Some(VoiceEvent::Ended { summary, writes }) = events.last() else {
+    let Some(VoiceEvent::Ended { summary, .. }) = events.last() else {
         panic!("the call ended")
     };
     let summary = summary.as_ref().expect("a card");
     assert_eq!(summary.turns.len(), 2);
-    assert!(!summary.acted && writes.is_empty());
+    assert!(!summary.acted);
 }
 
 #[gpui_kit::test]
-fn a_poor_connection_offers_text_and_typing_asks_a_turn(cx: &mut TestAppContext) {
+fn a_poor_connection_says_reconnecting_and_offers_text(cx: &mut TestAppContext) {
     let (pane, fake, events, cx) = pane(cx);
     fake.hear(Heard::Lost);
     cx.run_until_parked();
     assert_eq!(state(&pane, cx), VoiceState::PoorConnection);
-    assert!(shows("voice-switch-to-text", cx));
-    let bounds = cx.debug_bounds("voice-switch-to-text").expect("the offer");
-    cx.simulate_click(bounds.center(), gpui_kit::Modifiers::none());
+    assert_eq!(word(&pane, cx), "Reconnecting…");
+    assert_eq!(
+        pane.read_with(cx, |pane, _| pane.notice()),
+        Some(super::composer::Notice::PoorConnection)
+    );
+    pane.update(cx, |pane, cx| pane.switch_to_text(cx));
     assert!(events.borrow().contains(&VoiceEvent::SwitchToText));
     assert!(
         pane.read_with(cx, |pane, _| pane.ended()),
@@ -457,11 +443,30 @@ fn a_poor_connection_offers_text_and_typing_asks_a_turn(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-fn a_typed_turn_is_asked(cx: &mut TestAppContext) {
-    let (pane, fake, _, cx) = pane(cx);
+fn used_up_voice_minutes_end_the_call(cx: &mut TestAppContext) {
+    let (pane, fake, events, cx) = speaking(cx);
+    fake.0.borrow_mut().used_up = true;
+    cx.executor().advance_clock(Duration::from_millis(40));
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |pane, _| pane.ended()));
+    assert!(
+        events
+            .borrow()
+            .iter()
+            .any(|event| matches!(event, VoiceEvent::Ended { used_up: true, .. }))
+    );
+}
+
+#[gpui_kit::test]
+fn a_typed_turn_is_asked_and_lands_as_typed(cx: &mut TestAppContext) {
+    let (pane, fake, events, cx) = pane(cx);
     pane.update(cx, |pane, cx| pane.type_words("Book the Uber", cx));
     cx.run_until_parked();
     assert!(fake.0.borrow().asks[0].0.contains("Book the Uber"));
+    assert!(events.borrow().contains(&VoiceEvent::Heard {
+        words: "Book the Uber".into(),
+        spoken: false,
+    }));
 }
 
 #[gpui_kit::test]
@@ -477,63 +482,8 @@ fn mute_closes_the_ears_and_says_so(cx: &mut TestAppContext) {
 
 use super::super::call::YIELD_MS;
 
-/// About 250 words, as the explanation that broke the pane.
-fn long_answer() -> String {
-    let sentence = "Perelman proved the Poincaré conjecture with Richard Hamilton's Ricci flow, cutting the \
-        manifold where the flow would pinch, and he turned down both the Fields Medal and the Millennium Prize. ";
-    let mut text = sentence.repeat(8);
-    text.push_str("The last words are these.");
-    text
-}
-
 #[gpui_kit::test]
-fn a_long_answer_in_a_short_pane_keeps_its_newest_lines_between_the_mark_and_the_foot(cx: &mut TestAppContext) {
-    let (pane, fake, _, cx) = pane(cx);
-    cx.simulate_resize(gpui_kit::size(gpui_kit::px(400.), gpui_kit::px(560.)));
-    let question = "Can you explain to me, slowly and with all the history you know, how the Poincaré conjecture \
-        was finally proved, who proved it, what tools they used, and why it took a whole century to get there?";
-    fake.hear(Heard::Turn(question.into()));
-    cx.run_until_parked();
-    let messages = serde_json::json!([{ "kind": "answer", "text": long_answer(), "model": "m" }]);
-    fake.answer(messages);
-    cx.run_until_parked();
-    assert_eq!(state(&pane, cx), VoiceState::Speaking);
-    cx.update(|window, cx| window.draw(cx).clear(cx));
-    let bounds = |selector: &'static str, cx: &mut VisualTestContext| {
-        cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} shows"))
-    };
-    let head = bounds("voice-head", cx);
-    let mark = bounds("voice-mark", cx);
-    let word = bounds("voice-word", cx);
-    let captions = bounds("voice-captions", cx);
-    let you = bounds("voice-caption-you", cx);
-    let room = bounds("voice-caption-said-room", cx);
-    let said = bounds("voice-caption-said", cx);
-    let foot = bounds("voice-mute", cx);
-    assert!(mark.top() >= head.bottom(), "the mark stays under the header");
-    assert!(
-        word.top() >= mark.bottom() - gpui_kit::px(1.),
-        "the word stays under the mark"
-    );
-    assert!(
-        captions.top() >= word.bottom(),
-        "the captions stay under the mark's word"
-    );
-    assert!(captions.bottom() <= foot.top(), "the captions stay above the foot");
-    assert!(you.top() >= captions.top() && room.bottom() <= captions.bottom());
-    // The person's line is two lines at most, under its label.
-    assert!(you.size.height <= gpui_kit::px(18. + 2. * 19.6 + 1.), "{you:?}");
-    // Nexus's caption shows the part said now: its last line sits at the bottom of the room, the older ones are cut.
-    assert!(room.size.height <= gpui_kit::px(6. * 23. + 1.), "{room:?}");
-    assert!(
-        (said.bottom() - room.bottom()).abs() < gpui_kit::px(1.),
-        "{said:?} in {room:?}"
-    );
-    assert!(said.top() < room.top(), "the start of a long answer is clipped");
-}
-
-#[gpui_kit::test]
-fn a_streamed_answer_is_said_sentence_by_sentence_and_captioned_as_it_is_said(cx: &mut TestAppContext) {
+fn a_streamed_answer_is_said_sentence_by_sentence_and_revealed_as_it_is_said(cx: &mut TestAppContext) {
     let (pane, fake, events, cx) = pane(cx);
     fake.hear(Heard::Turn("Book the Uber.".into()));
     cx.run_until_parked();
@@ -550,13 +500,16 @@ fn a_streamed_answer_is_said_sentence_by_sentence_and_captioned_as_it_is_said(cx
     assert_eq!(fake.0.borrow().more, ["The Uber is about 64 dollars."]);
     assert!(!fake.0.borrow().closed);
 
-    // The caption shows the words the voice began, and no more.
+    // The thread shows the words the voice began, and no more.
     fake.0.borrow_mut().words = Some(2);
     cx.executor().advance_clock(Duration::from_millis(40));
     cx.run_until_parked();
-    let caption = |cx: &mut VisualTestContext| pane.read_with(cx, |pane, _| pane.call.caption().0.to_string());
-    assert_eq!(caption(cx), "Sure. The");
-    assert!(shows("voice-caption-said", cx));
+    let reveal = |cx: &mut VisualTestContext| {
+        pane.read_with(cx, |pane, _| {
+            pane.reveal().map(|reveal| (reveal.text.clone(), reveal.began.len()))
+        })
+    };
+    assert_eq!(reveal(cx), Some(("Sure. The".to_string(), 2)));
 
     fake.done(
         serde_json::json!([{ "kind": "answer", "text": "Sure. The Uber is about 64 dollars. Want it?", "model": "m" }]),
@@ -569,12 +522,9 @@ fn a_streamed_answer_is_said_sentence_by_sentence_and_captioned_as_it_is_said(cx
     cx.executor().advance_clock(Duration::from_millis(500));
     cx.run_until_parked();
     assert_eq!(state(&pane, cx), VoiceState::Listening);
-    assert_eq!(
-        caption(cx),
-        "Sure. The Uber is about 64 dollars. Want it?",
-        "once said, all of it shows"
-    );
+    assert_eq!(reveal(cx), None, "once said, the answer is in the thread");
+    assert_eq!(answered(&events).len(), 1);
 }
 
-#[path = "pane_notes_tests.rs"]
+#[path = "live_notes_tests.rs"]
 mod notes;

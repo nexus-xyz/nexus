@@ -93,8 +93,6 @@ export interface RemoteView {
   setup?: RemoteSetup | null
   /** Null: the engine did not answer. */
   control: RemoteControlState | null
-  /** The last sign-in here is recent enough for a yes to "Enable Remote control on this computer?". */
-  freshSignIn: boolean
   /** The person's devices by id, as Gateway names them. */
   names: Record<string, string>
 }

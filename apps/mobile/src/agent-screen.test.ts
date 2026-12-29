@@ -134,8 +134,10 @@ vi.mock("@/voice-mode", () => ({
     return { open: false };
   },
   voiceAvailable: false,
-  VoiceModeView: () => null,
 }));
+// The call's controls and notice draw nothing here: voice is off in this build.
+vi.mock("@/voice-composer", () => ({ CallSwap: () => null, CallWord: () => null, EndPill: () => null, TalkButton: () => null, VoiceButton: () => null, END_SLOT: 78, MIC_SLOT: 44 }));
+vi.mock("@/voice-notice", () => ({ CallNoticeView: () => null }));
 
 let host: HTMLDivElement;
 let root: Root;
@@ -312,7 +314,7 @@ it("says the conversation ended when History opens one the agent no longer holds
   expect(agent.ask.mock.calls[0]?.[1]?.conversation).toBeUndefined();
 });
 
-it("asks in voice mode in the conversation opened from History, as the phone, and says the reply", async () => {
+it("asks in a voice call in the conversation opened from History, as the phone, marks the turn Spoken, and says the reply", async () => {
   const agent = client({ kind: "page", conversations: [slack], next: null });
   agent.conversation.mockImplementation(async (id) => (id === "c_slack" ? slackTurns : turns));
   state.agent = agent;
@@ -326,6 +328,7 @@ it("asks in voice mode in the conversation opened from History, as the phone, an
   expect(agent.ask).toHaveBeenLastCalledWith("What about Monday?", expect.objectContaining({ conversation: "c_slack", surface: "mobile" }));
   expect(said).toEqual({ say: "New answer" });
   expect(host.textContent).toContain("What about Monday?");
+  expect(host.textContent!.match(/Spoken/g), "only the spoken turn, not the turns read back").toHaveLength(1);
 });
 
 const INTRO: AgentIntroRead = {

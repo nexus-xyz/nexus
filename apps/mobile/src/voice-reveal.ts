@@ -1,6 +1,6 @@
 /**
- * When each spoken word shows, so the caption reveals the answer word by word with the voice (the desktop's
- * `voice/reveal.rs`). A word is a run of text between spaces, counted the same way by the voice and the caption.
+ * When each spoken word shows, so the thread reveals the answer word by word with the voice (the desktop's
+ * `voice/reveal.rs`). A word is a run of text between spaces, counted the same way by the voice and the thread.
  *
  * The times come from the Gateway's word timings when it sends them. Otherwise the sentence's words are spread over
  * its audio's real duration by characters, and the player's position says how many have begun.
@@ -67,10 +67,4 @@ export function wordsThrough(text: string, at: number): number {
     }
   }
   return count;
-}
-
-/** The caption split for display: the words before the one being said, and that word, which the view emphasizes. */
-export function captionParts(shown: string): { before: string; current: string } {
-  const match = /^([\s\S]*?)(\S+)\s*$/.exec(shown);
-  return match ? { before: match[1], current: match[2] } : { before: shown, current: "" };
 }

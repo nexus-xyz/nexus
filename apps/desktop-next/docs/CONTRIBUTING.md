@@ -7,9 +7,14 @@
 
 ## The loop
 
+Both onboarding commands use made-up accounts. Add `--personal` after `--` for an account without a company.
+“Set up Nexus” in the profile menu repeats the steps with your own account.
+
 | Command | What it does | Time |
 | --- | --- | --- |
 | `npm run dev:web` | The app in a browser, with hot reload, on the fake. `?world=empty` picks a world. The fastest loop. | seconds |
+| `npm run dev:onboarding` | [First run](START.md#try-the-first-run) on desktop. Press Enter in the terminal to start over. Choose “Continue without an account” for local work. | seconds |
+| `npm run dev:onboarding -- --web` | First run on the website. Open the printed link again to start over. | seconds |
 | `npm run dev:fake [world]` | The same in Electron. | seconds |
 | `npm run check` | Types, lint, tests, and how much draws on a token, a key and a scroll (`dev/draws.ts`), at once. | 1 min, more on a busy computer |
 | `npm run shots [feature[/state]]` | Pictures in light and dark, to `out/shots/<feature>/<state>.<theme>.png`. | 10 to 50 s |

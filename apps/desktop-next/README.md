@@ -1,7 +1,6 @@
 # Nexus Desktop on Electron
 
-The next Nexus app for Mac, Windows and Linux. The same page also runs in a browser.
-The app that people install today is [apps/desktop](../desktop/). This one stands beside it and has its own settings and sessions.
+This is the Nexus app people install on Mac, Windows and Linux. The same page also runs in a browser.
 
 **New here? [docs/START.md](docs/START.md)**: from a clone to the running app in a few minutes, the daily loop, and how to send a pull request.
 

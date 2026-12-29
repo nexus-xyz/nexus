@@ -37,7 +37,12 @@ import { clearIncomingShare, incomingChatShares } from "@/incoming-chat-share";
 import { formatQuotedPrompt, readQuotedPrompt } from "@/quoted-prompt";
 import { UNANSWERED, type VoiceReply } from "@/voice";
 import { spokenText } from "@/voice-spoken";
-import { useVoiceMode, voiceAvailable, VoiceModeView } from "@/voice-mode";
+import { SpokenLabel } from "@/spoken-label";
+import { callNotice, callWord } from "@/voice-call";
+import { CallSwap, CallWord, END_SLOT, EndPill, MIC_SLOT, TalkButton, VoiceButton } from "@/voice-composer";
+import { SpokenWords } from "@/voice-words";
+import { useVoiceMode, voiceAvailable } from "@/voice-mode";
+import { CallNoticeView } from "@/voice-notice";
 import { PastedFiles, type Pasted } from "@/pasted-files";
 import { cannotSendQueued, queueFailure, restoreQueue, storeQueue, type Queued, type StoredQueue } from "@/chat-queue";
 import { QueueCard } from "@/queue-card";
@@ -92,6 +97,8 @@ type Shown = Pick<ChatSessionMessage, "id" | "role" | "content" | "status"> &
     stopped?: boolean;
     previews?: ComposerImage[];
     details?: Record<string, unknown>;
+    /** A question said in a voice call: "Spoken" shows under it while the chat is open. */
+    spoken?: boolean;
   };
 
 /**
@@ -257,8 +264,9 @@ export default function Session() {
     selection.current = { start: caret, end: caret };
   });
   const answering = useRef<AbortController | null>(null);
-  // Voice mode's ear on the answer while it streams.
+  // A voice call's ear on the answer while it streams, and whether the next question was said in the call.
   const voiceText = useRef<((delta: string) => void) | undefined>(undefined);
+  const spokenTurn = useRef(false);
   const retrying = useRef(false);
   // The consent question is open, or its providers' names are loading: a second tap meanwhile sends nothing.
   const asking = useRef(false);
@@ -367,6 +375,8 @@ export default function Session() {
   ) {
     // The ref, not `busy`: it is set before the first await, so a second tap in the same frame cannot start a second answer.
     if ((!content && !sent.length && !files.length) || answering.current) return;
+    const spoken = spokenTurn.current;
+    spokenTurn.current = false;
     const request = queued?.attempt ?? { model: using, mode: "chat" as const, team };
     if (queued) setSendingQueue(queued.id);
     if (fromDraft) {
@@ -386,7 +396,7 @@ export default function Session() {
     setMessages((m) => [
       ...m,
       // Its files keep Gateway's refs, so the chat shows them and a second Retry reads them again.
-      { id: "question", role: "user", content, status: "complete", previews: sent.length ? sent : undefined, attachments: files.length ? files.map((f) => f.ref) : undefined },
+      { id: "question", role: "user", content, status: "complete", previews: sent.length ? sent : undefined, attachments: files.length ? files.map((f) => f.ref) : undefined, spoken },
       { id: "answer", role: "assistant", content: "", status: "complete", mode: request.mode, requestedModel: request.model },
     ]);
     const replaceAnswer = (change: (a: Shown) => Shown) => setMessages((m) => m.map((x) => (x.id === "answer" ? change(x) : x)));
@@ -419,7 +429,7 @@ export default function Session() {
       setRefreshed({ core, id: sessionId });
       setTitle(done.session.title);
       keepSent(sessionId, done.question.attachments, sent);
-      setMessages((m) => [...m.filter((x) => x.id !== "question" && x.id !== "answer"), done.question, done.message]);
+      setMessages((m) => [...m.filter((x) => x.id !== "question" && x.id !== "answer"), { ...done.question, spoken }, done.message]);
       ended.current = "done";
       haptic("success");
       AccessibilityInfo.announceForAccessibility("Answer ready.");
@@ -985,30 +995,35 @@ export default function Session() {
     </LayoutAnimationConfig>
   );
 
-  // Voice mode: the words go as a message, and the answer is said as it streams, without its Markdown or code. A turn
-  // said over an answer still streaming waits for it; that answer stays in the chat, unspoken.
+  // A voice call in the composer: the words go as a message marked Spoken, and the answer is said as it streams,
+  // without its Markdown or code. A turn said over an answer still streaming waits for it; that answer stays in the
+  // chat, unspoken. `voiceAnswer`: the answer the voice says, which shows only the words said so far while it speaks.
   const latestSend = useRef(send);
   latestSend.current = send;
   const voiceTurn = useRef<Promise<unknown>>(Promise.resolve());
+  const [voiceAnswer, setVoiceAnswer] = useState<string>();
   const voice = useVoiceMode((words, text) => {
     const turn = voiceTurn.current.then(async (): Promise<VoiceReply> => {
       if (!await consented()) return { answer: "", needsYou: false, problem: "Allow the model provider in order to send." };
       voiceText.current = text;
+      spokenTurn.current = true;
+      setVoiceAnswer("answer");
       const reply = await latestSend.current(words, [], false).finally(() => {
         if (voiceText.current === text) voiceText.current = undefined;
+        spokenTurn.current = false;
       });
+      setVoiceAnswer(reply?.id);
       const spoken = reply && !failed(reply) ? spokenText(reply.content) : "";
       return spoken ? { answer: spoken, needsYou: false } : UNANSWERED;
     });
     voiceTurn.current = turn.catch(() => undefined);
     return turn;
   });
-  const [resumeTyping, setResumeTyping] = useState(false);
-  useEffect(() => {
-    if (!resumeTyping || voice.open) return;
-    setResumeTyping(false);
-    editorInput.current?.focus();
-  }, [resumeTyping, voice.open]);
+  const calling = voice.open;
+  const revealing = calling && (voice.state === "thinking" || voice.state === "speaking");
+  // Working: the answer searches the web. Chat has no retry after a network failure, so it never says Reconnecting.
+  const callFlags = { working: searchingWeb };
+  const micButton = <MicButton view={dictation} theme={theme} onPress={() => dictation.toggle(draft, selection.current)} />;
   const canStartVoice = voiceAvailable && !busy && !dictating(dictation) && dictation.state !== "finishing";
   const startVoice = () => {
     if (!canStartVoice || answering.current || referenceRequest.current) return;
@@ -1024,22 +1039,6 @@ export default function Session() {
   const dockArrives = useArrival(opening, OPENING.dockAt, OPENING.dock, OPENING.dockRise);
   const overlay = !!(sheet || answerMenu || question || picking || attaching || editing || editorAttach || sendMenu || choosingTeam || openQuote || restoring || showContext);
   useFocusOnOpen(editorInput, empty && screenFocused && !overlay, opening.playing ? OPENING.afterSplash + OPENING.total : undefined);
-
-  if (voice.open) return (
-    <View style={[styles.screen, { paddingTop: insets.top, backgroundColor: theme.screen }]}>
-      <VoiceModeView view={voice} theme={theme} bottom={insets.bottom} onType={() => {
-        voice.close();
-        setResumeTyping(true);
-      }} />
-      <ConsentSheet
-        names={question?.names ?? null}
-        onAnswer={(allow) => {
-          question?.answer(allow);
-          setQuestion(null);
-        }}
-      />
-    </View>
-  );
 
   return (
     <ScreenKeyboardAvoidingView style={styles.screen}>
@@ -1095,7 +1094,7 @@ export default function Session() {
           }
           renderItem={({ item }) => {
             if (item.role === "user") {
-              return (
+              const asked = (
                 <Question
                   content={item.content}
                   theme={theme}
@@ -1105,13 +1104,18 @@ export default function Session() {
                   actions={questionActions(item)}
                 />
               );
+              return item.spoken ? <View>{asked}<SpokenLabel theme={theme} /></View> : asked;
             }
             const refusal = explained(item, plan, freeModels(item));
             const searching = item.id === "answer" && searchingWeb;
+            // While the voice says this answer, only the words said so far show (`voice-reveal.ts`).
+            const said = revealing && item.id === voiceAnswer ? voice.said : undefined;
             return (
               <View style={messageStyles.answer}>
                 {refusal ? (
                   <PlanNotice title={phoneTitle(refusal.title)} body={refusal.body} open={refusal.open} ask={refusal.ask} theme={theme} />
+                ) : said !== undefined ? (
+                  said ? <SpokenWords text={said} style={[styles.spoken, { color: theme.foreground }]} /> : <Thinking theme={theme} label="Thinking" />
                 ) : item.content ? (
                   <AnswerProse message={shownAnswer(item)} theme={theme} />
                 ) : item.stopped || searching ? null : (
@@ -1200,6 +1204,12 @@ export default function Session() {
           {reference ? <ComposerReferences query={reference.query} pending={referencePending} onPick={(read) => addReference(read, reference)}
             onClose={() => setDismissedReference(draft)} /> : null}
           {slash !== null ? <SlashMenu entries={[...skills, ...COMMANDS]} query={slash} onPick={pickSlash} /> : null}
+          <CallNoticeView
+            notice={calling ? callNotice(voice.problem, { ...callFlags, usedUp: voice.usedUp }) : undefined}
+            theme={theme}
+            onText={voice.close}
+            onDismiss={voice.dismissUsedUp}
+          />
           <Composer theme={theme} focused={focused} box={lines > 1 || pastes.length > 0}>
             {!id ? <RunOn canRunOnComputer={!attached.images.length && !pastes.length} draft={draft}
               attachments={() => cloudDraftAttachments(attached.images, pastes)} disabled={attached.preparing || referencePending}
@@ -1221,8 +1231,10 @@ export default function Session() {
                   onSelectionChange={onSelection}
                   onContentSizeChange={(e) => setLines(linesOf(e.nativeEvent.contentSize.height - INPUT_PAD))}
                   onChangeText={changeDraft}
-                  // What works: skills after a slash. @ for context comes when the phone has it.
-                  placeholder="Build anything · @ context · / skills"
+                  // What works: skills after a slash. @ for context comes when the phone has it. During a call the state
+                  // word stands in for it.
+                  placeholder={calling ? undefined : "Build anything · @ context · / skills"}
+                  accessibilityHint={calling ? callWord(voice.state, "Nexus", callFlags) : undefined}
                   placeholderTextColor={theme.muted}
                   multiline
                   scrollEnabled
@@ -1231,6 +1243,7 @@ export default function Session() {
                   testID="chat-composer-input"
                 />
               </GestureDetector>
+              {calling && !draft ? <CallWord state={voice.state} assistant="Nexus" flags={callFlags} theme={theme} style={styles.input} /> : null}
               {/* From the third line, the editor (P65·A): 16 pt in muted, at the box's top right, in a 44 pt target. */}
               {lines >= EXPAND_FROM ? (
                 <Pressable
@@ -1292,8 +1305,25 @@ export default function Session() {
                   ) : null}
                 </View>
               )}
-              {dictating(dictation) ? null : <MicButton view={dictation} theme={theme} onPress={() => dictation.toggle(draft, selection.current)} onHold={canStartVoice ? startVoice : undefined} />}
-              {sendButton(true)}
+              {dictating(dictation) || !voiceAvailable ? (
+                <>
+                  {dictating(dictation) ? null : micButton}
+                  {sendButton(true)}
+                </>
+              ) : (
+                // Voice in the mic's and Send's places (M1–M4): Talk fades in for the mic and End for the voice button,
+                // each pair in a slot of its own width, so nothing shifts. During a call, Send follows once you type.
+                <>
+                  <CallSwap calling={calling} width={MIC_SLOT} idle={micButton} call={<TalkButton view={voice} theme={theme} assistant="Nexus" />} />
+                  <CallSwap
+                    calling={calling}
+                    width={END_SLOT}
+                    idle={canStartVoice && !sendable ? <VoiceButton theme={theme} assistant="Nexus" onPress={startVoice} /> : sendButton(true)}
+                    call={<EndPill view={voice} theme={theme} flags={callFlags} />}
+                  />
+                  {calling && sendable ? sendButton(true) : null}
+                </>
+              )}
             </View>
           </Composer>
         </Reanimated.View>
@@ -1490,6 +1520,8 @@ const styles = StyleSheet.create({
   grow: { flexGrow: 1 },
   feed: { paddingHorizontal: 16 },
   body: { ...text.base, fontFamily: font.regular },
+  // The spoken answer's words, as AnswerProse sets its text.
+  spoken: { ...text.reading, fontFamily: font.regular },
   quoteTitle: { ...text.body, fontFamily: font.medium, paddingHorizontal: 20, paddingTop: 12 },
   quotePreview: { maxHeight: 200, marginHorizontal: 20, marginVertical: 12 },
   preparingFiles: { ...text.caption, fontFamily: font.regular, paddingHorizontal: 12, paddingTop: 8 },

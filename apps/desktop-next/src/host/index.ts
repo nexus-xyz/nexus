@@ -10,7 +10,7 @@ import { servedTransport } from '@shared/served'
 import { Auth } from './auth'
 import { Carry } from './carry'
 import { ownFolders } from './carry/own'
-import { bringConnectors, bringSettings, endOlder, oldSecret, oldSignedInAt, oldSignIn, stoppedByUpdate, working } from './carry/takeOver'
+import { bringConnectors, bringSettings, endOlder, oldSecret, oldSignIn, stoppedByUpdate, working } from './carry/takeOver'
 import { oldKeyStore, Remote } from './remote'
 import { Cloud } from './cloud'
 import { codeOf } from './rpc/code'
@@ -94,7 +94,6 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
     auth,
     local,
     place ? (gateway) => askOldSecret(`${gateway}#e2e-device`) : undefined,
-    place ? (gateway) => oldSignedInAt(gateway) : undefined,
     place ? () => oldKeyStore(installedDataDir()) : undefined,
   )
   local.signedIn = remote.signedIn

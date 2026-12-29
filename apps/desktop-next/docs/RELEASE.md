@@ -19,10 +19,13 @@ Publishing an `installed` version offers it to nobody who has today's app. That 
 
 Actions › desktop-next-release › Run workflow, on main. **Dry run** is ticked: it builds, signs, asks Apple and opens the final files, and publishes nothing. The files are on the page of the run for three days.
 
-1. It takes the newest commit on main whose checks and long checks (`desktop-next-daily`) are green. If the newest long check is old, run that by hand on main first. A dry run takes any commit.
+1. The release uses the newest commit on `main` that passed the push checks and the long checks (`desktop-next-daily`).
+   To start the long checks while the push checks run, use `gh workflow run desktop-next-daily.yml --ref main -f candidate=main`.
+   Set `candidate` to the full commit SHA to reject a dispatch if `main` moved. Use the SHA in the run title for the release.
+   A dry run can use any commit on `main`.
 2. A beta is the version of its place with the next number. The tags say which are taken. A stable one is the version itself.
 3. One job for each system packs the app. It runs code from npm and crates, so it holds no secret.
-4. One job signs, with the secrets of the `release` environment. It runs nothing from npm, and cannot publish.
+4. As soon as both Mac builds finish, one job signs and notarizes them. Another job waits for those files and the Windows and Linux builds. It signs all files for the updaters and writes the feeds. Both jobs use the `release` environment. Neither runs npm or can publish.
 5. The final files are opened on each system, and a session runs.
 6. A job in [release.yml](../../../.github/workflows/release.yml) checks every name, hash and signature again, sets the tag, uploads the files, and last moves the feed. The bucket gives its identity to that file on main only. This job holds no signing secret.
 
