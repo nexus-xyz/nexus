@@ -3,8 +3,8 @@
 //! `agent.env`, the setup's state), the person's credentials, or anything it could leave running to catch them later.
 //!
 //! The machine's user may use `sudo` without a password (the image installs with it). Around each run, the host:
-//! 1. makes the user when the machine has none ([`ENSURE`]: a system user, no login shell, its own home [`HOME`], no
-//!    cron or at jobs), and gives it no service manager ([`without_services`]);
+//! 1. makes the user when the machine has none ([`ENSURE`]: a system user, no login shell, expired, so it is
+//!    for `setpriv` alone, its own home [`HOME`], no cron or at jobs), and gives it no service manager ([`without_services`]);
 //! 2. closes its own home to other users except to pass through it (`o=x`: no listing, no reading of what is private,
 //!    which is everything the host and the machine's preparation write: they run with umask 077) and makes `~/.nexus`
 //!    0700;
@@ -52,12 +52,16 @@ pub const HOME: &str = "/var/lib/nexus-setup";
 const SYSTEM_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 /// Makes the user once, and its home, as root (`sh -c ENSURE sh <user> <home>`). It may run on every setup: a user
-/// that exists is kept, and one made meanwhile by another run is taken.
+/// that exists is kept, and one made meanwhile by another run is taken. Its account is expired (day 1): `setpriv`, which
+/// runs the script, asks no account, and nothing else has to work with it. One made before that rule gets it here.
 const ENSURE: &str = r#"set -eu
 user="$1"; home="$2"
 if ! id -u "$user" >/dev/null 2>&1; then
-  useradd --system --user-group --home-dir "$home" --shell /usr/sbin/nologin "$user" || id -u "$user" >/dev/null
+  useradd --system --user-group --home-dir "$home" --shell /usr/sbin/nologin --expiredate 1970-01-02 "$user" ||
+    id -u "$user" >/dev/null
 fi
+expired() { [ "$(getent shadow "$user" | cut -d: -f8)" = 1 ]; }
+expired || usermod --expiredate 1 "$user" || { sleep 1; expired; }
 mkdir -p "$home"
 chown "$user:$user" "$home"
 chmod 755 "$home"
@@ -961,6 +965,19 @@ pub(crate) mod tests {
         let _ = remove(&layers);
     }
 
+    /// The day the user's account ends, as the machine keeps it.
+    fn account_end() -> String {
+        let line = process::command("sudo")
+            .args(["-n", "getent", "shadow", USER])
+            .output()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let line = String::from_utf8_lossy(&line.stdout).into_owned();
+        line.split(':')
+            .nth(7)
+            .unwrap_or_else(|| panic!("no account: {line}"))
+            .to_string()
+    }
+
     pub(crate) fn ensure_for_tests() {
         let made = sudo(&["sh", "-c", ENSURE, "sh", USER, HOME].map(AsRef::as_ref));
         made.unwrap_or_else(|e| panic!("{e}"));
@@ -1164,7 +1181,12 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         // A copy an earlier run left when it was cut off, with the setup's own files in it.
         let left = home.join(".nexus/setup-copies/earlier");
         write(&left.join("0/node_modules/half"), "x", 0o644);
+        // The account of an earlier version had no end.
+        ensure_for_tests();
+        sudo(&["usermod", "--expiredate", "", USER].map(AsRef::as_ref)).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(account_end(), "");
         prepare(&home).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(account_end(), "1", "the run below is of an expired account");
         hand_over(&left.join("0")).unwrap_or_else(|e| panic!("{e}"));
         // The clone is the host's all through the run.
         let owner = std::sync::atomic::AtomicBool::new(true);
@@ -1536,7 +1558,8 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         };
         assert!(systemctl(&["start", &unit]).is_err(), "it has one after a setup");
 
-        // A machine of an older host: the manager runs, and starts with the machine.
+        // A machine of an older host: the account has no end, and the manager runs, and starts with the machine.
+        sudo(&["usermod", "--expiredate", "", USER].map(AsRef::as_ref)).unwrap_or_else(|e| panic!("{e}"));
         systemctl(&["unmask", &unit]).unwrap_or_else(|e| panic!("{e}"));
         systemctl(&["start", &unit]).unwrap_or_else(|e| panic!("{e}"));
         let starts = Path::new("/var/lib/systemd/linger").join(USER);
@@ -1559,6 +1582,7 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
             .0
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(systemctl(&["start", &unit]).is_err(), "a script gave it one");
+        assert_eq!(account_end(), "1", "the next setup ends the account");
     }
 
     /// While a process of the script lives, a clone it ran in stays the setup user's, and git does not read it as the

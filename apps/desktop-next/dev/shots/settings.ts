@@ -968,6 +968,8 @@ export default {
       await ask.waitFor({ state: 'hidden' })
     },
   },
+  'billing-price-change': { ...at('billing', 'Nexus pricing and the Customer Terms change on', { world: 'price-change' }) },
+  'billing-price-change-phone': { ...at('billing', 'Nexus pricing and the Customer Terms change on', { world: 'price-change', size: [390, 844] }) },
   /** A new card saved on Stripe's page shows by itself, with no reload and no click. */
   'billing-after-stripe': {
     world: 'stripe-later',
@@ -1007,6 +1009,34 @@ export default {
     run: async (page) => {
       await page.getByRole('button', { name: 'Keep my plan' }).click()
       await page.getByRole('dialog').or(page.getByRole('alertdialog')).waitFor()
+    },
+  },
+  'plan-cancel': { path: '/settings?section=billing', run: async (page) => page.getByRole('button', { name: 'Cancel plan' }).scrollIntoViewIfNeeded() },
+  'plan-cancel-phone': { path: '/settings?section=billing', size: [390, 844], run: async (page) => page.getByRole('button', { name: 'Cancel plan' }).scrollIntoViewIfNeeded() },
+  /** The day comes from the preview, and nothing is cancelled yet. */
+  'plan-cancel-asks': {
+    path: '/settings?section=billing',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Cancel plan' }).click()
+      await page.getByText('Your plan ends on', { exact: false }).waitFor()
+      await page.getByRole('button', { name: 'Keep plan' }).waitFor()
+    },
+  },
+  'plan-cancelled': {
+    path: '/settings?section=billing',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Cancel plan' }).click()
+      await page.getByRole('dialog').or(page.getByRole('alertdialog')).getByRole('button', { name: 'Cancel plan' }).click()
+      await page.getByRole('button', { name: 'Keep my plan' }).scrollIntoViewIfNeeded()
+      await page.getByRole('button', { name: 'Cancel plan' }).waitFor({ state: 'hidden' })
+    },
+  },
+  'plan-contract': {
+    world: 'plan-contract',
+    path: '/settings?section=billing',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Switch to Teams Max' }).scrollIntoViewIfNeeded()
+      if (await page.getByRole('button', { name: 'Cancel plan' }).count()) throw new Error('A plan under contract has no Cancel plan.')
     },
   },
   plans: {

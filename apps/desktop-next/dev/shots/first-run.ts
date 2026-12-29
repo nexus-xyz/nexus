@@ -7,14 +7,14 @@ import type { Shots } from './shots'
 export const still = (page: Page) => page.locator('[data-world][data-rests] canvas:not(.opacity-0)').waitFor()
 const title = (page: Page, name: string) => page.getByRole('heading', { name }).waitFor()
 
-const STEPS = ['plan', 'github', 'project']
+const STEPS = ['plan', 'github']
 /** The person's menu opens the steps, and Skip goes to the one that is asked for. */
 export const at = async (page: Page, step: string, name: string) => {
   await page.evaluate('window.open = () => null')
   await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: /Sam/ }).click()
   await page.getByRole('menuitem', { name: 'Set up Nexus' }).click()
   await title(page, 'Connect your subscriptions')
-  for (const next of ['GitHub', 'Choose a project'].slice(0, STEPS.indexOf(step))) {
+  for (const next of ['GitHub'].slice(0, STEPS.indexOf(step))) {
     await page.getByRole('button', { name: 'Skip' }).click()
     await page.getByRole('heading', { name: new RegExp(next) }).waitFor()
   }
@@ -22,11 +22,25 @@ export const at = async (page: Page, step: string, name: string) => {
   await still(page)
 }
 const plans = (page: Page) => at(page, 'plan', 'Connect your subscriptions')
+const connected = async (page: Page) => {
+  await plans(page)
+  for (const plan of ['Claude', 'ChatGPT']) {
+    await page.getByRole('button', { name: `Connect ${plan}` }).click()
+    await page.getByRole('listitem', { name: plan }).getByRole('button', { name: `Add ${plan} account` }).waitFor()
+  }
+  // What a plan is called is read whole, beside every button.
+  const cut = await page.getByRole('list', { name: 'Your subscriptions' }).evaluate((list) => Array.from(list.querySelectorAll('.truncate')).filter((one) => one.scrollWidth > one.clientWidth).map((one) => one.textContent))
+  if (cut.length) throw new Error(`Cut: ${cut.join('; ')}`)
+  await still(page)
+}
+/** The steps begin in the person's menu, which a small window has elsewhere: it gets small after that. */
+const sized = async (page: Page, width: number, height: number) => (await page.setViewportSize({ width, height }), await still(page))
 /** As the person picks repositories on GitHub. */
 export const pickOnGithub = (page: Page) => page.evaluate(() => fetch(`/w/${new URLSearchParams(location.search).get('world') ?? 'default'}@${sessionStorage.getItem('nexus.tab')}/test/github`, { method: 'POST' }))
 
 export default {
   'sign-in': { world: 'signed-out', refused: '401', run: async (page) => (await title(page, 'Sign in to Nexus'), await still(page)) },
+  'sign-in-phone': { world: 'signed-out', refused: '401', size: [390, 780], run: async (page) => (await title(page, 'Sign in to Nexus'), await still(page)) },
   plans: { world: 'first-day', run: async (page) => (await plans(page), await page.getByRole('button', { name: 'Connect ChatGPT' }).waitFor()) },
   code: { world: 'plans-none', run: async (page) => (await plans(page), await page.getByRole('button', { name: 'Connect ChatGPT' }).click(), await page.getByText('ABCD-1234').waitFor()) },
   // A small laptop's window: the whole card with its code fits, so nothing scrolls.
@@ -54,19 +68,13 @@ export default {
       await page.getByText(/in your browser/).waitFor()
     },
   },
-  connected: {
-    world: 'first-day',
-    run: async (page) => {
-      await plans(page)
-      for (const plan of ['Claude', 'ChatGPT']) {
-        await page.getByRole('button', { name: `Connect ${plan}` }).click()
-        await page.getByRole('listitem', { name: plan }).getByRole('button', { name: `Add ${plan} account` }).waitFor()
-      }
-      await still(page)
-    },
-  },
+  connected: { world: 'first-day', run: connected },
+  'connected-phone': { world: 'first-day', run: async (page) => (await connected(page), await sized(page, 390, 780)) },
+  'connected-small': { world: 'first-day', run: async (page) => (await connected(page), await sized(page, 720, 480)) },
   accounts: { world: 'accounts-four', run: async (page) => (await plans(page), await page.getByRole('button', { name: /^Connect ana@/ }).first().click(), await page.getByRole('button', { name: 'Cancel' }).waitFor()) },
   github: { world: 'first-day', run: (page) => at(page, 'github', 'Connect GitHub') },
+  'github-phone': { world: 'first-day', run: async (page) => (await at(page, 'github', 'Connect GitHub'), await sized(page, 390, 780)) },
+  'github-small': { world: 'first-day', run: async (page) => (await at(page, 'github', 'Connect GitHub'), await sized(page, 720, 480)) },
   'github-waits': { world: 'first-day', run: async (page) => (await at(page, 'github', 'Connect GitHub'), await page.getByRole('button', { name: 'Connect GitHub' }).click(), await page.getByText('Choose repositories in your browser').waitFor()) },
   'github-half': { run: async (page) => (await at(page, 'github', 'Connect GitHub'), await page.getByText('4 repositories').waitFor()) },
   'github-done': {
@@ -81,10 +89,8 @@ export default {
       await still(page)
     },
   },
-  start: { run: (page) => at(page, 'project', 'Choose a project') },
-  'start-first': { world: 'empty', run: (page) => at(page, 'project', 'Choose a project') },
   checklist: {
-    settings: { setupLeft: ['plan', 'github', 'project'] },
+    settings: { setupLeft: ['plan', 'github'] },
     run: (page) => page.getByRole('region', { name: 'Finish setup' }).waitFor(),
   },
 } satisfies Shots

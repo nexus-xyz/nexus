@@ -12,9 +12,11 @@ import { NO_PAGE, textAcross } from './read/text'
 
 // The rules are of nexus #2796 to #2901.
 
-const disk = vi.hoisted(() => ({ kept: undefined as unknown, answer: { notes: [] as unknown[], carried: false }, imports: { imported: [] as string[], notNow: false } }))
+const disk = vi.hoisted(() => ({ marks: null as Uint8Array | null, kept: undefined as unknown, answer: { notes: [] as unknown[], carried: false }, imports: { imported: [] as string[], notNow: false } }))
 vi.mock('@/services/platform', () => ({
-  call: async (method: string, params: { notes: unknown }) => {
+  call: async (method: string, params: { notes: unknown; bytes: Uint8Array }) => {
+    if (method === 'app.pdf.cacheGet') return disk.marks
+    if (method === 'app.pdf.cachePut') return void (disk.marks = params.bytes)
     if (method === 'app.pdf.notes') return disk.answer
     if (method === 'app.pdf.imports') return disk.imports
     if (method === 'app.pdf.keepImports') return void (disk.imports = params as never)
@@ -31,6 +33,8 @@ function bookOf(...pages: string[][]): Book {
   const index = texts.map(({ glyphs }) => indexPage(glyphs))
   const leaf = (page: number) => index[page - 1] && { text: index[page - 1]!.folded, lead: index[page - 1]!.lead }
   return {
+    key: Promise.resolve('file'),
+    opened: Promise.resolve(),
     index,
     leaf,
     host: { focus: () => {} },
@@ -42,7 +46,7 @@ function bookOf(...pages: string[][]): Book {
     readAll: async (each?: () => void) => each?.(),
     clearSelection: () => {},
     jump: vi.fn(),
-    marks: async () => others,
+    async *marks() { yield others },
     hide: vi.fn(),
     words: ({ a, b }: { a: { page: number; glyph: number }; b: { page: number; glyph: number } }) => textAcross(a, { ...b, glyph: b.glyph - 1 }, (page) => texts[page] ?? NO_PAGE),
   } as unknown as Book
@@ -58,6 +62,7 @@ async function notebookOn(book: Book) {
 }
 beforeEach(() => {
   vi.useFakeTimers()
+  disk.marks = null
   disk.kept = undefined
   disk.answer = { notes: [], carried: false }
   disk.imports = { imported: [], notNow: false }
@@ -232,4 +237,87 @@ it('puts what is on a page into a copy, and counts the rest', async () => {
   const { marks, left } = await notebook.written()
   expect(marks.map((one) => [one.kind, 'words' in one ? one.words : one.kind === 'card' && one.card.text])).toEqual([['highlight', 'why?'], ['card', 'here']])
   expect(left).toBe(1)
+})
+
+it('adds distant marks once and keeps them available through undo and redo', async () => {
+  const book = bookOf(LINES)
+  const [near, far] = others3()
+  book.marks = async function* () {
+    yield [near!]
+    await new Promise((done) => setTimeout(done, 500))
+    yield [near!, far!]
+  }
+  const notebook = await notebookOn(book)
+  expect(notebook.state.offered).toEqual([near])
+  await notebook.importMarks()
+  await vi.advanceTimersByTimeAsync(500)
+  expect(notebook.state.offered).toEqual([far])
+  notebook.step('undo')
+  expect(notebook.state.offered).toEqual([far, near])
+  notebook.step('redo')
+  expect(notebook.state.offered).toEqual([far])
+})
+
+it('keeps a dismissed import bar closed when distant marks arrive', async () => {
+  const book = bookOf(LINES)
+  book.marks = async function* () {
+    yield others3().slice(0, 1)
+    await new Promise((done) => setTimeout(done, 500))
+    yield others3().slice(1)
+  }
+  const notebook = await notebookOn(book)
+  expect(notebook.state.offered).toHaveLength(1)
+  notebook.putOffImport()
+  await vi.advanceTimersByTimeAsync(500)
+  expect(notebook.state.offered).toBeUndefined()
+})
+
+it('keeps both imports when a distant mark finishes before a nearby comment', async () => {
+  const book = bookOf(LINES)
+  book.marks = async function* () {
+    yield [mark('near', { kind: 'card', icon: true, words: 'here' })]
+    await new Promise((done) => setTimeout(done, 500))
+    yield [mark('far', { kind: 'card', icon: false, words: 'there' })]
+  }
+  const notebook = await notebookOn(book)
+  const text = book.text
+  book.text = async (page) => {
+    await new Promise((done) => setTimeout(done, 1000))
+    return text(page)
+  }
+  const first = notebook.importMarks()
+  await vi.advanceTimersByTimeAsync(500)
+  await notebook.importMarks()
+  await vi.advanceTimersByTimeAsync(500)
+  await first
+  expect(notebook.state.notes.map(({ id }) => id)).toEqual(['far', 'near'])
+})
+
+it('reuses a complete marks scan and checks current imports on reopen', async () => {
+  others = others3()
+  await notebookOn(bookOf(LINES))
+  disk.imports.imported = ['t']
+  const book = bookOf(LINES)
+  const scan = vi.spyOn(book, 'marks')
+  const notebook = await notebookOn(book)
+  expect(scan).not.toHaveBeenCalled()
+  expect(notebook.state.offered?.map(({ id }) => id)).toEqual(['h', 'i', 'scan'])
+  expect(book.hide).toHaveBeenCalledWith(['tR'])
+})
+
+it('caches an empty scan but never saves a scan interrupted by close', async () => {
+  const book = bookOf(LINES)
+  book.marks = async function* () {
+    yield others3()
+    await new Promise((done) => setTimeout(done, 500))
+  }
+  const notebook = await notebookOn(book)
+  notebook.close()
+  await vi.advanceTimersByTimeAsync(500)
+  expect(disk.marks).toBeNull()
+  await notebookOn(bookOf(LINES))
+  const reopened = bookOf(LINES)
+  const scan = vi.spyOn(reopened, 'marks')
+  await notebookOn(reopened)
+  expect(scan).not.toHaveBeenCalled()
 })

@@ -1,0 +1,8 @@
+[
+  {"kind": "viewer", "path": "PDF_SAMPLE", "theme": "light", "footprint": true},
+  {"kind": "viewer", "path": "PDF_SAMPLE", "theme": "dark"},
+  {"kind": "viewer", "path": "PDF_SAMPLE", "theme": "light", "rw": true, "label": "rendererWorker"},
+  {"kind": "viewer", "path": "PDF_SAMPLE", "theme": "light", "hwa": true, "label": "hwa"},
+  {"kind": "viewer", "path": "PDF_SAMPLE", "theme": "light", "text": false, "footprint": true, "label": "notext"},
+  {"kind": "viewer", "path": "PDF_SAMPLE", "theme": "light", "text": false, "buffer": 1, "footprint": true, "label": "buffer1"}
+]

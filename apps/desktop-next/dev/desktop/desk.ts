@@ -403,17 +403,6 @@ export const desktop: Checks = {
       await page.getByRole('button', { name: 'Continue' }).focus()
       await page.keyboard.press('Enter')
 
-      await title('Choose a project')
-      const answer = page.getByRole('radio', { checked: true })
-      await page.locator('input:checked:enabled').waitFor({ state: 'attached' })
-      assert.match(await page.locator('label', { has: answer }).innerText(), /^acme\//)
-      await answer.focus()
-      // A folder is above the repositories, and up from the first one is the last.
-      await page.keyboard.press('ArrowUp')
-      await page.locator('label', { has: page.locator(':checked') }).getByText('Open a folder').waitFor()
-      await page.keyboard.press('ArrowUp')
-      await page.locator('label', { has: page.locator(':checked') }).getByText('No project').waitFor()
-      await page.keyboard.press('Enter')
       await firstMessage(page)
       assert.equal((await call(page, 'app.desktop.state')).prefs.onboarding, 'done')
       assert.equal(await page.getByRole('region', { name: 'Finish setup' }).count(), 0)
@@ -439,23 +428,13 @@ export const desktop: Checks = {
       await title('Connect your subscriptions')
       await page.getByRole('button', { name: 'Continue', exact: true }).click()
       // No step for GitHub: their own git is there.
-      await title('Choose a project')
-      assert.equal(await page.getByRole('list', { name: 'Steps' }).getByRole('listitem').count(), 2)
-      // A clone comes back to this step, and is the project that is picked.
-      await page.getByRole('button', { name: 'Clone a repository…' }).click()
-      await page.getByRole('textbox', { name: 'Repository' }).fill('acme/handbook')
-      await page.getByRole('button', { name: 'Clone', exact: true }).click()
-      await page.getByRole('radio', { name: /^handbook/, checked: true }).waitFor({ state: 'attached' })
-      await title('Choose a project')
-      await page.getByText('No project', { exact: true }).click()
-      await page.getByRole('button', { name: 'Start', exact: true }).click()
       await firstMessage(page)
       const { approvals } = await call(page, 'plans.state')
       assert.deepEqual(approvals, [])
     },
   },
 
-  'first run: skipped, it waits in the sidebar, and a folder that nobody picked keeps the step': {
+  'first run: skipped, it waits in the sidebar': {
     world: 'newcomer',
     env: newcomer,
     async run({ app, page }) {
@@ -469,32 +448,10 @@ export const desktop: Checks = {
       await page.getByRole('button', { name: 'Skip' }).click()
       await title('Connect GitHub')
       await page.getByRole('button', { name: 'Skip' }).click()
-      await title('Choose a project')
-      await app.evaluate(({ dialog }) => void (dialog.showOpenDialog = (() => Promise.resolve({ canceled: true, filePaths: [] })) as never))
-      await page.getByRole('button', { name: 'Open folder…' }).click()
-      await page.getByRole('button', { name: 'Open folder…' }).waitFor()
-      await title('Choose a project')
-      await page.getByText('No project', { exact: true }).click()
-      await page.getByRole('button', { name: 'Start', exact: true }).click()
       const left = page.getByRole('region', { name: 'Finish setup' })
       await left.getByText('Connect your subscriptions').waitFor()
       await left.getByText('Connect GitHub').click()
       await title('Connect GitHub')
-    },
-  },
-
-  'first run: a repository on GitHub is what the next session is for, and nothing is made yet': {
-    world: 'first-day',
-    env: saved({ onboarding: 'project' }),
-    async run({ page, base }) {
-      await fetch(`${base}/test/github`, { method: 'POST' })
-      await page.reload()
-      await page.getByRole('heading', { name: 'Choose a project' }).waitFor()
-      await page.getByRole('main').getByText('acme/website').click()
-      await page.getByRole('button', { name: 'Start', exact: true }).click()
-      await page.getByText('What should we build?').waitFor()
-      await page.getByRole('main').getByRole('button', { name: 'acme/website', exact: true }).waitFor()
-      assert.deepEqual(await call(page, 'projects.all'), [])
     },
   },
 

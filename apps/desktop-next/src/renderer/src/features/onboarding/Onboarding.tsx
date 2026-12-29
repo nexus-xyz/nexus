@@ -9,7 +9,6 @@ import { setSetupLeft, useSettings } from '@/models/settings'
 import { Button, Select } from '@/ui'
 import { Github } from './Github'
 import { Plans } from './Plans'
-import { Start } from './Start'
 import { finish } from './StepFrame'
 import { stepsNow } from './state'
 import { at, owed, type Step } from './steps'
@@ -61,4 +60,4 @@ function Organization() {
   return <Select label="Organization" className="max-w-48" value={account.org ?? ''} options={orgs.map((org) => ({ value: org.id, label: orgName(org) }))} onValueChange={(org) => org !== account.org && pickOrg(org)} />
 }
 
-const BODIES: Record<Step, () => ReactNode> = { plan: Plans, github: Github, project: Start }
+const BODIES: Record<Step, () => ReactNode> = { plan: Plans, github: Github }
