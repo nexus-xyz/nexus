@@ -525,7 +525,15 @@ async fn find_lists_matches_and_do_refuses_an_unknown_id() {
     let first = &found["actions"][0];
     assert_eq!(first["id"], "session.archive");
     assert_eq!(first["tier"], "reversible");
+    assert_eq!(first["class"], "state");
     assert_eq!(first["args"]["type"], "object");
+    let (_, found) = bench.call("lead", FIND, json!({"query": "open session window"})).await;
+    let open = found["actions"]
+        .as_array()
+        .expect("actions")
+        .iter()
+        .find(|action| action["id"] == "session.open");
+    assert_eq!(open.expect("listed")["class"], "window");
     let (failed, answer) = bench.call("lead", DO, json!({"id": "session.delete_everything"})).await;
     assert!(failed);
     assert_eq!(answer["code"], "unknown_action");
@@ -545,6 +553,11 @@ async fn a_window_action_with_no_window_open_answers_ui_unavailable() {
     let (failed, answer) = bench.call("lead", DO, json!({"id": "window.read"})).await;
     assert!(failed);
     assert_eq!(answer["code"], "ui_unavailable");
+    let message = answer["message"].as_str().expect("a message");
+    assert!(
+        message.contains("notification"),
+        "the agent hears what to do instead: {message}"
+    );
     assert!(bench.host.windows.lock().expect("windows").is_empty());
     assert!(bench.host.notices.lock().expect("notices").is_empty());
 }
