@@ -26,7 +26,7 @@ const refused = (param: string, message: string) => ({ error: { type: 'invalid_r
 export class Plans {
   #agents: readonly AgentStatus[]
   /** What each session was moved to. */
-  readonly #sessions = new Map<string, { provider?: string; account?: string; planPaysFrom?: string }>()
+  readonly #sessions = new Map<string, { provider?: string; account?: string; planPaysFrom?: string; planCreditsUntil?: string }>()
   /** The sessions that no longer wait for a reset. */
   readonly #went = new Set<string>()
 
@@ -116,10 +116,13 @@ export class Plans {
       const id = String(args.session)
       const row = this.world.local?.sessions?.find(({ row }) => row.id === id)?.row
       const limits = row?.limited
-      this.#sessions.set(id, via === 'nexus' ? { provider: NEXUS, planPaysFrom: limits?.resetsAt ?? new Date(Date.now() + 5 * 3_600_000).toISOString() } : { provider: plan(String(row?.agent)), account: '', planPaysFrom: undefined })
-      if (via === 'nexus' && limits) {
+      const until = limits?.resetsAt ?? new Date(Date.now() + 5 * 3_600_000).toISOString()
+      const name = row?.agent === 'codex' ? 'ChatGPT' : 'Claude'
+      if (via === 'planCredits') this.#sessions.set(id, { planCreditsUntil: until })
+      else this.#sessions.set(id, via === 'nexus' ? { provider: NEXUS, planPaysFrom: until } : { provider: plan(String(row?.agent)), account: '', planPaysFrom: undefined })
+      if (via !== 'subscription' && limits) {
         this.#went.add(id)
-        void this.notice(id, "Your organization's key pays until your Claude plan resets today at 3:40 PM.").then(() => this.send('sendSessionMessage', { session: id, text: 'Continue where you left off.', idempotencyKey: `press:${id}` }))
+        void this.notice(id, `${via === 'nexus' ? "Your organization's key pays" : `Your ${name} usage credits pay`} until your ${name} plan resets today at 3:40 PM.`).then(() => this.send('sendSessionMessage', { session: id, text: 'Continue where you left off.', idempotencyKey: `press:${id}` }))
       }
       return { ...frame, args: rest }
     }

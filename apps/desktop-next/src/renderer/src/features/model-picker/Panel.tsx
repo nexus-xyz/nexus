@@ -32,7 +32,7 @@ const MORE = 'more'
 export type PanelProps = PickerProps & { onClose(): void }
 
 /** What the button opens: the accounts, the models of the one that is looked at, and how hard the model thinks. One size, always. */
-export function Panel({ at, agent, model, effort, fast, provider, account, session, moving, login, ownKey, choices, refuses, main, onPick, onClose }: PanelProps) {
+export function Panel({ at, agent, model, effort, fast, provider, account, session, moving, login, ownKey, creditsUntil, choices, refuses, main, onPick, onClose }: PanelProps) {
   const id = useId()
   const body = useRef<HTMLDivElement>(null)
   const pins = usePins((s) => s.pins)
@@ -43,7 +43,7 @@ export function Panel({ at, agent, model, effort, fast, provider, account, sessi
   const [on, setOn] = useState<string>()
   const [all, setAll] = useState(false)
   useTick(60_000)
-  const { accounts, moves, connect, current, offers: every, named, reading } = useOffers({ at, agent, provider, account, session, login, ownKey, choices, view: viewed, open: true })
+  const { accounts, moves, connect, current, offers: every, named, reading } = useOffers({ at, agent, provider, account, session, login, ownKey, creditsUntil, choices, view: viewed, open: true })
   // The key pays for the agent of this session. The others show only where the session can go to them.
   const offers = ownKey ? every.filter((one) => !one.account.ownKey || one.agent === agent || !refuses?.(one.agent)) : every
   const now = serverNow()

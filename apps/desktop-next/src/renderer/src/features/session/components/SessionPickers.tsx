@@ -60,6 +60,7 @@ export function usePaid(session: string): Paying | undefined {
       email: payer?.account?.email,
       context: details?.contextTokens && details.contextWindow ? { used: details.contextTokens, of: details.contextWindow } : undefined,
       limited: limited ?? undefined,
+      onCredits: !!details?.planCreditsUntil,
     },
   }
 }
@@ -104,6 +105,7 @@ export function SessionPickers({ session }: { session: string }) {
         login={login}
         provider={provider}
         account={details?.account ?? ''}
+        creditsUntil={details?.planCreditsUntil ?? undefined}
         ownKey={ownKey && { ...ownKey, says: row.limited ? 'This session goes on with it now.' : 'It pays for this session from your next message.' }}
         // Nexus credits or a plan: that changes only with the agent, or for a while with the organization's own key.
         onPick={({ agent: to, payer: pays, provider: _, ...change }) => (ownKey && !to && pays && (pays === 'gateway') !== onKey ? setPayer(pays, change) : to ? switchTo(to, { via: pays && (pays === 'subscription' ? 'subscription' : 'nexus'), model: change.model, account: change.account }) : login && change.account !== undefined ? void setOnLogin(change) : set(change))}

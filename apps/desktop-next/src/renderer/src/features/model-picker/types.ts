@@ -36,6 +36,8 @@ export interface PickerProps {
   moving?(account: string): string
   /** The organization's own key can pay for this open session until its plan resets, or does (`until`). `says`: what comes of the pick. */
   ownKey?: OwnKey & { says: string }
+  /** The credits of the session's own plan pay past its limit until then: the person said so. */
+  creditsUntil?: string
   /** The plan login that an open cloud session runs on. Undefined: none, and it can get none. */
   login?: SessionLogin
   /** Absent: this model has one speed. */

@@ -24,6 +24,8 @@ export interface OfSession {
   context?: { used: number; of: number }
   /** The plan's limit stopped it, until then if that is known. */
   limited?: { resetsAt?: string | null }
+  /** The person let the plan's paid credits go on past its limit. */
+  onCredits?: boolean
 }
 
 export interface Paying {

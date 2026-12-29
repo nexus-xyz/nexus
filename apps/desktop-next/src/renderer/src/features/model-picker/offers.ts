@@ -33,6 +33,7 @@ interface From {
   session?: boolean
   login?: SessionLogin
   ownKey?: OwnKey
+  creditsUntil?: string
   choices: { agent: readonly Choice[]; model: readonly Choice[] } | undefined
   /** The account whose models show. */
   view: string | undefined
@@ -59,7 +60,7 @@ const asks = ({ server, project, where }: PickerPlace, agent: string, provider?:
 })
 
 /** Who can pay here and what each of them runs, as the servers say it. */
-export function useOffers({ at, agent, provider, account, session, login, ownKey, choices, view, open }: From) {
+export function useOffers({ at, agent, provider, account, session, login, ownKey, creditsUntil, choices, view, open }: From) {
   const access = useAccess()
   const { signedIn, personal, orgName } = access
   const here = at?.server === 'local' && at.where?.kind !== 'cloud' && platform().has.localEngine
@@ -87,10 +88,11 @@ export function useOffers({ at, agent, provider, account, session, login, ownKey
   }
   const all = accountsOf(from)
   const paid = ownKey ? all.map((one) => (one.key === NEXUS ? { ...one, name: ownKey.name.replace(/^y/, 'Y'), about: ownKey.until ? `Until ${resetsOn(Date.parse(ownKey.until), now())}` : 'Until your plan resets', ownKey: true as const } : one)) : all
-  const accounts = mine.length ? [...paid, MINE] : paid
   // What the server left open is the agent's usual payer on this computer. In the cloud that is Nexus.
   const usual = provider ?? (agent && (answerOf(agent)?.payer ?? (here && (!signedIn || rules?.agents.find((one) => one.agent === agent)?.route === 'subscription') ? 'subscription' : NEXUS)))
   const current = agent === OWN ? MINE.key : login && agent ? accountKey(agent, login.id) : keyOf(paid, agent, usual, account)
+  const payers = creditsUntil ? paid.map((one) => (one.key === current ? { ...one, about: `Credits until ${resetsOn(Date.parse(creditsUntil), now())}`, limits: [] } : one)) : paid
+  const accounts = mine.length ? [...payers, MINE] : payers
   const viewed = accounts.find(({ key }) => key === (view ?? current))
 
   // OpenCode runs other models when another one pays: then the list of the one on screen is read for itself.
@@ -102,7 +104,7 @@ export function useOffers({ at, agent, provider, account, session, login, ownKey
     const own = one === viewed ? exact[others.indexOf(runs)]?.data : undefined
     return (own ?? answerOf(runs))?.models ?? (runs === agent ? choices?.model : undefined)
   }
-  const offers = paid.flatMap((one) => agentsOn(from, one).map((runs): Models => ({ account: one, agent: runs, models: modelsOn(one, runs) })))
+  const offers = payers.flatMap((one) => agentsOn(from, one).map((runs): Models => ({ account: one, agent: runs, models: modelsOn(one, runs) })))
   if (mine.length) offers.push({ account: MINE, agent: OWN, models: mine.map(({ id, name }) => ({ value: id, name })), whys: Object.fromEntries(mine.map(({ id, problem }) => [id, problem ?? undefined])) })
   /** The payer as a start names it, where the server listed it. */
   const named = (one: Account, runs: string) => (answerOf(runs)?.providers.includes(providerOf(one)) ? providerOf(one) : undefined)
