@@ -9,12 +9,12 @@ import { useFoundAt } from '../find'
 import { setFold, useOpened } from '../foldState'
 import { splitSent } from '../sent'
 import { SentFiles, StartFiles } from './SentFiles'
-import { discardMessage, readBack, retryMessage, type Row, sendMessage, takeBack } from '@/models/sessions'
+import { discardMessage, readBack, retryMessage, type Row, sendMessage, takeBack, useLive } from '@/models/sessions'
 import { navigate } from '@/models/navigation'
 import { openTool } from '@/models/pane'
 import { failureOf } from '../failure'
 import { askAgain } from '../again'
-import { questionOf } from '../conversation'
+import { offerGaveResult, questionOf } from '../conversation'
 import { useCanGoBack } from './States'
 import { plainError } from '@/lib/errorWords'
 import { useAccess } from '@/models/access'
@@ -44,6 +44,14 @@ const NexusCards = part(() => import('./NexusCards').then((m) => m.NexusCards))
 const StartedRow = part<{ row: ToolRow; session: string }>(() => import('./Subsession').then((m) => m.StartedRow))
 const EditMessage = part(() => import('./EditMessage').then((m) => m.EditMessage))
 const TrustNote = part<{ session: string; text: string }>(() => import('./TrustNote').then((m) => m.TrustNote))
+
+const MorningLook = part(() => import('./Work').then((m) => m.MorningLook))
+
+/** Once work that Nexus offered gave something, it asks whether to look for more. */
+function AfterResult({ session }: { session: string }) {
+  const asks = useLive(session, ({ rows }) => offerGaveResult(rows))
+  return asks ? <Suspense><MorningLook session={session} /></Suspense> : null
+}
 
 /** One row of the transcript. A row that did not change is the same object, so it does not draw again. */
 export const RowView = memo(function RowView({ row, session, latest }: { row: Row; session: string; latest?: boolean }) {
@@ -77,7 +85,12 @@ export const RowView = memo(function RowView({ row, session, latest }: { row: Ro
     case 'inbox':
       return <Inbox row={row} />
     case 'end':
-      return <TurnEnd row={row} session={session} latest={latest ?? false} />
+      return (
+        <>
+          <TurnEnd row={row} session={session} latest={latest ?? false} />
+          {latest && <AfterResult session={session} />}
+        </>
+      )
     case 'call':
       return (
         <Suspense fallback={<div className="h-32" />}>
