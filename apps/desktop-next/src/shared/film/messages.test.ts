@@ -9,7 +9,7 @@ const built = { revision, composition, film: `${revision}.js`, vendor: `${revisi
 const good: [string, (value: unknown) => boolean, object][] = [
   ['clock', isFromFilm, { kind: 'clock', revision, frame: 5, sent: 1, rate: 1, playing: true, waiting: false, seq: 0 }],
   ['picked', isFromFilm, { kind: 'picked', revision, frame: 5, area: { x: 0, y: 0, width: 1, height: 0.5 }, element: { text: 'Hi', selector: 'div', source: problem.at } }],
-  ['key', isFromFilm, { kind: 'key', key: 'Shift+ArrowLeft' }],
+  ['key', isFromFilm, { kind: 'key', key: 'Escape' }],
   ['drawn', isFromPage, { kind: 'drawn', id: 1, revision, frames: [1, 2], width: 480, height: 270 }],
   ['failed', isFromPage, { kind: 'failed', id: 1, problem }],
   ['problem', isFromPage, { kind: 'problem', revision, problem }],
