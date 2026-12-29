@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import type { AgentAccount, AgentStatus } from '@shared/nexus-kit/protocol/types'
 import type { AgentAccess } from '@shared/rest/agents'
-import { type Account, accountsOf, keyOf, offersOf, staysOn, tagsOf } from './accounts'
+import { type Account, accountsOf, agentsOn, keyOf, offersOf, staysOn, tagsOf } from './accounts'
 import { leftOf, loginsOf, modelSpent, nearLimit, nextAccounts } from './goesOn'
 import { after, modeDoes, nameOf, walked } from './modes'
 import { samePin } from './pins'
@@ -43,6 +43,13 @@ it('in the cloud: the logins that the server keeps, and an offer for a plan that
   // It stays while its approval runs.
   expect(offersOf(cloud, there, ['claude']).map(({ agent }) => agent)).toEqual(['claude', 'codex'])
   expect(offersOf({ ...cloud, cloud: { offered: [], logins: [] } }, [])).toEqual([])
+})
+
+it('runs no agent through Nexus without a provider key, also where the server lists Nexus for it', () => {
+  const gateway = (agent: string, available: boolean) => ({ agent, name: agent, route: 'subscription', routes: [{ route: 'gateway', available }] })
+  const rules = { plansAllowed: true, agents: [gateway('claude', false), gateway('codex', true)] } as unknown as typeof from.access
+  const cloud = { ...from, here: false, access: rules, runs: ['claude', 'codex'].map((agent) => ({ agent, providers: ['nexus'] })) }
+  expect(agentsOn(cloud, accountsOf(cloud)[0]!)).toEqual(['codex'])
 })
 
 it('never invents an account when the engine lists none', () => {
@@ -102,7 +109,7 @@ it('moves an open Claude session to another account, and says why others stay', 
   expect(to('codex:', 'codex', { agent: 'codex', current: 'codex:a_3' }, false)).toContain('keeps one account')
   // An older engine does not say that Claude can.
   expect(to('claude:a_2', 'claude', { agent: 'claude', current: 'claude:' }, false)).toContain('keeps one account')
-  expect(to('nexus', 'claude', { agent: 'claude', current: 'claude:' })).toContain('Start a new one to use Nexus credits')
+  expect(to('nexus', 'claude', { agent: 'claude', current: 'claude:' })).toContain('Start a new one to use your organization\'s key')
   expect(to('claude:', 'claude', { agent: 'claude', current: 'nexus' })).toContain('this plan')
   expect(to('codex:', 'codex', { agent: 'claude', current: 'claude:' })).toBe('other agent')
 })

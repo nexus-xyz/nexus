@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import type { PlansView } from '@shared/contract'
 import type { AgentAccess } from '@shared/rest/agents'
 import { useLocalReady } from '@/models/connection'
+import { hasKey } from '@/lib/payers'
 import { cloudOf, usePlansView } from '@/models/cloudPlans'
 import type { CoreServerName } from '@/services/core'
 import { scopedStore } from '@/models/scope'
@@ -24,8 +25,11 @@ export function payOf(agent: string | null | undefined, view: PlansView | undefi
   const { logins, offered } = cloudOf(view)
   const taken = !!agent && !!access?.plansAllowed && offered.includes(agent)
   const nexus: Pay = { kind: 'nexus', ...(!taken && { untaken: true }) }
-  if (!agent || plan === null) return nexus
-  const usual = access?.agents.find((one) => one.agent === agent)?.route === 'subscription'
+  if (!agent) return nexus
+  // Without a key only a plan can pay, whatever is usual.
+  const planOnly = taken && hasKey(access, agent) === false
+  if (plan === null && !planOnly) return nexus
+  const usual = planOnly || access?.agents.find((one) => one.agent === agent)?.route === 'subscription'
   if (access && !plan && !usual) return nexus
   const had = !!view?.approvals.some((one) => one.agent === agent)
   if (!view || view.reading) return { kind: 'reading' }
@@ -34,7 +38,7 @@ export function payOf(agent: string | null | undefined, view: PlansView | undefi
   if (!taken) return plan || (usual && had) ? { kind: 'off' } : nexus
   const mine = logins.filter((one) => one.agent === agent)
   // One that was picked and is gone is not another one.
-  const login = plan === undefined ? mine[0] : mine.find(({ id }) => id === plan)
+  const login = plan == null ? mine[0] : mine.find(({ id }) => id === plan)
   return login ? { kind: 'plan', login: login.id } : { kind: 'connect', ...(mine.length > 0 && { other: true as const }) }
 }
 /** Undefined: it is no start in the cloud of its own, so the server says who pays. */

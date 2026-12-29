@@ -100,3 +100,10 @@ it('knows a first open also without anything to ask', async () => {
   answers(200, {})
   expect(await handlers['nexus.firstOpen']!(undefined, rest)).toBe(false)
 })
+
+it('looks for work only where the service says that it can', async () => {
+  answers(200, { firstOpen: false, find: true })
+  expect(await handlers['nexus.finds']!(undefined, rest)).toBe(true)
+  answers(200, { firstOpen: true })
+  expect(await handlers['nexus.finds']!(undefined, rest)).toBe(false)
+})

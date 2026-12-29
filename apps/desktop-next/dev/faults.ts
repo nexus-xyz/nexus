@@ -1090,7 +1090,7 @@ Object.assign(tests, {
     await box(next).press('Enter')
     // The tray learns who pays after that Enter, so nobody saw it: that is asked before anything starts.
     known()
-    await next.getByText('This session will use Nexus credits.').first().waitFor()
+    await next.getByText("This session will use your organization's key.").first().waitFor()
     is('starts before the answers', wire.sent('createSession').length, 0)
     await next.getByRole('button', { name: 'Start', exact: true }).click()
     await until(() => wire.sent('createSession').length > 0)

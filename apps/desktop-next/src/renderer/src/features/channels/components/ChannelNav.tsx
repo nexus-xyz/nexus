@@ -1,14 +1,19 @@
 import { memo, useState, type DragEvent, type ReactNode } from 'react'
-import { ArrowDown, ArrowUp, FolderMinus, FolderPlus, Hash, MoreHorizontal, Pencil, Plus, RefreshCw, Link2, Users } from 'lucide-react'
+import { ArrowDown, ArrowUp, FolderMinus, FolderPlus, Hash, MoreHorizontal, Pencil, Plus, RefreshCw, Users } from 'lucide-react'
+import { serviceIcon } from '@/features/service-icon'
 import { navigate } from '@/models/navigation'
 import { openOverlay } from '@/models/overlay'
 import { cn } from '@/lib/cn'
-import { Avatar, Button, Chevron, Collapse, ContextMenu, ContextMenuItem, Icon, IconButton, Input, ListRow, Menu, MenuContent, MenuItem, MenuTrigger, Skeleton, StatusMark } from '@/ui'
+import { Button, Chevron, Collapse, ContextMenu, ContextMenuItem, Icon, IconButton, Input, ListRow, Menu, MenuContent, MenuItem, MenuTrigger, Skeleton, StatusMark } from '@/ui'
 import { refresh, useBoard, useDirectory, useMarks, useOpenChannel } from '../board'
 import { addGroup, fileChannel, foldGroup, moveGroup, nameProblem, removeGroup, renameGroup, useGroups } from '../groups'
 import { roomName } from '../text'
 import { useSlack } from '../slack'
 import { scopedStore } from '@/models/scope'
+import { PersonAvatar } from '@/features/faces'
+import { userOf } from '../people'
+
+const SLACK = serviceIcon('slack')
 
 const DRAGGED = 'application/x-nexus-channel'
 
@@ -25,7 +30,7 @@ function Actions() {
   const slack = useSlack().data
   return (
     <>
-      {slack && <IconButton icon={Link2} label={slack.linked ? 'Slack connected' : 'Connect Slack'} size="sm" onClick={() => openOverlay('slack')} />}
+      {slack && <IconButton icon={SLACK} label={slack.linked ? 'Slack connected' : 'Connect Slack'} size="sm" onClick={() => openOverlay('slack')} />}
       <IconButton icon={Plus} label="New channel" size="sm" onClick={() => openOverlay('new-channel')} />
       <IconButton icon={FolderPlus} label="New channel group" size="sm" onClick={() => setRenaming(addGroup())} />
       <IconButton icon={RefreshCw} label="Refresh channels" size="sm" onClick={() => void refresh()} />
@@ -141,7 +146,7 @@ function Nav() {
             ? line('No direct messages yet.')
             : rooms.map((room) => {
                 const name = roomName(room, info.me, info.people)
-                return <Row key={room.path} {...row(room.path)} label={name} lead={room.members.length > 2 ? <Icon icon={Users} size={18} className="text-icon" /> : <Avatar name={name} size={20} className="-m-0.5 bg-selected!" />} />
+                return <Row key={room.path} {...row(room.path)} label={name} lead={room.members.length > 2 ? <Icon icon={Users} size={18} className="text-icon" /> : <PersonAvatar person={room.members.find((id) => id !== userOf(info.me))} name={name} size={20} className="-m-0.5 bg-selected!" />} />
               }),
         )}
     </>

@@ -22,7 +22,10 @@ export function NowLine({ session }: { session: string }) {
   const stops = useLive(session, (s) => s.prompts.length === 0 && !asksToAct(s.prompts))
   const stopping = useStopping((s) => startedAt !== undefined && s[session] === startedAt)
   const slow = useSlow(session)
+  // The card of what Nexus reads says it already, with its own spinner.
+  const said = useLive(session, ({ rows, status }) => !lost(status) && cardSays(rows.at(-1)))
   useTick(1000)
+  if (said && !waits && !stopping) return <div className="h-7" />
   return (
     <div role="status" className="flex h-7 items-center gap-2">
       {waits ? <StatusMark mark="you" className="mr-0.5 -ml-5" /> : <Spinner size={12} className="-ml-5 shrink-0" />}
@@ -34,6 +37,8 @@ export function NowLine({ session }: { session: string }) {
     </div>
   )
 }
+
+const cardSays = (row?: Row) => row?.kind === 'nexus' && row.card.type === 'seen' && row.card.now !== undefined
 
 /** The state in a word, when it is more than that the agent works: what it works on says that better. */
 const lost = (status: { label: string } | undefined) => (status?.label === 'Working' ? undefined : status?.label)

@@ -18,6 +18,7 @@ import { questionOf } from '../conversation'
 import { useCanGoBack } from './States'
 import { plainError } from '@/lib/errorWords'
 import { useAccess } from '@/models/access'
+import { useSignedIn } from '@/models/account'
 import { part, type ToolRow } from '@/models/registry'
 import { openPicker } from '@/features/model-picker'
 import { StopLine, stopOf } from '@/features/pay'
@@ -28,7 +29,7 @@ import { compact, duration, estimateOf, exactTime, modelName, timeOfDay } from '
 import { Button, Collapse, Details } from '@/ui'
 import { FileChip, Markdown } from '@/ui/Markdown'
 import { mentions } from '@/lib/fileLinks'
-import { STEP } from '@shared/nexus-agent/words'
+import { GETS_STARTED, STEP } from '@shared/nexus-agent/words'
 import { CitedAnswer, quotesPages } from '@/features/pdf'
 import { StepRow } from './StepRow'
 import { ToolCall } from './ToolCall'
@@ -162,6 +163,13 @@ function Problem({ text, detail }: { text: string; detail?: string }) {
 /** The first message of a session that has not begun. */
 const FIRST = 'sent:first'
 
+/** In place of the words that the app sent for the person. */
+function Greeting() {
+  const name = useSignedIn()?.userName?.trim().split(/\s+/)[0]
+  return <p className="selectable self-start text-foreground">{name ? `Hi ${showHidden(name)}, I’m Nexus.` : 'Hi, I’m Nexus.'}</p>
+}
+
+
 function UserMessage({ row, session }: { row: Extract<Row, { kind: 'user' }>; session: string }) {
   const { key, text, images, from, sending, error } = row
   const editing = useEditing((all) => all[session]?.seq)
@@ -182,10 +190,10 @@ function UserMessage({ row, session }: { row: Extract<Row, { kind: 'user' }>; se
           <Refs refs={said.refs} />
         </div>
       )}
-      {said.body && <Said body={said.body} session={session} id={key} />}
+      {row.finds === GETS_STARTED ? <Greeting /> : said.body && <Said body={said.body} session={session} id={key} />}
       {row.earlier && <Versions earlier={row.earlier} />}
       {sending === 'sending' && <OnItsWay id={key.slice(5)} session={session} />}
-      {!sending && <div className="-mb-0.5 h-[22px]"><Late><MessageActions session={session} text={text} images={images} seq={row.seq} at={row.at} /></Late></div>}
+      {!sending && row.finds !== GETS_STARTED && <div className="-mb-0.5 h-[22px]"><Late><MessageActions session={session} text={text} images={images} seq={row.seq} at={row.at} /></Late></div>}
       {(sending === 'failed' || sending === 'unanswered') && (
         <div role="alert" className={cn('flex items-center gap-2 text-xs', sending === 'failed' ? 'text-destructive' : 'text-muted-foreground')}>
           {sending === 'failed' ? `Not sent. ${error}` : "No reply from Nexus yet, so your message may have been sent. You can safely try again: it won't be sent twice."}

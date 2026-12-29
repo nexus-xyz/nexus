@@ -124,7 +124,7 @@ export default {
   },
   // A file that no cloud session takes is said at the file, and the words stay.
   'no-pdf': {
-    // Here Nexus credits pay. On the person's own plan no file goes yet.
+    // Here the organization's key pays. On the person's own plan no file goes yet.
     world: 'slow-start',
     path: '/?project=pr_docs',
     run: async (page) => {

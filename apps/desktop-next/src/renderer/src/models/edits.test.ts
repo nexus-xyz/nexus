@@ -15,7 +15,7 @@ async function open(late = false) {
   const { setAuth } = await import('./account')
   const { flushKept } = await import('./kept')
   if (!late) await import('./edits')
-  setAuth({ status: 'signed-in', account: { gateway: 'https://gw', user: 'ana', org: 'acme', orgName: null, userName: null, email: null, avatar: null } })
+  setAuth({ status: 'signed-in', account: { gateway: 'https://gw', user: 'ana', org: 'acme', orgName: null, userName: null, email: null } })
   const edits = await import('./edits')
   const { readDraft } = await import('./drafts')
   await new Promise((go) => setTimeout(go, 20))

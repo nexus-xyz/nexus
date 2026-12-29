@@ -67,6 +67,8 @@ export interface FakeNexus {
   brief?: { head: string; lines: string[] }
   /** The person was greeted before. */
   greeted: boolean
+  /** Its service can look for work. Undefined: one from before that. */
+  finds?: boolean
   /** Of the questions it took. */
   keys: string[]
   /** The questions that arrived and have no answer. Undefined: a service from before it kept keys. */
@@ -106,10 +108,46 @@ const purchase = (at: (later: number) => string): Pending => ({
 
 const answer = (text: string, more: object = {}) => ({ kind: 'answer', text, model: 'claude-sonnet-5-6', costUsd: 0.004, ...more })
 
+/** Work that it sees across what is connected. A fake for `find`: each needs all of its places. */
+const SAW = [
+  { text: 'Your launch review is on Thursday at 10:00', connectors: ['google-calendar', 'slack'] },
+  { text: 'The login fix is the last open item, and one check fails', connectors: ['github', 'linear'] },
+  { text: 'Two customers wrote about the same export bug', connectors: ['gmail', 'linear'] },
+]
+const OFFERS = [
+  { id: 'p1', title: 'Get the login fix ready for Thursday', why: 'It’s the last open item for the launch. One test fails, and Kim asked about it in #launch.', how: 'I fix the test, then draft your answer to Kim.', connectors: ['github', 'linear', 'slack'], start: { kind: 'session', repo: 'acme/website', title: 'Login fix', prompt: 'Fix it.' } },
+  { id: 'p2', title: 'Fix the export bug and answer both customers', why: 'Two emails and APP-218 describe the same bug. Nobody has started on it.', how: 'I open a pull request and draft both replies.', connectors: ['gmail', 'linear', 'github'], start: { kind: 'session', repo: 'acme/website', title: 'Export bug', prompt: 'Fix it.' } },
+  { id: 'p3', title: 'Prepare your launch review', why: 'The plan in Drive is a week behind Linear.', how: 'I write a one-page brief with what’s done, late and at risk.', connectors: ['google-drive', 'linear'], start: { kind: 'draft', line: 'Prepare it.' } },
+]
+const NAMED: Record<string, string> = { github: 'GitHub', linear: 'Linear', slack: 'Slack', gmail: 'Gmail', 'google-calendar': 'Google Calendar', 'google-drive': 'Google Drive' }
+function findWork(world: World): Said {
+  const has = part(world, 'connections', (): { connector: string }[] => []).map(({ connector }) => connector).filter((one) => one in NAMED)
+  if (!has.length)
+    return {
+      steps: [],
+      messages: [answer('I can take work off your hands, but I can’t see any of it yet. Connect one place where your work lives, or tell me what you’re working on.', {
+        model: 'none', costUsd: 0,
+        connect: [['github', 'Fix, review and finish pull requests'], ['linear', 'Take an issue and open a pull request'], ['slack', 'Draft answers to threads that wait for you']].map(([id, summary]) => ({ connector: id, label: NAMED[id!], url: `https://nexus.inc/app/acme/connectors?add=${id}`, summary })),
+      })],
+    }
+  const all = ({ connectors }: { connectors: string[] }) => connectors.every((one) => has.includes(one))
+  const [seen, proposals] = [SAW.filter(all), OFFERS.filter(all)]
+  const names = has.map((one) => NAMED[one]!).join(', ')
+  return { steps: [`Reading ${names}`], seen, messages: [answer(proposals.length ? 'Your week is about Thursday’s launch. One fix still blocks it, and an export bug reached two customers. Here’s what I can take off your hands.' : `I read ${names} and found nothing that waits for you right now. Tell me what’s on your mind.`, { ...(seen.length && { seen }), ...(proposals.length && { proposals }) })] }
+}
+
+interface Said {
+  steps: string[]
+  seen?: object[]
+  messages: object[]
+}
 /** What it says to a question: its steps, then its messages. */
 function reply(question: string, nexus: FakeNexus, at: (later: number) => string, named: string[] = [], texts = false): { steps: string[]; messages: object[] } {
   const has = (...words: string[]) => words.some((word) => question.toLowerCase().includes(word))
   if (question === 'brief now') return { steps: ['Reading your calendar'], messages: [answer('Two meetings today, and Kim waits for the new numbers.')] }
+  const offer = OFFERS.find(({ title }) => title === question)
+  if (offer?.start.kind === 'session') return { steps: [], messages: [answer(`Started: ${offer.title}. I will tell you here when it is done or needs you.`, { model: 'none', costUsd: 0, sessions: [{ id: `cs_${offer.id}`, title: offer.title, state: 'working', repo: 'acme/website', url: `https://nexus.inc/app/acme/code/cs_${offer.id}` }] })] }
+  if (offer) return { steps: ['Reading the launch plan'], messages: [answer('Here is the brief for Thursday:\n\n- **Done:** the new pricing page and the import\n- **Late:** the login fix, by two days\n- **At risk:** the export bug, which reached two customers')] }
   if (question === 'forget that') return { steps: [], messages: [answer(nexus.notes.shift() ? 'I forgot the last note.' : 'There is no note to forget.')] }
   if (question.startsWith('!web ')) return { steps: ['Searching the web'], messages: [answer(`Here is what I found about ${question.slice(5)}.`, { sources: [{ url: 'https://en.wikipedia.example/', title: 'Wikipedia' }] })] }
   if (named.length) return { steps: [`Reading ${named.join(' and ')}`], messages: [answer(`I read ${named.join(' and ')}. Nothing there waits for you.`)] }
@@ -165,6 +203,7 @@ export const contextOf = (world: World) => ({
 })
 /** The command of a skill, as the service words it. Undefined: it needs words. */
 const SKILL: Record<string, (words: string) => string | undefined> = {
+  find: () => 'find work',
   brief: () => 'brief now', forget: () => 'forget that',
   watch: (words) => words && `watch ${words}`, remember: (words) => words && `remember that ${words}`, web: (words) => words && `!web ${words}`, handoff: (words) => words && `Hand this off to a cloud session with start_session: ${words}`,
 }
@@ -173,6 +212,7 @@ export const MODELS = [{ id: 'claude-opus-5-6', name: 'Opus 5.6', maker: 'Anthro
 
 export function askNexus(world: World, conversation: string, message: string, { model, skill, context = [], texts, key }: { key?: string; texts?: boolean; model?: string; skill?: string; context?: { kind: string; id: string }[] } = {}): EventStream {
   const command = skill === undefined ? message : SKILL[skill]?.(message.trim())
+  if (skill === 'find' && !nexusOf(world).finds) throw new Refused(404, 'not_available', 'Nexus cannot look for work here yet.')
   const named = context.map((ref) => (Object.keys(ref).sort().join() === 'id,kind' ? contextOf(world).items.find(({ kind, id }) => kind === ref.kind && id === ref.id) : undefined))
   if (!command || context.length > 8 || named.includes(undefined)) throw new Refused(400, 'bad_request', 'The skill or the context is not one of the Assistant.')
   const nexus = nexusOf(world)
@@ -193,7 +233,7 @@ export function askNexus(world: World, conversation: string, message: string, { 
     if (before) before.state = 'running'
     else nexus.unanswered.push({ talk: conversation, role: 'user', text: message.trim(), at: at(), key, state: 'running' })
   }
-  const { steps, messages } = reply(command, nexus, at, named.map((one) => one!.label), texts)
+  const { steps, messages, seen = [] }: Said = skill === 'find' ? findWork(world) : reply(command, nexus, at, named.map((one) => one!.label), texts)
   const pace = world.pace ?? 1
   const said = messages.find((one) => (one as { kind: string }).kind === 'answer') as { text: string } | undefined
   return new EventStream(
@@ -203,6 +243,10 @@ export function askNexus(world: World, conversation: string, message: string, { 
       for (const line of steps) {
         yield frame('step', { line })
         await wait(900 * pace)
+      }
+      for (const one of seen) {
+        yield frame('seen', one)
+        await wait(700 * pace)
       }
       for (const word of said?.text.split(/(?<= )/) ?? []) {
         yield frame('text', { delta: word })

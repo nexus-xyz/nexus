@@ -1,12 +1,14 @@
 import { useRef, useState, type KeyboardEvent } from 'react'
 import { ArrowUp, Bold, Code, Italic, Link, List, Paperclip, Strikethrough, X } from 'lucide-react'
 import type { BoardPerson } from '@shared/rest/board'
-import { Avatar, Highlight, Icon, IconButton, Spinner, TextBox } from '@/ui'
+import { PersonAvatar } from '@/features/faces'
+import { Highlight, Icon, IconButton, Spinner, TextBox } from '@/ui'
 import { attach, clearFiles, dropFile, useFiles } from '../files'
 import { destination, send, setDraft, useDrafts } from '../send'
 import { useTakesSessions } from '../board'
 import { EMOJI, format, type Format, mentionAt, NEXUS } from '../text'
 import { EmojiPicker } from './Emoji'
+import { userOf } from '../people'
 
 const FORMATS: [Format, string, typeof Bold][] = [
   ['bold', 'Bold', Bold],
@@ -84,7 +86,7 @@ export function Composer({ channel, re, placeholder, people }: { channel: string
           <Highlight of='[aria-selected="true"]' className="highlight-quick" />
           {offered.map((person, i) => (
             <button key={person.actor} type="button" role="option" aria-selected={i === active} onMouseDown={(e) => e.preventDefault()} onClick={() => put(person)} className="flex h-8 items-center gap-2 rounded-control px-2 text-left text-sm">
-              <Avatar name={person.name} size={20} />
+              <PersonAvatar person={userOf(person.actor)} name={person.name} size={20} />
               <span className="min-w-0 flex-1 truncate">{person.name}</span>
               <span className="text-xs text-faint">@{person.handle}</span>
             </button>

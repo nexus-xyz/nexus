@@ -18,7 +18,7 @@ export function PlansRow() {
       : !known
         ? 'Which of your plans cloud sessions can run on.'
         : offered.length
-          ? 'None connected for the cloud. Cloud sessions run on Nexus credits.'
-          : 'Cloud sessions run on Nexus credits.'
+          ? "None connected for the cloud. Cloud sessions run on your organization's key."
+          : "Cloud sessions run on your organization's key."
   return <Row label="Your plans" anchor="cloud-plans" hint={hint} open={() => navigate('settings', { section: 'agents', row: 'plans' })} />
 }

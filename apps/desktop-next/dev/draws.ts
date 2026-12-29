@@ -25,8 +25,14 @@ const LIMITS: Record<string, Record<Part, number>> = {
 const BACK = { pictures: 2, elements: 60 }
 /** Views in the page: the one on screen and three hidden. */
 const VIEWS = 4
-/** KB of JavaScript, packed as a web server sends it. A part of its own (`part`, `import()`) keeps these down. */
-const SIZES = { 'first load': 355, 'with a session open': 610 }
+/**
+ * KB of JavaScript, packed as a web server sends it, of the build that ships. A part of its own (`part`, `import()`) keeps these down.
+ *
+ * Until 2026-12-29 these were read off the build with names that counts draws, and were 355 and 610. On main at 0e14929c6 that
+ * build was 354 and 610, and the shipped build 332 and 579. So 610 let about 579 ship, and the session limit of 590 lets 11 KB
+ * more ship than that. The first load's 340 lets about 7 KB more ship than 355 did.
+ */
+const SIZES = { 'first load': 340, 'with a session open': 590 }
 
 /** Of a list of 1,000 sessions, in the page at one time. */
 const ROWS = 200
@@ -71,7 +77,10 @@ const HOOK = `(() => {
 
 const problems: string[] = []
 const folderOf = await buildPage({ names: true })
+/** As it ships. The names that count draws add some 30 KB, so the size is not read off the page above. */
+const shipped = await buildPage({ name: 'shipped' })
 const fake = await startFake({ page: folderOf.folder })
+const serves = await startFake({ page: shipped.folder })
 const browser = await openBrowser()
 try {
   // Side by side, each in a browser window of its own. What goes on where another one ended is in one row with it.
@@ -83,7 +92,7 @@ try {
     }),
   )
 } finally {
-  await Promise.all([browser.close(), fake.close(), folderOf.remove()])
+  await Promise.all([browser.close(), fake.close(), serves.close(), folderOf.remove(), shipped.remove()])
 }
 if (problems.length) console.error(problems.join('\n'))
 process.exit(problems.length ? 1 : 0)
@@ -528,13 +537,13 @@ async function sizes(page: Page) {
   const kb = async (path: string) => {
     await page.goto('about:blank')
     const files = new Set<string>()
-    const seen = (url: string) => url.startsWith(`${fake.origin}/assets/`) && url.endsWith('.js') && files.add(new URL(url).pathname)
+    const seen = (url: string) => url.startsWith(`${serves.origin}/assets/`) && url.endsWith('.js') && files.add(new URL(url).pathname)
     const listen = (request: { url(): string }) => seen(request.url())
     page.on('request', listen)
     // Parts are fetched ahead when the app is idle. Those are not the first load.
     await page.addInitScript('window.requestIdleCallback = () => 0')
     // On the fake alone, the page itself runs the code that talks to the agent service. In the app the host does.
-    await page.goto(`${fake.origin}/?world=long&nexus-elsewhere#${path}`)
+    await page.goto(`${serves.origin}/?world=long&nexus-elsewhere#${path}`)
     if (path === '/') await page.locator('html[data-ready]').waitFor()
     else await page.getByRole('log').getByText(/Module 150 uses/).waitFor()
     // A part can come after the text. The count is of all of them, on a slow machine as on a fast one.
@@ -543,7 +552,7 @@ async function sizes(page: Page) {
       await page.waitForLoadState('load')
     }
     page.off('request', listen)
-    const packed = await Promise.all([...files].map(async (file) => [file, gzipSync(await readFile(join(folderOf.folder, file))).length] as const))
+    const packed = await Promise.all([...files].map(async (file) => [file, gzipSync(await readFile(join(shipped.folder, file))).length] as const))
     if (process.env.DRAWS) console.log(packed.sort((a, b) => b[1] - a[1]).slice(0, 12).map(([file, size]) => `  ${Math.round(size / 1024)} KB ${file}`).join('\n'))
     return Math.round(packed.reduce((sum, [, size]) => sum + size, 0) / 1024)
   }

@@ -283,6 +283,7 @@ Over a limit? `DRAWS=1 npx tsx dev/draws.ts` lists what drew. Raise a limit only
 - **Ask Nexus closes at once** and its answer goes on. GPUI's Mac bar stops the answer.
 - **With the app in front, news shows as a line in it**, not as a system notification.
 - **First run is a card and up to three steps** (`features/onboarding`), on one drawn place that the camera moves through (`features/stage`). It is drawn in a worker, and only while something moves. What was skipped waits in the sidebar; the person menu runs it again. On the website it opens once, for somebody who just signed up (`onWeb.ts`): that it is over is with the server, so no other device begins it.
+- **The first run ends in a session with Nexus** when the service can look for work (`find` in `/agent/intro`), else on New session. The app sends `/find` (`shared/nexus-agent/words.ts`); the service reads the connected places together and answers with what it saw and up to three offers, each a card (`session/components/Work.tsx`). An offer starts by its title, sent as the person's message. Nothing starts by itself, and what was not read is never shown as read.
 
 ### Project folders in the session list
 

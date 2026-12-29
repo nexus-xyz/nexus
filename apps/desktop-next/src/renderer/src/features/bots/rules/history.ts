@@ -87,8 +87,9 @@ const clockOf = (at: number) => {
   return [time.getHours(), time.getMinutes(), time.getSeconds()].map(two).join(':')
 }
 
+const isService = (source: string): source is 'github' | 'slack' | 'linear' => source === 'github' || source === 'slack' || source === 'linear'
 export interface Woke {
-  icon: 'schedule' | 'github' | 'chat' | 'bot' | 'hand' | 'event'
+  icon: 'schedule' | 'github' | 'slack' | 'linear' | 'chat' | 'bot' | 'hand' | 'event'
   short: string
   full: string
 }
@@ -99,7 +100,7 @@ export function wokeBy(run: Run, trigger?: string): Woke {
   if (run.turn && run.turn.kind !== 'message' && run.turn.kind !== 'run_now') {
     const { source } = run.turn
     const short = eventTitle(run.turn, message) || trigger || sourceName(source)
-    return { icon: source === 'time' ? 'schedule' : source === 'github' ? 'github' : source === 'bot' || source === 'worker' ? 'bot' : 'event', short, full: [sourceName(source), short].filter((word, at, all) => all.indexOf(word) === at).join(' · ') }
+    return { icon: source === 'time' ? 'schedule' : isService(source) ? source : source === 'bot' || source === 'worker' ? 'bot' : 'event', short, full: [sourceName(source), short].filter((word, at, all) => all.indexOf(word) === at).join(' · ') }
   }
   // Gateway starts a chat message's run as it does Run now: without a trigger, and with the message or its chat.
   const chat = !run.trigger && !!(message || run.chat)
@@ -120,7 +121,7 @@ export function wokeBy(run: Run, trigger?: string): Woke {
       return { icon: 'hand', short: 'Run now', full: 'Run now' }
     default: {
       const short = trigger ?? message ?? 'A trigger'
-      return { icon: 'event', short, full: short }
+      return { icon: isService(source) ? source : 'event', short, full: short }
     }
   }
 }

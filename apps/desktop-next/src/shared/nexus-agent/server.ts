@@ -738,7 +738,11 @@ export class NexusServer implements Served {
         taken()
         if (event === 'text') one.stream(str(said.delta), this.#at())
         else if (event === 'step') one.step(str(said.line), this.#at())
-        else if (event === 'model') one.model = str(said.model) || one.model
+        else if (event === 'seen') one.saw(said, this.#at())
+        else if (event === 'model') {
+          one.model = str(said.model) || one.model
+          one.thinks(this.#at())
+        }
         else if (event === 'done' || event === 'error') over = { event, data: said }
       }
       void this.#call('POST', '/agent/ask', { message, conversation: one.id, stream: true, surface: this.#options.surface ?? 'desktop', ...(this.#options.texts && { texts: true }), ...(skill && { skill }), ...(context && { context }) }, { key: out.key, signal: stop.signal, onEvent }).then((answer) => {

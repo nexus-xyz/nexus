@@ -31,7 +31,7 @@ const SHOWN = 3
 export const examplesFor = (accounts: readonly Pick<Connection, 'connector' | 'status'>[], byItself = false) =>
   (byItself ? BY_ITSELF : EXAMPLES).filter(([, needs]) => !needs || accounts.some(({ connector, status }) => connector === needs && status === 'active'))
     .slice(0, SHOWN)
-    .map(([line]) => line)
+    .map(([line, connector]) => ({ line, connector }))
 
 /** Whether the bot asked what to do and has no answer yet. */
 export const asksForJob = ({ greeting, job }: Pick<Bot, 'greeting' | 'job'>) => !!greeting && !job.trim()

@@ -77,7 +77,7 @@ export default {
     world: 'conversation',
     path: '/session/cs_cut',
     run: async (page) => {
-      await page.getByText('Paused when Nexus closed · Nexus credits').waitFor()
+      await page.getByText('Paused when Nexus closed · Your organization\'s key').waitFor()
       await page.getByRole('button', { name: 'Resume', exact: true }).waitFor()
       if (await page.getByRole('button', { name: 'Continue', exact: true }).count()) throw new Error('Continue shows beside Resume')
     },
@@ -179,7 +179,7 @@ export default {
       await page.locator('main textarea:not([inert] *)').fill('Where should we go in summer?')
       await page.locator('main textarea:not([inert] *)').press('Enter')
       // Their plan is not connected yet: the same question as in a project.
-      await page.getByRole('button', { name: 'Use Nexus credits this time' }).click()
+      await page.getByRole('button', { name: "Use your organization's key this time" }).click()
       await page.getByRole('log').getByText('Where should we go in summer?').waitFor()
       await page.waitForURL(/#\/session\/(?!new_)/)
     },

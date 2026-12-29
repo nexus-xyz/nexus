@@ -5,6 +5,7 @@ import { CardTitle, confirm, Loaded, Note, Row, SaveButton, Section } from '@/fe
 import { useAccess } from '@/models/access'
 import { call } from '@/services/platform'
 import { Button, Select, Sheet, Switch } from '@/ui'
+import { ServiceGlyph } from '@/ui/ServiceMark'
 import type { Availability, ChatPolicy, Connection, Connector } from '@shared/rest/connections'
 import { opensToAll, orderedTeams } from './connectorTeams'
 import { canConnect, groupOf, GROUPS, inOrder, noWay } from './connectorWords'
@@ -190,7 +191,7 @@ function Rule({ close, ...facts }: Facts & { close(): void }) {
   const gone = teams && changed ? picked.filter((slug) => !teams.some((team) => team.slug === slug)) : []
   const teamsHint = allTeams.isError && !teams ? <span role="alert">Couldn&apos;t load the teams. Refresh to try again.</span> : !teams ? 'Loading teams…' : gone.length ? `No longer in the list: ${gone.join(', ')}. Remove ${gone.length === 1 ? 'it' : 'them'} to save.` : undefined
   return (
-    <Sheet open onOpenChange={(open) => !open && close()} title={name} description={connector.purpose || undefined} className={DRAWER}>
+    <Sheet open onOpenChange={(open) => !open && close()} title={name} mark={<ServiceGlyph id={rule.name} name={name} drawn={connector.drawn} />} description={connector.purpose || undefined} className={DRAWER}>
       {rule.offered ? (
         <Section foot={consequence(rule, access.orgName)}>
           <Row label="Access">

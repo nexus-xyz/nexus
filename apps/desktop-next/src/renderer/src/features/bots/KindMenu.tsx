@@ -1,9 +1,10 @@
 import type { ReactNode } from 'react'
-import { CalendarClock, GitBranch, Hash, type LucideIcon, SquareKanban } from 'lucide-react'
-import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/ui'
+import { CalendarClock } from 'lucide-react'
+import { serviceIcon } from '@/features/service-icon'
+import { type IconType, Menu, MenuContent, MenuItem, MenuTrigger } from '@/ui'
 import { type AddKind, KINDS } from './rules/triggers'
 
-export const KIND_ICONS: Record<string, LucideIcon> = { time: CalendarClock, schedule: CalendarClock, github: GitBranch, slack: Hash, linear: SquareKanban }
+export const KIND_ICONS: Record<string, IconType> = { time: CalendarClock, schedule: CalendarClock, github: serviceIcon('github'), slack: serviceIcon('slack'), linear: serviceIcon('linear') }
 
 /** What can wake a bot. */
 export function AddMenu({ onPick, children }: { onPick(kind: AddKind): void; children: ReactNode }) {
