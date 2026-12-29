@@ -472,6 +472,35 @@ fn create_asks_first_and_sends_nothing_until_confirmed() {
     }
 }
 
+/// Gateway never picks another payer for a bot whose plan can't pay: the person names one here.
+#[test]
+fn the_person_names_who_pays_for_a_bot() {
+    let new = [
+        "bots",
+        "create",
+        "--name",
+        "CI Doctor",
+        "--job",
+        "Keep CI green",
+        "--agent",
+        "codex",
+        "--pays",
+    ];
+    let asked = run(&[&new[..], &["credits"]].concat());
+    assert_eq!(asked.code, 2);
+    assert!(asked.err.contains("on your organization's budget"), "{}", asked.err);
+    let created = run(&[&new[..], &["api-key", "--yes"]].concat());
+    assert_eq!(created.code, 0, "{}", created.err);
+    assert_eq!(created.seen[0].body["pays"], json!("api_key"));
+    let unknown = run(&[&new[..], &["later", "--yes"]].concat());
+    assert_eq!(unknown.code, 2);
+    assert!(unknown.seen.is_empty());
+
+    let edited = run(&["bots", "edit", ID, "--pays", "credits"]);
+    let patch = edited.seen.iter().find(|seen| seen.method == "PATCH").expect("a patch");
+    assert_eq!(patch.body, json!({ "pays": "credits" }));
+}
+
 #[test]
 fn edit_keeps_the_other_limit_and_nexus_keeps_its_name() {
     let edited = run(&[

@@ -1,4 +1,4 @@
-import { BOT_MESSAGE_MAX, BOT_NAME_MAX, pausedByHand, type Bot, type BotPauseReason, type BotRunStatus, type CreateBotRequest, type RunCard } from "@nexus/kit";
+import { BOT_MESSAGE_MAX, BOT_NAME_MAX, CoreError, pausedByHand, type Bot, type BotPauseReason, type BotRunStatus, type CreateBotRequest, type RunCard } from "@nexus/kit";
 
 /**
  * The plain rules the bot screens draw with, as the desktop's (`crates/nexus-desktop-models/src/bots_rows.rs` and
@@ -73,16 +73,19 @@ export interface NewBotDraft {
   audience: "projects" | "private";
 }
 
-/** The request to send, with its text trimmed, or the line that names the one field to fix. */
-export function newBotRequest(draft: NewBotDraft): { request: CreateBotRequest } | { error: string } {
+/** `pays`: only when the person said it. The request to send, with its text trimmed, or the line that names the one field to fix. */
+export function newBotRequest(draft: NewBotDraft, pays?: CreateBotRequest["pays"]): { request: CreateBotRequest } | { error: string } {
   const name = draft.name.trim();
   const job = draft.job.trim();
   const agent = draft.agent.trim();
   if (!name) return { error: "Give the bot a name." };
   if (!job) return { error: "Say what the bot's job is." };
   if (!agent) return { error: "Pick a coding agent." };
-  return { request: { name: name.slice(0, BOT_NAME_MAX), job, agent, ownerKind: draft.ownerKind, runsOn: "cloud", audience: draft.audience } };
+  return { request: { name: name.slice(0, BOT_NAME_MAX), job, agent, ownerKind: draft.ownerKind, runsOn: "cloud", audience: draft.audience, ...(pays && { pays }) } };
 }
+
+/** Whether Gateway refuses a bot because no plan can pay for its agent. The person then says who pays. */
+export const planCantPay = (error: unknown): boolean => error instanceof CoreError && error.code === "plan_agent_unsupported";
 
 /** A message's text to send, or the line to show instead. */
 export function botMessage(text: string): { text: string } | { error: string } {

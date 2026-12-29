@@ -94,6 +94,9 @@ pub(crate) fn definitions() -> Vec<Value> {
                     "agent": {"type": "string", "description": "The agent its sessions run, such as claude-code or codex."},
                     "owner": {"type": "string", "enum": ["person", "company"], "default": "person"},
                     "model": {"type": "string"},
+                    "pays": {"type": "string", "enum": ["plan", "credits", "api_key"], "description": "Who pays for \
+                             its runs. Leave it out: the person's own bot runs on their plan. credits and api_key \
+                             cost money: name one only when the person told you to."},
                     "projects": {"type": "array", "items": {"type": "string"}, "description": "The projects it works in."},
                     "private": {"type": "boolean", "default": false, "description": "Seen by its owner only."}
                 },
@@ -389,7 +392,7 @@ fn string(args: &Map<String, Value>, name: &str) -> Result<String, OrchError> {
 
 /// `create_bot`'s arguments as Gateway's `CreateBotRequest`.
 pub(crate) fn create_body(args: &Map<String, Value>) -> Result<Value, OrchError> {
-    const KNOWN: [&str; 7] = ["name", "job", "agent", "owner", "model", "projects", "private"];
+    const KNOWN: [&str; 8] = ["name", "job", "agent", "owner", "model", "pays", "projects", "private"];
     if let Some(key) = args.keys().find(|key| !KNOWN.contains(&key.as_str())) {
         return Err(bad(format!("create_bot does not take {key}.")));
     }
@@ -420,6 +423,12 @@ pub(crate) fn create_body(args: &Map<String, Value>) -> Result<Value, OrchError>
     });
     if args.contains_key("model") {
         body["model"] = json!(string(args, "model")?);
+    }
+    if let Some(pays) = args.get("pays") {
+        body["pays"] = match pays.as_str() {
+            Some(pays @ ("plan" | "credits" | "api_key")) => json!(pays),
+            _ => return Err(bad("pays is plan, credits or api_key.")),
+        };
     }
     if let Some(projects) = args.get("projects") {
         let projects: Option<Vec<&str>> = projects
@@ -696,18 +705,19 @@ mod tests {
     fn create_bot_sends_a_bot_the_person_owns() {
         let body = create_body(&args(json!({
             "name": "CI Doctor", "job": "Keep CI green", "agent": "claude-code",
-            "projects": ["acme/site"], "private": true,
+            "projects": ["acme/site"], "private": true, "pays": "credits",
         })))
         .expect("body");
         assert_eq!(
             body,
             json!({"name": "CI Doctor", "job": "Keep CI green", "agent": "claude-code", "ownerKind": "person",
-                   "runsOn": "cloud", "projects": ["acme/site"], "audience": "private"})
+                   "runsOn": "cloud", "projects": ["acme/site"], "audience": "private", "pays": "credits"})
         );
         // A bot never owns the bot it asks for: an owner other than the person or the company is refused.
         let mut owned_by_a_bot = json!({"name": "x", "job": "y", "agent": "a"});
         owned_by_a_bot["owner"] = json!("bot_nexus");
         for refused in [
+            json!({"name": "x", "job": "y", "agent": "claude-code", "pays": "team"}),
             json!({"name": "x", "job": "y"}),
             owned_by_a_bot,
             json!({"name": "x", "job": "y", "agent": "a", "parent": "bot_nexus"}),

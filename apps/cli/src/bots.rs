@@ -44,8 +44,8 @@ const WHOAMI_TIMEOUT: Duration = Duration::from_secs(10);
 /// The stable `--json` code of a refusal that means the Gateway does not serve this yet.
 pub const UNAVAILABLE_CODE: &str = "bots_unavailable";
 
-const CREATE_USAGE: &str = "Usage: nexus bots create --name <name> --job <text> [--agent <agent>] [--owner person|company] [--model <model>] [--runs-on cloud|byoc] [--runner <id>] [--projects a,b] [--skills a,b] [--connectors a,b] [--private] [--trust <level>] [--runs-per-hour <n>] [--max-workers <n>] --yes";
-const EDIT_USAGE: &str = "Usage: nexus bots edit <id> [--name <name>] [--job <text>] [--model <model>|none] [--projects a,b] [--skills a,b] [--connectors a,b] [--private|--audience projects] [--trust <level>] [--runs-per-hour <n>] [--max-workers <n>]";
+const CREATE_USAGE: &str = "Usage: nexus bots create --name <name> --job <text> [--agent <agent>] [--owner person|company] [--pays plan|credits|api-key] [--model <model>] [--runs-on cloud|byoc] [--runner <id>] [--projects a,b] [--skills a,b] [--connectors a,b] [--private] [--trust <level>] [--runs-per-hour <n>] [--max-workers <n>] --yes";
+const EDIT_USAGE: &str = "Usage: nexus bots edit <id> [--name <name>] [--job <text>] [--pays plan|credits|api-key] [--model <model>|none] [--projects a,b] [--skills a,b] [--connectors a,b] [--private|--audience projects] [--trust <level>] [--runs-per-hour <n>] [--max-workers <n>]";
 const POLICY_USAGE: &str = "Usage: nexus policy bots [show] [--team <slug>] | bots set [--enabled on|off] [--trust-cap <level>] [--cross-owner-messaging on|off] [--team <slug>]";
 const TRUST_LEVELS: [&str; 4] = ["never", "ask_first", "replies", "trusted"];
 
@@ -376,6 +376,12 @@ fn shared_fields(cmd: &Cmd, body: &mut Value) -> Result<()> {
         }
         body["audience"] = json!(audience);
     }
+    if let Some(pays) = cmd.args.flag_set("pays") {
+        if !matches!(pays, "plan" | "credits" | "api-key") {
+            return usage("--pays is plan, credits or api-key.", None);
+        }
+        body["pays"] = json!(pays.replace('-', "_"));
+    }
     if let Some(trust) = trust_flag(cmd, "trust")? {
         body["trust"] = json!(trust);
     }
@@ -430,10 +436,11 @@ fn create(cmd: &Cmd) -> Result<i32> {
     }
     // The person confirms before a bot exists: bots are permanent and each one costs cloud time.
     if !cmd.has("yes") {
-        let whose = if owner == "company" {
-            "a company bot, on the company's budget"
-        } else {
-            "your personal bot, on your plan"
+        let whose = match (owner, s(&body, "pays")) {
+            ("company", _) => "a company bot, on the company's budget",
+            (_, Some("credits")) => "your personal bot, on your organization's budget",
+            (_, Some("api_key")) => "your personal bot, on your organization's API key",
+            _ => "your personal bot, on your plan",
         };
         return usage(
             format!(

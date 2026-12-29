@@ -1,6 +1,6 @@
 import { BOT_NAME_MAX, type Bot } from "@nexus/kit";
 import { useState } from "react";
-import { newBotRequest, type NewBotDraft } from "@/bot-rules";
+import { newBotRequest, planCantPay, type NewBotDraft } from "@/bot-rules";
 import { SheetField, SheetForm } from "@/people-controls";
 import { Segmented } from "@/segmented";
 import { Sheet } from "@/sheet";
@@ -34,13 +34,16 @@ export function NewBotSheet({ visible, onClose, admin, agent, onCreated }: {
   const [draft, setDraft] = useState(() => blank(start));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** No plan can pay for it: the button then says that the budget does. */
+  const [onBudget, setOnBudget] = useState(false);
   const set = (change: Partial<NewBotDraft>) => {
     setDraft((now) => ({ ...now, ...change }));
+    setOnBudget(false);
     setError(null);
   };
 
   const create = () => {
-    const checked = newBotRequest(draft);
+    const checked = newBotRequest(draft, onBudget ? "credits" : undefined);
     if ("error" in checked) return setError(checked.error);
     setBusy(true);
     setError(null);
@@ -49,16 +52,21 @@ export function NewBotSheet({ visible, onClose, admin, agent, onCreated }: {
       .then((bot) => {
         toast({ text: `Made ${bot.name}` });
         setDraft(blank(start));
+        setOnBudget(false);
         onClose();
         onCreated(bot);
       })
-      .catch((e: Error) => setError(e.message))
+      .catch((e: Error) => {
+        const cantPay = planCantPay(e);
+        setOnBudget(cantPay);
+        setError(cantPay ? "Your plan can't pay for this agent in the cloud. Your organization's budget can." : e.message);
+      })
       .finally(() => setBusy(false));
   };
 
   return (
     <Sheet visible={visible} onClose={onClose}>
-      <SheetForm title="New bot" action="Make bot" onSubmit={create} disabled={!draft.name.trim() || !draft.job.trim()} busy={busy} note="It runs in the cloud. Add its triggers on its page." error={error}>
+      <SheetForm title="New bot" action={onBudget ? "Make bot on the budget" : "Make bot"} onSubmit={create} disabled={!draft.name.trim() || !draft.job.trim()} busy={busy} note="It runs in the cloud. Add its triggers on its page." error={error}>
         <SheetField value={draft.name} onChangeText={(name) => set({ name })} placeholder="Name, e.g. Triage" maxLength={BOT_NAME_MAX} accessibilityLabel="Bot name" autoFocus />
         <SheetField
           value={draft.job}
