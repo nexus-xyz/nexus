@@ -34,6 +34,8 @@ const bodyOf = (request: IncomingMessage) =>
     request.on('data', (chunk: Buffer) => (text += chunk.toString()))
     request.on('end', () => done(text))
   })
+/** The cloud sessions Gateway started, each in the organization of the token that started it. */
+const cloud = new Map<string, { org: string; title: string }>()
 const server = createServer(async (request, answer) => {
   const token = (request.headers.authorization ?? '').replace('Bearer ', '')
   const who = tokens.get(token)
@@ -61,6 +63,15 @@ const server = createServer(async (request, answer) => {
     }
     if (!events && method === 'GET') return stored().length ? json(200, { threadId: id, lastSeq: Math.max(...stored()) }) : json(404, { error: { code: 'thread_not_found', message: 'No.' } })
   }
+  const session = (id: string) => ({ id, state: 'running', title: cloud.get(id)!.title, location: 'cloud' })
+  if (method === 'POST' && path === '/v1/sessions') {
+    const id = `cs_${[...Array(40)].map(() => Math.floor(Math.random() * 16).toString(16)).join('')}`
+    cloud.set(id, { org: who.org, title: (JSON.parse(sent) as { title: string }).title })
+    return json(200, session(id))
+  }
+  // Another organization's session is not there for this token.
+  const read = /^\/v1\/sessions\/(cs_[0-9a-f]{40})$/.exec(path)?.[1]
+  if (read) return cloud.get(read)?.org === who.org ? json(200, session(read)) : json(404, { error: { code: 'not_found', message: 'No.' } })
   const says: Record<string, unknown> = {
     '/v1/tenants/me': { tenant: { id: `t_${who.org}`, slug: who.org }, user: { id: who.person } },
     '/v1/auth/whoami': { kind: 'person', userId: who.person, tenantId: `t_${who.org}` },
@@ -152,11 +163,12 @@ async function move(next: ReturnType<typeof token>) {
 const sees = async () => (await call('listSessions', { limit: 200 })).rows.map(({ id }) => id)
 
 /** What the agent's tools answered, by probe. */
-const probes = () => (existsSync(join(home, 'probes.jsonl')) ? readFileSync(join(home, 'probes.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line) as { n: number; app?: number; terminals?: string; browser?: string; terminal?: string; servers?: string[]; error?: string }) : [])
+const probes = () => (existsSync(join(home, 'probes.jsonl')) ? readFileSync(join(home, 'probes.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line) as { n: number; app?: number; terminals?: string; browser?: string; terminal?: string; servers?: string[]; error?: string; tool?: string; refused?: boolean; answer?: unknown }) : [])
 let probed = 0
-async function probe() {
+/** The agent calls its tools once more: the usual ones, or the one `ask` names. */
+async function probe(ask?: { tool: string; arguments?: Record<string, unknown> }) {
   const n = ++probed
-  writeFileSync(join(home, `probe-${n}`), '')
+  writeFileSync(join(home, `probe-${n}`), ask ? JSON.stringify(ask) : '')
   await until(`probe ${n}`, () => probes().some((one) => one.n === n), 60_000)
   return probes().find((one) => one.n === n)!
 }
@@ -267,6 +279,67 @@ const steps: Record<string, () => Promise<void>> = {
     // Its turn ends. The window shows another organization, so it cannot watch the session.
     writeFileSync(join(home, 'probe-end'), '')
     await until('the organization left shows no agent at work', async () => !(await app.liveRuns()).bakery, 60_000)
+  },
+  'a run in the organization left acts in its own: its cloud child, its schedule and its hand-off are filed there, with its own sign-in': async () => {
+    await signIn(token('ada', 'bakery'))
+    // A subsession starts without a card for the person to answer.
+    await call('updateEngineSettings', { subsessions: { firstStart: 'new' } })
+    await working()
+    await move(token('ada', 'library'))
+    const asked = (what: string, answer: Awaited<ReturnType<typeof probe>>) => assert.ok(!answer.refused && answer.app === 200, `${what} was refused: ${JSON.stringify(answer.answer)}`)
+    /** The organizations of the sign-ins the engine sent `method path` with, since request `from`. */
+    const since = (from: number, method: string, path: RegExp) =>
+      heard
+        .slice(from)
+        .filter((one) => !one.app && one.method === method && path.test(one.path))
+        .map((one) => tokens.get(one.token)!.org)
+
+    let from = heard.length
+    const child = await probe({ tool: 'start_session', arguments: { agent: 'claude', prompt: 'Bake the bread in the cloud', title: 'Cloud bread', location: 'cloud' } })
+    asked('a cloud subsession', child)
+    const id = (child.answer as { session_id: string }).session_id
+    assert.deepEqual(since(from, 'POST', /^\/v1\/sessions$/), ['bakery'], 'the cloud subsession did not go to Gateway with its own organization’s sign-in')
+    assert.equal(cloud.get(id)?.org, 'bakery', 'Gateway filed the cloud subsession in another organization')
+
+    from = heard.length
+    const listed = await probe({ tool: 'list_sessions', arguments: {} })
+    asked('the list of its subsessions', listed)
+    assert.match(JSON.stringify(listed.answer), new RegExp(id), 'the cloud subsession is not in its list')
+    assert.deepEqual([...new Set(since(from, 'GET', /^\/v1\/sessions\/cs_/))], ['bakery'], 'the cloud subsession was read with another sign-in')
+
+    const scheduled = await probe({ tool: 'schedule_session', arguments: { prompt: 'Bake again tomorrow', title: 'Daily bread', every_minutes: 1440 } })
+    asked('a schedule', scheduled)
+    const schedule = (scheduled.answer as { id: string }).id
+    const kept = await probe({ tool: 'list_schedules', arguments: {} })
+    asked('the list of schedules', kept)
+    assert.match(JSON.stringify(kept.answer), new RegExp(schedule), 'the schedule is not on its project')
+    assert.ok(!(await call('listSchedules', {})).schedules.some((one) => JSON.stringify(one).includes(schedule)), 'the organization shown has the schedule')
+
+    // What changes the app the person sees now waits for them to come back.
+    const action = await probe({ tool: 'do_app_action', arguments: { id: 'session.rename', args: { title: 'Bread' } } })
+    assert.ok(action.refused, `an app action ran in the organization shown: ${JSON.stringify(action.answer)}`)
+    assert.match(JSON.stringify(action.answer), /switched/i, `the refusal does not say why: ${JSON.stringify(action.answer)}`)
+
+    from = heard.length
+    const handed = await probe({ tool: 'handoff_session', arguments: { agent: 'claude', prompt: 'Go on with the bread' } })
+    asked('a hand-off', handed)
+    const next = (handed.answer as { session_id: string }).session_id
+    // Its turn ends, and the new session starts on the sign-in of its organization.
+    writeFileSync(join(home, 'probe-end'), '')
+    await until('the new session starts', () => since(from, 'POST', /^\/v1\/agents\/sessions$/).length > 0, 60_000)
+    assert.deepEqual([...new Set(since(from, 'POST', /^\/v1\/agents\/sessions$/))], ['bakery'], 'the hand-off started with another sign-in')
+    // The new session's agent is the same made-up one: it starts its tools once, then ends at `probe-end`, before the next step.
+    await until('the new session’s agent starts its tools', () => probes().filter((one) => one.n === 0).length > 1, 60_000)
+    const started = probes().filter((one) => one.n === 0)[1]!
+    assert.match(started.terminal ?? '', /sleep 600/, `the new session has no tools in its organization: ${JSON.stringify(started)}`)
+    assert.ok(!(await sees()).includes(next), 'the organization shown has the new session')
+
+    await move(token('ada', 'bakery'))
+    let back: string[] = []
+    await until('the new session in its organization', async () => (back = await sees()).includes(next), 15_000).catch((error: Error) =>
+      Promise.reject(new Error(`${error.message}: ${next} is not in ${JSON.stringify(back)}`)),
+    )
+    assert.ok((await call('listSchedules', {})).schedules.some((one) => JSON.stringify(one).includes(schedule)), 'the schedule is not in its organization')
   },
   'another person: the agents of the one before stop, and nothing of theirs works on': async () => {
     await signIn(token('ada', 'bakery'))

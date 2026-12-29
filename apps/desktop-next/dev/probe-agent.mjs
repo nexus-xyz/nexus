@@ -2,11 +2,11 @@
 // org-switch:check` (./core-org-switch.ts). Its first message starts one long turn. In that turn it starts each stdio
 // server once (the launcher starts each only once a run), starts a long command in the session's terminal through
 // `nexus_app`, and then calls the tools again each time the check asks (`$HOME/probe-<n>`), until `$HOME/probe-end`.
-// Each answer is a line of `$HOME/probes.jsonl`, and a message of the session's. A first message that says "say hello"
-// is a short turn instead.
+// A probe file that names a tool calls that tool instead. Each answer is a line of `$HOME/probes.jsonl`, and a message
+// of the session's. A first message that says "say hello" is a short turn instead.
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, existsSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -90,6 +90,20 @@ async function shift() {
   for (let n = 1; !existsSync(join(homedir(), 'probe-end')); ) {
     if (!existsSync(join(homedir(), `probe-${n}`))) {
       await wait(100)
+      continue
+    }
+    // A probe that names a `nexus_app` tool (`{"tool": …, "arguments": …}`) calls that one, and notes its answer whole.
+    const asked = readFileSync(join(homedir(), `probe-${n}`), 'utf8').trim()
+    if (asked) {
+      const { tool, arguments: args } = JSON.parse(asked)
+      const answer = app ? await http(app, 'tools/call', { name: tool, arguments: args ?? {} }) : undefined
+      const text = answer?.result?.content?.[0]?.text
+      let value = text
+      try {
+        value = JSON.parse(text)
+      } catch {}
+      note({ n, app: answer?.status ?? 0, tool, refused: Boolean(answer?.error || answer?.result?.isError), answer: answer?.error ?? value })
+      n++
       continue
     }
     const list = app ? await http(app, 'tools/call', { name: 'terminal_list', arguments: {} }) : undefined
