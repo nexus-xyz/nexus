@@ -1,6 +1,5 @@
 import { memo, useState, type DragEvent, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, FolderMinus, FolderPlus, Hash, MoreHorizontal, Pencil, Plus, RefreshCw, Link2, Users } from 'lucide-react'
-import { PersonAvatar } from '@/features/faces'
 import { navigate } from '@/models/navigation'
 import { openOverlay } from '@/models/overlay'
 import { cn } from '@/lib/cn'
@@ -10,6 +9,7 @@ import { addGroup, fileChannel, foldGroup, moveGroup, nameProblem, removeGroup, 
 import { roomName } from '../text'
 import { useSlack } from '../slack'
 import { scopedStore } from '@/models/scope'
+import { PersonAvatar } from '@/features/faces'
 import { userOf } from '../people'
 
 const DRAGGED = 'application/x-nexus-channel'
