@@ -45,6 +45,9 @@ pub const ASKS: [&str; 2] = [CREATE_BOT, SET_BOTS_POLICY];
 /// The trust levels a policy may cap bots at, as Gateway's ladder names them, lowest first.
 const TRUST_LEVELS: [&str; 4] = ["never", "ask_first", "replies", "trusted"];
 
+/// Who can pay for a bot's runs, by Gateway's names.
+const PAYS: [&str; 3] = ["plan", "credits", "api_key"];
+
 /// A bot's open workers unless its owner set another limit, as Gateway's default.
 const DEFAULT_MAX_WORKERS: u64 = 2;
 
@@ -94,6 +97,10 @@ pub(crate) fn definitions() -> Vec<Value> {
                     "agent": {"type": "string", "description": "The agent its sessions run, such as claude-code or codex."},
                     "owner": {"type": "string", "enum": ["person", "company"], "default": "person"},
                     "model": {"type": "string"},
+                    "pays": {"type": "string", "enum": PAYS, "description": "Who pays for its runs: plan (the \
+                             person's own plan), credits (Nexus credits) or api_key (their organization's API key). \
+                             credits and api_key cost money: ask the person first, and name one only when they \
+                             chose it. Never pick one yourself. Leave it out otherwise."},
                     "projects": {"type": "array", "items": {"type": "string"}, "description": "The projects it works in."},
                     "private": {"type": "boolean", "default": false, "description": "Seen by its owner only."}
                 },
@@ -715,6 +722,64 @@ mod tests {
         ] {
             assert!(create_body(&args(refused.clone())).is_err(), "{refused}");
         }
+    }
+
+    #[test]
+    fn create_bot_names_a_payer_only_when_told() {
+        let bot = |pays: Value| create_body(&args(json!({"name": "x", "job": "y", "agent": "codex", "pays": pays})));
+        for payer in PAYS {
+            assert_eq!(bot(json!(payer)).expect("body")["pays"], payer);
+        }
+        for refused in [json!("card"), json!(null), json!(true)] {
+            assert!(bot(refused.clone()).is_err(), "{refused}");
+        }
+        let unnamed = create_body(&args(json!({"name": "x", "job": "y", "agent": "codex"}))).expect("body");
+        assert!(unnamed.get("pays").is_none(), "{unnamed}");
+        let field = &definitions()[1]["inputSchema"]["properties"]["pays"];
+        assert!(
+            field["description"]
+                .as_str()
+                .expect("text")
+                .contains("ask the person first"),
+            "{field}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_bot_the_plan_cannot_pay_for_sends_the_agent_to_the_person() {
+        let (url, server) = crate::agent_launch::test_gateway::fake_gateway(|_, body| {
+            let sent: Value = serde_json::from_str(body).unwrap_or_default();
+            if sent["pays"] == "credits" {
+                return (201, json!({"id": "bot_codex", "pays": "credits"}));
+            }
+            (
+                422,
+                json!({"error": {"code": "plan_agent_unsupported", "message": "Your plan can't pay for this bot."}}),
+            )
+        })
+        .await;
+        let client = nexus_client::Client::new(nexus_client::ClientOptions::new(&url));
+        let mut bot = json!({"name": "x", "job": "y", "agent": "codex"});
+        let refused = call_with(Some(client.clone()), None, CREATE_BOT, Some(&bot), Policy::Exempt)
+            .await
+            .expect("bot tool");
+        let refused = text(&refused);
+        assert_eq!(refused["code"], "plan_agent_unsupported", "{refused}");
+        let words = refused["message"].as_str().unwrap_or_default();
+        assert!(
+            words.starts_with("Your plan can't pay for this bot. No bot was made."),
+            "{refused}"
+        );
+        assert!(words.contains("Ask the person who pays"), "{refused}");
+        assert!(words.contains("never pick one yourself"), "{refused}");
+
+        bot["pays"] = json!("credits");
+        let made = call_with(Some(client), None, CREATE_BOT, Some(&bot), Policy::Exempt)
+            .await
+            .expect("bot tool");
+        assert_eq!(text(&made)["id"], "bot_codex", "{made}");
+        server.abort();
     }
 
     #[cfg(feature = "muse")]
