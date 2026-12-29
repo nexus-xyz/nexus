@@ -11,7 +11,8 @@ const open =
   (path: string): Check =>
   async ({ page }) => {
     await page.evaluate((to) => void (location.hash = to), path)
-    await page.getByRole('heading', { level: 2 }).waitFor()
+    // The sidebar has headings of its own, also before the page is there.
+    await page.locator('main').getByRole('heading', { level: 2 }).first().waitFor()
   }
 
 /** The art behind the step comes in when its worker has the first frame. */
@@ -32,7 +33,6 @@ const step = (at: string, title: string, then: Check) => ({
 })
 
 const PLANS = 'Connect your subscriptions'
-const START = 'Choose a project'
 const silent = (app: Parameters<Check>[0]['app']) => app.evaluate(({ shell }) => void (shell.openExternal = () => Promise.resolve()))
 const connectBoth: Check = async ({ app, page }) => {
   await silent(app)
@@ -126,7 +126,8 @@ export const pictures: Record<string, { size?: [number, number]; world?: string;
       await page.waitForTimeout(500)
     }),
   },
-  'settings-app': { env: async (home, base) => ({ ...engine(base), ...(await updateFeed(home)) }), scene: open('/settings?section=computer') },
+  'settings-app': { env: async (home, base) => ({ ...engine(base), ...(await updateFeed(home)) }), scene: open('/settings?section=about') },
+  'settings-computer': { scene: open('/settings?section=computer') },
   'settings-app-narrow': { size: [900, 700], scene: open('/settings?section=computer&row=links') },
   // It writes the git settings of the test's own home.
   'settings-co-author': {
@@ -266,9 +267,7 @@ export const pictures: Record<string, { size?: [number, number]; world?: string;
     }),
     world: 'first-day',
   },
-  'first-run-start': step('project', START, ({ page }) => page.locator('input:checked').waitFor({ state: 'attached' })),
-  'first-run-start-first': { ...step('project', START, ({ page }) => page.getByText('acme/website').waitFor()), world: 'empty' },
-  'first-run-start-small': { ...step('project', START, ({ page }) => page.locator('input:checked').waitFor({ state: 'attached' })), size: [720, 480] },
+  'first-run-work': { ...step('work', 'Connect your work', ({ page }) => page.getByRole('button', { name: 'Connect Google' }).waitFor()), world: 'first-day' },
   // In a browser this section has one switch.
   'privacy-reports': { scene: reports },
   'privacy-reports-locked': { scene: reports, world: 'settings-locked' },

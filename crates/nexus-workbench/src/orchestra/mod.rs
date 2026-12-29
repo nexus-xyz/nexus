@@ -13,8 +13,10 @@ pub mod handed_subsessions;
 pub mod http;
 pub(crate) use http::{CREW_INSTRUCTIONS, REPORT_INSTRUCTIONS, TERMINAL_INSTRUCTIONS};
 pub mod bot_memory;
+pub mod bot_setup;
 mod bot_turn;
 pub mod bots;
+pub mod get_repository;
 mod inbox_tools;
 pub mod keep_awake;
 mod list_projects;
@@ -208,8 +210,14 @@ pub(crate) fn definitions(
     if toolsets.bot_memory {
         listed.extend(bot_memory::definitions());
     }
+    if toolsets.bot_setup {
+        listed.extend(bot_setup::definitions());
+    }
     if toolsets.awake {
         listed.push(keep_awake::definition());
+    }
+    if toolsets.repositories {
+        listed.push(get_repository::definition());
     }
     if toolsets.memory {
         listed.extend(nexus_agent_memory::tools::definitions());
@@ -266,6 +274,10 @@ fn inject_tools(spawn: &mut Spawn, agent: SessionAgent, tools: AppTools, grant: 
             // Pre-allowed: Gateway holds each call to the run's own bot, and a read-only run to reads.
             if grant.toolsets.bot_memory {
                 allowed.extend(bot_memory::NAMES.iter().map(|name| format!("mcp__{SERVER}__{name}")));
+            }
+            // Pre-allowed: a proposal changes nothing. The owner's own accept, on Gateway, does.
+            if grant.toolsets.bot_setup {
+                allowed.extend(bot_setup::NAMES.iter().map(|name| format!("mcp__{SERVER}__{name}")));
             }
             // Pre-allowed: a hold is bounded, the person sees it, and they end it.
             if grant.toolsets.awake {
@@ -352,6 +364,15 @@ fn tool_timeout_ms(inherited: Option<&str>) -> u128 {
     inherited
         .and_then(|value| value.trim().parse::<u128>().ok())
         .map_or(least, |value| value.max(least))
+}
+
+/// The longest one tool call from `caller`'s agent may wait ([`LocalAgentT::tool_wait_limit`]). `None` when its agent
+/// has no limit of its own, or when no run of `caller` is live.
+///
+/// [`LocalAgentT::tool_wait_limit`]: nexus_local_agents::agents::LocalAgentT::tool_wait_limit
+pub(crate) fn tool_wait_limit(workbench: &Workbench, caller: &str) -> Option<Duration> {
+    let agent = workbench.live(caller)?.agent.coding()?;
+    nexus_local_agents::agents::local(agent).tool_wait_limit()
 }
 
 fn with_loopback(value: Option<&str>) -> String {
@@ -527,6 +548,12 @@ impl Workbench {
             _ => AppToolAccess::Full,
         };
         mcp.app_servers.tool_access = access;
+        // Every agent on a cloud machine, when Gateway serves them: Gateway admits only a bot's run.
+        let on_cloud = self.machine_awake().is_some();
+        let (bot_memory, bot_setup) = tokio::join!(
+            bot_memory::offered(on_cloud, self.inner.host.bots_gateway()),
+            bot_setup::offered(on_cloud, self.inner.host.bots_gateway()),
+        );
         let toolsets = access.restrict(Toolsets {
             crew: self.crew_enabled(summary),
             report: summary.parent_thread_id.is_some(),
@@ -547,9 +574,10 @@ impl Workbench {
             // Only an agent that asks the person per call gets them: create_bot and set_bots_policy always ask first.
             bots: grants_app_actions(&tools) && self.bots_on().await,
             // Every agent on a cloud machine: the machine is the session's own.
-            awake: self.machine_awake().is_some(),
-            // Every agent on a cloud machine, when Gateway serves bot memory: Gateway admits only a bot's run.
-            bot_memory: bot_memory::offered(self.machine_awake().is_some(), self.inner.host.bots_gateway()).await,
+            awake: on_cloud,
+            repositories: self.later_repositories().is_some(),
+            bot_memory,
+            bot_setup,
             ..Toolsets::default()
         });
         if !toolsets.crew
@@ -558,6 +586,8 @@ impl Workbench {
             && !toolsets.app_actions()
             && !toolsets.bots
             && !toolsets.bot_memory
+            && !toolsets.repositories
+            && !toolsets.bot_setup
         {
             return;
         }
@@ -705,11 +735,13 @@ mod tests {
         grant
     }
 
-    /// Whether a tool writes what outlasts the crew. A new tool fails here until it is sorted.
+    /// Whether a tool changes what outlasts the crew. A new tool fails here until it is sorted. `schedule_session` adds
+    /// only a draft that is off (`tests/orchestra/schedule_enable.rs` holds it to that).
     fn lasting(name: &str) -> bool {
         match name {
-            tools::SCHEDULE | tools::UNSCHEDULE => true,
+            tools::UNSCHEDULE => true,
             tools::START
+            | tools::SCHEDULE
             | tools::MESSAGE
             | tools::WAIT
             | tools::READ_SESSION_RESULT
@@ -878,7 +910,7 @@ mod tests {
                  mcp__nexus_app__wait_sessions,mcp__nexus_app__read_session_result,mcp__nexus_app__list_sessions,mcp__nexus_app__list_projects,mcp__nexus_app__stop_session,\
                  mcp__nexus_app__handoff_session,mcp__nexus_app__archive_session,mcp__nexus_app__subscribe_session,mcp__nexus_app__edit_message,mcp__nexus_app__message_status,\
                  mcp__nexus_app__inbox_send,mcp__nexus_app__inbox_status,mcp__nexus_app__inbox_edit,mcp__nexus_app__inbox_read,\
-                 mcp__nexus_app__list_schedules,mcp__nexus_app__request_schedule_enable,mcp__nexus_app__check_usage"
+                 mcp__nexus_app__schedule_session,mcp__nexus_app__list_schedules,mcp__nexus_app__request_schedule_enable,mcp__nexus_app__check_usage"
                     .to_string(),
             ]
         );
@@ -907,8 +939,7 @@ mod tests {
                 format!(
                     "mcp_servers.nexus_app={{url=\"http://127.0.0.1:4123/mcp/{id}\",bearer_token_env_var=\
                      \"NEXUS_APP_MCP_TOKEN\",tool_timeout_sec=660,startup_timeout_sec=10,\
-                     default_tools_approval_mode=\"approve\",tools={{schedule_session={{approval_mode=\"prompt\"}},\
-                     cancel_schedule={{approval_mode=\"prompt\"}}}}}}"
+                     default_tools_approval_mode=\"approve\",tools={{cancel_schedule={{approval_mode=\"prompt\"}}}}}}"
                 ),
                 "app-server".to_string(),
             ]

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Ban, Bot as BotIcon, CalendarClock, Check, ChevronLeft, ChevronRight, CircleX, Clock, GitBranch, Hand, Lock, MessageCircle, type LucideIcon, Zap } from 'lucide-react'
+import { Ban, Bot as BotIcon, CalendarClock, Check, ChevronLeft, ChevronRight, CircleX, Clock, Hand, Lock, MessageCircle, Zap } from 'lucide-react'
 import type { Bot, Run, Trigger } from '@shared/rest/bots'
 import { navigate } from '@/models/navigation'
 import { failed } from '@/models/notices'
@@ -8,7 +8,8 @@ import { now } from '@/services/core'
 import { call } from '@/services/platform'
 import { queryClient } from '@/services/query'
 import { cn } from '@/lib/cn'
-import { Button, Collapse, EmptyState, Icon, IconButton, Loaded, StatusMark } from '@/ui'
+import { Button, Collapse, EmptyState, Icon, IconButton, type IconType, Loaded, StatusMark } from '@/ui'
+import { KIND_ICONS } from '../KindMenu'
 import { WaitingLines } from '@/features/settings'
 import { triggersQuery } from './triggers'
 import { askOlder, canOlder, costOf, firstPage, type History, isCapped, markOf, metaOf, outcomeOf, PAGE, rangeOf, type RunMark, sessionLabel, shownOf, takeHead, takeOlder, tookOf, whenOf, type Woke, wokeBy } from '../rules/history'
@@ -105,7 +106,7 @@ function sessionsOf(run: Run, runs: readonly Run[]) {
   return [...own, ...workers.filter(({ session }) => !own.some(({ id }) => id === session)).map(({ session, title }) => ({ id: session, label: title ?? 'Worker' }))]
 }
 
-const WOKE: Record<Woke['icon'], LucideIcon> = { schedule: CalendarClock, github: GitBranch, chat: MessageCircle, bot: BotIcon, hand: Hand, event: Zap }
+const WOKE: Record<Woke['icon'], IconType> = { schedule: CalendarClock, github: KIND_ICONS.github!, slack: KIND_ICONS.slack!, linear: KIND_ICONS.linear!, chat: MessageCircle, bot: BotIcon, hand: Hand, event: Zap }
 const TONES = { plain: 'text-foreground', faint: 'text-muted-foreground', strong: 'font-medium text-foreground', error: 'text-destructive' }
 
 function RunRow({ run, sessions, trigger, open, toggle }: { run: Run; sessions: { id: string; label: string }[]; trigger: Trigger | undefined; open: boolean; toggle(): void }) {
@@ -121,9 +122,9 @@ function RunRow({ run, sessions, trigger, open, toggle }: { run: Run; sessions: 
         <span className="truncate text-secondary tabular-nums">{when}</span>
         <span className={cn('flex min-w-0 items-center gap-2 text-secondary', WIDE)}>
           <Icon icon={WOKE[woke.icon]} size={14} className="text-icon" />
-          <span className="truncate">{woke.short}</span>
+          <span title={woke.full} className="truncate">{woke.short}</span>
         </span>
-        <span className={cn('truncate', TONES[outcome.tone])}>{outcome.text}</span>
+        <span title={outcome.text} className={cn('truncate', TONES[outcome.tone])}>{outcome.text}</span>
         <span className={cn('text-right text-muted-foreground tabular-nums', WIDE)}>{tookOf(run, at)}</span>
         <span className="text-right text-muted-foreground tabular-nums">{costOf(run.spendMicros)}</span>
       </button>
@@ -146,7 +147,7 @@ function RunRow({ run, sessions, trigger, open, toggle }: { run: Run; sessions: 
               <dd className="flex flex-col gap-1">
                 {sessions.map(({ id, label }) => (
                   <span key={id} className="flex items-center gap-2">
-                    <span className="min-w-0 flex-1 truncate">{label}</span>
+                    <span title={label} className="min-w-0 flex-1 truncate">{label}</span>
                     <Button size="sm" variant="ghost" className="-my-1 text-muted-foreground" aria-label={`Open ${label}`} onClick={() => navigate('session', { session: id })}>
                       Open
                     </Button>

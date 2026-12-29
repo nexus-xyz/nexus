@@ -9,7 +9,7 @@ import { Button, Input, Select, Switch } from '@/ui'
 import { type ApprovalsView, LEVELS, type PrivacyView, type Trust, type TrustLevel } from '@shared/nexus-agent/settings'
 import { Accounts } from './Accounts'
 import { Meetings, RunsOn } from './Where'
-import { AlertPage, Alerts } from './Alerts'
+import { AlertPage, Alerts, MorningLook } from './Alerts'
 import { useApprovals, usePrivacy } from './parts'
 import { VaultPage, VaultRow } from './Vault'
 import { dollars, LEVEL, mostLine, ruleName, ruleTo, spendLine, tiers } from './words'
@@ -34,6 +34,7 @@ export function Permissions() {
       <Loaded query={approvals} what="the approvals" rows={5}>
         {(view) => (view ? <Approvals view={view} /> : <Section><Row anchor="approvals" label="Approvals" open={() => web.open('/agent?view=approvals')} away /></Section>)}
       </Loaded>
+      <MorningLook />
       <Alerts open={setAlert} />
       <Loaded query={privacy} what="the connected accounts">
         {(view) => (view ? <Accounts view={view} /> : <Section><Row anchor="privacy" label="Connected accounts" open={() => web.open('/agent?view=privacy')} away /></Section>)}

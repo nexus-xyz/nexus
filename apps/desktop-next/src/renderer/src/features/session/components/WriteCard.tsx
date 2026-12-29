@@ -5,13 +5,13 @@ import type { Write } from '@shared/nexus-agent/cards'
 import { showHidden } from '@shared/links'
 import { connectorName } from '@/lib/names'
 import { useTick } from '@/lib/useTick'
-import { keyCaps } from '@/models/keys'
 import { failed } from '@/models/notices'
 import { now } from '@/services/core'
 import { call } from '@/services/platform'
-import { Button, FieldLabel, Input, Keys, Menu, MenuContent, MenuItem, MenuTrigger, Textarea } from '@/ui'
+import { Button, FieldLabel, Input, Menu, MenuContent, MenuItem, MenuTrigger, Textarea } from '@/ui'
 import { amountOf, changesOf, expiresIn, fieldsOf, restOf } from '../nexusWrite'
-import { Card, type CardProps, useAnswer, useGuard, useWhole } from './Card'
+import { Card, type CardProps, useAnswer, useGuard, useWhole, YesKeys } from './Card'
+import { ServiceLogo } from './ServiceLogo'
 
 /**
  * Nexus wants to send, book, buy or change something elsewhere. The card says exactly what goes out, and Allow comes
@@ -33,6 +33,7 @@ export function WriteCard({ session, prompt, more, write }: CardProps & { write:
       element={element}
       title={showHidden(write.summary || 'Nexus asks for your approval')}
       agent="nexus"
+      logo={write.connector && <ServiceLogo connector={write.connector} />}
       place={write.connector ? `With ${appName(write.connector)}` : undefined}
       note={sent ? 'Sending…' : expires}
       error={error}
@@ -77,7 +78,7 @@ export function WriteCard({ session, prompt, more, write }: CardProps & { write:
           )}
           {whole && write.mayApprove && (
             <Button variant="primary" disabled={sent} {...allowing}>
-              Allow<Keys quiet caps={keyCaps('Mod+Enter')} className="text-current! opacity-80" />
+              Allow<YesKeys />
             </Button>
           )}
           {!write.mayApprove && approveUrl && (
@@ -152,6 +153,7 @@ function Edit({ element, write, sent, error, more, onCancel, onSave }: { element
       element={element}
       title="Edit before it goes"
       agent="nexus"
+      logo={write.connector && <ServiceLogo connector={write.connector} />}
       note="Nothing is sent yet. Nexus asks for your approval again."
       error={problem ?? error}
       more={more}

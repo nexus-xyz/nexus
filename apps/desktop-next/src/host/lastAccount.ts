@@ -58,6 +58,29 @@ export function signedInAt(gateway: string): number | null {
 }
 
 /**
+ * The organization that a person last had open here. The browser's sign-in page knows only the one that the browser had
+ * open, so a new sign-in goes back to this one (./auth.ts). It stays after a sign-out: the person by a hash, no name.
+ */
+const lastOrgFile = () => join(configDir(), 'last-organization.json')
+export function keepLastOrg({ gateway, user, org }: Account) {
+  if (!user || !org) return
+  try {
+    mkdirSync(configDir(), { recursive: true, mode: 0o700 })
+    writeFileSync(lastOrgFile(), JSON.stringify({ person: signOf(`${gateway} ${user}`), org }), { mode: 0o600 })
+  } catch {
+    // The next sign-in opens the browser's organization then.
+  }
+}
+export function lastOrg({ gateway, user }: Account): string | undefined {
+  try {
+    const kept = JSON.parse(readFileSync(lastOrgFile(), 'utf8')) as { person?: unknown; org?: unknown }
+    return user && kept.person === signOf(`${gateway} ${user}`) && typeof kept.org === 'string' ? kept.org : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * The service on this computer may keep a sign-in of its own (`signInEngine` with `keep`, ./local.ts). Noted before it
  * is asked to, and gone once it said that it forgot. So a sign-out that could not reach it is made up for later. Not in
  * the engine's folder: agents work there.

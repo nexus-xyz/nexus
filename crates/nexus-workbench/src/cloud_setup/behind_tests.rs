@@ -1,6 +1,5 @@
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use super::*;
 use crate::cloud_setup::Start;
@@ -70,7 +69,7 @@ fn a_cut_off_setup_does_not_run_again_when_that_cannot_be_saved() {
     setup.began_with(vec![c1()]);
     std::fs::remove_file(&file).unwrap_or_else(|e| panic!("{e}"));
     std::fs::create_dir(&file).unwrap_or_else(|e| panic!("{e}"));
-    assert!(setup.take_began().is_empty());
+    assert!(!setup.begins_again());
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -90,7 +89,7 @@ fn the_state_is_saved_in_a_new_file() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// The host stopped in the middle, twice: the script may run again after the first stop only.
+/// The script may run again once. A host that stops before it began again still owes it, however often.
 #[test]
 fn a_cut_off_setup_may_run_again_once() {
     let home = dir("behind-again");
@@ -106,15 +105,20 @@ fn a_cut_off_setup_may_run_again_once() {
     first.setting_up(&repo);
     first.began_with(vec![c1()]);
     first.ready_early("p1".into());
-    assert_eq!(host().take_began(), [c1()]);
+    // Two hosts that stop while they prepare the run.
+    assert_eq!(host().began(), [c1()]);
+    let second = host();
+    assert_eq!(second.began(), [c1()]);
+    assert!(second.begins_again());
+    // That one stopped in the middle of the script.
     let third = host();
     assert!(third.running(), "its sessions wait on");
-    assert!(third.take_began().is_empty());
+    assert!(third.began().is_empty());
     // One that ended does not run again, also while its last process holds the sign-ins back.
     let ended = host();
     ended.began_with(vec![c1()]);
     ended.ended_behind_held(Some("it could not be stopped".into()), String::new(), true);
-    assert!(host().take_began().is_empty());
+    assert!(host().began().is_empty());
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -190,7 +194,7 @@ fn the_wait_command_ends_with_the_setup_and_prints_how_it_went() {
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap_or_else(|e| panic!("{e}"));
-    std::thread::sleep(Duration::from_millis(300));
+    std::thread::sleep(std::time::Duration::from_millis(300));
     assert!(waiting.try_wait().is_ok_and(|ended| ended.is_none()), "it did not wait");
     close_wait(&home, "The setup failed").unwrap_or_else(|e| panic!("{e}"));
     let out = waiting.wait_with_output().unwrap_or_else(|e| panic!("{e}"));
@@ -255,6 +259,16 @@ fn the_saved_state_has_one_field_named_state() {
             commit: text(),
             settings: text(),
             shallow: Some(text()),
+        }],
+        installs: vec![crate::cloud_setup::later::Owed {
+            folder: text(),
+            began: vec![Began {
+                commit: text(),
+                settings: text(),
+                shallow: Some(text()),
+            }],
+            starts: 1,
+            failed: Some(text()),
         }],
     };
     let value = serde_json::to_value(&saved).unwrap_or_default();

@@ -4,7 +4,7 @@ import { movedInGroup, type SidebarRow } from '@shared/view-models'
 import { EntryContextMenu, EntryItems } from '@/features/menus'
 import { troubleOf, useWatches } from '@/models/pullWatch'
 import { navigate } from '@/models/navigation'
-import { isStart, orderSessions, readAhead, toggleFamily, updateSession, useLists, useSessionRow, useSidebar } from '@/models/sessions'
+import { isStart, listsOf, orderSessions, readAhead, toggleFamily, updateSession, useLists, useSessionRow, useSidebar } from '@/models/sessions'
 import { part } from '@/models/registry'
 import { wakeText } from '@/models/snooze'
 import { now } from '@/services/core'
@@ -15,6 +15,11 @@ import { dropTarget, endDrag, startDrag, useDropMark } from '../drag'
 import { onScreen, selectTo, toggle, useSelect } from '../select'
 import { asksYou, isNews } from '../rows'
 import { DropMark } from './DropMark'
+
+/** The mark's lane while the menu shows: up to 6 px short of its button (24 px, 4 px from the end, less the row's 8). */
+const ROOM = 'group-focus-within/session:w-6.5 group-hover/session:w-6.5 group-has-data-[state=open]/session:w-6.5'
+/** The same with the button that brings the row back beside it. */
+const ROOM_TWO = 'group-focus-within/session:w-13 group-hover/session:w-13 group-has-data-[state=open]/session:w-13'
 
 const SessionPeek = part(() => import('./SessionPeek').then((m) => m.SessionPeek))
 
@@ -42,6 +47,8 @@ interface Props {
   letter?: string
   /** The group it is in, by key: it can be dragged, and dropped on beside its neighbours. */
   group?: string
+  /** It stands under a row that says whose it is, such as Nexus's: it has no icon, and is one level in. */
+  plain?: boolean
   /** It can be picked in select mode. */
   pick?: boolean
   /** It is in Snoozed or Done: the button on hover brings it back. */
@@ -49,7 +56,7 @@ interface Props {
 }
 
 /** One session. Everything it says comes from the shared model's row. */
-export const SessionRow = memo(function SessionRow({ row, indent, letter, ...rest }: Props) {
+export const SessionRow = memo(function SessionRow({ row, indent, plain, letter, ...rest }: Props) {
   // No server knows it yet: it opens, and there is nothing else to do with it.
   const begins = isStart(row.id)
   const { group, pick, aside } = begins ? {} as Partial<Props> : rest
@@ -65,6 +72,8 @@ export const SessionRow = memo(function SessionRow({ row, indent, letter, ...res
   const onCloud = known?.where.kind === 'cloud' && known.kind !== 'chat' && mark === 'idle'
   // With nothing to say at its end, the pin stands there.
   const pinRests = pinned && mark === 'idle' && !onCloud && !news
+  // Nothing at its end: no mark, and no chevron of subsessions, which stands where the mark is.
+  const quiet = mark === 'idle' && !pinRests && !onCloud && !news && !family.children
   const wakes = Date.parse(known?.listing?.snoozedUntil ?? '')
   const pulls = known?.details?.pullRequests?.length ?? (known?.details?.pullRequest ? 1 : 0)
   const trouble = useWatches((s) => (pulls > 0 ? troubleOf(s[id]) : ''))
@@ -78,7 +87,7 @@ export const SessionRow = memo(function SessionRow({ row, indent, letter, ...res
     id,
     (drag, after) => (group && drag.kind === 'session' && drag.from === group && drag.id !== id ? (after ? 'after' : 'before') : undefined),
     (drag, after) => {
-      const rows = useSidebar.getState().rail.work.groups.find(({ key }) => key === group)?.rows
+      const rows = listsOf(useSidebar.getState().rail.work).find(({ key }) => key === group)?.rows
       const order = rows && movedInGroup(rows, [drag.id!], id, after)
       if (order) orderSessions(group!, order)
     },
@@ -96,12 +105,12 @@ export const SessionRow = memo(function SessionRow({ row, indent, letter, ...res
               <Checkbox checked={picked} onCheckedChange={() => toggle(id)} label={`Select ${name ?? title}`} className="pointer-events-none mr-0.5" />
             ) : (
               // In the column of the projects' icons, and the title in the one of their names.
-              known?.agent && <AgentMark of={known.agent} size={14} className="mx-px mr-[3px]" />
+              !plain && known?.agent && <AgentMark of={known.agent} size={14} className="mx-px mr-[3px]" />
             )
           }
           label={title}
           selected={selecting ? picked : open}
-          indent={(indent && !selecting && !known?.agent ? ROW_TEXT : 8) + depth * 14}
+          indent={((indent || plain) && !selecting && (plain || !known?.agent) ? ROW_TEXT : 8) + depth * 14}
           aria-label={[title, name, state, from, pullWords].filter(Boolean).join(', ')}
           onClick={open_}
           trailing={
@@ -118,9 +127,12 @@ export const SessionRow = memo(function SessionRow({ row, indent, letter, ...res
               {letter && <span aria-hidden className="flex size-4 shrink-0 items-center justify-center rounded-xs bg-selected text-[10px] leading-none font-semibold text-secondary">{letter}</span>}
               {family.children > 0 && folded && <span aria-hidden className="shrink-0 text-xs text-faint tabular-nums">{family.children}</span>}
               {family.children > 0 && <span className="w-4 shrink-0" />}
-              {/* The button of the row's menu takes its place while the pointer or the focus is on the row. */}
-              <span title={news ? state : undefined} className={cn('flex shrink-0', aside && !selecting && 'group-focus-within/session:min-w-8.5 group-hover/session:min-w-8.5', !selecting && !begins && 'group-focus-within/session:invisible group-hover/session:invisible group-has-data-[state=open]/session:invisible')}>
-                {pinRests ? <Icon icon={Pin} size={12} className="-mr-px -ml-px text-faint" /> : onCloud ? <CloudMark session={id} /> : <StatusMark mark={news && state !== 'Limited' ? 'unread' : mark} />}
+              {/* The lane of its mark. It pays back the gap before it: with nothing to show it takes no room, and the icons reach the
+                  row's end. While the pointer or the focus is on the row it widens to the menu's buttons, and the icons move aside. */}
+              <span title={news ? state : undefined} className={cn('-ml-1.5 flex h-4 shrink-0 items-center justify-end make-room', quiet ? 'w-0' : 'w-4', !selecting && !begins && (aside ? ROOM_TWO : ROOM))}>
+                <span className={cn('flex', !selecting && !begins && 'transition-state group-focus-within/session:opacity-0 group-hover/session:opacity-0 group-has-data-[state=open]/session:opacity-0')}>
+                  {pinRests ? <Icon icon={Pin} size={12} className="-mr-px -ml-px text-faint" /> : onCloud ? <CloudMark session={id} /> : <StatusMark mark={news && state !== 'Limited' ? 'unread' : mark} />}
+                </span>
               </span>
             </>
           }

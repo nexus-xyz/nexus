@@ -2,7 +2,7 @@ import { afterAll, beforeEach, expect, it, vi } from 'vitest'
 
 // A start that the server holds for another one goes again with a new key, once, and only if it can be in no session.
 
-const server = vi.hoisted(() => ({ keys: [] as string[], ran: [] as unknown[], made: 0, answers: [] as (() => Promise<{ session: string; before?: true }>)[] }))
+const server = vi.hoisted(() => ({ keys: [] as string[], sent: [] as unknown[], ran: [] as unknown[], made: 0, answers: [] as (() => Promise<{ session: string; before?: true }>)[] }))
 vi.mock('@/services/core', () => ({ newKey: () => `k${++server.made}`, core: () => ({ call: async () => Promise.reject(new Error('later')) }) }))
 vi.mock('@/services/platform', () => ({
   platform: () => ({ has: { localEngine: true } }),
@@ -11,6 +11,7 @@ vi.mock('@/services/platform', () => ({
     if (method === 'plans.runs') server.ran.push(args)
     if (method !== 'planStart.run') return undefined
     server.keys.push(args.key)
+    server.sent.push(args)
     return (server.answers.shift() ?? (async () => ({ session: 'cs_1' })))()
   },
 }))
@@ -26,8 +27,15 @@ vi.useFakeTimers().setTimerTickMode('nextTimerAsync')
 afterAll(() => void vi.useRealTimers())
 beforeEach(() => {
   server.keys = []
+  server.sent = []
   server.ran = []
   server.answers = []
+})
+
+it('sends the files with each try of the same start', async () => {
+  server.answers = [other]
+  expect(await createOnPlan({ project: 'p', agent: 'claude', login: 'pln_1', text: 'look', attachments: ['up_1'] })).toBe('cs_1')
+  expect(server.sent).toMatchObject([{ attachments: ['up_1'] }, { attachments: ['up_1'] }])
 })
 
 it('sends it once more with a new key', async () => {

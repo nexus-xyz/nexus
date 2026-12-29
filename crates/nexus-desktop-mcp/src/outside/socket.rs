@@ -166,9 +166,11 @@ fn answer(outside: &Outside, host: &dyn Host, mut stream: UnixStream) -> Result<
     let reply = match serde_json::from_str::<Value>(&line) {
         Ok(request) => {
             let pid = peer_pid(&stream);
+            let program = pid.and_then(nexus_process_tree::exe);
             let open = || still_open(&stream);
             let peer = Peer {
-                process: pid.map(process_name),
+                process: pid.map(|pid| process_name(pid, program.as_deref())),
+                program,
                 open: &open,
             };
             outside.handle_on(host, &request, &Caller::of_pid(pid), &peer)
@@ -179,8 +181,8 @@ fn answer(outside: &Outside, host: &dyn Host, mut stream: UnixStream) -> Result<
 }
 
 /// The process as a prompt shows it: its program and pid, or the pid alone when the system does not name the program.
-fn process_name(pid: u32) -> String {
-    match nexus_process_tree::exe(pid) {
+fn process_name(pid: u32, program: Option<&Path>) -> String {
+    match program {
         Some(program) => format!("{} (pid {pid})", program.display()),
         None => format!("pid {pid}"),
     }
@@ -217,6 +219,10 @@ fn peer_pid(stream: &UnixStream) -> Option<u32> {
     };
     pid.and_then(|pid| u32::try_from(pid).ok()).filter(|pid| *pid > 0)
 }
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[path = "socket_detached_tests.rs"]
+mod detached_tests;
 
 #[cfg(test)]
 mod tests {
@@ -351,7 +357,7 @@ mod tests {
         assert_eq!(peer_pid(&ours), Some(pid));
         let program = std::env::current_exe().expect("this test's program");
         let file = program.file_name().expect("a file name").to_string_lossy().into_owned();
-        let named = process_name(pid);
+        let named = process_name(pid, nexus_process_tree::exe(pid).as_deref());
         assert!(named.ends_with(&format!("{file} (pid {pid})")), "{named}");
     }
 

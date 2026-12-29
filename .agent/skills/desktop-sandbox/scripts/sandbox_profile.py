@@ -1,5 +1,8 @@
 """A sandbox's profile: its folders, and what it takes from the person's own app.
 
+The folders are every app's. What is taken from the person below is the GPUI app's; the Electron app's is in
+sandbox_electron.py.
+
 A sandbox runs the desktop app with its own XDG folders, so it shares no store, lock, socket or settings file with the
 person's Nexus. HOME stays the person's: agents find their logins and the repositories where they are. From the
 person's app a sandbox takes, by copy or by link, never by writing to it:

@@ -42,5 +42,5 @@ export function World({ at, wave }: { at: number; wave: Wave }) {
     drawing.current?.say({ kind: 'wave', x: wave.x, y: wave.y })
   }, [wave, reduced])
 
-  return <div ref={room} aria-hidden data-world={at} className="pointer-events-none absolute inset-0 overflow-hidden text-foreground opacity-75" />
+  return <div ref={room} aria-hidden data-world={at} className="pointer-events-none absolute inset-0 overflow-hidden text-foreground opacity-30 [mask-image:radial-gradient(ellipse_at_center,transparent_32%,black_78%)]" />
 }

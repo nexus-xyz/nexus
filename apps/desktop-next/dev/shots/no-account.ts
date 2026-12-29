@@ -58,7 +58,7 @@ export default {
     run: async (page) => {
       await model(page).click()
       await page.getByRole('tab', { name: /^Nexus/ }).click()
-      await card(page, /Nexus credits/).waitFor()
+      await card(page, /provider key/).waitFor()
     },
   },
   picker: { ...none, run: async (page) => (await model(page).click(), await page.getByRole('option', { name: /Sonnet 5\.6/ }).first().waitFor()) },

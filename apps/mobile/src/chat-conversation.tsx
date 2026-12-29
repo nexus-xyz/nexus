@@ -826,6 +826,16 @@ export default function Session() {
     attached.clear();
     updatePastes([]);
   };
+  const currentImages = useRef(attached.images);
+  currentImages.current = attached.images;
+  /** A Cloud session took this draft: it leaves the box, unless the person changed it since. */
+  const clearStartedDraft = (text: string, images: typeof attached.images, files: Pasted[]) => {
+    if (currentDraft.current !== text || currentImages.current !== images || pasteRows.current !== files) return;
+    setDraft("");
+    kept.remove();
+    clearAttachments();
+    setOffer(false);
+  };
   const undoAttachment = (message: string, restore: () => boolean) => {
     const generation = attachmentDraft.current;
     toast({
@@ -1193,7 +1203,7 @@ export default function Session() {
           <Composer theme={theme} focused={focused} box={lines > 1 || pastes.length > 0}>
             {!id ? <RunOn canRunOnComputer={!attached.images.length && !pastes.length} draft={draft}
               attachments={() => cloudDraftAttachments(attached.images, pastes)} disabled={attached.preparing || referencePending}
-              onLeaveChat={() => kept.remove()} /> : null}
+              onLeaveChat={() => kept.remove()} onCloudStarted={() => clearStartedDraft(draft, attached.images, pastes)} /> : null}
             <ImageTray images={attached.images} problem={attached.problem} preparing={attached.preparing} onRemove={removeImage} theme={theme} />
             <ComposerQuotes quotes={quotes} onOpen={(quote) => { haptic("tap"); setOpenQuote(quote); }} onRemove={removeQuote} />
             {referencePending && !reference ? (

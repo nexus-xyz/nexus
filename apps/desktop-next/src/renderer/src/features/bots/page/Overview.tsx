@@ -63,8 +63,8 @@ export function Overview({ bot }: { bot: Bot }) {
           <Part title="Model and billing">
             {mine ? (
               <div className="-ml-2 flex flex-wrap items-center gap-1">
-                <BotModel bot={bot} onPick={(change) => void changeBot(bot, change)} />
-                <BotPays bot={bot} title="Billing" onPick={(pays) => void changeBot(bot, { pays })} />
+                <BotModel bot={bot} onPick={(change) => void changeBot(bot, change, pays.budget)} />
+                <BotPays bot={bot} title="Billing" onPick={(payer) => void changeBot(bot, { pays: payer }, pays.budget)} />
               </div>
             ) : (
               <p className="text-sm text-secondary">{pays.payer === 'plan' ? pays.plan : pays.budget}</p>

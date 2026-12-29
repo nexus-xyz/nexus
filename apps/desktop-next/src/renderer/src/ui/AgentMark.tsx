@@ -74,3 +74,10 @@ export function AgentMark({ of, size = 16, className }: { of: string | null | un
   if (!file) return <Icon icon={Bot} size={size} className={cn('text-icon', className)} />
   return <span aria-hidden className={cn('inline-block shrink-0 text-foreground [[data-hide-agent-logos]_&]:hidden', className)} style={{ width: size, height: size, backgroundColor: COLORS[mark], mask: `url("${file}") center / contain no-repeat` }} />
 }
+
+/** The same in a tile, for the head of a card. */
+export const AgentTile = ({ of }: { of: string | null | undefined }) => (
+  <span aria-hidden className="flex size-8 shrink-0 items-center justify-center rounded-control bg-control shadow-raised">
+    <AgentMark of={of} size={18} />
+  </span>
+)

@@ -8,8 +8,10 @@ import { resetsOn } from '@shared/view-models'
 export interface PlanUse {
   /** Of the limit that ends it first, 0 to 100. */
   left: number
+  /** 100 - `left`: what is shown. */
+  used: number
   low: boolean
-  /** "Week: 38% left, resets Fri at 9:00 AM" */
+  /** "Week: 62% used, resets Fri at 9:00 AM" */
   words: string
   /** That limit: "weekly limit", and when it resets. */
   first: { name: string; resetsAt?: number }
@@ -37,7 +39,7 @@ export function planUse(agents: readonly AgentStatus[] | undefined, agent: strin
   const mine = model ? modelLimit(own.limits, { id: model, name: modelName(model) }, now) : undefined
   const first = tightest(mine ? [...whole, mine] : whole)
   if (!first) return undefined
-  return { left: first.left, low: first.low, words: `${first.name}: ${limitWords(first).replace(/^U/, 'u')}`, first: { name: limitName(first.name), resetsAt: first.resetsAt }, limits: allLimits(own.limits, now), account: { id: own.id, name: own.email ?? undefined, plan: own.plan ?? undefined }, read: own.limitsAt ? readBefore(own.limitsAt, now) : undefined }
+  return { left: first.left, used: first.used, low: first.low, words: `${first.name}: ${limitWords(first).replace(/^U/, 'u')}`, first: { name: limitName(first.name), resetsAt: first.resetsAt }, limits: allLimits(own.limits, now), account: { id: own.id, name: own.email ?? undefined, plan: own.plan ?? undefined }, read: own.limitsAt ? readBefore(own.limitsAt, now) : undefined }
 }
 
 // ---- The warning over the message box
@@ -49,8 +51,8 @@ export const useClosedWarnings = kept<number>('plan-warnings')
 export const warningOf = (agent: string, account: string | undefined, { left, first }: PlanUse) => [agent, account ?? '', first.name, !left ? 'out' : 'low'].join('/')
 export const closeWarning = (id: string, { first }: PlanUse, now: number) => useClosedWarnings.put(id, first.resetsAt ?? now + DAY)
 
-/** "6% of your Claude weekly limit is left. It resets Friday at 9:00 AM." */
-export function warningWords(plan: string, { left, first }: PlanUse, now: number): string {
-  const says = !left ? `Your ${plan} ${first.name} is used up.` : `${left}% of your ${plan} ${first.name} is left.`
+/** "94% of your Claude weekly limit is used. It resets Friday at 9:00 AM." */
+export function warningWords(plan: string, { left, used, first }: PlanUse, now: number): string {
+  const says = !left ? `Your ${plan} ${first.name} is used up.` : `${used}% of your ${plan} ${first.name} is used.`
   return first.resetsAt ? `${says} It resets ${resetsOn(first.resetsAt, now)}.` : says
 }

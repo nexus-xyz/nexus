@@ -800,12 +800,14 @@ pub async fn runtime_reopens_partial_text_after_stop_exit_or_oversized_input() {
         let mut process = fixture.fresh(&wb).await;
         ready(&mut process).await;
         process.prompt(script.into()).expect("queue partial-output script");
-        event(
-            &mut process,
-            |event| matches!(event, LocalEvent::Delta { text, .. } if text == "First "),
-        )
-        .await;
         let result = if script == "ignore-cancel" {
+            // Only here: the runtime can see the exit of a peer before its last line, which then goes to the history
+            // and to no event.
+            event(
+                &mut process,
+                |event| matches!(event, LocalEvent::Delta { text, .. } if text == "First "),
+            )
+            .await;
             process.stop().await
         } else {
             timeout(Duration::from_secs(5), process.wait())

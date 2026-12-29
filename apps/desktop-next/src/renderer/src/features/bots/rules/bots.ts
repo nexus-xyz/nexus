@@ -100,12 +100,15 @@ const NEWER: [string, string][] = [
   ['fast', 'speed'],
 ]
 /** Why Gateway refused to save a bot, in plain words. */
+/** Gateway's code when a bot would run on a plan that can't pay for its agent. It never picks another payer by itself. */
+export const PLAN_CANT_PAY = 'plan_agent_unsupported'
 export function refusalLine(error: { status?: number; code?: string | null; message: string }, agent: string, model: string | undefined): string {
   if (error.code === 'trust_above_cap') return "Your organization doesn't allow that much trust. Pick a lower step."
   if (error.code === 'bot_name_taken') return 'You have a bot with this name. Pick another.'
   if (error.code === 'project_not_found') return "This bot works in a project that you can't open. Someone who can has to change its projects."
   if (error.code === 'project_personal') return "A company bot can only work in the organization's projects."
   if (error.code === 'agent_model_mismatch') return `${BOT_AGENTS.find((one) => one.agent === agentOf(agent))?.name ?? agent} can't run ${model ?? 'this model'}.`
+  if (error.code === PLAN_CANT_PAY) return "Your plan can't pay for this agent in the cloud. Choose who pays."
   const field = error.status === 400 && NEWER.find(([name]) => error.message.includes(`unknown field \`${name}\``))
   return field ? `Nexus can't change a bot's ${field[1]} yet.` : error.message
 }

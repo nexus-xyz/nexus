@@ -574,7 +574,8 @@ fn toolbar(input: &Entity<InputState>, refresh: Stateful<Div>, locked: bool, pal
         .child(refresh)
 }
 
-/// A connector's logo on its tile, from the Gateway catalog (`assets::connector`). None draws a generic icon.
+/// A connector's logo on its tile: the Gateway catalog's icon, else the bundled mark (`assets::connector`). None draws
+/// a generic icon.
 pub(super) fn service_mark(id: &str) -> Option<(SharedString, Option<Hsla>)> {
     crate::assets::connector(id)
 }

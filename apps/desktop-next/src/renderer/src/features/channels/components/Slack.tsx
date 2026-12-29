@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import type { OverlayProps } from '@/models/registry'
 import { call } from '@/services/platform'
 import { Button, Dialog } from '@/ui'
+import { ServiceGlyph } from '@/ui/ServiceMark'
 import { finishSlack, useSlack } from '../slack'
 
 const WORDS = {
@@ -54,6 +55,7 @@ export function Slack({ close }: OverlayProps<'slack'>) {
       open
       onOpenChange={(open) => !open && close()}
       title={title}
+      mark={<ServiceGlyph id="slack" name="Slack" />}
       description={copy}
       footer={
         <>

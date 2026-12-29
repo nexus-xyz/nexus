@@ -1,16 +1,18 @@
 import { memo, useState } from 'react'
 import { Copy, Download, MessageSquare, Paperclip, Pencil, Trash2 } from 'lucide-react'
 import type { BoardInfo, BoardMessage } from '@shared/rest/board'
+import { PersonAvatar } from '@/features/faces'
 import { failed, notify } from '@/models/notices'
 import { call } from '@/services/platform'
 import { cn } from '@/lib/cn'
-import { Avatar, Badge, Button, Dialog, Icon, IconButton, Textarea } from '@/ui'
+import { Badge, Button, Dialog, Icon, IconButton, Textarea } from '@/ui'
 import { Markdown } from '@/ui/Markdown'
 import { refresh } from '../board'
 import { download } from '../files'
 import { EMOJI, readable } from '../text'
 import { EmojiPicker } from './Emoji'
 import { Profile } from './Profile'
+import { userOf } from '../people'
 
 const time = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
 const day = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })
@@ -54,7 +56,7 @@ export const Message = memo(function Message({ message, info, onReply, replies =
   return (
     <article aria-label={`${name}, ${when(message.createdAt)}`} data-message={message.id} aria-current={wanted || undefined} className={cn('group/message relative flex gap-3 rounded-md px-2 py-1.5 hover:bg-hover', wanted && 'bg-selected')}>
       <Profile person={{ actor, name, handle: author?.handle || person?.handle, avatar: author?.avatar, agent: author?.agent }} info={info} twin className="mt-0.5 self-start rounded-full">
-        <Avatar name={name} src={author?.avatar} size={28} />
+        <PersonAvatar person={userOf(actor)} name={name} src={author?.avatar} size={28} />
       </Profile>
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-2">

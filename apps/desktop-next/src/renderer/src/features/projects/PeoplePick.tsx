@@ -2,10 +2,11 @@ import { type KeyboardEvent, useId, useState } from 'react'
 import type { UseQueryResult } from '@tanstack/react-query'
 import { ChevronDown } from 'lucide-react'
 import type { Candidate } from '@shared/rest/projects'
-import { Avatar, Button, Icon, PickerList, PickerRow, Popover, PopoverContent, PopoverTrigger, SearchRow, Skeleton } from '@/ui'
+import { PersonAvatar } from '@/features/faces'
+import { Button, Icon, PickerList, PickerRow, Popover, PopoverContent, PopoverTrigger, SearchRow, Skeleton } from '@/ui'
 
 const keyOf = ({ kind, id }: Candidate) => `${kind}:${id}`
-const Face = ({ one, size = 20 }: { one: Candidate; size?: number }) => <Avatar name={one.name} square={one.kind === 'team'} size={size} />
+const Face = ({ one, size = 20 }: { one: Candidate; size?: number }) => <PersonAvatar person={one.kind === 'team' ? undefined : one.id} name={one.name} square={one.kind === 'team'} size={size} />
 
 /** Who else is in the project: one button that says who, and the list under it. */
 export function PeoplePick({ query, picked, onToggle }: { query: UseQueryResult<Candidate[]>; picked: readonly Candidate[]; onToggle(one: Candidate): void }) {

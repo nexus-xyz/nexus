@@ -1,10 +1,10 @@
 import { useMemo } from 'react'
 import { kept } from './kept'
 
-// What the person typed and did not send, by session (`home` and `ask` for a new one). Only the composer that owns a
+// What the person typed and did not send, by session (`home`, `schedule` and `ask` for a new one). Only the composer that owns a
 // draft shows it, so a keystroke draws nothing else. This device keeps it (./kept.ts).
 
-const NEW = new Set(['home', 'ask'])
+const NEW = new Set(['home', 'schedule', 'ask'])
 /** `bot:<id>`: what the person writes to a bot (features/bots). It is no session, so nobody is asked whether it is gone. */
 const drafts = kept<string>('draft', { words: true, session: (id) => (NEW.has(id) || id.startsWith('bot:') ? undefined : id) })
 /** Who changes a draft now: the composer that shows it, or something else in this window. Neither: another window. */

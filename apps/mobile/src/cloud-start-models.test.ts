@@ -12,8 +12,9 @@ const box = ({ children }: { children: ReactNode }) => children;
 const button = ({ label, onPress, disabled }: { label: string; onPress: () => void; disabled: boolean }) =>
   createElement("button", { onClick: onPress, disabled }, label);
 vi.mock("./auth", () => ({ useCore: () => core, useAuth: () => ({}), useStored: () => stored }));
-vi.mock("expo-router", () => ({ router: { replace: vi.fn() }, Stack: { Screen: () => null }, useIsFocused: () => true }));
-vi.mock("react-native", () => ({ Keyboard: { dismiss: vi.fn() }, ScrollView: box, useWindowDimensions: () => ({ height: 800 }) }));
+vi.mock("expo-router", () => ({ router: { replace: vi.fn(), push: vi.fn() }, Stack: { Screen: () => null }, useIsFocused: () => true }));
+const alert = vi.hoisted(() => vi.fn());
+vi.mock("react-native", () => ({ Alert: { alert }, Keyboard: { dismiss: vi.fn() }, ScrollView: box, useWindowDimensions: () => ({ height: 800 }) }));
 vi.mock("./list", () => ({ Page: box, Section: box, Row: button, Loading: () => null, Footnote: box, Field: ({ value }: { value: string }) => value }));
 vi.mock("./sheet", () => ({
   Sheet: ({ visible, children }: { visible: boolean; children: ReactNode }) => visible ? createElement("section", null, children) : null,
@@ -30,11 +31,15 @@ vi.mock("./web-links", () => ({ openWeb: vi.fn() }));
 
 const { default: NewCloudSession } = await import("./app/(app)/(main)/cloud-sessions/new");
 const { useCloud } = await import("./cloud-store");
+const { useCloudStartResults } = await import("./cloud-start-result");
+const { router } = await import("expo-router");
 let refresh: () => void;
-function Screen() {
+function Screen({ left = false }: { left?: boolean }) {
   refresh = useCloud(core, false).refresh;
-  return createElement(NewCloudSession);
+  useCloudStartResults(core);
+  return left ? null : createElement(NewCloudSession);
 }
+const leave = () => act(async () => root.render(createElement(Screen, { left: true })));
 
 const catalog = [
   { id: "zai/glm-5.3", name: "GLM", owned_by: "zai", openWeights: true, surfaces: ["chat"] },
@@ -198,4 +203,62 @@ it("keeps the draft and waits for another choice if a refresh removes the chosen
   await tap("GLM");
   await tap("Start in Cloud");
   expect(posts).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agent: "opencode", model: "zai/glm-5.3", prompt: "Review the setup" }));
+});
+
+it("says that the session started when the person left the form, and finishes what the start does", async () => {
+  const started = vi.fn();
+  keepCloudDraft(core, { text: "Review the setup", repo: "tools/demo", started });
+  await open(["codex"]);
+  const response = Promise.withResolvers<Response>();
+  posts.mockReturnValueOnce(response.promise);
+  await tap("Start in Cloud");
+  await leave();
+  await act(async () => response.resolve(Response.json({ id: "cs_1" }, { status: 201 })));
+  expect(started).toHaveBeenCalledOnce();
+  expect(stored.save).toHaveBeenCalledWith(["tools/demo"]);
+  expect(router.replace).not.toHaveBeenCalled();
+  expect(alert).toHaveBeenCalledOnce();
+  expect(alert.mock.calls[0]![0]).toBe("Cloud session started");
+  alert.mock.calls[0]![2][1].onPress();
+  expect(router.push).toHaveBeenCalledWith({ pathname: "/cloud-sessions/[id]", params: { id: "cs_1" } });
+});
+
+it("says why a start failed after the person left, and a new form with the same request sends the same key", async () => {
+  await open(["codex"]);
+  const response = Promise.withResolvers<Response>();
+  posts.mockReturnValueOnce(response.promise);
+  await tap("Start in Cloud");
+  await leave();
+  await act(async () => response.resolve(Response.json({ error: { message: "Gateway is down" } }, { status: 500 })));
+  expect(alert).toHaveBeenCalledExactlyOnceWith("Cloud session may have started", "Gateway is down");
+  keepCloudDraft(core, { text: "Review the setup", repo: "tools/demo" });
+  await open(["codex"]);
+  await tap("Start in Cloud");
+  expect(keys).toEqual([keys[0], keys[0]]);
+  // The session exists now, so the same request again is a new session.
+  await leave();
+  keepCloudDraft(core, { text: "Review the setup", repo: "tools/demo" });
+  await open(["codex"]);
+  await tap("Start in Cloud");
+  expect(keys[2]).not.toBe(keys[0]);
+});
+
+it("says that a refused start did not start after the person left", async () => {
+  await open(["codex"]);
+  const response = Promise.withResolvers<Response>();
+  posts.mockReturnValueOnce(response.promise);
+  await tap("Start in Cloud");
+  await leave();
+  await act(async () => response.resolve(Response.json({ error: { code: "project_archived", message: "Archived" } }, { status: 409 })));
+  expect(alert).toHaveBeenCalledExactlyOnceWith("Cloud session didn't start", "This project is archived.");
+});
+
+it("shows nothing for a start of another sign-in", async () => {
+  await open(["codex"]);
+  const response = Promise.withResolvers<Response>();
+  posts.mockReturnValueOnce(response.promise);
+  await tap("Start in Cloud");
+  await act(async () => root.render(null));
+  await act(async () => response.resolve(Response.json({ id: "cs_1" }, { status: 201 })));
+  expect(alert).not.toHaveBeenCalled();
 });

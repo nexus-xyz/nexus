@@ -67,6 +67,7 @@ describe('the line under a run', () => {
   it('says what a run on the person’s plan waits for', () => {
     expect(note(run({ reason: { code: 'plan_used_up', untilMs: after(90) } }), 0)).toMatchObject({ title: expect.stringMatching(/used up until \d{1,2}:\d\d [AP]M$/), act: 'switch-account' })
     expect(note(run({ reason: { code: 'no_plan' } }), 0).act).toBe('connect')
+    expect(note(run({ reason: { code: 'plan_unsupported' } }), 30)).toMatchObject({ title: 'No plan can run this agent in the cloud', act: 'switch-account' })
     expect(note(run({ reason: { code: 'waiting_for_computer' } }), 30)).toEqual({ kind: 'note', trouble: false, title: 'Waiting for your computer' })
     expect(alone(run({ reason: { code: 'later' } }), 0).line.kind).toBe('starting')
   })

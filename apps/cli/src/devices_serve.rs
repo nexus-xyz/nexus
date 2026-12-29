@@ -635,7 +635,7 @@ fn serve(cmd: &Cmd) -> Result<i32> {
         let how = crate::remote_control::How::of(ctx, cmd.json, false);
         let note = |line: &str| cmd.out(style.dim(line));
         let backend = serving.host.backend().as_ref();
-        if let Err(error) = crate::remote_control::settle(ctx, cmd.config, &log, backend, how, &note).await {
+        if let Err(error) = crate::remote_control::settle(ctx, &log, backend, how, &note).await {
             note(&error);
         }
         cmd.out(format!(

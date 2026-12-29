@@ -8,11 +8,12 @@ import hashlib
 import json
 import os
 
-from common import APP, run
+from common import APP, ELECTRON_APP, run
 
 # Build inputs outside the local crates: the workspace, the version, cargo's settings, and the files packaging copies.
 EXTRA_BUILD_PATHS = ["Cargo.toml", "Cargo.lock", "VERSION", "build", ".cargo", "LICENSE", "NOTICE"]
 APP_PACKAGE = "nexus-desktop-gpui"
+ENGINE_PACKAGE = "nexus-host"
 SERVICE_PATHS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "service-paths.txt")
 
 
@@ -34,6 +35,20 @@ def build_paths(meta, root, app=APP_PACKAGE):
     """The app's local crates and the extra inputs. The workspace's other members (the CLI) are left out."""
     local = local_dirs(meta, root)
     return sorted({local[pkg] for pkg in crate_closure(meta, [app], local)} | set(EXTRA_BUILD_PATHS))
+
+
+def electron_paths(meta, root):
+    """What the Electron dev build reads: its own folder, and the engine (`nexus-host`) with its local crates."""
+    local = local_dirs(meta, root)
+    engine = {local[pkg] for pkg in crate_closure(meta, [ENGINE_PACKAGE], local)}
+    return sorted(engine | set(EXTRA_BUILD_PATHS) | {ELECTRON_APP})
+
+
+def engine_stamp(root, meta, salt=""):
+    """The Electron app's service is its engine: the stamp moves only when the engine's code changes."""
+    local = local_dirs(meta, root)
+    paths = sorted({local[pkg] for pkg in crate_closure(meta, [ENGINE_PACKAGE], local)})
+    return stamp(run(["git", "ls-tree", "-r", "HEAD", "--", *paths], cwd=root), salt)
 
 
 def touches(files, paths):

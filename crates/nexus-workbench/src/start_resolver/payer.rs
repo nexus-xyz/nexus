@@ -91,8 +91,7 @@ pub(super) fn resolve<'a>(
         let unheard = facts.plans_unheard
             && !facts.signed_out
             && route_id(plan, agent).as_str() == asked
-            && agent.coding().is_some()
-            && (!on_cloud || cloud_agent(agent).refused(plan).is_none());
+            && takes_plan(agent, on_cloud);
         let via = match (route, saved) {
             (Some(via), _) => *via,
             (None, None) if unheard => plan,
@@ -104,11 +103,17 @@ pub(super) fn resolve<'a>(
     }
     let (via, from) = unasked(facts, agent, any_agent, on_cloud);
     // A plan pick with plans off, or on a machine that takes no plan, runs on the route that is left.
+    // While nobody said if plans are off, the plan stays: the launch asks.
     let (via, from) = match routes.first() {
+        _ if facts.plans_unheard && via == Via::Subscription && takes_plan(agent, on_cloud) => (via, from),
         Some(first) if !routes.contains(&via) => (*first, StartSource::Policy),
         _ => (via, from),
     };
     Ok(Payer { via, saved: None, from })
+}
+
+fn takes_plan(agent: SessionAgent, on_cloud: bool) -> bool {
+    agent.coding().is_some() && (!on_cloud || cloud_agent(agent).refused(Via::Subscription).is_none())
 }
 
 fn unasked(facts: &StartFacts, agent: SessionAgent, any_agent: bool, on_cloud: bool) -> (Via, StartSource) {
@@ -117,6 +122,7 @@ fn unasked(facts: &StartFacts, agent: SessionAgent, any_agent: bool, on_cloud: b
         &Paying {
             signed_out: facts.signed_out,
             plans_allowed: facts.plans_allowed,
+            plans_unheard: facts.plans_unheard,
             access: facts.access.as_ref(),
             picked: facts.pick(&["via", agent.as_str()]).and_then(Via::parse),
             any_agent,

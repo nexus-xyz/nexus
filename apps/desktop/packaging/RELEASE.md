@@ -1,5 +1,9 @@
 # Releasing the desktop app
 
+**This app gets no more releases.** The Electron app takes its place, and people get it by updating. `release.yml` refuses
+`beta` and `stable`, except to move a feed back. To release the Electron app, read
+[its release page](../../desktop-next/docs/RELEASE.md). The rest of this page describes how the last versions were made.
+
 This page is for the people who release Nexus for desktop. It says how to cut a beta or a stable release, how to
 rehearse one, and what the release needs. The workflow is `.github/workflows/release.yml`.
 
@@ -132,6 +136,9 @@ When a release is bad, stop its spread: point the channel's feed back at an olde
 3. The `move-back` job runs `packaging/move-feed-back.sh`. It checks that the version's folder is complete
    (`SHA256SUMS`), that its `latest.json` names that version, and that the feed is after it. Then it copies that
    `latest.json` over the feed, only over the generation it read.
+
+If the feed offers the next app (`next`), that offer stays, and the job's summary names it. A version that cannot read
+the offer is refused. To end the offer, run `desktop-next-release` with `switch_to` off.
 
 An installed build never installs an older version. People who took the bad version stay on it until a newer release:
 revert on `main`, set the next version, and release it. The bad version's folder stays, so that number is never

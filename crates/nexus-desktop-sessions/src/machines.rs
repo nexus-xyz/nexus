@@ -1517,7 +1517,7 @@ impl Machines {
                 remote.reconnect();
                 Ok(())
             }
-            Caller::Cloud(cloud, id) => cloud.wake(&id),
+            Caller::Cloud(cloud, id) => cloud.reconnect(&id),
             Caller::Away => Err(NOT_HERE.into()),
         }
     }

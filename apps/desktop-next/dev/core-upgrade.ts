@@ -54,7 +54,8 @@ const { env, home, remove } = await fakeEnv(GATEWAY, async (home) => {
   // It also writes down the MCP servers that it gets. The values are made up.
   const agent = join(bin, 'agent.mjs')
   await writeFile(agent, `import { appendFileSync } from 'node:fs'
-process.stdin.on('data', (data) => appendFileSync(${JSON.stringify(join(home, 'got.txt'))}, data))
+// A run that keeps no session is no agent of one: the engine has a new session named that way, and gives it the words too.
+if (!process.argv.includes('--no-session-persistence')) process.stdin.on('data', (data) => appendFileSync(${JSON.stringify(join(home, 'got.txt'))}, data))
 if (process.argv.join(' ').includes('--mcp-config')) appendFileSync(${JSON.stringify(join(home, 'servers.txt'))}, JSON.stringify([process.argv, Object.values(process.env).filter((value) => value.includes(${JSON.stringify(SECRET)}))]) + '\\n')
 await import(${JSON.stringify(new URL('steps-agent.mjs', import.meta.url).href)})
 `)
@@ -990,6 +991,33 @@ const steps: Record<string, () => Promise<void>> = {
     await bakery(one, 'shared')
     assert.ok(JSON.stringify((await two.client.call('listProjects', {})).projects).includes('shared'))
     two.leave()
+
+    // The second one comes when the engine of the first answers and has no note yet: it leaves it alone.
+    const file = join(dataDir(), 'run', 'engine.json')
+    const note = readFileSync(file)
+    rmSync(file)
+    const third = Engine.start(after!, hears)
+    await wait(300)
+    writeFileSync(file, note)
+    const late = await third
+    assert.deepEqual([Engine.pid(), alive(pid)], [pid, true], 'it ended an engine that another app had just started')
+    late.leave()
+
+    // The note never comes, so the engine makes way. The first app starts the next one before the lock was ever seen free.
+    // Not on Windows: it does not say whose the lock is, so nobody can end an engine with no note.
+    if (windows) return one.end()
+    rmSync(file)
+    let opens = true
+    const atOnce = (async () => {
+      for (; opens; await wait(5)) await Promise.resolve(one.local.core().open()).then((socket) => socket.on('error', () => {}).terminate(), () => {})
+    })()
+    const said: string[] = []
+    const last = await Engine.start(after!, { ...SOON, heard: (state) => said.push(state) })
+    opens = false
+    await atOnce
+    assert.ok(!alive(pid))
+    assert.deepEqual(said.filter((state) => state !== 'starting' && state !== 'ready'), [], `an error was shown: ${JSON.stringify(said)}`)
+    last.leave()
     await one.end()
   },
   'a turn that fails: nothing goes by itself': async () => {

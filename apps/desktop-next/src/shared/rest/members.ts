@@ -6,6 +6,8 @@ export interface Member {
   email: string
   role: string
   spentUsd: number | null
+  /** The name of the photo they uploaded; `members.photo` gets it. A new photo has a new name. Null: they have none. */
+  photo: string | null
 }
 export interface Domain {
   id: string
@@ -56,6 +58,8 @@ export interface InviteAnswer {
 declare module './api' {
   interface RestApi {
     'members.list': { params: void; result: Member[] }
+    /** A member's photo, by the name in the list, as a `data:` address. Null: there is none. */
+    'members.photo': { params: { photo: string }; result: string | null }
     /** `dryRun` sends nothing and says what would happen. */
     'members.invite': { params: { emails: string[]; role: string; dryRun?: boolean; expect?: number; addSeats?: boolean }; result: InviteAnswer }
     /** `elsewhere`: the sign-in provider holds this server's invitations, so only the website lists them. */
@@ -81,7 +85,7 @@ declare module './api' {
 }
 
 export default defineLater<'members'>(
-  { 'members.list': true, 'members.invite': true, 'members.invitations': true, 'members.resendInvitation': true, 'members.revokeInvitation': true, 'members.notJoined': true, 'members.dropNotJoined': true, 'members.seatsGranted': true, 'members.setRole': true, 'members.remove': true, 'members.makeOwner': true, 'members.domains': true, 'members.addDomain': true, 'members.removeDomain': true, 'members.presenceSettings': true, 'members.setPresence': true },
+  { 'members.list': true, 'members.photo': true, 'members.invite': true, 'members.invitations': true, 'members.resendInvitation': true, 'members.revokeInvitation': true, 'members.notJoined': true, 'members.dropNotJoined': true, 'members.seatsGranted': true, 'members.setRole': true, 'members.remove': true, 'members.makeOwner': true, 'members.domains': true, 'members.addDomain': true, 'members.removeDomain': true, 'members.presenceSettings': true, 'members.setPresence': true },
   // Only its pages need these, so they load with the first call.
   async () => (await import('./members/calls')).default,
 )

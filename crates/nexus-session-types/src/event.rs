@@ -179,6 +179,13 @@ impl SessionAgent {
             .and_then(|agent| agent.entry().platform_refusal(nexus_agents::Platform::current()))
     }
 
+    /// Whether Nexus prices this agent's model calls, so its cost in dollars means something. Nexus's own agent and
+    /// ACP agents are priced from their usage.
+    pub fn estimates_call_cost(self) -> bool {
+        self.coding()
+            .is_none_or(|agent| agent.entry().billing.estimates_call_cost)
+    }
+
     /// Who pays when this agent uses a provider it configured outside Nexus.
     pub fn configured_provider(self) -> Option<&'static str> {
         self.coding()
@@ -932,6 +939,10 @@ pub struct LimitStop {
     /// The session continues by itself at `resets_at`: on by default when the plan says when, until the person turns
     /// it off.
     pub scheduled: bool,
+    /// The plan's maker would take the next call from the person's paid credits. So nothing goes to the agent before
+    /// the reset, unless the person says so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub credits: bool,
 }
 
 /// A flag an older host does not send, whose absence means true.

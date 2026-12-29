@@ -24,7 +24,7 @@ function SubsessionLine({ id, title, status }: { id: string; title: string; stat
       className="focus-ring transition-state flex w-full min-w-0 items-center gap-2 rounded-md bg-well px-3 py-2 text-left text-sm hover:bg-hover"
     >
       <Icon icon={GitBranch} size={14} className="text-faint" />
-      <span className="min-w-0 flex-1 truncate text-foreground">{title}</span>
+      <span title={title} className="min-w-0 flex-1 truncate text-foreground">{title}</span>
       <span className={cn('shrink-0 text-xs', TONE[status.tone])}>{status.word}</span>
     </button>
   )

@@ -646,6 +646,11 @@
 @utility slide-mark {
   transition: translate var(--move);
 }
+/* Room that opens for what comes beside it, by its `width`: what stands before it moves aside, and words before that end
+   sooner. A session's mark lane making room for the row's menu. */
+@utility make-room {
+  transition: width var(--move);
+}
 
 @layer base {
   html {

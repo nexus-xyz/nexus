@@ -17,7 +17,7 @@ async function open(user: string, late = false) {
   vi.resetModules()
   const { setAuth } = await import('@/models/account')
   if (!late) await import('./send')
-  const signIn = (user: string) => setAuth({ status: 'signed-in', account: { gateway: 'https://gw', user, org: 'acme', orgName: null, userName: null, email: null, avatar: null } })
+  const signIn = (user: string) => setAuth({ status: 'signed-in', account: { gateway: 'https://gw', user, org: 'acme', orgName: null, userName: null, email: null } })
   signIn(user)
   const { send, usePosts, pendingIn } = await import('./send')
   await new Promise((go) => setTimeout(go))

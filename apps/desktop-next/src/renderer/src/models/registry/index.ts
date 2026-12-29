@@ -8,6 +8,12 @@ import { ahead, whole } from './part'
 import { createRegistry } from './registry'
 
 export { ahead, holdParts, idle, loadPart, part, preloadParts, sessionParts, tryAgain, type Part, whole } from './part'
+export { type Arrangement, setArrangement } from './registry'
+export { ARRANGEMENT_VERSION, PUBLIC_IDS } from './public'
+
+// A layout may hide and order the entries of commands, tools, menus, slots and the rail by `<registry>:<id>`, such as
+// `tool:changes` (docs/ARRANGEMENT.md). `fixed`
+// ones it never hides or moves: what a person must always reach, such as Settings, sign-in and cards that ask.
 
 // ---- Commands: the palette, shortcuts, and the app menu --------------------------------------------------------
 
@@ -31,9 +37,11 @@ export interface Command {
   when?(): boolean
   /** False: this press of its keys is not meant for it. The palette and the app menu do not ask. */
   keyWhen?(event: KeyboardEvent): boolean
+  /** A layout never hides or moves it. Hidden or not, its shortcut works and the palette finds it. */
+  fixed?: true
   run(): void
 }
-export const commands = createRegistry<Command>()
+export const commands = createRegistry<Command>('command')
 export const defineCommand = commands.add
 
 // ---- Side pane tools: files, changes, terminal, browser… -------------------------------------------------------
@@ -45,9 +53,10 @@ export interface Tool {
   order?: number
   /** False: the pane does not offer it for this session. */
   when?(session: string): boolean
+  fixed?: true
   component: Part<{ session: string }>
 }
-export const tools = createRegistry<Tool>()
+export const tools = createRegistry<Tool>('tool')
 let withTools: (session: string) => boolean = () => true
 /** Which sessions have side-pane tools at all. A chat has none. */
 export const toolsOnlyWhere = (rule: (session: string) => boolean) => void (withTools = rule)
@@ -147,10 +156,12 @@ export interface MenuEntry<Name extends keyof Menus = keyof Menus> {
   reads?: true | ((about: Menus[Name]) => boolean)
   /** One of several choices: whether it is the one that is on. */
   checked?(about: Menus[Name]): boolean
+  /** A layout never hides or moves it. Only a session's menu can lose items: the palette offers those. */
+  fixed?: true
   run(about: Menus[Name]): void
 }
-export const menuEntries = createRegistry<MenuEntry<never>>()
-export const defineMenuItem = <Name extends keyof Menus>(entry: MenuEntry<Name>) => menuEntries.add(entry as unknown as MenuEntry<never>)
+export const menuEntries = createRegistry<MenuEntry<never>>('menu')
+export const defineMenuItem = <Name extends keyof Menus>(entry: MenuEntry<Name>) => menuEntries.add({ ...entry, fixed: entry.menu === 'session' ? entry.fixed : true } as unknown as MenuEntry<never>)
 
 // ---- Slots: places inside another feature's view ---------------------------------------------------------------
 
@@ -175,10 +186,14 @@ export interface SlotEntry<Name extends keyof Slots = keyof Slots> {
   id: string
   slot: Name
   order?: number
+  /** A layout never hides or moves it. Give it to a part that nothing else opens. */
+  fixed?: true
   component: ComponentType<Slots[Name]>
 }
-export const slotEntries = createRegistry<SlotEntry<never>>()
-export const defineSlot = <Name extends keyof Slots>(entry: SlotEntry<Name>) => slotEntries.add(entry as unknown as SlotEntry<never>)
+export const slotEntries = createRegistry<SlotEntry<never>>('slot')
+/** What asks the person for an answer, or for trust in a folder, a layout never hides. */
+const ASKING: readonly (keyof Slots)[] = ['session.tray', 'home.setup']
+export const defineSlot = <Name extends keyof Slots>(entry: SlotEntry<Name>) => slotEntries.add({ ...entry, fixed: ASKING.includes(entry.slot) || entry.fixed } as unknown as SlotEntry<never>)
 
 // ---- The sidebar's rail: its tabs, and the list beside each ----------------------------------------------------
 
@@ -200,8 +215,9 @@ export interface RailTab {
   routes: readonly RouteName[]
   /** What a click does: opens one of those pages. */
   open(): void
+  fixed?: true
 }
-export const railTabs = createRegistry<RailTab>()
+export const railTabs = createRegistry<RailTab>('rail')
 export const defineRailTab = railTabs.add
 
 // ---- Tool calls in the transcript ------------------------------------------------------------------------------

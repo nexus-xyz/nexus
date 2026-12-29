@@ -1,3 +1,4 @@
+import { paidThroughNexus } from '@/lib/payers'
 import { useState } from 'react'
 import { useProject, useSessionRow } from '@/models/sessions'
 import { useGit } from '@/models/workbench/changes'
@@ -27,7 +28,7 @@ export function AgentFacts({ session }: { session: string }) {
     ['Folder', git?.folder ?? undefined],
     ['Branch', branch ?? undefined],
     ['Worktree', worktree?.removed ? 'Removed' : worktree && `from ${worktree.base.replace(/^origin\//, '')}`],
-    ['Billed to', details?.provider.startsWith('subscription') ? 'Your plan' : details?.provider === 'nexus' ? 'Nexus credits' : details?.provider],
+    ['Billed to', details?.provider.startsWith('subscription') ? 'Your plan' : details?.provider === 'nexus' ? paidThroughNexus(row.agent) : details?.provider],
     ['Pull request', pull ? `${pull[1]}#${pull[2]}` : undefined],
     ['Cost', details?.costUsd ? `$${details.costUsd.toFixed(2)}${details.provider.startsWith('subscription') ? ' at API prices' : ''}` : undefined],
   ]
