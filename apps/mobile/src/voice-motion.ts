@@ -4,7 +4,7 @@
  * the eye drawing in and breathing is a follow-up. Only Thinking turns the mark.
  */
 
-/** A25's states that the phone draws. Muted is not a state: the call keeps it as a flag (`voice-mode.tsx`). */
+/** A25's states that the phone draws. There is no Muted: the call is tap to talk, so the mic is on only after a tap. */
 export type VoiceState = "ready" | "listening" | "thinking" | "speaking" | "interrupted" | "needs-you" | "cant-hear";
 
 /** The mark's eleven layers, rim (0) to eye (10). */

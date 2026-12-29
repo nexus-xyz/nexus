@@ -8,18 +8,17 @@ import { DENIED, FAILED, HEARD_NOTHING, NETWORK, PROBLEMS, type VoiceState } fro
  */
 
 /**
- * What the call knows besides the engine's state. `muted`: the person muted the call. `working`: the agent runs a step
- * of the turn. `reconnecting`: a send failed at the network and the screen tries again.
+ * What the call knows besides the engine's state. `working`: the agent runs a step of the turn. `reconnecting`: a send
+ * failed at the network and the screen tries again. The phone has no Muted: the call is tap to talk, so the microphone
+ * is on only after a tap.
  */
 export interface CallFlags {
-  muted?: boolean;
   working?: boolean;
   reconnecting?: boolean;
 }
 
 /** The state word the composer shows in place of its placeholder. */
 export function callWord(state: VoiceState, assistant: string, flags: CallFlags = {}): string {
-  if (flags.muted) return `Muted. ${assistant} can't hear you`;
   if (flags.reconnecting) return "Reconnecting…";
   if (state === "listening" || state === "interrupted") return "Listening…";
   // The desktop adds "say "status" any time". The phone cannot listen while it thinks, so it does not offer that.
@@ -32,12 +31,12 @@ export function callWord(state: VoiceState, assistant: string, flags: CallFlags 
 /**
  * How the dots in the End pill move. `level`: they follow the voice's level (the microphone while it listens, the
  * spoken words while Nexus speaks). `pulse`: a slow pulse while it thinks, works or reconnects. `still`: at rest, in the
- * live colour, while it waits for a tap. `off`: still and grey, when it is muted or cannot hear.
+ * live colour, while it waits for a tap. `off`: still and grey, when it cannot hear.
  */
 export type CallDots = "level" | "pulse" | "still" | "off";
 
 export function callDots(state: VoiceState, flags: CallFlags = {}): CallDots {
-  if (flags.muted || state === "cant-hear") return "off";
+  if (state === "cant-hear") return "off";
   if (flags.reconnecting) return "pulse";
   if (state === "listening" || state === "speaking") return "level";
   if (state === "thinking" || state === "interrupted") return "pulse";

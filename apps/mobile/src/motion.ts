@@ -122,7 +122,7 @@ export const BUBBLE = {
 /**
  * A voice call in the composer (`voice-composer.tsx`, the Motion board MO1), on the desktop's timings. A control comes
  * in from 0.96 and transparent over 200 ms and goes back to 0.96 over 150 ms, from where it is when it turns around.
- * Voice and End share one slot; the mic and Talk share another; Mute comes only with the call. The state words
+ * Voice and End share one slot; the mic and Talk share another. The state words
  * cross-fade over 150 ms, each held at least 300 ms. A notice rises 8 pt and leaves faster, sinking 4 pt. The dots
  * follow the voice's level (attack 60 ms, release 220 ms, up to 1.7 times) or pulse every 1.2 s, each 0.2 s after the
  * last. The spoken reply's words fade in over 180 ms as the voice says them.

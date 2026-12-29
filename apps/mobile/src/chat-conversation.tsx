@@ -39,7 +39,7 @@ import { UNANSWERED, type VoiceReply } from "@/voice";
 import { spokenText } from "@/voice-spoken";
 import { SpokenLabel } from "@/spoken-label";
 import { callNotice, callWord } from "@/voice-call";
-import { CallOnly, CallSwap, CallWord, END_SLOT, EndPill, MIC_SLOT, MuteButton, TalkButton, VoiceButton } from "@/voice-composer";
+import { CallSwap, CallWord, END_SLOT, EndPill, MIC_SLOT, TalkButton, VoiceButton } from "@/voice-composer";
 import { SpokenWords } from "@/voice-words";
 import { useVoiceMode, voiceAvailable } from "@/voice-mode";
 import { CallNoticeView } from "@/voice-notice";
@@ -1022,7 +1022,7 @@ export default function Session() {
   const calling = voice.open;
   const revealing = calling && (voice.state === "thinking" || voice.state === "speaking");
   // Working: the answer searches the web. Chat has no retry after a network failure, so it never says Reconnecting.
-  const callFlags = { muted: voice.muted, working: searchingWeb };
+  const callFlags = { working: searchingWeb };
   const micButton = <MicButton view={dictation} theme={theme} onPress={() => dictation.toggle(draft, selection.current)} />;
   const canStartVoice = voiceAvailable && !busy && !dictating(dictation) && dictation.state !== "finishing";
   const startVoice = () => {
@@ -1314,9 +1314,6 @@ export default function Session() {
                 // Voice in the mic's and Send's places (M1–M4): Talk fades in for the mic and End for the voice button,
                 // each pair in a slot of its own width, so nothing shifts. During a call, Send follows once you type.
                 <>
-                  <CallOnly calling={calling} width={MIC_SLOT}>
-                    <MuteButton view={voice} theme={theme} />
-                  </CallOnly>
                   <CallSwap calling={calling} width={MIC_SLOT} idle={micButton} call={<TalkButton view={voice} theme={theme} assistant="Nexus" />} />
                   <CallSwap
                     calling={calling}

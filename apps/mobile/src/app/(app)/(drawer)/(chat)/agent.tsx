@@ -46,7 +46,7 @@ import { useToast } from "@/toast";
 import { useReachable } from "@/use-reachable";
 import { spokenReply, UNANSWERED } from "@/voice";
 import { callNotice, callWord } from "@/voice-call";
-import { CallOnly, CallSwap, CallWord, END_SLOT, EndPill, MIC_SLOT, MuteButton, TalkButton, VoiceButton } from "@/voice-composer";
+import { CallSwap, CallWord, END_SLOT, EndPill, MIC_SLOT, TalkButton, VoiceButton } from "@/voice-composer";
 import { useVoiceMode, voiceAvailable } from "@/voice-mode";
 import { CallNoticeView } from "@/voice-notice";
 import { useAssistantName } from "@/use-assistant-name";
@@ -543,7 +543,7 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
   // While Nexus says a voice turn's answer, the thread shows the words said so far (`voice-reveal.ts`), then all of it.
   const revealing = calling && voice.state === "speaking";
   // Working: a step of the spoken turn runs. Reconnecting: a send failed at the network, and the screen tries again.
-  const callFlags = { muted: voice.muted, working: Boolean(draft?.spoken && draft.step), reconnecting: offline };
+  const callFlags = { working: Boolean(draft?.spoken && draft.step), reconnecting: offline };
   const startCall = () => {
     haptic("tap");
     voice.start();
@@ -743,9 +743,6 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
                   pair in a slot of its own width, so nothing shifts. During a call, Send follows once you type. */}
               {voiceAvailable ? (
                 <>
-                  <CallOnly calling={calling} width={MIC_SLOT}>
-                    <MuteButton view={voice} theme={theme} />
-                  </CallOnly>
                   <CallSwap calling={calling} width={MIC_SLOT} idle={null} call={<TalkButton view={voice} theme={theme} assistant={assistant} />} />
                   <CallSwap
                     calling={calling}

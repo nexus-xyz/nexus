@@ -4,14 +4,13 @@ import { callDots, callNotice, callWord, POOR_CONNECTION, USED_UP } from "./voic
 import { ASK_FAILED } from "./voice-spoken";
 
 describe("the state word and the dots", () => {
-  it("says muted over any state, and holds the dots still and grey", () => {
-    expect(callWord("speaking", "Nexus", { muted: true, reconnecting: true })).toBe("Muted. Nexus can't hear you");
-    expect(callDots("listening", { muted: true })).toBe("off");
-  });
-
   it("says reconnecting over the engine's state, with the dots pulsing", () => {
     expect(callWord("thinking", "Nexus", { reconnecting: true })).toBe("Reconnecting…");
     expect(callDots("speaking", { reconnecting: true })).toBe("pulse");
+  });
+
+  it("holds the dots still and grey when it cannot hear, even while reconnecting", () => {
+    expect(callDots("cant-hear", { reconnecting: true })).toBe("off");
   });
 
   it("says working only while it thinks", () => {
