@@ -30,6 +30,8 @@ import { FileChip, Markdown } from '@/ui/Markdown'
 import { mentions } from '@/lib/fileLinks'
 import { STEP } from '@shared/nexus-agent/words'
 import { CitedAnswer, quotesPages } from '@/features/pdf'
+import { serviceNamed } from '@/lib/toolWords'
+import { CallLogo } from './CallLogo'
 import { StepRow } from './StepRow'
 import { ToolCall } from './ToolCall'
 import { startedOf } from '../subsessions'
@@ -103,7 +105,20 @@ export const RowView = memo(function RowView({ row, session, latest }: { row: Ro
 })
 
 /** One line of what Nexus did. There is nothing more of it to open. */
-const Step = ({ row }: { row: Extract<Row, { kind: 'tool' }> }) => <p className={cn('py-0.5 text-muted-foreground', row.state === 'running' && 'shimmer')}>{showHidden(String(row.input.description ?? ''))}</p>
+function Step({ row }: { row: Extract<Row, { kind: 'tool' }> }) {
+  const line = String(row.input.description ?? '')
+  const service = serviceNamed(line)
+  return (
+    <p className="flex items-start gap-2 py-0.5 text-muted-foreground">
+      {service && (
+        <span className="flex h-[1lh] items-center">
+          <CallLogo service={service} />
+        </span>
+      )}
+      <span className={cn('min-w-0', row.state === 'running' && 'shimmer')}>{showHidden(line)}</span>
+    </p>
+  )
+}
 
 /** A tool call, and under it the page that it published. */
 function Call({ row, session }: { row: Extract<Row, { kind: 'tool' }>; session: string }) {
