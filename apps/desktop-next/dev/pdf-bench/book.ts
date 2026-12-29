@@ -199,3 +199,44 @@ export async function runBook(job: Job, metrics: () => Promise<{ mainHeap: numbe
     workersAfterClose: workers,
   }
 }
+
+// Both hosts use the same Book and the same light, fit-width reading.
+export async function openHost(bytes: Uint8Array, resume: Job['resume']) {
+  const pane = document.querySelector<HTMLDivElement>('#pane')!
+  pane.replaceChildren()
+  pane.dataset.paper = 'light'
+  pane.style.setProperty('--color-page', 'white')
+  const book = new Book(pane, bytes, readingOf({ spot: resume }))
+  const target = resume ?? { page: 30, down: 0 }
+  async function painted(page: number) {
+    for (;;) {
+      await frame()
+      if (book.state.failed || (book.state.pages && book.state.pages < target.page)) throw new Error('Cannot open target page')
+      const canvas = pane.querySelector(`.page[data-page-number="${page}"] canvas[data-themed]`)
+      const box = canvas?.getBoundingClientRect()
+      if (box && box.bottom > 0 && box.top < pane.clientHeight && book.state.spot.page === page) return
+    }
+  }
+  if (!resume) {
+    await painted(1)
+    book.jump(target)
+  }
+  await painted(target.page)
+  Object.assign(window, {
+    currentSpot: () => book.state.spot,
+    snapshot() {
+      const image = new OffscreenCanvas(pane.clientWidth * devicePixelRatio, pane.clientHeight * devicePixelRatio)
+      const ctx = image.getContext('2d')!
+      ctx.scale(devicePixelRatio, devicePixelRatio)
+      ctx.fillStyle = getComputedStyle(document.body).backgroundColor
+      ctx.fillRect(0, 0, pane.clientWidth, pane.clientHeight)
+      for (const canvas of pane.querySelectorAll<HTMLCanvasElement>('.page canvas[data-themed]')) {
+        const box = canvas.getBoundingClientRect()
+        if (box.bottom > 0 && box.top < pane.clientHeight) ctx.drawImage(canvas, box.left, box.top, box.width, box.height)
+      }
+      const bitmap = image.transferToImageBitmap()
+      parent.postMessage(bitmap, new URL(document.referrer).origin, [bitmap])
+    },
+  })
+  return book.state.spot
+}

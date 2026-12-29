@@ -1,4 +1,5 @@
 // npm run pdf:bench dev/pdf-bench/jobs/udl.json [out.jsonl]
+import { build } from 'esbuild'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -47,6 +48,9 @@ const bundle = join(dir, 'bench.js')
 const list = join(dir, 'jobs.json')
 const out = output ? resolve(output) : join(dir, 'out.jsonl')
 await bundleBench(dir)
+if (jobs.some(job => job.kind === 'park')) {
+  await build({ entryPoints: ['dev/pdf-bench/park.ts'], bundle: true, platform: 'node', external: ['electron'], outfile: join(dir, 'park.cjs') })
+}
 writeFileSync(list, JSON.stringify(jobs))
 console.log('Results', out)
 const child = spawnSync('node_modules/.bin/electron', ['dev/pdf-bench/main.cjs', list, out], {
