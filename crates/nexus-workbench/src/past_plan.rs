@@ -9,7 +9,9 @@
 use crate::driver::PastPlan;
 use crate::event::{LimitStop, SessionAgent, ThreadSummary, TurnStatus, Via, WbEvent};
 use crate::limit_stop::resets_on;
+use crate::linked::Halt;
 use crate::plan_then_key::{self, PlanBack};
+use crate::restart_resume::is_cut;
 use crate::{InterruptSource, Live, RESET_GRACE_MS, Result, TaskAsk, Workbench, now_ms, work_owner};
 
 /// What the person's plan said about a run's calls, until its turn ends.
@@ -175,13 +177,29 @@ pub(crate) fn goes_at_reset(workbench: &Workbench, thread_id: &str) -> Result<()
         .map(|_| ())
 }
 
+/// Whether the session's last turn did not come to its end: the plan stopped it, or Nexus itself did before the stop for
+/// the plan was through.
+fn owes_turn(workbench: &Workbench, thread_id: &str) -> Result<bool> {
+    let Some(mark) = workbench.reader().turn_mark(thread_id, i64::MAX)? else {
+        return Ok(true);
+    };
+    Ok(match mark.event {
+        WbEvent::TurnEnd {
+            status: TurnStatus::Interrupted,
+            ..
+        } => {
+            let since = workbench.reader().events_after(thread_id, mark.seq)?;
+            Halt::of(&workbench.record(thread_id)?).is_none() && since.iter().any(|row| is_cut(&row.event))
+        }
+        WbEvent::TurnEnd { status, .. } => status == TurnStatus::Error,
+        _ => true,
+    })
+}
+
 /// The session goes on: the turn that was cut, with the kept messages behind it. After a turn that had ended, only the
 /// kept messages, and nothing when there are none.
 pub(crate) async fn go_on(workbench: &Workbench, thread_id: &str) -> Result<()> {
-    let last = workbench.reader().turn_mark(thread_id, i64::MAX)?;
-    let ended =
-        last.is_some_and(|mark| matches!(mark.event, WbEvent::TurnEnd { status, .. } if status != TurnStatus::Error));
-    if !ended {
+    if owes_turn(workbench, thread_id)? {
         return workbench.resume(thread_id).await;
     }
     match workbench.kept(thread_id, None)?.first() {

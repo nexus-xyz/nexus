@@ -40,6 +40,52 @@ async fn paid_credits_stop_the_session_until_the_reset() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// Nexus dies after it saved the stop and before the turn ended. The next start does not take the turn up, because the
+/// credits would pay. The reset does, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_crash_while_the_turn_is_stopped_goes_on_at_the_reset() {
+    let s = setup("creditscrash");
+    let (id, resets) = limited(&s, "slow", None).await;
+    wait_for(&s.workbench, &id, |e| {
+        e.iter().any(|e| matches!(e.event, WbEvent::TurnStart { .. }))
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    // The store as it is at that moment, with the stop in it.
+    let died = s.root.join("died.sqlite3");
+    let store = rusqlite::Connection::open(&s.db).expect("store");
+    store
+        .execute("vacuum into ?1", [died.to_string_lossy()])
+        .expect("a copy");
+    s.workbench.shutdown().await;
+    let stop = serde_json::to_string(&waits_until(resets)).expect("the stop");
+    let store = rusqlite::Connection::open(&died).expect("the copy");
+    let saved = "update threads set limit_stop = ?2 where id = ?1";
+    assert_eq!(store.execute(saved, [&id, &stop]).expect("the stop"), 1);
+    drop(store);
+
+    let config = Config {
+        scope: "gw|org".into(),
+        resume_cut_turns: true,
+        shell: nexus_workbench::process::Shell::sh(),
+        transcripts: Some(s.root.join("transcripts")),
+        ..Config::default()
+    };
+    let workbench = Workbench::new(Store::open(&died).expect("store"), s.host.clone(), config).expect("start again");
+    settled(&workbench, &id).await;
+    let events = workbench.events(&id, 0).expect("events");
+    assert_eq!(turn_ends(&events), [TurnStatus::Interrupted]);
+    assert_eq!((said(&events, "resuming"), continues(&events)), (0, 0));
+    assert_eq!(thread(&workbench, &id).limited, waits_until(resets));
+
+    workbench.continue_at_resets(resets + 60_000).await;
+    let events = wait_for(&workbench, &id, |e| turn_ends(e).len() == 2).await;
+    assert_eq!(turn_ends(&events)[1], TurnStatus::Completed);
+    assert_eq!(continues(&events), 1);
+    workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// The person presses: the session goes on with the credits, in that session, until the plan resets. Then it stops at
 /// the next report again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
