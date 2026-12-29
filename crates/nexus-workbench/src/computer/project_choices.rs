@@ -27,7 +27,8 @@ struct Offered {
 
 /// What each project's choice reads from this computer.
 struct Here<'a> {
-    subscriptions: bool,
+    /// The organization lets a plan pay. None: nobody said yet, and the launch asks.
+    subscriptions: Option<bool>,
     native: &'a settings::NativeChoices,
     subsessions: bool,
 }
@@ -58,7 +59,7 @@ impl Api {
                 move || wb.projects()
             }),
             self.execution_choices(None),
-            self.subscriptions_in_time(),
+            self.subscriptions_heard(),
         );
         let (stored, native) = (stored?, native?);
         if !self.workbench().sync_current(backend) {
@@ -129,6 +130,14 @@ fn desktop_offered(local: &[Project], consent: &Snapshot) -> Vec<Offered> {
         .collect()
 }
 
+fn on_plan(native: &settings::NativeChoices, agent: SessionAgent) -> bool {
+    let plan = nexus_client::local_agents::Login::Plan;
+    native
+        .logins
+        .iter()
+        .any(|(known, login)| *known == agent && *login == plan)
+}
+
 /// The phone's choice for `project`, from `prior`, its last session here. None when a phone may not start there: its
 /// launch agent is unknown or missing here, or it has no safe implicit mode.
 fn choice(
@@ -157,8 +166,12 @@ fn choice(
     };
     let via = previous
         .map(|p| p.summary.via)
-        .filter(|v| *v != Via::Subscription || here.subscriptions)
-        .unwrap_or(Via::Nexus);
+        .filter(|v| *v != Via::Subscription || here.subscriptions != Some(false))
+        // Nobody chose to pay for it: the person's plan does, when it is connected.
+        .unwrap_or(match here.subscriptions != Some(false) && on_plan(here.native, agent) {
+            true => Via::Subscription,
+            false => Via::Nexus,
+        });
     let Ok(mode) = start_mode(agent, defaults.mode) else {
         return Ok(None);
     };
@@ -244,16 +257,27 @@ pub(super) fn start_mode(agent: SessionAgent, saved: Option<PermissionMode>) -> 
 
 #[cfg(test)]
 mod tests {
+    use nexus_client::local_agents::Login;
+
     use super::*;
 
     fn phone_choice(defaults: &str, installed: Vec<SessionAgent>) -> Option<(ProjectChoice, Option<PermissionMode>)> {
+        phone_choice_on(defaults, installed, vec![], Some(true))
+    }
+
+    fn phone_choice_on(
+        defaults: &str,
+        installed: Vec<SessionAgent>,
+        logins: Vec<(SessionAgent, Login)>,
+        subscriptions: Option<bool>,
+    ) -> Option<(ProjectChoice, Option<PermissionMode>)> {
         let native = settings::NativeChoices {
             agents: vec![],
-            logins: vec![],
+            logins,
             installed,
         };
         let here = Here {
-            subscriptions: true,
+            subscriptions,
             native: &native,
             subsessions: false,
         };
@@ -270,6 +294,23 @@ mod tests {
             None,
         )
         .expect("project choices")
+    }
+
+    /// The first session of a project from the phone: the connected plan pays, also while nobody said if it may.
+    #[test]
+    fn a_first_phone_session_runs_on_the_connected_plan() {
+        let claude = SessionAgent::Claude;
+        for (login, allowed, pays) in [
+            (Login::Plan, Some(true), "subscription"),
+            (Login::Plan, None, "subscription"),
+            (Login::Plan, Some(false), "nexus"),
+            (Login::SignedOut, Some(true), "nexus"),
+            (Login::ApiKey, Some(true), "nexus"),
+        ] {
+            let choice = phone_choice_on(r#"{"agent":"claude"}"#, vec![claude], vec![(claude, login)], allowed);
+            let (choice, _) = choice.expect("project choice");
+            assert_eq!(choice.settings.via, pays, "{login:?} {allowed:?}");
+        }
     }
 
     #[test]

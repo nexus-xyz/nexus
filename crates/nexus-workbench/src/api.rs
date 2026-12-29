@@ -2056,6 +2056,12 @@ impl Api {
             .unwrap_or(false)
     }
 
+    /// The same, but None when nobody said in time.
+    pub(crate) async fn subscriptions_heard(&self) -> Option<bool> {
+        let check = self.machine.subscriptions_check();
+        tokio::time::timeout(OVERVIEW_ORG_TIMEOUT, check).await.ok()?.ok()
+    }
+
     /// The sessions and the projects, for a caller that needs nothing of the agents.
     pub async fn sessions_overview(&self) -> Result<SessionsOverview> {
         let wb = self.wb.clone();
