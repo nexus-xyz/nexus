@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
-import { confirm, Loaded, One, Row, Section, useSave, useWeb } from '@/features/settings'
+import { confirm, Loaded, One, Row, Section, useSave } from '@/features/settings'
 import { failed, notify } from '@/models/notices'
 import { useScopeEpoch } from '@/models/scope'
 import { call, platform } from '@/services/platform'
@@ -14,18 +14,14 @@ import { allowedText, decidedText, dollars, loginFacts, merchantFacts, stoppedTe
 const NAME = 'Passwords and payment methods'
 const at = (time: string) => new Date(time).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
 
-/** The way to the page. While the service has no vault, to the website's. */
+/** The way to the page. Nothing while the service has no vault. */
 export function VaultRow({ open }: { open(): void }) {
-  const web = useWeb()
   const { data, isPending } = useVault()
   const waits = data?.asks.length
+  if (data === null) return null
   return (
     <Section>
-      {data === null ? (
-        <Row anchor="vault" label={NAME} hint="Nexus never sees a password or a card number." open={() => web.open('/agent?view=vault')} away />
-      ) : (
-        <Row anchor="vault" label={NAME} hint={waits ? `${waits === 1 ? '1 request waits' : `${waits} requests wait`} for your answer.` : 'Nexus never sees a password or a card number.'} open={isPending ? undefined : open} />
-      )}
+      <Row anchor="vault" label={NAME} hint={waits ? `${waits === 1 ? '1 request waits' : `${waits} requests wait`} for your answer.` : 'Nexus never sees a password or a card number.'} open={isPending ? undefined : open} />
     </Section>
   )
 }
@@ -33,13 +29,12 @@ export function VaultRow({ open }: { open(): void }) {
 /** Which logins Nexus may use, what it asks for, and its card (GPUI: assistant_views/vault.rs). No secret comes here. */
 export function VaultPage({ back }: { back(): void }) {
   const query = useVault()
-  const web = useWeb()
   const [log, setLog] = useState(false)
   if (log) return <Uses back={() => setLog(false)} />
   return (
     <One from="Permissions" back={back} title={NAME} hint="Nexus never sees a password or a card number.">
       <Loaded query={query} what="your passwords and payment methods" rows={4}>
-        {(view) => (view ? <Vault view={view} openLog={() => setLog(true)} /> : <Section><Row label="No password manager or card is linked" open={() => web.open('/agent?view=vault')} away /></Section>)}
+        {(view) => (view ? <Vault view={view} openLog={() => setLog(true)} /> : <Section><Row label="No password manager or card is linked" /></Section>)}
       </Loaded>
     </One>
   )

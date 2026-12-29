@@ -11,7 +11,7 @@
 //! When the Gateway refuses a sentence, the system voice (`speaker.rs`) says the rest of the answer. A 503 (no
 //! ElevenLabs key) or a 402 (the voice minutes are used up) keeps the system voice for the rest of the call.
 //!
-//! The pane polls [`Speaker::speaking`] on the main thread: each poll also moves the sentences on, so nothing here needs
+//! The call polls [`Speaker::speaking`] on the main thread: each poll also moves the sentences on, so nothing here needs
 //! a task of its own. The fetches run on the Gateway's runtime; dropping one cancels it.
 
 use nexus_task::SpawnBoxed;
@@ -317,6 +317,8 @@ struct Run {
     open: bool,
     /// The Gateway refused for the call (503, 402): the system voice says every answer.
     system_only: bool,
+    /// The Gateway said the voice minutes are used up (402): the call ends.
+    used_up: bool,
     /// The Gateway refused this answer: the system voice says the rest.
     fallen: bool,
     /// Sentences not fetched yet.
@@ -345,6 +347,7 @@ impl Run {
             active: false,
             open: false,
             system_only: false,
+            used_up: false,
             fallen: false,
             queue: VecDeque::new(),
             fetching: VecDeque::new(),
@@ -418,6 +421,9 @@ impl Run {
         );
         if refusal.for_the_call() {
             self.system_only = true;
+        }
+        if refusal == Refusal::UsedUp {
+            self.used_up = true;
         }
         self.fallen = true;
         // `text` comes before anything the system voice already waits to say.
@@ -552,6 +558,7 @@ impl Speaker for GatewayVoice {
         let run = run.get_mut();
         *run = Run {
             system_only: run.system_only,
+            used_up: run.used_up,
             ..Run::new(std::mem::replace(&mut run.system, Box::new(Silent)))
         };
         run.fallen = run.system_only;
@@ -589,6 +596,10 @@ impl Speaker for GatewayVoice {
 
     fn progress(&self) -> Progress {
         self.run.borrow_mut().progress()
+    }
+
+    fn used_up(&self) -> bool {
+        self.run.borrow().used_up
     }
 }
 

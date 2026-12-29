@@ -557,7 +557,7 @@ export default {
       await sheet.getByRole('button', { name: 'Editor: what Platform can do' }).waitFor()
       // Someone outside only reads, at the version that shows when it is held there.
       await add('jo@partner.test')
-      await see(page, 'Outside Acme')
+      await see(page, /^External/)
       await sheet.getByRole('switch', { name: 'Always show the latest version' }).click()
       await see(page, 'Viewers see version 4. Editors always see the latest.')
       await again()

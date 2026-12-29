@@ -22,7 +22,7 @@ updates:
         applies-to: security-updates
         patterns: ["*"]
 
-  # The Cargo workspace at the root (apps/desktop, apps/cli, crates/*). vendor/ is excluded from the workspace.
+  # The Cargo workspace at the root (apps/cli, crates/*). vendor/ is excluded from the workspace.
   - package-ecosystem: cargo
     directory: /
     schedule:

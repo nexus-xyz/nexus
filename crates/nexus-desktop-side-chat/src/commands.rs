@@ -135,6 +135,10 @@ impl SideChat {
     /// order they were sent, one after the other. `queued`: while the turn runs, the message waits for it to end (a
     /// Queued chip) instead of joining it.
     pub fn send(&mut self, queued: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // In a voice call, typed words go into the call, which sends them back through here (`voice.rs`).
+        if self.send_into_call(window, cx) {
+            return;
+        }
         if !self.can_compose() || self.request.is_some() || self.secret_id.is_some() {
             return;
         }

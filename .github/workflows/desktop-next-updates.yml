@@ -16,6 +16,7 @@ on:
       - apps/desktop-next/scripts/trial/**
       - apps/desktop-next/src/main/updates.ts
       - apps/desktop-next/src/main/updateSource.ts
+      - apps/desktop-next/src/renderer/src/features/updates/**
       - apps/desktop-next/src/main/quit.ts
       - apps/desktop-next/src/host/engineProgram.ts
       - apps/desktop-next/package-lock.json

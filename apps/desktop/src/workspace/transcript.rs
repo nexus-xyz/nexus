@@ -759,6 +759,10 @@ impl Workspace {
                             .child(actions(confirming).children(prompt_actions).child(copy)),
                     ),
                 }
+                // A question said in a voice call carries "Spoken" (`session_voice.rs`).
+                .when(nexus_desktop_ui::spoken::was_spoken(&entry.text), |column| {
+                    column.child(nexus_desktop_ui::spoken::spoken_label(palette))
+                })
                 .children(confirm)
                 .children(earlier_note.map(|note| div().w_full().pt(px(6.)).child(note)))
                 .into_any_element()

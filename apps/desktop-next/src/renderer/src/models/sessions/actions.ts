@@ -201,7 +201,7 @@ export async function startFrom(session: string, start: RelatedStart): Promise<s
     else takeRow(known.server, row)
     return row.id
   } catch (error) {
-    if (start.kind === 'sideChat' && saidOlder(error)) void sayNoSideChat(session)
+    if (start.kind === 'sideChat' && saidOlder(error)) sayNoSideChat()
     else failed("Couldn't start from this session")(error)
     return undefined
   }

@@ -19,6 +19,17 @@ const sendUntil = async (page: Page, then: Locator) => {
   await then.waitFor()
 }
 const card = (page: Page) => page.getByRole('region', { name: 'Connect Claude' })
+/** The browser's tab was closed: the person ends the wait, and can sign in again at once. */
+const cancelsAndSignsInAgain = async (page: Page) => {
+  const again = page.getByRole('button', { name: 'Sign in again' })
+  const cancel = page.getByRole('button', { name: 'Cancel', exact: true })
+  await again.click()
+  await cancel.click()
+  await cancel.waitFor({ state: 'detached' })
+  assert.equal(await page.getByText("Couldn't sign in").count(), 0)
+  await again.click()
+  await cancel.waitFor()
+}
 const account = (page: Page, name: RegExp) => page.getByRole('tab', { name })
 /** What the host says from the start. */
 const given = async (page: Page, view: object) => {
@@ -166,6 +177,16 @@ export default {
       await page.getByRole('button', { name: 'Sign in again' }).waitFor()
       assert.equal(await page.locator('[data-bottom-bar]').getByRole('textbox').count(), 0)
       assert.equal(await page.getByRole('button', { name: 'Show the terminal' }).count(), 0)
+    },
+  },
+  personOnlySigningIn: {
+    world: 'cloud-person-only',
+    path: '/session/cs_docs',
+    run: async (page) => {
+      await page.getByText('It is now four steps.').waitFor()
+      await page.locator('[data-bottom-bar]').getByRole('textbox').fill('Go on')
+      await page.keyboard.press('Enter')
+      await cancelsAndSignsInAgain(page)
     },
   },
   // The organization has machines of its own: the plan is not offered there, and the person reads why.
@@ -412,6 +433,14 @@ export default {
     run: async (page) => {
       await given(page, { offers: { claude: undefined, codex: undefined }, signInAgain: true })
       await page.getByText('Sign in to Nexus again').waitFor()
+    },
+  },
+  signingInAgain: {
+    world: 'cloud-plan',
+    path: '/settings?section=agents',
+    run: async (page) => {
+      await given(page, { offers: { claude: undefined, codex: undefined }, signInAgain: true })
+      await cancelsAndSignsInAgain(page)
     },
   },
   // An Enter before the page knows who pays: nothing starts before the person read it. The next one does.

@@ -128,7 +128,9 @@ function line(field: string, text: string | undefined, max: number) {
   if ([...text.trim()].length > max) throw invalid(`${field} is longer than ${max} characters`)
   if (/\p{Cc}/u.test(text.trim())) throw invalid(`${field} must be one line of plain text`)
 }
-const published = (world: World) => part(world, 'published', (): { handle: string; slug: string; kind: string }[] => [])
+interface Server { name: string; transport: string; command?: string; args?: string[]; url?: string; env?: string[] }
+interface Item { handle: string; slug: string; kind: string; title: string; visibility: string; version: number; installs: number }
+const published = (world: World) => part(world, 'published', (): Item[] => [])
 
 export default {
   'GET /v1/skills': ({ world }) => ({ skills: skills(world).map(summary) }),
@@ -216,30 +218,41 @@ export default {
   'GET /v1/profile/items': ({ world }) => ({ items: published(world) }),
   'POST /v1/profile/items': ({ world, body }) => {
     only(body, ['slug', 'kind', 'title', 'summary', 'visibility', 'manifest', 'from'])
-    const { slug, kind, title, summary: text, visibility = 'public', manifest } = body as { slug?: string; kind?: string; title?: string; summary?: string; visibility?: string; manifest?: { skills?: { id: string; version: number }[]; mcpServers?: { name: string; transport: string; command?: string; args?: string[]; url?: string; env?: string[] }[] } }
+    const { slug, kind, title, summary: text, visibility = 'public', manifest } = body as { slug?: string; kind?: string; title?: string; summary?: string; visibility?: string; manifest?: { skills?: { id: string; version: number }[]; mcpServers?: Server[]; server?: Server; homepage?: string; repository?: string } }
     if (!['bot', 'setup', 'theme', 'mcp'].includes(kind ?? '')) throw invalid('kind is "bot", "setup", "theme" or "mcp"')
     if (!slug || slug.length > 48 || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug)) throw invalid('slug is lower-case letters, digits and single hyphens, at most 48 characters')
     if (RESERVED.includes(slug)) throw new Refused(400, 'catalog_slug_reserved', `${slug} is kept for Nexus's own pages`)
     line('title', title, 80)
     line('summary', text, 200)
     if (!['public', 'unlisted'].includes(visibility)) throw invalid('visibility is "public" or "unlisted"')
-    if (!manifest?.skills?.length && !manifest?.mcpServers?.length) throw invalid('a setup has at least one skill, MCP server or rule')
-    for (const server of manifest.mcpServers ?? []) {
+    if (kind === 'mcp') {
+      only(manifest, ['server', 'description', 'homepage', 'repository'])
+      if (!manifest?.server || !(manifest.homepage || manifest.repository)) throw invalid('an MCP server has a server, and a homepage or a repository')
+    } else if (!manifest?.skills?.length && !manifest?.mcpServers?.length) throw invalid('a setup has at least one skill, MCP server or rule')
+    for (const server of manifest!.server ? [manifest!.server] : manifest!.mcpServers ?? []) {
       only(server, ['name', 'transport', 'command', 'args', 'url', 'env'])
       if (!/^[a-z0-9._-]{1,64}$/.test(server.name)) throw invalid("an MCP server's name must be a lower-case name")
       if (server.transport === 'stdio' ? !server.command || server.url : !server.url?.startsWith('https://') || server.command) throw invalid('a stdio MCP server has a command, an http one a url, never both')
       if (!server.env?.every((one) => (server.transport === 'stdio' ? /^[A-Z0-9_]+$/ : /^[\w-]+$/).test(one))) throw invalid('env names a variable, never a value')
     }
-    const texts = (manifest.skills ?? []).map(({ id, version }) => {
+    const texts = (manifest!.skills ?? []).map(({ id, version }) => {
       const file = found(world, id).files[version - 1]
       if (!file) throw new Refused(400, 'catalog_skill_not_found', `no skill ${id} at version ${version} of yours`)
       return file
     })
-    if ([title!, text!, ...texts, JSON.stringify(manifest.mcpServers ?? [])].some((one) => SECRET.test(one))) throw new Refused(400, 'catalog_item_secret', 'manifest.skills[0].content (line 6) looks like it holds a secret value. Published items are public: remove it, and name the variable in env instead, so each person enters their own value')
+    if ([title!, text!, ...texts, JSON.stringify(manifest)].some((one) => SECRET.test(one))) throw new Refused(400, 'catalog_item_secret', 'manifest.skills[0].content (line 6) looks like it holds a secret value. Published items are public: remove it, and name the variable in env instead, so each person enters their own value')
     const all = published(world)
     if (all.some((i) => i.slug === slug)) throw new Refused(409, 'duplicate', 'You already published something with this name.')
-    all.push({ handle: 'sam', slug, kind: kind! })
-    return { handle: 'sam', slug, kind }
+    const item = { handle: 'sam', slug, kind: kind!, title: title!, visibility, version: 1, installs: 0 }
+    all.push(item)
+    return item
+  },
+  'PATCH /v1/profile/items/:slug': ({ world, params, body }) => {
+    only(body, ['title', 'summary', 'visibility', 'manifest'])
+    const item = published(world).find((one) => one.slug === params.slug)
+    if (!item) throw new Refused(404, 'not_found', 'Nothing of yours is there.')
+    const { title, visibility } = body as Partial<Item>
+    return Object.assign(item, title && { title }, visibility && { visibility }, { version: item.version + 1 })
   },
   'GET /v1/showcase': () => ({ week: '2026-52', items: [PICK] }),
   // What the person installed from the catalog: nothing, in the worlds here.
