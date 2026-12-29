@@ -173,7 +173,16 @@ fn failure(error: &Error) -> Failure {
     match error {
         Error::Core(error) if error.code.as_deref() == Some("not_configured") => Failure::Off,
         Error::Core(error) if matches!(error.status, 401 | 403 | 404) => Failure::Refused,
-        Error::Core(error) if matches!(error.status, 400 | 413) => Failure::NotTaken,
+        // Only what is wrong with one file: any other refusal is not about it, so the round stops.
+        Error::Core(error)
+            if matches!(error.status, 400 | 413)
+                && matches!(
+                    error.code.as_deref(),
+                    Some("invalid_path" | "invalid_content_type" | "file_too_large")
+                ) =>
+        {
+            Failure::NotTaken
+        }
         other => Failure::Retry(other.to_string()),
     }
 }
@@ -541,18 +550,18 @@ mod tests {
     /// The first file by name cannot go: Gateway does not take its name, or it cannot be read.
     #[tokio::test]
     async fn a_file_that_cannot_go_does_not_stop_the_others() {
-        let core = |status| {
+        let core = |status, code: &str| {
             failure(&Error::Core(Box::new(nexus_client::CoreError {
                 status,
                 message: "said".into(),
-                code: Some("invalid_path".into()),
+                code: Some(code.into()),
                 interval: None,
                 details: None,
             })))
         };
         let gone = file_error(std::io::ErrorKind::PermissionDenied.into());
         // What Gateway did not take is not asked again until it changes. One that cannot be read is tried each time.
-        for (name, why, tries) in [("not-taken", core(400), 1), ("unread", gone, 2)] {
+        for (name, why, tries) in [("not-taken", core(400, "invalid_path"), 1), ("unread", gone, 2)] {
             let dir = scratch(name);
             let root = dir.join("outputs");
             let fake = Fake::default();
@@ -572,7 +581,10 @@ mod tests {
             assert_eq!(fake.bad.lock().expect("bad")[&bad].1, tries + 1, "{name}");
             let _ = std::fs::remove_dir_all(&dir);
         }
-        assert!(matches!(core(503), Failure::Retry(_)), "Nexus is away: the round stops");
+        assert_eq!(core(413, "file_too_large"), Failure::NotTaken);
+        for stops in [core(503, "unavailable"), core(400, "invalid_request")] {
+            assert!(matches!(stops, Failure::Retry(_)), "not about one file: {stops:?}");
+        }
     }
 
     #[tokio::test]
