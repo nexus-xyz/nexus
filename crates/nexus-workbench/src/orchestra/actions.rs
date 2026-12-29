@@ -55,7 +55,7 @@ pub(crate) fn find_definition() -> Value {
     json!({
         "name": FIND,
         "title": "Find a Nexus app action",
-        "description": "Finds the Nexus app actions available to this session. Returns each id, summary, and args schema.",
+        "description": "Finds the Nexus app actions available to this session. Returns each id, summary, class (state or window), and args schema.",
         "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}, "additionalProperties": false},
         "annotations": {"readOnlyHint": true, "openWorldHint": false},
     })

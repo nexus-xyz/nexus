@@ -27,7 +27,7 @@ function fakeBase(origin: string): string {
 }
 
 /** What the site or the fake answers. The installed app's own calls are not here: ask `has.desktop` first. */
-type Own = { [M in Method as M extends `app.${'desktop' | 'web'}.${string}` ? never : M extends `${'app' | 'auth' | 'code' | 'host' | 'local' | 'plans' | 'project' | 'remote'}.${string}` ? M : never]: (params: Api[M]['params']) => Promise<Api[M]['result']> | Api[M]['result'] }
+type Own = { [M in Method as M extends `app.${'desktop' | 'web'}.${string}` ? never : M extends `${'app' | 'auth' | 'code' | 'host' | 'local' | 'plans' | 'project' | 'remote' | 'secrets'}.${string}` ? M : never]: (params: Api[M]['params']) => Promise<Api[M]['result']> | Api[M]['result'] }
 const remote = async () => {
   const { remoteNowhere, remoteSample } = await import('./remoteSample')
   return FAKE ? remoteSample : remoteNowhere
@@ -172,6 +172,9 @@ export function browserPlatform(): Platform {
     'local.startRequests': async ({ session }) => (await import('./startSample')).requestsSample(session),
     'local.answerStart': async ({ session, request }) => (await import('./startSample')).answerSample(session, request),
     'local.shareMemory': async ({ project, sharing }) => (await import('./folderSample')).shareSample(project, sharing),
+    // A browser asks no engine for its secrets: only the fake has some, for its pictures.
+    'secrets.active': async (params) => (await import('./secretsSample')).activeSample(params),
+    'secrets.revoke': async (params) => (await import('./secretsSample')).revokeSample(params),
     // A browser has no engine on this computer: only the fake has Remote control, for its pictures.
     'remote.view': async () => (await remote())['remote.view'](),
     'remote.set': async (params) => (await remote())['remote.set'](params),
@@ -180,6 +183,9 @@ export function browserPlatform(): Platform {
     'remote.controller': async (params) => (await remote())['remote.controller'](params),
     'remote.dismiss': async (params) => (await remote())['remote.dismiss'](params),
     'remote.requestApproval': async () => (await remote())['remote.requestApproval'](),
+    'remote.confirmApprover': async (params) => (await remote())['remote.confirmApprover'](params),
+    'remote.trustGateway': async () => (await remote())['remote.trustGateway'](),
+    'remote.approveDevice': async (params) => (await remote())['remote.approveDevice'](params),
     'remote.controlledFrom': async (params) => (await remote())['remote.controlledFrom'](params),
     // The website's own pages do these, in this tab. The page is gone before there is an answer.
     'auth.signIn': () => (site ? leave(signInPath()) : without ? fakeSignIn() : signedInElsewhere()),

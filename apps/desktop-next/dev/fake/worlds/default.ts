@@ -47,6 +47,18 @@ export default {
       { id: 'pr_api', name: 'api', org: 'org_acme' },
     ],
     start: start(['pr_app', 'pr_api']),
+    // What "@" finds at home, before a session in the project.
+    projectFolders: {
+      pr_app: {
+        files: {
+          'README.md': { text: '# website\n' },
+          'src/auth/login.ts': { text: 'export async function login() {}\n' },
+          'src/auth/session.ts': { text: 'export const session = {}\n' },
+          'src/routes/index.ts': { text: 'export default []\n' },
+          'notes/todo.md': { text: 'Fix the redirect\n', git: 'untracked' },
+        },
+      },
+    },
     sessions: [
       session(
         'cs_login',

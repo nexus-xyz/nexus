@@ -69,6 +69,23 @@ export default {
       await page.frameLocator('iframe').getByText('out of reach: true').waitFor()
     },
   },
+  // A link names one that no list has.
+  'library-linked': {
+    path: '/library?open=art_9',
+    run: async (page) => {
+      await page.getByRole('heading', { name: 'Press kit' }).first().waitFor()
+      await page.frameLocator('iframe').getByText('out of reach: true').waitFor()
+    },
+  },
+  // A link to a share of your own page opens the page, with Share.
+  'library-linked-own': {
+    path: '/library?open=art_3',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Share', exact: true }).waitFor()
+      await page.frameLocator('iframe').getByText('out of reach: true').waitFor()
+    },
+  },
+  'library-linked-gone': { ...open('/library?open=art_gone', "This artifact isn't here"), refused: '404' },
   'library-chat': open('/library?open=art_2', 'welcome email'),
   'library-share': {
     path: '/library?tab=yours',

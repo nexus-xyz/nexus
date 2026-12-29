@@ -5,7 +5,7 @@ import { Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { useCopy, usePlaceChoice, localStart } from '@/models/copies'
 import { ArtBehind, BackgroundButton } from '@/features/backgrounds'
-import { Chip, Composer, filesOf, OpensDown, OWN_NO_FILES, sendBox, useFiles } from '@/features/composer'
+import { Chip, Composer, filesOf, OpensDown, ownerAndName, OWN_NO_FILES, type ProjectFiles, sendBox, useFiles } from '@/features/composer'
 import { ProjectChips } from '@/features/ide'
 import { Gauge, LowPlan, type Paying } from '@/features/gauge'
 import { LocalBanner, MissesInstalled } from '@/features/local-banner'
@@ -212,6 +212,10 @@ export function Home({ project: asked }: { project?: string }) {
   const cannot = own && attached ? OWN_NO_FILES : plans && (chosen.base || chosen.review) ? NO_BRANCH : attached && plans && !planTakesFiles() ? `${NO_FILES} ${takesFiles() && keyed ? 'Remove them, or pick Nexus next to the model.' : 'Remove them to send.'}` : attached && byPlan && ownMachine(start.data) && !takesFiles() ? "A new cloud session can't take files yet. Remove them to send." : undefined
   /** Its first message goes to the cloud, wherever the project is. */
   const toCloud = !askCopy && !own && (inCloud || !!repo || (start.data ? start.data.start.where.value.kind !== 'local' : project?.server === 'cloud'))
+  /** The project's folder on this computer, whose files "@" finds before the session: a cloud project's is its copy here. */
+  const copyHere = group?.server === 'cloud' ? (target.folder ?? folders.find(({ id }) => id === copy) ?? folders[0]) : group?.server === 'local' ? group : undefined
+  // Only clones of the repositories count: a cloud session has those alone.
+  const projectFiles: ProjectFiles | undefined = local && group && !repo ? { project: copyHere?.id, repositories: group.server === 'cloud' || toCloud ? ownerAndName(group.repositories) : [], cloud: toCloud } : undefined
   const { personal } = useAccess()
   const why = askCopy ? 'Choose a folder for this project.' : dead ? broken : cut ? (notYet ? "You can't start cloud sessions here yet." : "Nexus's cloud can't be reached.") : nowhere ? 'Sign in to start a session with no project.' : waits ? 'Your message goes as soon as your projects have loaded.' : unsure ? 'Your projects are still loading.' : start.error ? startWords(start.error, project?.server ?? 'cloud') : cannot
   /** The reason that nothing else under the box says. */
@@ -328,7 +332,7 @@ export function Home({ project: asked }: { project?: string }) {
           <h1 className="mt-2 mb-5 text-center text-lg text-foreground">What should we build?</h1>
           </div>
           <OpensDown>
-          <Composer draft="home" cloud={toCloud && !cannot} blocked={askCopy || cut || nowhere || unsure || waits || dead || !!start.error || !!cannot} why={why} quiet onBlocked={() => (unsure && !dead && !cut ? setEarly({ project: (picked ?? awaited)?.id, words: readDraft('home'), saw: tray }) : steps.current?.querySelectorAll('[data-step]').forEach(draw))} placeholder={PLACEHOLDER} onSend={send} where={
+          <Composer draft="home" cloud={toCloud && !cannot} projectFiles={projectFiles} blocked={askCopy || cut || nowhere || unsure || waits || dead || !!start.error || !!cannot} why={why} quiet onBlocked={() => (unsure && !dead && !cut ? setEarly({ project: (picked ?? awaited)?.id, words: readDraft('home'), saw: tray }) : steps.current?.querySelectorAll('[data-step]').forEach(draw))} placeholder={PLACEHOLDER} onSend={send} where={
             <>
               <ProjectChip project={group ?? awaited} unnamed={unnamed} projects={visible.filter(({ id }) => id !== workspace)} onPick={pick} onRepo={pickRepo} goes={repoGoes(signedIn, notYet, local)} repo={repo} />
               {none && !awaited && !unnamed && (local || notAllowed) && (signedIn || without) && <NoProjectPlace place={inCloud || notAllowed ? 'cloud' : 'here'} without={without} onPick={(place) => (setRefused(undefined), setChosen({}), setReached((without || notYet) && place === 'cloud'), !without && !(notYet && place === 'cloud') && usePicked.setState({ cloud: place === 'cloud' }))} />}
