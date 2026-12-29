@@ -6758,7 +6758,7 @@ impl Workbench {
         // resumes the session's conversation, but is still a new session to name.
         let titler = titler::Titler::of(self, &record, resumed);
         let to_name = match &first {
-            Say::User { text, .. } => Some(text.clone()),
+            Say::User { text, .. } | Say::Steer { text, .. } => Some(text.clone()),
             _ => None,
         };
         let protocol = match titler {
