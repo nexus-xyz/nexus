@@ -84,7 +84,7 @@ describe('a colour theme', () => {
   })
 })
 
-const person: AuthState = { status: 'signed-in', account: { gateway: 'https://gw', user: 'ana', org: 'acme', orgName: null, userName: null, email: null, avatar: null } }
+const person: AuthState = { status: 'signed-in', account: { gateway: 'https://gw', user: 'ana', org: 'acme', orgName: null, userName: null, email: null } }
 
 /** A window: its own modules over the one storage. `wears` loads what puts the chosen colours on its page. */
 async function open(wears: boolean) {
