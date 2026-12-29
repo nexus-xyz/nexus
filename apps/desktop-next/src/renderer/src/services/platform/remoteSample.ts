@@ -1,8 +1,9 @@
 import type { RemoteApi, RemoteView } from '@shared/contract'
 
 // Remote control on the fake.
-// `?remote=ask` starts it as a computer whose person was not asked yet, `?remote=pending` as one that waits for an
-// approval, `?remote=on` as one that is on with a phone. Without it the person said "Not now".
+// Off, as on a new computer. `?remote=phone` has a phone that asks to turn it on, `?remote=pending` is a computer that
+// waits for an approval, `?remote=on` is on with a phone, and
+// `?remote=older` was turned on before servers kept sessions.
 
 type Own = { [M in keyof RemoteApi]: (params: RemoteApi[M]['params']) => Promise<RemoteApi[M]['result']> }
 
@@ -10,16 +11,15 @@ const PHONE = 'dev_iphone'
 
 function start(): RemoteView {
   const wanted = typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('remote')
-  const on = wanted === 'on'
+  const on = wanted === 'on' || wanted === 'older'
   return {
     device: { state: wanted === 'pending' ? 'pending' : 'trusted', code: 'S6324WBKGOCM3TNW', trust: 'approvals' },
     control: wanted === 'pending' ? { available: false, enabled: false, reason: 'Approve this computer on one of your trusted devices first.' } : {
       available: true,
       enabled: on,
       endToEnd: false,
-      // Answered, so the question does not cover the other features' pictures: `?remote=ask` has it unanswered.
-      ...(wanted !== 'ask' && { consent: on }),
-      ...(on && { consent: true, link: { state: 'ready', phones: 1, relay: true, direct: false }, controllers: [{ deviceId: PHONE, allowed: true, lastUsed: Date.now() - 4 * 60_000 }] }),
+      ...(wanted === 'phone' && { turnOnAsks: [{ deviceId: PHONE, name: 'iPhone', askedAt: Date.now() }] }),
+      ...(on && { consent: wanted === 'on' ? true : undefined, link: { state: 'ready', phones: 1, relay: true, direct: false }, controllers: [{ deviceId: PHONE, allowed: true, lastUsed: Date.now() - 4 * 60_000 }] }),
     },
     freshSignIn: true,
     names: { [PHONE]: 'iPhone' },
@@ -33,7 +33,7 @@ const change = (control: Partial<NonNullable<RemoteView['control']>>) => (view =
 export const remoteSample: Own = {
   'remote.view': async () => now(),
   'remote.set': async ({ enabled }) => change({ enabled, link: enabled ? { state: 'ready', phones: 0, relay: true, direct: false } : { state: 'off' } }),
-  'remote.answer': async ({ accept }) => change({ consent: accept, enabled: accept, ...(accept && { link: { state: 'ready', phones: 0, relay: true, direct: false } }) }),
+  'remote.answer': async ({ accept }) => change({ consent: accept, enabled: accept, ...(accept && { turnOnAsks: [], link: { state: 'ready', phones: 0, relay: true, direct: false } }) }),
   'remote.sameNetwork': async ({ on }) => change({ sameNetwork: on }),
   'remote.controller': async ({ deviceId, answer }) => {
     const asks = (now().control?.asks ?? []).filter((ask) => ask.deviceId !== deviceId)
