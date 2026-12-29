@@ -134,8 +134,8 @@ function Fields({ start, id, projects, close }: { start: Draft; id: string; proj
           </Button>
           <Collapse open={more} className="flex flex-col gap-5 p-px pt-3">
             <Check label="New worktree for each run" on={draft.worktree} onPick={(worktree) => set({ worktree })} />
-            {draft.worktree && draft.repo !== '' && (
-              <FieldLabel label="Repository" hint="The folder in this project that each worktree comes from.">
+            {draft.worktree && (
+              <FieldLabel label="Repository" hint="Only for a project that holds several repositories: the folder of the one to use.">
                 <Input value={draft.repo} onChange={(e) => set({ repo: e.target.value })} />
               </FieldLabel>
             )}

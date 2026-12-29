@@ -99,6 +99,7 @@ export default {
       await dialog(page).getByText('with nobody watching', { exact: false }).waitFor()
       await dialog(page).getByRole('radio', { name: 'Every' }).click()
       await dialog(page).getByRole('button', { name: 'More options' }).click()
+      await dialog(page).getByRole('textbox', { name: /^Repository/ }).fill('packages/web')
       await dialog(page).getByRole('textbox', { name: 'Maximum runs per day' }).fill('90')
       await dialog(page).getByRole('button', { name: 'Save' }).click()
       await dialog(page).getByText('must be from 1 to 48', { exact: false }).waitFor()
