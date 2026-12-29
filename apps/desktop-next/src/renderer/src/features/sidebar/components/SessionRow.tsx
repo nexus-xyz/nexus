@@ -16,6 +16,11 @@ import { onScreen, selectTo, toggle, useSelect } from '../select'
 import { asksYou, isNews } from '../rows'
 import { DropMark } from './DropMark'
 
+/** The mark's lane while the menu shows: up to 6 px short of its button (24 px, 4 px from the end, less the row's 8). */
+const ROOM = 'group-focus-within/session:w-6.5 group-hover/session:w-6.5 group-has-data-[state=open]/session:w-6.5'
+/** The same with the button that brings the row back beside it. */
+const ROOM_TWO = 'group-focus-within/session:w-13 group-hover/session:w-13 group-has-data-[state=open]/session:w-13'
+
 const SessionPeek = part(() => import('./SessionPeek').then((m) => m.SessionPeek))
 
 /** Lets go of the session that is read because the pointer is on its row. */
@@ -67,6 +72,8 @@ export const SessionRow = memo(function SessionRow({ row, indent, plain, letter,
   const onCloud = known?.where.kind === 'cloud' && known.kind !== 'chat' && mark === 'idle'
   // With nothing to say at its end, the pin stands there.
   const pinRests = pinned && mark === 'idle' && !onCloud && !news
+  // Nothing at its end: no mark, and no chevron of subsessions, which stands where the mark is.
+  const quiet = mark === 'idle' && !pinRests && !onCloud && !news && !family.children
   const wakes = Date.parse(known?.listing?.snoozedUntil ?? '')
   const pulls = known?.details?.pullRequests?.length ?? (known?.details?.pullRequest ? 1 : 0)
   const trouble = useWatches((s) => (pulls > 0 ? troubleOf(s[id]) : ''))
@@ -120,9 +127,12 @@ export const SessionRow = memo(function SessionRow({ row, indent, plain, letter,
               {letter && <span aria-hidden className="flex size-4 shrink-0 items-center justify-center rounded-xs bg-selected text-[10px] leading-none font-semibold text-secondary">{letter}</span>}
               {family.children > 0 && folded && <span aria-hidden className="shrink-0 text-xs text-faint tabular-nums">{family.children}</span>}
               {family.children > 0 && <span className="w-4 shrink-0" />}
-              {/* The button of the row's menu takes its place while the pointer or the focus is on the row. */}
-              <span title={news ? state : undefined} className={cn('flex shrink-0', aside && !selecting && 'group-focus-within/session:min-w-8.5 group-hover/session:min-w-8.5', !selecting && !begins && 'group-focus-within/session:invisible group-hover/session:invisible group-has-data-[state=open]/session:invisible')}>
-                {pinRests ? <Icon icon={Pin} size={12} className="-mr-px -ml-px text-faint" /> : onCloud ? <CloudMark session={id} /> : <StatusMark mark={news && state !== 'Limited' ? 'unread' : mark} />}
+              {/* The lane of its mark. It pays back the gap before it: with nothing to show it takes no room, and the icons reach the
+                  row's end. While the pointer or the focus is on the row it widens to the menu's buttons, and the icons move aside. */}
+              <span title={news ? state : undefined} className={cn('-ml-1.5 flex h-4 shrink-0 items-center justify-end make-room', quiet ? 'w-0' : 'w-4', !selecting && !begins && (aside ? ROOM_TWO : ROOM))}>
+                <span className={cn('flex', !selecting && !begins && 'transition-state group-focus-within/session:opacity-0 group-hover/session:opacity-0 group-has-data-[state=open]/session:opacity-0')}>
+                  {pinRests ? <Icon icon={Pin} size={12} className="-mr-px -ml-px text-faint" /> : onCloud ? <CloudMark session={id} /> : <StatusMark mark={news && state !== 'Limited' ? 'unread' : mark} />}
+                </span>
               </span>
             </>
           }
