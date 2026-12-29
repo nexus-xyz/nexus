@@ -180,6 +180,7 @@ export class Pane {
       case 'failed':
         brokeDown(new Error('PDF frame stopped'), { caught: true })
         return this.life.died()
+      case 'stumbled': return brokeDown(new Error('PDF frame stumbled'), { caught: true })
       case 'pong': return this.life.pong()
       case 'link': return this.view.link(data.url)
       case 'notice': return notify(data.title, { tone: data.tone })

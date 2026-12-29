@@ -52,7 +52,7 @@ export type ToReader = Open | { kind: 'theme'; look: Look } | { kind: 'quote'; q
 type Method = Exclude<Extract<AppMethod, `app.pdf.${string}` | 'app.saveFile'>, 'app.pdf.picture'>
 export type Request = { kind: 'call'; id: number; method: Method; params: Record<string, unknown> }
   | { kind: 'block'; id: number; offset: number }
-export type ToPane = Request | { kind: 'drawn' | 'failed' | 'openOutside' | 'pong' }
+export type ToPane = Request | { kind: 'drawn' | 'failed' | 'stumbled' | 'openOutside' | 'pong' }
   | { kind: 'link'; url: string } | { kind: 'ask'; words: string }
   | { kind: 'notice'; title: string; tone: 'neutral' | 'error' | 'success' }
   | { kind: 'key'; event: Input }
@@ -106,7 +106,7 @@ export function accepts(method: unknown, p: Record<string, unknown>): method is 
 export function fromReader(v: unknown, source: Pick<PdfHead, 'size' | 'width'>): v is ToPane {
   if (!object(v)) return false
   switch (v.kind) {
-    case 'failed': case 'drawn': case 'pong': case 'openOutside': return Object.keys(v).length === 1
+    case 'failed': case 'stumbled': case 'drawn': case 'pong': case 'openOutside': return Object.keys(v).length === 1
     case 'block': return Object.keys(v).length === 3 && positive(v.id) && positive(v.offset) && v.offset < source.size && v.offset % source.width === 0
     case 'call': return Object.keys(v).length === 4 && positive(v.id) && object(v.params) && accepts(v.method, v.params)
     case 'link': return webLink(v.url)

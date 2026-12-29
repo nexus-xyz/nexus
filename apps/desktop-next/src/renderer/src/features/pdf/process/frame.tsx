@@ -24,7 +24,8 @@ export function start(port: MessagePort, open: Open) {
   const source = { ...open.source, block: bridge.block }
   let currentLive: Live | undefined
   const session: FrameSession = { onLive: live => { currentLive = live }, visit: open.visit, password: open.password, link: url => send({ kind: 'link', url }) }
-  const root = createRoot(document.getElementById('root')!)
+  // Only a reader that is no longer drawn starts again. pdf.js rejects each draw that it gives up, and goes on.
+  const root = createRoot(document.getElementById('root')!, { onUncaughtError: () => send({ kind: 'failed' }) })
   const ask = (words: string) => send({ kind: 'ask', words })
   const outside = () => send({ kind: 'openOutside' })
   const render = (quote = open.quote) => root.render(
@@ -33,9 +34,9 @@ export function start(port: MessagePort, open: Open) {
         onAsk={open.ask ? ask : undefined} openOutside={open.outside ? outside : undefined} session={session} />
     </TooltipProvider>,
   )
-  const failed = () => send({ kind: 'failed' })
-  window.addEventListener('error', event => { if (event.error) failed() })
-  window.addEventListener('unhandledrejection', failed)
+  const stumbled = () => send({ kind: 'stumbled' })
+  window.addEventListener('error', event => { if (event.error) stumbled() })
+  window.addEventListener('unhandledrejection', stumbled)
   useNotices.subscribe(items => {
     const last = items.at(-1)
     if (last) send({ kind: 'notice', title: last.title, tone: last.tone })
