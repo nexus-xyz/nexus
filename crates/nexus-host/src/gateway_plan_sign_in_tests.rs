@@ -236,3 +236,86 @@ async fn a_token_account_swaps_the_token_and_keeps_the_config_folder() {
             .is_err_and(|error| error.contains("plan sign-in"))
     );
 }
+
+const SECRETS: &str = "/v1/cloud/machines/bx_1/secrets";
+
+/// The machine woke: Nexus still refuses its old key, then the wake writes the new one. The start waits for it, has the
+/// project's secrets, and asks everything else with the new key.
+#[tokio::test]
+async fn a_start_after_a_wake_waits_for_the_new_key_and_has_the_secrets() {
+    let heads = Arc::new(std::sync::Mutex::new(Vec::<(String, bool)>::new()));
+    let seen = heads.clone();
+    let gateway = gateway_with(move |path, head| {
+        let fresh = head.contains("nx_fresh");
+        seen.lock().expect("heads").push((path.to_string(), fresh));
+        match (path, fresh) {
+            (_, false) => Some((401, json!({ "error": { "message": "signed out" } }))),
+            (SECRETS, true) => Some((200, json!({ "env": { "NPM_TOKEN": "fixture-npm" } }))),
+            _ => None,
+        }
+    })
+    .await;
+    let (dir, host, gateway) = machine_on(gateway, Duration::from_millis(300));
+    let path = dir.path().join(nexus_credentials::machine_key::CREDENTIALS_FILE);
+    host.follow_credentials(path.clone());
+    let start = host.launch(request(&gateway, dir.path(), Via::Nexus));
+    let (launch, ()) = tokio::join!(start, async {
+        while heads.lock().expect("heads").is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let key = json!({ "gateway": gateway, "token": "nx_fresh", "label": "bx_1" }).to_string();
+        nexus_client::config::write_private(&path, key.as_bytes()).expect("the new key");
+    });
+    let env = launch.expect("launched").spawn.env;
+    assert_eq!(env.get("NPM_TOKEN").map(String::as_str), Some("fixture-npm"));
+    let heads = heads.lock().expect("heads");
+    assert!(heads.iter().any(|(path, _)| path != SECRETS), "{heads:?}");
+    assert!(heads.iter().all(|(path, fresh)| *fresh || path == SECRETS), "{heads:?}");
+}
+
+/// A refusal that stays is asked once, and the agent does not start without the secrets: the session says why.
+#[tokio::test]
+async fn a_start_without_the_projects_secrets_stops_and_says_why() {
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = asked.clone();
+    let gateway = gateway_with(move |path, _| {
+        (path == SECRETS).then(|| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            (403, json!({ "error": { "message": "This project is closed" } }))
+        })
+    })
+    .await;
+    let (dir, host, gateway) = machine_on(gateway, Duration::from_millis(300));
+    let Err(refused) = host.launch(request(&gateway, dir.path(), Via::Nexus)).await else {
+        panic!("started without the project's secrets");
+    };
+    assert!(
+        refused.contains("can't start: Nexus did not give this project's secrets"),
+        "{refused}"
+    );
+    assert!(refused.contains("This project is closed"), "{refused}");
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// The picked account's sign-in is not on the machine. The machine knows that by itself, so the person hears it at once,
+/// also while Nexus gives no answer.
+#[tokio::test]
+async fn a_token_account_with_no_sign_in_is_refused_before_nexus_is_asked() {
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = asked.clone();
+    let gateway = gateway_with(move |_, _| {
+        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Some((503, json!({})))
+    })
+    .await;
+    let (dir, host, gateway) = machine_on(gateway, Duration::from_millis(300));
+    let account = LaunchRequest {
+        account_dir: Some(dir.path().join("accounts/claude/c_7")),
+        ..request(&gateway, dir.path(), Via::Subscription)
+    };
+    let Err(refused) = host.launch(account).await else {
+        panic!("started on another account");
+    };
+    assert!(refused.contains("has no plan sign-in"), "{refused}");
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+}

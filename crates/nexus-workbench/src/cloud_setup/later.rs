@@ -356,7 +356,8 @@ fn default_installer() -> Installer {
         }
         let mut report = clone::RunReport::default();
         let name = clone::DEFAULT_SETUP_NAME;
-        match clone::setup_again(dest, &[], name, home, path, secrets, &began, &mut report) {
+        // This install is no cut-off setup: nothing counts its runs.
+        match clone::setup_again(dest, &[], name, home, path, secrets, &began, &|| true, &mut report) {
             None => Install::Failed(APART.into()),
             Some(Err(why)) => Install::Failed(why),
             Some(Ok(())) => Install::Done(report.changes.filter(|changes| !changes.is_empty()).map(|mut changes| {

@@ -186,7 +186,7 @@ person() {
 engine_log() {
   say "the host's log since the boot:"
   run_on "$machine" 'sudo -n journalctl -b -o short-monotonic --no-pager _UID="$(id -u)" | grep -E "nexus-host| sh\[[0-9]+\]: |systemd\[[0-9]+\]: (Queued|Reached target (basic|default)|Startup|Reload)" \
-    | sed -E "s/([0-9]{1,3}\.){3}[0-9]{1,3}|[0-9a-f]{12,}/*/g" | grep -vE "Could not reach Nexus|Gateway is unreachable" | cut -c1-400 | head -n 120' 60 >&2 || say "it could not be read"
+    | sed -E "s/([0-9]{1,3}\.){3}[0-9]{1,3}|[0-9a-f]{12,}/*/g" | cut -c1-400 | head -n 120' 60 >&2 || say "it could not be read"
 }
 # beside NAME ARGUMENTS SECONDS FAILURE: runs cloud-image-check-NAME.py on the machine, with the session's helpers, the
 # stand-in and waits.py beside it. $sign_in, when set, goes along as `sign-in`, and $program as itself.
