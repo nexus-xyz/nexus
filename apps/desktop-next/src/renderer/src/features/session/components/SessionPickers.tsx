@@ -110,8 +110,8 @@ export function SessionPickers({ session }: { session: string }) {
         provider={provider}
         account={details?.account ?? ''}
         creditsUntil={details?.planCreditsUntil ?? nexus.until}
-        nexusSays={!side && nexus.can ? 'Nexus goes on now, on credits until your plan resets.' : undefined}
-        ownKey={ownKey && { ...ownKey, says: row.limited ? 'This session goes on with it now.' : 'It pays for this session from your next message.' }}
+        nexusCan={!side && nexus.can}
+        ownKey={ownKey}
         // Nexus credits or a plan: that changes only with the agent, or for a while with the organization's own key.
         onPick={({ agent: to, payer: pays, provider: _, ...change }) => (to && takes(to) ? void (to === nexus.back ? set({ via: 'subscription' }) : letNexusGoOn(session, change.model)) : ownKey && !to && pays && (pays === 'gateway') !== onKey ? setPayer(pays, change) : to ? switchTo(to, { via: pays && (pays === 'subscription' ? 'subscription' : 'nexus'), model: change.model, account: change.account }) : login && change.account !== undefined ? void setOnLogin(change) : set(change))}
       />

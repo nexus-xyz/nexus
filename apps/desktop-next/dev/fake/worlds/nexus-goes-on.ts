@@ -1,5 +1,5 @@
-import { access, agents, at, one } from '../accounts'
-import { session, text, turnEnd, turnStart, user } from '../data'
+import { access, agents, one } from '../accounts'
+import { RESETS, session, text, turnEnd, turnStart, UNTIL, user } from '../data'
 import type { World } from '../world'
 import { account } from './plan-then-key'
 
@@ -8,17 +8,17 @@ import { account } from './plan-then-key'
 
 const details = { status: 'idle', costUsd: 0.42, provider: 'subscription:claude:own', account: '' }
 const row = { project: 'pr_app', minutes: 1, model: 'claude-opus-5-6' }
-const limited = { resetsAt: at(2.4), scheduled: true }
+const limited = { resetsAt: RESETS, scheduled: true }
 const cut = [user('Move the images to the new folder'), turnStart('tu_plan'), text('I moved the first 12 of 40.'), turnEnd('tu_plan', { status: 'error', durationMs: 42_000, error: 'Claude AI usage limit reached|1798560000' })]
 const on = [
   ...cut,
-  { kind: 'agentSwitched', from: 'claude', to: 'nexus', text: 'Nexus goes on with this on credits until your Claude plan resets today at 3:40 PM.' },
+  { kind: 'agentSwitched', from: 'claude', to: 'nexus', text: `On Nexus credits ${UNTIL}` },
   user('Continue where you left off.'),
   turnStart('tu_nexus'),
   text('The other 28 are moved too, and every link points to the new folder.'),
   turnEnd('tu_nexus', { durationMs: 61_000 }),
 ]
-const back = [...on, { kind: 'agentSwitched', from: 'nexus', to: 'claude', text: 'Your Claude plan pays again, and Claude Code goes on from here.' }, user('Now delete the old folder'), turnStart('tu_back'), text('It is gone.'), turnEnd('tu_back', { durationMs: 9_000 })]
+const back = [...on, { kind: 'agentSwitched', from: 'nexus', to: 'claude', text: 'Back on your Claude plan.' }, user('Now delete the old folder'), turnStart('tu_back'), text('It is gone.'), turnEnd('tu_back', { durationMs: 9_000 })]
 
 // The organization has no key, so no other maker's agent runs through Nexus.
 const rules = access(true, false)
@@ -38,7 +38,7 @@ export default {
     sessions: [
       session('cs_waits', 'Move the images', { ...row, limited, details }, cut),
       session('cs_credits', 'Move the icons', { ...row, limited: { ...limited, credits: true }, lastTurn: { state: 'failed' }, details }, cut),
-      session('cs_nexus', 'Move the pictures', { ...row, agent: 'nexus', model: 'anthropic/claude-opus-5.6', details: { ...details, provider: 'nexus', planPaysFrom: at(2.4), planAgent: 'claude' } }, on),
+      session('cs_nexus', 'Move the pictures', { ...row, agent: 'nexus', model: 'anthropic/claude-opus-5.6', details: { ...details, provider: 'nexus', planPaysFrom: RESETS, planAgent: 'claude' } }, on),
       session('cs_back', 'Move the logos', { ...row, details }, back),
       ...one.local!.sessions!,
     ],

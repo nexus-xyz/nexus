@@ -20,7 +20,7 @@ describe('Timeline', () => {
   })
 
   it('says who pays and until when, when Nexus goes on for the agent of a used-up plan', () => {
-    const until = 'Nexus goes on with this on credits until your Claude plan resets today at 3:40 PM.'
+    const until = 'On Nexus credits until your plan resets at 3:40 PM.'
     const { rows } = read({ kind: 'agentSwitched', from: 'claude', to: 'nexus', text: until }, { kind: 'agentSwitched', from: 'claude', to: 'codex', text: 'Switched to Codex at turn 2. Its next message starts anew.' })
     expect(rows).toMatchObject([{ text: until }, { text: 'Switched to codex' }])
   })

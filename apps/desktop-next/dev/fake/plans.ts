@@ -1,4 +1,5 @@
 import type { AgentStatus } from '../../src/shared/nexus-kit/protocol/types'
+import { UNTIL } from './data'
 import type { World } from './world'
 
 // Who can pay for what. The engine's fake has one list of payers for every agent, and keeps no payer on a session. A
@@ -127,7 +128,7 @@ export class Plans {
       else this.#sessions.set(id, via === 'nexus' ? { provider: NEXUS, planPaysFrom: until } : { provider: plan(String(row?.agent)), account: '', planPaysFrom: undefined })
       if (via !== 'subscription' && limits) {
         this.#went.add(id)
-        void this.notice(id, `${via === 'nexus' ? "Your organization's key pays" : via === 'nexusAgent' ? 'Nexus goes on with this on credits' : `Your ${name} usage credits pay`} until your ${name} plan resets today at 3:40 PM.`).then(() => this.send('sendSessionMessage', { session: id, text: 'Continue where you left off.', idempotencyKey: `press:${id}` }))
+        void this.notice(id, `On ${via === 'nexus' ? "your organization's key" : via === 'nexusAgent' ? 'Nexus credits' : `${name} usage credits`} ${UNTIL}`).then(() => this.send('sendSessionMessage', { session: id, text: 'Continue where you left off.', idempotencyKey: `press:${id}` }))
       }
       return { ...frame, args: rest }
     }

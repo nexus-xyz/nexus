@@ -462,7 +462,7 @@ export default {
   sessionLimit: {
     world: 'cloud-session-limit',
     path: '/session/cs_docs',
-    run: async (page) => void (await page.getByRole('button', { name: 'Switch account' }).waitFor()),
+    run: async (page) => void (await page.getByRole('button', { name: 'Switch to ana@personal.dev' }).waitFor()),
   },
   sessionLimitSwitched: {
     world: 'cloud-session-limit',
@@ -470,8 +470,8 @@ export default {
     run: async (page) => {
       const changes: string[] = []
       page.on('request', (request) => request.method() === 'PUT' && request.url().endsWith('/plan-login') && changes.push(request.postData() ?? ''))
-      await page.getByRole('button', { name: 'Switch account' }).click()
-      await page.getByText('Switched to ana@personal.dev.').waitFor()
+      await page.getByRole('button', { name: 'Switch to ana@personal.dev' }).click()
+      await page.getByText(/^Switched to ana@personal\.dev\./).waitFor()
       assert.deepEqual(changes, ['{"loginId":"pln_2"}'])
     },
   },

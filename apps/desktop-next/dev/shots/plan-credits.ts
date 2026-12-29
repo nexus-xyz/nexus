@@ -4,21 +4,22 @@ import type { Shots } from './shots'
 const PHONE: [number, number] = [390, 844]
 const BUTTON = 'Continue on Claude usage credits'
 const waits = async (page: Page) => {
-  await page.getByText('Your Claude plan is used up. This session continues by itself').waitFor()
+  await page.getByText(/^Claude plan used up\. Continues /).waitFor()
   await page.getByRole('button', { name: BUTTON }).waitFor()
   // It would spend the credits without a word about them.
   if (await page.getByRole('button', { name: 'Continue now' }).count()) throw new Error('Continue now is offered')
 }
 const both = async (page: Page) => {
-  await waits(page)
-  await page.getByRole('button', { name: "Continue on Acme's API key" }).waitFor()
+  await page.getByText(/^Claude plan used up\. Continues /).waitFor()
+  await page.getByRole('button', { name: 'Continue now' }).click()
+  for (const name of ["Your organization's key", 'Claude usage credits']) await page.getByRole('menuitem', { name, exact: true }).waitFor()
 }
 const whole = async (page: Page) => {
-  await page.getByText('Your Claude plan is used up. What you send now goes').waitFor()
+  await page.getByText(/^Claude plan used up\. Resets /).waitFor()
   await page.getByRole('button', { name: BUTTON }).waitFor()
 }
 const paid = async (page: Page) => {
-  await page.getByText('Your Claude usage credits pay until').waitFor()
+  await page.getByText(/^On Claude usage credits until your plan resets /).waitFor()
   await page.getByRole('button', { name: BUTTON }).waitFor({ state: 'detached' })
 }
 const press = async (page: Page) => {
@@ -30,7 +31,7 @@ const press = async (page: Page) => {
 const picker = async (page: Page) => {
   await paid(page)
   await page.getByRole('button', { name: /^Model:/ }).click()
-  await page.getByText('Credits until').first().waitFor()
+  await page.getByText(/^Until /).first().waitFor()
 }
 
 export default {
