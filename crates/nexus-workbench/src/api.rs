@@ -2287,7 +2287,7 @@ impl Api {
             let Ok(home) = home else {
                 return;
             };
-            let Some((path, env)) = setup.take_resume() else {
+            let Some((path, _)) = setup.take_resume() else {
                 return;
             };
             let secrets = if clone::has_agents_resume(&path) {
@@ -2300,6 +2300,10 @@ impl Api {
                     })
             } else {
                 project_env::Secrets::default()
+            };
+            // Read after that wait: a sign-in may have been replaced or removed meanwhile.
+            let Some(env) = setup.resume_env_now() else {
+                return;
             };
             let ran = blocking({
                 let setup = setup.clone();

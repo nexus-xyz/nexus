@@ -641,6 +641,15 @@ impl Setup {
         Some((path, env))
     }
 
+    /// The environment for a hook that was taken ([`Setup::take_resume`]), as it is now. None when the host supplies none
+    /// any more: the hook does not run then, and may be taken again.
+    pub(crate) fn resume_env_now(&self) -> Option<Vec<(String, String)>> {
+        let mut inner = self.inner();
+        let env = inner.resume_env.clone().and_then(|env| env());
+        inner.resuming = env.is_some();
+        env
+    }
+
     pub(crate) fn resumed(&self, outcome: Result<(), String>) {
         let mut inner = self.inner();
         inner.resuming = false;
@@ -2849,6 +2858,31 @@ mod tests {
         assert!(!resume(&running, &other, limit));
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&other);
+    }
+
+    /// The hook waits for the project's secrets once it is taken: it runs with the credentials that are there then, and
+    /// not at all when they are gone.
+    #[cfg(unix)]
+    #[test]
+    fn a_taken_resume_reads_its_environment_again() {
+        let home = dir("resume-again");
+        let (setup, _) = ready_with(&home, Some(vec![("GH_TOKEN".into(), "first".into())]));
+        assert!(setup.take_resume().is_some());
+        let second = vec![("GH_TOKEN".to_string(), "second".to_string())];
+        setup.set_resume_env(Arc::new({
+            let second = second.clone();
+            move || Some(second.clone())
+        }));
+        assert_eq!(setup.resume_env_now(), Some(second.clone()));
+        assert!(setup.take_resume().is_none(), "it still runs");
+        setup.set_resume_env(Arc::new(|| None));
+        assert_eq!(setup.resume_env_now(), None);
+        setup.set_resume_env(Arc::new(move || Some(second.clone())));
+        assert!(
+            setup.take_resume().is_some(),
+            "it runs once there are credentials again"
+        );
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// On a machine that never runs it, the hook stays off with every credential in, and only a repository that has one
