@@ -5863,6 +5863,7 @@
         "customAgents",
         "agentInstalls",
         "planAccount",
+        "planAttachments",
         "ownKey",
         "nexusGoesOn",
         "rewindFiles",
