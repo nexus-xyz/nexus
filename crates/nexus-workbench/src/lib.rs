@@ -248,6 +248,7 @@ pub mod terminal;
 pub mod tied_spawn;
 mod timers;
 mod title;
+mod titler;
 mod tool_images;
 pub use nexus_session_types::tool_rows;
 pub mod turn_control;
@@ -6753,12 +6754,12 @@ impl Workbench {
         let (steps, payer_check) = self.inner.host.test_launch_steps(steps, payer_check);
         let mut steps = steps;
         let kills_when_closed_early = steps.as_ref().is_some_and(|steps| steps.kills_when_closed_early());
-        // A new conversation asks its agent for a title, and so does a fork's first start: a side chat forked at its
-        // session's end resumes the session's conversation, but is still a new session the agent names.
-        let protocol = if !resumed && record.automatic_title {
-            title::wrap(protocol, &short_id())
-        } else {
-            title::hide(protocol)
+        // A new conversation gets a title, and so does a fork's first start: a side chat forked at its session's end
+        // resumes the session's conversation, but is still a new session to name.
+        let titler = self.titler(&record, resumed);
+        let protocol = match titler {
+            titler::Titler::OwnAnswer => title::wrap(protocol, &short_id()),
+            _ => title::hide(protocol),
         };
         let (tx, rx) = mpsc::unbounded_channel();
         let (exited_tx, exited) = watch::channel(false);
@@ -7215,6 +7216,11 @@ impl Workbench {
             }
         };
         start_timing::mark("launch");
+        // The session's program and login, before its tools and project settings are added.
+        let titling = match &first {
+            Say::User { text, .. } => Some((launch.spawn.clone(), text.clone())),
+            _ => None,
+        };
         // OpenCode's limit on the project's own config (claude_trust.rs), over anything the host set.
         #[cfg(feature = "opencode")]
         if agent == SessionAgent::Opencode && !trust.env.is_empty() {
@@ -7666,6 +7672,9 @@ impl Workbench {
             self.arm_live_result_resume(&thread_id, &live);
             let owner = live.saved_provider.then(|| self.inner.host.clone());
             live.protocol().child_ready();
+            if let Some((spawn, text)) = titling {
+                self.name_in_background(&thread_id, titler, spawn, seq, &text, live.exited.clone());
+            }
             nexus_task::spawn(async move {
                 while let Some(input) = rx.recv().await {
                     match input {
@@ -7959,11 +7968,7 @@ impl Workbench {
             Out::AppToolsUnavailable => live.state().grant = None,
             Out::Title(text) => {
                 if let Some(title) = title::clean(&text) {
-                    self.change(thread_id, |record| {
-                        if record.automatic_title {
-                            record.summary.title = title;
-                        }
-                    })?;
+                    self.give_title(thread_id, title, None);
                 }
             }
             Out::WithdrawDraft { id, parent } => {
