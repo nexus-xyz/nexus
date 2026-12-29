@@ -131,10 +131,19 @@ function Log({ channel, re, count, to, children }: { channel: string; re?: strin
   const atFoot = useRef(true)
   const pending = pendingIn(usePosts(), channel, re)
   const fromFoot = useRef(0)
+  /** Where it was put last, or was when the browser told of a scroll. */
+  const put = useRef(0)
   useLayoutEffect(() => {
     const log = box.current!
+    // The person went up, and the browser has not told of it yet.
+    const up = put.current - log.scrollTop
+    if (up > 1 && log.scrollHeight - log.scrollTop - log.clientHeight >= 40) {
+      atFoot.current = false
+      fromFoot.current += up
+    }
     log.scrollTop = atFoot.current ? log.scrollHeight : log.scrollHeight - fromFoot.current
     fromFoot.current = log.scrollHeight - log.scrollTop
+    put.current = log.scrollTop
   }, [count, pending.length])
   const went = useRef<string>(undefined)
   useLayoutEffect(() => {
@@ -147,6 +156,7 @@ function Log({ channel, re, count, to, children }: { channel: string; re?: strin
     message.scrollIntoView({ block: 'center' })
     atFoot.current = false
     fromFoot.current = log.scrollHeight - log.scrollTop
+    put.current = log.scrollTop
   }, [to, count])
   return (
     <div
@@ -158,6 +168,7 @@ function Log({ channel, re, count, to, children }: { channel: string; re?: strin
         const { scrollTop, scrollHeight, clientHeight } = e.currentTarget
         atFoot.current = scrollHeight - scrollTop - clientHeight < 40
         fromFoot.current = scrollHeight - scrollTop
+        put.current = scrollTop
       }}
     >
       <div className="mx-auto mt-auto flex w-full max-w-lane flex-col gap-1 px-4 py-3">

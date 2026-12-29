@@ -163,7 +163,7 @@ async function wheel(page: Page, by: number, times: number, every = 16) {
 
 interface Stage {
   line: Line
-  open(path?: string): Promise<Page>
+  open(path?: string, world?: string): Promise<Page>
 }
 const tests: Record<string, (stage: Stage) => Promise<void>> = {
   async 'older rows come in above and nothing moves: a streaming answer, pictures, an open row'({ line, open }) {
@@ -247,6 +247,62 @@ const tests: Record<string, (stage: Stage) => Promise<void>> = {
       await page.waitForTimeout(500)
       under(`px from the end after ${what} and back`, await left(), 48)
     }
+  },
+  async 'who scrolls up in the moment in which rows change their height is not sent back to the end'({ line, open }) {
+    const page = await open('/session/cs_long')
+    await log(page).getByText('END-400.').waitFor()
+    await line.quiet()
+    // After the browser told of the scrolls of this frame, and before it tells that rows have another height.
+    const left = await page.evaluate(async () => {
+      const view = Array.from(document.querySelectorAll<HTMLElement>('[role=log]')).find((one) => !one.closest('[inert]'))!
+      const frames = async (n: number) => { while (n--) await new Promise(requestAnimationFrame) }
+      const rows = Array.from(view.querySelectorAll<HTMLElement>('[data-index]')).sort((a, b) => Number(a.dataset.index) - Number(b.dataset.index))
+      await frames(1)
+      view.dispatchEvent(new WheelEvent('wheel', { deltaY: -900, bubbles: true }))
+      view.scrollTop -= 900
+      for (const row of [rows[0]!, rows.at(-1)!]) (row.firstElementChild as HTMLElement).style.paddingBottom = '40px'
+      await frames(30)
+      return Math.round(view.scrollHeight - view.scrollTop - view.clientHeight)
+    })
+    if (left < 800) throw new Error(`It was put ${left} px from the end.`)
+    await page.getByRole('button', { name: 'Go to the end' }).waitFor({ timeout: 3_000 })
+  },
+  async 'who scrolls up in a channel or with a bot in the moment in which more comes in stays there'({ open }) {
+    const channel = await open('/channel/releases', 'channels')
+    const messages = channel.getByRole('log', { name: 'Messages' })
+    await messages.locator('[data-message]').first().waitFor()
+    await channel.getByRole('textbox', { name: /^Message #/ }).fill('One more')
+    const above = await messages.evaluate(async (view) => {
+      const frames = async (n: number) => { while (n--) await new Promise(requestAnimationFrame) }
+      ;(view.firstElementChild as HTMLElement).style.paddingTop = '3000px'
+      view.scrollTop = view.scrollHeight
+      await frames(3)
+      view.scrollTop -= 900
+      document.querySelector<HTMLElement>('main button[aria-label="Send"]')!.click()
+      await frames(30)
+      return Math.round(view.scrollHeight - view.scrollTop - view.clientHeight)
+    })
+    await messages.getByText('One more').waitFor()
+    if (above < 800) throw new Error(`The channel was put ${above} px from its end.`)
+
+    const bot = await open('/bot/bot_shepherd', 'bots')
+    await bot.getByRole('article').first().waitFor()
+    const left = await bot.getByRole('article').first().evaluate(async (row) => {
+      const frames = async (n: number) => { while (n--) await new Promise(requestAnimationFrame) }
+      const view = row.closest<HTMLElement>('.scroll-y')!
+      const content = view.firstElementChild as HTMLElement
+      const [above, below] = [document.createElement('div'), document.createElement('div')]
+      above.style.height = '3000px'
+      content.prepend(above)
+      await frames(3)
+      view.scrollTop -= 900
+      below.style.height = '100px'
+      content.append(below)
+      await frames(30)
+      return Math.round(view.scrollHeight - view.scrollTop - view.clientHeight)
+    })
+    if (left < 800) throw new Error(`The bot's chat was put ${left} px from its end.`)
+    await bot.getByRole('button', { name: 'Jump to latest' }).waitFor({ timeout: 3_000 })
   },
   async 'a very fast wheel shows no empty strip'({ open }) {
     const page = await open('/session/cs_long')
@@ -562,10 +618,10 @@ for (const [name, test] of jobs) {
   await context.addInitScript((id) => window.origin !== 'null' && sessionStorage.setItem('nexus.tab', id), tab)
   const line = new Line()
   await line.between(context)
-  const open = async (path = '/') => {
+  const open = async (path = '/', world = 'older') => {
     const page = await context.newPage()
     page.on('pageerror', (error) => console.error(`  page: ${error.message}`))
-    await page.goto(`${fake.origin}/?world=older#${path}`)
+    await page.goto(`${fake.origin}/?world=${world}#${path}`)
     await page.evaluate('globalThis.__name = (value) => value')
     return page
   }

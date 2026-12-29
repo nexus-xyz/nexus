@@ -134,6 +134,20 @@ export function Transcript({ session }: { session: string }) {
     return [...new Set([...held, ...range])].sort((a, b) => a - b)
   }
 
+  // At the end it stays there, also when the box below grows or a row does: only the person's own scroll leaves it, or a
+  // jump they ask for. The browser moves the scroll too, as rows turn out shorter or older ones come in: that is not theirs.
+  const stuck = useRef(true)
+  /** When the person did something that scrolls. */
+  const acted = useRef(-Infinity)
+  /** They still hold it: the bar, or a selection that goes on. */
+  const held = useRef(false)
+  /** Where the view was put last, or was when the browser told of a scroll. */
+  const put = useRef(0)
+  /** How far they went up from there, in px, until the browser tells the list of it. */
+  const untold = useRef(0)
+  /** The person scrolled up, and the browser has not told of it yet. Rows that turn out shorter leave the view at its end. */
+  const wentUp = (view: Element) => (held.current || performance.now() - acted.current < SCROLLS) && view.scrollTop < put.current - 1 && view.scrollHeight - view.scrollTop - view.clientHeight > 48
+
   // eslint-disable-next-line react-hooks/incompatible-library
   const list = useVirtualizer({
     count,
@@ -154,9 +168,16 @@ export function Transcript({ session }: { session: string }) {
     followOnAppend: true,
     scrollEndThreshold: 48,
     scrollToFn: (to, options, list) => {
-      elementScroll(to, options, list)
+      const view = list.scrollElement
+      // It makes up for rows that changed their height, from where it last heard that the view stood.
+      if (view && options.adjustments !== undefined && wentUp(view)) {
+        stuck.current = false
+        untold.current += view.scrollTop - put.current
+      }
+      elementScroll(to + untold.current, options, list)
+      put.current = view?.scrollTop ?? 0
       // Down is the list making room for rows above. Up is a jump that the person asked for, and leaves the end as they do.
-      stood.current = Math.max(stood.current, list.scrollElement?.scrollTop ?? 0)
+      stood.current = Math.max(stood.current, put.current)
     },
     // From its own numbers: `isAtEnd` reads the page, which lays it out once more on every scroll.
     onChange: (now) => setAtEnd(leftIn(now) <= 48),
@@ -179,11 +200,6 @@ export function Transcript({ session }: { session: string }) {
   /** What the scroll listener reads of the last draw. */
   const drawnItems = useRef(items)
   drawnItems.current = items
-  // At the end it stays there, also when the box below grows or a row does: only the person's own scroll leaves it, or a
-  // jump they ask for. The browser moves the scroll too, as rows turn out shorter or older ones come in: that is not theirs.
-  const stuck = useRef(true)
-  /** When the person did something that scrolls. */
-  const acted = useRef(-Infinity)
   // It opens at the end, and comes back out of hiding where it was. What came meanwhile does not animate in.
   const back = useRef(false)
   if (back.current) {
@@ -242,32 +258,32 @@ export function Transcript({ session }: { session: string }) {
     // The list says that it is past the end until its first scroll, and that one is not a scroll up.
     stood.current = Math.min(list.scrollOffset ?? 0, view.scrollTop)
     let total = list.getTotalSize()
-    /** They still hold it: the bar, or a selection that goes on. */
-    let held = false
     const act = () => (acted.current = performance.now())
     // Tab can bring a button of a row into view from anywhere. What is typed scrolls nothing.
     const key = ({ key, target }: KeyboardEvent) => void ((key === 'Tab' || key.startsWith('Page') || !(target instanceof Element && target.closest('input, textarea, [contenteditable]'))) && act())
-    const press = () => (held = true)
+    const press = () => (held.current = true)
     // Letting go of the scroll bar says nothing, so the next move of the pointer does.
     const release = ({ type, buttons }: PointerEvent) => {
-      if (!held || (type === 'pointermove' && buttons > 0)) return
-      held = false
+      if (!held.current || (type === 'pointermove' && buttons > 0)) return
+      held.current = false
       act()
     }
     const toEnd = () => {
       view.scrollTop = view.scrollHeight
-      stood.current = view.scrollTop
+      stood.current = put.current = view.scrollTop
     }
     const scrolled = () => {
       // The list's numbers, not the page's: it has just drawn, and reading the page now would lay it out again.
       const now = list.scrollOffset ?? 0
       const was = stood.current
       stood.current = now
+      put.current = now
+      untold.current = 0
       speed.current = now - was
       if (leftIn(list) <= 48) stuck.current = true
       else if (stuck.current) {
         // Up is the person. So is a move while nothing changed: a screen reader brought a row into view.
-        const theirs = held || performance.now() - acted.current < SCROLLS || list.getTotalSize() === total
+        const theirs = held.current || performance.now() - acted.current < SCROLLS || list.getTotalSize() === total
         if (now < was - 1 && theirs) stuck.current = false
         else toEnd()
       }
@@ -284,9 +300,13 @@ export function Transcript({ session }: { session: string }) {
       if (all.some(({ target, contentRect }) => target === view && contentRect.height > 0)) {
         const moved = view.getBoundingClientRect().top - edge
         edge += moved
-        if (!stuck.current && moved && view.scrollTop > 1) view.scrollTop += moved
+        if (!stuck.current && moved && view.scrollTop > 1) {
+          view.scrollTop += moved
+          put.current = view.scrollTop
+        }
       }
       for (const { target, contentRect } of all) if (target === content.current && contentRect.width > 0) column.current = contentRect.width - 48
+      if (stuck.current && wentUp(view)) stuck.current = false
       if (stuck.current) toEnd()
       glide()
     })
