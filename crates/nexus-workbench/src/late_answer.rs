@@ -23,27 +23,29 @@ pub(crate) struct ClosedQuestion {
     pub(crate) input: Value,
 }
 
-impl Workbench {
-    /// Question `request_id`, when it is a question that a stop of the host closed. None when it still waits, and
-    /// for a permission or a plan: those are never answered later.
-    pub(crate) async fn closed_question(&self, thread_id: &str, request_id: &str) -> Result<Option<ClosedQuestion>> {
-        let waits = |live: &crate::Live| live.state().pending.contains_key(request_id);
-        if self.live(thread_id).is_some_and(|live| waits(&live)) {
-            return Ok(None);
-        }
-        let (this, thread_id, request_id) = (self.clone(), thread_id.to_owned(), request_id.to_owned());
-        blocking(move || {
-            let events = this.reader().events_of_kinds(&thread_id, &KINDS, 0, i64::MAX)?;
-            Ok(cut_question(&events, &request_id))
-        })
-        .await
+/// Question `request_id`, when a stop of the host closed it. None when it still waits, and for a permission or a plan:
+/// those are never answered later.
+pub(crate) async fn closed_question(
+    workbench: &Workbench,
+    thread_id: &str,
+    request_id: &str,
+) -> Result<Option<ClosedQuestion>> {
+    let waits = |live: &crate::Live| live.state().pending.contains_key(request_id);
+    if workbench.live(thread_id).is_some_and(|live| waits(&live)) {
+        return Ok(None);
     }
+    let (workbench, thread_id, request_id) = (workbench.clone(), thread_id.to_owned(), request_id.to_owned());
+    blocking(move || {
+        let events = workbench.reader().events_of_kinds(&thread_id, &KINDS, 0, i64::MAX)?;
+        Ok(cut_question(&events, &request_id))
+    })
+    .await
+}
 
-    /// Sends the answer to `question` as the person's message. An answer sent twice goes once.
-    pub(crate) async fn send_late_answer(&self, thread_id: &str, question: &ClosedQuestion, text: &str) -> Result<()> {
-        self.queue_once(thread_id, text, &format!("late-answer:{}", question.seq))
-            .await
-    }
+/// Sends the answer to `question` as the person's message. An answer sent twice goes once.
+pub(crate) async fn send(workbench: &Workbench, thread_id: &str, question: &ClosedQuestion, text: &str) -> Result<()> {
+    let key = format!("late-answer:{}", question.seq);
+    workbench.queue_once(thread_id, text, &key).await
 }
 
 /// The entries given for each question of `input`, in its order, as a message.

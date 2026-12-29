@@ -9378,34 +9378,6 @@ impl Workbench {
         self.answer_approval(thread_id, request_id, decision, message, remember, answers)
     }
 
-    /// [`Self::approve`], from an async caller. An agent whose answer to an ask carries no text (ACP) gets the reason
-    /// given with a denial as the person's own queued message ([`Self::queue_denial_reason`]). So does an answer to a
-    /// question that a stop of the host closed ([`Self::closed_question`]).
-    pub async fn answer(
-        &self,
-        thread_id: &str,
-        request_id: &str,
-        decision: Decision,
-        message: Option<String>,
-        suggestion: Option<usize>,
-        answers: Option<Map<String, Value>>,
-    ) -> Result<()> {
-        if let Some(text) = message.as_deref().filter(|text| !text.trim().is_empty())
-            && decision == Decision::Allow
-            && let Some(question) = self.closed_question(thread_id, request_id).await?
-        {
-            return self.send_late_answer(thread_id, &question, text).await;
-        }
-        self.queue_denial_reason(thread_id, request_id, decision, message.as_deref())
-            .await?;
-        let (this, thread_id, request_id) = (self.clone(), thread_id.to_string(), request_id.to_string());
-        nexus_task::spawn_blocking(move || {
-            this.approve(&thread_id, &request_id, decision, message, suggestion, answers)
-        })
-        .await
-        .map_err(|error| error.to_string())?
-    }
-
     /// Queues `message`, the reason given with denying `request_id`, as the person's own message
     /// ([`Self::queue_message`]), when the session's agent cannot take it with the answer
     /// (`SessionFeatures::deny_reason_as_message`). It gets a `User` row and a queue card, and waits behind the
