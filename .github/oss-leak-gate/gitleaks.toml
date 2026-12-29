@@ -35,6 +35,14 @@ regexTarget = "line"
 regexes = ['''^\s*keys: 'Mod\+''']
 
 [[allowlists]]
+description = "The name of a pressed key (Shift+ArrowLeft) in a message of the film page's test. An early commit has it"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)shared/film/messages\.test\.ts$''']
+regexTarget = "line"
+regexes = ['''^\s*\['key', isFromFilm, \{ kind: 'key', key: '''']
+
+[[allowlists]]
 description = "A key count in the minified rich-text renderer's statistics"
 targetRules = ["generic-api-key"]
 paths = ['''(^|/)rich-text/assets/renderer\.js$''']
