@@ -1,5 +1,6 @@
 import { check as checkTheme } from '@shared/nexus-kit/theme-rules'
 import { catalogColours, chosenPalette, manifest } from '@/features/appearance'
+import { type KeptColours, keptColours } from './keptColours'
 import { useShown } from './shown'
 
 // An agent's interface change (`propose_interface`): the window checks it, shows it at once as a preview, and the person
@@ -51,14 +52,20 @@ export function check(change: unknown): { colours: Colours } | { refusals: Refus
   return { colours: { ...(light && { light }), ...(dark && { dark }) } }
 }
 
-/** A change the person kept, over the one before it. */
-interface Kept {
-  id: string
-  change: Colours
-  before: Kept | null
+/** The person's own colours, in catalog form. */
+function own(): Colours | undefined {
+  const palette = chosenPalette.getState().current
+  return palette ? manifest(palette) : undefined
 }
-let kept: Kept | null = null
-/** The change on show, with all it shows: what was kept, and the change over it. */
+const overNow = () => JSON.stringify(own() ?? null)
+
+/** What the person kept, in every window (./keptColours.ts), while their own colours are those it was kept over. */
+function kept(): KeptColours | null {
+  const one = keptColours.getState().current
+  return one && one.over === overNow() ? one : null
+}
+
+/** The change on show in this window, with all it shows: what was kept, and the change over it. */
 let preview: { id: string; change: Colours; timer: ReturnType<typeof setTimeout> } | null = null
 
 function merge(under: Colours | undefined, over: Colours): Colours {
@@ -93,13 +100,13 @@ function paint(change: Colours | undefined) {
 }
 
 /** What the window shows now, preview included. */
-export const showing = (): Colours | undefined => preview?.change ?? kept?.change
+export const showing = (): Colours | undefined => preview?.change ?? kept()?.change
 
 function settle() {
   if (preview) clearTimeout(preview.timer)
   preview = null
   useShown.setState({ shown: null })
-  paint(kept?.change)
+  paint(kept()?.change)
 }
 
 /** Shows `change` as a preview, in place of one that waits (that one goes back). Answers what `propose_interface` does. */
@@ -113,17 +120,21 @@ export function propose(change: unknown, why: string): { shown: boolean; refusal
   if (preview) settle()
   const id = `ic_${crypto.randomUUID().slice(0, 8)}`
   const timer = setTimeout(() => discard(id), WAIT_MS)
-  preview = { id, change: merge(kept?.change, checked.colours), timer }
+  preview = { id, change: merge(kept()?.change, checked.colours), timer }
   useShown.setState({ shown: { id, why, until: Date.now() + WAIT_MS } })
   paint(preview.change)
   return { shown: true, refusals: [], change_id: id }
 }
 
-/** The person keeps preview `id`. False: it is no longer on show. */
+/** The person keeps preview `id`, in every window. False: it is no longer on show. */
 export function keep(id: string): boolean {
   if (preview?.id !== id) return false
-  kept = { id, change: preview.change, before: kept }
-  settle()
+  const change = preview.change
+  clearTimeout(preview.timer)
+  preview = null
+  useShown.setState({ shown: null })
+  // Every window paints it when the store changes, this one too (below).
+  keptColours.put('current', { id, change, before: kept(), over: overNow() })
   return true
 }
 
@@ -138,9 +149,9 @@ export function discard(id: string): boolean {
  *  kept with no preview over it. */
 export function undo(id: string): boolean {
   if (discard(id)) return true
-  if (kept?.id !== id || preview) return false
-  kept = kept.before
-  paint(kept?.change)
+  const now = kept()
+  if (now?.id !== id || preview) return false
+  keptColours.put('current', now.before ?? undefined)
   return true
 }
 
@@ -153,18 +164,21 @@ export function read(): { worn: Colours | null; pending: boolean } {
 
 /** The person's colours (catalog names) with what they kept over them, without a preview. */
 function worn(): Colours {
-  const palette = chosenPalette.getState().current
-  return merge(palette && manifest(palette), kept?.change ?? {})
+  return merge(own(), kept()?.change ?? {})
 }
 
-/** The person chose other colours themselves: what an agent changed gives way. */
-chosenPalette.subscribe(({ current }, { current: was }) => {
-  if (JSON.stringify(current) === JSON.stringify(was)) return
-  forget()
-})
-
-/** Nothing shown or kept. */
+/** Nothing shown here, and nothing kept in any window. */
 export function forget() {
-  kept = null
+  keptColours.put('current', undefined)
   settle()
 }
+
+// What was kept shows in every window, at once: when another window keeps or takes back a change, and when the person
+// chooses other colours themselves (then what an agent kept over the old ones gives way, and a preview goes back).
+keptColours.subscribe(() => preview || paint(kept()?.change))
+chosenPalette.subscribe(({ current }, { current: was }) => {
+  if (JSON.stringify(current) === JSON.stringify(was)) return
+  if (preview) settle()
+  else paint(kept()?.change)
+})
+paint(kept()?.change)
