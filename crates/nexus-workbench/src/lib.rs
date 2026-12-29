@@ -6757,6 +6757,10 @@ impl Workbench {
         // A new conversation gets a title, and so does a fork's first start: a side chat forked at its session's end
         // resumes the session's conversation, but is still a new session to name.
         let titler = titler::Titler::of(self, &record, resumed);
+        let to_name = match &first {
+            Say::User { text, .. } => Some(text.clone()),
+            _ => None,
+        };
         let protocol = match titler {
             titler::Titler::OwnAnswer => title::wrap(protocol, &short_id()),
             _ => title::hide(protocol),
@@ -7217,10 +7221,7 @@ impl Workbench {
         };
         start_timing::mark("launch");
         // The session's program and login, before its tools and project settings are added.
-        let titling = match &first {
-            Say::User { text, .. } => Some((launch.spawn.clone(), text.clone())),
-            _ => None,
-        };
+        let titling = to_name.map(|text| (launch.spawn.clone(), text));
         // OpenCode's limit on the project's own config (claude_trust.rs), over anything the host set.
         #[cfg(feature = "opencode")]
         if agent == SessionAgent::Opencode && !trust.env.is_empty() {
