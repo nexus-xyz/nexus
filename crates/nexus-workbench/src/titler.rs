@@ -21,7 +21,7 @@ use tokio::sync::watch;
 
 use crate::event::WbEvent;
 use crate::process::{self, Spawn};
-use crate::store::ThreadRecord;
+use crate::store::{ThreadRecord, read_events, sql};
 use crate::{Workbench, harness, run_mark, tied_spawn, title};
 
 /// How a new session gets its title.
@@ -64,6 +64,11 @@ const CODEX_FAMILY: &str = "luna";
 
 /// How the agents' attached files start in a message ([`crate::attachments`]).
 const FILES: &str = "\n\nAttached files (on this session's computer):";
+
+const FIRST_MESSAGE: &str = "select seq, at, body from events where thread_id = ?1 and json_extract(body, '$.kind') = 'user' order by seq limit 1";
+
+/// More than Gateway keeps of the line in the title that it makes from it.
+const MAX_FIRST_LINE: usize = 400;
 
 impl Titler {
     /// Who names the session that `record` starts. `resumed`: its conversation goes on, so it has its title.
@@ -134,6 +139,27 @@ pub(crate) fn give(workbench: &Workbench, thread_id: &str, title: String, replac
     if let Err(error) = given {
         eprintln!("nexus-workbench: {thread_id}: the title was not saved: {error}");
     }
+}
+
+/// The title that a model gave the session, and the first line of its first message. None while the session has its
+/// first words, and for one that the person named.
+pub(crate) fn given(workbench: &Workbench, record: &ThreadRecord) -> crate::Result<Option<(String, String)>> {
+    if !record.automatic_title {
+        return Ok(None);
+    }
+    let first = workbench.reader().with_db(|db| {
+        let mut statement = db.prepare_cached(FIRST_MESSAGE).map_err(sql)?;
+        read_events(&mut statement, [&record.summary.id], &record.summary.id)
+    })?;
+    let Some(WbEvent::User { text, .. }) = first.into_iter().next().map(|stored| stored.event) else {
+        return Ok(None);
+    };
+    let title = &record.summary.title;
+    if *title == crate::title_of(&crate::mentions::plain(&text)) {
+        return Ok(None);
+    }
+    let line = text.lines().find(|line| line.chars().any(char::is_alphanumeric));
+    Ok(line.map(|line| (title.clone(), line.chars().take(MAX_FIRST_LINE).collect())))
 }
 
 /// What the model reads: the message's text, cut, and the names of its files. None when there is nothing to name, and
