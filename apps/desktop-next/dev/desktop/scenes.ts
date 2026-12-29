@@ -11,7 +11,8 @@ const open =
   (path: string): Check =>
   async ({ page }) => {
     await page.evaluate((to) => void (location.hash = to), path)
-    await page.getByRole('heading', { level: 2 }).waitFor()
+    // The sidebar has headings of its own, also before the page is there.
+    await page.locator('main').getByRole('heading', { level: 2 }).first().waitFor()
   }
 
 /** The art behind the step comes in when its worker has the first frame. */
