@@ -5,9 +5,10 @@ import { samePerson } from '../scope'
 import { lastSeen, liveNow } from '../sessions/live'
 import { knownSession } from '../sessions/lists'
 import { post, releasePost, useOutbox, type SentUp } from '../sessions/outbox'
-import { dropPictures, type FilmNote, useCanSendNote, withWaiting } from './notes'
+import { type FilmNote, useCanSendNote } from './notes'
 import { durable, forgetHandoff, published, record, reserve, type Handoff } from './notesHandoff'
 import { noteText } from './notesText'
+import { dropPictures, withWaiting } from './notesWrite'
 import { useFilms } from './store'
 
 export type Enqueue = (files?: readonly SentUp[], now?: boolean, delivered?: () => void) => Promise<boolean>

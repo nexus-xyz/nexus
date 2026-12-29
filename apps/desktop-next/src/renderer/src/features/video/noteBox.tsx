@@ -1,5 +1,6 @@
 import { useLayoutEffect, type RefObject } from 'react'
-import { saveWriting, useWritingNote, type NoteTarget } from '@/models/film/notes'
+import type { NoteTarget } from '@/models/film/notes'
+import { saveWriting, useWritingNote } from '@/models/film/notesWrite'
 import { failed } from '@/models/notices'
 import { Popover, PopoverAnchor, PopoverContent } from '@/ui'
 import { NoteBox } from './notes'

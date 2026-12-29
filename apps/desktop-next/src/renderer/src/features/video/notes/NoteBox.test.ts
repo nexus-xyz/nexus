@@ -1,7 +1,8 @@
 import React, { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { startNote, useCanSendNote, useWritingNote } from '@/models/film/notes'
+import { useCanSendNote } from '@/models/film/notes'
+import { startNote, useWritingNote } from '@/models/film/notesWrite'
 import { NoteBox } from './NoteBox'
 
 vi.mock('@/services/platform', () => ({ platform: () => ({ os: 'mac', has: {} }) }))

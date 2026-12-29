@@ -57,6 +57,7 @@ async function open() {
   vi.resetModules()
   const { setAuth } = await import('../account')
   const notes = await import('./notes')
+  const writing = await import('./notesWrite')
   const sending = await import('./notesSend')
   const progress = await import('./notesProgress')
   const { useFilms } = await import('./store')
@@ -68,7 +69,7 @@ async function open() {
   function send(_text: string, enqueue: Enqueue) {
     return enqueue()
   }
-  return { ...notes, ...sending, ...progress, ...box, useFilms, setAuth, send, flushKept }
+  return { ...notes, ...writing, ...sending, ...progress, ...box, useFilms, setAuth, send, flushKept }
 }
 
 beforeEach(() => {

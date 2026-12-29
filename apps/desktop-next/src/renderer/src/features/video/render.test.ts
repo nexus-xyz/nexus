@@ -1,7 +1,7 @@
 import { act, createElement, Profiler } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, test, vi } from 'vitest'
-import { startNote, useWritingNote } from '@/models/film/notes'
+import { startNote, useWritingNote } from '@/models/film/notesWrite'
 import { Playback } from '@/models/film/playback'
 import * as store from '@/models/film/store'
 import * as live from '@/models/sessions/live'

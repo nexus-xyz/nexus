@@ -2,7 +2,8 @@ import React, { Children, createElement, isValidElement, type ReactNode } from '
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, expect, it, vi } from 'vitest'
 import { setAuth } from '@/models/account'
-import { startNote, useCanSendNote, useWritingNote } from '@/models/film/notes'
+import { useCanSendNote } from '@/models/film/notes'
+import { startNote, useWritingNote } from '@/models/film/notesWrite'
 import { NoteBox } from './NoteBox'
 
 vi.mock('@/services/platform', () => ({ call: async () => ({ localSaving: true }), platform: () => ({ has: {} }) }))

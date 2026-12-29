@@ -1,7 +1,8 @@
 import { Clapperboard, X } from 'lucide-react'
-import { type FilmNote, removeNote } from '@/models/film/notes'
+import type { FilmNote } from '@/models/film/notes'
 import { useNoteProgress } from '@/models/film/notesProgress'
 import { noteTime } from '@/models/film/notesText'
+import { removeNote } from '@/models/film/notesWrite'
 import { Icon, IconButton, Tooltip } from '@/ui'
 
 export function VideoNotes({ session, notes }: { session: string; notes: FilmNote[] }) {
