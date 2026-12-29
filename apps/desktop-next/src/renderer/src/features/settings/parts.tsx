@@ -319,6 +319,8 @@ export interface Column<T> {
   grow?: boolean
   /** The column is left out in a narrow table. `very`: of a table with many, already in a middling one. */
   wide?: boolean | 'very'
+  /** Under the column, in the line of the sum. */
+  foot?: ReactNode
 }
 
 /** Rows of things with more than one fact each. It scrolls sideways when its place is narrower than its columns. */
@@ -347,6 +349,17 @@ export function Table<T>({ label, columns, rows, rowKey, empty }: { label: strin
             </tr>
           ))}
         </tbody>
+        {columns.some((column) => column.foot !== undefined) && (
+          <tfoot>
+            <tr className="border-t border-border font-medium text-foreground">
+              {columns.map((column) => (
+                <td key={column.head} className={cn('py-2 pr-3 whitespace-nowrap last:pr-0', column.end && 'text-right tabular-nums', column.wide && (column.wide === 'very' ? '@max-3xl:hidden' : '@max-xl:hidden'))}>
+                  {column.foot}
+                </td>
+              ))}
+            </tr>
+          </tfoot>
+        )}
       </table>
     </div>
   )

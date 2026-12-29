@@ -96,7 +96,7 @@ The website gives each organization its own base, empty or `/app`. Switch throug
 | `/settings/<page>`, `/overview`, `/usage/<tab>`, `/skills`, `/bots`, `/models` | Settings. `SETTINGS` in the same file has the pages that are at another address than their name |
 | `/bots/<id>` | A bot's page |
 
-Older addresses open the same thing: `/sessions/cloud/<id>`, `/inbox`, `/artifacts`, `/pages/<id>?v=<version>`, `/board?channel=…`.
+Older addresses open the same thing: `/sessions/cloud/<id>`, `/inbox`, `/artifacts`, `/pages/<id>?v=<version>`, `/board?channel=…`. So do the older pages of usage: `/spend`, `/spend/calls/<id>`, `/products/<product>`, `/analytics` and `/observe`, with their filters.
 
 **What stays the website's opens in a new tab**, so the app's tab keeps its place. The website has no second page for an address in `owns`: each opens the app.
 

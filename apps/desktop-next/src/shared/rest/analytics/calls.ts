@@ -1,6 +1,6 @@
 import { GatewayError } from '../../gateway'
-import type { AgentRun, PlanFigures, PullRequestFigures, SessionCounts, UsageDay } from '../analytics'
-import { defineRest } from '../api'
+import type { AgentRun, ArtifactUsage, ExportedFile, PlanFigures, PullRequestFigures, SessionCounts, SessionDay, UsageDay } from '../analytics'
+import { defineRest, type Rest } from '../api'
 import { list, num, type Obj, obj, query, str } from '../read'
 
 /** An older Gateway has no such address, or has another call under it. */
@@ -12,7 +12,7 @@ const days = (all: unknown, name: string): UsageDay[] => list(all).map((d) => ({
 const counts = (o: Obj): SessionCounts => ({ started: num(o.started) ?? 0, succeeded: num(o.succeeded) ?? 0, failed: num(o.failed) ?? 0, interrupted: num(o.interrupted) ?? 0, lost: num(o.lost) ?? 0, success: num(o.successRate) ?? null, medianMs: num(o.medianDurationMs) ?? null })
 const byKey = (o: Obj) => list(o.groups).map((g) => ({ key: str(g.key), ...counts(g) }))
 
-const pulls = (o: Obj): PullRequestFigures => ({ opened: num(o.pullRequests) ?? null, merged: num(o.merged) ?? null, added: num(o.linesAdded) ?? null, removed: num(o.linesRemoved) ?? null })
+const pulls = (o: Obj): PullRequestFigures => ({ opened: num(o.pullRequests) ?? null, measured: num(o.measured) ?? null, merged: num(o.merged) ?? null, added: num(o.linesAdded) ?? null, removed: num(o.linesRemoved) ?? null })
 
 /** What went in is new input and what the cache held. */
 function plan(o: Obj): PlanFigures {
@@ -53,13 +53,64 @@ function run(o: Obj): AgentRun {
   }
 }
 
+/** The first counted day, when that is after the first day asked for. */
+const since = (day: unknown, from: string) => (str(day) > from ? str(day) : '')
+
+const ended = (d: Obj): SessionDay['ended'] => {
+  const [succeeded, failed, interrupted, lost] = [d.succeeded, d.failed, d.interrupted, d.lost].map(num)
+  return succeeded === undefined || failed === undefined || interrupted === undefined || lost === undefined ? null : { succeeded, failed, interrupted, lost }
+}
+
+const viewsOf = (all: unknown): ArtifactUsage['views'] =>
+  list(all).map((d) => {
+    const [member, external, open] = [d.member, d.external, d.public].map(num)
+    return { date: str(d.day), by: member === undefined || external === undefined || open === undefined ? null : { member, external, public: open } }
+  })
+
+/** The most rows Gateway puts in one file. */
+const FILE_ROWS = 100_000
+const FAMILIES = { 'analytics/usage': 'usage', 'spend/calls': 'spend_calls', 'agents/sessions': 'agent_sessions' }
+
+function lines(text: string) {
+  let n = 0
+  for (let at = text.indexOf('\n'); at !== -1; at = text.indexOf('\n', at + 1)) n++
+  return n
+}
+function lastLine(text: string): Obj {
+  const whole = text.trimEnd()
+  try {
+    return obj(JSON.parse(whole.slice(whole.lastIndexOf('\n') + 1)))
+  } catch {
+    return {}
+  }
+}
+
+/** Whether the file holds everything: JSON Lines say it in their last line, a CSV file on its line in the audit log. */
+async function fileOf(text: string, what: keyof typeof FAMILIES, csv: boolean, rest: Rest): Promise<ExportedFile> {
+  // The log is read only for a file with that many lines: fewer prove it whole.
+  if (csv && lines(text) <= FILE_ROWS) return { text }
+  let manifest: Obj
+  if (csv) {
+    const log = await rest.get(`/v1/audit${query({ action: 'observability.exported', since: '1h', limit: 10 })}`).catch(() => null)
+    // Newest first: this file's own line, or another person's of the same minute, whose cursor Gateway refuses.
+    manifest = list(obj(log).events)
+      .map((e) => obj(obj(e.metadata).manifest))
+      .find((m) => m.family === FAMILIES[what] && m.format === 'csv') ?? {}
+  } else manifest = obj(lastLine(text).manifest)
+  if (manifest.complete === true) return { text }
+  if (!str(manifest.nextCursor)) return { text, unsure: true }
+  // With its own days: they are part of what the cursor is for.
+  const range = obj(manifest.range)
+  return { text, next: { cursor: str(manifest.nextCursor), ...(str(range.from) && { from: str(range.from), to: str(range.to) }) } }
+}
+
 export default defineRest<'analytics'>({
   'analytics.export': async ({ what, format = 'csv', ...params }, rest) => {
     // Each written out: dev/site reads the paths from here.
-    const lines = format === 'jsonl'
+    const jsonl = format === 'jsonl'
     const path =
-      what === 'spend/calls' ? (lines ? '/v1/spend/calls/export.jsonl' : '/v1/spend/calls/export.csv') : what === 'agents/sessions' ? (lines ? '/v1/agents/sessions/export.jsonl' : '/v1/agents/sessions/export.csv') : lines ? '/v1/analytics/usage/export.jsonl' : '/v1/analytics/usage/export.csv'
-    return rest.get<string>(`${path}${query(params)}`)
+      what === 'spend/calls' ? (jsonl ? '/v1/spend/calls/export.jsonl' : '/v1/spend/calls/export.csv') : what === 'agents/sessions' ? (jsonl ? '/v1/agents/sessions/export.jsonl' : '/v1/agents/sessions/export.csv') : jsonl ? '/v1/analytics/usage/export.jsonl' : '/v1/analytics/usage/export.csv'
+    return fileOf(await rest.get<string>(`${path}${query(params)}`), what, !jsonl, rest)
   },
   'analytics.exportsPassed': async (_p, rest) => {
     // A day that is none: Gateway refuses it and writes no file. 404: the website does not pass the call on.
@@ -85,7 +136,7 @@ export default defineRest<'analytics'>({
     if (!answers) return null
     const [agents, routes] = answers
     const totals = obj(agents.totals)
-    return { ...counts(totals), own: agents.scope !== 'org', people: num(totals.people) ?? null, days: days(agents.series, 'started'), agents: byKey(agents), routes: byKey(routes) }
+    return { ...counts(totals), own: agents.scope !== 'org', people: num(totals.people) ?? null, since: since(agents.measuredFrom, span.from), days: list(agents.series).map((d) => ({ date: str(d.day), count: num(d.started) ?? null, ended: ended(d) })), agents: byKey(agents), routes: byKey(routes) }
   },
   'analytics.people': async (span, rest) => {
     // Counts only: `people=false` leaves the names and emails out.
@@ -122,8 +173,10 @@ export default defineRest<'analytics'>({
     return {
       sessions: num(totals.sessionsStarted) ?? null,
       hours: num(totals.machineHours) ?? null,
+      planHours: num(totals.planHours) ?? null,
+      since: since(a.hoursMeasuredFrom, span.from),
       days: days(a.series, 'machineHours'),
-      people: list(a.groups).map((g) => ({ userId: str(g.userId), sessions: num(g.sessionsStarted) ?? 0, hours: num(g.machineHours) ?? 0 })),
+      people: list(a.groups).map((g) => ({ userId: str(g.userId), sessions: num(g.sessionsStarted) ?? 0, hours: num(g.machineHours) ?? 0, planHours: num(g.planHours) ?? 0 })),
       plan: a.allowanceStatus === 'included' && used !== undefined && included !== undefined ? { used, included, resetsAt: str(allowance.resetAt) } : a.allowanceStatus === 'unavailable' ? 'unavailable' : null,
     }
   },
@@ -145,6 +198,8 @@ export default defineRest<'analytics'>({
       audiences,
       authors: list(a.topAuthors).map((one) => ({ userId: str(one.userId), count: num(one.count) ?? 0 })),
       days: days(a.series, 'published'),
+      made: num(obj(a.pages).created) === undefined ? null : { pages: num(obj(a.pages).created)!, versions: num(obj(a.pages).versionsWritten) ?? 0 },
+      views: viewsOf(obj(a.views).series),
     }
   },
 })
