@@ -1,14 +1,17 @@
 import { useQuery } from '@tanstack/react-query'
 import { AlertTriangle, MessageSquarePlus } from 'lucide-react'
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useWeb } from '@/features/settings'
 import { cn } from '@/lib/cn'
+import { loadAgain } from '@/lib/whenLoaded'
 import { notify } from '@/models/notices'
 import { call } from '@/services/platform'
 import { Button, EmptyState, Skeleton } from '@/ui'
 import type { Anchor } from '@shared/rest/pages'
 import type { Units } from './exports'
 import { type FrameWatch, type Lost, watchFrame } from './frameWatch'
+import type { Deck } from './Presenter'
+import { type Hand, noteActed, type OpenCanvas } from './openCanvas'
 import { type Box, fromFrame, type FromFrame, pinsFor, sameSpot } from './spots'
 import type { Thread } from './threads'
 
@@ -53,47 +56,103 @@ interface Spots {
 /** How an attempt to show a page goes. */
 type Stage = 'waiting' | 'here' | Lost
 
+/** Every address that a page's frame has. */
+export const FRAMES = ['page-frame']
+interface Want {
+  kind: PageAt['kind']
+  id: string
+  version?: number
+  live?: true
+  /** Nobody asked for it: its editors typed. When it does not come, the page before stays. */
+  soft?: boolean
+  /** What is different from the one before. */
+  name: string
+}
+/** `typed`: a name for what the page's editors have typed since its latest version. */
+const wantOf = ({ kind, id, version, latest }: PageAt, typed: string | undefined): Want => {
+  if (version) return { kind, id, version, name: String(version) }
+  // The address of a share always shows what is typed by now.
+  return { kind, id, name: `latest ${latest} ${typed ?? ''}`, soft: !!typed, ...(typed && kind === 'page' && { live: true }) }
+}
+
+const addressOf = ({ kind, id, version, live }: Want) => call('library.frame', { kind, id, version, live })
+
 /**
  * A page in its own frame, and the spots a person marks in it. Until the page says that it is there, nobody sees the
- * frame: it is white. One that was refused gets one more try by itself, with a new address.
+ * frame: it is white. One that was refused gets one more try by itself, with a new address. Another version, or what
+ * its editors type, loads behind the one that shows and takes its place, on a canvas where the person was.
  */
-export function PageFrame({ at, spots, asks }: { at: PageAt; spots?: Spots; asks?: Asks }) {
-  const { kind, id, version, latest } = at
+export function PageFrame({ at, page, typed, spots, asks, hand }: { at: PageAt; page?: string; typed?: string; spots?: Spots; asks?: Asks; hand?: Hand }) {
+  const { kind, id } = at
   const web = useWeb()
+  const [full, setFull] = useState(false)
+  // A page that loads again is a new frame, which would leave the whole screen.
+  useEffect(() => {
+    const change = () => setFull(document.fullscreenElement instanceof HTMLIFrameElement)
+    document.addEventListener('fullscreenchange', change)
+    return () => document.removeEventListener('fullscreenchange', change)
+  }, [])
+  const holds = full || !!hand?.holds
+  const now = wantOf(at, typed)
+  const [want, setWant] = useState(now)
+  /** What it stays with. That is the one that shows, unless it is an old version: the latest is what a person edits. */
+  const [held, setHeld] = useState<Want>()
+  if (holds && held?.id !== id) setHeld(want.id === id && want.version === now.version ? want : now)
+  if (!holds && held) setHeld(undefined)
+  const load = hand?.holds ? hand.load : undefined
+  const next: Want = load ? { kind: page ? 'page' : kind, id: page ?? id, name: `edit ${load.n}`, soft: true, ...(load.version ? { version: load.version } : { live: true }) } : holds ? (held ?? now) : now
   // The address is short-lived, so it is read again each time. The page before stays until the new version's address is here.
   const frame = useQuery({
-    queryKey: ['library', 'frame', kind, id, version || `latest:${latest}`],
-    queryFn: () => call('library.frame', { kind, id, version: version || undefined }),
+    queryKey: [...FRAMES, want.kind, want.id, want.name],
+    queryFn: async () => ({ ...(await addressOf(want)), want }),
     gcTime: 0,
+    staleTime: Infinity,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
-    placeholderData: (was, query) => (query?.queryKey[3] === id ? was : undefined),
+    placeholderData: (was, query) => (query?.queryKey[2] === want.id ? was : undefined),
   })
-  const of = `${kind} ${id} ${version || latest}`
-  const [tried, setTried] = useState({ of, times: 0 })
-  const times = tried.of === of ? tried.times : 0
+  const [tried, setTried] = useState({ of: want.name, times: 0 })
+  const times = tried.of === want.name ? tried.times : 0
   const url = frame.data?.url ?? ''
   /** Two addresses of one second are the same: the frame loads again all the same. */
   const [same, setSame] = useState(0)
-  const attempt = `${url} ${same}`
+  const attempt = `${url} ${same} ${id} ${frame.data?.want.name}`
   const [seen, setSeen] = useState<{ attempt: string; stage: Stage }>()
   const stage = seen?.attempt === attempt ? seen.stage : 'waiting'
+  /** The last one that was there. */
+  const [last, setLast] = useState<{ attempt: string; url: string; id: string }>()
+  const placeRef = useRef<string>(undefined)
+  /** The deck that shows, and the window of its speaker. Null: the browser refused one, so it covers the app. */
+  const [deck, setDeck] = useState<Deck>()
+  const [speaker, setSpeaker] = useState<Window | null>()
   const again = () => {
     setSeen(undefined)
-    setTried({ of, times: times + 1 })
+    setTried({ of: want.name, times: times + 1 })
     void frame.refetch().then(({ data }) => data?.url === url && setSame((n) => n + 1))
   }
   const noted = (next: Stage) => {
     if (next === 'refused' && times === 0) return again()
-    if (next === 'here') asks?.onShown?.()
+    if (next === 'here' && frame.data) {
+      asks?.onShown?.()
+      setLast({ attempt, url, id })
+    }
     setSeen({ attempt, stage: next })
   }
 
   const bad = frame.isPending ? undefined : (frame.error?.message ?? (/^(https|data):/.test(url) ? undefined : "Nexus didn't return a page."))
-  const lost = bad ?? (stage === 'slow' ? 'It takes longer than usual. It shows here as soon as it loads.' : stage === 'refused' ? 'Your network may be blocking it. It may still open in your browser.' : undefined)
+  const behind = last && last.id === id && last.attempt !== attempt && stage !== 'here' ? last : undefined
+  // One that loads for what is typed gets there first: with a new one for each letter, none ever would.
+  if ((want.name !== next.name || want.id !== next.id) && !(next.soft && want.id === next.id && (frame.isPlaceholderData || (behind && stage === 'waiting')))) setWant(next)
+  const lost = behind && want.soft ? undefined : (bad ?? (stage === 'slow' ? 'It takes longer than usual. It shows here as soon as it loads.' : stage === 'refused' ? 'Your network may be blocking it. It may still open in your browser.' : undefined))
+  const all = [behind && !lost ? behind : undefined, url && !bad && frame.data ? { attempt, url } : undefined]
   return (
     <div className="relative h-full overflow-clip">
-      {url && !bad && <Framed key={attempt} url={url} at={at} spots={spots} asks={asks} shown={stage === 'here'} onStage={noted} />}
+      {all.map((one) => one && <Framed key={one.attempt} url={one.url} version={kind === 'share' || frame.data?.want.live ? undefined : frame.data?.version} at={at} placeOf={() => placeRef.current} onPlace={(place) => void (placeRef.current = place)} spots={spots} asks={asks} hand={hand} shown={one === behind || stage === 'here'} onStage={one.attempt === attempt ? noted : undefined} onDeck={setDeck} onSpeaker={() => (speaker && !speaker.closed ? speaker.focus() : setSpeaker(window.open('', 'nexus-presenter', 'popup,width=1200,height=760')))} />)}
+      {speaker !== undefined && deck && (
+        <Suspense>
+          <Presenter window={speaker} title={at.title} deck={deck} name={want.name} url={() => addressOf(want).then((answer) => answer.url)} onClose={() => setSpeaker(undefined)} />
+        </Suspense>
+      )}
       {lost ? (
         <div role="alert" className="scroll-y absolute inset-0">
           <EmptyState
@@ -112,7 +171,8 @@ export function PageFrame({ at, spots, asks }: { at: PageAt; spots?: Spots; asks
           />
         </div>
       ) : (
-        stage !== 'here' && (
+        stage !== 'here' &&
+        !behind && (
           <div className="absolute inset-0">
             <Waiting />
           </div>
@@ -122,10 +182,35 @@ export function PageFrame({ at, spots, asks }: { at: PageAt; spots?: Spots; asks
   )
 }
 
-function Framed({ url, at, spots, asks, shown: visible, onStage }: { url: string; at: PageAt; spots?: Spots; asks?: Asks; shown: boolean; onStage(stage: Stage): void }) {
+/** The slide that a place names, from 0. */
+const slideAt = (place: string | undefined) => Math.max(0, Number(/^nx-slide=(\d+)$/.exec(place ?? '')?.[1] ?? 1) - 1)
+
+/** The speaker's view of a deck. Few people open it. */
+const Presenter = lazy(() => loadAgain(async () => ({ default: (await import('./Presenter')).Presenter })))
+
+interface FramedProps {
+  url: string
+  /** Which one it is, when it has nothing that is not saved. */
+  version?: number
+  at: PageAt
+  /** Where the person is on the canvas, from one frame to the next. */
+  placeOf(): string | undefined
+  onPlace(place: string): void
+  spots?: Spots
+  asks?: Asks
+  hand?: Hand
+  shown: boolean
+  onStage?(stage: Stage): void
+  onDeck(deck: Deck | undefined): void
+  onSpeaker(): void
+}
+
+function Framed({ url, version, at, placeOf, onPlace, spots, asks, hand, shown: visible, onStage, onDeck, onSpeaker }: FramedProps) {
   const frame = useRef<HTMLIFrameElement>(null)
   const watch = useRef<FrameWatch>(undefined)
-  const noted = useEffectEvent(onStage)
+  // Where the person is on the canvas before this one. It must not change after: the frame would move.
+  const [src] = useState(() => ((place) => (place ? `${url}#${place}` : url))(placeOf()))
+  const noted = useEffectEvent((stage: Stage) => onStage?.(stage))
   // Before the frame can say anything.
   useLayoutEffect(() => {
     const mine = watchFrame({ here: () => noted('here'), lost: (why) => noted(why) })
@@ -144,19 +229,44 @@ function Framed({ url, at, spots, asks, shown: visible, onStage }: { url: string
     if (document.fullscreenElement) return void document.exitFullscreen().catch(() => {})
     void frame.current?.requestFullscreen().catch(() => asks?.onFull?.())
   }
+  /** What the canvas said it is. Nobody hears of it before it shows. */
+  const [canvas, setCanvas] = useState<{ units?: Units; notes: string[]; open?: OpenCanvas }>()
+  const toDeck = (now: typeof canvas) => onDeck(now?.units?.kind === 'slides' ? { names: now.units.names, notes: now.notes, at: slideAt(placeOf()), go: (to) => tell({ nexusDesign: 1, type: 'goto', index: to }) } : undefined)
+  const told = useEffectEvent((now: typeof canvas) => {
+    asks?.onCanvas?.()
+    if (now?.units) asks?.onUnits?.(now.units)
+    hand?.onCanvas(now?.open)
+    toDeck(now)
+  })
+  useEffect(() => {
+    if (visible && canvas) told(canvas)
+  }, [visible, canvas])
   const heard = useEffectEvent((event: MessageEvent) => {
     if (!event.source || event.source !== frame.current?.contentWindow) return
     if (watch.current?.heard(event.data)) return
+    noteActed()
     const said = fromFrame(event.data)
+    if (said?.type === 'ready') {
+      const { units, notes = [], source } = said
+      // It says so again when its boards change. It is the same canvas, with the same changes.
+      setCanvas((was) => ({ units, notes, open: was?.open ?? (units && { kind: units.kind, send: tell, source, version, changed: {} }) }))
+      return tell(pins)
+    }
+    // The one that loads behind has nothing to say yet.
+    if (!visible) return
+    if (said?.type === 'view') {
+      onPlace(said.place)
+      return toDeck(canvas)
+    }
+    if (said?.type === 'change' || said?.type === 'edits' || said?.type === 'tweaks') {
+      if (canvas?.open) hand?.onChange(canvas.open, event.data, said.some)
+      return
+    }
+    if (said?.type === 'presenter') return onSpeaker()
     if (said?.type === 'fullscreen') return asks?.onFull ? asks.onFull() : present()
     if (said?.type === 'present') return present()
     if (said?.type === 'board') return asks?.onBoard?.(said)
     if (said?.type === 'escape') return pointing ? spots?.onPointing(false) : asks?.onEscape?.()
-    if (said?.type === 'ready') {
-      asks?.onCanvas?.()
-      if (said.units) asks?.onUnits?.(said.units)
-      return tell(pins)
-    }
     if (!spots) return
     if (said?.type === 'passage') {
       setPassage(said.anchor && { anchor: said.anchor, box: said.box })
@@ -202,7 +312,7 @@ function Framed({ url, at, spots, asks, shown: visible, onStage }: { url: string
   return (
     <>
       {/* Scripts only: without allow-same-origin it has no origin of ours, no storage, and no way to this window. */}
-      <iframe ref={frame} title={at.title} src={url} sandbox="allow-scripts" referrerPolicy="no-referrer" onLoad={() => (watch.current?.loaded(), tell(pins), setLoaded((n) => n + 1))} aria-hidden={!visible} tabIndex={visible ? undefined : -1} className={cn('animate-fade h-full w-full border-0 bg-paper', !visible && 'pointer-events-none opacity-0')} />
+      <iframe ref={frame} title={at.title} src={src} sandbox="allow-scripts" referrerPolicy="no-referrer" onLoad={() => (watch.current?.loaded(), tell(pins), setLoaded((n) => n + 1))} aria-hidden={!visible} tabIndex={visible ? undefined : -1} className={cn('animate-fade h-full w-full border-0 bg-paper', !visible && 'pointer-events-none opacity-0')} />
       {visible && spots && passage && !sameSpot(passage.anchor, taken) && (
         <Button
           size="sm"

@@ -26,10 +26,14 @@ export type FromFrame =
   | { type: 'pin-cancel' }
   /** A click on a thread's pin. */
   | { type: 'pin-open'; thread: string }
-  /** The canvas can take pins now. A design names its boards, and a deck its slides. */
-  | { type: 'ready'; units?: Units }
-  /** The canvas's own Full view, a deck's Present, and Escape with nothing on the canvas to clear. */
-  | { type: 'fullscreen' | 'present' | 'escape' }
+  /** The canvas can take pins now. A design names its boards, and a deck its slides and what to say at each. `source`: the SHA-256 of what it shows. */
+  | { type: 'ready'; units?: Units; notes?: string[]; source?: string }
+  /** Where the person is on the canvas, as the end of an address that opens there. */
+  | { type: 'view'; place: string }
+  /** The canvas's own Full view, a deck's Present and its Presenter view, and Escape with nothing on the canvas to clear. */
+  | { type: 'fullscreen' | 'present' | 'presenter' | 'escape' }
+  /** The canvas was changed (./edit/canvasSays.ts reads how). `some`: also a change that is not taken back by now. */
+  | { type: 'change' | 'edits' | 'tweaks'; some: boolean }
   /** A board's menu asks Nexus for a change. The page's own scripts can say it too, so it only brings a question. */
   | { type: 'board'; ask: BoardAsk; board: string }
 
@@ -67,6 +71,9 @@ function boxOf(value: unknown): Box | undefined {
 const isAsk = (value: unknown): value is BoardAsk => value === 'regenerate' || value === 'variants' || value === 'keep'
 /** No design has this many: a page that says so has its boards unnamed. */
 const MAX_UNITS = 500
+const MAX_NOTES = 8_000
+/** A place on a design, with its panels open or closed, or a slide. */
+const PLACE = /^(?:nx-view=-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?,\d+(?:\.\d+)?(?:&nx-panels=[01])?|nx-slide=\d{1,5})$/
 const unitsOf = (kind: Units['kind'], names: unknown): Units | undefined => (Array.isArray(names) ? { kind, names: names.length <= MAX_UNITS && names.every(name) ? names : [] } : undefined)
 
 /** What a frame said, or undefined when it is nothing we know. */
@@ -85,11 +92,21 @@ export function fromFrame(data: unknown): FromFrame | undefined {
     return pin && { type: 'pin', anchor: { pin } }
   }
   if (said.type === 'pin-open') return typeof said.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(said.id) ? { type: 'pin-open', thread: said.id } : undefined
-  if (said.type === 'pin-cancel' || said.type === 'fullscreen' || said.type === 'present' || said.type === 'escape') return { type: said.type }
+  if (said.type === 'pin-cancel' || said.type === 'fullscreen' || said.type === 'present' || said.type === 'presenter' || said.type === 'escape') return { type: said.type }
   if (said.type === 'ready') {
     const units = unitsOf('boards', said.artboards) ?? unitsOf('slides', said.slides)
-    return { type: 'ready', ...(units && { units }) }
+    const { source, notes } = said
+    return {
+      type: 'ready',
+      ...(units && { units }),
+      ...(units?.kind === 'slides' && Array.isArray(notes) && { notes: units.names.map((_, at) => (typeof notes[at] === 'string' ? notes[at].slice(0, MAX_NOTES) : '')) }),
+      ...(typeof source === 'string' && /^[0-9a-f]{64}$/.test(source) && { source }),
+    }
   }
+  if (said.type === 'view') return typeof said.hash === 'string' && PLACE.test(said.hash) ? { type: 'view', place: said.hash } : undefined
+  if (said.type === 'change') return { type: 'change', some: true }
+  if (said.type === 'edits') return { type: 'edits', some: Array.isArray(said.edits) && said.edits.length > 0 }
+  if (said.type === 'tweaks') return { type: 'tweaks', some: Object.keys(record(said.values) ?? {}).length > 0 }
   if (said.type === 'board') return isAsk(said.ask) && typeof said.board === 'string' && /^[\w.:-]{1,64}$/.test(said.board) ? { type: 'board', ask: said.ask, board: said.board } : undefined
   return undefined
 }

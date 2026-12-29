@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { canvasOf, DECK_SOURCE, DESIGN_SOURCE } from '../canvas'
 import { START } from '../data'
 import { Bytes, part, Refused, type Routes } from '../routes'
 import type { World } from '../world'
@@ -50,6 +51,8 @@ export function textOf(world: World, id: string, version: number): string {
   if (mine !== undefined) return mine
   const page = insideOf(world, id)
   if (page.format === 'md') return DOC(page.title)
+  if (id === 'pag_design') return DESIGN_SOURCE
+  if (id === 'pag_deck') return DECK_SOURCE
   return `<h1 style="font-size:24px;margin:0 0 4px">${page.title}</h1>\n<p style="color:#666;margin:0 0 20px">November 2026</p>\n${version > 4 ? '<h2 style="font-size:16px">By team</h2>\n' : ''}<div style="display:flex;gap:12px;align-items:flex-end;height:160px">\n${BARS.replaceAll('</div>', '</div>\n')}</div>\n<p>Spend went up by 12% this month, most of it in the last week.</p>\n<button style="font:inherit;padding:6px 14px">Set a budget</button>\n`
 }
 export function writeText(world: World, id: string, text: string) {
@@ -69,7 +72,10 @@ const drawn = (text: string, format: string) =>
         .split(/\n{2,}/)
         .map((block) => (/^#/.test(block) ? block.replace(/^(#+) (.*)$/s, (_, marks: string, words: string) => `<h${marks.length}>${words}</h${marks.length}>`) : /^- /.test(block) ? `<ul>${block.replace(/^- (.*)$/gm, '<li>$1</li>')}</ul>` : `<p>${block}</p>`).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>'))
         .join('')
-const frameOf = (inside: string) => ({ url: `data:text/html,${encodeURIComponent(`<!doctype html><meta charset="utf-8"><script>${LOADED};${PICTURE}</script><body style="font:15px system-ui;margin:32px;background:#fff;color:#111">${inside}<script>${SELECT}</script>`)}` })
+const frameOf = (inside: string) => {
+  const canvas = canvasOf(inside)
+  return { url: `data:text/html,${encodeURIComponent(`<!doctype html><meta charset="utf-8"><script>${LOADED};${PICTURE}</script>${canvas ? `<body>${canvas}` : `<body style="font:15px system-ui;margin:32px;background:#fff;color:#111">${inside}<script>${SELECT}</script>`}`)}` }
+}
 const frame = (title: string, version = 1, format = 'html') => ({ title, url: `data:text/html,${encodeURIComponent(`<!doctype html><meta charset="utf-8"><script>${LOADED};${PICTURE}</script><body style="font:15px system-ui;margin:32px;background:#fff;color:#111">${bodyOf(title, version, format)}<p style="color:#888;font-size:12px" id="out"></p><script>document.getElementById('out').append('Scripts run; the app is out of reach: ' + (window.origin === 'null'))</script>`)}` })
 /** What the agent's page tool does: one version more. */
 export function writeVersion(world: World, id: string) {
@@ -201,13 +207,14 @@ export default {
     const page = insideOf(world, params.id)
     const version = Number(params.version) || page.latestVersion
     const { versions, typed } = written(world, params.id!)
-    if (params.version === 'live' || versions[version] !== undefined) return { title: page.title, ...frameOf(drawn((params.version === 'live' ? typed : undefined) ?? textOf(world, params.id!, version), page.format)) }
-    return frame(page.title, version, page.format)
+    if (params.version === 'live' || versions[version] !== undefined || canvasOf(textOf(world, params.id!, version))) return { title: page.title, version, ...frameOf(drawn((params.version === 'live' ? typed : undefined) ?? textOf(world, params.id!, version), page.format)) }
+    return { ...frame(page.title, version, page.format), version }
   },
   'GET /v1/artifacts/:id/frame': ({ world, params }) => {
     const found = part(world, 'sharedWithMe', withMe).concat(unlisted(world)).find((a) => a.id === params.id)
-    const text = found?.pageId && Object.values(written(world, found.pageId).versions).at(-1)
-    return text ? { title: found.title, ...frameOf(drawn(text, found.pageFormat ?? 'html')) } : frame(found?.title ?? 'Page')
+    const { versions, typed } = found?.pageId ? written(world, found.pageId) : {}
+    const text = typed ?? Object.values(versions ?? {}).at(-1) ?? (found?.pageId === 'pag_design' ? DESIGN_SOURCE : undefined)
+    return found && text ? { title: found.title, ...frameOf(drawn(text, found.pageFormat ?? 'html')) } : frame(found?.title ?? 'Page')
   },
   'GET /v1/artifacts/:id': ({ world, params }) => {
     const chat = chatShare(world, params.id)

@@ -17,7 +17,7 @@ function eventOf(block: string): DraftEvent | undefined {
   if (event === 'doc') return { type: 'doc', seed: num(said.seed) ?? 0, update: str(said.update) }
   if (event === 'awareness') return { type: 'awareness', update: str(said.update) }
   if (event === 'version') return { type: 'version', version: num(said.version) ?? 0, sha: str(said.contentSha256) }
-  return { type: 'preview', sha: str(said.contentSha256) }
+  return { type: 'preview', version: num(said.version) ?? 0, sha: str(said.contentSha256) }
 }
 
 /** One open stream. What comes between two calls waits here, so none of it is lost. */
