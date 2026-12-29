@@ -5,6 +5,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { people, type Person, SAM } from './fake/routes/account'
 import { startFake } from './fake/server'
+import { asker } from './coreAsk'
 import { hashOf } from './hash'
 import { launch, needScreen } from './launch'
 
@@ -42,7 +43,7 @@ await app.evaluate(({ dialog, shell }, folder) => {
 }, project)
 
 const main = page.getByRole('main')
-const dialog = page.getByRole('dialog')
+const ask = asker(page)
 const list = page.getByRole('navigation', { name: 'Sessions' })
 const rail = page.getByRole('navigation', { name: 'Main' })
 const box = page.locator('main textarea:not([inert] *)')
@@ -94,11 +95,9 @@ async function make(who: string) {
   await page.getByRole('log').getByText(/^Worked for/).waitFor({ timeout: 45_000 })
   session[who] = (await hashOf(page)).replace(/^#/, '')
   await go('/settings?section=schedules')
-  await main.getByRole('button', { name: 'New schedule' }).first().click()
-  await dialog.getByRole('textbox', { name: /^Message/ }).fill(`the loaves of ${who}`)
-  await dialog.getByRole('textbox', { name: 'Name' }).fill(`Loaves of ${who}`)
-  await dialog.getByRole('button', { name: 'Add schedule' }).and(page.locator(':enabled')).click()
-  await dialog.waitFor({ state: 'detached' })
+  const { projects } = (await ask('listProjects', {})) as { projects: { id: string; name: string }[] }
+  await ask('addSchedule', { project: projects.find(({ name }) => name === 'bakery')!.id, title: `Loaves of ${who}`, prompt: `the loaves of ${who}`, when: { kind: 'weekly', days: [1], minute: 540 }, idempotencyKey: `loaves-${who}` })
+  await schedule(who).click()
   await main.getByRole('heading', { name: `Loaves of ${who}` }).waitFor()
 }
 const row = (who: string) => list.getByText(`hello from ${who}`).first()

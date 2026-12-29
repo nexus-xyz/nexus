@@ -168,8 +168,15 @@ function inSight(element: Element): boolean {
   return document.visibilityState === 'visible' && element.contains(document.elementFromPoint(left + width / 2, top + height / 2))
 }
 
-/** An account that Nexus needs. The person connects it from here and stays in the conversation. */
-function Connect({ connector, label, line, session, at }: Of<'connect'>['connects'][number] & At) {
+/** An account that Nexus needs. */
+const Connect = ({ session, at, ...needs }: Of<'connect'>['connects'][number] & At) => (
+  <ConnectLine {...needs}>
+    <AskAgain session={session} at={at} />
+  </ConnectLine>
+)
+
+/** The person connects an account from here and stays in the conversation. `children`: what comes after it is connected. */
+export function ConnectLine({ connector, label, line, children }: Omit<Of<'connect'>['connects'][number], 'url'> & { children?: ReactNode }) {
   const client = useQueryClient()
   const connected = useQuery({ queryKey: ['connections', 'mine'], queryFn: () => call('connections.list') }).data?.some((one) => one.connector === connector && one.status === 'active')
   const [busy, setBusy] = useState(false)
@@ -190,7 +197,7 @@ function Connect({ connector, label, line, session, at }: Of<'connect'>['connect
       {connected ? (
         <>
           <State live>Connected</State>
-          <AskAgain session={session} at={at} />
+          {children}
         </>
       ) : (
         <Button size="sm" loading={busy} onClick={press}>

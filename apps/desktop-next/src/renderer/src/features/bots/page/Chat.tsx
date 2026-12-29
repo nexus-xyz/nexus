@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, Clock, Lock, TriangleAlert } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
-import type { Bot, Run } from '@shared/rest/bots'
+import type { Bot, Proposal, Run } from '@shared/rest/bots'
 import { OpensDown } from '@/features/composer'
 import { LANE, Said, StoredRows } from '@/features/session'
 import { useAccess } from '@/models/access'
@@ -26,6 +26,8 @@ import { Composer } from './Composer'
 import { Hello, NoTrigger } from './Hello'
 import { useModelMarks } from './marks'
 import { useGauge, usePays } from './pay'
+import { SetupCard } from './SetupCard'
+import { useProposals } from './setup'
 import { triggersQuery } from './triggers'
 import { EventRow, Faint, Fold, WorkerCard } from './Turns'
 
@@ -34,6 +36,7 @@ export function Chat({ bot }: { bot: Bot }) {
   const { chat, runs, talk, error, again } = useChat(bot.id)
   const [asked, setAsked] = useState<ReadonlySet<string>>(new Set())
   const steps = useSteps(runs ?? [], (run, at) => at < NEWEST || live(run) || asked.has(run.id), talk)
+  const proposals = useProposals(bot.id, !!runs?.some(live))
   // A wait says how long it is, and a slow start says so.
   useTick(15_000)
   const at = now()
@@ -42,12 +45,14 @@ export function Chat({ bot }: { bot: Bot }) {
   // Until it is known where the box belongs it is not seen, unless that takes long.
   const late = useLate(!!runs)
   const admin = useAdmin()
+  const { features } = useAccess()
   // A new bot speaks at once: there is nothing to wait for before its greeting.
   const asks = asksForJob(bot)
   const ready = !!runs || asks
   const mine = canChange(bot, admin)
-  const triggers = useQuery({ ...triggersQuery(bot.id), enabled: mine && !!bot.greeting && !asks }).data
-  const waits = waitsForTrigger(bot, shown.map(({ run }) => run), triggers)
+  const triggers = useQuery({ ...triggersQuery(bot.id), enabled: mine && !features.botSetup && !!bot.greeting && !asks }).data
+  // A bot that sets itself up can add its triggers.
+  const waits = features.botSetup ? undefined : waitsForTrigger(bot, shown.map(({ run }) => run), triggers)
   if (!runs && error)
     return (
       <div className="flex min-h-0 flex-1 items-center justify-center">
@@ -66,7 +71,7 @@ export function Chat({ bot }: { bot: Bot }) {
             {bot.greeting && <Hello bot={bot} examples={asks && mine && !shown.length} />}
             {itemsOf(shown.map(({ run }) => run)).map((item, n) => {
               const view = (run: Run, first: boolean) => (
-                <RunView key={run.id} bot={bot} run={run} line={shown.find((one) => one.run === run)!.line} runs={runs!} first={first} chat={chat} steps={steps.get(run.id)} all={steps} show={() => setAsked((all) => new Set(all).add(run.id))} noTrigger={run.id === waits} />
+                <RunView key={run.id} bot={bot} run={run} line={shown.find((one) => one.run === run)!.line} runs={runs!} first={first} chat={chat} steps={steps.get(run.id)} all={steps} proposal={proposals?.find((one) => one.run === run.id)} show={() => setAsked((all) => new Set(all).add(run.id))} noTrigger={run.id === waits} />
               )
               const top = n === 0 && !bot.greeting
               return item.kind === 'run' ? view(item.run, top) : <Fold key={item.key} runs={item.runs} title={item.title} source={item.source} first={top}>{item.runs.map((run) => view(run, false))}</Fold>
@@ -136,7 +141,7 @@ function Runs({ children }: { children: React.ReactNode }) {
 
 const NO_ROWS: readonly Row[] = []
 
-function RunView({ bot, run, runs, line, chat, steps, all, first, noTrigger, show }: Pick<Standing, 'line'> & { noTrigger: boolean; bot: Bot; run: Run; runs: readonly Run[]; chat: string | undefined; steps: ReturnType<Steps['get']>; all: Steps; first: boolean; show(): void }) {
+function RunView({ bot, run, runs, line, chat, steps, all, proposal, first, noTrigger, show }: Pick<Standing, 'line'> & { noTrigger: boolean; proposal: Proposal | undefined; bot: Bot; run: Run; runs: readonly Run[]; chat: string | undefined; steps: ReturnType<Steps['get']>; all: Steps; first: boolean; show(): void }) {
   const { orgName } = useAccess()
   const [asked, setAsked] = useState(false)
   const log = steps?.log
@@ -205,6 +210,8 @@ function RunView({ bot, run, runs, line, chat, steps, all, first, noTrigger, sho
           </div>
         )}
       </div>
+      {/* Once the run ended: until then its steps come in above and would move the button under a press. */}
+      {proposal && !live(run) && <SetupCard bot={bot} proposal={proposal} />}
       {noTrigger && <NoTrigger bot={bot} />}
       <Workers run={run} runs={runs} steps={all} />
       {mark && (

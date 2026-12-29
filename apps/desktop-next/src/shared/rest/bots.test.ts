@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { GatewayError } from '../gateway'
 import type { Rest } from './api'
 import bots, { type RunSteps } from './bots'
-import { readBot, readRun, readTrigger } from './bots/calls'
+import { readBot, readProposal, readRun, readTrigger } from './bots/calls'
 
 const no = (status: number) => new GatewayError('No.', status, null, null)
 /** A Gateway that answers these paths, in turn. */
@@ -19,6 +19,12 @@ function gateway(answers: Record<string, unknown[]>) {
 }
 
 describe('what Gateway says of a bot', () => {
+  it('says when a proposal holds something that this app cannot show, so that nobody says yes to it unseen', () => {
+    const read = (change: object) => readProposal({ id: 'p', runId: 'r', state: 'open', change })?.change
+    expect(read({ addTriggers: [{ kind: 'time', prompt: 'Go', schedule: { cron: '0 9 * * *' } }], removeTriggers: ['t'] })).toMatchObject({ more: false, remove: ['t'], add: [{ kind: 'time', schedule: { cron: '0 9 * * *', timezone: '' } }] })
+    expect(read({ instructions: 'x', trust: 'trusted' })?.more).toBe(true)
+    expect(read({ addTriggers: [{ kind: 'time', prompt: 'Go', allowedSenders: ['u'] }] })?.more).toBe(true)
+  })
   it('leaves out what has no id, and calls a word it does not know unknown', () => {
     expect(readBot({ name: 'Triage' })).toBeNull()
     expect(readBot({ id: 'b', ownerKind: 'robot', pays: 'gold', paused: true, pausedReason: 'moon', limits: { runsPerHour: 5 } })).toMatchObject({ owner: 'unknown', pays: 'unknown', pausedReason: 'unknown', runsPerHour: 5, nexus: false })

@@ -5,6 +5,7 @@ import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promise
 import { dirname, join, resolve } from 'node:path'
 import { startFake } from './fake/server'
 import { launch, needScreen } from './launch'
+import { asker } from './coreAsk'
 import { hashOf } from './hash'
 
 // `npx tsx dev/core-move.ts` (`npm run build` first): an open session goes on with another account of its agent, on the
@@ -109,25 +110,7 @@ const usual = async (email: RegExp) => {
   await page.getByRole('radio', { name: email }).check({ force: true })
   await page.waitForTimeout(500)
 }
-/** One call to the engine on a connection of the page's own. */
-const ask = (call: string, args: object) =>
-  page.evaluate(
-    ({ call, args }) =>
-      new Promise<unknown>((resolve, reject) => {
-        const { port1, port2 } = new MessageChannel()
-        port1.onmessage = ({ data }) => {
-          const frame = JSON.parse(data as string) as { hello?: unknown; id?: number; ok?: unknown; error?: unknown }
-          if (frame.hello) return port1.postMessage(JSON.stringify({ id: 1, call, args }))
-          if (frame.id !== 1) return
-          port1.close()
-          if (frame.error) reject(new Error(JSON.stringify(frame.error)))
-          else resolve(frame.ok)
-        }
-        window.postMessage({ kind: 'nexus:core-connect', server: 'local' }, '*', [port2])
-        port1.postMessage(JSON.stringify({ hello: { protocol: 2, client: { name: 'core-check', version: '1' }, features: [] } }))
-      }),
-    { call, args },
-  )
+const ask = asker(page)
 /** Ends the agent of the open session, as a rest does. The next message starts it again. */
 const restarts = async () => {
   await ask('stopSession', { session: (await hashOf(page)).split('/').at(-1)!, restart: true, idempotencyKey: `restart-${Date.now()}` })

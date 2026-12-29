@@ -362,6 +362,15 @@ fn tool_timeout_ms(inherited: Option<&str>) -> u128 {
         .map_or(least, |value| value.max(least))
 }
 
+/// The longest one tool call from `caller`'s agent may wait ([`LocalAgentT::tool_wait_limit`]). `None` when its agent
+/// has no limit of its own, or when no run of `caller` is live.
+///
+/// [`LocalAgentT::tool_wait_limit`]: nexus_local_agents::agents::LocalAgentT::tool_wait_limit
+pub(crate) fn tool_wait_limit(workbench: &Workbench, caller: &str) -> Option<Duration> {
+    let agent = workbench.live(caller)?.agent.coding()?;
+    nexus_local_agents::agents::local(agent).tool_wait_limit()
+}
+
 fn with_loopback(value: Option<&str>) -> String {
     match value.map(str::trim).filter(|value| !value.is_empty()) {
         None => "127.0.0.1".into(),

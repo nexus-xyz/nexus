@@ -19,7 +19,7 @@ import { rereadMs, useStripe } from './stripeReturn'
 import { buyCredits, canRepeat, checkedReceipts, useUnanswered } from './purchase'
 
 export function Billing() {
-  const summary = useQuery({ queryKey: ['billing'], queryFn: () => call('billing.summary'), refetchOnWindowFocus: 'always', refetchInterval: (query) => rereadMs(query.state.data) })
+  const summary = useQuery({ queryKey: ['billing'], queryFn: () => call('billing.summary'), refetchOnWindowFocus: 'always', refetchInterval: (query) => rereadMs(query.state.data) || (query.state.data?.planHold === 'settling' && 10_000) })
   // Nothing to try again: this server takes no payments.
   if (!summary.data && isOff(summary.error)) return <EmptyState icon={CreditCard} title="Billing isn't on yet" description="Nexus doesn't take payments here yet, so nothing is charged." />
   return (
