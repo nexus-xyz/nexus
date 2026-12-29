@@ -118,6 +118,13 @@ pub fn route_of(entry: &Value, route: Route) -> Option<&Value> {
         .find(|view| view["route"] == route.as_str())
 }
 
+/// Whether a provider key of the organization's own pays for `agent` through Gateway, by Gateway's answer to `GET
+/// /v1/agents/access`. An answer that does not say so is a no.
+pub fn own_key_pays(access: &Value, agent: Agent) -> bool {
+    route_of(&agent_entry(Some(access), agent), Route::Gateway)
+        .is_some_and(|route| available(route) && route["access"] == "byok")
+}
+
 fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
@@ -524,5 +531,23 @@ mod tests {
             steps.last().and_then(|step| step.command.as_deref()),
             Some("nexus keys add anthropic <key>")
         );
+    }
+
+    #[test]
+    fn only_a_key_of_the_organizations_own_pays() {
+        let pays = |route: Value| {
+            own_key_pays(
+                &json!({ "agents": [{ "agent": "claude", "routes": [route] }] }),
+                Agent::Claude,
+            )
+        };
+        assert!(pays(json!({ "route": "gateway", "access": "byok", "available": true })));
+        assert!(!pays(json!({ "route": "gateway", "access": null, "available": false })));
+        // A Gateway that answers without a key.
+        assert!(!pays(json!({ "route": "gateway", "access": null, "available": true })));
+        assert!(!pays(
+            json!({ "route": "gateway", "access": "nexus", "available": true })
+        ));
+        assert!(!own_key_pays(&json!({}), Agent::Claude));
     }
 }

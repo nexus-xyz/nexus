@@ -18,9 +18,10 @@ import { bringCustom, bringSchedules, bringWaiting, nameSchedules, type Beside }
 const STORE = 'workbench.sqlite3'
 /**
  * The layout of the store that this knows (crates/nexus-workbench/src/store/layout.rs). Layout 3 names the person of a
- * schedule (./rest.ts, `nameSchedules`).
+ * schedule (./rest.ts, `nameSchedules`). Layout 4 keeps the way back to the plan of a session that the organization's
+ * key pays for meanwhile: a copy is a session of its own and does not need it.
  */
-const LAYOUT = 3
+const LAYOUT = 4
 
 /** The other store is not one that this app can read. Its sessions stay where they are, and the person hears of it. */
 export class UnknownStore extends Error {}

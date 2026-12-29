@@ -44,6 +44,7 @@ pub(crate) fn live_of(
         identity: Some("person-a".into()),
         recovery_identity: String::new(),
         agent,
+        via: event::Via::Nexus,
         antigravity_launch: None,
         scope: scope.into(),
         protocol: Mutex::new(protocol),

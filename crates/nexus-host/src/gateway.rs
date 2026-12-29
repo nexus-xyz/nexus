@@ -55,6 +55,9 @@ pub fn client_options(gateway: &str, token: Option<String>) -> ClientOptions {
 /// `nexus-host stop` waits for a host to end.
 const PLAN_SIGN_IN_WAIT: Duration = Duration::from_secs(45);
 
+/// How long a session whose plan is used up waits to hear of the organization's own key. Then it waits for the reset.
+const OWN_KEY_WAIT: Duration = Duration::from_secs(20);
+
 /// How often a waiting plan launch reads `agent.env` again.
 const PLAN_SIGN_IN_POLL: Duration = Duration::from_millis(250);
 
@@ -1019,6 +1022,21 @@ impl Host for HeadlessHost {
         Box::pin(async move {
             if let Some(client) = client {
                 refresh_catalog(&client, &known).await;
+            }
+        })
+    }
+
+    /// On a person's own computer only: a cloud machine's session has its payer in Gateway too.
+    fn own_key_pays(&self, agent: SessionAgent) -> BoxFuture<'static, bool> {
+        let client = self.client().filter(|_| !self.is_cloud_machine());
+        Box::pin(async move {
+            let (Some(client), Some(agent)) = (client, agent.coding()) else {
+                return false;
+            };
+            let access = client.get(nexus_client::agent_routes::ACCESS);
+            match tokio::time::timeout(OWN_KEY_WAIT, access).await {
+                Ok(Ok(access)) => nexus_client::agent_setup::own_key_pays(&access, agent),
+                _ => false,
             }
         })
     }

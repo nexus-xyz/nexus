@@ -85,6 +85,8 @@ pub(crate) mod layout;
 mod mcp_commands;
 #[path = "store/person.rs"]
 pub(crate) mod person;
+#[path = "store/plan_back.rs"]
+mod plan_back;
 #[path = "store/schedule_person.rs"]
 pub(crate) mod schedule_person;
 pub use schedule_person::Owned as OwnedSchedule;
@@ -2083,6 +2085,7 @@ impl Store {
             .map_err(sql)?;
         startup_memory::delete(&tx, id)?;
         person::forget(&tx, id)?;
+        plan_back::forget(&tx, id)?;
         tx.execute("delete from threads where id = ?1", [id]).map_err(sql)?;
         tx.commit().map_err(sql)
     }

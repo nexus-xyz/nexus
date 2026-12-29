@@ -157,6 +157,7 @@ impl Workbench {
             summary.context_window = None;
             summary.limited = None;
             summary.updated_at = now_ms();
+            store.forget_plan_back(thread_id)?;
             store.save_thread_with_event(
                 &record,
                 &WbEvent::AgentSwitched {

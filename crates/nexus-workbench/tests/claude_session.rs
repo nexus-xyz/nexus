@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -23,6 +24,7 @@ use nexus_workbench::{Config, Emit, Host, Launch, LaunchRequest, NewThread, NewW
 
 mod cut_between_turns;
 mod held;
+mod plan_then_key;
 mod start_account;
 mod waiting;
 
@@ -53,6 +55,10 @@ struct TestHost {
     first_turn_gate: Mutex<Option<(Arc<EmitGate>, Option<std::thread::ThreadId>)>>,
     /// While set, Gateway does not take an end (it is unreachable, say).
     refuse_ends: Mutex<bool>,
+    /// The organization has a provider key of its own for Claude Code.
+    own_key: AtomicBool,
+    /// What Gateway answers to each call on that key instead of the model.
+    key_refusal: Mutex<Option<String>>,
 }
 
 impl Host for TestHost {
@@ -72,6 +78,11 @@ impl Host for TestHost {
         .into_iter()
         .collect();
         env.extend(self.extra.lock().unwrap_or_else(|p| p.into_inner()).clone());
+        if request.via == Via::Nexus
+            && let Some(refusal) = self.key_refusal.lock().unwrap_or_else(|p| p.into_inner()).clone()
+        {
+            env.insert("FAKE_CLAUDE_REFUSAL".into(), refusal);
+        }
         let delay = *self.launch_delay.lock().unwrap_or_else(|p| p.into_inner());
         let error = self.launch_error.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let model = self.launch_model.lock().unwrap_or_else(|p| p.into_inner()).clone();
@@ -198,6 +209,11 @@ impl Host for TestHost {
         if failed_turn && let Some(stall) = self.stall_failed_turn.lock().unwrap_or_else(|p| p.into_inner()).take() {
             std::thread::sleep(stall);
         }
+    }
+
+    fn own_key_pays(&self, agent: SessionAgent) -> BoxFuture<'static, bool> {
+        let pays = agent == SessionAgent::Claude && self.own_key.load(Ordering::SeqCst);
+        Box::pin(async move { pays })
     }
 
     fn plans(&self) -> BoxFuture<'static, Vec<PlanUsage>> {
