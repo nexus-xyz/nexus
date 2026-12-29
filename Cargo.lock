@@ -7159,15 +7159,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nexus-theme-rules-wasm"
-version = "0.1.0"
-dependencies = [
- "nexus-theme-rules",
- "serde_json",
- "wasm-bindgen",
-]
-
-[[package]]
 name = "nexus-view-models"
 version = "0.1.0"
 dependencies = [
