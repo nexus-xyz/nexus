@@ -379,6 +379,8 @@ async function makeWindow(current) {
     if (method === 'Target.attachedToTarget') sessions.set(params.sessionId, params.targetInfo)
     if (method === 'Target.detachedFromTarget') sessions.delete(params.sessionId)
   })
+  // Attached to a frame, the debugger keeps its process: a parked reader would never seem to end.
+  if (parking) return
   await d.sendCommand('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true })
   win.webContents.on('did-finish-load', () => d.sendCommand('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => {}))
 }

@@ -1,12 +1,14 @@
 import { execFileSync } from 'node:child_process'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { app, WebContentsView, type BrowserWindow, type Rectangle } from 'electron'
+import { app, nativeImage, WebContentsView, type BrowserWindow, type Rectangle } from 'electron'
 import type { Job } from './job'
 import { footprintMB } from './measure'
 import { targetSpot, changedFraction, delta, footprint, passes } from './parkData'
 
 const REST_MS = 2000
 const PARK_MS = 8000
+/** Longer than any exit seen here. */
+const EXIT_MS = 40_000
 const painted = 'new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))'
 
 function sample() {
@@ -59,8 +61,12 @@ export async function runPark(win: BrowserWindow, base: string, job: Job, pane: 
     return frame
   }
 
+  // `capturePage` never answers for a view of a window that is not shown. The protocol does.
   async function capture() {
-    const image = await (view?.webContents ?? shell).capturePage(pane, { stayHidden: true })
+    const { debugger: devtools } = view?.webContents ?? shell
+    if (!devtools.isAttached()) devtools.attach('1.3')
+    const { data } = await devtools.sendCommand('Page.captureScreenshot', { format: 'png', ...(!view && { clip: { ...pane, scale: 1 } }) }) as { data: string }
+    const image = nativeImage.createFromBuffer(Buffer.from(data, 'base64'))
     if (image.isEmpty()) throw new Error('Empty pane capture')
     return image
   }
@@ -82,7 +88,9 @@ export async function runPark(win: BrowserWindow, base: string, job: Job, pane: 
   const blank = sample()
   const host = await open()
   const pid = host.osProcessId
+  if (job.fling) await host.executeJavaScript('readThrough()')
   await sleep(REST_MS)
+  const firstSteps = await host.executeJavaScript('steps()')
   const live = sample()
   const spot = targetSpot(await host.executeJavaScript('currentSpot()'))
   if (view) {
@@ -103,26 +111,31 @@ export async function runPark(win: BrowserWindow, base: string, job: Job, pane: 
     await run("received.then(() => document.querySelector('iframe').remove())")
   }
   await run(painted)
+  const left = performance.now()
+  const here = () => app.getAppMetrics().some(p => p.pid === pid)
+  while (here() && performance.now() - left < EXIT_MS) await sleep(100)
+  const exitMs = performance.now() - left
   await sleep(PARK_MS)
   const parked = sample()
-  const exited = !parked.samples.some(p => p.pid === pid)
+  const exited = !here()
   const before = (await capture()).toBitmap()
   const start = await run(`new Promise(resolve => {
     const canvas = document.querySelector('canvas')
     canvas.addEventListener('pointerenter', () => resolve(performance.now()), { once: true })
     canvas.dispatchEvent(new PointerEvent('pointerenter'))
   })`)
-  await open(spot)
+  const again = await open(spot)
   view?.setVisible(true)
   const wakeMs = await run(`new Promise(resolve => {
     document.querySelector('canvas').remove()
     requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.now())))
   })`) - start
+  const wakeSteps = await again.executeJavaScript('steps()')
   const changed = changedFraction(before, (await capture()).toBitmap())
   closeView()
   const parkedMB = delta(blank.readerMB, parked.readerMB)
   return {
-    blank, live, parked, ratio, spot, exited, wakeMs, changed, parkedMB,
+    blank, live, parked, ratio, spot, exited, exitMs, wakeMs, firstSteps, wakeSteps, changed, parkedMB,
     liveMB: delta(blank.readerMB, live.readerMB), parkedAllMB: delta(blank.allMB, parked.allMB),
     go: passes(parkedMB, wakeMs, changed, exited),
   }

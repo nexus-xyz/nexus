@@ -207,6 +207,8 @@ export async function openHost(bytes: Uint8Array, resume: Job['resume']) {
   pane.dataset.paper = 'light'
   pane.style.setProperty('--color-page', 'white')
   const book = new Book(pane, bytes, readingOf({ spot: resume }))
+  void book.opened.then(() => performance.mark('host-opened'))
+  void firstPixels(book, 0).then(() => performance.mark('host-pixels'))
   const target = resume ?? { page: 30, down: 0 }
   async function painted(page: number) {
     for (;;) {
@@ -222,7 +224,9 @@ export async function openHost(bytes: Uint8Array, resume: Job['resume']) {
     book.jump(target)
   }
   await painted(target.page)
+  performance.mark('host-target')
   Object.assign(window, {
+    steps: () => Object.fromEntries(performance.getEntriesByType('mark').filter(({ name }) => name.startsWith('host-')).map(({ name, startTime }) => [name.slice(5), Math.round(startTime)])),
     currentSpot: () => book.state.spot,
     snapshot() {
       const image = new OffscreenCanvas(pane.clientWidth * devicePixelRatio, pane.clientHeight * devicePixelRatio)
@@ -236,6 +240,14 @@ export async function openHost(bytes: Uint8Array, resume: Job['resume']) {
       }
       const bitmap = image.transferToImageBitmap()
       parent.postMessage(bitmap, new URL(document.referrer).origin, [bitmap])
+    },
+  })
+  Object.assign(window, {
+    async readThrough() {
+      await fling(book)
+      book.jump(target)
+      await painted(target.page)
+      return true
     },
   })
   return book.state.spot
