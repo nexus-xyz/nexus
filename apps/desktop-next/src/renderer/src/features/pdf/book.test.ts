@@ -1,5 +1,6 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type * as IndexReader from './read/indexReader'
 import { fakeIndexWorker } from './read/fakeIndexWorker'
 import { Book } from './book'
 import { FRESH } from './reading'
@@ -31,7 +32,7 @@ vi.mock('./read/alias', () => ({ cachedIdentity: vi.fn(), saveIdentity: vi.fn(as
 vi.mock('./cache', () => ({ cachedIndex: vi.fn(), saveIndex: vi.fn(), cachedScan: vi.fn(), saveScan: vi.fn() }))
 // The pages that are read, apart from those that are drawn.
 vi.mock('./read/indexReader', async (load) => {
-  const real = await load<typeof import('./read/indexReader')>()
+  const real = await load<typeof IndexReader>()
   return { ...real, readHere: (_: unknown, n: number, measure: () => number) => real.readHere({ getPage: fake.page } as unknown as PDFDocumentProxy, n, measure) }
 })
 vi.mock('./file', () => ({

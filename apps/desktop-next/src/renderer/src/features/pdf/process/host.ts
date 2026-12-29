@@ -3,6 +3,7 @@ import { brokeDown } from '@/models/errors'
 import { notify } from '@/models/notices'
 import { call, platform } from '@/services/platform'
 import { access } from './access'
+import { PDF_FRAME } from '@shared/pdfFrame'
 import { capture, Held } from './input'
 import { Lifecycle, WAKE_NEAR_PX } from './lifecycle'
 import { fromReader, type Open, type ToPane, type ToReader, type Visit } from './protocol'
@@ -20,6 +21,7 @@ const UNSEEN = '0.01'
 function createFrame() {
   const frame = document.createElement('iframe')
   frame.title = 'PDF'
+  frame.name = PDF_FRAME
   frame.sandbox.add('allow-scripts', 'allow-same-origin')
   frame.allow = 'clipboard-write'
   frame.referrerPolicy = 'no-referrer'

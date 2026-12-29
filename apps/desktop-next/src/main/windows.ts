@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, nativeTheme, type WebContents } from 'electron'
+import { smallPdfHeaps } from './pdfProcess'
 import { release } from 'node:os'
 import { join } from 'node:path'
 import type { AppEventName, AppEvents, OpenRequest } from '@shared/contract'
@@ -99,6 +100,7 @@ export function pageWindow(surface: Surface, options: Electron.BrowserWindowCons
   const win = new BrowserWindow({ show: false, title: 'Nexus', backgroundColor: solid(), ...options, webPreferences: pagePreferences })
   const { id, webContents } = win
   trust(webContents, surface)
+  smallPdfHeaps(webContents)
   // Its preload asks before the page's own code runs. After the load would be late: the first draw waits for the host.
   webContents.ipc.on('host-port', () => live.connect(win))
   recoverPage(win, () => pageUrl(search))
