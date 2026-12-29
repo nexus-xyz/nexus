@@ -193,7 +193,7 @@ export async function settings(tools: Parameters<typeof eachOf>[0]) {
       await page.goto('/app/acme/settings/subscriptions')
       const plans = page.getByRole('region', { name: 'Your plans' })
       await plans.getByText('Plans connect in the desktop app for now').waitFor()
-      await plans.getByText('Cloud sessions run on Nexus credits.').waitFor()
+      await plans.getByText("Cloud sessions run on your organization's key.").waitFor()
       if (!process.env.SHOTS) return
       await drawn(page)
       for (const colorScheme of ['light', 'dark'] as const) {

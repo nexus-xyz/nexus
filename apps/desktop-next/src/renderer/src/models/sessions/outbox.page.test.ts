@@ -29,7 +29,7 @@ vi.mock('@/services/core', () => ({
 vi.mock('./lists', () => ({ knownSession: () => ({ server: 'cloud', row: { state: 'running', where: { kind: 'cloud' } } }) }))
 vi.mock('./sidebar', () => ({ sessionOf: () => 's' }))
 
-const ada: AuthState = { status: 'signed-in', account: { gateway: 'https://gw', user: 'ada', org: 'acme', orgName: null, userName: null, email: null, avatar: null } }
+const ada: AuthState = { status: 'signed-in', account: { gateway: 'https://gw', user: 'ada', org: 'acme', orgName: null, userName: null, email: null } }
 const settled = () => new Promise((done) => setTimeout(done, 30))
 async function open() {
   vi.resetModules()

@@ -35,7 +35,7 @@ async fn stopped(s: &Setup, id: &str) {
     until_stopped(&s.workbench, id).await;
 }
 
-async fn wait_turn(s: &Setup, id: &str, count: usize, status: TurnStatus) -> Vec<StoredEvent> {
+pub(super) async fn wait_turn(s: &Setup, id: &str, count: usize, status: TurnStatus) -> Vec<StoredEvent> {
     let events = wait_for(&s.workbench, id, |events| turn_ends(events).len() == count).await;
     assert_eq!(turn_ends(&events).last(), Some(&status), "{events:?}");
     events
@@ -56,7 +56,7 @@ async fn continue_edit(s: &Setup, id: &str, next_turn: usize) {
     wait_turn(s, id, next_turn, TurnStatus::Completed).await;
 }
 
-async fn cleanup(s: Setup) {
+pub(super) async fn cleanup(s: Setup) {
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -232,7 +232,7 @@ async fn a_follow_up_sent_before_an_opening_interrupt_carries_the_pending_seed()
     assert_promoted_message(s, &id).await;
 }
 
-async fn switch(s: &Setup, id: &str, from: SessionAgent, to: SessionAgent) {
+pub(super) async fn switch(s: &Setup, id: &str, from: SessionAgent, to: SessionAgent) {
     s.workbench
         .switch_agent(
             id,

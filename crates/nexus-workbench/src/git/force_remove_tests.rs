@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use super::{force_drop_worktree, forget, own_linked_worktree};
+use super::{force_drop_worktree, own_linked_worktree};
 use crate::git::{add_worktree, git};
 
 /// A repository with one commit and a tracked file, in a fresh folder: (root, repo).
@@ -92,10 +92,10 @@ fn a_missing_locked_worktree_behind_a_symlink_is_not_said_to_be_forgotten() {
     std::fs::remove_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
     assert!(!listed(&repo, &dir), "git has another path");
 
-    let error = forget(&repo, &dir).expect_err("git still has it");
+    let error = super::forget(&repo, &dir).expect_err("git still has it");
     assert!(error.contains("locked"), "{error}");
     run(&repo, &["worktree", "unlock", &path]);
-    forget(&repo, &dir).unwrap_or_else(|e| panic!("{e}"));
+    super::forget(&repo, &dir).unwrap_or_else(|e| panic!("{e}"));
     assert!(!listed(&repo, &root.join("real/nexus-s")));
     let _ = std::fs::remove_dir_all(&root);
 }

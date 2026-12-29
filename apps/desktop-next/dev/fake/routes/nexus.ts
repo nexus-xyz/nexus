@@ -141,8 +141,8 @@ export default {
   },
   'GET /v1/agent/intro': ({ world }) =>
     nexusOf(world).greeted
-      ? { firstOpen: false }
-      : { firstOpen: true, line: 'What can I take off your plate?', starters: ['What is left today?', 'Which issues wait for me?', 'What did I spend this week?'], reads: ['Gmail', 'Google Calendar', 'GitHub'], accounts: true, discover: true },
+      ? { firstOpen: false, ...(nexusOf(world).finds && { find: true }) }
+      : { firstOpen: true, ...(nexusOf(world).finds && { find: true }), line: 'What can I take off your plate?', starters: ['What is left today?', 'Which issues wait for me?', 'What did I spend this week?'], reads: ['Gmail', 'Google Calendar', 'GitHub'], accounts: true, discover: true },
   'POST /v1/agent/intro/seen': ({ world }) => {
     nexusOf(world).greeted = true
     return { seen: true }

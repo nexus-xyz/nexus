@@ -175,6 +175,8 @@ impl Drop for InstructionsDir {
                 && metadata.is_file()
             {
                 let mut permissions = metadata.permissions();
+                // Windows only: this clears the read-only attribute and gives no one else write access.
+                #[allow(clippy::permissions_set_readonly_false)]
                 permissions.set_readonly(false);
                 let _ = std::fs::set_permissions(file, permissions);
             }

@@ -7,6 +7,7 @@ import { goTo } from './state'
 const ROWS: Record<string, { label: string; open(): void }> = {
   plan: { label: 'Connect your subscriptions', open: () => navigate('settings', { section: 'agents' }) },
   github: { label: 'Connect GitHub', open: () => goTo('github') },
+  work: { label: 'Connect your work', open: () => goTo('work') },
 }
 
 /** What the person put off in the first run. A row goes once its step was opened. */

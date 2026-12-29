@@ -23,7 +23,7 @@ export function askedStart(start: AskedStart): Record<string, unknown> {
     agent: ['Agent', agentName(start.agent)],
     model: ['Model', start.model ?? 'Default model'],
     mode: ['Permissions', mode(start.mode)],
-    provider: ['Billed to', start.provider ? pays(start.provider) : undefined],
+    provider: ['Billed to', start.provider ? pays(start.provider, start.agent) : undefined],
     project: ['Project', start.project],
     crossProject: ['Different project', start.crossProject ? "Yes, not this session's project" : undefined],
     place: ['Runs on', PLACES[start.place ?? 'computer'] ?? start.place],

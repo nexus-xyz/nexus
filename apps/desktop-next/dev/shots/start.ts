@@ -21,7 +21,7 @@ const pickRepo = async (page: Page, from: string, to: string) => {
 const sendWithCredits = async (page: Page, words: string) => {
   await page.locator('main textarea:visible').fill(words)
   await page.locator('main textarea:visible').press('Enter')
-  await page.getByRole('button', { name: 'Use Nexus credits this time' }).click()
+  await page.getByRole('button', { name: "Use your organization's key this time" }).click()
 }
 /** A second start of the app: each load of a picture begins with an empty storage, and this one keeps it. */
 const restart = async (page: Page) => {
@@ -291,7 +291,7 @@ export default {
       // Twice in a row, as a nervous finger does.
       await box.press('Enter')
       await box.press('Enter')
-      const pay = page.getByRole('button', { name: 'Use Nexus credits this time' })
+      const pay = page.getByRole('button', { name: "Use your organization's key this time" })
       await pay.waitFor()
       await page.waitForTimeout(300)
       assert.deepEqual(made, [], 'something was made before the start')
@@ -328,7 +328,7 @@ export default {
       await page.locator('main').getByRole('button', { name: /recipes$/ }).waitFor()
       assert.equal(await page.locator('main textarea:visible').inputValue(), 'Add a page for each season')
       await page.locator('main textarea:visible').press('Enter')
-      await page.getByRole('button', { name: 'Use Nexus credits this time' }).click()
+      await page.getByRole('button', { name: "Use your organization's key this time" }).click()
       await page.waitForURL(/#\/session\/(?!new_)/)
       assert.deepEqual(made, ['POST /v1/projects', 'PUT /v1/projects/pr_new/repos'])
     },

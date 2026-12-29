@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { countOf, needOf, ownAccount } from './githubAccounts'
+import { countOf, needOf, ownAccount } from './accounts'
 
 const repo = { fullName: 'acme/web', branch: 'main', private: true, account: 'acme', url: '' }
 const app = { configured: true, installUrl: 'https://github.example/apps/nexus', repositories: [repo] }
