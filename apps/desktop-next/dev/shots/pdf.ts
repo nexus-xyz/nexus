@@ -14,6 +14,13 @@ const open = async (page: Page, name = 'small-steps.pdf') => {
   await page.getByRole('button', { name: 'Sidebar', exact: true }).waitFor()
   return pdf
 }
+/** One that has no page to show yet. */
+const press = async (page: Page, name: string) => {
+  await page.getByRole('button', { name: 'Show the side pane' }).click()
+  await page.getByRole('tab', { name: 'Files', exact: true }).click()
+  await page.getByRole('treeitem', { name: /^docs/ }).click()
+  await page.getByRole('treeitem', { name: new RegExp(`^${name.replace('.', '\\.')}`) }).click()
+}
 const at = { world: 'workbench', path: '/session/cs_bench' }
 const wide = { size: [1600, 900] as [number, number], settings: { paneWidth: 900 } }
 const slim = { size: [1280, 800] as [number, number], settings: { paneWidth: 380 } }
@@ -429,6 +436,54 @@ export default {
       await page.getByRole('treeitem', { name: /^small-steps/ }).click()
       await page.getByRole('document', { name: 'PDF, page 20, 22 of 64' }).waitFor()
       await page.locator('[data-paper="sepia"] canvas[data-themed]').first().waitFor()
+    },
+  },
+  locked: {
+    ...at,
+    ...wide,
+    run: async (page) => {
+      await press(page, 'locked.pdf')
+      await page.getByText('This PDF is password protected').waitFor()
+    },
+  },
+  /** A wrong password asks again, the right one opens the file, and its words can be found. */
+  unlocked: {
+    ...at,
+    ...wide,
+    run: async (page) => {
+      await press(page, 'locked.pdf')
+      const field = page.getByLabel('Password', { exact: true })
+      await field.fill('wrong')
+      await field.press('Enter')
+      await page.getByText("That password didn't work").waitFor()
+      assert.equal(await field.inputValue(), '')
+      await field.fill('user')
+      await field.press('Enter')
+      const pdf = page.getByRole('document', { name: /^PDF/ })
+      await pdf.locator('.textLayer span').first().waitFor()
+      await pdf.focus()
+      await page.keyboard.press('Control+f')
+      await page.getByRole('searchbox', { name: 'Find in this PDF' }).fill('handbook')
+      await page.getByRole('status').getByText('1 of 1').waitFor()
+    },
+  },
+  wrongPassword: {
+    ...at,
+    ...slim,
+    run: async (page) => {
+      await press(page, 'locked.pdf')
+      const field = page.getByLabel('Password', { exact: true })
+      await field.fill('wrong')
+      await field.press('Enter')
+      await page.getByText("That password didn't work").waitFor()
+    },
+  },
+  damaged: {
+    ...at,
+    ...slim,
+    run: async (page) => {
+      await press(page, 'half.pdf')
+      await page.getByText("This file isn't a PDF that can be opened").waitFor()
     },
   },
 } satisfies Shots
