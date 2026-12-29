@@ -7,6 +7,16 @@ export default {
       await page.getByRole('menuitemcheckbox', { name: /Beta Labs/ }).waitFor()
     },
   },
+  // A switch on its way: the menu marks where it goes and takes no other pick, the avatar turns.
+  moving: {
+    run: async (page) => {
+      await page.evaluate(() => void Object.assign(globalThis, { holdSwitch: true }))
+      await page.getByRole('button', { name: /^Sam Example/ }).click()
+      await page.getByRole('menuitemcheckbox', { name: /Beta Labs/ }).click()
+      await page.getByRole('button', { name: /^Sam Example/ }).click()
+      await page.getByRole('menuitemcheckbox', { name: /Beta Labs/, checked: true }).waitFor()
+    },
+  },
   // The switch-account key opens the same menu.
   key: {
     size: [900, 640],

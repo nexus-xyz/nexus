@@ -32,7 +32,7 @@ impl Workbench {
         let Some(child) = self
             .reader()
             .thread(child_id)?
-            .filter(|child| self.in_scope(&child.scope))
+            .filter(|child| self.in_run_scope(&child.scope))
         else {
             return refuse(
                 OrchCode::OrgMismatch,

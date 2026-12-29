@@ -29,6 +29,6 @@ export const authHandlers: Handlers<keyof AuthApi> = {
   },
   'auth.switchOrg': async ({ org }, { auth, local }) => {
     await auth.switchOrg(org)
-    await local.start()
+    await local.moved()
   },
 }

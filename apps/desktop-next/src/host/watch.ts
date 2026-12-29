@@ -85,6 +85,11 @@ export class NewsWatch {
     }
   }
 
+  /** It watches that server now. */
+  has(name: Name): boolean {
+    return this.#sources.has(name)
+  }
+
   stop(name: Name) {
     const source = this.#sources.get(name)
     if (!source) return

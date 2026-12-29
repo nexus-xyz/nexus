@@ -237,6 +237,7 @@ pub mod shell_pty;
 pub mod shown_turns;
 pub mod side_chat;
 pub mod sign_in_wait;
+mod sign_ins;
 pub mod signed_out;
 pub mod snooze;
 pub mod source_host;
@@ -494,6 +495,13 @@ pub trait Host: Send + Sync + 'static {
     fn session_choice_identity(&self) -> Option<String> {
         None
     }
+    /// The earlier sign-ins of the person signed in now that the host keeps while runs started under them go on: each
+    /// one's scope (`<gateway>|<org>`) and identity ([`sign_ins`]). Empty, the default: only the current one counts.
+    fn background_sign_ins(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    /// The runs that go on now, by scope and identity: the host lets go of each background sign-in no run holds.
+    fn runs_hold(&self, _live: &[(String, String)]) {}
     /// Whether the account signed in here is a person's, as on their own computer. A server's or a cloud machine's is not.
     fn signs_in_a_person(&self) -> bool {
         false
@@ -2710,7 +2718,11 @@ impl Workbench {
         } else {
             terminal::Terminals::default()
         };
-        terminals.context(&config.scope, host.session_choice_identity());
+        terminals.context_with(
+            &config.scope,
+            host.session_choice_identity(),
+            host.background_sign_ins(),
+        );
         let workbench = Workbench {
             inner: Arc::new(Inner {
                 #[cfg(all(test, unix))]
@@ -2901,9 +2913,11 @@ impl Workbench {
                 &current
             }
         };
+        // The commands of an organization the person switched away from go on while its runs do.
+        let host = &self.inner.host;
         self.inner
             .terminals
-            .context(scope, self.inner.host.session_choice_identity());
+            .context_with(scope, host.session_choice_identity(), host.background_sign_ins());
         if let Some(scope) = updated_scope {
             self.inner
                 .config
@@ -6819,7 +6833,8 @@ impl Workbench {
             marks: Mutex::default(),
             created: Mutex::default(),
             timers: Mutex::default(),
-            identity: self.inner.host.session_choice_identity(),
+            // A run in an organization the person switched away from acts as that organization's sign-in.
+            identity: self.identity_for_scope(record.scope.scope()),
             agent,
             via: record.summary.via,
             saved_provider: record.summary.provider.is_some(),

@@ -107,12 +107,13 @@ function start() {
         else if (message.kind === 'tool') runTool(message)
         else if (message.kind === 'tool-over') endTool(message.id)
         else if (message.kind === 'account') {
-          // Their websites close first, while they still are this person's.
-          endBrowsers()
+          // Another person: their websites close first, while they still are this person's. The same person in another
+          // organization keeps them: their agents still work there (./web/browser.ts keeps each one's own store).
+          if (!message.moved) endBrowsers()
           setPerson(message.scope)
-          // Another person's chat must not wait in the panel.
+          // Another person's chat must not wait in the panel. Nexus's conversation is one for each organization.
           dropPanel()
-          dropNotices()
+          if (!message.moved) dropNotices()
           redrawTray()
           // They confirmed it in their browser: back to the app.
           if (message.fresh) showApp()

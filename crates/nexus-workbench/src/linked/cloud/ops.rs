@@ -137,7 +137,7 @@ impl Workbench {
     /// Refused here: the parent's checks (`org_mismatch`, `off`, `plan_mode`, `halted`), and bad text (`bad_input`).
     /// Gateway refuses an ended session (`session_ended`).
     pub async fn message_cloud_child(&self, parent_id: &str, child_id: &str, text: &str) -> Result<(), OrchError> {
-        let parent = self.orchestrating_parent(parent_id)?;
+        let parent = self.orchestrating_shown_parent(parent_id)?;
         self.cloud_parent_checks(&parent)?;
         if let Some(halt) = Halt::of(&parent) {
             return refuse(OrchCode::Halted, crate::linked::halts::refusal(halt));
@@ -170,7 +170,7 @@ impl Workbench {
     ///
     /// Refused outside the current organization, in Plan only, with orchestration off, or for another session's child.
     pub async fn stop_cloud_child(&self, parent_id: &str, child_id: &str) -> Result<bool, OrchError> {
-        let parent = self.orchestrating_parent(parent_id)?;
+        let parent = self.orchestrating_shown_parent(parent_id)?;
         self.check_plan_mutation(&parent, "stop subsessions")?;
         let child = self
             .cloud_child(parent_id, child_id)?
@@ -178,7 +178,7 @@ impl Workbench {
         self.allow_nexus(&parent, child.agent)?;
         let sessions = self.sessions()?;
         let before = sessions.read(child.id.clone()).await.map_err(refusal_error)?;
-        let parent = self.orchestrating_parent(parent_id)?;
+        let parent = self.orchestrating_shown_parent(parent_id)?;
         self.check_plan_mutation(&parent, "stop subsessions")?;
         self.allow_nexus(&parent, child.agent)?;
         sessions.stop(child.id).await.map_err(refusal_error)?;
@@ -256,7 +256,7 @@ impl Workbench {
                 ),
             );
         }
-        let parent = self.orchestrating_parent(parent_id)?;
+        let parent = self.orchestrating_shown_parent(parent_id)?;
         if let Some(halt) = Halt::of(&parent) {
             return refuse(OrchCode::Halted, crate::linked::halts::refusal(halt));
         }

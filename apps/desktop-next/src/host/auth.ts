@@ -4,7 +4,7 @@ import type { Account, AuthState, DeviceCode, SignInWay } from '@shared/contract
 import { Gateway, GatewayError } from '@shared/gateway'
 import { gatewayUrl, readSettings, uiUrl } from './settings'
 import { isInPlace } from './paths'
-import { getToken, setToken, deleteToken } from './tokens'
+import { deleteOrgToken, deleteToken, getOrgToken, getToken, setOrgToken, setToken, takeOrgTokens } from './tokens'
 import { log, toMain } from './log'
 import { type Answer, browserPage, listen, type Listener } from './browserSignIn'
 import { forgetAccount, keepAccount, keepLastOrg, keepSignedIn, keepWithout, keptAccount, keptWithout, lastOrg, type Without } from './lastAccount'
@@ -78,6 +78,8 @@ export class Auth {
   }
 
   private async lose() {
+    // The person's sign-in ended: those of their other organizations go too, as with a sign-out.
+    await this.endOrgTokens(this.gateway.base, this.gateway.token)
     await deleteToken(this.gateway.base)
     forgetAccount()
     this.gateway = this.gateway.withToken(null)
@@ -308,6 +310,8 @@ export class Auth {
   /** The token and whose it is change together. Where the token cannot be stored, neither does. */
   private async take(next: Gateway, account: Account): Promise<AuthState> {
     await setToken(next.base, next.token!)
+    // For a switch back to this organization (`switchOrg`). Without it, only that switch is slower.
+    if (account.org && account.user) await setOrgToken(next.base, account.org, next.token!).catch((error: Error) => log('warn', `the organization's sign-in was not kept: ${error.message}`))
     keepAccount(next.token, account)
     keepLastOrg(account)
     this.gateway = next
@@ -349,6 +353,7 @@ export class Auth {
     try {
       await this.gateway.post('/v1/auth/logout', {})
     } catch {}
+    await this.endOrgTokens(this.gateway.base, this.gateway.token)
     await deleteToken(this.gateway.base)
     forgetAccount()
     this.gateway = this.gateway.withToken(null)
@@ -366,6 +371,7 @@ export class Auth {
     return this.state()
   }
 
+  /** A new sign-in of the person in `org`, from Gateway's switch. It fails here: everything stays in the organization the page shows. */
   private async inOrg(gateway: Gateway, org: string): Promise<{ next: Gateway; account: Account }> {
     const res = await gateway.post<{ token?: string }>('/v1/orgs/switch', { org })
     if (!res?.token) throw new Error("Couldn't sign in to that organization. Try again.")
@@ -373,11 +379,39 @@ export class Auth {
     return { next, account: await this.loadAccount(next) }
   }
 
+  /**
+   * To another organization of the same person. Their sign-in there from before comes back when Gateway still takes it:
+   * the engine then knows it, and the agents that began there keep their tools. Else Gateway makes a new one.
+   */
   async switchOrg(org: string) {
     const before = this.gateway
-    // It fails here: everything stays in the organization the page shows.
-    const { next, account } = await this.inOrg(before, org)
+    const was = this.account
+    // The one it leaves, for the way back: a start kept it without `take`.
+    if (before.token && was?.org && was.user) await setOrgToken(before.base, was.org, before.token).catch((error: Error) => log('warn', `the organization's sign-in was not kept: ${error.message}`))
+    const { next, account } = (await this.keptIn(before, org, was)) ?? (await this.inOrg(before, org))
     if (this.gateway !== before) throw new Error("You signed in or out at the same time, so the organization didn't change. Try again.")
     await this.take(next, account)
+  }
+
+  /** The kept sign-in for `org`, if Gateway says it is still this person's there. */
+  private async keptIn(before: Gateway, org: string, was: Account | null): Promise<{ next: Gateway; account: Account } | null> {
+    const token = await getOrgToken(before.base, org).catch(() => null)
+    if (!token || token === before.token) return null
+    const next = before.withToken(token)
+    try {
+      const account = await this.loadAccount(next)
+      if ((account.org === org || account.orgSlug === org) && !!account.user && account.user === was?.user) return { next, account }
+    } catch (error) {
+      // Gateway no longer takes it. Anything else (offline) leaves it for the next time.
+      if (!(error instanceof GatewayError && (error.status === 401 || error.status === 403))) return null
+    }
+    await deleteOrgToken(before.base, org).catch((error: Error) => log('warn', `an organization's old sign-in: ${error.message}`))
+    return null
+  }
+
+  /** Ends the person's sign-ins in their other organizations, at Gateway and here. Each one is tried once. */
+  private async endOrgTokens(base: string, but: string | null) {
+    const tokens = await takeOrgTokens(base).catch((error: Error) => (log('warn', `the organizations' sign-ins: ${error.message}`), []))
+    await Promise.all(tokens.filter((token) => token !== but).map((token) => this.gateway.withToken(token).post('/v1/auth/logout', {}).catch(() => {})))
   }
 }

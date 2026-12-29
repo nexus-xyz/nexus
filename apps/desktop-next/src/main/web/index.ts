@@ -65,10 +65,10 @@ const hooks: Hooks = {
 }
 
 /** A new tab has no address to keep. On the way out the pages close by themselves, and what is kept stays. */
-function keepPages({ session, tabs, active }: Browser, last = false) {
+function keepPages({ session, tabs, active, who }: Browser, last = false) {
   if (quitting() && !last) return
   const pages = tabs.filter(({ url }) => url)
-  savePages(session, pages.length ? { urls: pages.map(({ url }) => url), active: Math.max(0, active ? pages.indexOf(active) : 0) } : undefined)
+  savePages(session, pages.length ? { urls: pages.map(({ url }) => url), active: Math.max(0, active ? pages.indexOf(active) : 0) } : undefined, who)
 }
 
 function open(session: string): One {

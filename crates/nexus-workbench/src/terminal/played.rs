@@ -55,7 +55,7 @@ impl Workbench {
         self.change_at(session, false, auto).expect("a session");
         let scope = self.config().scope;
         let terminals = &self.inner.terminals;
-        terminals.context(&scope, self.inner.host.session_choice_identity());
+        self.terminal_context();
         let folder = self.folder(session).expect("a folder");
         let args = json!({
             "command": command.unwrap_or("a command"),

@@ -42,7 +42,7 @@ impl Terminals {
     pub(crate) fn observe_command_parent(&self, scope: &str, identity: &Option<String>, thread: &str, event: &WbEvent) {
         if let WbEvent::ToolResult { id, .. } = event {
             let mut registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
-            if registry.scope == scope && &registry.identity == identity {
+            if registry.holds(scope, identity) {
                 registry.drop_pending_call(id);
             }
             return;
@@ -69,7 +69,7 @@ impl Terminals {
             return;
         };
         let mut registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        if registry.scope != scope || &registry.identity != identity {
+        if !registry.holds(scope, identity) {
             return;
         }
         if let Some(entry) = registry

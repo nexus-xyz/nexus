@@ -29,12 +29,13 @@ fn waiting(workbench: &Workbench, id: &str) -> Result<bool> {
         if SessionScope::decode(&record.scope).is_local() {
             return Ok(false);
         }
-        let Some(active) = host.session_choice_identity() else {
-            return Ok(true);
-        };
-        if !workbench.in_scope(&record.scope) {
+        // An organization the person switched away from goes on under its own sign-in while the host keeps it.
+        if !workbench.in_run_scope(&record.scope) {
             return Ok(true);
         }
+        let Some(active) = workbench.identity_for_scope(record.scope.scope()) else {
+            return Ok(true);
+        };
         if ran_by(workbench, &id, &record.scope, &active)? {
             return Ok(false);
         }

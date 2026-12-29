@@ -5,7 +5,7 @@ import { Away, NoOrganization, SignIn } from '@/features/sign-in'
 import { useAccount, useStanding } from '@/models/account'
 import { dismissNotice, useNotices } from '@/models/notices'
 import { part, preloadParts, whole } from '@/models/registry'
-import { usePerson, useScopeEpoch } from '@/models/scope'
+import { lastWasMove, usePerson, useScopeEpoch } from '@/models/scope'
 import { useNavigation } from '@/models/navigation'
 import { surface } from '@/models/surface'
 import { queryClient } from '@/services/query'
@@ -98,7 +98,9 @@ function useDrawing(): string {
   const [at, setAt] = useState({ epoch, person, drawing: 0 })
   if (at.epoch === epoch) return `${at.drawing}`
   const { name } = useNavigation.getState().route
-  const drawing = at.person === person && (name === 'home' || name === 'session') ? at.drawing : at.drawing + 1
+  // The same person in another organization keeps the shell: only the views change, so nothing flashes.
+  const keeps = lastWasMove() || (at.person === person && (name === 'home' || name === 'session'))
+  const drawing = keeps ? at.drawing : at.drawing + 1
   setAt({ epoch, person, drawing })
   return `${drawing}`
 }

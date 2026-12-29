@@ -1075,7 +1075,7 @@ impl Workbench {
         let mut watching = None;
         let mut held_by = None;
         if snap.as_ref().is_some_and(|snap| snap.idle && !snap.held) {
-            held_by = self.watch_hold_command(id, record.halt.is_some());
+            held_by = self.watch_hold_command(id, record.scope.scope(), record.halt.is_some());
             watching = held_by.as_ref().map(|(_, label)| label.clone());
             if watching.is_none() {
                 // A notice that just went out has started its turn by now: look again.
@@ -1557,11 +1557,12 @@ impl Workbench {
         let id = &parent.summary.id;
         let live = self.live(id);
         // A dormant parent (archived or settled) keeps its results until it comes back.
-        if parent.summary.dormant() || parent.halt.is_some() || !self.in_scope(&parent.scope) {
+        // A parent in an organization the person switched away from takes its results while it has a sign-in here.
+        if parent.summary.dormant() || parent.halt.is_some() || !self.in_run_scope(&parent.scope) {
             return Ok(());
         }
         if let Some(live) = live {
-            if !self.in_scope(&live.scope) || self.must_move(&parent.summary, &live) {
+            if !self.in_run_scope(&live.scope) || self.must_move(&parent.summary, &live) {
                 return Ok(());
             }
             let (inbox_first, settling) = {
@@ -1606,7 +1607,7 @@ impl Workbench {
         Ok(!self.shutting_down()
             && !parent.summary.dormant()
             && parent.halt.is_none()
-            && self.in_scope(&parent.scope)
+            && self.in_run_scope(&parent.scope)
             && self.reader().result_resume_armed(&parent.summary.id)?
             && !crate::work_owner::waits(self, &parent.summary.id))
     }
@@ -2049,6 +2050,9 @@ impl Workbench {
     pub(crate) fn run_ended(&self, thread_id: &str, live: &Arc<Live>, resend: Option<i64>, offer_after_idle: bool) {
         self.cut_ways_except(thread_id, resend);
         if self.unregister(thread_id, live) {
+            // The last run of an organization the person switched away from lets its sign-in go, once what it started
+            // (a result for its parent, a queued message) had the time to start a run of its own.
+            self.release_sign_ins_soon();
             self.child_moved(thread_id);
             if offer_after_idle {
                 self.offer_results(thread_id);
@@ -2292,7 +2296,7 @@ impl Workbench {
                 ),
             );
         }
-        let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_scope(&p.scope)) else {
+        let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_run_scope(&p.scope)) else {
             return refuse(
                 OrchCode::OrgMismatch,
                 "That session is not in the organization Nexus is signed in to.",
@@ -2573,7 +2577,7 @@ impl Workbench {
         parent_id: &str,
         child_id: &str,
     ) -> Result<(ThreadRecord, ThreadRecord), OrchError> {
-        let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_scope(&p.scope)) else {
+        let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_run_scope(&p.scope)) else {
             return refuse(
                 OrchCode::OrgMismatch,
                 "That session is not in the organization Nexus is signed in to.",
@@ -2587,7 +2591,7 @@ impl Workbench {
     /// orchestration on and not in Plan only, and neither halted.
     pub(super) fn child_reach(&self, parent: &ThreadRecord, child: &ThreadRecord) -> Result<(), OrchError> {
         self.allow_nexus(parent, child.summary.agent)?;
-        if !self.in_scope(&child.scope) {
+        if !self.in_run_scope(&child.scope) {
             return refuse(
                 OrchCode::OrgMismatch,
                 "That session is not in the organization Nexus is signed in to.",
@@ -2783,7 +2787,7 @@ impl Workbench {
         let parent = self.orchestrating_parent(parent_id)?;
         self.check_plan_mutation(&parent, "stop subsessions")?;
         let child = self.direct_child(&parent.summary.id, child_id)?;
-        if !self.in_scope(&child.scope) {
+        if !self.in_run_scope(&child.scope) {
             return refuse(
                 OrchCode::OrgMismatch,
                 "That session is not in the organization Nexus is signed in to.",
@@ -2846,9 +2850,15 @@ impl Workbench {
         })
     }
 
-    /// The session `parent_id` when it is in this organization (else `org_mismatch`) with orchestration on (else
-    /// `off`).
+    /// The session `parent_id` when it is in this organization, or in one the person switched away from whose sign-in
+    /// is still kept (else `org_mismatch`), with orchestration on (else `off`).
     pub(crate) fn orchestrating_parent(&self, parent_id: &str) -> Result<ThreadRecord, OrchError> {
+        self.orchestrating_parent_matching(parent_id, |owner| self.in_run_scope(owner))
+    }
+
+    /// [`Workbench::orchestrating_parent`] in the organization shown only: for what goes to Gateway on the current
+    /// sign-in, as cloud subsessions do.
+    pub(crate) fn orchestrating_shown_parent(&self, parent_id: &str) -> Result<ThreadRecord, OrchError> {
         self.orchestrating_parent_matching(parent_id, |owner| self.in_scope(owner))
     }
 

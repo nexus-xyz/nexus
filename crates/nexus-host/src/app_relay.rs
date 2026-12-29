@@ -96,6 +96,10 @@ pub(crate) async fn launch_saved_provider(
 /// What the service is signed in to now: its scope (`<gateway>|<org>`) and the sign-in's identity.
 pub type Current = Arc<dyn Fn() -> (String, String) + Send + Sync>;
 
+/// The same person's sign-ins the service keeps for the runs of the organizations they switched away from: each one's
+/// scope and identity (`crate::gateway::HeadlessHost::background_signed_in`).
+pub type Background = Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>;
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -133,6 +137,8 @@ pub struct AppRelay {
     stop: Arc<AtomicBool>,
     hub: Hub,
     current: Current,
+    /// The sign-ins kept for runs of another organization than the current one ([`AppRelay::keep_background`]).
+    background: std::sync::OnceLock<Background>,
     /// On a cloud machine: the machine's own browser, which answers the browser's calls here ([`AppRelay::browse_here`]).
     browser: std::sync::OnceLock<Arc<crate::cloud_browser::Browsers>>,
     /// In the app's own service: what it answers itself while no app is connected ([`AppRelay::work_alone`]).
@@ -193,6 +199,7 @@ impl AppRelay {
             stop: stop.clone(),
             hub,
             current,
+            background: std::sync::OnceLock::new(),
             secret_files: std::sync::OnceLock::new(),
             browser: std::sync::OnceLock::new(),
             alone: std::sync::OnceLock::new(),
@@ -322,6 +329,22 @@ impl AppRelay {
         self.bot_turns.bind(workbench, runtime);
     }
 
+    /// A credential of a run whose sign-in `background` keeps works too, while it keeps it: the person switched to
+    /// another organization, and that run goes on in its own.
+    pub(crate) fn keep_background(&self, background: Background) {
+        let _ = self.background.set(background);
+    }
+
+    /// Whether a grant's scope and sign-in hold now: the current ones, or a kept background sign-in.
+    fn holds(&self) -> impl Fn(&str, &str) -> bool + use<> {
+        let current = (self.current)();
+        let background = self.background.get().map(|kept| kept()).unwrap_or_default();
+        move |scope: &str, sign_in: &str| {
+            let held = |(of, by): &(String, String)| of == scope && by == sign_in;
+            held(&current) || background.iter().any(held)
+        }
+    }
+
     /// The organization the host is signed in to now (`<gateway>|<org>`).
     pub(crate) fn scope(&self) -> String {
         (self.current)().0
@@ -367,9 +390,9 @@ impl AppRelay {
     /// One connection: its request, checked against the credentials, and the app's answer.
     fn answer(&self, mut stream: TcpStream) -> Result<(), String> {
         let input = read_request(&stream)?;
-        let (scope, sign_in) = (self.current)();
+        let holds = self.holds();
         // A launch credential's call is answered here, from the run's servers: the service holds their values.
-        let checked = lock(&self.grants).check(&input, &scope, &sign_in);
+        let checked = lock(&self.grants).check_held(&input, holds);
         let reply = match checked {
             Checked::Answered(reply) => reply,
             // A browser call (no `tools`) on a cloud machine runs on the machine's own browser.
@@ -531,9 +554,9 @@ impl AppRelay {
     fn deliver_asked(&self, owner: &Grant, input: &Value, reply: Value) -> Value {
         // Serialize the final consent check and registration with run end.
         let grants = lock(&self.grants);
-        let (scope, sign_in) = (self.current)();
+        let holds = self.holds();
         let token = input["token"].as_str().unwrap_or_default();
-        if input["tools"] != SECRET_TOOLS || grants.authorize(token, &scope, &sign_in).as_ref() != Some(owner) {
+        if input["tools"] != SECRET_TOOLS || grants.authorize_held(token, holds).as_ref() != Some(owner) {
             return secret_error(&input["message"], "The secret request ended.");
         }
         self.deliver_for(owner, reply)
@@ -1064,6 +1087,28 @@ mod tests {
     mod codex_runs;
     use nexus_workbench::app_socket::INVALID;
     use nexus_workbench::mcp_servers::{APP_ADDRESS_VAR, APP_TOKEN_VAR, PULL_REQUEST_TOOLS};
+
+    /// The person switched to `gw|b`: a run of `gw|a` keeps its tools while the service keeps its sign-in, and only
+    /// then.
+    #[test]
+    fn a_run_of_the_organization_left_keeps_its_tools_while_its_sign_in_is_kept() {
+        use nexus_workbench::mcp_bridge::relay_to_app;
+        let relay = AppRelay::bind(Hub::new(), signed_in("gw|b", "b1")).expect("bind");
+        let kept = Arc::new(Mutex::new(vec![("gw|a".to_owned(), "a1".to_owned())]));
+        let held = kept.clone();
+        relay.keep_background(Arc::new(move || lock(&held).clone()));
+        let token = relay.grant("thr", "gw|a", "run", "a1");
+        let probe = || {
+            relay_to_app(
+                &relay.address(),
+                &token,
+                &json!({"id":1, "method":secret_files::CAPABILITIES}),
+            )
+        };
+        assert!(probe()["result"].is_object(), "{}", probe());
+        lock(&kept).clear();
+        assert_eq!(probe()["error"]["message"], INVALID);
+    }
 
     #[tokio::test]
     async fn release_secret_reaches_the_authenticated_owner_without_desktop() {

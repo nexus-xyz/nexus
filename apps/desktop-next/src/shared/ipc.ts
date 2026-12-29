@@ -49,8 +49,9 @@ export type MainToHost =
 export type HostToMain =
   | { kind: 'open-external'; url: string }
   | { kind: 'news'; news: News }
-  /** Who is signed in: `scope` names them without a secret. Null: nobody. `fresh`: they signed in just now. */
-  | { kind: 'account'; scope: string | null; fresh: boolean }
+  /** Who is signed in: `scope` names them without a secret. Null: nobody. `fresh`: they signed in just now. `moved`: the
+   *  same person went to another organization of theirs, and what works for them goes on. */
+  | { kind: 'account'; scope: string | null; fresh: boolean; moved: boolean }
   | { kind: 'agents-stopped' }
   /** Null: the engine did not say. */
   | { kind: 'at-work'; count: number | null }

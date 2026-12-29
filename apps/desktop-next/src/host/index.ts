@@ -124,14 +124,19 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
   const news = new NewsWatch(appVersion, (open) => wsTransport(async () => open()), (news) => toMain({ kind: 'news', news }), (tool) => toMain(tool))
   /** Main keeps each person's websites and notifications apart by this. */
   let was: string | null | undefined
+  let wasPerson: string | null = null
   const tellAccount = () => {
     const { account } = auth
     const scope = account && [account.gateway, account.org, account.email].join('|')
     if (scope === was) return
+    const person = account?.user ? [account.gateway, account.user].join('|') : null
+    // The same person in another organization of theirs: their agents work on, with their browsers and their tools.
+    const moved = !!was && !!scope && !!person && person === wasPerson
     // Its list comes back once the engine is signed in as them: main takes nothing of the one before for theirs.
-    news.stop('local')
-    toMain({ kind: 'account', scope, fresh: was === null && scope !== null })
+    if (!moved) news.stop('local')
+    toMain({ kind: 'account', scope, fresh: was === null && scope !== null, moved })
     was = scope
+    wasPerson = person
     nexus.turnTo(scope)
     cloud.turnTo(scope)
     endAll('nexus')
@@ -171,7 +176,8 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
     // Each time the engine is there: one that ended halfway, or the older app that still ran, is asked again so.
     if (view.state === 'ready') void ownFolders({ from: installedDataDir(), to: dataDir(), replaced: place && !installedAppThere(), engine: local })
     if (view.state === 'ready' && place) void bringConnectors(local, askOldSecret).catch((error: Error) => log('warn', `connectors of the older app: ${error.message}`))
-    if (view.state === 'ready') news.start('local', local.core())
+    // Once: an engine that says again that it is ready, as after a switch of organization, keeps the tools it runs.
+    if (view.state === 'ready') news.has('local') || news.start('local', local.core())
     else if (view.state !== 'offline') news.stop('local')
   })
 

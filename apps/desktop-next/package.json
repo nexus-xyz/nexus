@@ -53,6 +53,7 @@
     "none:check": "tsx dev/core-none.ts",
     "upgrade:check": "tsx --tsconfig tsconfig.node.json dev/core-upgrade.ts",
     "sign-in:check": "tsx --tsconfig tsconfig.node.json dev/core-sign-in.ts",
+    "org-switch:check": "tsx --tsconfig tsconfig.node.json dev/core-org-switch.ts",
     "secrets:check": "tsx --tsconfig tsconfig.node.json dev/core-secrets.ts",
     "host:build": "node scripts/build-host.mjs",
     "package": "npm run build && electron-builder --config electron-builder.yml",

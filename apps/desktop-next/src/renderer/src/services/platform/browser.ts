@@ -203,6 +203,8 @@ export function browserPlatform(): Platform {
       return auth
     },
     'auth.switchOrg': async ({ org }) => {
+      // The pictures of a switch on its way (dev/shots/account.ts) hold it.
+      if (FAKE && (globalThis as { holdSwitch?: boolean }).holdSwitch) return new Promise<never>(() => {})
       if (!site) return signedInElsewhere()
       // Its address has its name, and the switcher knows its id.
       const all = (await restHandlers['orgs.list']!(undefined, gateway)) as OrgChoice[]

@@ -605,7 +605,18 @@ export class LocalService {
     }
   }
 
-  /** Starts over: at launch, on "Try again", and when the person or their organization changes. */
+  /**
+   * The same person went to another organization of theirs. The engine that runs signs in there on the connection it
+   * has: the windows keep it, and its agents work on (the engine stops them only for somebody else, `person`). Without
+   * an engine that is ready, it starts over.
+   */
+  async moved(): Promise<void> {
+    const client = this.#client
+    if (!client || this.view.state !== 'ready' || !this.auth.engineSignIn()) return this.start()
+    await this.#signIn(client)
+  }
+
+  /** Starts over: at launch, on "Try again", and when the person changes. */
   async start(): Promise<void> {
     const turn = ++this.#turn
     this.stop()

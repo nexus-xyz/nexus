@@ -1076,7 +1076,16 @@ impl Server {
 
     /// An app's sign-in that brings no settings (`signInEngine`): the settings an app or this service handed over
     /// before stay. A new account ends the session sync, which goes on once an app hands its device key over again.
-    pub(crate) fn sign_in_account(&self, gateway: &str, token: &str, org: &str) -> Result<(), String> {
+    ///
+    /// `same_person`: the sign-in before is the same person's, so the runs started on it go on with their tools while
+    /// it waits in the background ([`crate::gateway::HeadlessHost::sign_in_keeping`]).
+    pub(crate) fn sign_in_account(
+        &self,
+        gateway: &str,
+        token: &str,
+        org: &str,
+        same_person: bool,
+    ) -> Result<(), String> {
         let host = self.own_service()?;
         let body = SignInBody {
             gateway: gateway.into(),
@@ -1088,11 +1097,14 @@ impl Server {
             branch_prefix: None,
         };
         host.own_account().apply_from_app(|| {
-            let changed = self.apply_account(host, &body)?;
+            let changed = self.apply_account_keeping(host, &body, same_person)?;
             if changed {
                 host.local_sync().set_device(None);
             }
-            self.api.workbench().set_scope(&body.scope);
+            let workbench = self.api.workbench();
+            workbench.set_scope(&body.scope);
+            // A sign-in kept for no run goes at once.
+            workbench.release_sign_ins();
             self.begin_work();
             Ok(())
         })
@@ -1229,6 +1241,17 @@ impl Server {
 
     /// Puts the account of `body` in place. True: it is another one than before.
     fn apply_account(&self, host: &crate::gateway::HeadlessHost, body: &SignInBody) -> Result<bool, String> {
+        self.apply_account_keeping(host, body, false)
+    }
+
+    /// [`Server::apply_account`]; `same_person` keeps the sign-in before for its runs
+    /// ([`crate::gateway::HeadlessHost::sign_in_keeping`]).
+    fn apply_account_keeping(
+        &self,
+        host: &crate::gateway::HeadlessHost,
+        body: &SignInBody,
+        same_person: bool,
+    ) -> Result<bool, String> {
         if nexus_workbench::session_scope::SessionScope::decode(&body.scope).is_local() {
             return Err("Choose a Nexus organization to sign in to.".into());
         }
@@ -1239,7 +1262,7 @@ impl Server {
             );
         }
         let changed = host.signed_in() != owner(body);
-        host.sign_in(&body.gateway, &body.token, &body.scope);
+        host.sign_in_keeping(&body.gateway, &body.token, &body.scope, same_person);
         // An app that hands over no accounts has them in the settings that it named.
         if body.accounts.is_none()
             && let (Some(settings), Some((_, org))) = (host.settings(), body.scope.rsplit_once('|'))
@@ -1307,7 +1330,8 @@ impl Server {
     }
 
     /// The hello's fields, the sessions whose agent is working or waiting for the person (`sessions`), how many turns
-    /// that is (`runningTurns`), the scopes with any agent running (`liveScopes`), and when the last turn ended
+    /// that is (`runningTurns`), the scopes with any agent running (`liveScopes`) and how many in each (`liveRuns`),
+    /// and when the last turn ended
     /// (`idleSince`, unix ms; the host's start if none has; null while a turn runs).
     pub fn status(&self) -> Result<Value, String> {
         let threads = self.api.workbench().threads()?;
@@ -1330,6 +1354,8 @@ impl Server {
         // Every organization with an agent running, shown or not: the app keeps a token it switched away from until
         // no agent started with it runs.
         status["liveScopes"] = json!(self.api.workbench().live_scopes());
+        // How many agents run in each of them (`{"<gateway>|<org>": 2}`), for the "2 running" next to an organization.
+        status["liveRuns"] = json!(self.api.workbench().live_runs_by_scope());
         status["idleSince"] = json!(
             self.hub
                 .activity

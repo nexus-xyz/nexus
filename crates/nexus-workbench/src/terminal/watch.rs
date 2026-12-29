@@ -547,12 +547,13 @@ impl Workbench {
 
     /// The watched command a notice of which can still wake `thread_id`, by id and label, so an idle linked session is
     /// still at work ([`Terminals::pending_watch_command`]). A halted session refuses notices, so none can wake it.
-    pub(crate) fn watch_hold_command(&self, thread_id: &str, halted: bool) -> Option<(String, String)> {
+    /// `scope` is the session's own organization: a run of one the person switched away from keeps its watched commands.
+    pub(crate) fn watch_hold_command(&self, thread_id: &str, scope: &str, halted: bool) -> Option<(String, String)> {
         if halted {
             return None;
         }
         let terminals = &self.inner.terminals;
-        terminals.pending_watch_command(&self.config().scope, thread_id, self.watch_notice_limit())
+        terminals.pending_watch_command(scope, thread_id, self.watch_notice_limit())
     }
 
     /// A lowered wake-up limit can leave a session with no notice to wait for: every running session shows it again
@@ -564,7 +565,7 @@ impl Workbench {
     }
 
     fn send_exit_notice(&self, exit: &WatchExit) {
-        if exit.scope != self.config().scope || !self.has_thread(&exit.thread) {
+        if !self.holds_scope(&exit.scope) || !self.has_thread(&exit.thread) {
             return;
         }
         let thread_id = &exit.thread;
@@ -642,7 +643,7 @@ impl Workbench {
         let wakes = !self.shutting_down()
             && !record.summary.dormant()
             && crate::linked::Halt::of(&record).is_none()
-            && self.in_scope(&record.scope);
+            && self.in_run_scope(&record.scope);
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return false;
         };

@@ -57,6 +57,8 @@ export const orgMeta = (org: OrgChoice) => (org.personal ? 'Just you' : [org.slu
 
 /** Where the app is moving to now. Meanwhile another pick does nothing. */
 export const useMovingTo = deviceStore<{ org?: string }>(() => ({}))
+/** The organization a menu marks: the one the app moves to, from the pick on, else the one it is in. */
+export const useMarkedOrg = (here: string | null | undefined) => useMovingTo((s) => s.org) ?? here
 export function pickOrg(org: string) {
   if (useMovingTo.getState().org) return
   useMovingTo.setState({ org })

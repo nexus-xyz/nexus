@@ -261,6 +261,8 @@ pub(crate) type Changed = Arc<dyn Fn(&str) + Send + Sync>;
 
 pub(crate) struct Execution {
     scope: String,
+    /// The sign-in it runs under: it stops when no sign-in of its person holds its scope any more.
+    identity: Option<String>,
     thread: String,
     key: String,
     state: Mutex<State>,
@@ -340,6 +342,9 @@ impl Execution {
 struct Registry {
     scope: String,
     identity: Option<String>,
+    /// The same person's sign-ins to other organizations that the host keeps while their runs go on, by scope and
+    /// identity ([`crate::sign_ins`]): their commands go on too.
+    background: Vec<(String, String)>,
     routing_failures: HashMap<(String, String), String>,
     pending_parents: VecDeque<attribution::PendingParent>,
     entries: Vec<Arc<Execution>>,
@@ -357,6 +362,28 @@ struct Registry {
     /// Each new execution gets it ([`Execution::played`]).
     #[cfg(feature = "core-test-support")]
     played: bool,
+}
+
+impl Registry {
+    /// The identity commands of `scope` run under now: the current sign-in's, or a background one's. None: no sign-in
+    /// here holds `scope`.
+    fn identity_of(&self, scope: &str) -> Option<Option<String>> {
+        if self.scope == scope {
+            return Some(self.identity.clone());
+        }
+        let kept = self.background.iter().rev().find(|(of, _)| of == scope);
+        kept.map(|(_, identity)| Some(identity.clone()))
+    }
+
+    /// Whether commands started in `scope` under `identity` go on.
+    fn holds(&self, scope: &str, identity: &Option<String>) -> bool {
+        (self.scope == scope && self.identity == *identity)
+            || identity.as_ref().is_some_and(|identity| {
+                self.background
+                    .iter()
+                    .any(|kept| kept.0 == scope && kept.1 == *identity)
+            })
+    }
 }
 
 #[derive(Default)]
@@ -383,11 +410,12 @@ impl Terminals {
 
     fn history(&self, scope: &str, thread: &str) -> Result<Vec<Info>, String> {
         let registry = self.0.lock().map_err(|_| "terminal_unavailable")?;
+        let identity = registry.identity_of(scope).flatten();
         let mut entries = if let Some(store) = &self.1 {
             store
                 .lock()
                 .map_err(|_| "terminal_history_unavailable")?
-                .terminal_history(scope, registry.identity.as_deref().unwrap_or(""), thread)?
+                .terminal_history(scope, identity.as_deref().unwrap_or(""), thread)?
         } else {
             Vec::new()
         };
@@ -514,9 +542,11 @@ impl Terminals {
     }
 
     /// `changed`: the registry's [`Terminals::on_change`], passed in since a caller may hold the registry.
+    #[expect(clippy::too_many_arguments, reason = "each is one fact of the restored command")]
     fn restore(
         &self,
         scope: &str,
+        identity: Option<String>,
         thread: &str,
         key: String,
         mut info: Info,
@@ -529,6 +559,7 @@ impl Terminals {
         info.agent_cursor = 0;
         Arc::new(Execution {
             scope: scope.into(),
+            identity,
             thread: thread.into(),
             key,
             journal: self.1.clone(),
@@ -568,19 +599,37 @@ impl Terminals {
         entries.watch_budget.clear();
     }
 
+    #[cfg(test)]
     pub(crate) fn context(&self, scope: &str, identity: Option<String>) {
+        self.context_with(scope, identity, Vec::new());
+    }
+
+    /// The sign-in now (`scope` and `identity`), and the same person's `background` sign-ins to other organizations.
+    /// A command goes on while one of them holds it. A switch to another organization of the same person keeps the one
+    /// it left in `background`, so nothing stops; another person's sign-in, or none, stops every other command.
+    pub(crate) fn context_with(&self, scope: &str, identity: Option<String>, background: Vec<(String, String)>) {
         let mut registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        if registry.scope == scope && registry.identity == identity {
+        if registry.scope == scope && registry.identity == identity && registry.background == background {
             return;
         }
-        for entry in registry.entries.drain(..) {
-            entry.stop();
-        }
-        registry.routing_failures.clear();
-        registry.pending_parents.clear();
-        registry.watch_budget.clear();
+        let previous = (std::mem::take(&mut registry.scope), registry.identity.take());
         registry.scope = scope.into();
         registry.identity = identity;
+        registry.background = background;
+        let entries = std::mem::take(&mut registry.entries);
+        let (kept, stopped): (Vec<_>, Vec<_>) = entries
+            .into_iter()
+            .partition(|entry| registry.holds(&entry.scope, &entry.identity));
+        for entry in stopped {
+            entry.stop();
+        }
+        registry.entries = kept;
+        // What belongs to the sessions of the sign-in before goes with it, unless it is kept in the background.
+        if !registry.holds(&previous.0, &previous.1) {
+            registry.routing_failures.clear();
+            registry.pending_parents.clear();
+            registry.watch_budget.clear();
+        }
     }
 
     pub(crate) fn revoke_agent_input(&self, thread: &str) {
@@ -609,7 +658,7 @@ impl Terminals {
     fn find(&self, scope: &str, thread: &str, id: &str) -> Result<Arc<Execution>, String> {
         {
             let registry = self.0.lock().map_err(|_| "terminal_unavailable")?;
-            if registry.scope != scope {
+            if registry.identity_of(scope).is_none() {
                 return Err("terminal_not_found".into());
             }
             if let Some(entry) = registry
@@ -625,20 +674,19 @@ impl Terminals {
             .into_iter()
             .find(|i| i.id == id)
             .ok_or("terminal_not_found: This terminal does not belong to this session.")?;
-        let (changed, exited) = {
+        let (identity, changed, exited) = {
             let registry = self.0.lock().map_err(|_| "terminal_unavailable")?;
-            (registry.changed.clone(), registry.exited.clone())
+            let identity = registry.identity_of(scope).ok_or("terminal_not_found")?;
+            (identity, registry.changed.clone(), registry.exited.clone())
         };
-        Ok(self.restore(scope, thread, String::new(), info, changed, exited))
+        Ok(self.restore(scope, identity, thread, String::new(), info, changed, exited))
     }
 
     fn stage(&self, scope: &str, thread: &str, cwd: PathBuf, args: &Value) -> Result<Arc<Execution>, String> {
         let command = command_text(args)?;
         let key = text(args, "request_id", 128)?;
         let mut registry = self.0.lock().map_err(|_| "terminal_unavailable")?;
-        if registry.scope != scope {
-            return Err("terminal_not_found".into());
-        }
+        let identity = registry.identity_of(scope).ok_or("terminal_not_found")?;
         let store = self
             .1
             .as_ref()
@@ -659,7 +707,7 @@ impl Terminals {
         let receipt = store
             .lock()
             .map_err(|_| "terminal_history_unavailable")?
-            .terminal_receipt(scope, registry.identity.as_deref().unwrap_or(""), thread, &key)?;
+            .terminal_receipt(scope, identity.as_deref().unwrap_or(""), thread, &key)?;
         if let Some((previous, info)) = receipt {
             let expected = if previous.starts_with("private:") {
                 private_digest.clone()
@@ -674,6 +722,7 @@ impl Terminals {
             }
             return Ok(self.restore(
                 scope,
+                identity,
                 thread,
                 key,
                 info,
@@ -705,6 +754,7 @@ impl Terminals {
         let pending_parent = registry.pending_parent(thread, &key, &command);
         let entry = Arc::new(Execution {
             scope: scope.into(),
+            identity: identity.clone(),
             thread: thread.into(),
             key,
             journal: Some(store.clone()),
@@ -780,7 +830,7 @@ impl Terminals {
             .map_err(|_| "terminal_history_unavailable")?
             .terminal_insert(
                 scope,
-                registry.identity.as_deref().unwrap_or(""),
+                identity.as_deref().unwrap_or(""),
                 thread,
                 &entry.key,
                 &if entry.info().private {

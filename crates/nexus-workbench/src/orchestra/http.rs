@@ -548,7 +548,7 @@ async fn answer(checked: Checked) -> Response<Body> {
             if !still_granted(&workbench, &caller, &grant) {
                 return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
             }
-            if grant.choice_identity != workbench.inner.host.session_choice_identity() {
+            if !workbench.caller_signed_in(&caller, grant.choice_identity.as_deref()) {
                 return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
             }
             if grant.toolsets.terminal
@@ -561,7 +561,7 @@ async fn answer(checked: Checked) -> Response<Body> {
                 .await
             {
                 if !still_granted(&workbench, &caller, &grant)
-                    || grant.choice_identity != workbench.inner.host.session_choice_identity()
+                    || !workbench.caller_signed_in(&caller, grant.choice_identity.as_deref())
                 {
                     return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
                 }
@@ -646,7 +646,7 @@ async fn answer(checked: Checked) -> Response<Body> {
                 Some(Call::Now(_))
                     if matches!(name, tools::CHECK_USAGE | tools::READ_SESSION_RESULT)
                         && (!still_granted(&workbench, &caller, &grant)
-                            || grant.choice_identity != workbench.inner.host.session_choice_identity()) =>
+                            || !workbench.caller_signed_in(&caller, grant.choice_identity.as_deref())) =>
                 {
                     refuse(UNAUTHORIZED.0, UNAUTHORIZED.1)
                 }

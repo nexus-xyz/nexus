@@ -26,8 +26,35 @@ const UNAVAILABLE: &str = "That session is unavailable for messages in this acco
 /// `subscription` note (`store::inbox_notes`), so it survives a restart.
 #[derive(Debug, Default)]
 pub(crate) struct Subscriptions {
-    principal: Option<(String, Option<String>)>,
+    /// The sign-ins they were made under, by scope and identity: the current one, and the background ones of the same
+    /// person ([`crate::sign_ins`]).
+    principals: Vec<(String, Option<String>)>,
     by_target: HashMap<String, HashMap<String, i64>>,
+}
+
+impl Subscriptions {
+    /// Follows a sign-in change to `current`: the subscriptions stay while one of their sign-ins is `current` or in
+    /// `background`, which only the same person's switch keeps. Else they all go.
+    fn follow(&mut self, current: (String, Option<String>), background: &[(String, String)]) {
+        let held = |(scope, identity): &(String, Option<String>)| {
+            identity
+                .as_ref()
+                .is_some_and(|identity| background.iter().any(|kept| kept.0 == *scope && kept.1 == *identity))
+        };
+        if self.principals.first() == Some(&current) {
+            return;
+        }
+        let kept = self
+            .principals
+            .iter()
+            .any(|principal| *principal == current || held(principal));
+        if !kept {
+            self.by_target.clear();
+        }
+        let mut principals = vec![current];
+        principals.extend(self.principals.drain(..).filter(|principal| kept && held(principal)));
+        self.principals = principals;
+    }
 }
 
 /// How `message_session` handed a message over.
@@ -127,13 +154,10 @@ pub(super) fn has_folder(workbench: &Workbench, target: &ThreadRecord) -> Result
 impl Workbench {
     fn subscriptions(&self) -> std::sync::MutexGuard<'_, Subscriptions> {
         let principal = (self.config().scope, self.inner.host.session_choice_identity());
+        // Read before the lock: it takes no other.
+        let background = self.inner.host.background_sign_ins();
         let mut subs = self.inner.subscriptions.lock().unwrap_or_else(|p| p.into_inner());
-        if subs.principal.as_ref() != Some(&principal) {
-            *subs = Subscriptions {
-                principal: Some(principal),
-                ..Default::default()
-            };
-        }
+        subs.follow(principal, &background);
         subs
     }
 
@@ -543,7 +567,8 @@ impl Workbench {
         let Some(owner) = self.reader().owner_of(id)? else {
             return Ok(false);
         };
-        if !self.in_scope(&owner) {
+        // The organization shown, or one the person switched away from while its runs go on, with that one's sign-in.
+        if !self.in_run_scope(&owner) {
             return Ok(false);
         }
         if self.inner.host.signs_in_a_person() && *owner.maker() != Maker::Anyone {
@@ -552,17 +577,16 @@ impl Workbench {
         if let Some(mine) = self.synced_for_me(id)? {
             return Ok(mine);
         }
-        let Some(active_identity) = self.inner.host.session_choice_identity() else {
+        let Some(active_identity) = self.identity_for_scope(owner.scope()) else {
             return Ok(false);
         };
         // A current run speaks for itself. A session that is not running has the account of its last
         // signed-in run (`store::reach`), or the person an earlier version synced it for when that run says no person;
         // one with neither stays unreachable.
         if let Some(live) = self.live(id) {
-            return Ok(live.identity.as_ref() == Some(&active_identity) && self.in_scope(&live.scope));
+            return Ok(live.identity.as_ref() == Some(&active_identity) && self.in_run_scope(&live.scope));
         }
-        let scope = self.config().scope;
-        crate::work_owner::ran_by(self, id, &scope, &active_identity)
+        crate::work_owner::ran_by(self, id, owner.scope(), &active_identity)
     }
 
     pub(super) fn other_session(&self, caller: &ThreadRecord, target_id: &str) -> Result<ThreadRecord, OrchError> {
@@ -579,7 +603,7 @@ impl Workbench {
         let archived = target.as_ref().is_some_and(|record| record.summary.archived);
         let target = target.filter(|record| {
             record.scope.scope() == caller.scope.scope()
-                && self.in_scope(&record.scope)
+                && self.in_run_scope(&record.scope)
                 && record.summary.orchestration
                 && !record.summary.side_chat
         });

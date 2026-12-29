@@ -5,12 +5,12 @@ import { EntryItems } from '@/features/menus'
 import { NeedsAccount } from '@/features/needs-account'
 import { useSignedIn, useStanding } from '@/models/account'
 import { OrgMark, PublicPage, publicPage } from '@/features/org-menu'
-import { ONE_ORG, orgName, pickOrg, useOrgs, useStayPinned } from '@/models/orgs'
+import { ONE_ORG, orgName, pickOrg, useMarkedOrg, useOrgs, useStayPinned } from '@/models/orgs'
 import { setTheme, useSettings } from '@/models/settings'
 import { call } from '@/services/platform'
 import { uiUrlFor, webSite } from '@shared/webUrl'
 import { useAccountMenu } from '../accountMenu'
-import { Menu, MenuCheckItem, MenuContent, MenuItem, MenuPick, MenuSeparator, MenuTrigger, Popover, PopoverContent, PopoverTrigger, Tooltip, useOwnPicture } from '@/ui'
+import { Menu, MenuCheckItem, MenuContent, MenuItem, MenuPick, MenuSeparator, MenuTrigger, Popover, PopoverContent, PopoverTrigger, Spinner, Tooltip, useOwnPicture } from '@/ui'
 
 const THEMES = [
   { value: 'system', label: 'Same as system', icon: Monitor },
@@ -46,6 +46,8 @@ function Menued() {
   const { data: orgs = [], error, isPending, switching } = useOrgs()
   useStayPinned()
   const open = useAccountMenu((s) => s.open)
+  const marked = useMarkedOrg(account?.org)
+  const moving = marked !== account?.org
   const org = orgs.find(({ id }) => id === account?.org)
   const web = account && webSite(account.ui ?? uiUrlFor(account.gateway))
   const openWeb = (path: string) => void call('app.openExternal', { url: `${web}${path}` })
@@ -60,7 +62,11 @@ function Menued() {
         <MenuTrigger asChild>
           <button type="button" aria-label={label} onPointerEnter={ready} onFocus={ready} className="transition-state relative flex size-9 shrink-0 items-center justify-center rounded-control hover:bg-hover data-[state=open]:bg-selected">
             <PersonAvatar person={account?.user} name={name} size={26} className="bg-pressed!" />
-            {org && !org.personal && (
+            {moving ? (
+              <span aria-hidden className="absolute -right-0.5 -bottom-0.5 flex size-[13px] items-center justify-center rounded-xs bg-sidebar ring-2 ring-sidebar">
+                <Spinner size={11} />
+              </span>
+            ) : org && !org.personal && (
               <span aria-hidden data-initials={logo ? undefined : org.name.slice(0, 1).toUpperCase()} className="absolute -right-0.5 -bottom-0.5 flex size-[13px] items-center justify-center overflow-hidden rounded-xs bg-foreground text-[8px] leading-none font-semibold text-background ring-2 ring-sidebar before:content-[attr(data-initials)]">
                 {logo && <img src={logo} alt="" className="absolute inset-0 size-full bg-paper object-cover" />}
               </span>
@@ -75,7 +81,7 @@ function Menued() {
             {isPending && <p className="flex h-8 items-center pr-2 pl-8.5 text-sm text-faint">Loading organizations…</p>}
             {error && <p className="max-w-64 px-2 py-1 text-xs text-destructive">Couldn't load your organizations: {error.message}</p>}
             {orgs.map((one) => (
-              <MenuCheckItem key={one.id} checked={one.id === account.org} mark={<OrgMark org={one} />} onSelect={() => one.id !== account.org && pickOrg(one.id)}>
+              <MenuCheckItem key={one.id} checked={one.id === marked} disabled={moving} mark={<OrgMark org={one} moving={moving && one.id === marked} />} onSelect={() => one.id !== account.org && pickOrg(one.id)}>
                 {orgName(one)}
               </MenuCheckItem>
             ))}

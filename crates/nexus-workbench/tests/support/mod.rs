@@ -50,6 +50,8 @@ pub struct TestHost {
     /// Each launch waits for the person's sign-in, which never comes.
     pub nobody_signs_in: AtomicBool,
     pub choice_identity: Mutex<Option<String>>,
+    /// The same person's sign-ins to the organizations they switched away from, by scope and identity.
+    pub background: Mutex<Vec<(String, String)>>,
     /// The host signs in people, as on their own computer (`tests/work_owner.rs`).
     pub person: AtomicBool,
     /// Gateway with the person's sign-in.
@@ -171,6 +173,9 @@ impl Host for TestHost {
     }
     fn session_choice_identity(&self) -> Option<String> {
         self.choice_identity.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+    fn background_sign_ins(&self) -> Vec<(String, String)> {
+        self.background.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
     fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
         self.cloud.lock().unwrap_or_else(|p| p.into_inner()).clone()

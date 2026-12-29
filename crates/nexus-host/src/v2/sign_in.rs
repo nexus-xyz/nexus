@@ -71,9 +71,15 @@ impl Client {
                 let now = host.signed_in().1;
                 now != identity && !host.own_account().is_persons(&now, person)
             });
+            // Known to be the same person: the sign-in before stays for the runs started on it. Without a person, an
+            // older app's, nothing is kept.
+            let same_person = host.zip(args.person.as_deref()).is_some_and(|(host, person)| {
+                let now = host.signed_in().1;
+                !now.is_empty() && host.own_account().is_persons(&now, person)
+            });
             let mut still_running = Vec::new();
             let mut apply = || {
-                let sign_in = || server.sign_in_account(&gateway, args.token.expose(), &org);
+                let sign_in = || server.sign_in_account(&gateway, args.token.expose(), &org, same_person);
                 match someone_else {
                     true => without_agents(&server, &runtime, &mut still_running, sign_in),
                     false => sign_in(),
