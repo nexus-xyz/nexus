@@ -2344,6 +2344,47 @@ async fn a_slash_command_first_still_hears_what_the_setup_left_out() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// The install of a repository that was fetched later was cut off twice: a host that starts then runs it no more, and the
+/// project's session shows it, and its agent hears it while it works.
+#[tokio::test]
+async fn a_session_hears_that_an_install_was_cut_off_for_good() {
+    let s = setup("cloud-later-install-cut");
+    let folder = s.machine.home.join("Acme");
+    for name in ["web", "api"] {
+        std::fs::create_dir_all(folder.join(name).join(".git")).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let project = call(&s.api, "wb_project_add", json!({ "path": folder })).await;
+    let thread = create_on(&s, &project, "slow: read the code", true).await;
+    let id = thread["id"].as_str().unwrap_or_default().to_string();
+    prompts_when(&s, 1).await;
+
+    let file = s.root.join("host/setup.json");
+    std::fs::create_dir_all(s.root.join("host")).unwrap_or_else(|e| panic!("{e}"));
+    let saved = json!({ "repo": "acme/web", "state": "ready", "path": folder.join("web"), "projectId": project["id"],
+        "cloned": true, "installs": [{ "folder": "api", "starts": 2 }] });
+    std::fs::write(&file, saved.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    s.api.set_cloud_project_folder(Some("Acme".into()));
+    s.api.set_cloud_setup_fetch_later(true);
+    let asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    s.api
+        .begin_cloud_setup("acme/web".into(), Vec::new(), file, Arc::new(Withdrawn(asks)));
+
+    let heard = heard_mid_turn(&s, &id).await;
+    assert!(
+        heard.contains("the dependencies of `api/` were being installed, and they are not installed now"),
+        "{heard}"
+    );
+    wait_for(&s.api, &id, |events| {
+        events.iter().any(|e| {
+            let event = &e["event"];
+            event["kind"] == "setup" && event["status"] == "failed" && event["command"] == "The install of api"
+        })
+    })
+    .await;
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// What waits for the person's next message stays behind a slash command, and goes with the message after it.
 #[tokio::test]
 async fn what_waits_for_the_next_message_does_not_go_with_a_slash_command() {

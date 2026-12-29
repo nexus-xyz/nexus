@@ -171,6 +171,18 @@ async fn project_secrets_for(dir: &Path, agent: &str) -> Result<Secrets, String>
         .map_err(|why| format!("{agent} can't start: Nexus did not give this project's secrets ({why}). Try again."))
 }
 
+/// The plan sign-in of the token account that the start names, which the app sent to this machine with the pick. None
+/// when it names none. An error when it is not on the machine: never on another account, never signed out.
+fn account_sign_in(files: &AgentFiles, request: &LaunchRequest) -> Result<Option<(&'static str, String)>, String> {
+    let Some(dir) = request.account_dir.as_deref().filter(|dir| accounts::is_token_dir(dir)) else {
+        return Ok(None);
+    };
+    files
+        .plan_account_token(request.agent, dir)
+        .map(Some)
+        .ok_or_else(|| AgentFiles::no_plan_sign_in(request.agent))
+}
+
 /// Adds the project's secrets to an agent's environment: names it has already win.
 fn add_project_secrets(secrets: &Secrets, agent: &str, env: &mut HashMap<String, String>) {
     let added = crate::project_secrets::add_to(env, secrets);
@@ -1214,17 +1226,12 @@ impl Host for HeadlessHost {
             }
             // A token account's sign-in is on the machine already (the app sends it with the pick), or the launch is
             // refused: never on another account, never signed out. The machine knows that without Nexus.
-            let account_sign_in = match request.account_dir.as_deref().filter(|dir| accounts::is_token_dir(dir)) {
-                Some(dir) => Some(
-                    files
-                        .plan_account_token(request.agent, dir)
-                        .ok_or_else(|| AgentFiles::no_plan_sign_in(request.agent))?,
-                ),
-                None => None,
-            };
+            // It is read again right before its use.
+            account_sign_in(&files, &request)?;
             // On a cloud machine, the first question to Nexus, before all others of this start: after a wake it waits until
             // Nexus is reached and takes the machine's key. A key that a wake wrote meanwhile is the one the others use.
-            let project_secrets = project_secrets_for(&data, agent).await?;
+            // Its answer is not kept: a sign-in may take minutes from here, so the secrets are read right before their use.
+            drop(project_secrets_for(&data, agent).await?);
             let renewed = credentials
                 .as_deref()
                 .and_then(|path| crate::files::changed_credentials(path, &token));
@@ -1295,13 +1302,11 @@ impl Host for HeadlessHost {
                     .await
                     .ok_or_else(|| AgentFiles::no_device_sign_in(request.agent))?;
             }
-            let account_token = account_sign_in.or_else(|| {
-                from_app.map(|token| {
-                    (
-                        nexus_credentials::plan_sign_in::ANTHROPIC_TOKEN_ENV,
-                        token.as_str().to_string(),
-                    )
-                })
+            let app_token = from_app.map(|token| {
+                (
+                    nexus_credentials::plan_sign_in::ANTHROPIC_TOKEN_ENV,
+                    token.as_str().to_string(),
+                )
             });
             // Inside a native session, the agent starts only while this machine holds the session, with its fence in the
             // environment for the Nexus MCP server's connector changes.
@@ -1341,7 +1346,6 @@ impl Host for HeadlessHost {
                     commit_trailer::add(&mut env, Surface::Desktop);
                 }
                 env.extend(fence_env.iter().cloned());
-                add_project_secrets(&project_secrets, agent, &mut env);
                 // The agent's tools key where Gateway offers one; the host's own key otherwise. On a cloud machine
                 // the agent never runs on the machine's key: no tools key, no launch.
                 let policy = if cloud {
@@ -1349,7 +1353,12 @@ impl Host for HeadlessHost {
                 } else {
                     SessionKeyPolicy::Local
                 };
-                let tools = agent_tools_key_for(&client, request.agent, cloud_session.as_deref(), policy).await?;
+                let (tools, project_secrets) = tokio::join!(
+                    agent_tools_key_for(&client, request.agent, cloud_session.as_deref(), policy),
+                    project_secrets_for(&data, agent),
+                );
+                let tools = tools?;
+                add_project_secrets(&project_secrets?, agent, &mut env);
                 let tools_token = tools.as_deref().unwrap_or(&token);
                 if let Some(secrets) = &history_secrets {
                     secrets.remember(tools.as_deref());
@@ -1490,8 +1499,7 @@ impl Host for HeadlessHost {
             };
             let (tools_key, tools_token) = (tools.minted(), tools.key(&token));
             let machine_client = &client;
-            let (project_secrets, request, gateway, token, data, history_secrets) = (
-                &project_secrets,
+            let (request, gateway, token, data, history_secrets) = (
                 &request,
                 gateway.as_str(),
                 token.as_str(),
@@ -1499,6 +1507,15 @@ impl Host for HeadlessHost {
                 history_secrets.as_ref(),
             );
             let configure = move |session_id: String, mut args: Vec<String>| async move {
+                // The project's secrets first, before what is read from this machine: they may take a while.
+                let (project_secrets, ()) = tokio::join!(project_secrets_for(data, agent), async {
+                    // The skills this machine wrote for the session, recorded against its agent session.
+                    if cloud {
+                        crate::agent_context::record_loads(machine_client, data, request.agent.as_str(), &session_id)
+                            .await;
+                    }
+                });
+                let project_secrets = project_secrets?;
                 let mut env = agent_env(&shell);
                 // A memory server the person configured themselves inherits the session's mode too.
                 env.insert(
@@ -1522,16 +1539,12 @@ impl Host for HeadlessHost {
                     &mut args,
                     &mut env,
                 );
-                if let Some((variable, token)) = account_token {
+                if let Some((variable, token)) = account_sign_in(&files, request)?.or(app_token) {
                     env.insert(variable.into(), token);
                 }
                 // After the person's own files: theirs win.
-                add_project_secrets(project_secrets, agent, &mut env);
+                add_project_secrets(&project_secrets, agent, &mut env);
                 files.nexus_cli(gateway, tools_token, &mut env);
-                // The skills this machine wrote for the session, recorded against its agent session.
-                if cloud {
-                    crate::agent_context::record_loads(machine_client, data, request.agent.as_str(), &session_id).await;
-                }
                 // The desktop app's service: the built-in Nexus server and Settings' servers, as the app's own agents get them.
                 let mut app_names = Vec::new();
                 let mut session_mcp = nexus_workbench::mcp_servers::SessionMcp::default();

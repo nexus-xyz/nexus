@@ -127,6 +127,9 @@ pub struct SessionsOverview {
     pub run_facts: crate::harness::RunFacts,
 }
 
+/// How long an agent whose turn a restart cut may take to work again, before a notice waits for its next message.
+const AGENT_BACK: Duration = Duration::from_secs(60);
+
 /// How long `wb_overview` waits for the organization's agent-subscriptions setting.
 pub const OVERVIEW_ORG_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -2216,12 +2219,19 @@ impl Api {
         }));
         self.setup.set_siblings(siblings);
         // Offered also after a wake: what was fetched is there, and the rest still can be.
-        self.wb.set_later_repositories(cloud_setup::Later::new(
-            self.setup.clone(),
-            home.clone(),
-            self.machine.tool_path(),
-        ));
-        let Some(start) = self.setup.claim(&repo, file, token, &home) else {
+        let later = cloud_setup::Later::new(self.setup.clone(), home.clone(), self.machine.tool_path());
+        self.wb.set_later_repositories(later.clone());
+        let start = self.setup.claim(&repo, file, token, &home);
+        // An install that the last host left unfinished. It waits for the setup, when that runs again too.
+        for (folder, dest) in later.cut_off() {
+            let (api, later) = (self.clone(), later.clone());
+            nexus_task::spawn(async move {
+                if let Some(why) = later.install_again(&folder, dest).await {
+                    api.tell_not_installed(&folder, &why).await;
+                }
+            });
+        }
+        let Some(start) = start else {
             // Ready already (a wake, a restart): the repository is there, so its `.agents/resume` runs.
             self.resume_cloud();
             return;
@@ -2287,7 +2297,7 @@ impl Api {
             let Ok(home) = home else {
                 return;
             };
-            let Some((path, env)) = setup.take_resume() else {
+            let Some((path, _)) = setup.take_resume() else {
                 return;
             };
             let secrets = if clone::has_agents_resume(&path) {
@@ -2300,6 +2310,10 @@ impl Api {
                     })
             } else {
                 project_env::Secrets::default()
+            };
+            // Read after that wait: a sign-in may have been replaced or removed meanwhile.
+            let Some(env) = setup.resume_env_now() else {
+                return;
             };
             let ran = blocking({
                 let setup = setup.clone();
@@ -2492,6 +2506,41 @@ impl Api {
         }
         self.wb.hold_notice(thread_id, text);
         false
+    }
+
+    /// Tells the sessions of the machine's project that the dependencies of its repository in `folder` are not
+    /// installed, after a restart in the middle of their install: each session's row, and its agent.
+    async fn tell_not_installed(&self, folder: &str, why: &str) {
+        eprintln!("nexus-workbench: the install of {folder} did not end well after a restart: {why}");
+        let Some(project) = self.setup.ready_project() else {
+            return;
+        };
+        // A linked session hears it from its parent, and works in a worktree of its own.
+        let sessions = self.wb.store().project_sessions(&project);
+        let mut untold = sessions.unwrap_or_else(|error| {
+            eprintln!("nexus-workbench: no session hears of the install of {folder}: {error}");
+            Vec::new()
+        });
+        for thread_id in &untold {
+            let row = cloud_setup::not_installed_row(thread_id, folder, why);
+            if let Err(error) = self.wb.append(thread_id, row) {
+                eprintln!("nexus-workbench: {thread_id}: {error}");
+            }
+        }
+        let text = cloud_setup::not_installed_note(folder);
+        let note = nexus_note::note(&text);
+        // An agent whose turn the restart cut takes a while to be back. Any other hears it with its next message.
+        let asked = std::time::Instant::now();
+        loop {
+            untold.retain(|thread_id| self.wb.steer_notice(thread_id, &note).is_err());
+            if untold.is_empty() || asked.elapsed() >= AGENT_BACK {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        for thread_id in &untold {
+            self.wb.hold_notice(thread_id, &text);
+        }
     }
 
     /// The setup that ran behind the machine's sessions ended: its result for the command that waits for it, then each

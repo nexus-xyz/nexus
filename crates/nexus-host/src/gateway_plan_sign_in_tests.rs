@@ -319,3 +319,100 @@ async fn a_token_account_with_no_sign_in_is_refused_before_nexus_is_asked() {
     assert!(refused.contains("has no plan sign-in"), "{refused}");
     assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
+
+/// A Gateway that answers the questions for the project's secrets one after the other with `answers`, the last one
+/// again and again, and how many came. `asked` runs at each, with its number from 0.
+async fn gateway_with_secrets(
+    answers: Vec<(u16, serde_json::Value)>,
+    asked: impl Fn(usize) + Send + Sync + 'static,
+) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = count.clone();
+    let gateway = gateway_with(move |path, _| {
+        (path == SECRETS).then(|| {
+            let at = seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            asked(at);
+            answers[at.min(answers.len() - 1)].clone()
+        })
+    })
+    .await;
+    (gateway, count)
+}
+
+fn npm(value: &str) -> (u16, serde_json::Value) {
+    (200, json!({ "env": { "NPM_TOKEN": value } }))
+}
+
+/// A start may wait long for a sign-in, so the agent gets the project's secrets as they are right before it starts. When
+/// Nexus is away for a moment then, the start waits as it does at the beginning.
+#[tokio::test]
+async fn a_start_has_the_secrets_as_they_are_right_before_it() {
+    let away = (503, json!({ "error": { "message": "not ready" } }));
+    for (answers, asks) in [
+        (vec![npm("first"), npm("second")], 2),
+        (vec![npm("first"), away, npm("second")], 3),
+    ] {
+        let (gateway, count) = gateway_with_secrets(answers, |_| {}).await;
+        let (dir, host, gateway) = machine_on(gateway, Duration::from_millis(300));
+        let launch = host.launch(request(&gateway, dir.path(), Via::Nexus)).await;
+        let env = launch.expect("launched").spawn.env;
+        assert_eq!(env.get("NPM_TOKEN").map(String::as_str), Some("second"));
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), asks);
+    }
+}
+
+/// Nexus gives the secrets at the beginning of the start and refuses them for good at its end: no agent starts.
+#[tokio::test]
+async fn a_start_whose_secrets_are_refused_at_its_end_stops_and_says_why() {
+    let closed = (403, json!({ "error": { "message": "This project is closed" } }));
+    let (gateway, count) = gateway_with_secrets(vec![npm("first"), closed], |_| {}).await;
+    let (dir, host, gateway) = machine_on(gateway, Duration::from_millis(300));
+    let Err(refused) = host.launch(request(&gateway, dir.path(), Via::Nexus)).await else {
+        panic!("started without the project's secrets");
+    };
+    assert!(refused.contains("This project is closed"), "{refused}");
+    assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+/// The picked account's sign-in changes while the start asks Nexus: the agent gets the one that is there at its end, and
+/// does not start when there is none.
+#[tokio::test]
+async fn a_token_account_starts_with_the_sign_in_it_has_right_before() {
+    for replaced in [true, false] {
+        let file = Arc::new(OnceLock::<PathBuf>::new());
+        let at = file.clone();
+        let (gateway, _) = gateway_with_secrets(vec![npm("npm")], move |asked| {
+            let file = at.get().expect("the account");
+            if asked == 0 && replaced {
+                let text = format!("{TOKEN}=fixture-new\n");
+                nexus_client::config::write_private(file, text.as_bytes()).expect("replaced");
+            } else if asked == 0 {
+                std::fs::remove_file(file).expect("removed");
+            }
+        })
+        .await;
+        let (dir, host, gateway) = machine_on(gateway, Duration::from_millis(300));
+        let picked = nexus_workbench::provision::PlanAccount {
+            agent: SessionAgent::Claude,
+            id: "c_7".into(),
+            token: Some("fixture-picked".into()),
+        };
+        crate::plan_accounts::apply(dir.path(), &[picked]);
+        let account = dir.path().join("accounts/claude/c_7");
+        file.set(account.join("agent.env")).expect("set once");
+        let started = host
+            .launch(LaunchRequest {
+                account_dir: Some(account),
+                ..request(&gateway, dir.path(), Via::Subscription)
+            })
+            .await;
+        match (replaced, started) {
+            (true, Ok(launch)) => {
+                assert_eq!(launch.spawn.env.get(TOKEN).map(String::as_str), Some("fixture-new"));
+            }
+            (false, Err(refused)) => assert!(refused.contains("has no plan sign-in"), "{refused}"),
+            (_, Ok(_)) => panic!("started on another sign-in"),
+            (true, Err(refused)) => panic!("{refused}"),
+        }
+    }
+}

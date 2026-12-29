@@ -260,6 +260,16 @@ fn the_saved_state_has_one_field_named_state() {
             settings: text(),
             shallow: Some(text()),
         }],
+        installs: vec![crate::cloud_setup::later::Owed {
+            folder: text(),
+            began: vec![Began {
+                commit: text(),
+                settings: text(),
+                shallow: Some(text()),
+            }],
+            starts: 1,
+            failed: Some(text()),
+        }],
     };
     let value = serde_json::to_value(&saved).unwrap_or_default();
     assert_eq!(named_state(&value), 1, "{value}");
