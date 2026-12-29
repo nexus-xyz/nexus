@@ -139,6 +139,7 @@ The server answers:
 - A server lists `pullRequestWatch` when it offers `watchPullRequests` and `changePullRequestWatch`. Of the engines,
   only the service on a person's computer does.
 - An engine lists `projectSettings` when it offers `getProjectSettings`, `updateProject` and `removeProject`.
+- An engine lists `projectFiles` when it offers `searchProjectFiles`. See [A project's files before a session](#a-projects-files-before-a-session).
 - An engine lists `cloudProjects` when `updateProject` takes `cloud`, and when it sends `cloud` in a project.
   An app sends `cloud` only to an engine that lists it. An older engine ignores the field, and a newer one
   that does not list it refuses the call.
@@ -351,6 +352,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `listFolders` | The folders in a folder of the engine's computer, for the person who looks for one to add as a project. | engine | none | internal |
 | `getProjectSettings` | A project's name, whether it is pinned or archived, its setup script, and what its agents share. | engine | none | internal |
 | `updateProject` | Renames a project, pins it, archives it, links it to a project of the organization, or changes its setup script or what its agents share. | engine | none | internal |
+| `searchProjectFiles` | Finds files of a project by name, before any session runs in it. | engine | none | internal |
 | `removeProject` | Takes a project off the list and archives its sessions. Its folder stays. | engine | none | internal |
 | `ownSessionWorktrees` | Makes folders that an older app made the sessions' own, after an update replaced that app. It deletes nothing. | engine | none | internal |
 | `getEngineSettings` | What the person set for the engine: subsessions, worktrees, hooks and conversations from other tools. | engine | none | internal |
@@ -1583,6 +1585,24 @@ Access:
   `path_private`.
 - Untracked files that git does not ignore stay readable for that person.
   They are usually the agent's new files, and they show in the session's changes.
+
+### A project's files before a session
+
+An app names a project's files in the first message of a new session with `searchProjectFiles`, under `projectFiles`.
+It is an internal operation of the engine: only the owner's app calls it, and anyone else gets `owner_only`.
+
+- `project` is the project's id on the engine's computer. `by` is `name`: a search by text gets `invalid_request`.
+- A `path` is relative to the project's folder, as a session on that computer has it. No path is absolute.
+- `tracked` says that git tracks the file. A fresh clone of its repository has only such files.
+- `repositories` names the organization's project's repositories, as GitHub's `owner/name`, in the project's order.
+  With it, only the files in the folder's clones of these repositories match.
+  A clone is a folder right inside the project's folder whose `origin` is the repository, or the project's folder itself.
+  Anything else in the folder, such as a `logs` folder, is left out.
+- With `repositories`, each match also has `cloudPath`: where a cloud session finds the file.
+  A cloud machine clones each repository into the project's folder, in a folder with the repository's name.
+  Two repositories with the same name get `owner-name`. This holds for a project with a single repository too.
+  The query matches `path` or `cloudPath`.
+- For a cloud session, offer only the matches with `tracked` and use their `cloudPath`.
 
 ## Shared memory
 

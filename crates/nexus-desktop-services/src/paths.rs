@@ -309,21 +309,6 @@ pub fn save_app_gateway_url(url: &str) {
     });
 }
 
-/// When this app last finished a person's sign-in to `url`, in Unix ms by this computer's clock: "Enable Remote control
-/// on this computer?" asks for a recent one. None before the first sign-in this app recorded, or for another Gateway.
-pub fn signed_in_at(url: &str) -> Option<i64> {
-    let stored = stored_setting("lastSignIn")?;
-    (stored.get("url")?.as_str()? == url)
-        .then(|| stored.get("at")?.as_i64())
-        .flatten()
-}
-
-pub fn set_signed_in_at(url: &str, at: i64) {
-    update_app_settings(|stored| {
-        stored.insert("lastSignIn".into(), serde_json::json!({"url": url, "at": at}));
-    });
-}
-
 /// Whether `url`'s saved sign-in is a token Gateway gave this app (a browser sign-in or an organization switch), which
 /// sign-out revokes. A pasted API key is not: revoking it would break it everywhere else it is used.
 pub fn sign_in_minted(url: &str) -> bool {

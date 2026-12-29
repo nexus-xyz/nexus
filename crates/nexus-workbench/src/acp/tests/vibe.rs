@@ -480,6 +480,6 @@ fn a_signed_out_open_explains_how_to_sign_in() {
     assert!(out.contains(&Out::Close));
 }
 
-mod approval_deadline;
+mod approval_wait;
 mod plan;
 mod project;

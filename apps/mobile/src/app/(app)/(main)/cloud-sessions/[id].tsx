@@ -3,7 +3,7 @@ import { cloudEventsToOpened } from "@nexus/kit/cloud-session-helpers";
 import { pendingCodeApprovals } from "@nexus/kit/remote-control";
 import { syncedTimeline } from "@nexus/kit/synced-timeline";
 import { router, Stack, useLocalSearchParams, useNavigation } from "expo-router";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { FlatList, Keyboard, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useAuth, useCore, useStored } from "@/auth";
 import { CloudAttachButton, CloudAttachmentTray, useCloudAttachments } from "@/cloud-attachment-controls";
@@ -16,6 +16,7 @@ import { CloudSessionFileSection } from "@/cloud-session-file-section";
 import { CloudSessionHeader } from "@/cloud-session-header";
 import { CloudSessionMenu, CloudSessionMenuButton, type CloudSessionMenuStep, type EndAction } from "@/cloud-session-menu";
 import { cloudStartFiles } from "@/cloud-start-files";
+import { CloudStartNotice, useCloudStartFiles } from "@/cloud-start-notice";
 import { forgetCloudRow, useCloud } from "@/cloud-store";
 import { CloudTaskSheet } from "@/cloud-task-sheet";
 import { CloudWaitingCard } from "@/cloud-waiting-card";
@@ -57,8 +58,6 @@ import { useEarlierForSummary, useSessionOutput } from "@/use-session-output";
 import { useSwitchOrg } from "@/use-switch-org";
 
 const TABS: { id: SessionTab; label: string }[] = [{ id: "summary", label: "Summary" }, { id: "transcript", label: "Transcript" }];
-const noDelivery = () => undefined;
-const noSubscription = () => () => undefined;
 
 /**
  * A cloud session on the phone: its live transcript, the agent's requests above the composer, and the composer,
@@ -110,10 +109,8 @@ function CloudTranscript({ id, thread, ask, kept, onWriting }: { id: string; thr
     return TRANSCRIPT_VIEWS.find(({ id }) => id === saved) ?? TRANSCRIPT_VIEWS[0];
   });
   const row = view.row;
-  const start = cloudStartFiles(core, row?.sessionId ?? id);
-  const snapshot = start?.snapshot ?? noDelivery;
-  const delivery = useSyncExternalStore(start?.subscribe ?? noSubscription, snapshot, snapshot);
-  const startPending = delivery?.kind === "waiting" || delivery?.kind === "sending";
+  const startFiles = useCloudStartFiles(core, row?.sessionId ?? id);
+  const startPending = startFiles.pending;
   const sleepDetail = row?.asleep ? cloudSleepDetail(row.sleptBecause) : null;
   const sendBlockedReason = sleepDetail?.blocksSend ? sleepDetail.text : undefined;
   const title = view.session?.title?.trim() || row?.title || "Cloud session";
@@ -261,14 +258,7 @@ function CloudTranscript({ id, thread, ask, kept, onWriting }: { id: string; thr
     });
   };
 
-  const startNote = delivery?.kind === "waiting" ? "Your files go in once the machine is up."
-    : delivery?.kind === "sending" ? "Sending your files…"
-    : delivery?.kind === "failed" ? delivery.message : undefined;
-  const startNotice = startNote ? <>
-    <Text style={[styles.note, { color: delivery?.kind === "failed" ? theme.danger : theme.muted }]}
-      accessibilityLiveRegion="polite">{startNote}</Text>
-    {delivery?.kind === "failed" ? <Row label="Retry sending files" disabled={!!busy} onPress={start?.retry} /> : null}
-  </> : null;
+  const startNotice = <CloudStartNotice files={startFiles} disabled={!!busy} />;
   if (!row) return <>
     <Stack.Screen options={{ title: "Cloud session" }} />
     {view.missing ? <NotHere /> : view.error ? <Blank title="Couldn’t open this session" body={view.error} action={{ label: "Retry", onPress: view.refresh }} /> : <Loading alone />}
