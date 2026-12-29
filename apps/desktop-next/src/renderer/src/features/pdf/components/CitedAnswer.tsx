@@ -4,11 +4,12 @@ import { type ReactNode, useMemo } from 'react'
 import { followQuote } from '@/models/pdf'
 import { useLists, useLive } from '@/models/sessions'
 import { useGit } from '@/models/workbench/changes'
-import { isPdfPath, readFile, useFilesView } from '@/models/workbench/files'
+import { isPdfPath, prefetchPdfSource, useFilesView } from '@/models/workbench/files'
 import { Icon } from '@/ui'
 import { Markdown, Marked } from '@/ui/Markdown'
 import { drawAnswer } from '../read/answer'
 import { askedOf } from '../read/ask'
+import { PdfSource } from '../source'
 import { checkCitations } from '../read/cite'
 
 const SECRET = `quote-${crypto.randomUUID()}`
@@ -36,9 +37,14 @@ export function CitedAnswer({ session, at, text }: { session: string; at: string
     gcTime: 600_000,
     retry: false,
     queryFn: async () => {
-      const [file, { wordsOf }] = await Promise.all([readFile(place, path!), import('../file')])
+      const [file, { wordsOf }] = await Promise.all([prefetchPdfSource(place, path!), import('../file')])
       if (file.cut) throw new Error('The file is too large to search.')
-      return wordsOf(file.bytes)
+      const source = new PdfSource(file)
+      try {
+        return wordsOf(await source.whole())
+      } finally {
+        source.close()
+      }
     },
   }).data
   const drawn = useMemo(() => words && drawAnswer(text, checkCitations(text, words.pages.length, (page) => words.pages[page - 1]!, words.labels), SECRET), [words, text])

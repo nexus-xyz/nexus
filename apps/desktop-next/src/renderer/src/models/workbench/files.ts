@@ -77,7 +77,7 @@ export const TEXT_LIMIT = 1024 * 1024
 /** Pictures and PDFs for the preview. */
 export const MEDIA_LIMIT = 16 * 1024 * 1024
 export const VIDEO_LIMIT = 50 * 1024 * 1024
-// pdf.js opens what fits in one buffer. Reading ranges on demand will remove this limit.
+// Keep the preview within pdf.js buffer limits.
 export const PDF_LIMIT = 2 * 1024 ** 3
 
 export interface FileContent {
@@ -200,6 +200,55 @@ const fileQuery = (session: string, path: string) => ({
 
 export const prefetchFile = (session: string, path: string) => queryClient.fetchQuery(fileQuery(session, path))
 export const useFile = (session: string, path: string) => useQuery(fileQuery(session, path))
+
+const BLOCK = 512 * 1024
+
+export interface PdfHead extends FileContent {
+  width: number
+  block(offset: number): Promise<Uint8Array>
+}
+
+export class PdfChanged extends Error {
+  readonly kind = 'changed'
+}
+
+export async function pdfHead(session: string, path: string): Promise<PdfHead> {
+  const width = Math.min(BLOCK, limit(session, 'fileBytes', BLOCK))
+  const get = (offset: number, length: number) => inSession(session, 'readSessionFile', { path, offset, length })
+  const first = await get(0, width)
+  const { size, sha256, mediaType } = first
+  async function block(start: number, page?: ReadSessionFileAnswer) {
+    const end = Math.min(size, start + width)
+    const bytes = new Uint8Array(end - start)
+    for (let offset = start; offset < end;) {
+      const answer = page ?? await get(offset, end - offset)
+      page = undefined
+      if (answer.sha256 !== sha256 || answer.size !== size) throw new PdfChanged('The PDF changed on disk.')
+      const part = pageBytes(answer)
+      if (!part.length) throw new Error('The file read returned no data.')
+      bytes.set(part.subarray(0, end - offset), offset - start)
+      offset += part.length
+      if (offset < end && answer.nextOffset !== offset) throw new PdfChanged('The PDF changed on disk.')
+    }
+    return bytes
+  }
+  const cut = size > PDF_LIMIT
+  return { bytes: cut ? new Uint8Array() : await block(0, first), size, sha256, mediaType: mediaType ?? undefined, width, block, cut }
+}
+
+const pdfQuery = (session: string, path: string) => ({
+  ...fileQuery(session, path),
+  queryKey: key(session, 'file', path, 'pdf'),
+  queryFn: () => pdfHead(session, path),
+  structuralSharing: (old: unknown, value: unknown) => {
+    const next = value as PdfHead
+    const prior = old as PdfHead | undefined
+    return prior?.sha256 === next.sha256 && prior.size === next.size ? prior : next
+  },
+})
+
+export const prefetchPdfSource = (session: string, path: string) => queryClient.fetchQuery(pdfQuery(session, path))
+export const usePdfSource = (session: string, path: string) => useQuery(pdfQuery(session, path))
 
 export async function writeFile(session: string, path: string, text: string, baseSha256: string | null) {
   const most = Math.min(TEXT_LIMIT, limit(session, 'fileBytes', TEXT_LIMIT))

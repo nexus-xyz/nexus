@@ -143,3 +143,24 @@ it('goes on after a page ends its worker', async () => {
   expect((await pool.page(2)).index.folded).toContain('two words')
   pool.close()
 })
+
+it('answers worker ranges without sending the whole file on open', async () => {
+  const { bytesSource } = await import('../source')
+  const source = bytesSource(bytes)
+  const sent: unknown[] = []
+  vi.stubGlobal('Worker', class {
+    onmessage!: (event: { data: unknown }) => void
+    terminate() {}
+    postMessage(message: { type: string; bytes?: Uint8Array }) {
+      sent.push(message)
+      if (message.type === 'page') this.onmessage({ data: { type: 'range', id: 7, begin: 2, end: 10 } })
+      if (message.type === 'range') this.onmessage({ data: { n: 1, index: indexPage([]) } })
+    }
+  })
+  const pool = new IndexPool(source, 3, 1)
+  await pool.page(1)
+  expect(sent[0]).toMatchObject({ type: 'open', size: bytes.length, bytes: new Uint8Array() })
+  expect(sent[2]).toEqual({ type: 'range', id: 7, bytes: bytes.slice(2, 10) })
+  pool.close()
+  source.close()
+})

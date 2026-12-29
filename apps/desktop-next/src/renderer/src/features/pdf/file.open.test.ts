@@ -1,4 +1,5 @@
 // @vitest-environment node
+import type { DocumentInitParameters } from 'pdfjs-dist/types/src/display/api'
 import { expect, it, vi } from 'vitest'
 import { openFailure, openPdf } from './file'
 
@@ -6,11 +7,11 @@ vi.mock('@/services/platform', () => ({}))
 vi.mock('pdfjs-dist/build/pdf.worker.min.mjs?worker', () => ({ default: class { terminate() {} } }))
 vi.mock('pdfjs-dist', async () => {
   // Use pdf.js's in-process worker in Node.
-  const { getDocument, PasswordResponses } = await import('pdfjs-dist/legacy/build/pdf.mjs')
+  const { getDocument, PasswordResponses, PDFDataRangeTransport } = await import('pdfjs-dist/legacy/build/pdf.mjs')
   return {
-    PasswordResponses,
+    PasswordResponses, PDFDataRangeTransport,
     PDFWorker: { create: () => ({ destroy() {} }) },
-    getDocument: ({ data, password }: { data: Uint8Array; password?: string }) => getDocument({ data, password, verbosity: 0 }),
+    getDocument: ({ worker: _worker, ...options }: DocumentInitParameters) => getDocument({ ...options, verbosity: 0 }),
   }
 })
 
@@ -43,4 +44,28 @@ it('recognizes a PDF cut in half', async () => {
 
 it('recognizes non-PDF bytes', async () => {
   expect(await read(Uint8Array.of(97, 7, 64, 233, 20))).toBe('not-pdf')
+})
+
+it('opens a small password-protected source after a retry', async () => {
+  const { bytesSource } = await import('./source')
+  const source = bytesSource(locked)
+  const first = openPdf(source)
+  await expect(first.pdf).rejects.toMatchObject({ name: 'PasswordException' })
+  first.close()
+  const next = openPdf(source, { password: 'user' })
+  expect((await next.pdf).numPages).toBe(1)
+  next.close()
+  source.close()
+})
+
+it('rejects an empty source as damaged input', async () => {
+  const { bytesSource } = await import('./source')
+  const source = bytesSource(new Uint8Array())
+  const file = openPdf(source)
+  try {
+    await expect(file.pdf).rejects.toMatchObject({ name: 'InvalidPDFException' })
+  } finally {
+    file.close()
+    source.close()
+  }
 })

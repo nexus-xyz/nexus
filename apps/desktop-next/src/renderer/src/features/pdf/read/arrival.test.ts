@@ -196,3 +196,17 @@ it('warms highlights, cards and ink from a marked PDF', async () => {
   const marks = await cachedMarks(await keyOf(bytes))
   expect(marks?.map((mark) => mark.kind)).toEqual(['highlight', 'card', 'card', 'ink'])
 })
+
+it('checks alias keys and ids and distinguishes notes from a complete index', async () => {
+  const { cachedIdentity, saveIdentity } = await import('./alias')
+  const sha = 'a'.repeat(64)
+  const key = await keyOf(Uint8Array.of(1))
+  const identity = { key, id: '0123456789abcdef' }
+  await saveIdentity(sha, identity)
+  expect(await cachedIdentity(sha)).toEqual(identity)
+  expect(await hasIndex(sha)).toBe(false)
+  for (const bad of ['bad json', JSON.stringify({ key: 'x' }), JSON.stringify({ key, id: 'abcd' }), JSON.stringify({ key, id: 1 })]) {
+    disk.set([...disk.keys()][0]!, new TextEncoder().encode(bad))
+    expect(await cachedIdentity(sha)).toBeUndefined()
+  }
+})

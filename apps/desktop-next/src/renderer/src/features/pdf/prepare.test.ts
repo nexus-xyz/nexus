@@ -4,7 +4,7 @@ import { drop, prepare, take } from './prepare'
 const fake = vi.hoisted(() => ({
   prefetch: vi.fn(), call: vi.fn(), open: vi.fn(), close: vi.fn(), page: vi.fn(), transfer: vi.fn(),
 }))
-vi.mock('@/models/workbench/files', () => ({ prefetchFile: fake.prefetch }))
+vi.mock('@/models/workbench/files', () => ({ prefetchPdfSource: fake.prefetch }))
 vi.mock('@/services/platform', () => ({ call: fake.call }))
 vi.mock('./file', () => ({ openPdf: fake.open }))
 

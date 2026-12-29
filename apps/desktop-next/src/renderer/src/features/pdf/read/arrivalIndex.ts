@@ -1,23 +1,19 @@
-import { isNotesKey } from '@shared/pdfNotes'
-import { call } from '@/services/platform'
+import { cachedIdentity, saveIdentity } from './alias'
 import { cachedIndex, cachedMarks, saveIndex, saveMarks } from '../cache'
 import { pageText } from './glyphs'
-import { keyOf } from './key'
+import { idOf, keyOf } from './key'
 import { marksIn, type OtherMark } from './marks'
 import { INDEX_FORMAT, indexPage, type PageIndex } from './pageIndex'
 
-const alias = (sha256: string) => ({ key: 'sha-' + sha256, part: 'alias' as const, version: INDEX_FORMAT })
-
 export async function hasIndex(sha256: string) {
-  const bytes = await call('app.pdf.cacheGet', alias(sha256))
-  return !!bytes && isNotesKey(new TextDecoder().decode(bytes))
+  return (await cachedIdentity(sha256))?.indexed === INDEX_FORMAT
 }
 
 export async function indexPdf(bytes: Uint8Array, sha256: string, signal: AbortSignal, idle: () => Promise<void>) {
   await idle()
   const key = await keyOf(bytes)
   await idle()
-  // The reader may have finished first, without writing an alias.
+  // The reader may have filled either cache already.
   const cached = await cachedIndex(key)
   const needText = !cached?.length || !cached.every(Boolean)
   await idle()
@@ -60,5 +56,5 @@ export async function indexPdf(bytes: Uint8Array, sha256: string, signal: AbortS
     }
   }
   await idle()
-  await call('app.pdf.cachePut', { ...alias(sha256), bytes: new TextEncoder().encode(key) })
+  await saveIdentity(sha256, { key, id: idOf(bytes), indexed: INDEX_FORMAT })
 }

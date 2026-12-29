@@ -2,7 +2,9 @@ import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { type Measure, pageText, type PageText } from './glyphs'
 import { indexPage, type PageIndex } from './pageIndex'
 
-export type Request = { type: 'open'; bytes: Uint8Array; password?: string } | { type: 'page'; n: number; mode: 'content' | 'index' | 'text' }
+export type RangeRequest = { type: 'range'; id: number; begin: number; end: number }
+export type RangeAnswer = { type: 'range'; id: number; bytes: Uint8Array }
+export type Request = { type: 'open'; bytes: Uint8Array; size?: number; password?: string } | { type: 'page'; n: number; mode: 'content' | 'index' | 'text' }
 export type Content = { content: Parameters<typeof pageText>[0]; viewport: Parameters<typeof pageText>[1] }
 export type Read = { index: PageIndex; text?: PageText }
 export type Reply = { n: number } & (Content | Read | { error: string })
@@ -24,11 +26,11 @@ async function readContent(pdf: PDFDocumentProxy, n: number): Promise<Content> {
   }
 }
 
-export function indexReader(open: (bytes: Uint8Array, password?: string) => Promise<PDFDocumentProxy>, measure: Measure) {
+export function indexReader(open: (bytes: Uint8Array, password?: string, size?: number) => Promise<PDFDocumentProxy>, measure: Measure) {
   let document: Promise<PDFDocumentProxy>
   return async (request: Request): Promise<Reply | undefined> => {
     if (request.type === 'open') {
-      document = Promise.resolve().then(() => open(request.bytes, request.password))
+      document = Promise.resolve().then(() => open(request.bytes, request.password, request.size))
       // A rejected open belongs to the first page request, which arrives in a later task.
       void document.catch(() => {})
       return

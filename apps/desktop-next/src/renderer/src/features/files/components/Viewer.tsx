@@ -8,7 +8,7 @@ import { addToDraft, writeDraft } from '@/models/drafts'
 import { failed, notify } from '@/models/notices'
 import { useFollowed } from '@/models/pdf'
 import { keepFilePlace, placeOf } from '@/models/places'
-import { closeFile, type Draft, openFile, PDF_LIMIT, setDraft, setFilesView, useFile, useFilesView, VIDEO, saveDraft } from '@/models/workbench/files'
+import { closeFile, type Draft, openFile, PDF_LIMIT, setDraft, setFilesView, isPdfPath, usePdfSource, useFile, useFilesView, VIDEO, saveDraft } from '@/models/workbench/files'
 import { useServerOf } from '@/models/sessions'
 import { isProjectPlace } from '@/models/workbench/place'
 import { codeOf, sayError } from '@/models/workbench/server'
@@ -40,8 +40,21 @@ const Warning = ({ words, children }: { words: string; children?: ReactNode }) =
 )
 
 /** One file: its preview or its text, with saving. */
-export function Viewer({ session, path, onBack, outside }: ViewerProps) {
-  const file = useFile(session, path)
+export function Viewer(props: ViewerProps) {
+  return isPdfPath(props.path) ? <PdfFile {...props} /> : <OtherFile {...props} />
+}
+
+function PdfFile(props: ViewerProps) {
+  const file = usePdfSource(props.session, props.path)
+  return <Preview {...props} file={file} />
+}
+
+function OtherFile(props: ViewerProps) {
+  const file = useFile(props.session, props.path)
+  return <Preview {...props} file={file} />
+}
+
+function Preview({ session, path, onBack, outside, file }: ViewerProps & { file: ReturnType<typeof useFile> | ReturnType<typeof usePdfSource> }) {
   const { drafts, preview, line, discard } = useFilesView(session)
   const draft = drafts[path]
   const data = file.data
@@ -144,9 +157,10 @@ export function Viewer({ session, path, onBack, outside }: ViewerProps) {
       }
       if (kind === 'video') return <VideoPreview path={path} bytes={data.bytes} />
       if (kind === 'image') return <ImagePreview path={path} bytes={data.bytes} />
+      if (!('block' in data)) return null
       return (
         <Suspense fallback={<Skeleton className="m-4 h-64" />}>
-          <PdfReader openOutside={outside?.open(path)} sha256={data.sha256} bytes={data.bytes} path={path} file={remote || !folder ? `${session}/${path}` : whole} forAgent={whole} onAsk={onAsk} quote={quote?.path === path ? quote : undefined} />
+          <PdfReader openOutside={outside?.open(path)} source={data} path={path} file={remote || !folder ? `${session}/${path}` : whole} forAgent={whole} onAsk={onAsk} quote={quote?.path === path ? quote : undefined} />
         </Suspense>
       )
     }
