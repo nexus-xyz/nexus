@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert'
 import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { chmod, readFile, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -66,7 +67,7 @@ export async function updateFeed(home: string, { damaged = false } = {}) {
   const yml = `version: 0.2.0\nfiles:\n  - url: ${file}\n    sha512: ${sha512}\n    size: ${next.length}\n    signature: ${signWith(key.secret, statement('0.2.0', file, sum))}\npath: ${file}\nsha512: ${sha512}\nreleaseDate: '2026-12-23T10:00:00.000Z'\nreleaseNotes: |\n  ## Faster lists\n\n  The sidebar draws **ten thousand** sessions without a pause.\n\n  - Notifications open the right session\n  - The Browser remembers closed tabs\n`
   const server = createServer((request, response) => {
     const path = request.url!.split('?')[0]!
-    if (path === '/stable/latest-linux.yml') response.end(yml)
+    if (path === '/stable/latest-linux.yml' && !existsSync(join(home, 'no-release'))) response.end(yml)
     else if (path === `/stable/${file}`) response.end(next)
     else response.writeHead(404).end()
   })
@@ -297,7 +298,8 @@ export const desktop: Checks = {
       await page.getByRole('button', { name: 'Check for updates' }).click()
       await page.getByText('so it was deleted').waitFor()
       assert.match(await readFile(join(home, APPIMAGE), 'utf8'), /exit 0/)
-      // The beta channel of this feed has nothing.
+      // Beta takes the newer release of both channels, so neither may have one.
+      await writeFile(join(home, 'no-release'), '')
       await call(page, 'app.desktop.setPrefs', { updates: { channel: 'beta' } })
       await page.getByText('This update channel has no version for this computer.').waitFor()
     },
