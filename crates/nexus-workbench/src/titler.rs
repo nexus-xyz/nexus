@@ -26,7 +26,7 @@ use crate::{Workbench, harness, run_mark, tied_spawn, title};
 
 /// How a new session gets its title.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Titler {
+pub enum Titler {
     /// It has a name already, or its owner gives it one.
     Nobody,
     /// The agent writes a hidden line at the start of its first answer.
