@@ -35,6 +35,9 @@ async function get<T>(path: string): Promise<T> {
   if (!response.ok) throw new Error(await response.text())
   return response.json()
 }
+/** From here on the memory is that of another part of the job. */
+const phase = (name: string) => get<null>('phase?name=' + name)
+const explain = (name: string) => get<null>('explain?name=' + name)
 const memory = () => get<Memory>('memory')
 const work = () => get<Record<string, number>>('work')
 
@@ -50,6 +53,7 @@ function pane(job: Job) {
 async function readThrough(job: Job) {
   const { host, theme } = pane(job)
   const reading = { ...readingOf(await call('app.pdf.reading')), theme }
+  await phase('open')
   const start = now()
   const bytes = new PdfSource(await prefetchPdfSource(SESSION, job.path))
   const bytesMs = now() - start
@@ -66,16 +70,22 @@ async function readThrough(job: Job) {
     if (job.quick) return opened
     await sleep(REST_MS)
     const atRestMB = await memory()
+    await explain('rest')
+    await phase('index')
     const indexStart = now()
     await book.readAll()
     const findIndexMs = now() - indexStart
     seen.pdfPaints = []
+    await phase('fling')
     const from = await work()
     const flung = await fling(book)
     const to = await work()
     const paints: number[] = seen.pdfPaints
     const afterFlingMB = await memory()
+    await phase('after')
+    await explain('fling')
     await sleep(AFTER_FLING_MS)
+    await explain('rested')
     return {
       ...opened, atRestMB, findIndexMs, ...flung, afterFlingMB, restedMB: await memory(),
       paintedPages: paints.length, paintMs: paints.reduce((sum, one) => sum + one, 0),
@@ -132,9 +142,11 @@ export async function runReader(job: Job) {
   const result = job.process ? await runProcess(job) : await readThrough(job)
   await release(job.pass === 'cold')
   if (job.quick || job.hover) return result
+  await phase('closed')
   const closedAt = now()
   await sleep(AFTER_CLOSE_MS)
   const closedMB = await memory()
+  await explain('closed')
   const later: Record<string, Memory> = {}
   // How much goes by itself, with nobody asking for it to be collected.
   if (job.settle) {
@@ -165,6 +177,7 @@ async function runProcess(job: Job) {
     prepare(SESSION, job.path, host.clientWidth, job.path)
     await sleep(job.hoverMs ?? HOVER_MS)
   }
+  await phase('open')
   const start = now()
   const source = await prefetchPdfSource(SESSION, job.path)
   const bytesMs = now() - start
@@ -224,11 +237,18 @@ async function runProcess(job: Job) {
     if (job.quick) return opened
     await sleep(REST_MS)
     const atRestMB = await memory()
+    await explain('rest')
+    await phase('index')
     const findIndexMs = await get<number>('reader?action=index')
+    await phase('fling')
     const flung = await get<object>('reader?action=fling')
     const afterFlingMB = await memory()
+    await phase('after')
+    await explain('fling')
     await sleep(AFTER_FLING_MS)
     const restedMB = await memory()
+    await explain('rested')
+    await phase('parked')
     await wait(() => { reader.rest(); return !host.querySelector('iframe') })
     await sleep(AFTER_CLOSE_MS)
     const parkedMB = await memory()

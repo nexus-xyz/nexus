@@ -29,6 +29,8 @@ export interface Job {
   viewW?: number
   buffer?: number
   footprint?: boolean
+  /** `reader`: write down what the memory is made of. It stops the reader for seconds: no time of such a run counts. */
+  explain?: boolean
   /** `reader`: rest the pointer on the row first, for `hoverMs`. */
   hover?: boolean
   hoverMs?: number

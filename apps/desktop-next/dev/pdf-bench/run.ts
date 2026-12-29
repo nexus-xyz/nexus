@@ -58,10 +58,24 @@ if (jobs.some(job => job.kind === 'reader' && job.process)) {
 if (jobs.some(job => job.kind === 'park')) {
   await build({ entryPoints: ['dev/pdf-bench/park.ts'], bundle: true, platform: 'node', external: ['electron'], outfile: join(dir, 'park.cjs') })
 }
+// An experiment takes one thing away without a change of the app: [{ "file", "from", "to" }] on what was built.
+if (process.env.PDF_BENCH_PATCH) {
+  for (const { file, from, to } of JSON.parse(readFileSync(process.env.PDF_BENCH_PATCH, 'utf8')) as { file: string; from: string; to: string }[]) {
+    const code = readFileSync(join(dir, file), 'utf8')
+    if (!code.includes(from)) throw new Error('Nothing to change in ' + file + ': ' + from)
+    writeFileSync(join(dir, file), code.replaceAll(from, () => to))
+  }
+}
 writeFileSync(list, JSON.stringify(jobs))
 console.log('Results', out)
+// The kernel's numbers for each process, read by a small program of the bench's own.
+let footprints = ''
+if (process.platform === 'darwin') {
+  footprints = join(dir, 'footprints')
+  if (spawnSync('cc', ['-O2', '-o', footprints, 'dev/pdf-bench/footprints.c'], { stdio: 'inherit' }).status) footprints = ''
+}
 const child = spawnSync('node_modules/.bin/electron', ['dev/pdf-bench/main.cjs', list, out], {
-  env: { ...process.env, PDF_BENCH_JS: bundle },
+  env: { ...process.env, PDF_BENCH_JS: bundle, PDF_BENCH_FOOTPRINTS: footprints },
   stdio: 'inherit',
 })
 if (child.error) throw child.error

@@ -1,13 +1,14 @@
 // Serve one isolated renderer per job. Reusing a renderer can hang after large files.
-const { app, BrowserWindow, protocol } = require('electron')
+const { app, BrowserWindow, contentTracing, protocol } = require('electron')
 const http = require('node:http')
 const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
 const os = require('node:os')
-const { execFileSync } = require('node:child_process')
+const { execFileSync, spawn } = require('node:child_process')
 
-app.commandLine.appendSwitch('js-flags', '--expose-gc')
+app.commandLine.appendSwitch('js-flags', ('--expose-gc ' + (process.env.PDF_BENCH_JS_FLAGS ?? '')).trim())
+for (const one of (process.env.PDF_BENCH_SWITCHES ?? '').split(' ').filter(Boolean)) app.commandLine.appendSwitch(...one.split('='))
 // A hidden, unfocused window's renderer is otherwise put on background priority (efficiency cores): measured 4.5x
 // slower JS (a plain loop: 437 ms against Node's 96 ms). The reader's window is the focused one when a person reads.
 app.commandLine.appendSwitch('disable-renderer-backgrounding')
@@ -66,6 +67,67 @@ function memory() {
     out.total += total
   }
   return out
+}
+
+// The memory all the time, not only when it is asked for: what a fling needs at its worst is over when it ends.
+const LOOK_MS = 25
+const LINE_MS = 250
+/** Every window has these, with or without a reader. All else that the app starts counts, a helper of the reader too. */
+const SERVICES = /^(network|storage|audio|data_decoder|video_capture|tracing)\./
+const looks = []
+const phases = []
+const phase = (name) => phases.push({ name, at: Date.now() })
+function watchMemory() {
+  if (!process.env.PDF_BENCH_FOOTPRINTS) return
+  const child = spawn(process.env.PDF_BENCH_FOOTPRINTS, [String(process.pid), String(LOOK_MS)], { stdio: ['ignore', 'pipe', 'inherit'] })
+  let rest = ''
+  child.stdout.setEncoding('utf8').on('data', (text) => {
+    const lines = (rest + text).split('\n')
+    rest = lines.pop()
+    for (const line of lines) {
+      const { at, of } = JSON.parse(line)
+      const look = { at, renderers: 0, gpu: 0, other: 0, services: 0 }
+      for (const [, type, now] of of) {
+        if (type === 'footprint' || type === 'vmmap') continue
+        look[type === 'renderer' ? 'renderers' : type === 'gpu-process' ? 'gpu' : SERVICES.test(type) ? 'services' : 'other'] += now
+      }
+      look.total = look.renderers + look.gpu + look.other
+      looks.push(look)
+    }
+  })
+  app.on('will-quit', () => child.kill())
+}
+/** The largest moment of each phase, and the whole of it as a line. */
+function watched() {
+  if (!looks.length) return {}
+  const round = (look) => Object.fromEntries(Object.entries(look).filter(([key]) => key !== 'at').map(([key, value]) => [key, Math.round(value * 10) / 10]))
+  const peaks = {}
+  phases.forEach(({ name, at }, n) => {
+    const within = looks.filter((look) => look.at >= at && look.at < (phases[n + 1]?.at ?? Infinity))
+    if (within.length) peaks[name] = round(within.reduce((a, b) => (b.total > a.total ? b : a)))
+  })
+  const line = []
+  for (const look of looks) if (!line.length || look.at - line.at(-1).at >= LINE_MS) line.push(look)
+  const start = phases[0]?.at ?? looks[0].at
+  const out = { peaks, line: line.map((look) => [Math.round(look.at - start), Math.round(look.renderers), Math.round(look.gpu), Math.round(look.other)]), phases: phases.map(({ name, at }) => [name, at - start]) }
+  looks.length = phases.length = 0
+  return out
+}
+
+// What the memory is made of, by the tools of the computer. Slow, and it stops the process: never in a run that is timed.
+function explain(name) {
+  for (const { pid, type } of app.getAppMetrics()) {
+    if (type !== 'Tab' && type !== 'GPU') continue
+    for (const [tool, args] of [['footprint', ['-p']], ['vmmap', ['-summary']]]) {
+      let text
+      try {
+        text = execFileSync('/usr/bin/' + tool, [...args, String(pid)], { encoding: 'utf8', timeout: 120_000, maxBuffer: 1 << 28 })
+      } catch (error) {
+        text = String(error)
+      }
+      fs.writeFileSync(`${outFile}.${name}.${type}-${pid}.${tool}.txt`, text)
+    }
+  }
 }
 
 // One answer of the engine for `readSessionFile`.
@@ -252,6 +314,14 @@ const server = http.createServer((req, res) => {
     result.then(value => res.end(JSON.stringify(value ?? null)), () => res.writeHead(500).end())
     return
   }
+  if (url.pathname === '/phase') {
+    phase(url.searchParams.get('name'))
+    return res.end('null')
+  }
+  if (url.pathname === '/explain') {
+    if (jobs[at - 1].explain) explain(url.searchParams.get('name'))
+    return res.end('null')
+  }
   if (url.pathname === '/memory') {
     try {
       return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(memory()))
@@ -337,7 +407,7 @@ function finish(current, row) {
   prefix = undefined
   clearTimeout(watchdog)
   const job = jobs[at - 1]
-  fs.appendFileSync(outFile, JSON.stringify({ ...row, job, load: os.loadavg()[0] }) + '\n')
+  fs.appendFileSync(outFile, JSON.stringify({ ...row, ...watched(), job, load: os.loadavg()[0] }) + '\n')
   const result = row.result ?? {}
   const values = {
     ...result,
@@ -359,6 +429,7 @@ function finish(current, row) {
 async function next() {
   if (at >= jobs.length) {
     server.close()
+    if (jobs.some((job) => job.explain)) await contentTracing.stopRecording(outFile + '.trace.json')
     app.quit()
     return
   }
@@ -371,6 +442,7 @@ async function next() {
   prefix = current
   watchdog = setTimeout(() => finish(current, { error: 'timeout' }), job.timeout ?? DEFAULT_TIMEOUT_MS)
   try {
+    phase('window')
     await makeWindow(current)
     if (current !== prefix) return
     if (job.kind === 'park') {
@@ -406,6 +478,13 @@ app.whenReady().then(async () => {
       if (host !== 'pdf' || !file.startsWith(root + path.sep)) return new Response(null, { status: 404 })
       const bytes = await fs.promises.readFile(file).catch(() => null)
       return new Response(bytes, { status: bytes ? 200 : 404, headers: { 'Content-Type': path.extname(file) === '.html' ? 'text/html' : TYPES[path.extname(file)] ?? 'application/octet-stream' } })
+    })
+  }
+  watchMemory()
+  if (jobs.some((job) => job.explain)) {
+    await contentTracing.startRecording({
+      included_categories: ['disabled-by-default-memory-infra'], excluded_categories: ['*'],
+      memory_dump_config: { allowed_dump_modes: ['background', 'light', 'detailed'], triggers: [{ mode: 'detailed', min_time_between_dumps_ms: 3000, type: 'periodic_interval' }] },
     })
   }
   await new Promise((done) => server.listen(0, '127.0.0.1', done))
