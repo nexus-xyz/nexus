@@ -21,15 +21,17 @@ const all = {
   size: [1280, 2100] as [number, number],
   run: async (page: Page) => {
     const sent: Record<string, unknown>[] = []
+    const intent: Record<string, unknown> = { enabled: true, mode: 'comment_and_check', filters: { skip_title: ['WIP'], base_branches: ['main', 'release/*'] } }
     await page.route('**/v1/robustness/review/status?*', (route) => route.fulfill({ json: {
       contract: 1, viewer: { can: { configure: true } },
-      repository: { repo: new URL(route.request().url()).searchParams.get('repo'), connected: true, intent: { enabled: true, mode: 'comment_and_check', filters: { skip_title: ['WIP'], base_branches: ['main', 'release/*'] } } },
+      repository: { repo: new URL(route.request().url()).searchParams.get('repo'), connected: true, intent },
       effective: { headline: 'Reviews every pull request, and posts to GitHub.' },
       organization: { grants: [{ action: 'pull_review', granted: true }, { action: 'check_run', granted: false }] },
     } }))
     await page.route('**/v1/robustness/review/connect', (route) => {
       const body = route.request().postDataJSON() as Record<string, unknown>
       sent.push(body)
+      if (body.config) Object.assign(intent, JSON.parse(String(body.config)))
       return route.fulfill({ json: { ok: true, repo: body.repo, drafts: body.draft_rules ? [
         { path: '.review-bot/rules/errors.md', state: 'proposed', text: '---\ntitle: Errors say what to do next\n---\nAn error message names the problem and the next step.' },
         { path: '.review-bot/rules/tests.md', state: 'proposed', text: '---\ntitle: A fix comes with a test\n---\nA pull request that fixes a bug adds a test that fails without it.' },
