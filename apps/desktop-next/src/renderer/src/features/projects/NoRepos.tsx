@@ -1,7 +1,8 @@
 import { useEffect } from 'react'
 import type { Candidate } from '@shared/rest/projects'
+import { PersonAvatar } from '@/features/faces'
 import { useGithubTrip } from '@/models/github'
-import { AgentMark, Avatar, Button, Spinner } from '@/ui'
+import { AgentMark, Button, Spinner } from '@/ui'
 
 const names = (all: readonly string[]) => (all.length < 2 ? all.join('') : `${all.slice(0, -1).join(', ')} and ${all.at(-1)}`)
 
@@ -29,7 +30,7 @@ export function NoRepos({ org, admins, onChange }: { org: string; admins: readon
           </p>
           <span className="flex justify-center gap-1">
             {shown.map((one) => (
-              <Avatar key={one.id} name={one.name} />
+              <PersonAvatar key={one.id} person={one.id} name={one.name} />
             ))}
           </span>
         </>

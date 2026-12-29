@@ -1,11 +1,12 @@
 import { useMutation } from '@tanstack/react-query'
 import { type ReactNode, useState } from 'react'
 import type { BoardInfo } from '@shared/rest/board'
+import { PersonAvatar } from '@/features/faces'
 import { navigate } from '@/models/navigation'
 import { call } from '@/services/platform'
-import { Avatar, Badge, Button, Popover, PopoverContent, PopoverTrigger } from '@/ui'
+import { Badge, Button, Popover, PopoverContent, PopoverTrigger } from '@/ui'
 import { refresh, useDirectory } from '../board'
-import { canMessage } from '../people'
+import { userOf, canMessage } from '../people'
 
 interface Props {
   person: { actor: string; name: string; handle?: string; avatar?: string | null; agent?: boolean }
@@ -42,7 +43,7 @@ function Card({ person, info, close }: Pick<Props, 'person' | 'info'> & { close(
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-3">
-        <Avatar name={person.name} src={person.avatar ?? undefined} size={48} />
+        <PersonAvatar person={userOf(person.actor)} name={person.name} src={person.avatar} size={48} />
         <div className="min-w-0 flex-1">
           <p className="selectable flex items-center gap-1.5 text-base font-semibold">
             <span className="truncate">{person.name}</span>

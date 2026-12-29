@@ -18,7 +18,7 @@ vi.mock('@/services/core', () => ({ onCloudRefused() {}, reconnectCore() {}, new
 const off = { value: false }
 /** What a server answers about a session it is asked for. */
 const says: Record<string, string> = {}
-const auth = { status: 'signed-in', account: { gateway: 'https://gw', user: 'ana', org: 'acme', orgName: null, userName: null, email: null, avatar: null } }
+const auth = { status: 'signed-in', account: { gateway: 'https://gw', user: 'ana', org: 'acme', orgName: null, userName: null, email: null } }
 vi.mock('@/services/platform', () => ({ call: async (m: string) => (m === 'host.state' ? { auth, local: { state: 'ready', error: null }, gateway: 'https://gw', cloudOff: off.value } : { localSaving: true }), on: (e: string, f: never) => heard.set(e, f), platform: () => ({ os: 'linux', has: { localEngine: true }, onConnected: (f: () => void) => connected.push(f) }) }))
 vi.mock('./settings', () => ({ applySettings() {}, foldSidebar() {} }))
 vi.mock('./glass', () => ({ applyGlass() {} }))

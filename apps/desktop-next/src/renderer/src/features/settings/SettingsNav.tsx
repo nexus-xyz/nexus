@@ -1,10 +1,11 @@
 import { ArrowLeft, ArrowUpRight, UserRound, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { PersonAvatar } from '@/features/faces'
 import { cn } from '@/lib/cn'
 import { useSignedIn } from '@/models/account'
 import { navigate, replaceRoute, showRoute, useNavigation, useRoute } from '@/models/navigation'
 import type { SettingsSection } from '@/models/registry'
-import { Avatar, Icon, IconButton, Keys, ListHead, ListRow, SearchField } from '@/ui'
+import { Icon, IconButton, Keys, ListHead, ListRow, SearchField } from '@/ui'
 import { type Hit, leaves, type Place, prepare, search as searchIn, shown, startOver, usePages } from './pages'
 import type { Scope } from './rows'
 import { ScopePill } from './ScopePill'
@@ -171,7 +172,7 @@ export function SettingsNav() {
                 aria-label={[account ? (account.userName ?? account.email) : 'Not signed in', account?.userName && account.email, 'Account'].filter(Boolean).join(', ')}
                 selected={here === me}
                 onClick={() => go(me.pages[0]!.id)}
-                lead={account ? <Avatar name={account.userName ?? account.email} src={account.avatar} size={32} /> : <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-icon"><Icon icon={UserRound} size={16} /></span>}
+                lead={account ? <PersonAvatar person={account.user} name={account.userName ?? account.email} size={32} /> : <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-icon"><Icon icon={UserRound} size={16} /></span>}
                 label={
                   <span className="flex flex-col">
                     <span className="truncate text-sm font-medium text-foreground">{account ? (account.userName ?? account.email) : 'Not signed in'}</span>{' '}

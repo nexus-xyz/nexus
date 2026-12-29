@@ -1,5 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { KeyRound, Monitor, Moon, Palette, Plus, Sun } from 'lucide-react'
+import { PersonAvatar } from '@/features/faces'
 import { EntryItems } from '@/features/menus'
 import { NeedsAccount } from '@/features/needs-account'
 import { useSignedIn, useStanding } from '@/models/account'
@@ -9,7 +10,7 @@ import { setTheme, useSettings } from '@/models/settings'
 import { call } from '@/services/platform'
 import { uiUrlFor, webSite } from '@shared/webUrl'
 import { useAccountMenu } from '../accountMenu'
-import { Avatar, Menu, MenuCheckItem, MenuContent, MenuItem, MenuPick, MenuSeparator, MenuTrigger, Popover, PopoverContent, PopoverTrigger, Tooltip, useOwnPicture } from '@/ui'
+import { Menu, MenuCheckItem, MenuContent, MenuItem, MenuPick, MenuSeparator, MenuTrigger, Popover, PopoverContent, PopoverTrigger, Tooltip, useOwnPicture } from '@/ui'
 
 const THEMES = [
   { value: 'system', label: 'Same as system', icon: Monitor },
@@ -58,7 +59,7 @@ function Menued() {
       <Tooltip label={label} side="right" delay={300}>
         <MenuTrigger asChild>
           <button type="button" aria-label={label} onPointerEnter={ready} onFocus={ready} className="transition-state relative flex size-9 shrink-0 items-center justify-center rounded-control hover:bg-hover data-[state=open]:bg-selected">
-            <Avatar name={name} src={account?.avatar} size={26} className="bg-pressed!" />
+            <PersonAvatar person={account?.user} name={name} size={26} className="bg-pressed!" />
             {org && !org.personal && (
               <span aria-hidden data-initials={logo ? undefined : org.name.slice(0, 1).toUpperCase()} className="absolute -right-0.5 -bottom-0.5 flex size-[13px] items-center justify-center overflow-hidden rounded-xs bg-foreground text-[8px] leading-none font-semibold text-background ring-2 ring-sidebar before:content-[attr(data-initials)]">
                 {logo && <img src={logo} alt="" className="absolute inset-0 size-full bg-paper object-cover" />}

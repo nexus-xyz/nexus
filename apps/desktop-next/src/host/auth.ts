@@ -172,7 +172,7 @@ export class Auth {
         expired = e.status === 401
       } else {
         // Offline: what is known of the person, or what settings know.
-        next = this.account ?? { gateway: asked.base, ui: uiUrl(), org: readSettings().org ?? null, orgName: null, userName: null, email: null, avatar: null }
+        next = this.account ?? { gateway: asked.base, ui: uiUrl(), org: readSettings().org ?? null, orgName: null, userName: null, email: null }
       }
     }
     // The person signed in or out meanwhile: the answer is about nobody who is here.
@@ -208,7 +208,7 @@ export class Auth {
   /** Whose this new token is, and then it is the app's. */
   private async granted(anon: Gateway, grant: Grant, mine: number): Promise<AuthState> {
     const next = anon.withToken(grant.access_token)
-    const account = await this.loadAccount(next).catch(() => ({ gateway: next.base, user: grant.user?.id, ui: uiUrl(), org: grant.tenant?.id ?? null, orgSlug: grant.tenant?.slug ?? null, orgName: grant.tenant?.name ?? null, userName: grant.user?.name ?? null, email: grant.user?.email ?? null, avatar: null }))
+    const account = await this.loadAccount(next).catch(() => ({ gateway: next.base, user: grant.user?.id, ui: uiUrl(), org: grant.tenant?.id ?? null, orgSlug: grant.tenant?.slug ?? null, orgName: grant.tenant?.name ?? null, userName: grant.user?.name ?? null, email: grant.user?.email ?? null }))
     // It was cancelled, or another one began, while Gateway answered: this token is nobody's.
     if (mine !== this.attempt) {
       void next.post('/v1/auth/logout', {}).catch(() => {})
