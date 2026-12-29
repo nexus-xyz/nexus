@@ -48,6 +48,14 @@ const worked = async (page: Page, places: readonly string[]) => {
 /** As the person picks repositories on GitHub. */
 export const pickOnGithub = (page: Page) => page.evaluate(() => fetch(`/w/${new URLSearchParams(location.search).get('world') ?? 'default'}@${sessionStorage.getItem('nexus.tab')}/test/github`, { method: 'POST' }))
 
+/** The last step leads into the session. */
+const ends = async (page: Page) => {
+  await at(page, 'work', 'Connect your work')
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await page.getByText('Hi Sam, I’m Nexus.').waitFor()
+}
+const offered = async (page: Page) => (await ends(page), await page.getByRole('button', { name: /^Start: Prepare your launch review/ }).waitFor())
+
 export default {
   'sign-in': { world: 'signed-out', refused: '401', run: async (page) => (await title(page, 'Sign in to Nexus'), await still(page)) },
   'sign-in-phone': { world: 'signed-out', refused: '401', size: [390, 780], run: async (page) => (await title(page, 'Sign in to Nexus'), await still(page)) },
@@ -113,6 +121,32 @@ export default {
       await page.getByRole('button', { name: 'Connect Google' }).click()
       await page.getByText("Calendar and Drive aren't connected yet").waitFor()
       await still(page)
+    },
+  },
+  // The end of the steps is a session with Nexus, which looks for work in what they connected.
+  'chat-reads': { world: 'first-chat-slow', run: async (page) => (await ends(page), await page.getByText('one check fails').waitFor(), await page.getByText('Looking for what needs you').waitFor()) },
+  'chat-offers': { world: 'first-chat', run: offered },
+  'chat-offers-phone': { world: 'first-chat', run: async (page) => (await offered(page), await page.setViewportSize({ width: 390, height: 780 })) },
+  'chat-started': {
+    world: 'first-chat',
+    run: async (page) => {
+      await offered(page)
+      await page.getByRole('button', { name: 'Not now' }).last().click()
+      await page.getByRole('button', { name: /^Start: Get the login fix/ }).click()
+      await page.getByText('I will tell you here when it is done').waitFor()
+      if (await page.getByRole('button', { name: /^Start: Prepare/ }).count()) throw new Error('An offer that was put off is there')
+      await page.getByText('Started', { exact: true }).waitFor()
+    },
+  },
+  'chat-bare': { world: 'signed-up', run: async (page) => (await ends(page), await page.getByRole('button', { name: 'Connect Linear' }).waitFor(), await page.getByRole('button', { name: 'Start with an idea' }).waitFor()) },
+  'chat-bare-phone': { world: 'signed-up', run: async (page) => (await ends(page), await page.getByRole('button', { name: 'Start with an idea' }).waitFor(), await page.setViewportSize({ width: 390, height: 780 })) },
+  'chat-again': {
+    world: 'signed-up',
+    run: async (page) => {
+      await ends(page)
+      await page.getByRole('button', { name: 'Connect Linear' }).click()
+      await page.getByRole('button', { name: 'Look for work now' }).click()
+      await page.getByText('found nothing that waits for you').waitFor()
     },
   },
   checklist: {
