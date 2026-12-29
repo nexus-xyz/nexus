@@ -4,8 +4,8 @@ import { Bot, FilePen, FileText, FolderTree, Globe, ListChecks, type LucideIcon,
 import { type ToolRow, toolBodies } from '@/models/registry'
 import { cn } from '@/lib/cn'
 import { previewOutput } from '@/lib/toolText'
-import { toolDetail, type ToolKind, toolTarget, toolWords, leftToPerson } from '@/lib/toolWords'
-import { Button, Collapse } from '@/ui'
+import { askedOf, leftToPerson, serviceOf, toolDetail, type ToolKind, toolTarget, toolWords } from '@/lib/toolWords'
+import { Button, Collapse, Swap } from '@/ui'
 import { stopSetup, sendMessage, useServerOf } from '@/models/sessions'
 import { openTool } from '@/models/pane'
 import { failed, notify } from '@/models/notices'
@@ -14,6 +14,7 @@ import { useClosed } from './States'
 import { useFoundAt } from '../find'
 import { Stored } from '../stored'
 import { changedLines, fileOf, fixRequest } from '../toolFile'
+import { CallLogo } from './CallLogo'
 import { RowView } from './RowView'
 import { StepRow } from './StepRow'
 import { canLeave, ToBackground } from './ToBackground'
@@ -36,7 +37,9 @@ export function ToolCall({ row, session }: { row: ToolRow; session: string }) {
     setOpen(true)
   }
   const { name, input, state } = row
-  const words = toolWords(name)
+  const words = toolWords(name, input)
+  const service = serviceOf(name, input)
+  const asked = askedOf(name, input)
   const running = state === 'running'
   // A plan sent back with words was not turned down.
   const note = name === 'ExitPlanMode' && state === 'denied' && row.answer ? 'Changes requested' : NOTES[state]
@@ -55,10 +58,13 @@ export function ToolCall({ row, session }: { row: ToolRow; session: string }) {
   }
   return (
     <div>
-      <StepRow open={open} running={running} onPress={press}>
-        <span className={cn('shrink-0 self-start leading-6', running ? 'shimmer' : 'text-foreground')}>{running ? words.now : state === 'waiting' || state === 'denied' ? words.verb : leftToPerson(name, row.output) ? 'Asked to run' : words.done}</span>
+      <StepRow row={row.key} open={open} running={running} onPress={press}>
+        {service && <CallLogo service={service} />}
+        <Swap of={running} className="shrink-0 self-start leading-6">
+          <span className={running ? 'shimmer' : 'text-foreground'}>{running ? words.now : state === 'waiting' || state === 'denied' ? words.verb : leftToPerson(name, row.output) ? 'Asked to run' : words.done}</span>
+        </Swap>
         {/* Opened, the row says it whole: a path or a command is not said a second time below. */}
-        <span className={cn('min-w-0 font-mono text-xs leading-5', open ? 'selectable break-all text-foreground' : 'truncate')} title={file?.path}>{open ? toolDetail(input) : toolTarget(input)}</span>
+        <span className={cn('min-w-0 font-mono text-xs leading-5', open ? 'selectable break-all text-foreground' : 'truncate')} title={file?.path}>{open ? toolDetail(asked) : toolTarget(asked)}</span>
         {(lines.added > 0 || lines.removed > 0) && (
           <span className="ml-auto flex shrink-0 gap-1.5 font-mono text-xs">
             {lines.added > 0 && <span className="text-success">+{lines.added.toLocaleString('en-US')}</span>}

@@ -1,12 +1,21 @@
 import { Frame, type FrameProps } from '@/features/stage'
+import { readBegin } from '@/features/home'
 import { navigate } from '@/models/navigation'
+import { useLists } from '@/models/sessions'
 import { setSetupLeft, useSettings } from '@/models/settings'
+import { GETS_STARTED } from '@shared/nexus-agent/words'
+import { nexusCanFind } from './finds'
 import { goTo, stepsNow } from './state'
 import { after, before, NAMES, type Step, STEPS } from './steps'
 
+/** Somebody new lands in a session with Nexus, which looks for work in what they connected. Else New session is there. */
 export function finish() {
-  goTo('done')
-  navigate('home', {})
+  const opens = () => goTo('done')
+  if (!nexusCanFind() || useLists.getState().sessions.size) return (opens(), navigate('home', {}))
+  void readBegin()
+    .then(({ begin }) => begin({ text: GETS_STARTED, server: 'nexus', chat: true }, { way: 'nexus', draft: 'bot:nexus', words: GETS_STARTED }))
+    .catch(() => navigate('home', {}))
+    .then(opens)
 }
 export const settled = (step: Step) => setSetupLeft(useSettings.getState().setupLeft.filter((one) => one !== step))
 export const later = (step: Step) => setSetupLeft([...new Set([...useSettings.getState().setupLeft, step])])

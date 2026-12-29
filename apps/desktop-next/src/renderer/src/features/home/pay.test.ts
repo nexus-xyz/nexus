@@ -87,5 +87,5 @@ it('never takes another account for one that was picked and is gone', async () =
 it('a start on a payer that was not on the screen yet names it first', () => {
   says(known({ approvals: [{ id: 'pln_1', agent: 'claude', kept: 'server', email: 'ana@acme.com' }] }))
   expect(notSeen('claude', { kind: 'plan', login: 'pln_1' }).message).toBe('This session will use your Claude plan (ana@acme.com).')
-  expect(notSeen('codex', { kind: 'nexus' }).message).toBe('This session will use Nexus credits.')
+  expect(notSeen('codex', { kind: 'nexus' }).message).toBe("This session will use your organization's key.")
 })

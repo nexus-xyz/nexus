@@ -18,7 +18,7 @@ vi.setConfig({ testTimeout: 30_000 })
 vi.mock('@/services/platform', () => ({ call: async (method: string) => (method === 'app.keepStorage' ? void toDisk++ : { localSaving: saving }), platform: () => ({ has: {} }) }))
 vi.mock('@/services/core', () => ({ reconnectCore: () => {}, newKey: () => 'k', core: () => ({}) }))
 
-const person = (user: string | undefined, org = 'acme'): AuthState => ({ status: 'signed-in', account: { gateway: 'https://gw', user, org, orgName: null, userName: null, email: null, avatar: null } })
+const person = (user: string | undefined, org = 'acme'): AuthState => ({ status: 'signed-in', account: { gateway: 'https://gw', user, org, orgName: null, userName: null, email: null } })
 
 async function open(auth: AuthState = person('ana')) {
   vi.resetModules()

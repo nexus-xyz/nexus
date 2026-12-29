@@ -18,7 +18,7 @@ export function CompanyBots() {
 
 function Spend() {
   const bots = useQuery({ queryKey: ['bots', 'org'], queryFn: () => call('bots.org'), retry: false })
-  const members = useQuery({ queryKey: ['members', 'list'], queryFn: () => call('members.list'), retry: false })
+  const members = useQuery({ queryKey: ['members'], queryFn: () => call('members.list'), retry: false })
   const who = (userId: string) => {
     const one = members.data?.find((member) => member.userId === userId)
     return one?.name || one?.email || (members.data ? 'Someone who left' : '…')

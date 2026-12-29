@@ -1,3 +1,4 @@
+import { throughNexus } from '@/lib/payers'
 import { useEffect } from 'react'
 import { leftOf } from '@/features/model-picker'
 import { lookAtAgents, useAgents } from '@/models/agents'
@@ -17,7 +18,7 @@ export function MovedBar({ session }: { session: string }) {
   }, [shows])
   if (!moved || !row) return null
   const find = (id: string) => status?.accounts?.find((one) => one.id === id)
-  const nameOf = (id: string) => (id.startsWith('nexus:') ? 'Nexus credits' : find(id)?.email)
+  const nameOf = (id: string) => (id.startsWith('nexus:') ? throughNexus(row.agent) : find(id)?.email)
   const from = find(moved.from)
   const known = moved.spentUntil ? [{ label: 'Session', usedPercent: 100, resetsAt: moved.spentUntil }] : []
   const spent = from && leftOf([...(from.limits ?? []), ...known], now())

@@ -4,12 +4,14 @@ import { serviceIcon } from '@/features/service-icon'
 import { navigate } from '@/models/navigation'
 import { openOverlay } from '@/models/overlay'
 import { cn } from '@/lib/cn'
-import { Avatar, Button, Chevron, Collapse, ContextMenu, ContextMenuItem, Icon, IconButton, Input, ListRow, Menu, MenuContent, MenuItem, MenuTrigger, Skeleton, StatusMark } from '@/ui'
+import { Button, Chevron, Collapse, ContextMenu, ContextMenuItem, Icon, IconButton, Input, ListRow, Menu, MenuContent, MenuItem, MenuTrigger, Skeleton, StatusMark } from '@/ui'
 import { refresh, useBoard, useDirectory, useMarks, useOpenChannel } from '../board'
 import { addGroup, fileChannel, foldGroup, moveGroup, nameProblem, removeGroup, renameGroup, useGroups } from '../groups'
 import { roomName } from '../text'
 import { useSlack } from '../slack'
 import { scopedStore } from '@/models/scope'
+import { PersonAvatar } from '@/features/faces'
+import { userOf } from '../people'
 
 const SLACK = serviceIcon('slack')
 
@@ -144,7 +146,7 @@ function Nav() {
             ? line('No direct messages yet.')
             : rooms.map((room) => {
                 const name = roomName(room, info.me, info.people)
-                return <Row key={room.path} {...row(room.path)} label={name} lead={room.members.length > 2 ? <Icon icon={Users} size={18} className="text-icon" /> : <Avatar name={name} size={20} className="-m-0.5 bg-selected!" />} />
+                return <Row key={room.path} {...row(room.path)} label={name} lead={room.members.length > 2 ? <Icon icon={Users} size={18} className="text-icon" /> : <PersonAvatar person={room.members.find((id) => id !== userOf(info.me))} name={name} size={20} className="-m-0.5 bg-selected!" />} />
               }),
         )}
     </>

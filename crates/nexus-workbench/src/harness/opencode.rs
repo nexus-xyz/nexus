@@ -242,6 +242,10 @@ impl Harness for Opencode {
         vec!["acp".into()]
     }
 
+    fn titler(&self) -> crate::titler::Titler {
+        crate::titler::Titler::OwnAnswer
+    }
+
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
         Box::new(Driver::new(start, ACP_PROFILE))
     }

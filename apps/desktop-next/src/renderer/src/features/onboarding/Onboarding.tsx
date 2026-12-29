@@ -9,6 +9,7 @@ import { usePlans } from '@/models/plans'
 import { orgName, pickOrg, useOrgs, useStayPinned } from '@/models/orgs'
 import { setSetupLeft, useSettings } from '@/models/settings'
 import { Button, Select } from '@/ui'
+import { useFinds } from './finds'
 import { Github } from './Github'
 import { Plans } from './Plans'
 import { finish } from './StepFrame'
@@ -38,6 +39,7 @@ function Steps({ step: saved }: { step: Step }) {
   const step = at(steps, saved)
   const Body = BODIES[step]
   useConnected(step)
+  useFinds()
   return (
     <>
       <Body key={step} />

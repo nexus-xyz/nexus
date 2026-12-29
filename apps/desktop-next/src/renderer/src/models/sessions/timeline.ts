@@ -1,6 +1,7 @@
 import type { StoredEvent } from '@shared/nexus-kit/protocol/types'
 import { eventNote } from '@shared/view-models'
 import type { NexusCard } from '@shared/nexus-agent/cards'
+import { findOf } from '@shared/nexus-agent/words'
 
 // A session's stored events as the rows of its transcript. It reads each event once, and a row that did not change
 // stays the same object, so a long session costs nothing to keep open.
@@ -10,7 +11,7 @@ import type { NexusCard } from '@shared/nexus-agent/cards'
 export type ToolState = 'running' | 'waiting' | 'done' | 'failed' | 'denied' | 'stopped'
 
 export type Row =
-  | { kind: 'user'; key: string; seq?: number; text: string; images: readonly Picture[]; from?: string; fromSession?: string; at?: string; sending?: 'sending' | 'unanswered' | 'failed'; error?: string; earlier?: readonly Version[]; midTurn?: true }
+  | { kind: 'user'; key: string; seq?: number; text: string; images: readonly Picture[]; from?: string; fromSession?: string; at?: string; sending?: 'sending' | 'unanswered' | 'failed'; error?: string; earlier?: readonly Version[]; midTurn?: true; finds?: string }
   | { kind: 'text'; key: string; text: string; streaming?: boolean }
   | { kind: 'thinking'; key: string; text: string; streaming?: boolean; ms?: number }
   | {
@@ -146,6 +147,12 @@ function equal(a: unknown, b: unknown): boolean {
   if (typeof a !== 'object' || typeof b !== 'object' || !a || !b) return false
   const [one, two] = [Object.entries(a), Object.entries(b)]
   return one.length === two.length && one.every(([key, value]) => key in b && equal(value, (b as Record<string, unknown>)[key]))
+}
+
+/** What a message says, without the app's own command. `finds`: that command. */
+export const wordsOf = (text: string): { text: string; finds?: string } => {
+  const find = findOf(text)
+  return find ? { text: find, finds: text } : { text }
 }
 
 export class Timeline {
@@ -399,7 +406,7 @@ export class Timeline {
         this.#replaced = []
         const again = this.lost.findIndex((one) => one.text === event.text)
         if (again >= 0) this.lost = this.lost.toSpliced(again, 1)
-        this.#put({ kind: 'user', key: this.#aliases.get(seq) ?? `user:${seq}`, seq, text: text(event.text), images, from: optional(fields(event.from).title), fromSession: optional(fields(event.from).threadId), at, earlier, midTurn: this.#inTurn || undefined }, seq)
+        this.#put({ kind: 'user', key: this.#aliases.get(seq) ?? `user:${seq}`, seq, ...wordsOf(text(event.text)), images, from: optional(fields(event.from).title), fromSession: optional(fields(event.from).threadId), at, earlier, midTurn: this.#inTurn || undefined }, seq)
         return true
       }
       case 'inboxSent': {

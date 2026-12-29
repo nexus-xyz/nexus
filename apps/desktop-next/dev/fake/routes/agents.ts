@@ -4,7 +4,7 @@ const make = () => ({
   agentSubscriptions: true,
   agents: [
     { agent: 'claude', name: 'Claude Code', install: 'npm i -g @anthropic-ai/claude-code', route: 'subscription', from: 'preference', routes: [{ route: 'gateway', available: true, access: 'byok', provider: 'anthropic' }, { route: 'subscription', available: true, plan: 'Claude' }] },
-    { agent: 'codex', name: 'Codex', install: 'npm i -g @openai/codex', route: 'gateway', from: 'default', routes: [{ route: 'gateway', available: true, access: 'nexus', provider: 'openai' }, { route: 'subscription', available: false, plan: 'ChatGPT', reason: 'Your organization turned subscription mode off.' }] },
+    { agent: 'codex', name: 'Codex', install: 'npm i -g @openai/codex', route: 'gateway', from: 'default', routes: [{ route: 'gateway', available: true, access: 'byok', provider: 'openai' }, { route: 'subscription', available: false, plan: 'ChatGPT', reason: 'Your organization turned subscription mode off.' }] },
     { agent: 'opencode', name: 'OpenCode', install: 'npm i -g opencode-ai', route: 'gateway', from: 'default', routes: [{ route: 'gateway', available: false }, { route: 'subscription', available: true, plan: 'OpenCode' }] },
   ],
 })

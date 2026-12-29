@@ -3,11 +3,12 @@ import { Hash, MessageSquare, Search, Sparkles, Users, X } from 'lucide-react'
 import { serviceIcon } from '@/features/service-icon'
 import { useQuery } from '@tanstack/react-query'
 import type { BoardInfo, BoardRoom } from '@shared/rest/board'
+import { PersonAvatar } from '@/features/faces'
 import { keyCaps } from '@/models/keys'
 import { navigate, replaceRoute } from '@/models/navigation'
 import { call } from '@/services/platform'
 import { useTitle } from '@/lib/useTitle'
-import { Avatar, Button, EmptyState, Icon, IconButton, Popover, PopoverContent, PopoverTrigger, Splitter, ViewBar } from '@/ui'
+import { Button, EmptyState, Icon, IconButton, Popover, PopoverContent, PopoverTrigger, Splitter, ViewBar } from '@/ui'
 import { left, read, rootsOf, useBoard, useDirectory, useMarks, useThread, useThreads } from '../board'
 import { discard, pendingIn, post, usePosts } from '../send'
 import { useThreadWidth, THREAD } from '../width'
@@ -19,6 +20,7 @@ import { ThreadSession } from './ThreadSession'
 import { Message } from './Message'
 import { PrivateAsk } from './PrivateAsk'
 import { Rows } from './Rows'
+import { userOf } from '../people'
 
 const SLACK = serviceIcon('slack')
 
@@ -228,7 +230,7 @@ function Members({ info, room, writers }: { info: BoardInfo; room?: BoardRoom; w
         <ul className="scroll-y flex max-h-64 flex-col gap-1.5">
           {shown.map((person) => (
             <li key={person.actor} className="flex items-center gap-2">
-              <Avatar name={person.name} size={20} />
+              <PersonAvatar person={userOf(person.actor)} name={person.name} size={20} />
               <span className="min-w-0 flex-1 truncate">{person.name}</span>
               <span className="text-xs text-faint">{person.actor === info.me ? 'You' : `@${person.handle}`}</span>
             </li>

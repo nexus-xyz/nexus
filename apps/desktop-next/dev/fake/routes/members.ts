@@ -1,4 +1,5 @@
-import { part, Refused, type Routes } from '../routes'
+import { faces } from '../faces'
+import { Bytes, part, Refused, type Routes } from '../routes'
 import type { World } from '../world'
 
 const people = () => [
@@ -44,7 +45,12 @@ export default {
   'GET /v1/billing/managers': ({ world }) => ({ managers: part(world, 'billingManagers', () => [] as { userId: string }[]) }),
   'PUT /v1/billing/managers/:id': ({ world, params }) => { part(world, 'billingManagers', () => [] as { userId: string }[]).push({ userId: params.id! }); return {} },
   'DELETE /v1/billing/managers/:id': ({ world, params }) => { const rows = part(world, 'billingManagers', () => [] as { userId: string }[]); const i = rows.findIndex((one) => one.userId === params.id); if (i >= 0) rows.splice(i, 1); return {} },
-  'GET /v1/orgs/members': ({ world }) => ({ members: part(world, 'members', people) }),
+  'GET /v1/orgs/members': ({ world }) => ({ members: part(world, 'members', people).map((one) => ({ ...one, photo: faces(world).of[one.userId] })) }),
+  'GET /v1/orgs/photos/:hash': ({ world, params }) => {
+    const file = faces(world).files[params.hash!]
+    if (!file) throw new Refused(404, 'photo_not_found', 'no such photo')
+    return new Bytes(file, 'image/jpeg')
+  },
   'POST /v1/orgs/invitations': ({ world, body }) => {
     const input = body as { emails?: unknown; role?: unknown; dryRun?: unknown; expect?: unknown; addSeats?: unknown }
     if (input.dryRun !== undefined && typeof input.dryRun !== 'boolean') throw bad('dryRun must be true or false')
