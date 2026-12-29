@@ -12,6 +12,11 @@ const FRAME_KEEP_MS = 2_000
 const CLOSE_GRACE_MS = 2_000
 /** The pane has round corners: a point there is of what is behind it. */
 const CORNER_PX = 16
+/**
+ * Too faint to see, but drawn. Of a frame that is not drawn at all, Chromium waits a second for each picture after the
+ * third, so a reader made ready at `0` came a second late.
+ */
+const UNSEEN = '0.01'
 function createFrame() {
   const frame = document.createElement('iframe')
   frame.title = 'PDF'
@@ -149,7 +154,7 @@ export class Pane {
     warm = undefined
     frame.hidden = false
     frame.tabIndex = -1
-    frame.style.opacity = '0'
+    frame.style.opacity = UNSEEN
     frame.style.pointerEvents = 'none'
     frame.setAttribute('aria-hidden', 'true')
     const connect = () => {
