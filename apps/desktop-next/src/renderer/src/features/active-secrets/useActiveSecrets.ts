@@ -5,14 +5,17 @@ import { heldFrom, type Held } from './active'
 
 /** How long until an engine that could not be asked is asked again. */
 const LATER_MS = 30_000
+const NONE: Held[] = []
 
 /**
  * What the agents of a session hold now. One question waits at the host until the list changes, so nothing is polled
- * while the engine is there. `gone` takes out what was just revoked.
+ * while the engine is there. Not `up`: its cloud machine is asleep or gone, holds nothing, and is not asked. `gone` takes
+ * out what was just revoked.
  */
-export function useActiveSecrets(session: string, cloud: boolean) {
+export function useActiveSecrets(session: string, cloud: boolean, up: boolean) {
   const [held, setHeld] = useState<Held[]>([])
   useEffect(() => {
+    if (!up) return
     let over = false
     let timer: ReturnType<typeof setTimeout>
     const ask = async (seen?: string) => {
@@ -30,7 +33,7 @@ export function useActiveSecrets(session: string, cloud: boolean) {
       over = true
       clearTimeout(timer)
     }
-  }, [session, cloud])
+  }, [session, cloud, up])
   const gone = useCallback((ids: string[]) => setHeld((all) => all.filter((one) => !ids.includes(one.id))), [])
-  return { held, gone }
+  return { held: up ? held : NONE, gone }
 }

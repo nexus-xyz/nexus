@@ -9,7 +9,7 @@ on:
     types: [checks_requested]
   push:
     branches: [main]
-    paths: ["crates/**", "apps/web/**", "vendor/**", "apps/desktop/assets/**", "apps/desktop/rich-text/assets/**", "apps/desktop/locales/**", "docs/protocol/README.md", "packages/kit/src/fixtures/served-requests.json", "apps/desktop-next/src/host/carry/copy.ts", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/crates.yml", ".github/scripts/ci_changed.py", ".github/scripts/queue_proof.py"]
+    paths: ["crates/**", "apps/web/**", "vendor/**", "apps/desktop/assets/**", "apps/desktop/rich-text/assets/**", "apps/desktop/locales/**", "docs/protocol/README.md", "packages/kit/src/fixtures/served-requests.json", "apps/desktop-next/src/host/carry/copy.ts", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/crates.yml", ".github/scripts/ci_changed.py", ".github/scripts/queue_proof.py", ".github/scripts/cargo_closure.py"]
 
 permissions:
   contents: read
@@ -25,7 +25,7 @@ env:
   # The apps/desktop folders are files the desktop crates embed. Their tests run on Linux only here.
   CI_PATHS: >-
     crates/** apps/web/** vendor/** apps/desktop/assets/** apps/desktop/rich-text/assets/** apps/desktop/locales/** docs/protocol/README.md packages/kit/src/fixtures/served-requests.json apps/desktop-next/src/host/carry/copy.ts Cargo.toml apps/*/Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml deny.toml .cargo/** build/** .github/workflows/crates.yml .github/scripts/ci_changed.py
-    .github/scripts/queue_proof.py
+    .github/scripts/queue_proof.py .github/scripts/cargo_closure.py
   # A push skips when a green merge queue run of this workflow on the same commit passed these (`job` or
   # `job :: step`), and the push changes neither the Rust cache key's inputs nor this file (.github/scripts/queue_proof.py).
   # When the push's last commits touch no path, the run on an earlier commit of the push counts (push_ran).
@@ -115,7 +115,7 @@ jobs:
         if: ${{ steps.paths.outputs.run != 'false' }}
         run: cargo fmt --all -- --check
       # CI builds every crate with rust-toolchain.toml's toolchain, so that is the rust-version a crate can claim.
-      # WIRE_CRATES can claim WIRE_RUST instead, and the next step builds those with it.
+      # WIRE_CRATES can claim WIRE_RUST instead. The wire build checks that toolchain.
       - name: rust-version equals rust-toolchain.toml
         if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
         run: |
@@ -131,8 +131,20 @@ jobs:
             echo "$wrong"
             exit 1
           fi
+      # Check whether the pull request touches the wire crates, their dependencies, or build files.
+      - id: wire
+        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          CI_PATHS: Cargo.toml Cargo.lock rust-toolchain.toml .cargo/** .github/workflows/crates.yml .github/scripts/ci_changed.py .github/scripts/cargo_closure.py
+        run: |
+          read -r -a wire_crates <<< "$WIRE_CRATES"
+          export CI_CARGO_CLOSURE="${wire_crates[*]/#/crates/}"
+          python3 .github/scripts/ci_changed.py HEAD^1
+      # Only an explicit run=false from the wire decision skips this build.
       - name: Wire crates build with their own rust-version
-        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
+        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' && steps.wire.outputs.run != 'false' }}
         run: |
           mapfile -t wire < <(cargo metadata --locked --no-deps --format-version 1 \
             | jq -r --arg wire "$WIRE_RUST" '.packages[] | select(.rust_version == $wire) | .name')

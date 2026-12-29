@@ -44,6 +44,7 @@ const share = (o: Obj): LibraryRow => {
     ...(page && !mine && o.pageRole === 'edit' && { edits: true }),
     audience: audience(o.audience),
     reach: reach(o.audience),
+    ...(['external', 'public'].includes(str(obj(o.audience).kind)) && { guests: true as const }),
     link: str(o.publicUrl) || str(o.viewerUrl) || str(o.url),
     viewerUrl: str(o.viewerUrl),
     updatedAt: str(o.revokedAt) || str(o.createdAt),

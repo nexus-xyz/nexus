@@ -300,7 +300,12 @@ jobs:
           unset KEY_FILE
           export NAME=nexus-electron
           if [[ "$PLACE" == installed ]]; then NAME=nexus-desktop; fi
+          # The checkout is the selected commit, which can predate the move of this script.
           export MAKE_DMG="$PWD/apps/desktop-next/packaging/mac/create-dmg.sh"
+          if [[ ! -x "$MAKE_DMG" ]]; then
+            export MAKE_DMG="$PWD/apps/desktop/packaging/macos/create-dmg.sh"
+          fi
+          [[ -x "$MAKE_DMG" ]] || { echo '::error::The selected commit has no executable create-dmg.sh.'; exit 1; }
           one() { # <system> <arch as in the file names>
             local folder="$RUNNER_TEMP/app-$1"
             mkdir -p "$folder"

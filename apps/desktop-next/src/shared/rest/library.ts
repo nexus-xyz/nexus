@@ -19,6 +19,8 @@ export interface LibraryRow {
   /** Shared with this person to edit, too. */
   edits?: boolean
   audience: string
+  /** A link that lets people outside the organization in. */
+  guests?: true
   /** The same in one of four. */
   reach: 'you' | 'some' | 'org' | 'link'
   link: string
