@@ -55,7 +55,13 @@ function order(value: Json, known: readonly string[], hideable: readonly string[
   return essential === undefined ? ids : new Refusal("essential_hidden", essential);
 }
 
-const INTERNATIONAL = /^[\p{L}\p{M}\p{N}]$/u;
+/**
+ * The last labels of names only a local network answers: `localhost`, mDNS `.local`, the private-use `.internal`, the
+ * common `.lan`, and `.arpa` (the home network's `home.arpa` and the reverse-lookup names; no web page lives there).
+ */
+export const LOCAL_SUFFIXES = ["localhost", "local", "internal", "lan", "arpa"] as const;
+
+const INTERNATIONAL =/^[\p{L}\p{M}\p{N}]$/u;
 
 function labelOk(label: string): boolean {
   const punycode = /^xn--/i.test(label);
@@ -72,7 +78,7 @@ function labelOk(label: string): boolean {
  * plain form is read: `https://`, a host name of two labels or more, an optional port, then nothing or a path, query or
  * fragment. A host name's labels hold letters, digits, `-` and `_`, or Unicode letters, marks and digits, with an ASCII
  * last label; anything a browser would rewrite first (backslashes, `@`, percent escapes) is refused. So is a host the
- * local network answers: an IP address, a one-label name, `localhost` and names under it, and `.local` names.
+ * local network answers: an IP address, a one-label name, and a name under `LOCAL_SUFFIXES`.
  */
 export function httpsDomain(address: string): string | null {
   let start = 0;
@@ -98,11 +104,10 @@ export function httpsDomain(address: string): string | null {
   // A host ending in a number is an IPv4 address to a browser, in any of its forms: no IP address is read.
   const last = labels[labels.length - 1]!;
   const numeric = isAsciiDigits(last) || (/^0x/i.test(last) && isAsciiHex(last.slice(2)));
-  // A name only the local network answers: one label (`intranet`), `localhost` and names under it, `.local`. The last
-  // label is ASCII (an international one in punycode), so no compatibility form (`ｌｏｃａｌ`, `１`) gets past these
-  // checks and becomes one of these names, or a number, in the browser.
-  const lastLower = asciiLower(last);
-  const local = labels.length < 2 || !/^[\x00-\x7f]*$/.test(last) || lastLower === "localhost" || lastLower === "local";
+  // A name only the local network answers: one label (`intranet`), or a name under `LOCAL_SUFFIXES`. The last label is
+  // ASCII (an international one in punycode), so no compatibility form (`ｌｏｃａｌ`, `１`) gets past these checks and
+  // becomes one of these names, or a number, in the browser.
+  const local = labels.length < 2 || !/^[\x00-\x7f]*$/.test(last) || has(LOCAL_SUFFIXES, asciiLower(last));
   if (numeric || local) return null;
   return host.toLowerCase();
 }

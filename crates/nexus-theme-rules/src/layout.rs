@@ -101,13 +101,17 @@ fn order(value: &Value, known: &[&str], hideable: &[&str]) -> Result<Vec<String>
     }
 }
 
+/// The last labels of names only a local network answers: `localhost`, mDNS `.local`, the private-use `.internal`,
+/// the common `.lan`, and `.arpa` (the home network's `home.arpa` and the reverse-lookup names; no web page lives there).
+pub const LOCAL_SUFFIXES: &[&str] = &["localhost", "local", "internal", "lan", "arpa"];
+
 /// The lower-case host of an `https` address with a host and no credentials, as the browser may open it.
 ///
 /// Only the plain form is read: `https://`, a host name of two labels or more, an optional port, then nothing or a
 /// path, query or fragment. A host name's labels hold letters, digits, `-` and `_`. An international name is read in
 /// either form: Unicode letters (`bücher.example`) or ASCII punycode (`xn--bcher-kva.example`), with an ASCII last
 /// label. Anything else a browser would rewrite first (backslashes, `@`, percent escapes) is refused. So is a host the
-/// local network answers: an IP address, a one-label name, `localhost` and names under it, and `.local` names.
+/// local network answers: an IP address, a one-label name, and a name under [`LOCAL_SUFFIXES`].
 pub fn https_domain(address: &str) -> Option<String> {
     let address = address.trim_matches(|c: char| c <= ' ');
     let (scheme, rest) = address.split_once("://")?;
@@ -151,11 +155,10 @@ pub fn https_domain(address: &str) -> Option<String> {
     let numeric = last.bytes().all(|b| b.is_ascii_digit())
         || (last.get(..2).is_some_and(|start| start.eq_ignore_ascii_case("0x"))
             && last[2..].bytes().all(|b| b.is_ascii_hexdigit()));
-    // A name only the local network answers: one label (`intranet`), `localhost` and names under it, `.local`. The
-    // last label is ASCII (an international one in punycode), so no compatibility form (`ｌｏｃａｌ`, `１`) gets past
-    // these checks and becomes one of these names, or a number, in the browser.
-    let local =
-        labels.len() < 2 || !last.is_ascii() || ["localhost", "local"].iter().any(|n| last.eq_ignore_ascii_case(n));
+    // A name only the local network answers: one label (`intranet`), or a name under [`LOCAL_SUFFIXES`]. The last
+    // label is ASCII (an international one in punycode), so no compatibility form (`ｌｏｃａｌ`, `１`) gets past these
+    // checks and becomes one of these names, or a number, in the browser.
+    let local = labels.len() < 2 || !last.is_ascii() || LOCAL_SUFFIXES.iter().any(|n| last.eq_ignore_ascii_case(n));
     if numeric || local {
         return None;
     }

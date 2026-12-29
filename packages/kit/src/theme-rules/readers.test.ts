@@ -18,6 +18,7 @@ describe("the hand-written readers", () => {
       // A local-sounding label that is not the last one is a public name.
       ["https://localhost.example/", "localhost.example"],
       ["https://local.example", "local.example"],
+      ["https://internal.lan.example/", "internal.lan.example"],
       ["https://b\u{fc}cher.example/", "b\u{fc}cher.example"],
       ["https://B\u{dc}CHER.example", "b\u{fc}cher.example"],
       ["https://xn--bcher-kva.example", "xn--bcher-kva.example"],
@@ -36,7 +37,7 @@ describe("the hand-written readers", () => {
       // No IP address, and no name only the local network answers.
       "https://10.0.0.1/", "https://127.0.0.1:8443/", "https://localhost/", "https://LOCALHOST:8443/",
       "https://app.localhost./", "https://printer.local/", "https://Printer.LOCAL./", "https://intranet/",
-      "https://intranet./",
+      "https://intranet./", "https://wiki.internal/", "https://router.home.arpa/", "https://nas.lan/",
       // A last label in Unicode: a compatibility form the browser maps to `local` or a digit, or any other.
       "https://app.\u{ff4c}\u{ff4f}\u{ff43}\u{ff41}\u{ff4c}/", "https://\u{ff11}\u{ff12}\u{ff17}.0.0.\u{ff11}/",
       "https://example.\u{65e5}\u{672c}/",

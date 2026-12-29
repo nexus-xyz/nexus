@@ -74,6 +74,9 @@ fn an_https_host_is_read_only_in_its_plain_form() {
         "https://Printer.LOCAL./",
         "https://intranet/",
         "https://intranet./",
+        "https://wiki.internal/",
+        "https://router.home.arpa/",
+        "https://nas.lan/",
         // A last label in Unicode: a compatibility form the browser maps to `local` or a digit, or any other.
         "https://app.\u{ff4c}\u{ff4f}\u{ff43}\u{ff41}\u{ff4c}/",
         "https://\u{ff11}\u{ff12}\u{ff17}.0.0.\u{ff11}/",
