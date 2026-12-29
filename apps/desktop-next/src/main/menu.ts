@@ -8,15 +8,15 @@ export interface MenuActions {
   newWindow(): void
   /** Runs a command of the page, in the front window or a new one. */
   command(id: string): void
-  /** Runs a command of the page in every window. */
-  everywhere(id: string): void
+  /** "Restore default interface" in every window, as `app.restoreDefaultInterface` does from a page. */
+  restoreInterface(): void
   updates(): void
   record(): void
   stopRecording(): void
   recordStart(): void
 }
 
-export function buildMenu({ newWindow, command, everywhere, updates, record, stopRecording, recordStart }: MenuActions) {
+export function buildMenu({ newWindow, command, restoreInterface, updates, record, stopRecording, recordStart }: MenuActions) {
   const mac = process.platform === 'darwin'
   const cmd = (label: string, id: string, accelerator?: string): MenuItemConstructorOptions => ({ label, accelerator, registerAccelerator: false, click: () => command(id) })
   const about: MenuItemConstructorOptions[] = [{ role: 'about', label: 'About Nexus' }, { label: 'Check for Updates…', click: updates }]
@@ -64,7 +64,7 @@ export function buildMenu({ newWindow, command, everywhere, updates, record, sto
         cmd('Terminal', 'terminal.toggle', 'Ctrl+`'),
         cmd('Reset Layout', 'layout.reset'),
         // No theme reaches this menu: the way back when the page looks wrong (docs/ARRANGEMENT.md).
-        { label: 'Restore Default Interface', click: () => everywhere('interface.restore') },
+        { label: 'Restore Default Interface', click: restoreInterface },
         { type: 'separator' },
         cmd('Back', 'nav.back', 'CmdOrCtrl+['),
         cmd('Forward', 'nav.forward', 'CmdOrCtrl+]'),

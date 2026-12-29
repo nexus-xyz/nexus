@@ -226,6 +226,8 @@ export function browserPlatform(): Platform {
     'app.setTheme': () => {},
     'app.setGlass': () => {},
     'app.leaveDefaultInterface': () => location.replace(withDefaultInterface(location.href, false)),
+    // A browser has this page only.
+    'app.restoreDefaultInterface': () => emit('app.restoreDefaultInterface', null),
     'app.cue': () => false,
     'app.takeCrash': () => null,
     'app.takeErrors': () => [],

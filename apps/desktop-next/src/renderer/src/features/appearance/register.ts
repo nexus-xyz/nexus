@@ -9,7 +9,7 @@ import { setTheme } from '@/models/settings'
 defineCommand({ id: 'theme.light', label: 'Use the light theme', icon: Sun, group: 'Window', run: () => setTheme('light') })
 defineCommand({ id: 'theme.dark', label: 'Use the dark theme', icon: Moon, group: 'Window', run: () => setTheme('dark') })
 defineCommand({ id: 'theme.system', label: "Follow the computer's theme", group: 'Window', run: () => setTheme('system') })
-// Fixed: no layout hides it (docs/ARRANGEMENT.md). The app menu runs it in every window (src/main/menu.ts).
+// Fixed: no layout hides it (docs/ARRANGEMENT.md). It restores every open window, as the app menu does (models/interface.ts).
 defineCommand({ id: 'interface.restore', label: 'Restore default interface', icon: RotateCcw, group: 'Window', fixed: true, run: restoreDefaultInterface })
 
 // The account keeps its themes: this device wears the Nexus colors until the person chooses again (Colours.tsx).
