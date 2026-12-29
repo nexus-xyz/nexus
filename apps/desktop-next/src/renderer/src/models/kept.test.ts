@@ -9,6 +9,8 @@ let windows: { heard: Listener[]; hide: (() => void)[] }[] = []
 let now: (typeof windows)[number]
 let saving = true
 let toDisk = 0
+/** The window that the person is in. */
+let focused: (typeof windows)[number] | undefined
 /** The longest value that the storage has room for. */
 let room = Infinity
 // Each test loads the modules new, as a window does.
@@ -29,6 +31,7 @@ async function open(auth: AuthState = person('ana')) {
   const { setAuth } = await import('./account')
   const drafts = await import('./drafts')
   const { bySession, dropAbout, flushKept, kept } = await import('./kept')
+  const { writeJson } = await import('@/services/persist')
   const width = kept<number>('width', { session: bySession })
   const folds = kept<string[]>('folds', { was: { open: 'sidebar.folds' } })
   setAuth(auth)
@@ -37,6 +40,9 @@ async function open(auth: AuthState = person('ana')) {
     width,
     folds,
     drafts,
+    focus: () => void (focused = mine),
+    /** A write of this window that is not from its boxes: a copy it read a moment ago. */
+    writeOld: (key: string, value: string) => inside(() => writeJson(key.replace(/^nexus\./, ''), JSON.parse(value))),
     signIn: (next: AuthState) => inside(() => setAuth(next)),
     type: (id: string, text: string) => inside(() => (drafts.keepDraft(id, text), flushKept())),
     put: (id: string, value?: number) => inside(() => width.put(id, value)),
@@ -49,9 +55,20 @@ beforeEach(() => {
   for (const { hide } of windows) for (const leave of hide) leave()
   disk.clear()
   windows = []
+  focused = undefined
+  vi.stubGlobal('document', { hasFocus: () => now === focused, addEventListener: () => {} })
   saving = true
   room = Infinity
-  const tell = (key: string) => windows.filter((one) => one !== now).forEach(({ heard }) => heard.forEach((listener) => listener({ key })))
+  // A window hears it as itself: `document` answers for the window that asks.
+  const tell = (key: string) => {
+    const writer = now
+    for (const one of windows)
+      if (one !== writer) {
+        now = one
+        one.heard.forEach((listener) => listener({ key }))
+      }
+    now = writer
+  }
   vi.stubGlobal('window', { addEventListener: (name: string, listener: never) => void (name === 'storage' ? now.heard.push(listener) : now.hide.push(listener)) })
   vi.stubGlobal('localStorage', {
     get length() {
@@ -90,6 +107,21 @@ describe('what this device keeps', () => {
     expect(writes).toBeLessThanOrEqual(5)
     expect(toDisk - before).toBeGreaterThanOrEqual(2)
     expect(toDisk - before).toBeLessThanOrEqual(4)
+  })
+
+  it('an older copy that another window writes takes no letter from the window the person is in', async () => {
+    const [one, two] = [await open(), await open()]
+    one.focus()
+    one.type('s', 'abc')
+    const [key, old] = [...disk].find(([key]) => key.endsWith('/draft/s'))!
+    one.type('s', 'abcdef')
+    two.writeOld(key, old)
+    expect(one.drafts.readDraft('s')).toBe('abcdef')
+    expect(two.drafts.readDraft('s')).toBe('abcdef')
+    // The person went to the other window: that one is the newer now.
+    two.focus()
+    two.type('s', 'abcdefg')
+    expect(one.drafts.readDraft('s')).toBe('abcdefg')
   })
 
   it('two windows never write over each other, and each hears the other', async () => {
