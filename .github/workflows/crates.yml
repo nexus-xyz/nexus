@@ -63,7 +63,7 @@ jobs:
     permissions:
       contents: read
       actions: read # the earlier runs that the decision reads, on a push and on a pull request
-      pull-requests: read # whether a draft is still one, read by the decision
+      pull-requests: read # the pull request now, and others with its branch, read by the decision
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
