@@ -28,6 +28,8 @@ export interface Job {
   /** `reader`: rest the pointer on the row first, for `hoverMs`. */
   hover?: boolean
   hoverMs?: number
+  /** `reader`: go on looking at the memory for a minute and a half after the close. */
+  settle?: boolean
   /** `reader`: how long the made-up engine takes for one answer. */
   engineMs?: number
 }

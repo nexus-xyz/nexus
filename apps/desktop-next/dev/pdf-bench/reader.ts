@@ -132,10 +132,19 @@ export async function runReader(job: Job) {
   const result = await readThrough(job)
   await release(job.pass === 'cold')
   if (job.quick) return result
+  const closedAt = now()
   await sleep(AFTER_CLOSE_MS)
   const closedMB = await memory()
+  const later: Record<string, Memory> = {}
+  // How much goes by itself, with nobody asking for it to be collected.
+  if (job.settle) {
+    for (const at of [20, 40, 60, 90]) {
+      await sleep(closedAt + at * 1000 - now())
+      later[`closed${at}sMB`] = await memory()
+    }
+  }
   // What is left once nothing is only waiting to be collected.
   await get('metrics?gc=1')
   await sleep(1000)
-  return { ...result, primedEntries, closedMB, closedCollectedMB: await memory() }
+  return { ...result, primedEntries, closedMB, ...later, closedCollectedMB: await memory() }
 }
