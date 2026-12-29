@@ -37,7 +37,7 @@ export function PictureViewer({ pictures, at, move, close }: Shown) {
     setTimeout(() => setCopied(false), 1400)
   }
   return (
-    <Modal title={name} onClose={close} className="top-8 flex max-h-[calc(100vh-64px)] w-[min(900px,calc(100vw-48px))] flex-col">
+    <Modal title={name} onClose={close} className="top-1/2 flex h-[min(720px,calc(100vh-64px))] w-[min(960px,calc(100vw-48px))] -translate-y-1/2 flex-col">
       {/* It takes the focus, so the arrows work at once and no button opens with its tooltip. */}
       <div data-autofocus tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none" onKeyDown={(e) => pictures.length > 1 && (e.key === 'ArrowLeft' ? step(-1) : e.key === 'ArrowRight' ? step(1) : undefined)}>
         <div className="flex items-center gap-2 px-3 py-2 text-sm">
@@ -50,12 +50,16 @@ export function PictureViewer({ pictures, at, move, close }: Shown) {
           <IconButton icon={Copy} label={copied ? 'Copied' : 'Copy'} onClick={() => void copy().catch(failed("Couldn't copy the image"))} />
           <IconButton icon={X} label="Close" onClick={close} />
         </div>
-        <img
-          src={source(one)}
-          alt={name}
-          className="min-h-0 flex-1 object-contain p-3 pt-0"
-          onLoad={(e) => setPixels(`${e.currentTarget.naturalWidth} × ${e.currentTarget.naturalHeight}`)}
-        />
+        {/* In the middle of the room under the bar, at its own size or smaller: never stretched past it. */}
+        <div className="relative min-h-0 flex-1">
+          <img
+            src={source(one)}
+            alt={name}
+            draggable={false}
+            className="absolute inset-3 top-0 m-auto max-h-[calc(100%-12px)] max-w-[calc(100%-24px)] object-contain"
+            onLoad={(e) => setPixels(`${e.currentTarget.naturalWidth} × ${e.currentTarget.naturalHeight}`)}
+          />
+        </div>
       </div>
     </Modal>
   )

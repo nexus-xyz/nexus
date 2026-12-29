@@ -25,6 +25,9 @@ export default {
   general: {
     path: at('general'),
     run: async (page) => {
+      const about = page.getByLabel('Project description')
+      await about.fill('The handbook everyone reads.')
+      await about.press('Enter')
       const name = page.getByLabel('Project name')
       await name.fill('handbook')
       await name.press('Enter')
@@ -205,7 +208,12 @@ export default {
   },
   'new-none': { run: listed([], (page) => page.getByRole('button', { name: 'Connect GitHub' }).click({ trial: true })) },
   'new-none-member': { world: 'member', run: listed([], (page) => page.getByText(/can connect repositories/).waitFor()) },
-  'new-one': { run: listed(['acme/website'], (page) => row(page, 'acme/website').click()) },
+  'new-one': {
+    run: listed(['acme/website'], async (page) => {
+      await row(page, 'acme/website').click()
+      await page.getByLabel('Description', { exact: true }).fill('The public website and its docs.')
+    }),
+  },
   'new-eight': { run: listed(SKY, (page) => row(page, 'acme/billing').click()) },
   'new-many': {
     run: listed(many, async (page) => {

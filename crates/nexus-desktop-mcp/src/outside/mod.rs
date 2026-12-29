@@ -10,7 +10,9 @@
 //!   `{"token", "message"}` carries one MCP JSON-RPC message (`initialize`, `tools/list`, `tools/call`…).
 //! - Grants ([`grants`]): one per approval, its scope read or act, listed in Settings with its last use, revocable.
 //!   A new grant replaces only the grant of the same name from the same kind of caller: a session's process never
-//!   replaces the person's grant, nor the person a session's. A session's grant also says so in its name.
+//!   replaces the person's grant, nor the person a session's. A session's grant also says so in its name, and it never
+//!   acts as the person, even from a process that left the session's tree. A grant reaches only the program (its path)
+//!   that asked for it.
 //!   Nothing runs for a client before the person approves it. A read grant lists and calls only the reading tools.
 //! - The tools ([`tools`], run by the app's [`Host`]): a start goes through the app's own New session path, so it takes the
 //!   project's route, model, worktree choice and permission mode; a mode asked for is used only when it is lower.
@@ -37,6 +39,7 @@ use grants::{Grants, Scope};
 use prompts::{Prompts, Refused};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -50,6 +53,11 @@ const MAX_CLIENT: usize = 64;
 pub const SUSPENDED: i64 = -32002;
 const SUSPENDED_MESSAGE: &str = "Nexus suspended this client because the person denied its requests several times in \
                                  a row. The person can resume it in Settings, MCP servers, Outside access.";
+/// The JSON-RPC error for a request with no access: no token, a revoked one, or one that belongs to another program
+/// ([`Grants::same_program`]). A client asks for access again on it.
+pub const NO_ACCESS: i64 = -32001;
+const OTHER_PROGRAM_MESSAGE: &str = "This token belongs to another program. Ask for access again from this program: \
+                                     the person approves it in Nexus.";
 
 /// A client asking for access, or for one call the person confirms, as the prompt shows it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -79,6 +87,9 @@ pub struct ConsentRequest {
 pub struct Peer<'a> {
     /// The program and pid at the other end, as the prompt shows them. None: the system did not say.
     pub process: Option<String>,
+    /// The path of the program at the other end. A grant belongs to the program that asked for it
+    /// ([`Grants::same_program`]). None: the system did not say.
+    pub program: Option<PathBuf>,
     /// False once the client closed the connection.
     pub open: &'a dyn Fn() -> bool,
 }
@@ -92,6 +103,7 @@ impl Peer<'static> {
     pub fn unknown() -> Peer<'static> {
         Peer {
             process: None,
+            program: None,
             open: &always,
         }
     }
@@ -235,13 +247,19 @@ impl Outside {
         let Some(grant) = self.grants().authorize(token) else {
             return rpc_error(
                 &id.unwrap_or(Value::Null),
-                -32001,
+                NO_ACCESS,
                 "This client has no access to Nexus sessions, or it was revoked. Ask for access again: the person approves it in Nexus.",
             );
         };
         if grant.suspended {
             return rpc_error(&id.unwrap_or(Value::Null), SUSPENDED, SUSPENDED_MESSAGE);
         }
+        if !self.grants().same_program(&grant.id, peer.program.as_deref()) {
+            return rpc_error(&id.unwrap_or(Value::Null), NO_ACCESS, OTHER_PROGRAM_MESSAGE);
+        }
+        // A grant that a session's process asked for stays the session's, even once its caller left the session's
+        // process tree (detached, or dropped `NEXUS_SESSION_ID`): the ancestry only proves that a caller is in a session.
+        let in_session = grant.from_session || caller.in_session(|id| host.is_session(id));
         // A notification has no answer.
         let Some(id) = id else {
             return Value::Null;
@@ -263,7 +281,7 @@ impl Outside {
                         "{} may only read sessions. To let it start, message or stop them, or change the app, approve it again with read and act.",
                         grant.client
                     ))
-                } else if tools::person_acts(name, &args) && caller.in_session(|id| host.is_session(id)) {
+                } else if tools::person_acts(name, &args) && in_session {
                     return json!({"jsonrpc": "2.0", "id": id, "result": refusal(IN_SESSION, IN_SESSION_MESSAGE)});
                 } else if high_impact && let Err((code, message)) = self.confirm(host, &grant.client, name, &args, peer)
                 {
@@ -276,8 +294,7 @@ impl Outside {
                     // A delete says whether a session's process made it: that process deletes only what an agent
                     // added ([`schedules::refuse_session_delete`]). Never the client's word.
                     if name == tools::DO || name == schedules::DELETE {
-                        let from_session = caller.in_session(|id| host.is_session(id));
-                        args.insert(schedules::FROM_SESSION_ARG.into(), Value::Bool(from_session));
+                        args.insert(schedules::FROM_SESSION_ARG.into(), Value::Bool(in_session));
                     }
                     host.call(name, &args)
                 };
@@ -334,7 +351,7 @@ impl Outside {
         let reply = match decided {
             Ok(Some(scope)) => {
                 self.prompts.forgive(&client);
-                match self.grants().add_as(&client, scope, from_session) {
+                match self.grants().add_as(&client, scope, from_session, peer.program.clone()) {
                     Ok(token) => json!({"token": token, "scope": scope}),
                     Err(message) => error("failed", &message),
                 }
@@ -743,6 +760,68 @@ mod tests {
         names.sort();
         assert_eq!(names, ["nexus CLI", "nexus CLI in a session"]);
         let reply = outside.handle(&*fake, &call(&persons, tools::LIST));
+        assert_eq!(reply["result"]["isError"], false);
+    }
+
+    /// A grant that a session's process asked for never acts as the person, even from a caller that the ancestry no
+    /// longer places in a session: a process that detached from the session, say.
+    #[test]
+    fn a_session_grant_never_acts_as_the_person_from_outside_the_session() {
+        let mut grants = Grants::default();
+        let token = grants
+            .add_as("nexus CLI in a session", Scope::Act, true, None)
+            .expect("granted");
+        let outside = Arc::new(quick(grants));
+        let host = Answering::new(&outside, true);
+        for name in [tools::START, tools::STOP, tools::SEND] {
+            let reply = outside.handle_from(&host, &call(&token, name), &Caller::person());
+            assert_eq!(
+                reply["result"]["structuredContent"]["error"]["code"], IN_SESSION,
+                "{name}"
+            );
+        }
+        assert!(host.asked.lock().expect("lock").is_empty());
+        let reply = outside.handle_from(&host, &call(&token, tools::LIST), &Caller::person());
+        assert_eq!(reply["result"]["isError"], false);
+        assert_eq!(*host.calls.lock().expect("lock"), [tools::LIST]);
+    }
+
+    /// A grant reaches only the program that asked for it. Another program with its token is refused before anything
+    /// runs, and so is a caller whose program the system did not name.
+    #[test]
+    fn a_grant_reaches_only_the_program_that_asked_for_it() {
+        let outside = Arc::new(Outside::new(Grants::default()));
+        let fake = Arc::new(Fake::default());
+        let on = |program: Option<&str>| Peer {
+            process: None,
+            program: program.map(PathBuf::from),
+            open: &always,
+        };
+        let (o, f) = (outside.clone(), fake.clone());
+        let asking = std::thread::spawn(move || {
+            o.handle_on(
+                &*f,
+                &json!({"client": "nexus CLI", "connect": "read"}),
+                &Caller::person(),
+                &on(Some("/usr/local/bin/nexus")),
+            )
+        });
+        let shown = fake.wait_for_prompts(1);
+        assert!(outside.answer(&shown[0].id, Some(Scope::Read)));
+        let approved = asking.join().expect("join");
+        let token = approved["token"].as_str().expect("token");
+        for other in [Some("/usr/bin/python3"), None] {
+            let reply = outside.handle_on(&*fake, &call(token, tools::LIST), &Caller::person(), &on(other));
+            assert_eq!(reply["error"]["code"], NO_ACCESS, "{other:?}");
+            assert_eq!(reply["error"]["message"], OTHER_PROGRAM_MESSAGE);
+        }
+        assert!(fake.calls.lock().expect("lock").is_empty());
+        let reply = outside.handle_on(
+            &*fake,
+            &call(token, tools::LIST),
+            &Caller::person(),
+            &on(Some("/usr/local/bin/nexus")),
+        );
         assert_eq!(reply["result"]["isError"], false);
     }
 

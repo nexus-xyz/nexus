@@ -10,6 +10,7 @@ os.environ["XDG_DATA_HOME"] = os.path.join(_TMP, "data")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import common  # noqa: E402
+import electron  # noqa: E402
 import host  # noqa: E402
 import resolve  # noqa: E402
 import slots  # noqa: E402
@@ -43,6 +44,44 @@ class IncludeList(unittest.TestCase):
         first = common.next_ticket(["pr:1"])
         self.assertEqual(common.next_ticket([]), first + 1)
         self.assertEqual(common.read_json(os.path.join(common.TICKETS, f"{first}.json"))["refs"], ["pr:1"])
+
+
+class AppKind(unittest.TestCase):
+    def test_an_install_from_before_the_choice_keeps_gpui(self):
+        self.assertEqual(common.app_kind({"repo": "/r"}), "gpui")
+        self.assertEqual(common.app_kind({"repo": "/r", "app": "electron"}), "electron")
+        self.assertEqual(common.app_kind({"repo": "/r", "app": "qt"}), "gpui")
+
+
+class Electron(unittest.TestCase):
+    def test_the_build_paths_are_the_app_folder_and_the_engines_crates(self):
+        m = meta("/r")
+        m["packages"][1]["name"] = "nexus-host"
+        got = stamp.electron_paths(m, "/r")
+        self.assertTrue({"apps/desktop-next", "crates/host", "crates/base", "Cargo.lock"} <= set(got))
+        self.assertNotIn("crates/ui", got)
+        self.assertNotIn("app", got)
+
+    def test_the_packer_writes_one_folder_per_system(self):
+        self.assertEqual(electron.unpacked("/d", "linux"), "/d/linux-unpacked")
+        self.assertEqual(electron.unpacked("/d", "darwin", "arm64"), "/d/mac-arm64")
+        self.assertEqual(electron.unpacked("/d", "darwin", "x86_64"), "/d/mac")
+
+    def test_it_packs_unsigned_in_the_installed_apps_place_without_the_callers_keys(self):
+        caller = {"PATH": "/bin", "NEXUS_API_KEY": "k", "npm_config_x": "1", "ELECTRON_RUN_AS_NODE": "1"}
+        env = electron.pack_env(caller, {"version": "0.1.0", "versionInstalled": "0.16.0"})
+        self.assertEqual(env["PATH"], "/bin")
+        self.assertNotIn("NEXUS_API_KEY", env)
+        self.assertNotIn("npm_config_x", env)
+        self.assertNotIn("ELECTRON_RUN_AS_NODE", env)
+        self.assertEqual((env["NEXUS_PLACE"], env["NEXUS_SIGNING"], env["NEXUS_BUILD_VERSION"]),
+                         ("installed", "none", "0.16.0"))
+
+    def test_the_place_gives_the_program_the_name_slots_install_looks_for(self):
+        config = os.path.join(os.path.dirname(os.path.abspath(__file__)), *[".."] * 4, "apps", "desktop-next",
+                              "electron-builder.release.cjs")
+        with open(config) as f:
+            self.assertIn(f"const PROGRAM = '{slots.BINARY}'", f.read())
 
 
 class Remote(unittest.TestCase):
@@ -248,6 +287,12 @@ class Slots(unittest.TestCase):
         self.assertIn(f"Exec=env NEXUS_DESKTOP_APP_ID={common.APP_ID} \"{common.CURRENT}/nexus-desktop-gpui\"", entry)
         self.assertIn(f"StartupWMClass={common.APP_ID}", entry)
         self.assertNotIn("MimeType", entry)
+
+    def test_the_electron_launcher_sets_no_gpui_identity(self):
+        entry = slots.launcher_entry("electron")
+        self.assertIn(f"Exec=\"{common.CURRENT}/nexus-desktop-gpui\" %u", entry)
+        self.assertNotIn("NEXUS_DESKTOP_APP_ID", entry)
+        self.assertNotIn("StartupWMClass", entry)
 
     def test_the_binary_sits_beside_cef_on_linux_and_in_the_bundle_on_macos(self):
         self.assertEqual(slots.executable("/b/3", mac=False), "/b/3/nexus-desktop-gpui")

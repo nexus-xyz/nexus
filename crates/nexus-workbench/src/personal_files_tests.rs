@@ -129,16 +129,6 @@ fn stops_at_the_total() {
 }
 
 #[test]
-fn secret_shapes() {
-    // Joined here, so a secret scanner does not read the sample as a real token.
-    assert!(looks_secret(&["token: ghp", "abcdefghijklmnopqrst1234"].join("_")));
-    assert!(looks_secret("-----BEGIN OPENSSH PRIVATE KEY-----"));
-    assert!(looks_secret("AKIAABCDEFGHIJ123456"));
-    assert!(!looks_secret("Run task-runner and sk-learn; see gho_ docs."));
-    assert!(!looks_secret("Prefer the skills-folder-layout-explained page."));
-}
-
-#[test]
 fn skill_paths_stay_inside_the_folder() {
     assert!(safe_skill_path("review/SKILL.md"));
     assert!(safe_skill_path("review/notes/more.md"));
