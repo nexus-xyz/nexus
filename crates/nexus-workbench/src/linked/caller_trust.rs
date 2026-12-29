@@ -10,6 +10,7 @@
 //! load, not who wrote the text the session reads, and each child gets the same launch check in its own worktree.
 
 use super::{OrchCode, OrchError, refuse};
+use crate::event::Project;
 use crate::project_lookup::find_project;
 use crate::store::ThreadRecord;
 use crate::{NewReview, Workbench};
@@ -26,6 +27,18 @@ const NOT_TRUSTED: &str = "You chose Don't trust for this project. \
                            This session can't start or schedule other sessions. \
                            Start a session from Nexus. \
                            To trust the project, right-click the project in the Nexus sidebar and choose Trust project.";
+
+/// On a cloud machine the sidebar's trust answer never reaches this engine yet, so the usual "right-click the project"
+/// line would send the person to a menu that can't help.
+const CLOUD_NOT_ANSWERED: &str = "This cloud machine's copy of the project has no trust answer. \
+                                  This session can't start or schedule other sessions. \
+                                  Trust for a cloud machine's copy can't be set from the Nexus sidebar yet: \
+                                  start other sessions from a session of this project on your computer, where its trust applies.";
+
+const CLOUD_NOT_TRUSTED: &str = "This cloud machine's copy of the project is not trusted. \
+                                 This session can't start or schedule other sessions. \
+                                 Trust for a cloud machine's copy can't be set from the Nexus sidebar yet: \
+                                 start other sessions from a session of this project on your computer, where its trust applies.";
 
 const TRUST_UNREADABLE: &str = "Nexus could not read this project's trust answer. \
                                This session can't start or schedule other sessions. Try again.";
@@ -79,16 +92,37 @@ impl Workbench {
         let Some(project) = self.store().project(&caller.summary.project_id)? else {
             return refuse(OrchCode::ProjectNotOpen, GONE);
         };
-        match self.store().claude_trust(&project.id) {
+        let cloud = self.inner.host.on_cloud_machine();
+        match self.caller_project_trust(caller, &project) {
             Ok(Some(true)) => {}
-            Ok(Some(false)) => return refuse(OrchCode::ProjectUntrusted, NOT_TRUSTED),
-            Ok(None) => return refuse(OrchCode::ProjectUntrusted, NOT_ANSWERED),
+            Ok(Some(false)) => {
+                return refuse(
+                    OrchCode::ProjectUntrusted,
+                    if cloud { CLOUD_NOT_TRUSTED } else { NOT_TRUSTED },
+                );
+            }
+            Ok(None) => {
+                return refuse(
+                    OrchCode::ProjectUntrusted,
+                    if cloud { CLOUD_NOT_ANSWERED } else { NOT_ANSWERED },
+                );
+            }
             Err(error) => {
                 eprintln!("nexus-workbench: could not read the project's Claude trust: {error}");
                 return refuse(OrchCode::ProjectUntrusted, TRUST_UNREADABLE);
             }
         }
         Ok(self.review_containment(caller, &project.id))
+    }
+
+    /// The person's answer for the caller's own project. A session that `nexus devices serve` started under the
+    /// desktop app's computer takes the desktop's answer, as its launch does ([`Workbench::project_trust_place`]): the
+    /// service keeps none of its own, so its store alone would refuse every such session.
+    pub(crate) fn caller_project_trust(&self, caller: &ThreadRecord, project: &Project) -> crate::Result<Option<bool>> {
+        match self.desktop_trust(&caller.summary.id, &project.path) {
+            Some(desktop) => Ok(desktop),
+            None => self.store().claude_trust(&project.id),
+        }
     }
 
     /// Why the caller may reach only the sessions of its own tree (message, list and subscribe to peers), as the

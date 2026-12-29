@@ -40,6 +40,7 @@ import { writtenPage } from '@/lib/writtenPage'
 import { Made } from './Made'
 import { OnItsWay } from './OnItsWay'
 import { CopyButton, MessageActions, TurnActions, Versions } from './Actions'
+import { TRUST_NOTE } from './trustWords'
 
 const CallCard = part(() => import('./CallCard').then((m) => m.CallCard))
 const NexusCards = part(() => import('./NexusCards').then((m) => m.NexusCards))
@@ -108,7 +109,7 @@ export const RowView = memo(function RowView({ row, session, latest }: { row: Ro
     case 'note':
       if (row.tone === 'error') return <Problem text={row.text} detail={row.detail} />
       // The engine's line about a project's own settings, which it words for the desktop.
-      return /^This project's own (Claude|OpenCode) /.test(row.text) ? (
+      return TRUST_NOTE.test(row.text) ? (
         <Suspense>
           <TrustNote session={session} text={row.text} />
         </Suspense>

@@ -59,6 +59,8 @@ pub struct TestHost {
     pub extra: Mutex<HashMap<String, String>>,
     /// The host has no catalog: no model has a price, and there is no highest one.
     pub no_prices: AtomicBool,
+    /// The host is a cloud machine that Gateway started.
+    pub cloud_machine: AtomicBool,
     pub call_price: Mutex<Option<f64>>,
     /// The catalog loads when the workbench asks for it (`ensure_prices`), as the app's does at sign-in.
     pub prices_on_ensure: AtomicBool,
@@ -174,6 +176,9 @@ impl Host for TestHost {
     }
     fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
         self.cloud.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+    fn on_cloud_machine(&self) -> bool {
+        self.cloud_machine.load(Ordering::SeqCst)
     }
     fn opencode_allow_mcp_reads(&self) -> bool {
         self.opencode_allow_mcp_reads.load(Ordering::SeqCst)

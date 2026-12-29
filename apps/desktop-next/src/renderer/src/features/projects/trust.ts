@@ -81,21 +81,31 @@ export function needsTrust(project: string): boolean {
   return untrusted
 }
 
-/** Trust project: writes yes to each of the folders, as the session card's Trust project does. */
-export async function trustProject(project: string): Promise<void> {
-  // Each folder, also one whose answer did not read: the menu said the project is trusted after this.
+/** Whether the menu of `project` offers Untrust project: each of its folders here answered Trust. */
+export function allTrusted(project: string): boolean {
+  const folders = foldersOf(project)
+  return folders.length > 0 && folders.every((folder) => answers.get(folder) === true)
+}
+
+/**
+ * Trust project, or Untrust project: writes the answer to each of the folders, as the session card's Trust project
+ * and Trust and memory's switch do. Each folder, also one whose answer did not read: the menu speaks for all of them.
+ */
+export async function trustProject(project: string, trusted = true): Promise<void> {
   const folders = foldersOf(project)
   const failed: string[] = []
   await Promise.all(
     folders.map((folder) =>
-      call('local.trustFolder', { project: folder, trusted: true }).then(
-        () => answer(folder, true),
+      call('local.trustFolder', { project: folder, trusted }).then(
+        () => answer(folder, trusted),
         (error: Error) => failed.push(error.message),
       ),
     ),
   )
   await Promise.all(folders.map((folder) => queryClient.invalidateQueries({ queryKey: ['folder', folder] })))
-  if (!folders.length) notify("Couldn't trust this project", { tone: 'error', description: 'None of its folders is on this computer.' })
-  else if (failed.length) notify("Couldn't trust this project", { tone: 'error', description: failed[0] })
-  else notify('Trusted. Sessions in this project can start other sessions, and agents use its own settings from your next message.', { tone: 'success' })
+  const what = trusted ? "Couldn't trust this project" : "Couldn't untrust this project"
+  if (!folders.length) notify(what, { tone: 'error', description: 'None of its folders is on this computer.' })
+  else if (failed.length) notify(what, { tone: 'error', description: failed[0] })
+  else if (trusted) notify('Trusted. Sessions in this project can start other sessions, and agents use its own settings from your next message.', { tone: 'success' })
+  else notify("Untrusted. Sessions in this project can't start other sessions, and agents use only your own settings there.", { tone: 'success' })
 }

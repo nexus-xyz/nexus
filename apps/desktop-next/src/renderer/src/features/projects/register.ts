@@ -1,11 +1,11 @@
-import { Building2, FolderCog, FolderPlus, Shield, ShieldCheck } from 'lucide-react'
+import { Building2, FolderCog, FolderPlus, Shield, ShieldCheck, ShieldOff } from 'lucide-react'
 import { useAccount } from '@/models/account'
 import { defineRoute, navigate } from '@/models/navigation'
 import { openOverlay } from '@/models/overlay'
 import { defineCommand, defineMenuItem, defineOverlay, part } from '@/models/registry'
 import { useLists } from '@/models/sessions'
 import { platform, platformStarted } from '@/services/platform'
-import { foldersOf, needsTrust, trustProject, watchTrust } from './trust'
+import { allTrusted, foldersOf, needsTrust, trustProject, watchTrust } from './trust'
 
 declare module '@/models/navigation/route' {
   interface Routes {
@@ -39,5 +39,6 @@ const oneFolder = (project: string) => {
   return folders.length === 1 ? folders[0] : undefined
 }
 defineMenuItem({ id: 'project.trust', menu: 'project', group: 4, order: 4, label: 'Trust project', icon: ShieldCheck, when: ({ project }) => needsTrust(project), run: ({ project }) => void trustProject(project) })
+defineMenuItem({ id: 'project.untrust', menu: 'project', group: 4, order: 4, label: 'Untrust project', icon: ShieldOff, when: ({ project }) => allTrusted(project), run: ({ project }) => void trustProject(project, false) })
 defineMenuItem({ id: 'project.folder', menu: 'project', group: 4, order: 6, label: 'Trust and memory…', icon: Shield, movesFocus: true, when: ({ project }) => !!oneFolder(project), run: ({ project }) => openOverlay('folder-settings', { project: oneFolder(project) ?? project }) })
 if (typeof window !== 'undefined') void platformStarted.then(() => requestIdleCallback(watchTrust, { timeout: 2_000 }))

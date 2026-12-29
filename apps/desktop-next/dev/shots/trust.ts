@@ -83,8 +83,24 @@ export default {
       if ((await trusted.getAttribute('aria-checked')) !== 'true') throw new Error('The folder is not trusted.')
       await page.keyboard.press('Escape')
       await docs.click({ button: 'right' })
-      await page.getByRole('menuitem', { name: 'New session' }).waitFor()
-      if (await page.getByRole('menuitem', { name: 'Trust project' }).count()) throw new Error('The menu still offers Trust project.')
+      // Trusted, it offers the way back instead.
+      await page.getByRole('menuitem', { name: 'Untrust project' }).waitFor()
+      if (await page.getByRole('menuitem', { name: 'Trust project', exact: true }).count()) throw new Error('The menu still offers Trust project.')
+    },
+  },
+  'menu-untrust': {
+    world: 'joined-folder',
+    run: async (page) => {
+      await page.getByText('Rewrite the quick start', { exact: true }).first().waitFor()
+      const docs = page.getByText('docs', { exact: true }).first()
+      await docs.click({ button: 'right' })
+      await page.getByRole('menuitem', { name: 'Trust project', exact: true }).click()
+      await page.getByText('Trusted. Sessions in this project can start other sessions', { exact: false }).waitFor()
+      await docs.click({ button: 'right' })
+      await page.getByRole('menuitem', { name: 'Untrust project' }).click()
+      await page.getByText("Untrusted. Sessions in this project can't start other sessions", { exact: false }).waitFor()
+      await docs.click({ button: 'right' })
+      await page.getByRole('menuitem', { name: 'Trust project', exact: true }).waitFor()
     },
   },
   settings: {
