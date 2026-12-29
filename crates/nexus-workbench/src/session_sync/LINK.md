@@ -365,10 +365,9 @@ It never turns Remote control on, and it never lets a phone control the computer
   "Not now" quiets that phone for 1 hour, and its `asked` is false for that time. Turning Remote control on clears
   every ask (`device_link/turn_on_storage.rs`).
 - **The person's answer.** "Turn on Remote control" does what the Settings › Devices switch does. Under the session
-  server, before the person's yes here, it is the yes to "Enable Remote control on this computer?". That yes needs a
-  sign-in within the last 18 hours. A phone still needs its own grant here (section 4): turning Remote control on
-  grants no phone. A phone without a grant then gets `not_allowed`, and the computer asks its person about that
-  phone.
+  server, before the person's yes here, it is the yes to "Enable Remote control on this computer?". A phone still needs its own grant here
+  (section 4): turning Remote control on grants no phone. A phone without a grant then gets `not_allowed`, and the
+  computer asks its person about that phone.
 - **Why this does not widen control.** The ask path takes the same handshake as control, and it gives the phone less:
   one bit, `asked`. The computer publishes its presence with `enabled:false`, as before, and Gateway's online list
   shows it only as reachable.

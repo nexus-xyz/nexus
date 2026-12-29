@@ -1449,7 +1449,7 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                 Poll::Granted(granted) => {
                     ctx.io.progress(None);
                     let token = js_string(granted.get("access_token"));
-                    let mut saved = with_org(
+                    let saved = with_org(
                         Config {
                             url: url.to_string(),
                             api_key: Some(token),
@@ -1458,8 +1458,6 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
                         },
                         granted.get("tenant"),
                     );
-                    // "Enable Remote control on this computer?" takes a yes only within 18 hours of a sign-in.
-                    crate::remote_control::mark_signed_in(&mut saved, nexus_workbench::now_ms());
                     save_login(ctx, args, &saved)?;
                     // A person signed in: under Gateway's device trust, or as the person's first device under
                     // approvals, this computer registers now, as the desktop app does. A failure here never fails the

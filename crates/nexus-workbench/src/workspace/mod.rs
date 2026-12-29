@@ -18,6 +18,7 @@ mod git_panel;
 mod listing;
 mod own_worktrees;
 mod path;
+mod project_files;
 mod project_settings;
 
 pub use changes::{ChangesFeed, total};

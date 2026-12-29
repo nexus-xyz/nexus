@@ -186,7 +186,7 @@ async function driver() {
     /** The person taps Enable, and the app opens its links as on launch. Nothing calls `start()` by hand. */
     async enable(input) {
       await remoteControlConsent.load();
-      const granted = await remoteControlConsent.grant(new Date().toISOString(), Date.now());
+      const granted = await remoteControlConsent.grant();
       links();
       const started = Date.now();
       const live = await until(Number(input.timeoutMs ?? 10_000), () => server().connection.state.kind === "live");

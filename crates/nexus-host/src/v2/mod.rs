@@ -64,6 +64,8 @@ mod own_worktrees;
 mod own_worktrees_tests;
 #[cfg(test)]
 mod played_folder;
+#[cfg(test)]
+mod project_files_tests;
 mod project_settings;
 mod projects;
 #[cfg(test)]
@@ -220,6 +222,7 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::GitSetup,
         Feature::CommitFiles,
         Feature::ProjectSettings,
+        Feature::ProjectFiles,
         Feature::Folders,
         Feature::Schedules,
         Feature::Projects,

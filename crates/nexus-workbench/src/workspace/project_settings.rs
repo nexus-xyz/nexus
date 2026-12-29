@@ -1,6 +1,7 @@
 //! The core protocol's `projectSettings` operations. The handlers of the older `wb_project_*` calls do the work.
 
 use nexus_agent_memory::Sharing;
+use nexus_protocol::project_files::{SearchProjectFilesAnswer, SearchProjectFilesArgs};
 use nexus_protocol::project_settings::{ProjectSettings, UpdateProjectArgs};
 use nexus_protocol::shared_memory::ProjectMemory;
 
@@ -78,5 +79,15 @@ impl Workbench {
             workbench.remove_project(&project).map_err(failed)
         })
         .await
+    }
+
+    /// `searchProjectFiles` ([`super::project_files`]). `most`: the most matches in a page.
+    pub async fn search_project_files(
+        &self,
+        args: SearchProjectFilesArgs,
+        most: u32,
+    ) -> Found<SearchProjectFilesAnswer> {
+        self.off_thread(move |workbench| super::project_files::search_project(workbench, &args, most))
+            .await
     }
 }

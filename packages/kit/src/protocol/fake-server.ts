@@ -11,6 +11,7 @@ import { FakeCustomAgents } from "./fake-custom-agents";
 import { FakeCodeHost, watchPushes } from "./fake-pull-requests";
 import { FakeCommands, FakeUploads, changePulls, pullsOf } from "./fake-extras";
 import { FakeMachines } from "./fake-machines";
+import { searchProjectFiles } from "./fake-project-files";
 import { FakeProjects, projectsChange, type Told } from "./fake-projects";
 import { FakeMcpServers } from "./fake-mcp-servers";
 import { type Answer, Refusal } from "./fake-refusal";
@@ -68,6 +69,7 @@ const INTERNAL = new Set([
   "cloneCloudProject",
   "listFolders",
   "getProjectSettings",
+  "searchProjectFiles",
   "updateProject",
   "removeProject",
   "ownSessionWorktrees",
@@ -286,6 +288,7 @@ const REQUIRED: Record<string, string[]> = {
   addProject: ["folder"],
   listFolders: ["path"],
   getProjectSettings: ["project"],
+  searchProjectFiles: ["project", "query", "by"],
   updateProject: ["project"],
   removeProject: ["project"],
   ownSessionWorktrees: ["otherData", "sessions"],
@@ -620,6 +623,7 @@ export class FakeServer implements Target {
   private start: SetupStart = {};
   private account: Pick<Setup, "orgs" | "projects"> = {};
   private projects = new FakeProjects([]);
+  private projectFolders: NonNullable<Setup["projectFolders"]> = {};
   private machines = new FakeMachines([]);
   private settings = new FakeEngineSettings();
   private mcp = new FakeMcpServers();
@@ -645,6 +649,7 @@ export class FakeServer implements Target {
     this.start = setup.start ?? {};
     this.account = { orgs: setup.orgs ?? [], projects: setup.projects ?? [] };
     this.projects = new FakeProjects(setup.projects ?? []);
+    this.projectFolders = setup.projectFolders ?? {};
     this.machines = new FakeMachines(setup.machines ?? []);
     this.settings = new FakeEngineSettings();
     this.mcp = new FakeMcpServers();
@@ -853,7 +858,7 @@ export class FakeServer implements Target {
         connection: `co_${this.connections}`,
         ...(this.connectsOut ? { machine: "fake-computer" } : {}),
       },
-      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "cloudProjects", "cloudClones", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "agentInstalls", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "sharedMemory", "startNotes", "ownWorktrees", "pullRequestWatch", "gitSetup", "terminalList", "commitFiles", "cancelStart", "keepSignIn", "freshStore", "queueHeldBy", "signOutStopsAgents", "engineUpdate", "sessionsByPerson", "schedulesByPerson"],
+      features: ["sessions", "workspace", "terminals", "chatSettings", "fullWorkspace", "sharedCommands", "commandHistory", "sessionLifecycle", "relatedSessions", "sessionCards", "workspaceExtras", "sessionRequests", "agentWork", "sessionDetails", "projectSettings", "projectFiles", "cloudProjects", "cloudClones", "folders", "nestedSessions", "machines", "projects", "noProject", "engineSettings", "mcpServers", "schedules", "mergeBack", "agents", "agentAccounts", "customAgents", "agentInstalls", "planAccount", "pullRequests", "deleteFile", "rewindFiles", "messageDelivery", "sharedMemory", "startNotes", "ownWorktrees", "pullRequestWatch", "gitSetup", "terminalList", "commitFiles", "cancelStart", "keepSignIn", "freshStore", "queueHeldBy", "signOutStopsAgents", "engineUpdate", "sessionsByPerson", "schedulesByPerson"],
       limits: this.limits,
       now: this.now(),
     };
@@ -1148,6 +1153,10 @@ export class FakeServer implements Target {
         return this.projects.folders(args);
       case "getProjectSettings":
         return this.projects.settings(args.project);
+      case "searchProjectFiles":
+        // The project's own refusal first.
+        this.projects.settings(args.project);
+        return searchProjectFiles(this.projectFolders[String(args.project)] ?? {}, args, this.limits.searchMatches);
       case "getEngineSettings":
         return this.settings.now();
       case "listMcpServers":

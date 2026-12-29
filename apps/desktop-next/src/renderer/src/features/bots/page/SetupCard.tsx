@@ -1,49 +1,53 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Check, Folder, ScrollText } from 'lucide-react'
 import type { Bot, Proposal } from '@shared/rest/bots'
 import { showHidden } from '@shared/links'
 import { ConnectLine } from '@/features/session'
+import { now } from '@/services/core'
 import { call } from '@/services/platform'
 import { Button, Icon } from '@/ui'
 import { useAim } from '@/ui/aim'
 import { useAdmin } from '../api'
 import { canChange } from '../rules/bots'
 import { localZone } from '../rules/cron'
-import { linesOf } from '../rules/setup'
+import { linesOf, type PreviewWords, previewWords, type SetupLine, undoable } from '../rules/setup'
 import { useProjectNames } from './projectNames'
-import { accept } from './setup'
+import { decide, usePreview } from './setup'
 import { SourceIcon } from './Turns'
 import { triggersQuery, useKnown } from './triggers'
 
-/** What the bot understood, for the person's yes. They can also answer in words, and it proposes again. */
+const ENDED = { rejected: 'Declined', undone: 'Undone', unknown: 'Update Nexus to see what became of this.' } as const
+
+/** What the bot understood, for the person's yes. They can also answer in words, and it proposes again. A change that
+ * it applied by itself says so, and can be undone for a while. */
 export function SetupCard({ bot, proposal }: { bot: Bot; proposal: Proposal }) {
   const { change, state, outdated } = proposal
   const mine = canChange(bot, useAdmin())
-  const before = useQuery({ ...triggersQuery(bot.id), enabled: change.remove.length > 0 })
-  const gone = (before.data ?? []).filter(({ id }) => change.remove.includes(id))
-  const lines = linesOf(change, gone, useKnown([], [...change.add, ...gone]), useProjectNames(), localZone())
-  const [busy, setBusy] = useState(false)
+  const before = useQuery({ ...triggersQuery(bot.id), enabled: change.remove.length > 0 }).data
+  const gone = (before ?? []).filter(({ id }) => change.remove.includes(id))
+  const zone = localZone()
+  const lines = linesOf(change, gone, useKnown([], [...change.add, ...gone]), useProjectNames(), zone)
+  const preview = usePreview(bot, proposal)
+  const [busy, setBusy] = useState<'accept' | 'reject' | 'undo'>()
   // What the lines say is what a press allows: when they change, it waits again.
   const aim = useAim(proposal.id + JSON.stringify(lines))
-  if (state === 'replaced' || state === 'unknown') return <p className="pt-2.5 text-sm text-muted-foreground">{state === 'replaced' ? 'Replaced by a newer proposal.' : 'Update Nexus to see this proposal.'}</p>
-  const why = change.more ? 'Update Nexus to see all of this change.' : outdated ? `${bot.name} changed since. Ask it again.` : !mine ? `Only the owner of ${bot.name} can accept this.` : undefined
-  const press = async () => {
-    setBusy(true)
-    await accept(bot, proposal)
-    setBusy(false)
+  const canUndo = useWhile(undoable(proposal, now()) ? proposal.undoUntil : undefined)
+  if (state === 'replaced') return <p className="pt-2.5 text-sm text-muted-foreground">Replaced by a newer proposal.</p>
+  const why = change.more ? 'Update Nexus to see all of this change.' : outdated ? `The setup of ${bot.name} changed since. Ask it again.` : !mine ? `Only the owner of ${bot.name} can accept this.` : undefined
+  const press = async (what: 'accept' | 'reject' | 'undo') => {
+    setBusy(what)
+    await decide(bot, proposal, what)
+    setBusy(undefined)
   }
+  const at = now()
+  // In force: a yes set it up, or the bot did by itself. It can be undone for a while.
+  const inForce = state === 'accepted' || state === 'applied'
   return (
     <div className="flex flex-col gap-1 pt-3.5">
       <section aria-label={`Setup of ${bot.name}`} className="flex flex-col gap-2.5 rounded-md bg-card pt-3 pr-1.5 pb-1.5 pl-3 text-sm ring-1 ring-ring-panel">
-        {lines.map(({ kind, words, detail, gone: stops }, i) => (
-          <div key={i} className="flex items-start gap-2.5 pr-1.5">
-            <span className="flex h-5 shrink-0 items-center">{kind === 'projects' ? <Icon icon={Folder} size={14} className="text-icon" /> : <SourceIcon source={kind} />}</span>
-            <div className="selectable min-w-0 flex-1 break-words">
-              <p className="text-foreground">{showHidden(stops ? `Stop: ${words}` : words)}</p>
-              {detail && <p className="text-muted-foreground">{showHidden(detail)}</p>}
-            </div>
-          </div>
+        {lines.map((line, i) => (
+          <LineView key={i} line={line} preview={inForce || (state === 'open' && !outdated) ? previewWords(preview, line.added, zone, at) : undefined} />
         ))}
         {change.instructions && (
           <div className="flex items-start gap-2.5 pr-1.5">
@@ -54,23 +58,86 @@ export function SetupCard({ bot, proposal }: { bot: Bot; proposal: Proposal }) {
           </div>
         )}
         <div className="flex min-h-7 items-center justify-end gap-2.5">
-          {state === 'accepted' ? (
-            <span role="status" className="flex items-center gap-1.5 pr-1.5 text-muted-foreground">
-              <Icon icon={Check} size={14} /> Set up
+          {inForce ? (
+            <>
+              <span role="status" className="flex items-center gap-1.5 pr-1.5 text-muted-foreground">
+                <Icon icon={Check} size={14} /> Done
+              </span>
+              {canUndo && mine && (
+                <Button size="sm" variant="ghost" loading={busy === 'undo'} onClick={() => void press('undo')}>
+                  Undo
+                </Button>
+              )}
+            </>
+          ) : state !== 'open' ? (
+            <span role="status" className="pr-1.5 text-muted-foreground">
+              {ENDED[state]}
             </span>
           ) : why ? (
             <span className="pr-1.5 text-muted-foreground">{why}</span>
           ) : (
             <>
               <span className="min-w-0 flex-1 text-muted-foreground">Or tell {bot.name} what to change.</span>
-              <Button size="sm" variant="primary" loading={busy} {...aim(() => void press())}>
+              <Button size="sm" variant="ghost" loading={busy === 'reject'} disabled={!!busy} onClick={() => void press('reject')}>
+                No
+              </Button>
+              <Button size="sm" variant="primary" loading={busy === 'accept'} disabled={!!busy} {...aim(() => void press('accept'))}>
                 Yes, set it up
               </Button>
             </>
           )}
         </div>
       </section>
-      <Missing bot={bot} connect={change.connect} />
+      {state === 'open' && <Missing bot={bot} connect={change.connect} />}
+    </div>
+  )
+}
+
+/** True until `until`, and drawn again when it ends. */
+function useWhile(until: number | undefined): boolean {
+  const [, tick] = useState(0)
+  const left = until === undefined ? 0 : until - now()
+  const on = left > 0
+  useEffect(() => {
+    if (!on || until === undefined) return
+    // A timer holds at most about 24 days.
+    const timer = setTimeout(() => tick((n) => n + 1), Math.min(until - now() + 50, 2 ** 31 - 1))
+    return () => clearTimeout(timer)
+  }, [until, on])
+  return on
+}
+
+/** One trigger or the projects, and when it would fire. */
+export function LineView({ line: { kind, words, detail, gone: stops }, preview }: { line: SetupLine; preview?: PreviewWords }) {
+  return (
+    <div className="flex items-start gap-2.5 pr-1.5">
+      <span className="flex h-5 shrink-0 items-center">{kind === 'projects' ? <Icon icon={Folder} size={14} className="text-icon" /> : <SourceIcon source={kind} />}</span>
+      <div className="selectable min-w-0 flex-1 break-words">
+        <p className="text-foreground">{showHidden(stops ? `Stop: ${words}` : words)}</p>
+        {detail && <p className="text-muted-foreground">{showHidden(detail)}</p>}
+        {preview && <PreviewView preview={preview} />}
+      </div>
+    </div>
+  )
+}
+
+function PreviewView({ preview: { next, recent, none } }: { preview: PreviewWords }) {
+  return (
+    <div aria-label="Preview" className="flex flex-col pt-1 text-xs text-muted-foreground">
+      {next.length > 0 && <p>Next: {next.join(' · ')}</p>}
+      {recent.length > 0 && (
+        <>
+          <p>It would have run for:</p>
+          <ul className="flex flex-col">
+            {recent.map(({ when, summary }, i) => (
+              <li key={i}>
+                {showHidden(summary)} <span className="text-faint">· {when}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {none && <p>{none}</p>}
     </div>
   )
 }

@@ -1,13 +1,16 @@
 import type { PlanLimit } from '@shared/nexus-kit/protocol/types'
 import { resetsOn } from '@shared/view-models'
 
-// What is left of a plan's limits. Every place says it the same way: what is LEFT, never what is used.
+// How much of a plan's limits is used. Every place shows it the same way: what is USED, never what is left. `left`
+// stays for the choices made on it (which limit ends first, which account has room).
 
 export interface LimitLeft {
   /** "5 hours", "Week", "Week · Fable" */
   name: string
   /** 0 to 100, whole. 0 only when nothing is left. */
   left: number
+  /** 0 to 100, whole: 100 - `left`. 100 only when it is used up. */
+  used: number
   low: boolean
   /** "today at 5:20 PM" */
   resets?: string
@@ -31,7 +34,7 @@ function leftOne({ label, usedPercent, resetsAt }: PlanLimit, now: number): Limi
   const at = resetsAt ? Date.parse(resetsAt) : undefined
   // Rounded, a last bit is not nothing.
   const left = usedPercent >= 100 ? 0 : Math.min(100, Math.max(1, 100 - Math.round(usedPercent)))
-  return { name: nameOf(label), left, low: left <= LOW, ...(at && { resets: resetsOn(at, now), back: shortly(at, now), resetsAt: at }) }
+  return { name: nameOf(label), left, used: 100 - left, low: left <= LOW, ...(at && { resets: resetsOn(at, now), back: shortly(at, now), resetsAt: at }) }
 }
 /** A limit that was reset since it was read says nothing any more. */
 const counts = (now: number) => ({ resetsAt, usedPercent }: PlanLimit) => Number.isFinite(usedPercent) && !(resetsAt && Date.parse(resetsAt) <= now)
@@ -50,8 +53,8 @@ export const modelLimit = (limits: readonly PlanLimit[] = [], model: { id: strin
 export const tightest = (of: readonly LimitLeft[]): LimitLeft | undefined =>
   of.reduce<LimitLeft | undefined>((first, one) => (!first || one.left < first.left || (one.left === 0 && first.left === 0 && (one.resetsAt ?? Infinity) > (first.resetsAt ?? Infinity)) ? one : first), undefined)
 
-/** "38% left, resets Fri at 9:00 AM" */
-export const limitWords = ({ left, resets }: LimitLeft) => [left ? `${left}% left` : 'Used up', resets && `resets ${resets}`].filter(Boolean).join(', ')
+/** "62% used, resets Fri at 9:00 AM" */
+export const limitWords = ({ left, used, resets }: LimitLeft) => [left ? `${used}% used` : 'Used up', resets && `resets ${resets}`].filter(Boolean).join(', ')
 
 const OLD = 30 * 60_000
 const ago = new Intl.RelativeTimeFormat('en-US')

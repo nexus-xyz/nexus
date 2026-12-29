@@ -10,6 +10,7 @@
 //!   straight to Nexus's storage with the headers Gateway named. They never pass through Gateway.
 //! - Hidden files and folders, links, and files over [`MAX_BYTES`] are skipped. A failed call waits and retries, from
 //!   2 seconds up to 5 minutes. With agent files off on Gateway, the task asks again every 10 minutes.
+//! - A file that Gateway does not take, or that cannot be read, does not stop the others.
 //!
 //! PDF, raster image, audio, video, archive, and Office formats upload with their original bytes. The same applies
 //! to non-UTF-8 files, files with NUL bytes (including UTF-16), and files over 8 MiB.
@@ -49,6 +50,7 @@ const LOOK: Duration = Duration::from_secs(2);
 // What the task logs. Fixed texts: none names a file.
 const OFF: &str = "nexus-host: agent files are off on Nexus Gateway. Nothing is copied.";
 const REFUSED: &str = "nexus-host: Nexus Gateway refused this machine's files. It asks again later.";
+const NOT_TAKEN: &str = "nexus-host: Nexus Gateway does not take one of the output files. The others are copied.";
 const NO_KEY: &str = "nexus-host: a cloud machine without its Nexus key; no files are copied.";
 
 /// `$HOME/outputs`, when the home is known.
@@ -161,12 +163,26 @@ pub enum Failure {
     Refused,
     /// A call failed; retry later.
     Retry(String),
+    /// Gateway does not take this file as it is: its name, say. The others go on, and it is sent again when it changes.
+    NotTaken,
+    /// This file could not be read now. The others go on, and the next listing tries it again.
+    Unread,
 }
 
 fn failure(error: &Error) -> Failure {
     match error {
         Error::Core(error) if error.code.as_deref() == Some("not_configured") => Failure::Off,
         Error::Core(error) if matches!(error.status, 401 | 403 | 404) => Failure::Refused,
+        // Only what is wrong with one file: any other refusal is not about it, so the round stops.
+        Error::Core(error)
+            if matches!(error.status, 400 | 413)
+                && matches!(
+                    error.code.as_deref(),
+                    Some("invalid_path" | "invalid_content_type" | "file_too_large")
+                ) =>
+        {
+            Failure::NotTaken
+        }
         other => Failure::Retry(other.to_string()),
     }
 }
@@ -205,7 +221,7 @@ async fn upload_body(
 ) -> Result<(u64, reqwest::Body), Failure> {
     let actual = file.metadata().await.map_err(file_error)?.len();
     if actual != size {
-        return Err(Failure::Retry("The output file changed before upload.".into()));
+        return Err(Failure::Unread);
     }
     let can_be_text = mime.starts_with("text/")
         || matches!(
@@ -219,7 +235,7 @@ async fn upload_body(
     let mut bytes = Vec::new();
     file.take(size + 1).read_to_end(&mut bytes).await.map_err(file_error)?;
     if bytes.len() as u64 != size {
-        return Err(Failure::Retry("The output file changed before upload.".into()));
+        return Err(Failure::Unread);
     }
     if bytes.contains(&0) {
         return Ok((size, bytes.into()));
@@ -235,8 +251,8 @@ async fn upload_body(
     }
 }
 
-fn file_error(error: std::io::Error) -> Failure {
-    Failure::Retry(error.to_string())
+fn file_error(_: std::io::Error) -> Failure {
+    Failure::Unread
 }
 
 impl Remote for Gateway {
@@ -260,7 +276,7 @@ impl Remote for Gateway {
             let mime = content_type(path);
             let (size, body) = upload_body(file, size, mime, &redactor).await?;
             if size > MAX_BYTES {
-                return Err(Failure::Retry("The redacted output exceeds the upload limit.".into()));
+                return Err(Failure::NotTaken);
             }
             // Two names that differ only by a secret can map to the same Gateway path.
             let upload_path = redactor.text(path);
@@ -317,6 +333,8 @@ pub struct Copier<R> {
     remote: R,
     last: BTreeMap<String, Stamp>,
     sent: BTreeMap<String, Stamp>,
+    /// The files that Gateway did not take, as they were then. A restart asks again.
+    not_taken: BTreeMap<String, Stamp>,
 }
 
 impl<R: Remote> Copier<R> {
@@ -336,23 +354,37 @@ impl<R: Remote> Copier<R> {
             remote,
             last: BTreeMap::new(),
             sent,
+            not_taken: BTreeMap::new(),
         }
     }
 
-    /// Lists the folder and sends each file that stayed the same since the last listing and is not sent yet.
+    /// Lists the folder and sends each file that stayed the same since the last listing and is not sent yet. A file that
+    /// cannot go does not stop the others.
     pub async fn round(&mut self) -> Result<usize, Failure> {
         let now = list(&self.root);
         let ready: Vec<(String, Stamp)> = now
             .iter()
             .filter(|(path, stamp)| {
-                self.last.get(*path) == Some(*stamp) && self.sent.get(*path) != Some(*stamp) && stamp.size <= MAX_BYTES
+                self.last.get(*path) == Some(*stamp)
+                    && self.sent.get(*path) != Some(*stamp)
+                    && self.not_taken.get(*path) != Some(*stamp)
+                    && stamp.size <= MAX_BYTES
             })
             .map(|(path, stamp)| (path.clone(), *stamp))
             .collect();
         self.last = now;
         let mut count = 0;
         for (path, stamp) in ready {
-            self.remote.send(&self.root, &path, stamp.size).await?;
+            match self.remote.send(&self.root, &path, stamp.size).await {
+                Ok(()) => {}
+                Err(Failure::NotTaken) => {
+                    eprintln!("{NOT_TAKEN}");
+                    self.not_taken.insert(path, stamp);
+                    continue;
+                }
+                Err(Failure::Unread) => continue,
+                Err(stops) => return Err(stops),
+            }
             self.sent.insert(path, stamp);
             self.save();
             count += 1;
@@ -429,7 +461,8 @@ async fn run<R: Remote>(mut copier: Copier<R>) {
                 eprintln!("{REFUSED}");
                 (RECHECK, true)
             }
-            Err(Failure::Retry(_)) => {
+            // The last two stop no round.
+            Err(Failure::Retry(_) | Failure::NotTaken | Failure::Unread) => {
                 let now = backoff;
                 backoff = (now * 2).min(MOST_BACKOFF);
                 (now, false)
@@ -454,6 +487,8 @@ mod tests {
     struct Fake {
         sent: Mutex<Vec<(String, u64)>>,
         fail: Mutex<Option<Failure>>,
+        /// Files that fail by themselves, and how often each was tried.
+        bad: Mutex<BTreeMap<String, (Failure, usize)>>,
     }
 
     impl Remote for &Fake {
@@ -461,6 +496,10 @@ mod tests {
             Box::pin(async move {
                 if let Some(failure) = self.fail.lock().expect("fail").clone() {
                     return Err(failure);
+                }
+                if let Some((failure, tries)) = self.bad.lock().expect("bad").get_mut(path) {
+                    *tries += 1;
+                    return Err(failure.clone());
                 }
                 self.sent.lock().expect("sent").push((path.to_string(), size));
                 Ok(())
@@ -506,6 +545,46 @@ mod tests {
             Some(&("paper/paper.pdf".to_string(), 11))
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The first file by name cannot go: Gateway does not take its name, or it cannot be read.
+    #[tokio::test]
+    async fn a_file_that_cannot_go_does_not_stop_the_others() {
+        let core = |status, code: &str| {
+            failure(&Error::Core(Box::new(nexus_client::CoreError {
+                status,
+                message: "said".into(),
+                code: Some(code.into()),
+                interval: None,
+                details: None,
+            })))
+        };
+        let gone = file_error(std::io::ErrorKind::PermissionDenied.into());
+        // What Gateway did not take is not asked again until it changes. One that cannot be read is tried each time.
+        for (name, why, tries) in [("not-taken", core(400, "invalid_path"), 1), ("unread", gone, 2)] {
+            let dir = scratch(name);
+            let root = dir.join("outputs");
+            let fake = Fake::default();
+            let bad = "a.txt".to_owned();
+            fake.bad.lock().expect("bad").insert(bad.clone(), (why, 0));
+            std::fs::write(root.join(&bad), b"bad").expect("write");
+            std::fs::write(root.join("report.pdf"), b"%PDF-1.7").expect("write");
+            let mut copier = Copier::new(root.clone(), dir.join("outputs.json"), &fake);
+            assert_eq!(copier.round().await, Ok(0));
+            assert_eq!(copier.round().await, Ok(1), "{name}");
+            assert_eq!(copier.round().await, Ok(0));
+            assert_eq!(*fake.sent.lock().expect("sent"), [("report.pdf".to_string(), 8)]);
+            assert_eq!(fake.bad.lock().expect("bad")[&bad].1, tries, "{name}");
+            std::fs::write(root.join(&bad), b"changed").expect("write");
+            assert_eq!(copier.round().await, Ok(0));
+            assert_eq!(copier.round().await, Ok(0));
+            assert_eq!(fake.bad.lock().expect("bad")[&bad].1, tries + 1, "{name}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        assert_eq!(core(413, "file_too_large"), Failure::NotTaken);
+        for stops in [core(503, "unavailable"), core(400, "invalid_request")] {
+            assert!(matches!(stops, Failure::Retry(_)), "not about one file: {stops:?}");
+        }
     }
 
     #[tokio::test]

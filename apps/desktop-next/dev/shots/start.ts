@@ -144,7 +144,7 @@ export default {
     run: async (page) => {
       await page.getByRole('button', { name: /^Model: / }).click()
       await page.getByRole('tab', { name: /^Nexus/ }).click()
-      await page.getByText(/left of your \$|left for you|spent this month/).waitFor()
+      await page.getByText(/used of your \$|spent this month/).waitFor()
       if (await page.locator('[data-gauge]:not([inert] *)').count()) throw new Error('Something else than the model says who pays')
     },
   },
@@ -437,21 +437,21 @@ export default {
   plan: {
     world: 'accounts-four',
     run: async (page) => {
-      await page.getByRole('button', { name: /^Your Claude plan. Week: 38% left, resets / }).click()
+      await page.getByRole('button', { name: /^Your Claude plan. Week: 62% used, resets / }).click()
       await page.getByRole('meter', { name: '5 hours left' }).waitFor()
     },
   },
   // In a session: the account that it runs as.
-  'plan-session': { world: 'accounts-four', path: '/session/cs_codex', run: (page) => page.getByRole('button', { name: /^Your ChatGPT plan. Week: 70% left, resets / }).click() },
+  'plan-session': { world: 'accounts-four', path: '/session/cs_codex', run: (page) => page.getByRole('button', { name: /^Your ChatGPT plan. Week: 30% used, resets / }).click() },
   // Little is left of the plan: said over the message box, until the person closes it.
   low: {
     world: 'accounts-low',
-    run: (page) => page.getByRole('status').filter({ hasText: /^6% of your Claude weekly limit is left\. It resets / }).getByRole('button', { name: 'View usage' }).waitFor(),
+    run: (page) => page.getByRole('status').filter({ hasText: /^94% of your Claude weekly limit is used\. It resets / }).getByRole('button', { name: 'View usage' }).waitFor(),
   },
   'low-session': {
     world: 'accounts-low',
     path: '/session/cs_low',
-    run: (page) => page.getByRole('status').filter({ hasText: /^6% of your Claude weekly limit is left\. It resets / }).waitFor(),
+    run: (page) => page.getByRole('status').filter({ hasText: /^94% of your Claude weekly limit is used\. It resets / }).waitFor(),
   },
   'low-closed': {
     world: 'accounts-low',
@@ -464,7 +464,7 @@ export default {
       await page.addInitScript(`for (const [key, value] of JSON.parse(sessionStorage.getItem('kept') || '[]')) localStorage.setItem(key, value)`)
       await page.evaluate("sessionStorage.setItem('kept', JSON.stringify(Object.entries(localStorage).filter(([key]) => key.includes('/plan-warnings/'))))")
       await page.reload()
-      await page.getByRole('button', { name: /Week: 6% left/ }).waitFor()
+      await page.getByRole('button', { name: /Week: 94% used/ }).waitFor()
       if (await line.count()) throw new Error('The closed warning is back')
     },
   },

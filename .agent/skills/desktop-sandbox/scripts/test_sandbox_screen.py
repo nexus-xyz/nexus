@@ -99,6 +99,27 @@ class DisplayFileTests(unittest.TestCase):
         self.assertIn("WAYLAND_DISPLAY", lines[1])
         self.assertEqual(lines[-1], "exec '/app'")
 
+    def test_a_command_line_runs_with_each_part_quoted(self):
+        lines = screen.session_lines(screen.XVFB, [], ["/a b/electron", "--remote-debugging-port=0", "/it's"])
+        self.assertEqual(lines[-1], "exec '/a b/electron' '--remote-debugging-port=0' '/it'\\''s'")
+
+    def test_the_app_can_run_on_another_bus_while_shots_keep_the_screens(self):
+        """Runs the real lines: bus.addr names the screen's bus, the app sees the one it was given."""
+        with tempfile.TemporaryDirectory() as run:
+            seen = os.path.join(run, "seen")
+            script = os.path.join(run, "session.sh")
+            app = ["sh", "-c", f'echo "$DBUS_SESSION_BUS_ADDRESS" > {seen}']
+            lines = screen.session_lines(screen.XVFB, [], app, app_bus="unix:path=/person bus")
+            with open(script, "w", encoding="utf-8") as file:
+                file.write("\n".join(lines) + "\n")
+            env = {"PATH": "/usr/bin:/bin", "XDG_RUNTIME_DIR": run, "DISPLAY": ":99",
+                   "DBUS_SESSION_BUS_ADDRESS": "unix:path=/screen"}
+            subprocess.run(["sh", script], env=env, check=True)
+            with open(os.path.join(run, "bus.addr"), encoding="utf-8") as file:
+                self.assertEqual(file.read().strip(), "unix:path=/screen")
+            with open(seen, encoding="utf-8") as file:
+                self.assertEqual(file.read().strip(), "unix:path=/person bus")
+
     def test_a_display_file_without_a_display_is_refused(self):
         with self.assertRaisesRegex(Fail, "has not started yet"):
             screen.parse_display_file("XAUTHORITY=/a\n")

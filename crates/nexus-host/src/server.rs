@@ -1902,7 +1902,8 @@ pub async fn serve_socket<S>(
                             authority=server.tools_host.as_ref().map(|host|host.signed_in());
                         }
                         let relay=server.app_tools().and_then(|tools| tools.relay.clone());
-                        let owner=authority.clone();
+                        // A hello with no sign-in works on the service's own, as its other calls do.
+                        let owner=authority.clone().or_else(||server.tools_host.as_ref().map(|host|host.signed_in()));
                         let replies=replies.clone();
                         nexus_task::spawn_blocking(move||{
                             let answer=match (controls,relay,owner) {
@@ -2421,6 +2422,14 @@ pub(crate) mod tests {
         let rows = a.call(SNAPSHOT, Value::Null).await.expect("snapshot");
         assert_eq!(rows[0]["name"], "key");
         assert!(!rows.to_string().contains("private-fixture"));
+        // The Electron app hands the service its sign-in by another call, so its hello has none.
+        let (client, stream) = tokio::io::duplex(65536);
+        nexus_task::spawn(connection(stream, server.clone(), stopped.clone()));
+        let (plain, _, _plain_events) = nexus_remote::client::open(Box::new(client), &server.token, None)
+            .await
+            .expect("connected");
+        let own = plain.call(SNAPSHOT, Value::Null).await.expect("the service's own");
+        assert_eq!(own[0]["id"], rows[0]["id"]);
         let (b, _other_events) = connect(org("first")).await;
         b.call(REVOKE, json!({"thread":"thread","ids":[rows[0]["id"]]}))
             .await

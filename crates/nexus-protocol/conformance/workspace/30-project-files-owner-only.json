@@ -1,0 +1,18 @@
+{
+  "name": "project-files-owner-only",
+  "about": "A person a session is shared with gets owner_only for a search of the owner's project, before any other check: also for a project that is not there. No file name reaches them.",
+  "covers": ["projects", "access"],
+  "needs": ["guest"],
+  "setup": {
+    "projects": [{"id": "pr_shop", "name": "Shop", "org": null}],
+    "projectFolders": {"pr_shop": {"files": {"secret.txt": {"text": "x\n"}}}}
+  },
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:guestToken", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "searchProjectFiles", "args": {"project": "pr_shop", "query": "secret", "by": "name"}}},
+    {"expect": {"id": 1, "error": {"type": "permission_error", "code": "owner_only"}}},
+    {"send": {"id": 2, "call": "searchProjectFiles", "args": {"project": "pr_none", "query": "secret", "by": "name"}}},
+    {"expect": {"id": 2, "error": {"type": "permission_error", "code": "owner_only"}}}
+  ]
+}
