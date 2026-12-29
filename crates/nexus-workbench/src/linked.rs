@@ -1134,7 +1134,7 @@ impl Workbench {
         if let Some(refusal) = self.start_refusal(&p.id)? {
             return refuse(OrchCode::Halted, refusal);
         }
-        let (parent_via, parent_account) = plan_then_key::lasting_payer(self, p);
+        let (parent_via, parent_account) = crate::plan_then_key::lasting_payer(self, p);
         let via = child_via(child.agent, parent_via);
         let (account, account_lock) = match admission.account() {
             Some(selector) => self.reserve_start_account(child.agent, via, selector)?,
