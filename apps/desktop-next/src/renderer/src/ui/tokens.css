@@ -133,6 +133,8 @@
   --text-lg--line-height: 28px;
   --text-xl: 24px;
   --text-xl--line-height: 32px;
+  --text-figure: 34px; /* the one number a page of money is about: Billing's credits */
+  --text-figure--line-height: 1.1;
 
   /* Radius: marks and inline code / rows and small buttons / buttons, fields, menu rows / menus, cards, code / the
      composer, dialogs. What sits in a corner takes the corner less its padding. */

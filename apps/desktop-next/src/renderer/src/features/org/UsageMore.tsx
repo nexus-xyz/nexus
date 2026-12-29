@@ -114,6 +114,7 @@ export function UsageAgents() {
               foot={`An estimate. You aren't charged for it.${plans.data.unpriced > 0 && plans.data.estimateUsd !== null ? ` It covers ${count(plans.data.calls - plans.data.unpriced)} of ${some(plans.data.calls, 'call')}: ${plans.data.unpriced === 1 ? '1 has' : `${count(plans.data.unpriced)} have`} no list price.` : ''}`}
             >
               <Table
+                figures
                 label="Personal plan usage by agent"
                 rows={plans.data.agents}
                 rowKey={(g) => g.key}
@@ -165,6 +166,7 @@ function Pulls() {
     <Section title="Pull requests" foot="Lines and merges are counted in repositories with the Nexus GitHub app.">
       <Facts facts={figures.map(([name, say]) => [name, say(pulls.data!)] as const)} />
       <Table<PullRequests['agents'][number]>
+        figures
         label="Pull requests by agent"
         rows={pulls.data.agents}
         rowKey={(g) => g.key}
@@ -211,6 +213,7 @@ export function ActivePeople() {
               )}
               {open && (
                 <Table
+                  figures
                   label="Active people by day"
                   rows={[...u!.days].reverse()}
                   rowKey={(d) => d.date}
@@ -256,6 +259,7 @@ const Agent = ({ of }: { of: string }) => (
 function Outcomes({ label, head, rows }: { label: string; head: string; rows: (SessionCounts & { key: string; name: ReactNode })[] }) {
   return (
     <Table
+      figures
       label={label}
       rows={rows}
       rowKey={(g) => g.key}
@@ -270,6 +274,7 @@ function Outcomes({ label, head, rows }: { label: string; head: string; rows: (S
               <span className="hidden text-xs text-muted-foreground @max-3xl:block">
                 <span className="hidden @max-xl:inline">{outcomeDone(g)} · </span>
                 {outcomeRest(g)}
+                <span className="hidden @max-xl:inline"> · Median {known(g.medianMs, spell)}</span>
               </span>
             </>
           ),
@@ -281,7 +286,7 @@ function Outcomes({ label, head, rows }: { label: string; head: string; rows: (S
         { head: 'Lost', end: true, wide: 'very', cell: (g) => count(g.lost) },
         { head: 'Running', end: true, wide: 'very', cell: (g) => count(runningCount(g)) },
         { head: 'Success rate', end: true, cell: (g) => known(g.success, percent) },
-        { head: 'Median', end: true, cell: (g) => known(g.medianMs, spell) },
+        { head: 'Median', end: true, wide: true, cell: (g) => known(g.medianMs, spell) },
       ]}
     />
   )
@@ -354,6 +359,7 @@ export function UsageCloud() {
             {people.length > 0 && (
               <Section title="By person" action={money && <Export name="cloud" params={{ what: 'analytics/usage', from, to, product: CLOUD }} />} foot={alone.length > 0 && 'Reviews and fix runs are charged here too, and have no machine hours.'}>
                 <Table
+                  figures
                   label="Cloud use by person"
                   rows={people.slice(0, MOST)}
                   rowKey={(p) => p.userId}
@@ -381,6 +387,7 @@ export function UsageCloud() {
             {!!teams?.groups.length && (
               <Section title="By team">
                 <Table
+                  figures
                   label="Cloud spend by team"
                   rows={teams.groups}
                   rowKey={(g) => g.key}
