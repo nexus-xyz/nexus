@@ -631,6 +631,11 @@ pub trait Host: Send + Sync + 'static {
     fn on_cloud_machine(&self) -> bool {
         false
     }
+    /// Whether this host keeps its sessions in Gateway's session directory and takes their mail ([`linked::mesh`]),
+    /// when Gateway turns the mesh on. False, the default: a host made for one task runs no background reads.
+    fn session_mesh(&self) -> bool {
+        false
+    }
     /// The cloud session (`cs_…`) that session `thread_id` runs as, when Gateway started it on this host. None: a
     /// session this computer started.
     fn cloud_session(&self, _thread_id: &str) -> Option<String> {
@@ -1875,6 +1880,8 @@ struct Inner {
     /// linked session's checks and its row's insert, so two starts at once count each other.
     trees: Mutex<HashMap<String, linked::Tree>>,
     subscriptions: Mutex<linked::messages::Subscriptions>,
+    /// The session mesh's directory, mail tokens and loops ([`linked::mesh`]).
+    mesh: Mutex<linked::mesh::Mesh>,
     /// Linked sessions' results on their way to their parents, and the parents' waits ([`linked::results`]).
     links: Mutex<linked::results::Links>,
     /// The agents' MCP server, bound on the first start of a session with orchestration on ([`orchestra`]).
@@ -2763,6 +2770,7 @@ impl Workbench {
                 settings_gates: Mutex::new(HashMap::new()),
                 trees: Mutex::new(HashMap::new()),
                 subscriptions: Mutex::default(),
+                mesh: Mutex::default(),
                 links: Mutex::new(linked::results::Links::default()),
                 orchestra: tokio::sync::OnceCell::new(),
                 triggers: tokio::sync::OnceCell::new(),
@@ -3005,6 +3013,8 @@ impl Workbench {
         }
         // Inbox messages that waited when Nexus closed go out now, with no new send (`linked::inbox`).
         self.poke_all_inboxes();
+        // This computer's sessions go in Gateway's directory, and its mail comes in, when the mesh is on (`linked::mesh`).
+        self.start_mesh();
         // Watched commands Nexus closed on sent no notice: their sessions hear it now (`terminal::watch::restart`).
         self.tell_restarted_watches();
         // A turn the restart cut goes on by itself, where the host asks for it (`restart_resume`).
