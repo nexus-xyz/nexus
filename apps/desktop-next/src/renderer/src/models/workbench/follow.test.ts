@@ -2,7 +2,13 @@ import { beforeEach, expect, test, vi } from 'vitest'
 import { closePane, openTool, usePane } from '../pane'
 import { artifactOf, pageKey, showArtifact, showArtifacts, showVersion } from './artifacts'
 import { filesView, setDraft } from './files'
-import { pauseFollowing, resumeFollowing, touched, useFollow } from './follow'
+import { pauseFollowing, resumeFollowing, resumeLabel, touched, useFollow } from './follow'
+
+test('the way back names what was missed, and only when something was', () => {
+  expect(resumeLabel(0)).toBe('Resume following')
+  expect(resumeLabel(1)).toBe('Resume following · 1 new')
+  expect(resumeLabel(12)).toBe('Resume following · 12 new')
+})
 
 const open = () => usePane.getState().open.s
 

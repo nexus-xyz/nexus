@@ -1,10 +1,11 @@
-import { type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { sendingOf, useMachine } from '@/features/cloud-machines'
+import { createContext, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Decision } from '@shared/nexus-kit/protocol/types'
 import { type Answer, answerPrompt } from '@/models/sessions/answers'
 import type { Prompt } from '@/models/sessions'
-import { AgentMark, Button, Input } from '@/ui'
+import { keyCaps } from '@/models/keys'
+import { AgentMark, AgentTile, Button, Input, Keys } from '@/ui'
 import { mayAllow, mayClick, type Shown, show, typing } from '../approval'
+import { useSending } from '../sending'
 
 export interface CardProps {
   session: string
@@ -18,6 +19,8 @@ interface Props {
   title: string
   /** Whose mark stands before the title. */
   agent?: string | null
+  /** Its logo stands there too: the service that it is about. */
+  logo?: ReactNode
   /** Where it would happen, at the end of the title's line. */
   place?: string
   note?: ReactNode
@@ -29,13 +32,48 @@ interface Props {
   onKeyDown?(event: KeyboardEvent): void
 }
 
+/**
+ * The cards under it are part of a page that holds many (./Answer.tsx), with the ground of their own there. None takes
+ * the focus as it comes, and what stands in the context goes under its title: where the question is from.
+ */
+export const OnPage = createContext<{ about: ReactNode } | undefined>(undefined)
+
+/** The key that says yes, on the button for it. On a page with many cards it is for none of them. */
+export const YesKeys = () => (useContext(OnPage) ? null : <Keys quiet caps={keyCaps('Mod+Enter')} className="text-current! opacity-80" />)
+
 /** A question over the composer. Its middle scrolls, so the answers stay in view however long it is. */
-export function Card({ title, agent, place, note, error, more = 0, children, footer, element, onKeyDown }: Props) {
+export function Card({ title, agent, logo, place, note, error, more = 0, children, footer, element, onKeyDown }: Props) {
+  const page = useContext(OnPage)
+  if (page)
+    return (
+      <section ref={element} role="group" tabIndex={-1} aria-label={title} onKeyDown={onKeyDown} className="flex min-h-0 flex-1 flex-col gap-3 outline-none">
+        <header className="flex items-start gap-3">
+          <AgentTile of={agent} />
+          <div className="min-w-0 flex-1">
+            <h3 className="line-clamp-3 text-base font-medium text-pretty break-words text-foreground">{title}</h3>
+            {page.about}
+          </div>
+          {logo}
+          {more > 0 && <span className="mt-0.5 shrink-0 text-xs text-faint tabular-nums">1 of {more + 1}</span>}
+        </header>
+        <div className="flex max-h-96 min-h-0 flex-col gap-3 pl-11 empty:hidden">{children}</div>
+        {error && (
+          <p role="alert" className="pl-11 text-sm text-destructive">
+            {error}
+          </p>
+        )}
+        <footer className="mt-auto flex flex-row-reverse flex-wrap-reverse items-center justify-end gap-2 pl-11">
+          {note && <span className="mr-auto min-w-0 truncate text-xs text-muted-foreground">{note}</span>}
+          {footer}
+        </footer>
+      </section>
+    )
   return (
     <section ref={element} role="group" tabIndex={-1} aria-label={title} onKeyDown={onKeyDown} className="animate-arrive outline-none flex max-h-[55vh] min-h-0 flex-col gap-3 rounded-lg bg-card p-3.5 shadow-asks">
       <header className="flex items-center gap-2">
         {agent ? <AgentMark of={agent} size={14} /> : <span className="size-2 shrink-0 rounded-full bg-waiting" />}
-        <h2 className="min-w-0 flex-1 truncate font-medium text-foreground">{title}</h2>
+        {logo}
+        <h2 className="line-clamp-2 min-w-0 flex-1 font-medium break-words text-foreground">{title}</h2>
         {more > 0 && <span className="text-xs text-faint">{more} more after this</span>}
         {place && <span className="shrink-0 text-xs text-muted-foreground">{place}</span>}
       </header>
@@ -52,9 +90,6 @@ export function Card({ title, agent, place, note, error, more = 0, children, foo
     </section>
   )
 }
-
-/** The words of an answer on its way: no time limit ends it, as a cloud machine that sleeps wakes for it first. */
-export const useSending = (session: string) => sendingOf(useMachine(session))
 
 /** One answer goes out, whatever is pressed next. A failed one says why, and can be tried again. */
 export function useAnswer(session: string, request: string) {
@@ -82,7 +117,9 @@ export function useAnswer(session: string, request: string) {
  * is meant for what the person was in.
  */
 export function useArrive(element: RefObject<HTMLElement | null>, first: () => HTMLElement | null | undefined) {
+  const page = useContext(OnPage)
   useEffect(() => {
+    if (page) return
     // After the composer, which takes the focus when a session opens.
     const timer = setTimeout(() => {
       const focus = document.activeElement

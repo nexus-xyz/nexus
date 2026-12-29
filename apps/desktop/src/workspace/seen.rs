@@ -282,6 +282,7 @@ mod tests {
         let stop = Some(nexus_workbench::event::LimitStop {
             resets_at: None,
             scheduled: false,
+            credits: false,
         });
         assert_eq!(mark(&finished, stop, Some(10)), Status::NeedsYou);
         assert_eq!(mark(&finished, stop, Some(20)), Status::Idle);

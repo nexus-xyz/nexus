@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -23,6 +24,9 @@ use nexus_workbench::{Config, Emit, Host, Launch, LaunchRequest, NewThread, NewW
 
 mod cut_between_turns;
 mod held;
+mod nexus_goes_on;
+mod past_plan;
+mod plan_then_key;
 mod start_account;
 mod waiting;
 
@@ -53,6 +57,10 @@ struct TestHost {
     first_turn_gate: Mutex<Option<(Arc<EmitGate>, Option<std::thread::ThreadId>)>>,
     /// While set, Gateway does not take an end (it is unreachable, say).
     refuse_ends: Mutex<bool>,
+    /// The organization has a provider key of its own for Claude Code.
+    own_key: AtomicBool,
+    /// What Gateway answers to each call on that key instead of the model.
+    key_refusal: Mutex<Option<String>>,
 }
 
 impl Host for TestHost {
@@ -68,10 +76,17 @@ impl Host for TestHost {
                 "https://gateway.test/v1/anthropic".to_string(),
             ),
             ("FAKE_CLAUDE_DIR".to_string(), self.memory.to_string_lossy().to_string()),
+            ("FAKE_NEXUS_DIR".to_string(), self.memory.to_string_lossy().to_string()),
         ]
         .into_iter()
         .collect();
         env.extend(self.extra.lock().unwrap_or_else(|p| p.into_inner()).clone());
+        if request.via == Via::Nexus
+            && let Some(refusal) = self.key_refusal.lock().unwrap_or_else(|p| p.into_inner()).clone()
+        {
+            env.insert("FAKE_NEXUS_REFUSAL".into(), refusal.clone());
+            env.insert("FAKE_CLAUDE_REFUSAL".into(), refusal);
+        }
         let delay = *self.launch_delay.lock().unwrap_or_else(|p| p.into_inner());
         let error = self.launch_error.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let model = self.launch_model.lock().unwrap_or_else(|p| p.into_inner()).clone();
@@ -86,7 +101,10 @@ impl Host for TestHost {
                 session_mcp: Default::default(),
                 attribution: None,
                 spawn: Spawn {
-                    program: PathBuf::from(env!("CARGO_BIN_EXE_fake-claude")),
+                    program: PathBuf::from(match request.agent {
+                        SessionAgent::Nexus => env!("CARGO_BIN_EXE_fake-nexus"),
+                        _ => env!("CARGO_BIN_EXE_fake-claude"),
+                    }),
                     args: request.args,
                     env,
                     cwd: request.cwd,
@@ -200,6 +218,15 @@ impl Host for TestHost {
         }
     }
 
+    fn own_key_pays(&self, agent: SessionAgent) -> BoxFuture<'static, bool> {
+        let pays = agent == SessionAgent::Claude && self.own_key.load(Ordering::SeqCst);
+        Box::pin(async move { pays })
+    }
+
+    fn nexus_goes_on(&self, model: Option<String>) -> BoxFuture<'static, Result<Option<String>, String>> {
+        Box::pin(async move { Ok(model.map(|model| format!("nexus/{model}"))) })
+    }
+
     fn plans(&self) -> BoxFuture<'static, Vec<PlanUsage>> {
         let plans = self.plans.lock().unwrap_or_else(|p| p.into_inner()).clone();
         Box::pin(async move { plans })
@@ -297,6 +324,33 @@ async fn wait_for(workbench: &Workbench, id: &str, done: impl Fn(&[StoredEvent])
     panic!("timed out; events: {:#?}", workbench.events(id, 0).unwrap_or_default());
 }
 
+/// The title comes from a call beside the turn, so it may come after the turn's end.
+async fn titled(workbench: &Workbench, id: &str, title: &str) {
+    for _ in 0..400 {
+        if thread(workbench, id).title == title {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("the title stayed {:?}", thread(workbench, id).title);
+}
+
+/// The title that a cloud machine tells Gateway.
+fn told_title(workbench: &Workbench, id: &str) -> serde_json::Value {
+    let facts = workbench.session_facts(Some(&[id.to_string()])).expect("facts");
+    serde_json::to_value(&facts[0]).expect("facts")["title"].clone()
+}
+
+async fn appears(file: &str) {
+    for _ in 0..400 {
+        if std::path::Path::new(file).exists() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("{file} did not appear");
+}
+
 fn turn_ends(events: &[StoredEvent]) -> Vec<TurnStatus> {
     events
         .iter()
@@ -318,7 +372,7 @@ fn texts(events: &[StoredEvent]) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn names_the_session_from_its_own_first_reply_without_changing_the_log() {
+async fn names_the_session_beside_its_first_turn_and_asks_the_agent_for_nothing() {
     let s = setup("generated-title");
     s.host
         .extra
@@ -332,21 +386,17 @@ async fn names_the_session_from_its_own_first_reply_without_changing_the_log() {
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     let events = wait_for(&s.workbench, &created.id, |events| turn_ends(events).len() == 1).await;
-    assert_eq!(thread(&s.workbench, &created.id).title, "Preserve unsent prompt drafts");
+    titled(&s.workbench, &created.id, "Preserve unsent prompt drafts").await;
+    assert_eq!(
+        told_title(&s.workbench, &created.id),
+        serde_json::json!({"is": "Preserve unsent prompt drafts", "firstLine": prompt})
+    );
     assert!(
         events
             .iter()
             .any(|event| matches!(&event.event, WbEvent::User { text, .. } if text == prompt))
     );
     assert_eq!(texts(&events), ["Message 1 of this session."]);
-    assert!(
-        s.host
-            .emitted
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .iter()
-            .all(|emit| { !matches!(emit, Emit::Delta(delta) if delta.text.contains("nexus-title")) })
-    );
     assert_eq!(s.host.launches.lock().unwrap_or_else(|p| p.into_inner()).len(), 1);
     s.workbench.shutdown().await;
     let reopened = open(&s.host, &s.db);
@@ -363,8 +413,7 @@ async fn names_the_session_from_its_own_first_reply_without_changing_the_log() {
         .unwrap_or_else(|| panic!("missing thread"));
     let prompts = std::fs::read_to_string(s.host.memory.join(format!("{}.prompts", saved.native_id)))
         .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(prompts.matches("[Nexus desktop navigation metadata]").count(), 1);
-    assert_eq!(prompts.lines().last(), Some("Continue"));
+    assert_eq!(prompts.lines().collect::<Vec<_>>(), [prompt, "Continue"]);
     assert_eq!(thread(&reopened, &created.id).title, "Preserve unsent prompt drafts");
     reopened.shutdown().await;
 }
@@ -382,6 +431,8 @@ async fn an_explicit_same_text_rename_wins_over_an_in_flight_generated_title() {
         .create_thread(new_thread(&s.project, "Keep this title"))
         .await
         .unwrap_or_else(|e| panic!("{e}"));
+    let gate = gate.to_string_lossy().into_owned();
+    appears(&format!("{gate}.asked")).await;
     s.workbench
         .update(
             &created.id,
@@ -392,8 +443,11 @@ async fn an_explicit_same_text_rename_wins_over_an_in_flight_generated_title() {
         )
         .unwrap_or_else(|e| panic!("{e}"));
     std::fs::write(&gate, "ready").unwrap_or_else(|e| panic!("{e}"));
+    appears(&format!("{gate}.answered")).await;
     let events = wait_for(&s.workbench, &created.id, |events| turn_ends(events).len() == 1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(thread(&s.workbench, &created.id).title, "Keep this title");
+    assert!(told_title(&s.workbench, &created.id).is_null());
     assert_eq!(texts(&events), ["Message 1 of this session."]);
     s.workbench.shutdown().await;
     let saved = Store::open(&s.db)
@@ -5614,7 +5668,7 @@ async fn a_side_chat_saved_in_its_sessions_mode_runs_in_plan_only() {
 }
 
 #[tokio::test]
-async fn a_side_chat_forked_at_its_sessions_end_is_named_from_its_first_reply() {
+async fn a_side_chat_forked_at_its_sessions_end_is_named_from_its_first_message() {
     let s = setup("side-chat-title");
     let (workbench, project) = forking_bench(&s);
     let session = workbench
@@ -5634,7 +5688,7 @@ async fn a_side_chat_forked_at_its_sessions_end_is_named_from_its_first_reply() 
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(thread(&workbench, &untitled.id).title, "where is the config read?");
     wait_for(&workbench, &untitled.id, |e| turn_ends(e).len() == 2).await;
-    // An agent that skips the title line leaves the first message's title.
+    // A call that fails leaves the first message's title.
     assert_eq!(thread(&workbench, &untitled.id).title, "where is the config read?");
 
     s.host
@@ -5643,15 +5697,14 @@ async fn a_side_chat_forked_at_its_sessions_end_is_named_from_its_first_reply() 
         .unwrap_or_else(|p| p.into_inner())
         .insert("FAKE_CLAUDE_TITLE".into(), "Why that file changed".into());
 
-    // Its first start forks the session's conversation, and its agent still names it.
+    // Its first start forks the session's conversation, and it still gets its own name.
     workbench
         .send(&side.id, "why that file?")
         .await
         .unwrap_or_else(|e| panic!("{e}"));
-    let events = wait_for(&workbench, &side.id, |e| turn_ends(e).len() == 2).await;
+    wait_for(&workbench, &side.id, |e| turn_ends(e).len() == 2).await;
     assert!(last_args(&s).iter().any(|a| a == "--fork-session"));
-    assert_eq!(thread(&workbench, &side.id).title, "Why that file changed");
-    assert!(texts(&events).iter().all(|text| !text.contains("nexus-title")));
+    titled(&workbench, &side.id, "Why that file changed").await;
     workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -6345,7 +6398,8 @@ async fn a_session_its_plan_stopped_continues_once_at_the_reset_even_after_a_res
         stopped.limited,
         Some(LimitStop {
             resets_at: Some(RESET),
-            scheduled: true
+            scheduled: true,
+            credits: false
         })
     );
     // The app's own service stays up for it.

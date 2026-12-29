@@ -210,6 +210,20 @@ impl Workbench {
         Ok(report)
     }
 
+    /// When the 5-hour window of a plan account ends, as last read, in epoch milliseconds.
+    pub(crate) fn session_window_resets(&self, agent: SessionAgent, account: &Option<String>) -> Option<i64> {
+        let state = self.inner.usage.state();
+        let readings = state.book.readings(&state.plans);
+        readings
+            .iter()
+            .find(|reading| reading.plan.agent == agent && reading.plan.account == *account)?
+            .limits
+            .iter()
+            .find(|limit| limit.limit.label == "Session")?
+            .limit
+            .resets_at
+    }
+
     fn plan_stops(&self, threads: &[ThreadRecord], now: DateTime<Utc>) -> Result<Stops> {
         let mut stops = Stops::new();
         for thread in threads {

@@ -1,35 +1,12 @@
 //! A crash report's free text, made safe before it leaves the computer: the rules of `@nexus/kit`'s `diagnostics.ts`
 //! (`redact`, `redactShapes`), which the Nexus app's crash prompt runs in its webview. The Gateway redacts again on
-//! intake (with the secret shapes listed here); this copy is for what leaves the device.
+//! intake (with the secret shapes of [`nexus_workbench::key_shapes`]); this copy is for what leaves the device.
 //! Each word that is a key, a token, an email, a URL's path or query, a quoted span or a file's path is replaced, and
 //! the text is cut at 200 characters.
 
-use std::sync::LazyLock;
+use nexus_workbench::key_shapes::REDACTED;
+pub use nexus_workbench::key_shapes::redact_shapes;
 
-use regex::Regex;
-
-/// Nexus tokens, provider and Stripe keys, GitHub tokens, Notion and Intercom tokens, PEM blocks and JWTs: the
-/// Gateway's list (its `SECRET_SHAPES`).
-static SECRET_SHAPES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-    [
-        r"\bnx(?:sa|[sdro])?_[A-Za-z0-9_.-]{16,}",
-        r"\bsk-[A-Za-z0-9_-]{12,}",
-        r"\bgh[pousr]_[A-Za-z0-9]{16,}",
-        r"github_pat_[A-Za-z0-9_]{22,}",
-        r"\bntn_[A-Za-z0-9]{20,}",
-        r"\bdG9rO[A-Za-z0-9+/=]{20,}",
-        r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----",
-        r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)*",
-        r"\b[rs]k_(?:live|test)_[A-Za-z0-9]{8,}",
-        r"\bwhsec_[A-Za-z0-9+/=_-]{8,}",
-        r"\b(?:pi|seti|cs)_(?:(?:live|test)_)?[A-Za-z0-9]+_secret_[A-Za-z0-9]+",
-    ]
-    .iter()
-    .map(|pattern| Regex::new(pattern).expect("valid"))
-    .collect()
-});
-
-const REDACTED: &str = "[redacted]";
 const QUOTED: &str = "[quoted]";
 /// A file's path names the person's folders and projects (`/Users/ana/acme-merger/…`): stricter than the Gateway.
 const PATH: &str = "[path]";
@@ -47,16 +24,6 @@ const KEY_STARTS: [&str; 8] = ["sk-", "sk_", "pk_", "rk_", "nxs_", "nxsa_", "nxr
 const QUOTE_AFTER: [char; 3] = ['=', ':', '('];
 /// Words that carry a secret in themselves, lowercased.
 const SECRET_PARTS: [&str; 5] = ["key=", "token=", "secret=", "password=", "signature="];
-
-/// `text` with every match of the secret shapes replaced: for a code location, which the word rules would read as a
-/// token.
-pub fn redact_shapes(text: &str) -> String {
-    let mut shaped = text.to_string();
-    for shape in SECRET_SHAPES.iter() {
-        shaped = shape.replace_all(&shaped, REDACTED).into_owned();
-    }
-    shaped
-}
 
 /// `text` with every key, token, URL path and query, email, quoted span and file path replaced, cut at 200 characters.
 pub fn redact(text: &str) -> String {

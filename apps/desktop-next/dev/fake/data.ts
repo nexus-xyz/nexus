@@ -1,3 +1,4 @@
+import { resetsSoon } from '../../src/shared/view-models/time'
 import type { Listing, Place, SessionRow } from '../../src/shared/nexus-kit/protocol/types'
 
 // Small builders for what a world has. A session is its row and the events of its log. The fake works out the rest,
@@ -5,6 +6,9 @@ import type { Listing, Place, SessionRow } from '../../src/shared/nexus-kit/prot
 
 /** The time in each world when it starts. */
 export const START = Date.parse('2026-12-21T07:00:00Z')
+/** When a used-up plan resets, by the fake engine's clock, and how a line of the engine says it. */
+export const RESETS = new Date(START + 2.4 * 3_600_000).toISOString()
+export const UNTIL = `until your plan resets ${resetsSoon(Date.parse(RESETS), START)}.`
 const born = new WeakMap<object, number>()
 /** The time in a world, in ms. It is the clock that its core protocol servers have, so nothing says two times. */
 export const clockOf = (world: object): number => {

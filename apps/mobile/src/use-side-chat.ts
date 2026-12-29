@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
 import { cloudError } from "./cloud-sessions";
 
-export function useSideChatRead<T>(read: (held?: T) => Promise<T>, interval: number) {
+/** Polls `read`. `wake` is true for the first read and for `retry`, which the person asked for, and false for a poll. */
+export function useSideChatRead<T>(read: (held: T | undefined, wake: boolean) => Promise<T>, interval: number) {
   const [data, setData] = useState<T>();
   const [problem, setProblem] = useState<string>();
   const retry = useRef<() => void>(undefined);
@@ -12,13 +13,13 @@ export function useSideChatRead<T>(read: (held?: T) => Promise<T>, interval: num
     let active = true;
     let running = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const poll = async () => {
+    const poll = async (wake = false) => {
       if (!active || running || AppState.currentState !== "active") return;
       clearTimeout(timer);
       running = true;
       setProblem(undefined);
       try {
-        held = await read(held);
+        held = await read(held, wake);
         if (!active) return;
         setData(held);
         if (AppState.currentState === "active") timer = setTimeout(() => void poll(), interval);
@@ -28,12 +29,12 @@ export function useSideChatRead<T>(read: (held?: T) => Promise<T>, interval: num
         running = false;
       }
     };
-    retry.current = () => { void poll(); };
+    retry.current = () => { void poll(true); };
     const listener = AppState.addEventListener("change", (state) => {
       if (state === "active") void poll();
       else clearTimeout(timer);
     });
-    void poll();
+    void poll(true);
     return () => {
       active = false;
       clearTimeout(timer);

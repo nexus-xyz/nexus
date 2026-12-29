@@ -1,5 +1,5 @@
 import { type KeyboardEvent, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Pin, PinOff, Star } from 'lucide-react'
+import { KeyRound, Pin, PinOff, Star } from 'lucide-react'
 import { Install } from '@/features/plans'
 import { NeedsAccount } from '@/features/needs-account'
 import { useStanding } from '@/models/account'
@@ -32,7 +32,7 @@ const MORE = 'more'
 export type PanelProps = PickerProps & { onClose(): void }
 
 /** What the button opens: the accounts, the models of the one that is looked at, and how hard the model thinks. One size, always. */
-export function Panel({ at, agent, model, effort, fast, provider, account, session, moving, login, choices, refuses, main, onPick, onClose }: PanelProps) {
+export function Panel({ at, agent, model, effort, fast, provider, account, session, moving, login, ownKey, creditsUntil, nexusCan, choices, refuses, main, onPick, onClose }: PanelProps) {
   const id = useId()
   const body = useRef<HTMLDivElement>(null)
   const pins = usePins((s) => s.pins)
@@ -43,7 +43,10 @@ export function Panel({ at, agent, model, effort, fast, provider, account, sessi
   const [on, setOn] = useState<string>()
   const [all, setAll] = useState(false)
   useTick(60_000)
-  const { accounts, moves, connect, current, offers, named, reading } = useOffers({ at, agent, provider, account, session, login, choices, view: viewed, open: true })
+  const { accounts, moves, connect, current, offers: every, named, reading } = useOffers({ at, agent, provider, account, session, login, ownKey, nexusCan, creditsUntil, choices, view: viewed, open: true })
+  // The key pays for the agent of this session. The others show only where the session can go to them.
+  // Nexus credits that end at a reset pay for Nexus's own agent alone. The plan's agent goes on with the plan, at its account.
+  const offers = every.filter(({ account, agent: runs }) => runs === agent || (account.ownKey ? !refuses?.(runs) : !(account.key === NEXUS && account.ends)))
   const now = serverNow()
   const without = useStanding() === 'none'
   const ownCloud = useOwnCloud()
@@ -54,7 +57,7 @@ export function Panel({ at, agent, model, effort, fast, provider, account, sessi
   const joining = connect.find(({ key }) => key === view)
   const used = `${current}/${agent}/${model}`
 
-  const stays = (to: Account, runs: string) => (session && agent ? staysOn({ agent, current, moves }, to, runs, agentName, refuses) : undefined)
+  const stays = (to: Account, runs: string) => (session && agent ? staysOn({ agent, current, moves, ownKey: !!ownKey }, to, runs, agentName, refuses) : undefined)
   const whyOf = (row: PickRow) => row.why ?? stays(row.account, row.agent)
   const { rows, older } = useMemo(() => {
     if (search) return { rows: foundRows(offers, search, agentName, current), older: new Set<string>() }
@@ -135,7 +138,7 @@ export function Panel({ at, agent, model, effort, fast, provider, account, sessi
     onPick({ ...(bare.agent !== agent && { agent: bare.agent }), payer: 'subscription', provider: named(bare, bare.agent!), account: bare.id })
     return true
   }
-  const goes = session && !whole && agent && shown?.agent === agent && shown.key !== current ? moving?.(shown.id ?? '') : ownCloud && !session && at?.server === 'cloud' && view === NEXUS ? OWN_CLOUD : undefined
+  const goes = session && view !== NEXUS && !whole && agent && shown?.agent === agent && shown.key !== current ? moving?.(shown.id ?? '') : ownCloud && !session && at?.server === 'cloud' && view === NEXUS ? OWN_CLOUD : undefined
   /** Rows of several agents, or of several accounts, each say whose they are. */
   const marked = !!search || !shown?.agent
   const rowId = (key: string) => `${id}-row-${key}`
@@ -168,7 +171,7 @@ export function Panel({ at, agent, model, effort, fast, provider, account, sessi
               {!search && <Head account={shown} spent={isSpent(shown, now)} says={[whole, goes].filter(Boolean).join(' ')} />}
               <div ref={body} className="flex min-h-0 flex-1 flex-col">
                 <PickerList id={id} aria-label="Models" aria-busy={reading && rows.length === 0} resting={zone !== 'models'} className={cn('flex-1', !search && 'pt-0')}>
-                  {rows.length === 0 && (reading ? <Reading /> : <div className="m-auto flex max-w-60 flex-col items-center gap-3 px-2 py-3 text-center text-sm text-pretty text-muted-foreground"><p>{search ? 'No model matches.' : (whole ?? (shown?.agent ? `${agentName(shown.agent)} chooses its own model.` : 'No agent on this computer can use Nexus credits.'))}</p>{bare && <Button size="sm" onClick={() => pickBare() && onClose()}>Use this account</Button>}</div>)}
+                  {rows.length === 0 && (reading ? <Reading /> : <div className="m-auto flex max-w-60 flex-col items-center gap-3 px-2 py-3 text-center text-sm text-pretty text-muted-foreground"><p>{search ? 'No model matches.' : (whole ?? (shown?.agent ? `${agentName(shown.agent)} chooses its own model.` : 'There is no provider key for these agents yet. An admin can add one in Settings.'))}</p>{bare && <Button size="sm" onClick={() => pickBare() && onClose()}>Use this account</Button>}</div>)}
                   {rows.map((row) => {
                     const why = whyOf(row)
                     const spent = modelSpent(row.account.limits, { id: row.model, name: row.name }, now)
@@ -185,7 +188,7 @@ export function Panel({ at, agent, model, effort, fast, provider, account, sessi
                         label={
                           <span className="flex min-w-0 items-baseline gap-2">
                             <CutName>{row.name}</CutName>
-                            {whose && <span className="fade-end min-w-0 text-xs text-muted-foreground">{whose}</span>}
+                            {whose && <CutName className="text-xs text-muted-foreground">{whose}</CutName>}
                           </span>
                         }
                         detail={(why !== whole && why) || spent}
@@ -245,12 +248,14 @@ const hintOf = (account: Account, now: number) => [account.name, account.about, 
 
 /** Whose models these are, and what is left to pay with. Without an account: the pins. */
 function Head({ account, spent, says }: { account: Account | undefined; spent: boolean; /** Why nothing can be picked, or what comes of a pick. */ says: string }): ReactNode {
-  const budget = useBudget(account?.key === NEXUS && !account.why)
-  const about = account?.key === NEXUS && budget ? `${budget.figure} ${budget.rest}` : account?.about
+  const onBudget = account?.key === NEXUS && !account.why && !account.ownKey && !account.ends
+  const budget = useBudget(onBudget)
+  // Another part of the page may have read it already.
+  const about = onBudget && budget ? `${budget.figure} ${budget.rest}` : account?.about
   return (
     <div className="flex shrink-0 flex-col gap-1 px-3.5 pt-2.5 pb-1.5 text-xs text-muted-foreground">
       <p className="flex h-5 min-w-0 items-center gap-2.5">
-        <span className="flex size-4 shrink-0 items-center justify-center text-icon">{account ? <AgentMark of={account.agent ?? 'nexus'} /> : <Icon icon={Star} />}</span>
+        <span className="flex size-4 shrink-0 items-center justify-center text-icon">{account && !account.ownKey ? <AgentMark of={account.agent ?? 'nexus'} /> : <Icon icon={account ? KeyRound : Star} />}</span>
         <CutName className="text-sm font-medium text-foreground">{account?.name ?? 'Pinned'}</CutName>
         <span className="ml-auto shrink-0">
           {about ?? 'Press a number to pick one'}
@@ -268,10 +273,10 @@ function CutName({ children, className }: { children: string; className?: string
   const [cut, setCut] = useState(false)
   useLayoutEffect(() => {
     const one = name.current!
-    const watch = new ResizeObserver(() => setCut(one.scrollWidth > one.clientWidth))
+    const watch = new ResizeObserver(() => one.isConnected && setCut(one.scrollWidth > one.clientWidth))
     watch.observe(one)
     return () => watch.disconnect()
-  }, [children])
+  }, [children, cut])
   const text = (
     <span ref={name} className={cn('fade-end min-w-0', className)}>
       {children}

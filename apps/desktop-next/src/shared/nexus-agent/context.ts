@@ -1,4 +1,5 @@
 import { list, obj, str } from '../rest/read'
+import { findOf } from './words'
 
 // What a message to Nexus can carry beside its words: `/watch …` runs a skill, and `@Kim` names something of the
 // person's own (crates/nexus-assistant/src/agent_composer.rs). Both stand in the text as the person sees it, so a
@@ -60,6 +61,8 @@ export const mentions = (text: string) => /(^|\s)@\S/.test(text)
 
 /** What the service is asked: the words, the skill, and what the words name. An `@` that names nothing stays a word. */
 export function askOf(text: string, items: readonly ContextItem[]): { message: string; skill?: string; context?: { kind: ContextKind; id: string }[]; wrong?: string } {
+  const find = findOf(text)
+  if (find) return { message: find, skill: 'find' }
   const typed = /^\/([a-z]+)(?:\s+([\s\S]*))?$/.exec(text.trim())
   const skill = SKILLS.find(({ id }) => id === typed?.[1])
   const message = skill ? typed![2]?.trim() || text.trim() : text

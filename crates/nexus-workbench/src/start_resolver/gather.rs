@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use nexus_protocol::error::ErrorObject;
 use nexus_protocol::rows::{Place, PlaceKind};
-use nexus_protocol::start::{ResolveSessionStartAnswer, StartIntent};
+use nexus_protocol::start::{ResolveSessionStartAnswer, StartIntent, StartSource};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -14,7 +14,7 @@ use super::{AgentFacts, PlanAccount, ProjectFacts, SavedProvider, StartFacts, re
 use crate::Result;
 use crate::agent_models::Model;
 use crate::api::{AgentInfo, Api};
-use crate::event::{Effort, SessionAgent};
+use crate::event::{Effort, SessionAgent, Via};
 use crate::provider::InstanceId;
 use crate::session_scope::SessionScope;
 
@@ -176,7 +176,7 @@ impl Api {
         if ask.own_models {
             self.read_own_models(intent, &mut facts).await;
         }
-        facts.signed_in = self.cloud_plans(intent, &facts).await;
+        facts.signed_in = self.own_plans(intent, &facts).await;
         Ok(facts)
     }
 
@@ -196,20 +196,30 @@ impl Api {
         self.warm_agent_models();
     }
 
-    /// The agents that sign in on a cloud machine themselves and have a plan here. It runs their sign-in checks, so a
-    /// start that cannot reach the cloud skips it.
-    async fn cloud_plans(&self, intent: &StartIntent, facts: &StartFacts) -> Vec<SessionAgent> {
+    /// The agents with a plan here, of those whose payer hangs on it: the ones that sign in on a cloud machine
+    /// themselves, or the one that starts here while nobody picked who pays. It runs their sign-in checks, so any other
+    /// start skips it.
+    async fn own_plans(&self, intent: &StartIntent, facts: &StartFacts) -> Vec<SessionAgent> {
         let to_cloud = match &intent.place {
             Some(place) => place.kind == PlaceKind::Cloud,
             None => facts.project.in_gateway,
         };
-        if !to_cloud || !facts.cloud || !facts.plans_allowed {
+        let agents: Vec<_> = if !to_cloud {
+            starting_agent(intent, facts)
+                .filter(|agent| facts.installed(*agent) && asks_for_plan(intent, facts, *agent))
+                .into_iter()
+                .collect()
+        } else if facts.cloud && facts.plans_allowed {
+            SessionAgent::ALL
+                .into_iter()
+                .filter(|agent| crate::cloud_agent::cloud_agent(*agent).device_sign_in() && facts.installed(*agent))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if agents.is_empty() {
             return Vec::new();
         }
-        let agents: Vec<_> = SessionAgent::ALL
-            .into_iter()
-            .filter(|agent| crate::cloud_agent::cloud_agent(*agent).device_sign_in() && facts.installed(*agent))
-            .collect();
         let profiles = self.workbench().available_choice_profiles(&agents);
         let read = self
             .workbench()
@@ -217,12 +227,24 @@ impl Api {
             .host
             .computer_choices_by_account(agents, profiles);
         let logins = read.await.map(|choices| choices.logins).unwrap_or_default();
-        let on_plan = |login| login == nexus_client::local_agents::Login::Plan;
+        use nexus_client::local_agents::Login;
+        // An agent that does not say starts on the plan here: its launch then asks to sign in, and nobody pays.
+        let on_plan = |login| login == Login::Plan || (!to_cloud && login == Login::Unknown);
         logins
             .into_iter()
             .filter_map(|(agent, login)| on_plan(login).then_some(agent))
             .collect()
     }
+}
+
+/// Whether a start of `agent` on this computer would be paid for only because nobody said who pays.
+fn asks_for_plan(intent: &StartIntent, facts: &StartFacts, agent: SessionAgent) -> bool {
+    intent.provider.is_none()
+        && !facts.signed_out
+        && (facts.plans_allowed || facts.plans_unheard)
+        && agent.coding().is_some()
+        && facts.pick(&["via", agent.as_str()]).is_none()
+        && super::rules::gateways_route(facts.access.as_ref(), agent) == (Via::Nexus, StartSource::Default)
 }
 
 /// The accounts of each agent. `named` is one that a list can leave out: an account that a cloud machine got for one

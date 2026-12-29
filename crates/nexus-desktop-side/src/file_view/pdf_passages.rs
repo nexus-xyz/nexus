@@ -276,7 +276,13 @@ pub(super) struct Drawn {
 }
 
 /// The passages that draw on page `page` (from 0), whose glyphs are `glyphs`, oldest first.
-pub(super) fn drawn_on(notes: &Notes, passages: &Passages, page: usize, glyphs: &[PageGlyph]) -> Vec<Drawn> {
+pub(super) fn drawn_on(
+    notes: &Notes,
+    passages: &Passages,
+    page: usize,
+    glyphs: &[PageGlyph],
+    blocks: Option<&crate::pdf_blocks::Blocks>,
+) -> Vec<Drawn> {
     if glyphs.is_empty() {
         return Vec::new();
     }
@@ -288,12 +294,25 @@ pub(super) fn drawn_on(notes: &Notes, passages: &Passages, page: usize, glyphs: 
         .filter_map(|note| {
             let spans = passages.spans(&note.id)?;
             let span = spans.iter().find(|span| span.page == page)?;
+            let starts_here = spans.first()?.page == page;
+            let ends_here = spans.last()?.page == page;
             Some(Drawn {
                 id: note.id.clone(),
                 hue: note.hue,
                 highlight: note.is_highlight(),
-                lines: reader::line_boxes(glyphs, span.first.min(last), span.last.min(last)),
-                starts_here: spans.first().is_some_and(|first| first.page == page),
+                lines: match blocks {
+                    Some(blocks) => {
+                        // Only actual endpoints can include an aside at a page boundary.
+                        let runs = blocks.runs(
+                            starts_here.then_some(span.first),
+                            ends_here.then_some(span.last),
+                            glyphs.len(),
+                        );
+                        crate::pdf_blocks::boxes(glyphs, runs)
+                    }
+                    None => reader::line_boxes(glyphs, span.first.min(last), span.last.min(last)),
+                },
+                starts_here,
             })
         })
         .collect()
@@ -310,7 +329,7 @@ fn note_id(prefix: &str, id: &NoteId) -> ElementId {
 
 /// The glyphs of page `page` (from 0) as the view has them: on the canvas in points, one page at a time in the drawn
 /// page's pixels (the page shown only). None while its text has not come.
-fn glyphs_of(pdf: &PdfPages, page: usize) -> Option<&[PageGlyph]> {
+pub(super) fn glyphs_of(pdf: &PdfPages, page: usize) -> Option<&[PageGlyph]> {
     if pdf.mode == ReadMode::OnePage {
         (page + 1 == pdf.page && !pdf.glyphs.is_empty()).then_some(pdf.glyphs.as_slice())
     } else {
@@ -318,9 +337,17 @@ fn glyphs_of(pdf: &PdfPages, page: usize) -> Option<&[PageGlyph]> {
     }
 }
 
+pub(super) fn blocks_of(pdf: &PdfPages, page: usize) -> Option<&crate::pdf_blocks::Blocks> {
+    if pdf.mode == ReadMode::OnePage {
+        (page + 1 == pdf.page && !pdf.blocks.is_empty()).then_some(&pdf.blocks)
+    } else {
+        Some(&pdf.canvas.as_ref()?.texts.get(&page)?.blocks)
+    }
+}
+
 /// How many of `glyphs_of`'s units make a point on page `page` (from 0): 1 on the canvas, one page at a time the scale
 /// the page is drawn at.
-fn units_per_point(pdf: &PdfPages, page: usize) -> Option<f32> {
+pub(super) fn units_per_point(pdf: &PdfPages, page: usize) -> Option<f32> {
     if pdf.mode != ReadMode::OnePage {
         return Some(1.);
     }
@@ -330,7 +357,7 @@ fn units_per_point(pdf: &PdfPages, page: usize) -> Option<f32> {
 }
 
 /// The size in points of page `page` (from 0), as the view has it.
-fn page_size(pdf: &PdfPages, page: usize) -> Option<[f32; 2]> {
+pub(super) fn page_size(pdf: &PdfPages, page: usize) -> Option<[f32; 2]> {
     if pdf.mode == ReadMode::OnePage {
         let (sheets, _) = pdf.drawn.as_ref()?;
         let sheet = sheets.iter().find(|sheet| sheet.page == page + 1)?;
@@ -375,7 +402,7 @@ fn selection_of(pdf: &PdfPages) -> Option<(Mark, Mark)> {
         let canvas = pdf.canvas.as_ref()?;
         canvas.selection.filter(|_| canvas.has_selection())?
     };
-    Some((a.min(b), a.max(b)))
+    Some(crate::pdf_blocks::ordered(a, b, |page| blocks_of(pdf, page)))
 }
 
 /// Where the card of the passage note `note` sits now: its top left, in points on the page of the passage's first line
@@ -422,7 +449,7 @@ pub(super) fn paint(pdf: &PdfPages, place: PagePlace, marks: &mut PageMarks, cx:
     };
     let palette = cx.global::<crate::pages::Theme>().0;
     let passages = &pdf.notes.passages;
-    let drawn = drawn_on(notes, passages, place.page, glyphs);
+    let drawn = drawn_on(notes, passages, place.page, glyphs, blocks_of(pdf, place.page));
     if !drawn.is_empty() {
         // The text's column, for the flags in the margin beside it: the outer margin, the right one of a book's right
         // pages (the first, then every odd page).
@@ -656,7 +683,8 @@ fn selection_strip(
     if to.page != page {
         return None;
     }
-    let (first, last) = reader::span_on(from, to, page, glyphs.len())?;
+    let runs = crate::pdf_blocks::runs_on(from, to, page, glyphs.len(), blocks_of(pdf, page));
+    let &(first, last) = runs.last()?;
     let line = *reader::line_boxes(glyphs, first, last).last()?;
     let [left, _, _, bottom] = to_view(line);
     let highlight = |this: &mut FileView, hue: Hue, window: &mut Window, cx: &mut Context<FileView>| {
@@ -1046,7 +1074,7 @@ impl FileView {
             return false;
         };
         // The newest on top.
-        let hit = drawn_on(notes, &pdf.notes.passages, page, glyphs)
+        let hit = drawn_on(notes, &pdf.notes.passages, page, glyphs, blocks_of(pdf, page))
             .into_iter()
             .rev()
             .find(|drawn| {

@@ -1,11 +1,14 @@
 # gpui-dev
 
 This skill runs your everyday Nexus desktop app from a local dev build: `main` plus the changes you include.
-It is for anyone who works on `apps/desktop/` and the crates it uses, and for their agents.
+The dev build is the Electron app (`apps/desktop-next/`). `gpui-dev install --app gpui` makes it the GPUI app
+(`apps/desktop/`) instead.
+It is for anyone who works on either app and the crates it uses, and for their agents.
 It runs on Linux and macOS (Apple silicon).
-It needs `git`, `gh` (signed in), Python 3.11 or later, Rust 1.100 and the tools that
-`apps/desktop/packaging/package.sh` uses.
-On Linux, the first build also installs the Rust target `x86_64-unknown-linux-musl`, and zig with cargo-zigbuild in
+It needs `git`, `gh` (signed in), Python 3.11 or later and Rust 1.100.
+The Electron app also needs Node 22.12 or later and npm.
+The GPUI app also needs the tools that `apps/desktop/packaging/package.sh` uses.
+On Linux, the first GPUI build also installs the Rust target `x86_64-unknown-linux-musl`, and zig with cargo-zigbuild in
 `~/.local/state/gpui-dev/host-tools`, to build the Nexus host for servers and cloud machines.
 
 ## Set it up
@@ -15,8 +18,9 @@ On Linux, the first build also installs the Rust target `x86_64-unknown-linux-mu
 gpui-dev include "search:author:@me"   # your open PRs, for example
 ```
 
-Install adds `gpui-dev` to `~/.local/bin` and the launcher "Nexus (dev)". Turn on Settings > App > "Keep agents
-running when Nexus quits" once.
+Install adds `gpui-dev` to `~/.local/bin` and the launcher "Nexus (dev)".
+The first start of the Electron build takes the GPUI app's sign-in, settings and sessions.
+For the GPUI build, turn on Settings > App > "Keep agents running when Nexus quits" once.
 
 In a fork, add this repository as the `upstream` remote before you install.
 The builder then takes `main` and the PRs from it, as `gh` does.

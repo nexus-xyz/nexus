@@ -25,6 +25,8 @@ pub(super) fn session_details(
     let plan = summary.plan_billed();
     let mut lines = vec![if plan {
         fact_parts::headline("Your plan".into(), "pays for this session".into(), None, p).into_any_element()
+    } else if !summary.agent.estimates_call_cost() {
+        fact_parts::headline("No cost".into(), "reported by the agent".into(), None, p).into_any_element()
     } else {
         fact_parts::headline(usd_rounded_cents(total), "reported by the agent".into(), None, p).into_any_element()
     }];

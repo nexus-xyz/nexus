@@ -10,7 +10,7 @@ export const clockOf = (minute: number) => `${String(Math.floor(minute / 60)).pa
 
 const every = (count: number, unit: string) => (count === 1 ? `Every ${unit}` : `Every ${count} ${unit}s`)
 
-/** "Every 2 hours", "Mon, Thu at 09:00", "Weekdays at 08:30", "Only when started". */
+/** "Every 2 hours", "Fridays at 09:00", "Mon, Thu at 09:00", "Weekdays at 08:30", "Only when started". */
 export function timesOf(when: ScheduleTimes | null | undefined): string {
   if (!when) return "Can't show these times"
   if (when.kind === 'interval') {
@@ -20,7 +20,7 @@ export function timesOf(when: ScheduleTimes | null | undefined): string {
   if (when.kind === 'weekly') {
     const days = [...when.days].sort((a, b) => a - b)
     const all = days.join('')
-    const names = all === '0123456' ? 'Every day' : all === '12345' ? 'Weekdays' : all === '06' ? 'Weekends' : days.map((day) => DAYS[day]!.slice(0, 3)).join(', ')
+    const names = all === '0123456' ? 'Every day' : all === '12345' ? 'Weekdays' : all === '06' ? 'Weekends' : days.length === 1 ? `${DAYS[days[0]!]}s` : days.map((day) => DAYS[day]!.slice(0, 3)).join(', ')
     return `${names} at ${clockOf(when.minute)}`
   }
   return 'Manually'

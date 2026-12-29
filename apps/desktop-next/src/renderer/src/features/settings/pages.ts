@@ -52,6 +52,12 @@ export function layout(sections: readonly SettingsSection[], access: Access): Pl
   }).filter(({ pages }) => pages.length > 0)
 }
 
+/** A page is wide when any of its tabs this person sees is. One that opens from a row at its foot keeps its own. */
+export const isWide = (place: Place | undefined, open: SettingsSection | undefined): boolean => {
+  if (open?.under !== undefined) return !!open.wide
+  return !!place?.pages.some((one) => one.wide)
+}
+
 /** The first page that opens without an account too. */
 const FIRST = 'appearance'
 

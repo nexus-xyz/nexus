@@ -26,6 +26,9 @@ HOST = os.environ.get("NEXUS_HOST_DIR") or HOME + "/.nexus/host"
 PROJECT = HOME + "/nexus-image-check-session"
 STATE = FOLDER + "/session.json"
 RELEASE = FOLDER + "/release"
+STAND_IN = "nexus-image-check-standin.service"
+# The name that the stand-in for the model gives a session.
+NAMED = "Check how a session gets its name"
 GRACE = int(os.environ.get("CHECK_GRACE_S") or 60)
 # A command boat runs may not have it, and systemctl needs it.
 os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
@@ -391,13 +394,12 @@ def host_process():
 def stand_in():
     """Starts the stand-in and leaves it to start with the machine, before the host."""
     units = HOME + "/.config/systemd/user"
-    unit = "nexus-image-check-standin.service"
     os.makedirs(units, exist_ok=True)
-    with open(f"{units}/{unit}", "w") as file:
+    with open(f"{units}/{STAND_IN}", "w") as file:
         program = os.path.dirname(os.path.abspath(__file__)) + "/standin.py"
         file.write(f"[Unit]\nBefore=nexus-host.service\n[Service]\nWorkingDirectory=/\nExecStart=/usr/bin/python3 {program} {FOLDER}\n[Install]\nWantedBy=default.target\n")
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
-    subprocess.run(["systemctl", "--user", "enable", "--now", unit], check=True, capture_output=True)
+    subprocess.run(["systemctl", "--user", "enable", "--now", STAND_IN], check=True, capture_output=True)
 
 
 def main():
@@ -455,6 +457,9 @@ def main():
         return 1
     check(wait_for("the end of the turn", 90, lambda: len(ends(thread)) > before), "the agent's turn ended")
     check(ends(thread)[-1:] == ["completed"], f"it ended well ({ends(thread)[-1:]})")
+    # Without its name a session silently keeps the first words of its message.
+    if WHICH == "new":
+        check(wait_for("the name", 30, lambda: NAMED in json.dumps(call("wb_threads", {}))), f"the session has the name that the model gave: {NAMED}")
     done = steps(name)
     say(f"the agent's turn: {len(done)} steps, never more than {max([b - a for a, b in zip(done, done[1:])] or [0])} s apart")
     check(arrived(name) == name, "the agent's push arrived")

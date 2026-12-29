@@ -11,7 +11,7 @@ it('keeps the last choices of each server for the next start, for one person, un
   const { startSaved } = await import('@/models/sessions/saved')
   startSaved()
   const { keepUsual, lastStart } = await import('./startWith')
-  const as = (user: string, org = 'acme') => setAuth({ status: 'signed-in', account: { gateway: 'https://gw', user, org, orgName: null, userName: null, email: null, avatar: null } })
+  const as = (user: string, org = 'acme') => setAuth({ status: 'signed-in', account: { gateway: 'https://gw', user, org, orgName: null, userName: null, email: null } })
   const start = (branches: number) => ({ start: {}, choices: { base: Array.from({ length: branches }, (_, at) => ({ name: `b${at}` })) } }) as unknown as Parameters<typeof keepUsual>[1]
   const local = { id: 'a', server: 'local' } as const
   as('ana')
@@ -42,7 +42,7 @@ it('shows the project and the choices of the last run to the person who made the
     const { keepLast, lastProject } = await import('./start')
     const { keepUsual, lastStart } = await import('./startWith')
     return {
-      as: (user: string) => setAuth({ status: 'signed-in', account: { gateway: 'https://gw', user, org: 'acme', orgName: null, userName: null, email: null, avatar: null } }),
+      as: (user: string) => setAuth({ status: 'signed-in', account: { gateway: 'https://gw', user, org: 'acme', orgName: null, userName: null, email: null } }),
       out: () => setAuth({ status: 'signed-out' }),
       choose: (id: string) => (keepLast(id), keepUsual({ id, server: 'local' }, { start: { of: id }, choices: { base: [] } } as unknown as Parameters<typeof keepUsual>[1])),
       shows: () => [lastProject(), (lastStart({ id: 'any', server: 'local' })?.start as unknown as { of: string } | undefined)?.of],

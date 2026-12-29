@@ -73,6 +73,7 @@ export default {
     path: '/?project=pr_docs',
     run: async (page) => {
       await starts(page, 'Shorten the quick start, but this one sticks')
+      assert.equal(await page.getByRole('heading', { level: 1 }).getAttribute('title'), 'Shorten the quick start, but this one sticks')
       await meanwhile(page, 'Keep the old anchors working', 'Then open a pull request')
       await page.getByText('Downloading the code').waitFor()
     },
@@ -124,7 +125,7 @@ export default {
   },
   // A file that no cloud session takes is said at the file, and the words stay.
   'no-pdf': {
-    // Here Nexus credits pay. On the person's own plan no file goes yet.
+    // Here the organization's key pays. On the person's own plan no file goes yet.
     world: 'slow-start',
     path: '/?project=pr_docs',
     run: async (page) => {

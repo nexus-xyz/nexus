@@ -3,6 +3,8 @@ use crate::support;
 
 #[path = "message_rewind/seed.rs"]
 mod seed;
+#[path = "message_rewind/seed_followups.rs"]
+mod seed_followups;
 
 use nexus_workbench::event::{
     Decision, PermissionMode, SessionAgent, StoredEvent, ThreadStatus, TurnStatus, Via, WbEvent,
@@ -334,7 +336,11 @@ const REPLACEMENT: &str = "Use the edited message.";
 const FOLLOW_UP: &str = "Continue the edited conversation.";
 
 async fn acp_edit_fixture() -> (Setup, String, i64) {
-    let s = setup_with("rewind-acp", Default::default(), false, |config| config);
+    acp_edit_fixture_in(false).await
+}
+
+async fn acp_edit_fixture_in(repository: bool) -> (Setup, String, i64) {
+    let s = setup_with("rewind-acp", Default::default(), repository, |config| config);
     s.host
         .extra
         .lock()

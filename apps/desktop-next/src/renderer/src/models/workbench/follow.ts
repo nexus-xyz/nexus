@@ -40,6 +40,9 @@ export function pauseFollowing(session: string) {
   if (!isManual(session)) useManual.put(session, true)
 }
 
+/** The words of the way back: the tooltip and the name of the pane's icon, and the pill in the IDE. */
+export const resumeLabel = (missed: number) => `Resume following${missed > 0 ? ` · ${missed} new` : ''}`
+
 export function resumeFollowing(session: string) {
   const target = useFollow.getState().target[session]
   if (isManual(session)) useManual.put(session, undefined)

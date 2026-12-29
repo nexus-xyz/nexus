@@ -24,7 +24,7 @@ export const changeOf = ({ agent, model, effort, fast, payer }: Picked): BotChan
   ...(payer && { pays: payer === 'subscription' ? 'plan' : 'credits' }),
 })
 
-export function BotModel({ bot, onPick, words }: { bot: Runs; onPick(change: BotChange, offered: Offered | undefined): void; words?: string }) {
+export function BotModel({ bot, unpaid, onPick, words }: { bot: Runs; /** Nobody pays yet. */ unpaid?: boolean; onPick(change: BotChange, offered: Offered | undefined): void; words?: string }) {
   const { offered, project } = useOffered(bot.agent, bot.model, bot.projects)
   const { org, plansAllowed } = usePayer()
   const pays = paysFor(bot, org, plansAllowed)
@@ -44,7 +44,7 @@ export function BotModel({ bot, onPick, words }: { bot: Runs; onPick(change: Bot
         model={bot.model}
         effort={bot.effort}
         mode={undefined}
-        provider={pays?.payer === 'plan' ? `subscription:${agentOf(bot.agent)}:own` : 'nexus'}
+        provider={unpaid ? undefined : pays?.payer === 'plan' ? `subscription:${agentOf(bot.agent)}:own` : 'nexus'}
         fast={bot.fast || undefined}
         choices={offered}
         main={false}
@@ -74,7 +74,7 @@ export function BotPays({ bot, title, open, onOpenChange, onPick, disabled }: { 
 
 function Payers({ pays, title, onPick, disabled }: { pays: PaysFor; title: string; onPick(pays: 'plan' | 'credits'): void; disabled?: boolean }) {
   const spend = useQuery({ queryKey: ['usage', 'spend'], queryFn: () => call('usage.spend') }).data
-  const left = spend && (spend.remainingUsd === null ? `${dollarsOf(spend.spentUsd)} spent this ${spend.period}` : `${dollarsOf(Math.max(0, spend.remainingUsd))} left for you`)
+  const left = spend && `${dollarsOf(spend.spentUsd)} spent this ${spend.period}${spend.remainingUsd !== null && spend.remainingUsd <= 0 ? ', used up' : ''}`
   const plan = usePlanRow(pays)
   const rows = [
     ...(plan ? [{ value: 'plan' as const, payer: 'plan', name: pays.plan, ...plan }] : []),

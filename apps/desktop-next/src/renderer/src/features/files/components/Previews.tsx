@@ -15,8 +15,10 @@ export function ImagePreview({ path, bytes }: { path: string; bytes: Uint8Array 
   if (broken) return <EmptyState className="h-full" title="Couldn't show this image" description="Open the file on the computer that has it." />
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="min-h-0 flex-1 overflow-auto p-4">
-        <img src={url} alt={path} onError={() => setBroken(true)} className={actual ? 'max-w-none' : 'mx-auto max-h-full max-w-full object-contain'} />
+      {/* `m-auto` in a flex box centers it both ways; at its own size it scrolls from its top left corner, where centering
+          by alignment would cut that corner off. */}
+      <div className="flex min-h-0 flex-1 overflow-auto p-4">
+        <img src={url} alt={path} draggable={false} onError={() => setBroken(true)} className={actual ? 'm-auto max-w-none shrink-0' : 'm-auto max-h-full min-h-0 max-w-full min-w-0 object-contain'} />
       </div>
       <div className="flex shrink-0 justify-center border-t border-border p-1">
         <Button size="sm" onClick={() => setActual(!actual)}>

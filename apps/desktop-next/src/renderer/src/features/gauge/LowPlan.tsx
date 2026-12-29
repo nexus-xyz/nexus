@@ -8,7 +8,7 @@ import { closeWarning, useClosedWarnings, warningOf, warningWords } from './plan
 export function LowPlan(of: Paying) {
   const { plan } = usePaying(of)
   const closed = useClosedWarnings()
-  if (!plan?.low || !of.agent || of.session?.limited) return null
+  if (!plan?.low || !of.agent || of.session?.limited || of.session?.onCredits) return null
   const id = warningOf(of.agent, of.session ? of.session.account : of.account, plan)
   // eslint-disable-next-line react-hooks/purity -- a clock
   const now = Date.now()

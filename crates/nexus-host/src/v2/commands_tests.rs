@@ -392,6 +392,46 @@ fn each_question_takes_its_own_answer() {
     });
 }
 
+/// A machine that stops while its agent waits closes the question. The answer that comes after it reaches the agent as
+/// the person's message, and an app that got no reply may send it again.
+#[test]
+fn an_answer_after_the_machine_stopped_goes_as_a_message_once() {
+    on_a_still_clock(async {
+        let mut host = host(&["a"], json!({})).await;
+        let question = json!({"kind": "approval", "requestId": "rq", "toolUseId": "tool_1", "tool": "AskUserQuestion",
+            "input": {"questions": [{"question": "Which one?"}, {"question": "Which colours?", "id": "colours"}]},
+            "description": null, "suggestions": []});
+        asks(&mut host, question).await;
+        host.sessions["a"].withdraws("rq").expect("expired");
+        let args = |given: Value| json!({"session": "a", "requestId": "rq", "decision": "allow", "answers": given});
+        let given = json!({"Which one?": ["The second"], "colours": ["red", "blue"]});
+        let withdrawn = command(&mut host, "answerSessionPrompt", args(given.clone())).await;
+        assert_eq!(
+            withdrawn["error"]["code"], "prompt_not_open",
+            "no stop closed it: {withdrawn}"
+        );
+        for ended in [
+            json!({"kind": "turnEnd", "turnId": "tu_1", "status": "interrupted", "costUsd": null, "durationMs": 0,
+                "error": null}),
+            json!({"kind": "notice", "text": "Stopped when this machine shut down."}),
+        ] {
+            asks(&mut host, ended).await;
+        }
+        let unfit = command(&mut host, "answerSessionPrompt", args(json!({"colours": ["red"]}))).await;
+        assert_eq!(unfit["error"]["param"], "answers", "{unfit}");
+        for _ in 0..2 {
+            let answered = command(&mut host, "answerSessionPrompt", args(given.clone())).await;
+            assert_eq!(answered["ok"], json!({}), "{answered}");
+        }
+        let sent = events(&mut host, "user").await;
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0]["text"], "The second\n\nred, blue");
+        host.settle().await;
+        let told = host.sessions.get_mut("a").expect("the session").told().join("\n");
+        assert!(told.contains("The second"), "{told}");
+    });
+}
+
 /// Answers cannot go out with a permission: it asks nothing, so nobody would read them.
 #[test]
 fn a_permission_takes_no_answers() {
@@ -546,11 +586,12 @@ fn a_restart_is_told_apart_from_a_stop() {
 }
 
 #[test]
-fn a_session_changes_who_pays_only_with_its_agent() {
+fn a_session_refuses_a_payer_or_an_agent_it_cannot_have() {
     on_a_still_clock(async {
         let mut host = host(&["a"], json!({})).await;
         for (args, param) in [
-            (json!({"via": "nexus"}), json!("via")),
+            // It did not start on a plan, so there is none to go back to.
+            (json!({"via": "subscription"}), json!("via")),
             (json!({"agent": "codex", "via": "a friend"}), json!("via")),
             (
                 json!({"agent": "codex", "expectedAgent": "nobody"}),

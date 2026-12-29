@@ -66,6 +66,7 @@ pub mod machines;
 pub mod mcp_servers;
 pub mod ops;
 pub mod own_worktrees;
+pub mod project_files;
 pub mod project_settings;
 pub mod projects;
 pub mod prompt_events;

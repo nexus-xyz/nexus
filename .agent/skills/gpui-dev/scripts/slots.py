@@ -1,6 +1,6 @@
 """The installed dev builds: one folder per build under DATA/builds, and DATA/current, a symlink to the one the
 launcher opens. A running window or background service keeps its own folder, so a folder in use is never removed.
-On Linux a folder holds the binary beside CEF; on macOS it holds `Nexus.app`."""
+On Linux a folder holds the binary beside CEF or Electron; on macOS it holds `Nexus.app`."""
 import filecmp
 import os
 import plistlib
@@ -126,20 +126,23 @@ def rollback():
     return now, older[-1]
 
 
-def launcher_entry():
+def launcher_entry(kind="gpui"):
+    """The GPUI app takes a window identity of its own from NEXUS_DESKTOP_APP_ID. The Electron app has none to set."""
     exe = os.path.join(CURRENT, BINARY)
-    return "\n".join([
+    gpui = kind == "gpui"
+    lines = [
         "[Desktop Entry]",
         "Type=Application",
         "Name=Nexus (dev)",
         "Comment=Nexus built from main and your includes (.agent/skills/gpui-dev)",
-        f"Exec=env NEXUS_DESKTOP_APP_ID={APP_ID} \"{exe}\" %u",
+        f"Exec=env NEXUS_DESKTOP_APP_ID={APP_ID} \"{exe}\" %u" if gpui else f"Exec=\"{exe}\" %u",
         f"Icon={os.path.join(CURRENT, BINARY + '.png')}",
         "Terminal=false",
         "Categories=Development;",
-        f"StartupWMClass={APP_ID}",
-        "",
-    ])
+    ]
+    if gpui:
+        lines.append(f"StartupWMClass={APP_ID}")
+    return "\n".join(lines + [""])
 
 
 def mac_launcher_script():
@@ -163,14 +166,14 @@ def mac_launcher_plist():
     }
 
 
-def write_launcher(repo):
+def write_launcher(repo, kind="gpui"):
     if MAC:
         return write_mac_launcher(repo)
     apps = os.path.join(os.path.dirname(DATA), "applications")
     os.makedirs(apps, exist_ok=True)
     path = os.path.join(apps, f"{APP_ID}.desktop")
     with open(path, "w") as f:
-        f.write(launcher_entry())
+        f.write(launcher_entry(kind))
     return path
 
 

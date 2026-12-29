@@ -6,6 +6,7 @@ import { useAccess } from '@/models/access'
 import { notify } from '@/models/notices'
 import { call } from '@/services/platform'
 import { Button, SearchField, Select, Sheet } from '@/ui'
+import { ServiceGlyph } from '@/ui/ServiceMark'
 import type { AuditEvent } from '@shared/rest/audit'
 import { AREAS, changes, kindText, RANGES, SCOPES, SESSIONS_AREA, surfaceText, targetName, eventText } from './auditText'
 import { when } from './format'
@@ -96,7 +97,7 @@ function Event({ event }: { event: AuditEvent }) {
   const who = `${event.actor}${event.actorKind ? ` (${kindText(event.actorKind)})` : ''}`
   return (
     <>
-      <Row label={eventText(event.action)} hint={[when(event.at), who, targetName(event), surfaceText(event.surface)].filter(Boolean).join(' · ')} open={() => setOpen(true)} />
+      <Row label={event.action.startsWith('github.') ? <span className="flex items-center gap-2"><ServiceGlyph id="github" name="GitHub" size="size-4" />{eventText(event.action)}</span> : eventText(event.action)} hint={[when(event.at), who, targetName(event), surfaceText(event.surface)].filter(Boolean).join(' · ')} open={() => setOpen(true)} />
       <Sheet open={open} onOpenChange={setOpen} title={eventText(event.action)} description={[when(event.at), who].join(' · ')}>
         <Section title="What changed">
           <Table

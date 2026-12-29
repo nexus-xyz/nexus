@@ -2,6 +2,7 @@ import type { AgentStatus, PlanLimit } from '@shared/nexus-kit/protocol/types'
 import type { PlanApproval } from '@shared/contract'
 import type { AgentAccess } from '@shared/rest/agents'
 import { agentName } from '@/lib/format'
+import { hasKey, throughNexus } from '@/lib/payers'
 import { connected } from './goesOn'
 
 // Who can pay for a model, as the picker's rail lists them: Nexus first, then each plan account the person connected.
@@ -22,6 +23,10 @@ export interface Account {
   /** New sessions start on it. */
   starts?: boolean
   limits: readonly PlanLimit[]
+  /** The organization's own key, for a session whose plan pays again later. */
+  ownKey?: true
+  /** It pays for this session only until a time, which `about` says. */
+  ends?: true
   /** Why nothing can be picked on it. */
   why?: string
 }
@@ -75,6 +80,8 @@ interface From {
 
 /** Whether Nexus, or the plan, can pay for `agent` in this place: as the server says, else as Gateway does. */
 function pays({ runs, access, signedIn, here }: From, agent: string, route: 'gateway' | 'subscription'): boolean {
+  // A server lists Nexus for each agent, also where the organization has no key to run it on.
+  if (route === 'gateway' && hasKey(access, agent) === false) return false
   const providers = runs.find((one) => one.agent === agent)?.providers
   if (providers?.length) return providers.includes(route === 'gateway' ? NEXUS : planProvider(agent))
   // Gateway tells of plans on the person's own computer.
@@ -90,7 +97,7 @@ export const agentsOn = (from: From, account: Account): string[] => (account.age
 
 export function accountsOf(from: From): Account[] {
   const { runs, statuses, access, budget, org, signedIn, here, cloud } = from
-  const nexus: Account = { key: NEXUS, name: 'Nexus', about: signedIn ? budget : 'Needs an account', limits: [], why: signedIn ? undefined : 'Sign up to use Nexus credits.' }
+  const nexus: Account = { key: NEXUS, name: 'Nexus', about: signedIn ? budget : 'Needs an account', limits: [], why: signedIn ? undefined : 'Sign up to run agents on a provider key.' }
   const plans = [...runs].sort(byName).flatMap(({ agent }): Account[] => {
     const logins = here ? [] : (cloud?.logins.filter((one) => one.agent === agent) ?? [])
     if (logins.length) {
@@ -166,11 +173,11 @@ export function keyOf(accounts: readonly Account[], agent: string | null | undef
 }
 
 /** Why an open session cannot go to `runs` on `to`. `moves`: its agent can change accounts then, as the server says.
- *  `refuses`: the rule for another agent. */
-export function staysOn(session: { agent: string; current: string; moves: boolean }, to: Account, runs: string, nameOf: (agent: string) => string, refuses?: (agent: string) => string | undefined): string | undefined {
+ *  `ownKey`: it can go between its plan and the organization's key. `refuses`: the rule for another agent. */
+export function staysOn(session: { agent: string; current: string; moves: boolean; ownKey?: boolean }, to: Account, runs: string, nameOf: (agent: string) => string, refuses?: (agent: string) => string | undefined): string | undefined {
   if (runs !== session.agent) return refuses?.(runs)
-  if (to.key === session.current) return undefined
-  if (session.current === NEXUS) return 'This session runs on Nexus credits. Start a new one to use this plan.'
-  if (!to.agent) return 'This session runs on your plan. Start a new one to use Nexus credits.'
+  if (to.key === session.current || session.ownKey) return undefined
+  if (session.current === NEXUS) return `This session runs on ${throughNexus(session.agent)}. Start a new one to use this plan.`
+  if (!to.agent) return `This session runs on your plan. Start a new one to use ${throughNexus(session.agent)}.`
   return session.moves ? undefined : `${nameOf(runs)} keeps one account for the whole session. Start a new one to use this account.`
 }

@@ -8,9 +8,14 @@ import type { Platform } from './types'
 
 let current: Platform | undefined
 
+let started = () => {}
+/** For what asks a server while the features register, which is before the start. */
+export const platformStarted = new Promise<void>((resolve) => (started = resolve))
+
 export async function startPlatform(): Promise<void> {
   // The browser's never loads in the app.
   current = window.nexus ? electronPlatform() : (await import('./browser')).browserPlatform()
+  started()
 }
 
 export function platform(): Platform {

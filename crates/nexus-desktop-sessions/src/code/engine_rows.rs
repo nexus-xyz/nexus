@@ -63,6 +63,7 @@ fn limited(limited: &Limited) -> LimitStop {
     LimitStop {
         resets_at: limited.resets_at.as_ref().map(ms),
         scheduled: limited.scheduled,
+        credits: limited.credits,
     }
 }
 

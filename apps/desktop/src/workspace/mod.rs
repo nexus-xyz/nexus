@@ -1107,7 +1107,7 @@ impl Workspace {
         let usage_prompt = usage_prompt::UsagePrompt::mount(cx);
         let outside_prompt = outside_prompt::OutsidePrompt::mount(cx);
         let restart_prompt = restart_prompt::RestartPrompt::mount(&mut subscriptions, window, cx);
-        let remote_control_prompt = remote_control_prompt::RemoteControlPrompt::mount(&mut subscriptions, window, cx);
+        let remote_control_prompt = cx.new(|_| remote_control_prompt::RemoteControlPrompt::default());
         let this = cx.entity().downgrade();
         subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
             nexus_desktop_core::signals::input(&usage::window_key(window));
@@ -1493,6 +1493,7 @@ impl Workspace {
         };
         workspace.side.side_chat_arc = Some(cx.new(|_| side_chat_status::TurningMark));
         if !panel {
+            side_chat::install_pdf_follow(window, cx);
             sidebar_schedules::watch(cx);
         }
         if remembered_local
@@ -1680,11 +1681,10 @@ impl Workspace {
                 if !self.panel {
                     self.take_crash(window, cx);
                     let projects = self.runner.as_ref().map(|runner| runner.projects());
-                    let signed_in_at = crate::paths::signed_in_at(self.gateway.url());
                     let prompt = &self.prompts.remote_control_prompt;
-                    prompt.update(cx, |prompt, cx| prompt.ask(projects.clone(), signed_in_at, cx));
+                    prompt.update(cx, |prompt, cx| prompt.ask(projects.clone(), cx));
                     let asks = &self.prompts.control_ask_prompt;
-                    asks.update(cx, |prompt, cx| prompt.watch(projects, signed_in_at, cx));
+                    asks.update(cx, |prompt, cx| prompt.watch(projects, cx));
                 }
                 if let Some(account) = self.account_gateway() {
                     account.list_sessions();
@@ -3506,6 +3506,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_new_terminal))
             .on_action(cx.listener(Self::on_toggle_maximize_workbench))
             .on_action(cx.listener(Self::on_toggle_focus_reading))
+            .on_action(cx.listener(side_chat::on_ask_pdf_agent))
             .on_action(cx.listener(Self::on_toggle_page_full_view))
             .on_action(cx.listener(Self::on_toggle_page_comment_mode))
             .on_action(cx.listener(Self::on_side_tool_1))

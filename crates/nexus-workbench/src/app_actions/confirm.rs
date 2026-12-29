@@ -10,7 +10,7 @@
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use super::{Action, Owned, acp_setup, run_store, store};
+use super::{Action, Owned, Runs, acp_setup, args_object, run_store, store};
 use crate::Workbench;
 use crate::event::WbEvent;
 use crate::linked::{OrchCode, OrchError};
@@ -287,15 +287,24 @@ impl Workbench {
             self.tell_agent(thread_id, request, &json!({"status": "refused", "error": refusal}));
             return Ok(json!({"status": "declined"}));
         }
-        let outcome = match operation {
-            Operation::Store(args) => run_store(self, &Owned::new(self), action, &args),
-            Operation::Revoke(revocation) => revocation.apply(self, thread_id),
+        let outcome = match (operation, action.runs) {
+            // A window action goes to the window that shows the session that asked.
+            (Operation::Store(args), Runs::Window(run)) => args_object(&args)
+                .and_then(|args| super::window::run_window(self, &Owned::new(self), thread_id, run, &args)),
+            (Operation::Store(args), _) => run_store(self, &Owned::new(self), action, &args),
+            (Operation::Revoke(revocation), _) => revocation.apply(self, thread_id),
         };
         match outcome {
             Ok(outcome) => {
                 let title = self.record(thread_id).map(|r| r.summary.title).unwrap_or_default();
-                self.tell_app_action(thread_id, &title, action, &outcome.result, None, None);
-                let done = json!({"status": "done", "result": outcome.result});
+                // A window change keeps its undo, as one that needs no card does.
+                let undo = (matches!(action.runs, Runs::Window(_)) && !outcome.undo.is_empty())
+                    .then(|| self.keep_app_undo(thread_id, action.id, &outcome.result, outcome.undo));
+                self.tell_app_action(thread_id, &title, action, &outcome.result, undo.clone(), None);
+                let mut done = json!({"status": "done", "result": outcome.result});
+                if let Some(token) = undo {
+                    done["undo"] = json!(token);
+                }
                 self.tell_agent(thread_id, request, &done);
                 Ok(done)
             }

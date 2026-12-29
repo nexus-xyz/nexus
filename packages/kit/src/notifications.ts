@@ -5,7 +5,13 @@
  * `createArtifactsClient`; the parsers here check each answer at that boundary.
  */
 
-export const NOTIFICATION_GROUPS = ["my_sessions", "usage_and_billing", "requests_and_approvals", "automations_and_integrations", "account_and_security"] as const;
+export const NOTIFICATION_GROUPS = ["my_sessions", "usage_and_billing", "requests_and_approvals", "automations_and_integrations", "bots", "account_and_security"] as const;
+/**
+ * The header that asks Gateway for the groups an older client does not know (`bots`). Without it, Gateway lists bot
+ * notices under `automations_and_integrations` and has no `bots` settings. The kit sends it on every notifications call.
+ */
+export const NOTIFICATION_GROUPS_HEADER = "x-nexus-notification-groups";
+export const NOTIFICATION_GROUPS_OPT_IN = "bots";
 export type NotificationGroup = (typeof NOTIFICATION_GROUPS)[number];
 
 export interface NotificationSubject {
@@ -19,7 +25,9 @@ export interface NotificationSubject {
  * App installation that lost repositories, a closed month's usage report (`YYYY-MM`), a spend limit change's audit
  * action, a referral by a hash of the referred person's id, a state of the organization's money, or a member's question
  * to the owners about a billing block, or a Policy approval record that waits on the person,
- * or a cloud session whose state moved at its event `seq`, or a member's request to allow a connector. */
+ * or a cloud session whose state moved at its event `seq`, or a member's request to allow a connector, or a notice
+ * about one of the person's bots (`notice`: `quota_reached`, `loop_stopped`, `spend_cap_reached`, `idle`,
+ * `run_failed`; `runId` when a run caused it). */
 export type NotificationSource =
   | { type: "app_hosting"; appId: string; notice: "half" | "near" | "reached" | "payment_due" }
   | { type: "spend"; spendId: string }
@@ -40,7 +48,8 @@ export type NotificationSource =
   | { type: "owner_ask"; userId: string; block: BillingBlock }
   | { type: "approval"; approvalId: string }
   | { type: "session"; machineId: string; threadId: string; seq: number }
-  | { type: "connector_request"; requestId: string };
+  | { type: "connector_request"; requestId: string }
+  | { type: "bot"; botId: string; notice: string; runId?: string };
 
 /** A state of the organization's money that its owners hear of (`billing_state` sources). */
 export const BILLING_STATES = ["usage_limit_reached", "credits_low", "credits_out", "free_start_near", "free_start_used", "free_start_expiring", "free_start_expired", "auto_topup_off", "usage_limit_near", "pricing_change", "contract_invoice_due", "card_expiring", "plan_ai_near", "plan_ai_used", "plan_cloud_near", "plan_cloud_used"] as const;
@@ -120,6 +129,11 @@ type Json = Record<string, unknown>;
 const isObject = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
 const isString = (value: unknown): value is string => typeof value === "string";
 const isGroup = (value: unknown): value is NotificationGroup => NOTIFICATION_GROUPS.includes(value as NotificationGroup);
+/**
+ * An entry of a group this client does not know yet, such as one a newer Gateway adds. Its list leaves it out, so the
+ * rest of the answer still reads. An entry with no group, or a group that is not text, is still malformed.
+ */
+const newerGroup = (value: unknown): boolean => isObject(value) && isString(value.group) && !isGroup(value.group);
 const SUBJECTS: readonly string[] = ["organization", "team", "user", "artifact"];
 
 function source(value: unknown): NotificationSource | undefined {
@@ -151,6 +165,9 @@ function source(value: unknown): NotificationSource | undefined {
   }
   if (value.type === "approval" && isString(value.approvalId)) return { type: "approval", approvalId: value.approvalId };
   if (value.type === "connector_request" && isString(value.requestId)) return { type: "connector_request", requestId: value.requestId };
+  if (value.type === "bot" && isString(value.botId) && isString(value.notice)) {
+    return { type: "bot", botId: value.botId, notice: value.notice, ...(isString(value.runId) ? { runId: value.runId } : {}) };
+  }
   if (value.type === "session" && isString(value.machineId) && isString(value.threadId) && Number.isSafeInteger(value.seq)) {
     return { type: "session", machineId: value.machineId, threadId: value.threadId, seq: value.seq as number };
   }
@@ -187,12 +204,12 @@ export function parseNotificationItem(value: unknown): NotificationItem {
 
 export function parseNotificationPage(value: unknown): NotificationPage {
   if (!isObject(value) || !Array.isArray(value.items)) throw new MalformedNotification("the page has no items");
-  return { items: value.items.map(parseNotificationItem), ...(isString(value.nextCursor) ? { nextCursor: value.nextCursor } : {}) };
+  return { items: value.items.filter((item) => !newerGroup(item)).map(parseNotificationItem), ...(isString(value.nextCursor) ? { nextCursor: value.nextCursor } : {}) };
 }
 
 export function parseNotificationKinds(value: unknown): NotificationKind[] {
   if (!isObject(value) || !Array.isArray(value.kinds)) throw new MalformedNotification("the catalogue has no kinds");
-  return value.kinds.map((entry) => {
+  return value.kinds.filter((entry) => !newerGroup(entry)).map((entry) => {
     if (!isObject(entry) || !isString(entry.name) || !isGroup(entry.group) || !isString(entry.subjectText) || typeof entry.required !== "boolean") {
       throw new MalformedNotification("a kind lacks its name, group, text or required flag");
     }
@@ -232,7 +249,7 @@ const isChannel = (value: unknown): value is NotificationChannel => value === "i
 /** `GET` and `PUT /v1/notifications/settings`; throws `MalformedNotification` on a row it cannot read. */
 export function parseNotificationSettings(value: unknown): NotificationSetting[] {
   if (!isObject(value) || !Array.isArray(value.settings)) throw new MalformedNotification("the settings have no rows");
-  return value.settings.map((row) => {
+  return value.settings.filter((row) => !newerGroup(row)).map((row) => {
     if (!isObject(row) || !isGroup(row.group) || !isChannel(row.channel) || !isOnOff(row.setting) || !isOnOff(row.default) || typeof row.locked !== "boolean" || typeof row.required !== "boolean") {
       throw new MalformedNotification("a setting lacks its group, channel, setting, default or flags");
     }
@@ -272,16 +289,19 @@ export interface PhonePushSettings {
   available: { ios: boolean; android: boolean };
   needsYou: boolean | null;
   finished: boolean | null;
+  /** Push when one of the person's bots needs them, or Nexus paused or stopped it. Null while Gateway does not offer it. */
+  bots: boolean | null;
 }
 
 /** One change for `PUT /v1/notifications/phone-push`. A switch left out keeps its value. */
 export interface PhonePushChange {
   needsYou?: boolean;
   finished?: boolean;
+  bots?: boolean;
 }
 
 /** What an older Gateway, without phone push, means: no platform can get it. */
-export const NO_PHONE_PUSH: PhonePushSettings = { available: { ios: false, android: false }, needsYou: null, finished: null };
+export const NO_PHONE_PUSH: PhonePushSettings = { available: { ios: false, android: false }, needsYou: null, finished: null, bots: null };
 
 /** Never throws: an answer it cannot read is no phone push, so the phone never asks for a permission it cannot use. */
 export function parsePhonePushSettings(value: unknown): PhonePushSettings {
@@ -292,6 +312,7 @@ export function parsePhonePushSettings(value: unknown): PhonePushSettings {
     available: { ios: available.ios === true, android: available.android === true },
     needsYou: flag(value.needsYou),
     finished: flag(value.finished),
+    bots: flag(value.bots),
   };
 }
 

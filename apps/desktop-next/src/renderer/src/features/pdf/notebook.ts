@@ -7,11 +7,13 @@ import { DocText, type Located } from './read/anchor'
 import { cardPlace } from './read/cardPlace'
 import { LEAST_STEP, REACH, Stroke, touches } from './read/ink'
 import type { Box } from './read/glyphs'
-import { idOf, keyOf } from './read/key'
+import { cachedMarks, saveMarks } from './cache'
+import { idOf } from './read/key'
 import { inPageOrder, pointOf } from './read/notesList'
 import { glyphsUnder, type OtherMark, sameNote } from './read/marks'
-import { glyphsIn } from './read/pageIndex'
-import { lineBoxes, type Mark } from './read/text'
+import { foldedRange, foldedStart, glyphsIn } from './read/pageIndex'
+import { spanBoxes } from './read/blocks'
+import type { Mark } from './read/text'
 
 // The notes of an open PDF: highlights, cards on the pages and off them, drawings. A passage is kept by its words, and
 // found again when the file opens; one that is found nowhere keeps its words in the list. The rules are the GPUI app's
@@ -90,7 +92,8 @@ export class Notebook {
   private async open() {
     // The pages come first.
     await new Promise((done) => setTimeout(done, 200))
-    const key = await keyOf(this.bytes)
+    if (this.gone) return
+    const key = await this.book.key
     if (this.gone) return
     this.of = { key, id: idOf(this.bytes), file: this.file }
     const { notes, carried } = await call('app.pdf.notes', this.of).catch(() => ({ notes: [], carried: false }))
@@ -153,7 +156,7 @@ export class Notebook {
   linesOn(id: string, page: number): Box[] {
     const part = this.state.places.get(id)?.find((one) => one.page === page)
     const text = part && this.book.held(page)
-    return text ? lineBoxes(text.glyphs, part.first, part.last) : []
+    return text ? spanBoxes(text.glyphs, this.book.blocksOf(text), part.first, part.last) : []
   }
   /** Where it is now: a passage may have moved since it was marked. */
   placeOf(note: Note): { page: number; x: number; y: number } | undefined {
@@ -283,7 +286,9 @@ export class Notebook {
     for (let page = Math.max(from.page, 1); page <= Math.min(to.page + 2, book.state.pages); page++) if (!book.leaf(page)) await book.text(page)
     const last = await book.text(to.page + 1)
     const [start, end] = [book.index[from.page]!, book.index[to.page]!]
-    let [a, b] = [start.starts[from.glyph] ?? start.folded.length, end.starts[Math.min(to.glyph, last.glyphs.length - 1) + 1] ?? end.folded.length]
+    // In reading order: from where the first letter starts to where the last ends (the two may be drawn the other way round).
+    let [a, b] = from.page === to.page ? foldedRange(start, from.glyph, to.glyph) : [foldedStart(start, from.glyph), foldedRange(end, to.glyph, to.glyph)[1]]
+    if (to.glyph >= last.glyphs.length) b = end.folded.length
     while (start.folded[a] === ' ') a++
     while (b > 0 && end.folded[b - 1] === ' ') b--
     const text = new DocText(Array.from({ length: to.page - from.page + 3 }, (_, n) => book.leaf(from.page + n)), from.page)
@@ -292,7 +297,7 @@ export class Notebook {
     const parts = located && this.parts(text, located)
     const page = parts?.[0] && (await book.text(parts[0].page))
     if (!anchor || !page || !parts?.[0]) return
-    const lines = lineBoxes(page.glyphs, parts[0].first, parts[0].last)
+    const lines = spanBoxes(page.glyphs, book.blocksOf(page), parts[0].first, parts[0].last)
     const first = lines[0]!
     return { anchor, at: { page: parts[0].page, x: first[0], y: first[1] }, text: words, parts }
   }
@@ -426,24 +431,42 @@ export class Notebook {
 
   /** Those that are no notes yet are offered once. The ones that are notes are no longer drawn as they are in the file. */
   private async lookForOthers() {
-    const { book } = this
-    const marks = await book.marks()
-    if (!marks.length || this.gone || !this.of) return
-    const { imported, notNow } = await call('app.pdf.imports', { key: this.of.key }).catch(() => ({ imported: [] as string[], notNow: false }))
+    if (!this.of || this.gone) return
+    const { key } = this.of
+    const cached = await cachedMarks(key)
+    if (cached?.length) await this.book.opened
     if (this.gone) return
-    this.imported = new Set(imported)
-    this.others = marks
-    this.hideOthers()
-    const fresh = marks.filter((mark) => !this.imported.has(mark.id) && !this.isNote(mark))
-    if (!notNow && fresh.length) this.set({ offered: fresh })
+    const seen = new Set<string>()
+    for await (const marks of cached ? [cached] : this.book.marks()) {
+      if (this.gone || !this.of) return
+      if (!marks.length) continue
+      if (!seen.size) {
+        const { imported, notNow } = await call('app.pdf.imports', { key: this.of.key }).catch(() => ({ imported: [] as string[], notNow: false }))
+        if (this.gone) return
+        this.imported = new Set(imported)
+        this.notNow = notNow
+      }
+      const fresh: OtherMark[] = []
+      for (const mark of marks) {
+        if (seen.has(mark.id)) continue
+        seen.add(mark.id)
+        this.others.push(mark)
+        if (!this.imported.has(mark.id) && !this.isNote(mark)) fresh.push(mark)
+      }
+      this.hideOthers()
+      if (!this.notNow && fresh.length) this.set({ offered: [...(this.state.offered ?? []), ...fresh] })
+    }
+    if (!cached && !this.gone) void saveMarks(key, this.others)
   }
+  private notNow = false
   private imported = new Set<string>()
-  private others: readonly OtherMark[] = []
+  private others: OtherMark[] = []
   private isNote = (mark: OtherMark) => this.state.notes.some((note) => note.id === mark.id || sameNote(note, mark))
   private hideOthers() {
     this.book.hide(this.others.filter((mark) => this.imported.has(mark.id) || this.isNote(mark)).map(({ ref }) => ref))
   }
   private keepImports(notNow: boolean) {
+    this.notNow = notNow
     if (this.of) void call('app.pdf.keepImports', { key: this.of.key, imported: [...this.imported], notNow }).catch(() => {})
   }
   /** An import that is taken back is offered again, now or the next time. */
@@ -454,7 +477,8 @@ export class Notebook {
     if (!back.length && !again.length) return
     for (const { id } of back) this.imported.delete(id)
     for (const { id } of again) this.imported.add(id)
-    this.set({ offered: back.length ? back : undefined })
+    const offered = [...(this.state.offered ?? []).filter((mark) => !this.imported.has(mark.id)), ...back]
+    this.set({ offered: offered.length ? offered : undefined })
     this.hideOthers()
     this.keepImports(false)
   }
@@ -464,10 +488,10 @@ export class Notebook {
   }
   /** All in one step. Answers how many had nothing to hold on to, such as a highlight on a scan. */
   async importMarks(): Promise<number> {
-    const { offered = [], notes } = this.state
+    const { offered = [] } = this.state
     this.set({ offered: undefined })
     const made: Note[] = []
-    const places = new Map(this.state.places)
+    const places = new Map<string, readonly Part[]>()
     for (const mark of offered) {
       const about = { id: mark.id, hue: mark.hue, created: mark.created ?? now(), edited: mark.edited ?? now() }
       const words = { ...newCard(), text: mark.words }
@@ -485,16 +509,17 @@ export class Notebook {
         if (!found) continue
         const { parts, ...passage } = found
         places.set(mark.id, parts)
-        const lines = lineBoxes(page.glyphs, ...span)
+        const lines = spanBoxes(page.glyphs, this.book.blocksOf(page), ...span)
         made.push({ ...about, kind: { kind: 'passage', ...passage }, card: mark.words ? { ...words, offset: [0, lines.at(-1)![3] - lines[0]![1] + 6] } : null })
       }
     }
     const kept = made.flatMap((note) => noteOf(note) ?? [])
-    this.set({ places })
+    // Another batch can finish while a highlight waits for its text.
+    if (places.size) this.set({ places: new Map([...this.state.places, ...places]) })
     this.imported = new Set([...this.imported, ...kept.map(({ id }) => id)])
-    this.change(bounded([...notes, ...kept]))
+    this.change(bounded([...this.state.notes, ...kept]))
     this.hideOthers()
-    this.keepImports(false)
+    this.keepImports(this.notNow)
     return offered.length - kept.length
   }
 

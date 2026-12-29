@@ -44,10 +44,12 @@ const WHOAMI_TIMEOUT: Duration = Duration::from_secs(10);
 /// The stable `--json` code of a refusal that means the Gateway does not serve this yet.
 pub const UNAVAILABLE_CODE: &str = "bots_unavailable";
 
-const CREATE_USAGE: &str = "Usage: nexus bots create --name <name> --job <text> [--agent <agent>] [--owner person|company] [--model <model>] [--runs-on cloud|byoc] [--runner <id>] [--projects a,b] [--skills a,b] [--connectors a,b] [--private] [--trust <level>] [--runs-per-hour <n>] [--max-workers <n>] --yes";
-const EDIT_USAGE: &str = "Usage: nexus bots edit <id> [--name <name>] [--job <text>] [--model <model>|none] [--projects a,b] [--skills a,b] [--connectors a,b] [--private|--audience projects] [--trust <level>] [--runs-per-hour <n>] [--max-workers <n>]";
+const CREATE_USAGE: &str = "Usage: nexus bots create --name <name> --job <text> [--agent <agent>] [--owner person|company] [--model <model>] [--runs-on cloud|byoc] [--runner <id>] [--pays plan|credits|api_key] [--projects a,b] [--skills a,b] [--connectors a,b] [--private] [--trust <level>] [--runs-per-hour <n>] [--max-workers <n>] --yes";
+const EDIT_USAGE: &str = "Usage: nexus bots edit <id> [--name <name>] [--job <text>] [--model <model>|none] [--pays plan|credits|api_key] [--projects a,b] [--skills a,b] [--connectors a,b] [--private|--audience projects] [--trust <level>] [--runs-per-hour <n>] [--max-workers <n>]";
 const POLICY_USAGE: &str = "Usage: nexus policy bots [show] [--team <slug>] | bots set [--enabled on|off] [--trust-cap <level>] [--cross-owner-messaging on|off] [--team <slug>]";
 const TRUST_LEVELS: [&str; 4] = ["never", "ask_first", "replies", "trusted"];
+/// Who can pay for a bot's runs, by the Gateway's own names.
+const PAYS: [&str; 3] = ["plan", "credits", "api_key"];
 
 /// `nexus bots`'s subcommands, for its help.
 pub const BOT_COMMANDS: &[(&str, &str)] = &[
@@ -60,11 +62,11 @@ pub const BOT_COMMANDS: &[(&str, &str)] = &[
         "A bot: its job, owner, agent, projects, trust, limits and state",
     ),
     (
-        "create --name <name> --job <text> [--agent <agent>] … --yes",
+        "create --name <name> --job <text> [--agent <agent>] [--pays <payer>] … --yes",
         "Create a bot; without --yes it says what it would create and creates nothing",
     ),
     (
-        "edit <id> [--name …] [--job …] [--trust …] …",
+        "edit <id> [--name …] [--job …] [--pays …] …",
         "Change a bot; Nexus can't be renamed",
     ),
     (
@@ -208,6 +210,17 @@ fn bot_call(result: Result<Value>, id: Option<&str>, what: &str, cmd: &Cmd) -> R
             "Nexus can't be deleted or renamed.",
             "You can pause it: nexus bots pause <id>.",
         )
+        .into());
+    }
+    // A plan can't pay for this agent in the cloud. Nothing pays in its place until the person names it.
+    if let Error::Core(core) = &error
+        && core.code.as_deref() == Some("plan_agent_unsupported")
+    {
+        return Err(CliError::hint(
+            &core.message,
+            "Say who pays: --pays credits (Nexus credits) or --pays api_key (your organization's API key).",
+        )
+        .with_code("plan_agent_unsupported")
         .into());
     }
     asked(Err(error))
@@ -379,6 +392,16 @@ fn shared_fields(cmd: &Cmd, body: &mut Value) -> Result<()> {
     if let Some(trust) = trust_flag(cmd, "trust")? {
         body["trust"] = json!(trust);
     }
+    match cmd.args.flag("pays") {
+        None => {}
+        Some(payer) if PAYS.contains(&payer) => body["pays"] = json!(payer),
+        Some(payer) => {
+            return usage(
+                format!("--pays is one of {}, not {}.", PAYS.join(", "), json!(payer)),
+                None,
+            );
+        }
+    }
     Ok(())
 }
 
@@ -431,13 +454,19 @@ fn create(cmd: &Cmd) -> Result<i32> {
     // The person confirms before a bot exists: bots are permanent and each one costs cloud time.
     if !cmd.has("yes") {
         let whose = if owner == "company" {
-            "a company bot, on the company's budget"
+            "a company bot"
         } else {
-            "your personal bot, on your plan"
+            "your personal bot"
+        };
+        let payer = match s(&body, "pays") {
+            Some("credits") => "Nexus credits",
+            Some("api_key") => "your organization's API key",
+            None if owner == "company" => "the company's budget",
+            _ => "your plan",
         };
         return usage(
             format!(
-                "This creates {}: {whose}, running {agent} on {runs_on}. Its job: {job}",
+                "This creates {}: {whose}, on {payer}, running {agent} on {runs_on}. Its job: {job}",
                 json!(name)
             ),
             Some("Bots stay until deleted and each run costs cloud time. Run it again with --yes to create it."),

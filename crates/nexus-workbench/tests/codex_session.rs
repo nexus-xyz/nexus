@@ -16,6 +16,7 @@ use nexus_workbench::store::Store;
 use nexus_workbench::{Config, Emit, Host, Launch, LaunchRequest, NewThread, ProcessEnd, Workbench};
 
 mod early_stop;
+mod late_answer;
 
 #[derive(Default)]
 struct TestHost {
@@ -1197,6 +1198,12 @@ async fn generates_a_codex_title_and_keeps_read_receipts_and_responses_clean() {
     )
     .await;
     let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 1).await;
+    for _ in 0..400 {
+        if thread(&s.workbench, &id).title == "Preserve unsent prompt drafts" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     assert_eq!(thread(&s.workbench, &id).title, "Preserve unsent prompt drafts");
     assert!(events.iter().any(|event| matches!(event.event, WbEvent::Read { .. })));
     let replies: Vec<_> = events

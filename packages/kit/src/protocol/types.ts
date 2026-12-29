@@ -699,7 +699,13 @@ export type ConfigureSessionArgs = {
    * This field and the ones below are only for a server with the `sessionLifecycle` feature.
    */
   expectedAgent?: string | null;
-  /** Who pays for the new `agent`, such as `subscription` or `nexus`. Without it, the same as before. */
+  /**
+   * Who pays for the new `agent`, such as `subscription` or `nexus`. Without it, the same as before. Without `agent`, and
+   * only for a server with the `ownKey` feature: who pays for this session from now on. `nexus` is the
+   * organization's own key, for a session on the person's plan, until the plan resets. `planCredits` is the credits
+   * that the person bought from the plan's maker, until then too. `nexusAgent` lets Nexus's own agent go on with a
+   * session that waits for its plan, on Nexus credits, until then (the `nexusGoesOn` feature). `subscription` is back to the plan alone.
+   */
   via?: string | null;
   /** The plan account that pays from the next turn on. Empty: the agent's own sign-in. */
   account?: string | null;
@@ -937,7 +943,7 @@ export type ExportNotesArgs = {
   idempotencyKey: string;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "cloudProjects" | "cloudClones" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "commitFiles" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "agentInstalls" | "planAccount" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "keepSignIn" | "freshStore" | "fixedGateway" | "ownWorktrees" | "queueHeldBy" | "signOutStopsAgents" | "engineUpdate" | "sessionsByPerson" | "schedulesByPerson" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "projectFiles" | "cloudProjects" | "cloudClones" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "commitFiles" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "agentInstalls" | "planAccount" | "planAttachments" | "ownKey" | "nexusGoesOn" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "keepSignIn" | "freshStore" | "fixedGateway" | "ownWorktrees" | "queueHeldBy" | "signOutStopsAgents" | "engineUpdate" | "sessionsByPerson" | "schedulesByPerson" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -1291,6 +1297,11 @@ export type Limited = {
   resetsAt?: Time | null;
   /** The session goes on by itself at `resetsAt`. `updateSession` changes it with `continueAtReset`. */
   scheduled: boolean;
+  /**
+   * The plan's maker would take the next call from the person's paid credits. So messages wait for the reset, until
+   * the person picks the credits: `configureSession` with `via` `planCredits`.
+   */
+  credits?: boolean;
 };
 
 /** The limits and timings the server applies to this connection. Each server picks its own values. */
@@ -2096,6 +2107,21 @@ export type ProjectCommands = {
   commands: ProjectCommand[];
 };
 
+/** One file of the project. */
+export type ProjectFileMatch = {
+  /** Relative to the project's folder: where a session on this computer finds the file. */
+  path: string;
+  /**
+   * Where a cloud session of the organization's project finds the file: its repository's folder, as the cloud
+   * machine names it, then the path in the repository. Only with `repositories`.
+   */
+  cloudPath?: string | null;
+  /** Git tracks the file, so a fresh clone of its repository has it. */
+  tracked?: boolean;
+  /** Git ignores the file. */
+  ignored?: boolean;
+};
+
 export type ProjectMemory = "shared" | "repository" | "off" | (string & {});
 
 /** A project as the engine keeps it, with no space around the name and the script. */
@@ -2746,6 +2772,33 @@ export type SchedulesChanged = {
 
 export type SearchBy = "name" | "text" | (string & {});
 
+export type SearchProjectFilesAnswer = {
+  /** By `path`. */
+  matches: ProjectFileMatch[];
+  /** The cursor of the next page. Absent on the last page. */
+  next?: string | null;
+};
+
+export type SearchProjectFilesArgs = {
+  /** The project's id on the engine's computer. */
+  project: string;
+  /** Plain text. It matches in any letter case. */
+  query: string;
+  /** Only `name`: files whose path holds the query. */
+  by: SearchBy;
+  /**
+   * The organization's project's repositories, as GitHub's `owner/name`, in the project's order. Given: only the
+   * files in the project folder's clones of these repositories match, and each match has its `cloudPath`. A
+   * clone is a folder right inside the project's folder whose `origin` is the repository, or the project's folder
+   * itself.
+   */
+  repositories?: string[];
+  /** The `next` of the page before. */
+  cursor?: string | null;
+  /** At most `limits.searchMatches`. */
+  limit?: number | null;
+};
+
 export type SearchSessionFilesAnswer = {
   matches: FileMatch[];
   /** The cursor of the next page. Absent on the last page. */
@@ -2907,6 +2960,18 @@ export type SessionDetails = {
   provider: string;
   /** The person's other sign-in of the agent, when the session runs on one. Absent: the agent's own. */
   account?: string | null;
+  /**
+   * The person picked the organization's own key for this session, which started on their plan. The plan pays again from
+   * the first message after this time. Absent: `provider` is who pays until the person changes it.
+   */
+  planPaysFrom?: Time | null;
+  /**
+   * The person let Nexus's own agent go on with this session on credits. This agent goes on again at `planPaysFrom`,
+   * on the plan.
+   */
+  planAgent?: string | null;
+  /** The person picked the paid credits of their plan for this session. They pay past the plan's limit until this time. */
+  planCreditsUntil?: Time | null;
   /** What it cost so far, as the agent reports it. On the person's plan, an estimate at API prices. */
   costUsd: number;
   /** How full the agent's context is, and its size. */
@@ -4156,6 +4221,8 @@ export interface Operations {
 
   updateProject: { args: UpdateProjectArgs; answer: ProjectSettings };
 
+  searchProjectFiles: { args: SearchProjectFilesArgs; answer: SearchProjectFilesAnswer };
+
   removeProject: { args: RemoveProjectArgs; answer: Empty };
 
   ownSessionWorktrees: { args: OwnSessionWorktreesArgs; answer: OwnSessionWorktreesAnswer };
@@ -4551,6 +4618,17 @@ export const OPERATIONS = [
     ],
     "feature": "projectSettings",
     "idempotencyKey": true,
+    "pushes": []
+  },
+  {
+    "name": "searchProjectFiles",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "projectFiles",
+    "idempotencyKey": false,
     "pushes": []
   },
   {

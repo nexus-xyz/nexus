@@ -227,6 +227,37 @@ it("follows Gateway's stream: a history event reads the new events, and no poll 
   expect(core.cloudSession.mock.calls.length).toBe(sessionReads);
 });
 
+it("reads the history again after a failed read while the stream is open, with a longer wait each time", async () => {
+  const { core, add, announce } = gateway("running", { stream: "open" });
+  add(1, 3);
+  await render(core);
+  add(4, 4);
+  core.cloudHistoryEvents.mockRejectedValueOnce(new CoreError(502, "bad gateway")).mockRejectedValueOnce(new CoreError(502, "bad gateway"));
+  const reads = core.cloudHistoryEvents.mock.calls.length;
+  await announce("history", { sessionId: "cs_1", machineId: "cm_1", threadId: "t_1", lastSeq: 4 });
+  expect(shown.historyError).not.toBe("");
+  await wait(1_000);
+  expect(core.cloudHistoryEvents.mock.calls.length).toBe(reads + 2);
+  await wait(1_000);
+  expect(core.cloudHistoryEvents.mock.calls.length).toBe(reads + 2);
+  await wait(1_000);
+  expect(seqs()).toEqual([1, 2, 3, 4]);
+  expect(shown.historyError).toBe("");
+  await wait(60_000);
+  expect(core.cloudHistoryEvents.mock.calls.length).toBe(reads + 3);
+});
+
+it("does not read again a history that Gateway refuses", async () => {
+  const { core, add, announce } = gateway("running", { stream: "open" });
+  add(1, 3);
+  await render(core);
+  const reads = core.cloudHistoryEvents.mock.calls.length;
+  core.cloudHistoryEvents.mockRejectedValueOnce(new CoreError(404, "gone"));
+  await announce("history", { sessionId: "cs_1", machineId: "cm_1", threadId: "t_1", lastSeq: 4 });
+  await wait(60_000);
+  expect(core.cloudHistoryEvents.mock.calls.length).toBe(reads + 1);
+});
+
 it("replaces the session when the stream says it moved, and only reads at rest once it ended", async () => {
   const { core, add, announce } = gateway("running", { stream: "open" });
   add(1, 1);

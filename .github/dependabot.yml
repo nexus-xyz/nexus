@@ -1,6 +1,9 @@
-# Version updates, weekly and grouped, so a few PRs a week at most. Security updates are on in the repo settings and
-# are not limited by this file. Actions stay pinned by full SHA; Dependabot keeps the SHA and the version comment.
-# npm has four projects, each with its own lockfile. The root is not an npm workspace.
+# Version updates run weekly and in groups. Security updates are on in the repo settings. They ignore the schedule and
+# the PR limits here, and each project gets one group for them.
+# Dependabot does not rebase its PRs, because each rebase reruns the PR workflows. When a PR is about to merge and
+# needs a rebase, a maintainer comments `@dependabot rebase` on it.
+# Actions stay pinned by full SHA; Dependabot keeps the SHA and the version comment. npm has four projects, each with
+# its own lockfile. The root is not an npm workspace.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -9,10 +12,14 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 2
+    rebase-strategy: disabled
     commit-message:
       prefix: ci
     groups:
       actions:
+        patterns: ["*"]
+      actions-security:
+        applies-to: security-updates
         patterns: ["*"]
 
   # The Cargo workspace at the root (apps/desktop, apps/cli, crates/*). vendor/ is excluded from the workspace.
@@ -22,11 +29,15 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 3
+    rebase-strategy: disabled
     commit-message:
       prefix: chore(deps)
     groups:
       cargo-minor-patch:
         update-types: [minor, patch]
+      cargo-security:
+        applies-to: security-updates
+        patterns: ["*"]
 
   # The root package.json holds the test and typecheck tooling (vitest, typescript, noble). packages/kit has no
   # lockfile of its own: the root installs for it.
@@ -36,11 +47,15 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 3
+    rebase-strategy: disabled
     commit-message:
       prefix: chore(deps)
     groups:
       npm-minor-patch:
         update-types: [minor, patch]
+      npm-security:
+        applies-to: security-updates
+        patterns: ["*"]
 
   # The Electron desktop app. A major version of Electron changes what the engine and the page can count on: by hand.
   # So are TypeScript, and Node's types, which follow the Node in Electron.
@@ -50,6 +65,7 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 3
+    rebase-strategy: disabled
     commit-message:
       prefix: chore(deps)
     ignore:
@@ -62,7 +78,6 @@ updates:
     groups:
       desktop-next-minor-patch:
         update-types: [minor, patch]
-      # Security updates ignore the limit above, and would each be a pull request of their own.
       desktop-next-security:
         applies-to: security-updates
         patterns: ["*"]
@@ -75,6 +90,7 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 3
+    rebase-strategy: disabled
     commit-message:
       prefix: chore(deps)
     ignore:
@@ -95,6 +111,9 @@ updates:
     groups:
       mobile-minor-patch:
         update-types: [minor, patch]
+      mobile-security:
+        applies-to: security-updates
+        patterns: ["*"]
 
   # eas-cli for mobile-release.yml, pinned with its whole dependency tree.
   - package-ecosystem: npm
@@ -103,8 +122,12 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 1
+    rebase-strategy: disabled
     commit-message:
       prefix: ci
     groups:
       eas-cli:
+        patterns: ["*"]
+      eas-cli-security:
+        applies-to: security-updates
         patterns: ["*"]

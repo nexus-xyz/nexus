@@ -65,11 +65,14 @@ struct TestMachine {
     calls: std::sync::atomic::AtomicUsize,
     discoveries: std::sync::atomic::AtomicUsize,
     list_models: bool,
+    /// The `PATH` of git, when a test stands in for GitHub.
+    path: Mutex<Option<String>>,
 }
 
 impl Machine for TestMachine {
     fn tool_path(&self) -> String {
-        std::env::var("PATH").unwrap_or_default()
+        let path = self.path.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        path.unwrap_or_else(|| std::env::var("PATH").unwrap_or_default())
     }
 
     fn home(&self) -> Result<PathBuf, String> {
@@ -118,6 +121,7 @@ pub(super) fn api_for(workbench: Workbench, home: PathBuf) -> Api {
             calls: Default::default(),
             discoveries: Default::default(),
             list_models: false,
+            path: Default::default(),
         }),
     )
 }
@@ -149,6 +153,7 @@ fn setup_with_models(name: &str, list_models: bool) -> Setup {
         calls: Default::default(),
         discoveries: Default::default(),
         list_models,
+        path: Default::default(),
     });
     Setup {
         host,
@@ -2092,6 +2097,44 @@ async fn works_while_the_setup_runs(once: bool) {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// A host that takes over in the middle of the setup closes the session's row, and opens it again when the setup runs
+/// once more: the row does not say failed meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_shows_that_its_setup_runs_again_after_a_restart() {
+    let s = setup("cloud-setup-again");
+    let (project, file) = with_setup_behind(&s).await;
+    let thread = create_on(&s, &project, "Read the code", true).await;
+    let id = thread["id"].as_str().unwrap_or_default().to_string();
+    prompts_when(&s, 1).await;
+    let mut cut_off: Value = std::fs::read(&file)
+        .ok()
+        .and_then(|text| serde_json::from_slice(&text).ok())
+        .unwrap_or_default();
+    // With this the setup may run once more. The project has nothing to install, so that run ends well at once.
+    cut_off["began"] = json!([{ "commit": "0".repeat(40), "settings": "" }]);
+    s.api.workbench().shutdown().await;
+    std::fs::write(&file, cut_off.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    let store = Store::open(&s.root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
+    let config = Config {
+        scope: "gw|org".into(),
+        shell: nexus_workbench::process::Shell::sh(),
+        ..Config::default()
+    };
+    let workbench = Workbench::new(store, s.host.clone(), config).unwrap_or_else(|e| panic!("{e}"));
+    let api = Api::new(workbench, s.machine.clone());
+    let asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    api.begin_cloud_setup("acme/web".into(), Vec::new(), file, Arc::new(Withdrawn(asks)));
+    let rows = |events: &[Value]| {
+        let rows = events.iter().filter(|e| e["event"]["kind"] == "setup");
+        rows.map(|e| e["event"]["status"].as_str().unwrap_or_default().to_string())
+            .collect::<Vec<_>>()
+    };
+    let events = wait_for(&api, &id, |events| rows(events).len() >= 4).await;
+    assert_eq!(rows(&events), ["running", "failed", "running", "done"], "{events:?}");
+    api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// The person stops the agent while the setup runs. What the setup says at its end is Nexus's own: it starts no turn, and
 /// lets no message go that waits. The agent hears it once the person goes on.
 #[tokio::test]
@@ -2297,6 +2340,47 @@ async fn a_slash_command_first_still_hears_what_the_setup_left_out() {
         !read.iter().any(|text| text.contains("/changes/web.patch")),
         "{read:#?}"
     );
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// The install of a repository that was fetched later was cut off twice: a host that starts then runs it no more, and the
+/// project's session shows it, and its agent hears it while it works.
+#[tokio::test]
+async fn a_session_hears_that_an_install_was_cut_off_for_good() {
+    let s = setup("cloud-later-install-cut");
+    let folder = s.machine.home.join("Acme");
+    for name in ["web", "api"] {
+        std::fs::create_dir_all(folder.join(name).join(".git")).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let project = call(&s.api, "wb_project_add", json!({ "path": folder })).await;
+    let thread = create_on(&s, &project, "slow: read the code", true).await;
+    let id = thread["id"].as_str().unwrap_or_default().to_string();
+    prompts_when(&s, 1).await;
+
+    let file = s.root.join("host/setup.json");
+    std::fs::create_dir_all(s.root.join("host")).unwrap_or_else(|e| panic!("{e}"));
+    let saved = json!({ "repo": "acme/web", "state": "ready", "path": folder.join("web"), "projectId": project["id"],
+        "cloned": true, "installs": [{ "folder": "api", "starts": 2 }] });
+    std::fs::write(&file, saved.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    s.api.set_cloud_project_folder(Some("Acme".into()));
+    s.api.set_cloud_setup_fetch_later(true);
+    let asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    s.api
+        .begin_cloud_setup("acme/web".into(), Vec::new(), file, Arc::new(Withdrawn(asks)));
+
+    let heard = heard_mid_turn(&s, &id).await;
+    assert!(
+        heard.contains("the dependencies of `api/` were being installed, and they are not installed now"),
+        "{heard}"
+    );
+    wait_for(&s.api, &id, |events| {
+        events.iter().any(|e| {
+            let event = &e["event"];
+            event["kind"] == "setup" && event["status"] == "failed" && event["command"] == "The install of api"
+        })
+    })
+    .await;
     s.api.workbench().shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -3009,6 +3093,116 @@ async fn a_read_of_a_session_this_host_does_not_have_says_so() {
         let error = s.api.call(name, args).await.expect_err(name).to_string();
         assert!(error.contains("No such session: cs_1."), "{name}: {error}");
     }
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A git that reads every GitHub repository from `github`.
+#[cfg(unix)]
+fn stand_in_git(github: &Path) -> String {
+    let bin = github.join("bin");
+    std::fs::create_dir_all(&bin).unwrap_or_else(|e| panic!("{e}"));
+    let real = std::env::var_os("PATH")
+        .and_then(|path| {
+            std::env::split_paths(&path)
+                .map(|dir| dir.join("git"))
+                .find(|git| git.is_file())
+        })
+        .unwrap_or_else(|| panic!("no git"));
+    let script = format!(
+        "#!/bin/sh\nexec '{}' -c 'url.file://{}/.insteadOf=https://github.com/' \"$@\"\n",
+        real.display(),
+        github.display()
+    );
+    // Written by another process, so no handle of this one is open when it runs.
+    let written = nexus_workbench::process::command("sh")
+        .args(["-c", "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", &script])
+        .arg(bin.join("git"))
+        .status()
+        .is_ok_and(|status| status.success());
+    assert!(written);
+    format!("{}:/usr/bin:/bin", bin.display())
+}
+
+/// A machine that fetches its project's other repositories later fetches the one that a new session's first message
+/// names with "@", without a call from the agent, and tells the agent so. One that is not named stays away.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_new_sessions_first_message_fetches_the_repository_it_names() {
+    let s = setup("named-repository");
+    let github = s.root.join("github");
+    let origin = github.join("acme/api.git");
+    let git = |args: &[&str]| {
+        let done = nexus_workbench::process::command("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .arg(&origin)
+            .status()
+            .is_ok_and(|status| status.success());
+        assert!(done, "git {args:?}");
+    };
+    std::fs::create_dir_all(&origin).unwrap_or_else(|e| panic!("{e}"));
+    git(&["init", "-q", "--bare", "-b", "main"]);
+    let seed = s.root.join("seed");
+    let in_seed = |args: &[&str]| {
+        let done = nexus_workbench::process::command("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .current_dir(&seed)
+            .status()
+            .is_ok_and(|status| status.success());
+        assert!(done, "git {args:?}");
+    };
+    std::fs::create_dir_all(&seed).unwrap_or_else(|e| panic!("{e}"));
+    in_seed(&["init", "-q", "-b", "main"]);
+    in_seed(&["commit", "-q", "--allow-empty", "-m", "first"]);
+    in_seed(&["push", "-q", origin.to_str().unwrap_or_default(), "main"]);
+    *s.machine.path.lock().unwrap_or_else(|p| p.into_inner()) = Some(stand_in_git(&github));
+
+    let folder = s.machine.home.join("Acme");
+    std::fs::create_dir_all(folder.join("web/.git")).unwrap_or_else(|e| panic!("{e}"));
+    let project = call(&s.api, "wb_project_add", json!({ "path": folder })).await;
+    let file = s.root.join("host/setup.json");
+    std::fs::create_dir_all(s.root.join("host")).unwrap_or_else(|e| panic!("{e}"));
+    let saved = json!({ "repo": "acme/web", "state": "ready", "path": folder, "projectId": project["id"],
+        "cloned": true });
+    std::fs::write(&file, saved.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    let token = Arc::new(Withdrawn(Default::default()));
+    let siblings = ["api", "docs"]
+        .map(|name| nexus_workbench::cloud_setup::Sibling {
+            repo: format!("acme/{name}"),
+            token: token.clone(),
+            checkout: nexus_workbench::cloud_setup::Checkout {
+                folder: Some(name.into()),
+                branch: None,
+            },
+        })
+        .into();
+    s.api.set_cloud_project_folder(Some("Acme".into()));
+    s.api.set_cloud_setup_fetch_later(true);
+    s.api.begin_cloud_setup("acme/web".into(), siblings, file, token);
+
+    let thread = create_on(&s, &project, "Fix the route in @api/src", false).await;
+    let id = thread["id"].as_str().unwrap_or_default().to_string();
+    wait_for(&s.api, &id, |events| turn_ends(events).len() == 1).await;
+    for _ in 0..200 {
+        if folder.join("api/.git").is_dir() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(folder.join("api/.git").is_dir(), "the named repository did not arrive");
+    assert!(!folder.join("docs").exists(), "one that is not named stays away");
+    let prompts: String = std::fs::read_dir(&s.host.memory)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".prompts"))
+        .map(|entry| std::fs::read_to_string(entry.path()).unwrap_or_default())
+        .collect();
+    assert!(
+        prompts.contains("Nexus fetches `api/` now"),
+        "the agent is told: {prompts}"
+    );
     s.api.workbench().shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

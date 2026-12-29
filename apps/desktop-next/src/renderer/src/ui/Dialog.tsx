@@ -11,6 +11,9 @@ import { usePortalContainer } from './portal'
 // Modal dialog and side sheet. Controlled: bind `open` / `onOpenChange` to models/overlay's `useOverlay` so only one
 // overlay is open per window. Focus trap, Esc and focus return come from Radix.
 
+// The window's title areas drag it even under a box that covers them (Electron sums every drag area of the page), so
+// the shade and each box are `no-drag`: their buttons take the pointer there too.
+
 // Most dialogs are unmounted to close them, with no time to leave: `Leaves` shows them out then too.
 
 /** Goes inside the box that it shows out. */
@@ -22,7 +25,7 @@ function Leaves({ sheet, quick }: { sheet?: boolean; quick?: boolean }) {
 
 function Shade({ quick }: { quick?: boolean }) {
   return (
-    <D.Overlay className={cn(quick ? 'animate-quick' : 'animate-fade', 'fixed inset-0 z-40 bg-scrim')}>
+    <D.Overlay className={cn(quick ? 'animate-quick' : 'animate-fade', 'no-drag fixed inset-0 z-40 bg-scrim')}>
       <Leaves quick />
     </D.Overlay>
   )
@@ -32,6 +35,8 @@ interface ModalProps {
   open: boolean
   onOpenChange(open: boolean): void
   title: string
+  /** Before the title: the logo of the service it is about. */
+  mark?: ReactNode
   description?: string
   children?: ReactNode
   /** Buttons, right aligned. It holds the one way out, so a box with a footer has no X. */
@@ -46,7 +51,7 @@ interface ModalProps {
 }
 
 /** A question, or a short form. Esc and a press beside it are a way out too. */
-export function Dialog({ open, onOpenChange, title, description, children, footer, cancel, className, full, onEscape }: ModalProps) {
+export function Dialog({ open, onOpenChange, title, mark, description, children, footer, cancel, className, full, onEscape }: ModalProps) {
   const container = usePortalContainer()
   return (
     <D.Root open={open} onOpenChange={onOpenChange}>
@@ -56,9 +61,10 @@ export function Dialog({ open, onOpenChange, title, description, children, foote
           onCloseAutoFocus={stayWhereTheyAre}
           onEscapeKeyDown={onEscape}
           data-rises
-          className={cn('animate-pop fixed inset-0 z-50 m-auto flex h-fit max-h-[calc(100vh-32px)] w-[min(440px,calc(100vw-32px))] flex-col rounded-lg bg-menu floats shadow-pop ring-1 ring-ring-menu outline-none', className, full && 'max-sm:h-dvh max-sm:max-h-none max-sm:w-full max-sm:rounded-none')}
+          className={cn('animate-pop no-drag fixed inset-0 z-50 m-auto flex h-fit max-h-[calc(100vh-32px)] w-[min(440px,calc(100vw-32px))] flex-col rounded-lg bg-menu floats shadow-pop ring-1 ring-ring-menu outline-none', className, full && 'max-sm:h-dvh max-sm:max-h-none max-sm:w-full max-sm:rounded-none')}
         >
           <div className="flex shrink-0 items-start gap-3 px-5 pt-4.5 pb-5">
+            {mark && <span className="flex h-6 shrink-0 items-center">{mark}</span>}
             <div className="flex min-w-0 flex-1 flex-col gap-1.5">
               <D.Title className="text-md font-semibold break-words text-foreground">{title}</D.Title>
               {description ? <D.Description className="text-sm break-words text-muted-foreground">{description}</D.Description> : <D.Description className="sr-only">{title}</D.Description>}
@@ -103,7 +109,7 @@ export function Modal({ title, onClose, children, className }: { title: string; 
     <D.Root open onOpenChange={(open) => !open && onClose()}>
       <D.Portal container={container}>
         <Shade quick />
-        <D.Content onCloseAutoFocus={stayWhereTheyAre} aria-describedby={undefined} onOpenAutoFocus={focusOwn} className={cn('animate-quick fixed left-1/2 z-50 flex -translate-x-1/2 flex-col overflow-hidden rounded-lg bg-menu floats shadow-pop ring-1 ring-ring-menu outline-none', className)}>
+        <D.Content onCloseAutoFocus={stayWhereTheyAre} aria-describedby={undefined} onOpenAutoFocus={focusOwn} className={cn('animate-quick no-drag fixed left-1/2 z-50 flex -translate-x-1/2 flex-col overflow-hidden rounded-lg bg-menu floats shadow-pop ring-1 ring-ring-menu outline-none', className)}>
           <D.Title className="sr-only">{title}</D.Title>
           <Comes>{children}</Comes>
           <Leaves quick />
@@ -114,14 +120,15 @@ export function Modal({ title, onClose, children, className }: { title: string; 
 }
 
 /** A panel that slides in from the right edge (settings sections, details). */
-export function Sheet({ open, onOpenChange, title, description, children, footer, className }: ModalProps) {
+export function Sheet({ open, onOpenChange, title, mark, description, children, footer, className }: ModalProps) {
   const container = usePortalContainer()
   return (
     <D.Root open={open} onOpenChange={onOpenChange}>
       <D.Portal container={container}>
         <Shade />
-        <D.Content onCloseAutoFocus={stayWhereTheyAre} className={cn('animate-sheet fixed top-2 right-2 bottom-2 z-50 flex w-[min(420px,calc(100vw-32px))] flex-col rounded-lg bg-menu floats shadow-pop ring-1 ring-ring-menu outline-none', className)}>
+        <D.Content onCloseAutoFocus={stayWhereTheyAre} className={cn('animate-sheet no-drag fixed top-2 right-2 bottom-2 z-50 flex w-[min(420px,calc(100vw-32px))] flex-col rounded-lg bg-menu floats shadow-pop ring-1 ring-ring-menu outline-none', className)}>
           <div className="flex h-head shrink-0 items-center gap-2 border-b border-border pr-2 pl-4">
+            {mark}
             <D.Title className="min-w-0 flex-1 truncate text-base font-semibold text-foreground">{title}</D.Title>
             <D.Close asChild>
               <IconButton icon={X} label="Close" tooltip={false} />

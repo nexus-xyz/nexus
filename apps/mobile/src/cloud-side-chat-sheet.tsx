@@ -58,7 +58,7 @@ function SideChat({ route, chat, onBack }: { route: Route; chat: RelaySideChat; 
   const theme = useTheme();
   const { height } = useWindowDimensions();
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
-  const read = useCallback((held?: SideChatRead) => route.read(chat, held), [route, chat]);
+  const read = useCallback((held: SideChatRead | undefined, wake: boolean) => route.read(chat, held, wake), [route, chat]);
   const transcript = useSideChatRead(read, 2_000);
   const view = useMemo(() => sideChatTranscript(chat, transcript.data?.events ?? []), [chat, transcript.data]);
   const [draft, setDraft] = useState("");

@@ -46,7 +46,7 @@ pub(super) async fn phone_enables(w: &World) {
 pub(super) async fn desktop_serves(w: &World) {
     w.desktop()
         .api
-        .answer_remote_control(true, Some(crate::now_ms()))
+        .answer_remote_control(true)
         .await
         .expect("the desktop's yes");
     let (early, ()) = tokio::join!(early_screen(w), serves(w));

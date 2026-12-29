@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import type { AgentAccount, AgentStatus } from '@shared/nexus-kit/protocol/types'
 import type { AgentAccess } from '@shared/rest/agents'
-import { type Account, accountsOf, keyOf, offersOf, staysOn, tagsOf } from './accounts'
+import { type Account, accountsOf, agentsOn, keyOf, offersOf, staysOn, tagsOf } from './accounts'
 import { leftOf, loginsOf, modelSpent, nearLimit, nextAccounts } from './goesOn'
 import { after, modeDoes, nameOf, walked } from './modes'
 import { samePin } from './pins'
@@ -45,6 +45,13 @@ it('in the cloud: the logins that the server keeps, and an offer for a plan that
   expect(offersOf({ ...cloud, cloud: { offered: [], logins: [] } }, [])).toEqual([])
 })
 
+it('runs no agent through Nexus without a provider key, also where the server lists Nexus for it', () => {
+  const gateway = (agent: string, available: boolean) => ({ agent, name: agent, route: 'subscription', routes: [{ route: 'gateway', available }] })
+  const rules = { plansAllowed: true, agents: [gateway('claude', false), gateway('codex', true)] } as unknown as typeof from.access
+  const cloud = { ...from, here: false, access: rules, runs: ['claude', 'codex'].map((agent) => ({ agent, providers: ['nexus'] })) }
+  expect(agentsOn(cloud, accountsOf(cloud)[0]!)).toEqual(['codex'])
+})
+
 it('never invents an account when the engine lists none', () => {
   const old = accountsOf({ ...from, statuses: undefined })
   expect(old.map(({ name }) => name)).toEqual(['Nexus', 'Claude plan', 'ChatGPT plan'])
@@ -84,10 +91,10 @@ it('knows which account pays now', () => {
   expect(keyOf(accounts, 'claude', 'subscription:claude:own', 'a_9')).toBe('claude:a_9')
 })
 
-it('says what is left by the limit that ends first', () => {
+it('says what is used by the limit that ends first', () => {
   const at = (hours: number) => new Date(NOW + hours * 3_600_000).toISOString()
   const limits = [{ label: 'Session', usedPercent: 20, resetsAt: at(2) }, { label: 'Weekly', usedPercent: 91, resetsAt: at(50) }]
-  expect(leftOf(limits, NOW)).toMatchObject({ low: true, text: expect.stringMatching(/^9% left this week, resets /) as string })
+  expect(leftOf(limits, NOW)).toMatchObject({ low: true, text: expect.stringMatching(/^91% used this week, resets /) as string })
   expect(leftOf([{ ...limits[0]!, usedPercent: 100 }], NOW)).toMatchObject({ spent: true, text: expect.stringMatching(/^Used up until /) as string })
   expect(leftOf([{ ...limits[0]!, usedPercent: 100, resetsAt: at(-1) }], NOW)?.spent).toBeUndefined()
   expect(leftOf([], NOW)).toBeUndefined()
@@ -102,7 +109,7 @@ it('moves an open Claude session to another account, and says why others stay', 
   expect(to('codex:', 'codex', { agent: 'codex', current: 'codex:a_3' }, false)).toContain('keeps one account')
   // An older engine does not say that Claude can.
   expect(to('claude:a_2', 'claude', { agent: 'claude', current: 'claude:' }, false)).toContain('keeps one account')
-  expect(to('nexus', 'claude', { agent: 'claude', current: 'claude:' })).toContain('Start a new one to use Nexus credits')
+  expect(to('nexus', 'claude', { agent: 'claude', current: 'claude:' })).toContain('Start a new one to use your organization\'s key')
   expect(to('claude:', 'claude', { agent: 'claude', current: 'nexus' })).toContain('this plan')
   expect(to('codex:', 'codex', { agent: 'claude', current: 'claude:' })).toBe('other agent')
 })
@@ -123,7 +130,7 @@ it('offers a used-up session the plans that have something left, and never an AP
   const status = agent('claude', 'Claude', all, { can: ['moveSession'] })
   const ids = (one = status, current = '') => nextAccounts(one, current, 'claude-opus-5-6', NOW).map(({ id }) => id)
   expect(ids()).toEqual(['a_3', 'a_2'])
-  expect(nextAccounts(status, '', 'claude-opus-5-6', NOW)[0]).toMatchObject({ name: 'ana@third.dev', left: expect.stringContaining('90% left this week') as string })
+  expect(nextAccounts(status, '', 'claude-opus-5-6', NOW)[0]).toMatchObject({ name: 'ana@third.dev', left: expect.stringContaining('10% used this week') as string })
   // The same email twice is one account, and that one is used up.
   expect(ids(status, 'a_3')).toEqual(['a_2'])
   expect(ids(agent('claude', 'Claude', all))).toEqual([])

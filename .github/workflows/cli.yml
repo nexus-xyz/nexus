@@ -101,6 +101,12 @@ jobs:
         if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
         with:
           tool: cargo-nextest@0.9.146
+      # The cache holds ~/.cargo and target/. Only main saves it.
+      # A push to main skips the save when merge queue proof lets it skip checks.
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        if: ${{ steps.paths.outputs.run != 'false' }}
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # A pull request tests the default features, which ship. The merge queue, and a push to main that runs the
       # checks, also test without them: a break only there sends the pull request back from the queue.
       - name: cargo clippy

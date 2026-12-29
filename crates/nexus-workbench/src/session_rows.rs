@@ -95,6 +95,7 @@ fn limited(stop: event::LimitStop) -> Limited {
     Limited {
         resets_at: stop.resets_at.map(wire_time),
         scheduled: stop.scheduled,
+        credits: stop.credits,
     }
 }
 

@@ -258,16 +258,18 @@ impl Workspace {
                 "Session",
                 div()
                     .truncate()
-                    .child(format!(
-                        "{} · {}",
-                        crew_fold::agent_name(summary.agent),
-                        // On the person's plan no dollar figure applies.
+                    .child({
+                        let name = crew_fold::agent_name(summary.agent);
+                        // On the person's plan no dollar figure applies, and an agent Nexus does not price has
+                        // none, as in the crew map.
                         if summary.plan_billed() {
-                            "Your plan".to_string()
+                            format!("{name} · Your plan")
+                        } else if summary.agent.estimates_call_cost() {
+                            format!("{name} · {}", usd_rounded_cents(summary.cost_usd))
                         } else {
-                            usd_rounded_cents(summary.cost_usd)
+                            name.to_string()
                         }
-                    ))
+                    })
                     .into_any_element(),
                 lines,
                 p,

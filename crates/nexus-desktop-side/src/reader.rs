@@ -99,8 +99,14 @@ pub fn line_boxes(glyphs: &[PageGlyph], a: usize, b: usize) -> Vec<[f32; 4]> {
     let mut boxes: Vec<[f32; 4]> = Vec::new();
     let mut last: Option<&PageGlyph> = None;
     for glyph in glyphs.iter().take(end + 1).skip(start) {
+        // A mark drawn as a glyph of its own (a comma below, a combining accent) sits inside the line it marks, though
+        // its box alone reads as a line of its own: it joins the line, rather than tinting over it a second time.
+        let within = |line: &[f32; 4]| {
+            let middle = (glyph.rect[1] + glyph.rect[3]) / 2.;
+            middle > line[1] && middle < line[3] && glyph.rect[0] < line[2]
+        };
         match (boxes.last_mut(), last) {
-            (Some(line), Some(before)) if !new_line(before, glyph) => {
+            (Some(line), Some(before)) if !new_line(before, glyph) || within(line) => {
                 line[0] = line[0].min(glyph.rect[0]);
                 line[1] = line[1].min(glyph.rect[1]);
                 line[2] = line[2].max(glyph.rect[2]);
@@ -130,6 +136,8 @@ pub fn span_on(a: Mark, b: Mark, page: usize, count: usize) -> Option<(usize, us
 /// last, has no glyphs.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Page<'a> {
+    /// Blocks in reading order. Without them, use draw order.
+    pub blocks: Option<&'a crate::pdf_blocks::Blocks>,
     pub glyphs: &'a [PageGlyph],
     pub height: f32,
     /// The boxes of what else the page draws (`PageText::ink`); empty when not known.
@@ -143,7 +151,7 @@ const FIGURE: f32 = 3.;
 const CAPTION_SIZE: f32 = 0.08;
 
 /// Whether `text` opens a caption: a label and a number ("Figure 3.1", "Fig. 3", "Table 2").
-fn captions(text: &str) -> bool {
+pub(crate) fn captions(text: &str) -> bool {
     let mut words = text.split_whitespace();
     let label = words.next().unwrap_or_default().trim_end_matches('.');
     matches!(label, "Figure" | "Fig" | "Table" | "Algorithm")
@@ -330,7 +338,7 @@ pub fn running_lines<'a>(at: usize, page: impl Fn(usize) -> Page<'a>) -> Vec<(us
 
 /// The text from glyph `first` to glyph `last` as `text_between` gives it, leaving out the lines `dropped` (in page
 /// order).
-fn text_without(glyphs: &[PageGlyph], first: usize, last: usize, dropped: &[(usize, usize)]) -> String {
+pub(crate) fn text_without(glyphs: &[PageGlyph], first: usize, last: usize, dropped: &[(usize, usize)]) -> String {
     let mut parts = Vec::new();
     let mut start = first;
     for &(from, to) in dropped {
@@ -353,17 +361,19 @@ fn text_without(glyphs: &[PageGlyph], first: usize, last: usize, dropped: &[(usi
 /// `page` gives a page's glyphs. A selection over pages leaves out their running headers and footers
 /// (`running_lines`), which sit between one page's text and the next. Pages join with a space, as lines do, except a
 /// word broken by a hyphen at the end of one page that goes on in lower case on the next, which joins whole ("gener-"
-/// and "alize", "generalize").
+/// and "alize", "generalize"). Each page contributes its selected blocks in reading order.
 pub fn text_across<'a>(a: Mark, b: Mark, page: impl Fn(usize) -> Page<'a>) -> String {
-    let (from, to) = (a.min(b), a.max(b));
+    let (from, to) = crate::pdf_blocks::ordered(a, b, |n| page(n).blocks);
     let mut out = String::new();
     // Where in `out` a broken word's hyphen is, while the pages after it have no body text to go on at.
     let mut open: Option<usize> = None;
     for at in from.page..=to.page {
-        let on = page(at).glyphs;
-        let Some((first, last)) = span_on(from, to, at, on.len()) else {
+        let leaf = page(at);
+        let on = leaf.glyphs;
+        let runs = crate::pdf_blocks::runs_on(from, to, at, on.len(), leaf.blocks);
+        if runs.is_empty() {
             continue;
-        };
+        }
         let dropped = if from.page == to.page {
             Vec::new()
         } else {
@@ -377,13 +387,14 @@ pub fn text_across<'a>(a: Mark, b: Mark, page: impl Fn(usize) -> Page<'a>) -> St
         });
         let resume = hyphen.map(|_| resumes(page(at), &dropped));
         if let (Some(hyphen), Some(Resume::Word(word_first, word_last))) = (hyphen, resume)
-            && word_first >= first
-            && word_last <= last
+            && runs
+                .iter()
+                .any(|&(first, last)| word_first >= first && word_last <= last)
         {
             let mut apart = dropped.clone();
             apart.push((word_first, word_last));
             apart.sort_unstable();
-            let text = text_without(on, first, last, &apart);
+            let text = crate::pdf_blocks::runs_text(on, &runs, &apart);
             let end = hyphen + out[hyphen..].chars().next().map_or(0, char::len_utf8);
             out.replace_range(hyphen..end, &text_between(on, word_first, word_last));
             if !text.is_empty() {
@@ -392,7 +403,7 @@ pub fn text_across<'a>(a: Mark, b: Mark, page: impl Fn(usize) -> Page<'a>) -> St
             }
             continue;
         }
-        let text = text_without(on, first, last, &dropped);
+        let text = crate::pdf_blocks::runs_text(on, &runs, &dropped);
         if text.is_empty() {
             open = hyphen;
             continue;
@@ -464,6 +475,20 @@ mod tests {
         assert_eq!(boxes[1], [0., 20., 80., 32.]);
     }
 
+    #[test]
+    fn a_comma_below_drawn_as_its_own_glyph_joins_its_line_and_is_tinted_once() {
+        // "Oneaţă": the comma under the t is a glyph of its own, low in the line, over the t.
+        let mut glyphs = line("Oneat", 0., 0.);
+        glyphs.push(PageGlyph {
+            text: "\u{326}".into(),
+            rect: [42., 8., 47., 14.],
+            em: 12.,
+        });
+        glyphs.extend(line("a", 50., 0.));
+        let boxes = line_boxes(&glyphs, 0, glyphs.len() - 1);
+        assert_eq!(boxes, vec![[0., 0., 60., 14.]]);
+    }
+
     /// How tall the test pages are: 800 px, so their top and bottom bands end 120 px in.
     const TALL: f32 = 800.;
 
@@ -492,6 +517,7 @@ mod tests {
     /// Page `n` of `book`, none past its end.
     fn leaf<'a>(book: &'a [Vec<PageGlyph>]) -> impl Fn(usize) -> Page<'a> + 'a {
         move |n| Page {
+            blocks: None,
             glyphs: book.get(n).map_or(&[], Vec::as_slice),
             height: TALL,
             ink: &[],

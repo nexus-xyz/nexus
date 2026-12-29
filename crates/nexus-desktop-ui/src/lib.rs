@@ -17,6 +17,7 @@ pub mod card_buttons;
 pub mod card_edge;
 pub mod chat_message;
 pub mod chat_width;
+pub mod cited_answers;
 pub mod clipboard;
 pub mod code_block;
 pub mod colour_theme;

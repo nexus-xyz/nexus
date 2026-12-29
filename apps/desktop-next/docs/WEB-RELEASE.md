@@ -1,6 +1,7 @@
 # Release the web app
 
-Use **desktop-next-web** in GitHub Actions to change the app files that the website serves.
+Use **desktop-next-web** in GitHub Actions to change the app files that the website serves in production.
+Each push to main that changes the app moves dev.
 The website still supplies the document, sign-in and relays.
 
 ## Set up the publisher once
@@ -28,10 +29,12 @@ Restrict both environments before adding it.
 
 ## From main to dev
 
-Each app push builds the site without deployment credentials.
-It checks file names, scans the bytes and waits for **draws and size** on that push.
-A separate job uploads the files to an unassigned deployment and checks the file list and every public byte.
+The **desktop-next** workflow does this on each app push.
+When its tests, size, flicker and smoke checks are green, the job **website files** builds the site without deployment credentials.
+It checks file names and scans the bytes.
+A separate job, **website on dev**, uploads the files to an unassigned deployment and checks the file list and every public byte.
 It then moves dev and checks again. Without the environment secret, the job reports a skip and changes nothing.
+A failure of **website on dev** does not make the run red, because a desktop release needs a green run. Look at the job.
 After setup, rerun the skipped push if the app has not changed.
 
 Open the app on dev. Check sign-in, a session, an older tab and sign-out.

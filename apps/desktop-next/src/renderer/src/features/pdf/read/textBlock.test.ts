@@ -33,3 +33,43 @@ it('zooms a tenth for each notch of a mouse, and with the fingers on a trackpad'
   expect(zoomOfWheel({ deltaY: 3, deltaMode: 1 })).toBeCloseTo(1 / 1.1)
   expect(zoomOfWheel({ deltaY: -10, deltaMode: 0 })).toBeCloseTo(Math.exp(0.1))
 })
+
+/** `n` words of one line from `x0` to `x1` at `top`, 4 points apart, in type `em` tall. */
+const words = (top: number, x0: number, x1: number, n: number, em: number): Glyph[] => {
+  const width = (x1 - x0 - 4 * (n - 1)) / n
+  return Array.from({ length: n }, (_, i) => ({ text: 'word', em, box: [x0 + i * (width + 4), top, x0 + i * (width + 4) + width, top + em] as const }))
+}
+/** A web-export page: 18 pt body wrapping round a photo whose 14 pt callout stands to its right, then full-width lines. */
+const wrapped = (): Glyph[] => [
+  ...[100, 124, 148, 172, 202, 226].flatMap((top) => words(top, 100, 440, 6, 18)),
+  ...[130, 147, 164].flatMap((top) => words(top, 459, 899, 7, 14)),
+  ...[250, 274].flatMap((top) => words(top, 100, 921, 12, 18)),
+]
+it('a paragraph beside a callout zooms to its text and not over the callout', () => {
+  expect(textBlock(wrapped(), 270, 157)).toEqual([100, 100, 440, 244])
+  expect(textBlock(wrapped(), 600, 150)).toEqual([459, 130, 899, 178])
+})
+it('a full-width paragraph below a callout stops where the callout begins', () => {
+  expect(textBlock(wrapped(), 500, 259)).toEqual([100, 202, 921, 292])
+})
+it('a line spanning both columns does not join one column to the other', () => {
+  const g = [...[100, 112, 124, 136].flatMap((top) => [...words(top, 50, 250, 4, 10), ...words(top, 300, 500, 4, 10)]), ...words(148, 50, 500, 8, 10)]
+  expect(textBlock(g, 120, 118)).toEqual([50, 100, 250, 146])
+  expect(textBlock(g, 400, 118)).toEqual([300, 100, 500, 146])
+  expect(textBlock(g, 275, 153)).toEqual([50, 148, 500, 158])
+})
+it('a wide line reaching into the margin does not pull in the margin note', () => {
+  const plain = [...[0, 12, 24, 36, 48].flatMap((top) => words(top, 150, 450, 6, 10)), ...words(12, 40, 95, 2, 8), ...words(22, 40, 95, 2, 8)]
+  expect(textBlock([...plain, ...words(60, 40, 450, 8, 10)], 300, 30)).toEqual([150, 0, 450, 58])
+  expect(textBlock(plain, 300, 30)).toEqual([150, 0, 450, 58])
+})
+it('is quick on a dense page', () => {
+  const g = Array.from({ length: 200 }, (_, row) => {
+    const top = 12 * row
+    if (row % 10 === 9) return words(top, 50, 500, 100, 10)
+    return [...words(top, 50, 250, 50, 10), ...words(top, 300, 500, 50, 10)]
+  }).flat()
+  const start = performance.now()
+  for (let n = 0; n < 10; n++) expect(textBlock(g, 120, 1200)).toBeDefined()
+  expect((performance.now() - start) / 10).toBeLessThan(50)
+})

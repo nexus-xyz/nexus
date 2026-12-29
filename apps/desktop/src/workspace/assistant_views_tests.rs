@@ -367,10 +367,11 @@ fn discover_draws_each_section_and_try_it_hands_the_line_off(cx: &mut TestAppCon
         cx.run_until_parked();
     }
     page.read_with(cx, |page, _| {
-        assert!(page.rows().is_empty(), "the fixture offers no connector")
+        assert!(page.rows().is_empty(), "the fixture offers no connector");
+        assert!(page.ideas().iter().all(|idea| idea.connector.is_none()));
     });
 
-    let line = nexus_desktop_core::agent_discover::IDEAS[0].line;
+    let line = nexus_desktop_core::agent_discover::ideas_for(&[])[0].line;
     page.update_in(cx, |page, window, cx| page.try_line(line, window, cx));
     cx.run_until_parked();
     workspace.update(cx, |workspace, _| {

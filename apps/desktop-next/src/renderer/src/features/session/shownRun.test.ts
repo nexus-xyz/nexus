@@ -7,7 +7,7 @@ it("says Nexus's terminal tool in the words of a command, with the command", () 
     expect(toolDetail({ request_id: 'dev', command: 'npm run dev \\\n  --port 5173' })).toBe('npm run dev \\')
   }
   // Another server's tool of the same name is not ours.
-  expect(toolWords('mcp__other__terminal_run').done).toBe('other · terminal run')
+  expect(toolWords('mcp__other__terminal_run').done).toBe('other · Terminal run')
 })
 
 it('does not say a command ran that was left to the person', () => {

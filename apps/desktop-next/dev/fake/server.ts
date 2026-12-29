@@ -79,6 +79,8 @@ export interface Fake {
   world(base: string): Promise<World>
   /** Every path of Gateway that was asked for since the last look, also the core protocol's. */
   asked(): string[]
+  /** What the engines of a world hold open now. */
+  held(base: string): Promise<{ subscriptions: number; clients: number }>
   close(): Promise<void>
 }
 
@@ -120,6 +122,7 @@ export async function startFake({ port = 0, pace, page }: Options = {}): Promise
     const hubs = { local: new Hub(local.url, local.agent, named, new Git(world.remotes ?? {}), world.listDelay, undefined, world.local?.agents && new Plans(world), world.repositories && new Clones(world.repositories, world.downloadRepos), world.branches, world.lacks, before(world), world.filesBack, new Notes(world.noteRepositories ?? {})), cloud: new Hub(cloud.url, cloud.agent, named, new Git(world.remotes ?? {}), world.listDelay, world.pushesMachines ? new Pushed(() => machines(world)) : undefined, world.cloud?.agents && new Plans(world, world.cloud.agents), undefined, world.branches, [...(world.lacks ?? []), ...NOT_EVERYWHERE.filter((one) => !world.cloudCan?.includes(one))], [], undefined, undefined, world.startStep, world.spare === undefined ? undefined : cloudProjects(world), world.keepsWaiting) }
     hubs.cloud.olderMachines = new Set(world.olderMachines)
     hubs.cloud.unread = new Set(world.unread)
+    if (world.planAttachments) hubs.cloud.adds = ['planAttachments']
     if (world.startStep !== undefined) world.startsInCloud = (start) => hubs.cloud.starts(start)
     return {
       world,
@@ -169,7 +172,7 @@ export async function startFake({ port = 0, pace, page }: Options = {}): Promise
       // A relay of the website asks for the organization of the address: two tabs can be in two.
       const org = orgsOf(world).find(({ slug }) => slug === request.headers['x-fake-org'])
       if (org) orgHere(world).id = org.id
-      const asked = { world, query: searchParams, body: request.headers['x-board-filename'] ? Buffer.concat(chunks) : text ? JSON.parse(text) : undefined, headers: { ...request.headers, 'x-fake-world': decodeURIComponent(key) } }
+      const asked = { world, query: searchParams, body: request.headers['x-board-filename'] || request.headers['content-type']?.startsWith('image/') ? Buffer.concat(chunks) : text ? JSON.parse(text) : undefined, headers: { ...request.headers, 'x-fake-world': decodeURIComponent(key) } }
       // As Gateway: an editable resource's reads carry an ETag, and its edits demand that ETag back.
       const version = async () => {
         const read = find(table, `GET ${path}`)
@@ -231,6 +234,10 @@ export async function startFake({ port = 0, pace, page }: Options = {}): Promise
     origin,
     at: (world, name = Math.random().toString(36).slice(2, 8)) => `${origin}/w/${world}@${name}`,
     agent: async (base) => (await instance(decodeURIComponent(base.split('/w/')[1]!))).core.local.agent,
+    async held(base) {
+      const { hubs } = await instance(decodeURIComponent(base.split('/w/')[1]!))
+      return { subscriptions: hubs.local.held.subscriptions + hubs.cloud.held.subscriptions, clients: hubs.local.held.clients + hubs.cloud.held.clients }
+    },
     switchOn: async (base) => void ((await instance(decodeURIComponent(base.split('/w/')[1]!))).world.coreOff = false),
     world: async (base) => (await instance(decodeURIComponent(base.split('/w/')[1]!))).world,
     asked: () => heard.splice(0),

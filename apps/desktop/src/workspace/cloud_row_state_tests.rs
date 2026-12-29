@@ -281,3 +281,16 @@ fn an_unread_session_takes_the_place_it_keeps_once_read() {
     let ids: Vec<&str> = placed.iter().map(|session| session.id.as_str()).collect();
     assert_eq!(ids, ["a", "c", "here", "b"]);
 }
+
+/// Two messages in flight put a pinned and an unpinned session on top. The next pinned one goes below them.
+#[test]
+fn a_pinned_session_goes_below_an_unpinned_one_on_top() {
+    let session = |id: &str, pinned: bool| CodeSession {
+        pinned,
+        ..tests::session(id, "p", None)
+    };
+    let (a, b, c) = (session("a", true), session("b", false), session("c", true));
+    let placed = place_unread(vec![], [(&a, Spot::Top), (&b, Spot::Top), (&c, Spot::End)], |_| None);
+    let ids: Vec<&str> = placed.iter().map(|session| session.id.as_str()).collect();
+    assert_eq!(ids, ["a", "b", "c"]);
+}
