@@ -191,6 +191,7 @@ async function runProcess(job: Job) {
     return context.getImageData(0, context.canvas.height / 3, context.canvas.width, context.canvas.height / 3).data
   }
   async function respond(type: 'wheel' | 'keydown', hover: number) {
+    const top = await get<number>('reader?action=scrollTopOfBook')
     await wait(() => { reader.rest(); return !host.querySelector('iframe') })
     const before = await capture()
     if (hover) {
@@ -207,7 +208,7 @@ async function runProcess(job: Job) {
       const after = await capture()
       if (after.some((value, i) => value !== before[i])) {
         const elapsed = now() - at
-        if (await get<number>('reader?action=scrollTopOfBook') > 0) return elapsed
+        if (await get<number>('reader?action=scrollTopOfBook') > top) return elapsed
       }
       if (now() - at > 10_000) throw new Error('No changed pixel')
       await frame()
@@ -231,6 +232,8 @@ async function runProcess(job: Job) {
     await wait(() => { reader.rest(); return !host.querySelector('iframe') })
     await sleep(AFTER_CLOSE_MS)
     const parkedMB = await memory()
+    window.dispatchEvent(new Event('focus'))
+    await wait(() => !host.querySelector('canvas'))
     const wheelMs = await respond('wheel', 0)
     const keyMs = await respond('keydown', 0)
     const hoverWheelMs = await respond('wheel', HOVER_MS)

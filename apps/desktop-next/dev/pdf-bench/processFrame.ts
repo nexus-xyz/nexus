@@ -25,7 +25,8 @@ function receive(event: MessageEvent) {
       seen.pdfPaints = []
       const result = await fling(book)
       const paints: number[] = seen.pdfPaints
-      book.jump({ page: 1, down: 0 })
+      // Words from edge to edge: each scroll changes the picture.
+      book.jump({ page: 30, down: 0 })
       return { ...result, paintedPages: paints.length, paintMs: paints.reduce((sum, one) => sum + one, 0) }
     },
     scrollTopOfBook: () => live()?.notebook.book.host.scrollTop,
