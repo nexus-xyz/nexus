@@ -147,7 +147,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # The website's files, built without credentials and scanned, once the checks above are green. Only on a push to main.
+  # The website's files, built without credentials and scanned, once every check of `works` is green. Only on a push to main.
   web-check:
     needs: works
     # `!cancelled()`, because a skipped `keep-fake` would skip this too.
@@ -218,7 +218,7 @@ jobs:
           ACTION: dev
           COMMIT: ${{ github.sha }}
         run: |
-          newer=$(git rev-list -1 --first-parent "$GITHUB_SHA..origin/main" -- . '../../.github/actions/desktop-next-*')
+          newer=$(git rev-list -1 --first-parent "$GITHUB_SHA..origin/main" -- . '../../.github/actions/desktop-next-*' ../../.github/workflows/desktop-next.yml)
           if [[ -n "$newer" ]]; then
             echo 'A newer app change is on main. Leaving dev alone.'
             exit 0
