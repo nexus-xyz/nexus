@@ -120,7 +120,7 @@ it('discards a page that finishes indexing after close', async () => {
   expect(saveIndex).not.toHaveBeenCalled()
 })
 
-it('transfers a copy and releases the form password after the first send', async () => {
+it('sends a form a copy with its password, and lets go of both when it closes', async () => {
   vi.stubGlobal('location', { protocol: 'app:' })
   fake.metadata.mockResolvedValueOnce({ info: { IsXFAPresent: true, IsAcroFormPresent: false } })
   book.store.setState({ failure: 'password' })
@@ -132,8 +132,21 @@ it('transfers a copy and releases the form password after the first send', async
   book.sendForm(port)
   expect(postMessage.mock.results[0]!.value).toEqual({ data: Uint8Array.of(1), password: 'example' })
   expect(postMessage.mock.calls[0]![0].data.byteLength).toBe(0)
+  book.close()
   book.sendForm(port)
-  expect(postMessage.mock.results[1]!.value).toEqual({ data: Uint8Array.of(1), password: undefined })
+  expect(postMessage).toHaveBeenCalledOnce()
+  expect(book.locked).toBe(false)
+})
+
+it('reads and writes no cache for a file that a password opened', async () => {
+  vi.mocked(cachedIndex).mockClear()
+  book.store.setState({ failure: 'password' })
+  book.unlock('example')
+  await vi.waitFor(() => expect(book.locked).toBe(true))
+  await book.readAll()
+  expect(book.index.filter(Boolean)).toHaveLength(11)
+  expect(cachedIndex).not.toHaveBeenCalled()
+  expect(saveIndex).not.toHaveBeenCalled()
 })
 
 it('keeps the regular reader when both form types are present', async () => {
