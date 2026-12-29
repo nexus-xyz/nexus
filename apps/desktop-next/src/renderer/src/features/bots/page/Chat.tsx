@@ -110,11 +110,20 @@ function Runs({ children }: { children: React.ReactNode }) {
   const held = useRef(true)
   const was = useRef(0)
   const [atEnd, setAtEnd] = useState(true)
-  // `void`: `scrollTo` answers a promise in new browsers, and an effect must not answer one.
-  const toEnd = useCallback(() => void scroller.current?.scrollTo({ top: scroller.current.scrollHeight }), [])
+  const toEnd = useCallback(() => {
+    const view = scroller.current
+    if (!view) return
+    view.scrollTo({ top: view.scrollHeight })
+    was.current = view.scrollTop
+  }, [])
   useLayoutEffect(toEnd, [toEnd])
   useEffect(() => {
-    const seen = new ResizeObserver(() => held.current && toEnd())
+    const seen = new ResizeObserver(() => {
+      const { scrollHeight, scrollTop, clientHeight } = scroller.current!
+      // The person went up, and the browser has not told of it yet. Shorter steps leave it at its end.
+      if (scrollTop < was.current - 1 && scrollHeight - scrollTop - clientHeight >= 40) return
+      if (held.current) toEnd()
+    })
     seen.observe(content.current!)
     seen.observe(scroller.current!)
     return () => seen.disconnect()
