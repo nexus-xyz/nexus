@@ -13,6 +13,7 @@
 | `npm run dev:fake [world]` | The same in Electron. | seconds |
 | `npm run check` | Types, lint, tests, and how much draws on a token, a key and a scroll (`dev/draws.ts`), at once. | 1 min, more on a busy computer |
 | `npm run shots [feature[/state]]` | Pictures in light and dark, to `out/shots/<feature>/<state>.<theme>.png`. | 10 to 50 s |
+| `npm run readme [name]` | The pictures of the repository's README, light and dark, to `docs/assets/readme`. | 1 min |
 | `npm run film [name]` | The frames in between of each motion in the gallery, to `out/film/<name>.png`. | 1 min |
 | `npm run flicker [names] [light] [dark-glass]` | One of each thing that opens, pressed twice, and every frame looked at: red when a box shows empty, scaled, changes its size or jumps, when a part comes later than the rest, or when a fill or a ring flashes. Then once more with all code late, as on a slow computer (`late`: only that). `film` keeps the frames, `app` runs it in the built app. | 1 min a look |
 | `npm run faults [words]` | What must hold when something breaks: a call refused, lost or late, a dropped connection, two windows, another person, a server that restarts. On the real page with the fake (`dev/faults.ts`). | 1 to 2 min |

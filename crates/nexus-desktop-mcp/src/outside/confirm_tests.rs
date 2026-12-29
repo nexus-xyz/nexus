@@ -40,6 +40,7 @@ fn closed() -> bool {
 fn peer(open: &'static dyn Fn() -> bool) -> Peer<'static> {
     Peer {
         process: Some("/usr/local/bin/nexus (pid 4242)".into()),
+        program: Some("/usr/local/bin/nexus".into()),
         open,
     }
 }

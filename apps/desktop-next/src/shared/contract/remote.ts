@@ -57,7 +57,7 @@ export interface RemoteControlState {
   /** Phones that ask to turn Remote control on. Empty while it is on. */
   turnOnAsks?: RemoteAsk[]
   link?: RemoteLink
-  /** The person's answer to "Enable Remote control on this computer?". Absent: not asked yet. */
+  /** The person turned Remote control on here at least once, so they know what servers keep. Absent: never. */
   consent?: boolean
   server?: string
   /** The organization keeps sessions end-to-end encrypted: nothing is asked. Absent until Gateway said. */

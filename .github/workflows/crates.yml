@@ -39,7 +39,7 @@ env:
   CRATES: --workspace --exclude nexus-desktop-gpui --exclude nexus-cli
   # Crates that other repositories pin by git revision and build with their own toolchain. They may claim WIRE_RUST
   # instead of rust-toolchain.toml's version.
-  WIRE_CRATES: nexus-protocol nexus-session-types nexus-agents nexus-providers
+  WIRE_CRATES: nexus-protocol nexus-session-types nexus-agents nexus-providers nexus-theme-rules
   WIRE_RUST: "1.94"
 
 jobs:

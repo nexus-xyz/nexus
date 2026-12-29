@@ -33,7 +33,13 @@ const repo = { key: 'github:1', name: 'acme/web' }
 const person = { kind: 'user' as const, id: 'u', name: 'Kim', role: 'member' as const }
 
 test('a personal project gets no members', () => {
-  expect(stepsOf({ name: 'x', personal: true, repos: [repo], people: [person] }).map(({ kind }) => kind)).toEqual(['create', 'repo'])
+  expect(stepsOf({ name: 'x', description: '', personal: true, repos: [repo], people: [person] }).map(({ kind }) => kind)).toEqual(['create', 'repo'])
+})
+
+test('a description is saved right after the project is made, and an empty one is not sent', () => {
+  const draft = { name: 'x', personal: false, repos: [], people: [] }
+  expect(stepsOf({ ...draft, description: ' The site. ' })).toEqual([{ kind: 'create' }, { kind: 'describe', text: 'The site.' }])
+  expect(stepsOf({ ...draft, description: '  ' })).toEqual([{ kind: 'create' }])
 })
 
 test('one part that fails leaves the project, and only that part to try again', async () => {
@@ -41,14 +47,14 @@ test('one part that fails leaves the project, and only that part to try again', 
     if (step.kind === 'create') return 'prj_1'
     if (step.kind === 'repo') throw new Error('Not linked.')
   })
-  const done = await runSteps(stepsOf({ name: 'x', personal: false, repos: [repo], people: [person] }), undefined, run, () => {})
+  const done = await runSteps(stepsOf({ name: 'x', description: '', personal: false, repos: [repo], people: [person] }), undefined, run, () => {})
   expect(done).toEqual({ project: 'prj_1', left: [{ kind: 'repo', repo }], error: 'Not linked.' })
   expect(run).toHaveBeenLastCalledWith({ kind: 'person', person }, 'prj_1')
 })
 
 test('nothing else runs when the project is not made', async () => {
   const run = vi.fn(async () => Promise.reject(new Error('Taken.')))
-  const steps = stepsOf({ name: 'x', personal: false, repos: [repo], people: [] })
+  const steps = stepsOf({ name: 'x', description: '', personal: false, repos: [repo], people: [] })
   expect(await runSteps(steps, undefined, run, () => {})).toEqual({ project: undefined, left: steps, error: 'Taken.' })
   expect(run).toHaveBeenCalledTimes(1)
 })

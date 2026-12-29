@@ -7431,10 +7431,9 @@ impl Workbench {
             Err(error) => {
                 drop(local_run.take());
                 self.end_unspawned(launch.nexus_session.clone()).await;
-                if idle_result {
-                    return fail(self, steps.take(), UNSAVED.into(), Some(error.into()));
-                }
-                return Err(error);
+                // The run ends as every launch that never spawns does; a send still returns the error to its caller.
+                let ended = fail(self, steps.take(), UNSAVED.into(), Some(error.clone().into()));
+                return if idle_result { ended } else { Err(error) };
             }
         };
         let grok_checked = if agent.coding() == Some(nexus_agents::Agent::Grok) {

@@ -83,6 +83,8 @@ export class Hub {
   unread = new Set<string>()
   /** Sessions whose machine is older than this server. */
   olderMachines = new Set<string>()
+  /** Features that this server has beyond the engine's fake. */
+  adds: string[] = []
 
   constructor(
     private readonly url: string,
@@ -341,6 +343,7 @@ export class Hub {
       this.#hello = this.pushed || this.clones ? said.replace('"features":[', `"features":["${this.pushed ? 'machines' : 'projects","cloudClones'}",`) : said
       if (this.plans?.ownKey) this.#hello = this.#hello.replace('"features":[', '"features":["ownKey",')
       if (this.plans?.nexusGoesOn) this.#hello = this.#hello.replace('"features":[', '"features":["nexusGoesOn",')
+      for (const feature of this.adds) this.#hello = this.#hello.replace('"features":[', `"features":["${feature}",`)
       this.before.forEach(({ call, args }, at) => void this.#ask(call, { ...args, idempotencyKey: `before:${at}` }))
       return [...this.#clients].forEach((client) => this.#welcome(client))
     }
