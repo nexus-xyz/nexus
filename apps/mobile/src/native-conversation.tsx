@@ -9,6 +9,7 @@ import { ScreenKeyboardAvoidingView } from "@/screen-keyboard";
 import { useCore, useStored } from "@/auth";
 import { AnswerRatingFooter } from "@/answer-rating-footer";
 import { answerRatingsOn, useAnswerRatings } from "@/use-answer-ratings";
+import { CloudStartNotice, useCloudStartFiles } from "@/cloud-start-notice";
 import { CodeControls } from "@/code-controls";
 import { useReader, useSyncedThread, useUnconfirmedApprover } from "@/code-reader";
 import { agentName, costText, latestTitle, STATUS_WORDS, unreadCounts } from "@/code-sessions";
@@ -77,6 +78,7 @@ export function NativeConversation({ threadId }: { threadId: string }) {
   // A cloud session: Gateway runs it and takes its send, stop and approve. No computer request reaches its machine, so
   // the computer's settings and workbench stay off; its files, changes and machine are on the cloud screen.
   const cloud = useCloudMachine(served);
+  const startFiles = useCloudStartFiles(core, threadId);
   // An organization that is not end-to-end gives a personal session no key: nothing here waits for one.
   const keys = useKeysMove();
   const sealedView = useSyncedThread(core, serverView ? undefined : ready, threadId, keys);
@@ -267,7 +269,8 @@ export function NativeConversation({ threadId }: { threadId: string }) {
           {/* The activity and receipt lines sit over the transcript too: the screen fades in behind the whole dock. */}
           <EdgeFade color={theme.screen} edge="bottom" style={[StyleSheet.absoluteFill, { top: -20 }]} />
           <CodeControls key={threadId} core={core} threadId={threadId} agent={view.thread?.agent ?? undefined} computerId={computerId || undefined} linkNote={linkNote} reader={steerReader} events={timeline.events} running={running}
-            unlocked={steerable} checkingKey={view.keyHeld === undefined && !view.linked} unconfirmed={unconfirmed} bottom={insets.bottom} settings={composerSettings} startedAt={startedAt} />
+            unlocked={steerable} checkingKey={view.keyHeld === undefined && !view.linked} unconfirmed={unconfirmed} bottom={insets.bottom} settings={composerSettings} startedAt={startedAt}
+            holdSend={startFiles.pending} notice={<CloudStartNotice files={startFiles} />} />
         </View>
       ) : null}
       </View>
