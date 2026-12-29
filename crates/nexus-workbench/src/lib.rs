@@ -615,6 +615,13 @@ pub trait Host: Send + Sync + 'static {
     fn bots_gateway(&self) -> Option<nexus_client::Client> {
         None
     }
+    /// [`Host::bots_gateway`] with the sign-in of `scope` (`<gateway>|<org>`), for a run of that organization: the
+    /// current sign-in when it is `scope`'s, else the one kept for it ([`Host::background_sign_ins`]), else None. Never
+    /// another organization's. `shown`: `scope` is the organization the workbench shows. The default, for a host that
+    /// keeps no background sign-in: the current client, and only for the organization shown.
+    fn bots_gateway_for(&self, _scope: &str, shown: bool) -> Option<nexus_client::Client> {
+        shown.then(|| self.bots_gateway()).flatten()
+    }
     /// Gateway with the person's sign-in, for the pushes to their phones ([`phone_push`]). By default the bot tools'
     /// client, which is that sign-in on every host that has one.
     fn phone_push_gateway(&self) -> Option<nexus_client::Client> {
@@ -635,6 +642,11 @@ pub trait Host: Send + Sync + 'static {
     /// this host starts no cloud subsessions.
     fn cloud_sessions(&self) -> Option<Arc<dyn linked::cloud::CloudSessions>> {
         None
+    }
+    /// [`Host::cloud_sessions`] with the sign-in of `scope`, for a cloud child of a run of that organization, as
+    /// [`Host::bots_gateway_for`] picks it: never another organization's.
+    fn cloud_sessions_for(&self, _scope: &str, shown: bool) -> Option<Arc<dyn linked::cloud::CloudSessions>> {
+        shown.then(|| self.cloud_sessions()).flatten()
     }
     /// Whether this computer is a cloud machine that Gateway started.
     fn on_cloud_machine(&self) -> bool {

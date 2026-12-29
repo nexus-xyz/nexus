@@ -83,6 +83,23 @@ impl Workbench {
         *owner.maker() == Maker::Anyone || self.sees(&self.reader().viewer(Some(&identity)), owner)
     }
 
+    /// Gateway's session routes for a cloud child of a run of `scope`: with that organization's own sign-in, the
+    /// current one or the one kept for it, never the one of the organization shown ([`crate::Host::cloud_sessions_for`]).
+    pub(crate) fn cloud_sessions_in(
+        &self,
+        scope: &str,
+    ) -> Option<std::sync::Arc<dyn crate::linked::cloud::CloudSessions>> {
+        self.inner.host.cloud_sessions_for(scope, self.in_org(scope))
+    }
+
+    /// Gateway for the calls of session `thread`'s run, with its organization's own sign-in, as
+    /// [`Workbench::cloud_sessions_in`] picks it. None for a session of no organization signed in here.
+    pub(crate) fn gateway_of(&self, thread: &str) -> Option<nexus_client::Client> {
+        let record = self.reader().thread(thread).ok()??;
+        let scope = record.scope.scope();
+        self.inner.host.bots_gateway_for(scope, self.in_org(scope))
+    }
+
     /// The scope and identity of each run that goes on now.
     fn live_sign_ins(&self) -> Vec<(String, String)> {
         let mut held: Vec<(String, String)> = self
