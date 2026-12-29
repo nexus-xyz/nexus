@@ -33,8 +33,8 @@
 #   NEXUS_HOST_URL    where the builder downloads nexus-host (x86_64, the gzipped release file or a plain binary), or
 #   NEXUS_HOST_PATH   a file on this computer (uploaded to the builder through boat)
 #   NEXUS_HOST_SHA256 checksum of that file: required with NEXUS_HOST_URL, optional with NEXUS_HOST_PATH
-#   VERSION           the desktop version the host is built from; names the snapshot (default: the app's version in
-#                     desktop-gpui/Cargo.toml)
+#   VERSION           the host version the image is built from; names the snapshot (default:
+#                     crates/nexus-host/VERSION)
 #   IMAGE_HOST_VERSION  the host's part of the hash (default: VERSION's release version, without its pre-release)
 #   IMAGE_HOST_BOOT   optional: the host's boot sources' part of the hash, `scripts/cloud-image-boot-hash.sh`'s output
 #                     for the commit the host was built from. Unset or empty: not part of the hash
@@ -61,9 +61,9 @@ case "$base" in
   *) echo "cloud-image: BOAT_API_BASE must be https (the API key goes in every request)" >&2; exit 1 ;;
 esac
 : "${BOAT_API_KEY:?BOAT_API_KEY is required}"
-# The app's `[package]` version (desktop-gpui/Cargo.toml), three folders up from this crate's scripts/.
-app_version="$(sed -n '/^\[package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$here/../../../Cargo.toml" | head -1)"
-version="${VERSION:-$app_version}"
+# The host's own version file, in the crate beside this one.
+host_version="$(tr -d '[:space:]' < "$here/../../nexus-host/VERSION")"
+version="${VERSION:-$host_version}"
 claude_version="${CLAUDE_CODE_VERSION:-2.1.358}"
 codex_version="${CODEX_VERSION:-0.177.4}"
 opencode_version="${OPENCODE_VERSION:-2.4.3}"

@@ -188,7 +188,8 @@ class Host(unittest.TestCase):
         m = meta("/r")
         m["packages"][1]["name"] = "nexus-host"
         got = host.host_paths(m, "/r")
-        self.assertTrue({"crates/host", "crates/base", "Cargo.lock", "VERSION", "apps/desktop/Cargo.toml"} <= set(got))
+        self.assertTrue({"crates/host", "crates/base", "Cargo.lock", "VERSION", "build"} <= set(got))
+        self.assertNotIn("apps/desktop/Cargo.toml", got)
         self.assertNotIn("crates/ui", got)
         self.assertNotIn("app", got)
 
