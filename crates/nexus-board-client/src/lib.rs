@@ -112,12 +112,18 @@ impl Board {
     /// A page of a channel's threads, latest activity last: the latest `limit` (50 by default), or with `before`
     /// (a page's `older`), the ones before that page.
     pub async fn threads(&self, channel: &str, before: Option<&str>, limit: Option<u32>) -> Result<ThreadPage> {
+        self.thread_page(Some(channel), before, limit).await
+    }
+
+    /// Latest activity in the channels the caller can read. A self-hosted Board
+    /// applies the same grants to this page as it does to a single channel.
+    pub async fn recent_threads(&self, before: Option<&str>, limit: u32) -> Result<ThreadPage> {
+        self.thread_page(None, before, Some(limit)).await
+    }
+
+    async fn thread_page(&self, channel: Option<&str>, before: Option<&str>, limit: Option<u32>) -> Result<ThreadPage> {
         let limit = limit.map(|limit| limit.to_string());
-        let query = [
-            ("channel", Some(channel)),
-            ("before", before),
-            ("limit", limit.as_deref()),
-        ];
+        let query = [("channel", channel), ("before", before), ("limit", limit.as_deref())];
         self.get(self.url(&["threads"], &query)).await
     }
 

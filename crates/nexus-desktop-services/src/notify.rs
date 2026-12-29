@@ -19,6 +19,9 @@
 //! but for the ones that need the person. A pull request change the agent was not sent offers "Send to the agent"
 //! ([`SEND`]).
 
+mod channels;
+pub use channels::{ChannelMention, channel_clicked, channel_mention};
+
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
@@ -86,6 +89,7 @@ struct State {
     agent_opens: Mutex<HashMap<String, Option<String>>>,
     /// The organization's notifications (`path_notices.rs`): the app page each opens, by tag.
     nexus_opens: Mutex<HashMap<String, Option<String>>>,
+    channel_opens: Mutex<channels::Recent>,
     next: Mutex<u64>,
 }
 
@@ -288,6 +292,7 @@ impl State {
             opens: Mutex::default(),
             agent_opens: Mutex::default(),
             nexus_opens: Mutex::default(),
+            channel_opens: Mutex::default(),
             next: Mutex::new(0),
         };
         (state, shown)

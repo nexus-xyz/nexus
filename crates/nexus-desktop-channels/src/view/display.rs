@@ -72,10 +72,23 @@ pub(super) fn date_time(value: &str) -> Option<DateTime<Local>> {
         .map(|at| at.with_timezone(&Local))
 }
 
-pub(super) fn clock(value: &str) -> String {
+pub(crate) fn clock(value: &str) -> String {
     date_time(value)
         .map(|at| at.format("%-H:%M").to_string())
         .unwrap_or_default()
+}
+
+pub(crate) fn short_date(value: &str) -> String {
+    let Some(dt) = date_time(value) else {
+        return String::new();
+    };
+    let days = (Local::now().date_naive() - dt.date_naive()).num_days();
+    match days {
+        0 => clock(value),
+        1 => "Yesterday".into(),
+        2..=6 => dt.format("%a").to_string(),
+        _ => dt.format("%b %-d").to_string(),
+    }
 }
 
 pub(super) fn day(date: NaiveDate, today: NaiveDate) -> String {
@@ -131,6 +144,14 @@ pub(crate) fn reaction_key<'a>(message: &'a Message, name: &'a str) -> &'a str {
 }
 
 impl Channels {
+    pub(crate) fn author_label<'m>(&'m self, m: &'m Message) -> &'m str {
+        if self.session.as_ref().is_some_and(|s| s.actor == m.by.actor) && !is_bot(m) {
+            "You"
+        } else {
+            self.author_name(m)
+        }
+    }
+
     pub(crate) fn author_name<'m>(&'m self, m: &'m Message) -> &'m str {
         if let Some(profile) = m.by.profile.as_deref().filter(|name| !name.is_empty()) {
             return if profile == "nexus" { "Nexus" } else { profile };
@@ -162,6 +183,13 @@ impl Channels {
             .unwrap_or("Unknown member")
     }
 
+    pub(crate) fn current_name(&self) -> String {
+        self.destination
+            .path
+            .as_deref()
+            .map_or_else(|| self.channel_title(), |path| self.conversation_name(path))
+    }
+
     pub(crate) fn channel_title(&self) -> String {
         let Some(path) = self.destination.path.as_deref() else {
             return if crate::platform::new_design() { "Chat" } else { "Board" }.into();
@@ -176,9 +204,8 @@ impl Channels {
     pub(crate) fn placeholder(&self, pane: Pane) -> String {
         if pane == Pane::Thread {
             "Reply in thread".into()
-        } else if let Some(path) = self.destination.path.as_deref() {
-            let prefix = if self.directory.room(path).is_some() { "" } else { "#" };
-            format!("Message {prefix}{}", self.channel_title())
+        } else if self.destination.path.is_some() {
+            format!("Message {}", self.current_name())
         } else {
             "Write a message".into()
         }

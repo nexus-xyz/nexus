@@ -1,5 +1,5 @@
 //! What the channel list adds in the new design's Chat tab: a line for a section with nothing in it, so a list that
-//! is loading, failed or empty says which. The classic sidebar keeps its list as it was.
+//! is loading, failed or empty says which. The classic sidebar shares the actions and uses a shorter list.
 use super::*;
 use crate::i18n::tr;
 

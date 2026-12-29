@@ -15,11 +15,29 @@ pub(super) fn message_text(input: &TextareaState) -> String {
     text
 }
 
+/// Use the same exclusions and actor boundaries for unread priority and display.
+pub(super) fn addresses(text: &str, actor: &str) -> bool {
+    if !text.contains("@[") || !text.contains(actor) {
+        return false;
+    }
+    let mut matched = false;
+    render(
+        text,
+        |id| {
+            matched |= id == actor;
+            None
+        },
+        None,
+        None,
+    );
+    matched
+}
+
 /// Match Board's inline and fenced code exclusion before looking for actor references.
 /// Unknown IDs are never used as names. In an edit we must keep an unresolved ID intact.
 fn render<'a>(
     source: &str,
-    lookup: impl Fn(&str) -> Option<&'a str>,
+    mut lookup: impl FnMut(&str) -> Option<&'a str>,
     style: Option<(Palette, &str)>,
     mut editing: Option<&mut Vec<(usize, InlineToken)>>,
 ) -> String {
@@ -128,6 +146,22 @@ mod tests {
             "slack:user:U2" => Some("sam"),
             "nexus:user:bad" => Some("<img src=evil>"),
             _ => None,
+        }
+    }
+
+    #[test]
+    fn only_a_complete_actor_mention_in_prose_alerts_the_person() {
+        let me = "nexus:user:usr_1";
+        assert!(super::addresses("Olá **@[nexus:user:usr_1]**", me));
+        for text in [
+            "@[nexus:user:usr_10]",
+            "`@[nexus:user:usr_1]`",
+            "~~~\n@[nexus:user:usr_1]\n~~~",
+            "\\@[nexus:user:usr_1]",
+            "name@[nexus:user:usr_1]",
+            "@ana",
+        ] {
+            assert!(!super::addresses(text, me), "{text}");
         }
     }
 

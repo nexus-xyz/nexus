@@ -95,6 +95,32 @@ pub fn prepare(name: &str, media_type: Option<&str>, bytes: &[u8]) -> Result<Pre
     })
 }
 
+/// A still preview of a remote attachment. Reject unsupported formats and oversized
+/// dimensions before decoding. The original always remains available to download.
+pub fn attachment_preview(media_type: &str, bytes: &[u8]) -> Option<(Arc<Image>, u32, u32)> {
+    if !is_image_type(Some(media_type)) || bytes.len() > IMAGE_BYTES {
+        return None;
+    }
+    let format = format_of(media_type);
+    if ::image::guess_format(bytes).ok()? != format {
+        return None;
+    }
+    let reader = ::image::ImageReader::with_format(Cursor::new(bytes), format);
+    let (w, h) = reader.into_dimensions().ok()?;
+    if w == 0 || h == 0 || w > 8192 || h > 8192 || u64::from(w) * u64::from(h) > 12_000_000 {
+        return None;
+    }
+    let mut reader = ::image::ImageReader::with_format(Cursor::new(bytes), format);
+    let mut limits = ::image::Limits::default();
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let frame = reader.decode().ok()?;
+    let (width, height) = fitted(w, h, 768);
+    let reduced = frame.resize_exact(width, height, ::image::imageops::FilterType::Triangle);
+    let png = encode(&reduced, "image/png", 0)?;
+    Some((Arc::new(Image::from_bytes(ImageFormat::Png, png)), width, height))
+}
+
 /// The thumbnail of a kept image. `None`: its bytes do not read as `media_type`.
 pub fn thumbnail(media_type: &str, bytes: &[u8]) -> Option<Arc<Image>> {
     let decoded = ::image::load_from_memory_with_format(bytes, format_of(media_type)).ok()?;
@@ -145,4 +171,21 @@ fn encode(image: &::image::DynamicImage, media_type: &str, quality: u8) -> Optio
             .ok()?,
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod attachment_tests {
+    use super::*;
+
+    #[test]
+    fn previews_validate_the_declared_format_and_limit_dimensions() {
+        let png = |width, height| encode(&::image::DynamicImage::new_rgba8(width, height), "image/png", 0).unwrap();
+        let original = png(1280, 640);
+        let (_, w, h) = attachment_preview("image/png", &original).expect("thumbnail");
+        assert_eq!((w, h), (768, 384));
+        assert!(attachment_preview("image/jpeg", &original).is_none());
+        assert!(attachment_preview("image/svg+xml", &original).is_none());
+        assert!(attachment_preview("image/png", &original[..12]).is_none());
+        assert!(attachment_preview("image/png", &png(8193, 1)).is_none());
+    }
 }

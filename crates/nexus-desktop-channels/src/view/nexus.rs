@@ -9,21 +9,13 @@ impl Channels {
         let chat = self.nexus.chats.get(&self.destination);
         let busy = chat.is_some_and(|c| c.busy());
         let inset = if layout.compact { 12. } else { 18. };
-        let ctx = h_flex()
-            .w_full()
-            .flex_none()
-            .gap(px(7.))
-            .overflow_hidden()
-            .child(label("Looking at", p).flex_none())
-            .child(
-                label(format!("#{}", self.channel_title()), p)
-                    .bg(p.hover)
-                    .text_color(p.strong)
-                    .rounded(px(tokens::radius::CONTROL))
-                    .px(px(6.))
-                    .min_w_0(),
-            )
-            .when(self.destination.root.is_some(), |row| row.child(tag("Thread", p)));
+        let context = if self.destination.root.is_some() {
+            format!("Using recent replies in this #{} thread", self.channel_title())
+        } else {
+            format!("Using recent messages in #{}", self.channel_title())
+        };
+        let ctx = label(context, p).w_full().flex_none();
+        let replacing = !self.pane(self.active_pane()).input.read(cx).value().is_empty();
         let mut rows = v_flex()
             .id("private-turns")
             .flex_1()
@@ -89,6 +81,7 @@ impl Channels {
                                 continue;
                             };
                             let answer = text.clone();
+                            let replacement = answer.clone();
                             let copy = text.clone();
                             let text = crate::external_link::message_markdown(
                                 SharedString::from(format!("private-answer-{ix}")),
@@ -116,15 +109,20 @@ impl Channels {
                                                 && self.pane(self.active_pane()).editor.edit.is_none(),
                                             |r| {
                                                 r.child(
-                                                    button(format!("insert-{ix}"), "Put in message box")
+                                                    button(format!("insert-{ix}"),"Add to draft")
+                                                        .debug_selector(||"board-append-answer".into())
                                                         .bg(p.primary)
                                                         .text_color(p.primary_foreground)
                                                         .hover(move |s| s.bg(p.primary).opacity(0.86))
                                                         .focus_visible(move |s| s.shadow(vec![p.focus_ring()]))
                                                         .on_click(cx.listener(move |this, _, w, cx| {
-                                                            this.insert_answer(&answer, w, cx)
+                                                            this.insert_answer(&answer, false, w, cx)
                                                         })),
-                                                )
+                                                ).when(replacing,|r| r.child(
+                                                    action(format!("replace-{ix}"),"Replace draft",p)
+                                                        .debug_selector(||"board-replace-answer".into())
+                                                        .on_click(cx.listener(move |this,_,w,cx|this.insert_answer(&replacement,true,w,cx)))
+                                                ))
                                             },
                                         )
                                         .child(
@@ -132,7 +130,10 @@ impl Channels {
                                                 crate::ui::clipboard::write(copy.clone(), cx)
                                             }),
                                         ),
-                                );
+                                ).when(replacing && self.pane(self.active_pane()).editor.edit.is_none(),|r| r.child(
+                                    div().text_color(p.text_3()).text_size(px(12.)).line_height(px(17.))
+                                        .child("Add to draft keeps your text above the suggestion. You can undo either change before sending.")
+                                ));
                         }
                     }
                     _ => continue,
@@ -176,9 +177,9 @@ impl Channels {
                     .pl(px(6.))
                     .child(label(
                         if too_long {
-                            "Limit your question to 6,000 characters."
+                            "Limit your question to 6,000 characters.".to_string()
                         } else {
-                            "Private · Only you"
+                            format!("Nothing is posted to #{}", self.channel_title())
                         },
                         p,
                     ))
@@ -225,12 +226,5 @@ impl Channels {
             .child(ctx.px(px(inset)))
             .child(rows)
             .child(ask)
-            .when(!layout.compact, |s| {
-                s.child(
-                    label("Nothing posts until you send it.", p)
-                        .mx(px(inset))
-                        .text_size(px(11.)),
-                )
-            })
     }
 }

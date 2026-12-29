@@ -219,6 +219,30 @@ impl ChannelsOpen {
     }
 }
 
+/// An OS notification may outlive the conversation or the sign-in it came from.
+pub(crate) fn open_channel_mention(
+    workspace: &mut Workspace,
+    at: &nexus_desktop_services::notify::ChannelMention,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some((_, url)) = ChannelsOpen::target(workspace, cx) else {
+        return;
+    };
+    let Some(account) = workspace.org_scope.account(cx) else {
+        return;
+    };
+    let Some(user) = account.user_id.as_deref() else { return };
+    if at.scope != format!("{url} nexus:user:{user}") {
+        return;
+    }
+    if let Some(open) = workspace.org_scope.board.clone()
+        && open.entity.update(cx, |view, cx| view.open_mention(at, window, cx))
+    {
+        ChannelsOpen::open(workspace, window, cx);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::workspace_matches;

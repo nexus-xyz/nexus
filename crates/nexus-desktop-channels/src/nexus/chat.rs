@@ -111,16 +111,18 @@ impl Channels {
     }
 
     /// A deliberate edit to the active public draft. No key simulation or network request.
-    pub(crate) fn insert_answer(&mut self, answer: &str, w: &mut Window, cx: &mut Context<Self>) {
+    /// A single editor change preserves undo (including inline mentions) and keeps all attachments.
+    pub(crate) fn insert_answer(&mut self, answer: &str, replace: bool, w: &mut Window, cx: &mut Context<Self>) {
         let field = self.pane(self.active_pane());
         if self.writing.is_some() || field.editor.edit.is_some() || !self.nexus.open {
             return;
         }
         field.input.update(cx, |input, cx| {
             let end = input.value().len();
-            let gap = if end == 0 { "" } else { "\n\n" };
-            input.set_selected_range(end..end, cx);
-            input.insert(format!("{gap}{answer}"), w, cx);
+            let start = if replace { 0 } else { end };
+            let gap = if start == 0 { "" } else { "\n\n" };
+            input.set_selected_range(start..end, cx);
+            input.replace(format!("{gap}{answer}"), w, cx);
             input.focus(w, cx);
         });
         self.nexus.open = false;

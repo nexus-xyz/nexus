@@ -1,5 +1,6 @@
 //! The mouse and keyboard pick from the same filtered list in the focused composer.
 use super::*;
+use crate::ui::glass::FloatingGround;
 use gpui_kit::component::input::{Enter, Escape, IndentInline, InlineToken, MoveDown, MoveUp};
 use std::collections::BTreeMap;
 
@@ -72,15 +73,24 @@ impl Channels {
             if label.eq_ignore_ascii_case("@nexus") && (self.session_channel() || field.editor.edit.is_some()) {
                 continue;
             }
-            if label.to_lowercase().starts_with(&filter) && !handle.is_empty() {
+            let query = filter.trim_start_matches('@');
+            if !handle.is_empty()
+                && (label.to_lowercase().starts_with(&filter)
+                    || name
+                        .split_whitespace()
+                        .any(|word| word.to_lowercase().starts_with(query)))
+            {
                 let actor = (id.starts_with("nexus:user:") || id.starts_with("slack:user:")).then_some(id);
                 let name = (!name.is_empty() && name != handle && !name.contains('@')).then(|| name.clone());
                 choices.push(Choice { label, actor, name });
             }
         }
         choices.sort_by(|a, b| (&a.label, &a.name).cmp(&(&b.label, &b.name)));
-        if self.session_channel() && field.editor.edit.is_none() && "@nexus".starts_with(&filter) {
-            choices.insert(0, Choice::plain("@nexus".into()));
+        if self.can_request_turn(pane) && field.editor.edit.is_none() && "@nexus".starts_with(&filter) {
+            // An unqualified @ should select a person first.
+            let assistant = Choice::plain("@nexus".into());
+            // Keep the session option visible alongside the first three teammates.
+            choices.insert(if filter.len() > 1 { 0 } else { choices.len().min(3) }, assistant);
         }
         choices
     }
@@ -180,37 +190,68 @@ impl Channels {
             ((width - 60.) / 38.).floor().clamp(1., 10.) as usize
         };
         let n = choices.len().div_ceil(columns);
+        let row_height = if picker == '@' { 40. } else { 32. };
         let view = cx.weak_entity();
         let list = uniform_list("board-picker", n, move |range, _, cx| {
             view.update(cx, |this, cx| {
                 range
                     .map(|i| {
-                        let mut row = h_flex().h(px(32.)).gap(px(2.));
+                        let mut row = h_flex().w_full().h(px(row_height)).gap(px(2.));
                         for (j, choice) in choices.iter().skip(i * columns).take(columns).enumerate() {
                             let choice = choice.clone();
                             let label = choice.label.clone();
+                            let person = choice.name.clone();
+                            let nexus = label == "@nexus" && this.can_request_turn(pane);
+                            let caption = if nexus {
+                                "@Nexus".to_owned()
+                            } else {
+                                person.clone().unwrap_or_else(|| label.clone())
+                            };
                             let image = feed::emoji_image(&this.directory.emoji, label.trim_matches(':'))
                                 .map(|url| crate::ui::logo::logo(url.to_owned(), 16.));
                             row = row.child(
-                                action(format!("pick-{i}-{j}"), label.clone(), p)
-                                    .when(picker == '@' && highlighted == i, |a| {
-                                        a.bg(p.selected).text_color(p.strong)
+                                crate::ui::buttons::focusable(h_flex().id(format!("pick-{i}-{j}")), p)
+                                    .aria_label(caption.clone())
+                                    .cursor_pointer()
+                                    .rounded(px(tokens::radius::CONTROL))
+                                    .gap(px(8.))
+                                    .px(px(8.))
+                                    .h(px(row_height - 2.))
+                                    .hover(move |row| row.bg(p.hover))
+                                    .when(picker == '@' && highlighted == i, |a| a.bg(p.selected))
+                                    .when(nexus, |button| {
+                                        button.debug_selector(|| "board-pick-nexus".into()).child(
+                                            h_flex().size(px(24.)).justify_center().flex_none().child(
+                                                crate::motion::breathing_mark("picker-nexus", 16., p.strong)
+                                                    .breathing(false),
+                                            ),
+                                        )
                                     })
-                                    .when(label == "@nexus", |button| {
-                                        button.debug_selector(|| "board-pick-nexus".into())
+                                    .when_some(choice.actor.as_deref(), |b, actor| {
+                                        b.child(avatar(&caption, actor, false, 24., p))
                                     })
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .h(px(30.))
                                     .children(image)
-                                    .when_some(choice.name.clone(), |button, name| {
-                                        button.child(super::parts::label(name, p).min_w_0())
+                                    .child(div().min_w_0().truncate().text_color(p.strong).child(caption))
+                                    .when(person.is_some(), |button| {
+                                        button.child(super::parts::label(label.clone(), p).min_w_0())
                                     })
-                                    .when(label == "@nexus" && this.session_channel(), |button| {
-                                        button.child(super::parts::label("Thread session", p).ml(px(4.)))
+                                    .when(nexus, |button| {
+                                        let continuing = pane == Pane::Thread
+                                            && this
+                                                .destination
+                                                .root
+                                                .as_ref()
+                                                .is_some_and(|r| this.sessions.links.contains_key(r));
+                                        let note = if this.sessions.target.sample {
+                                            "Local sample on send"
+                                        } else if continuing {
+                                            "Continues the session on send"
+                                        } else {
+                                            "Starts a shared session on send"
+                                        };
+                                        button.child(super::parts::label(note, p).min_w_0())
                                     })
-                                    .when(columns == 1, |a| a.w_full().truncate().text_size(px(13.5)))
+                                    .when(columns == 1, |a| a.flex_1().min_w_0().text_size(px(13.5)))
                                     .when(columns > 1, |a| a.text_size(px(16.)).w(px(36.)).justify_center())
                                     .on_click(cx.listener(move |this, _, w, cx| this.pick(pane, &choice, w, cx))),
                             );
@@ -229,15 +270,15 @@ impl Channels {
             .mb(px(6.))
             .occlude()
             .w_full()
-            .max_w(px(if picker == '@' { 310. } else { 404. }))
+            .max_w(px(if picker == '@' { 380. } else { 404. }))
             .px(px(8.))
             .py(px(4.))
             .rounded(px(tokens::ROW_RADIUS))
-            .bg(p.pop)
+            .floating_ground(tokens::ROW_RADIUS, p.pop, false, &p)
             .shadow(p.pop_shadow(p.pop_ring()))
             .when(n == 0, |d| d.child(label("No matching teammates", p)))
             .when(n != 0, |d| {
-                d.child(div().h(px(32. * n.min(3) as f32)).child(list.size_full()))
+                d.child(div().h(px(row_height * n.min(4) as f32)).child(list.size_full()))
             })
             .when(n != 0 && picker == '@', |d| {
                 d.child(

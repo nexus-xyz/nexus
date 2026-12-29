@@ -1,15 +1,34 @@
 //! A search or a new private conversation belongs to the open Board, never the whole application.
+mod people;
+mod results;
 mod view;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Scope {
+    #[default]
+    Workspace,
+    Here,
+    Direct,
+}
 
 use super::{Channels, Context, Destination, Entity, InputEvent, Keystroke, Subscription, Task, Window, start};
 use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::*;
 use nexus_board_client::{DirectMessage, SearchResults};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Mode {
     Search,
     People,
+    Profile,
+    Unread,
+    Threads,
+}
+
+impl Mode {
+    pub fn side(self) -> bool {
+        matches!(self, Self::Search | Self::People | Self::Profile)
+    }
 }
 
 pub(super) struct Panel {
@@ -17,6 +36,15 @@ pub(super) struct Panel {
     pub input: Entity<InputState>,
     _typing: Subscription,
     selected: Vec<String>,
+    peers: Vec<String>,
+    matcher: Option<regex::Regex>,
+    pub preview: bool,
+    pub matched: Option<String>,
+    pending_jump: bool,
+    origin: Option<String>,
+    scope: Scope,
+    highlighted: usize,
+    scroll: gpui_kit::UniformListScrollHandle,
     pub results: Option<SearchResults>,
     submitted: Option<String>,
     running: Option<Task<()>>,
@@ -50,7 +78,16 @@ impl Panel {
                     panel.running = None;
                     panel.results = None;
                     panel.submitted = None;
+                    panel.matcher = None;
                     panel.error = None;
+                    panel.matched = None;
+                    panel.highlighted = 0;
+                    panel.pending_jump = false;
+                    panel.preview = false;
+                    panel.scroll = Default::default();
+                }
+                if panel.mode == Some(Mode::People) {
+                    this.filter_peers(cx);
                 }
                 cx.notify();
             }
@@ -61,6 +98,15 @@ impl Panel {
             input,
             _typing: typing,
             selected: vec![],
+            peers: vec![],
+            matcher: None,
+            preview: false,
+            matched: None,
+            pending_jump: false,
+            origin: None,
+            scope: Scope::Workspace,
+            highlighted: 0,
+            scroll: Default::default(),
             results: None,
             submitted: None,
             running: None,
@@ -72,11 +118,8 @@ impl Panel {
 impl Channels {
     /// A key no control took. Whether Channels did.
     pub fn key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let find = if cfg!(target_os = "macos") {
-            key.modifiers.platform
-        } else {
-            key.modifiers.control
-        };
+        // A WebAssembly build can run on a Mac. Use the user's keyboard, as GPUI does for editing.
+        let find = key.modifiers.secondary(cx);
         if self.session.is_none() {
             return false;
         }
@@ -103,6 +146,10 @@ impl Channels {
 
 impl Channels {
     pub(super) fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.unread.menu.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.groups.editor.is_some() {
             self.close_group_editor(window, cx);
             return;
@@ -118,7 +165,7 @@ impl Channels {
         } else if self.link.expanded {
             self.link.expanded = false;
         } else if self.conversations.mode.is_some() {
-            self.change_panel(None, window, cx);
+            self.close_panel_or_preview(window, cx);
         } else if self.writing.is_some() {
             return;
         } else if self.reply_box.editor.edit.is_some() || self.channel_box.editor.edit.is_some() {
@@ -134,6 +181,18 @@ impl Channels {
             self.leave(super::Leave::Home, cx);
         }
         cx.notify();
+    }
+
+    /// The spoken label keeps the symbol separate. On screen use a compact
+    /// channel name and never expose an unresolved private room path.
+    pub(crate) fn conversation_name(&self, path: &str) -> String {
+        if self.directory.room(path).is_some() {
+            self.path_label(path).trim_start_matches("@ ").to_owned()
+        } else if path.starts_with("dm/") {
+            "Direct message".into()
+        } else {
+            format!("#{}", self.directory.name(path))
+        }
     }
 
     pub(super) fn path_label(&self, path: &str) -> String {
@@ -157,11 +216,32 @@ impl Channels {
         if self.writing.is_some() {
             return;
         }
+        self.unread.menu = None;
+        if self.conversations.mode == Some(Mode::Threads) && mode != Some(Mode::Threads) {
+            self.activity.order.clear();
+            self.activity.list = None;
+            self.activity
+                .topics
+                .retain(|path, _| self.destination.path.as_ref() == Some(path));
+        }
         let panel = &mut self.conversations;
         if panel.mode == mode && mode.is_none() {
             return;
         }
+        if panel.mode == mode && mode == Some(Mode::Search) {
+            panel.input.update(cx, |input, cx| input.focus(window, cx));
+            panel.preview = false;
+            cx.notify();
+            return;
+        }
         panel.mode = mode;
+        panel.origin = self.destination.path.clone();
+        panel.scope = Scope::Workspace;
+        panel.preview = false;
+        panel.highlighted = 0;
+        panel.matched = None;
+        panel.pending_jump = false;
+        panel.scroll = Default::default();
         if mode.is_some() {
             self.link.expanded = false;
             self.nexus.open = false;
@@ -169,17 +249,37 @@ impl Channels {
         self.channel_box.editor.picker = None;
         self.reply_box.editor.picker = None;
         self.reacting = None;
+        self.deleting = None;
         panel.submitted = None;
         panel.running = None;
         panel.results = None;
         panel.selected.clear();
+        panel.peers.clear();
+        panel.matcher = None;
         panel.error = None;
         panel.input.update(cx, |input, cx| {
             input.set_value("", window, cx);
-            if mode.is_some() {
+            if matches!(mode, Some(Mode::People | Mode::Search)) {
+                input.set_placeholder(
+                    if mode == Some(Mode::People) {
+                        "Name or handle"
+                    } else {
+                        "Search messages"
+                    },
+                    window,
+                    cx,
+                );
                 input.focus(window, cx);
             }
         });
+        if mode == Some(Mode::People) {
+            self.filter_peers(cx);
+        }
+        if matches!(mode, Some(Mode::Unread | Mode::Threads)) {
+            self.activity.list = None;
+            self.activity.drafts_only = false;
+            self.prepare_activity(cx);
+        }
         if mode.is_none() && self.destination.path.is_some() {
             self.focus_current(window, cx);
         }
@@ -187,9 +287,18 @@ impl Channels {
     }
 
     fn submit_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.conversations.mode == Some(Mode::Search)
+            && self.conversations.results.is_some()
+            && self.conversations.submitted.as_deref() == Some(self.conversations.input.read(cx).value().trim())
+        {
+            self.open_match(self.conversations.highlighted, window, cx);
+            return;
+        }
         let Some(board) = self.board() else { return };
         let panel = &mut self.conversations;
-        let Some(mode) = panel.mode else { return };
+        let Some(mode @ (Mode::People | Mode::Search)) = panel.mode else {
+            return;
+        };
         if panel.running.is_some() || self.writing.is_some() {
             return;
         }
@@ -207,11 +316,19 @@ impl Channels {
         }
         panel.error = None;
         panel.results = None;
+        panel.highlighted = 0;
         panel.submitted = (mode == Mode::Search).then(|| query.clone());
+        panel.matcher = panel.submitted.as_ref().and_then(|q| {
+            regex::RegexBuilder::new(&regex::escape(q))
+                .case_insensitive(true)
+                .build()
+                .ok()
+        });
         let job = start(async move {
-            match mode {
-                Mode::Search => board.search(&query).await.map(Answer::Hits),
-                Mode::People => board.open_direct_message(&selected).await.map(Answer::Room),
+            if mode == Mode::Search {
+                board.search(&query).await.map(Answer::Hits)
+            } else {
+                board.open_direct_message(&selected).await.map(Answer::Room)
             }
         });
         panel.running = Some(cx.spawn_in(window, async move |this, cx| {
@@ -241,7 +358,7 @@ impl Channels {
                                     Mode::People => {
                                         "Could not open this conversation. Check your access and try again."
                                     }
-                                    Mode::Search => "Could not search this workspace. Try again.",
+                                    _ => "Could not search this workspace. Try again.",
                                 }
                                 .into(),
                             )

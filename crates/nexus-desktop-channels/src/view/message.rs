@@ -36,6 +36,12 @@ fn post_text(text: TextView, p: Palette) -> TextView {
         })
 }
 
+#[derive(Clone, Copy)]
+struct Space {
+    width: f32,
+    short: bool,
+}
+
 fn divider(text: String, new: bool, p: Palette) -> Div {
     let color = if new { p.strong } else { p.control_ring(false) };
     h_flex()
@@ -60,7 +66,7 @@ fn grouped(prev: &Message, next: &Message) -> bool {
             })
 }
 
-fn reply_text(n: u64) -> String {
+pub(super) fn reply_text(n: u64) -> String {
     match n {
         0 => "Reply".to_owned(),
         1 => "1 reply".to_owned(),
@@ -93,15 +99,34 @@ impl Channels {
         row.or_else(|| self.local_posts(pane).get(index - saved).map(Row::Local))
     }
 
-    pub(super) fn messages(&self, thread: bool, width: f32, p: Palette, cx: &Context<Self>) -> Div {
+    pub(super) fn messages(&self, thread: bool, width: f32, compact: bool, p: Palette, cx: &Context<Self>) -> Div {
+        let space = Space { width, short: compact };
+        if thread && self.condensed(compact) {
+            let rows = v_flex().id("recent-replies").size_full().overflow_y_scroll().children(
+                self.thread[self.thread.len() - 2..]
+                    .iter()
+                    .map(|m| self.message_row(Row::Thread(m), space, p, cx, false)),
+            );
+            return div().flex_1().min_h_0().w_full().overflow_hidden().child(rows);
+        }
         let state = if thread { &self.replies } else { &self.timeline };
         let pane = if thread { Pane::Thread } else { Pane::Channel };
-        let count = state.item_count();
         let view = cx.weak_entity();
         let items = list(state.clone(), move |index, _, cx| {
             view.update(cx, |this, cx| {
                 let row = this.message_at(pane, index)?;
                 let m = row.message();
+                if thread && index == 0 && !this.origin_expanded {
+                    // Keep the root at index zero for bookmarks, with the reference pinned above the list.
+                    let mut top = v_flex().w_full().min_h(px(tokens::HAIRLINE));
+                    if let Some(hit) = this.earlier_match() {
+                        top = top
+                            .child(label("Earlier search result", p).px(px(14.)).py(px(8.)))
+                            .child(this.message_row(Row::Thread(hit), space, p, cx, false))
+                            .child(divider("Latest replies".into(), false, p));
+                    }
+                    return Some(top.into_any_element());
+                }
                 let previous = index
                     .checked_sub(1)
                     .and_then(|i| this.message_at(pane, i))
@@ -112,30 +137,25 @@ impl Channels {
                     .and_then(|prev| date_time(&prev.created_at))
                     .map(|dt| dt.date_naive());
                 let line = if new {
-                    Some(divider("New".into(), true, p))
-                } else if thread && index == 1 {
-                    Some(
-                        h_flex()
-                            .w_full()
-                            .gap(px(12.))
-                            .py(px(10.))
-                            .child(label(reply_text(count.saturating_sub(1) as u64), p))
-                            .child(horizontal(p)),
-                    )
-                } else if thread && index == 0 {
+                    Some(divider("New messages".into(), true, p))
+                } else if thread && index < 2 {
                     None
                 } else {
                     today
                         .filter(|_| today != yesterday)
                         .map(|d| divider(day(d, Local::now().date_naive()), false, p))
                 };
-                let compact =
-                    line.is_none() && previous.is_some_and(|prev| grouped(prev, m)) && !this.requests_session(&m.text);
+                let compact = line.is_none()
+                    && !matches!(row, Row::Local(_))
+                    && !(thread && index == 1)
+                    && this.conversations.matched.as_ref() != Some(&m.id)
+                    && previous.is_some_and(|prev| grouped(prev, m))
+                    && !this.requests_session(&m.text);
                 let item = v_flex()
                     .w_full()
                     .when(thread && index == 0, |el| el.pt(px(8.)))
                     .children(line.map(|line| div().px(px(if width < 520. { 12. } else { 24. })).child(line)))
-                    .child(this.message_row(row, width, p, cx, compact));
+                    .child(this.message_row(row, space, p, cx, compact));
                 Some(item.into_any_element())
             })
             .ok()
@@ -190,9 +210,9 @@ impl Channels {
         if let Some(last) = &root.last
             && width > 365.
         {
-            let time = clock(&last.created_at);
+            let time = short_date(&last.created_at);
             if !time.is_empty() {
-                row = row.child(super::parts::label(format!("Last reply at {time}"), p));
+                row = row.child(super::parts::label(time, p));
             }
         }
         row
@@ -246,8 +266,14 @@ impl Channels {
                         .text_size(px(11.5))
                         .child(ids.len().to_string()),
                 )
-                .on_click(cx.listener(move |this, _, w, cx| this.react(&message, emoji.clone(), w, cx)));
+                .when(self.reading_destination(), |r| {
+                    r.on_click(cx.listener(move |this, _, w, cx| this.react(&message, emoji.clone(), w, cx)))
+                })
+                .when(!self.reading_destination(), |r| r.cursor_default());
             row = row.child(chip);
+        }
+        if !self.reading_destination() {
+            return row;
         }
         let id = m.id.clone();
         row.child(
@@ -320,6 +346,7 @@ impl Channels {
             .rounded(px(tokens::ROW_RADIUS))
             .occlude()
             .opacity(0.)
+            .in_focus(|s| s.opacity(1.))
             .group_hover(group, |s| s.opacity(1.))
             .child(
                 tool("react", Lucide::FaceSlightlySmiling, "Add reaction", p)
@@ -397,6 +424,7 @@ impl Channels {
     fn attachment_row(
         &self,
         file: &nexus_board_client::Attachment,
+        space: Space,
         local: bool,
         p: Palette,
         cx: &Context<Self>,
@@ -408,7 +436,8 @@ impl Channels {
         } else {
             crate::ui::format::file_size(file.size)
         };
-        h_flex()
+        let preview = self.previews.get(&file.id);
+        let row = v_flex()
             .id(SharedString::from(format!("file-{}", file.id)))
             .when(!local, |row| {
                 let attachment = file.clone();
@@ -420,29 +449,66 @@ impl Channels {
                     .on_click(cx.listener(move |this, _, _, cx| this.download(attachment.clone(), cx)))
             })
             .mt(px(8.))
-            .px(px(12.))
-            .py(px(8.))
-            .gap(px(10.))
             .w_full()
             .max_w(px(460.))
+            .overflow_hidden()
             .rounded(px(tokens::radius::CARD))
             .border_1()
             .border_color(p.control_ring(false))
-            .child(glyph(Lucide::FileText, p.icon).size(px(17.)))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
+            .when_some(preview.filter(|_| !space.short), |row, (image, w, h)| {
+                let scale = ((space.width - 90.).clamp(64., 460.) / *w as f32)
+                    .min(220. / *h as f32)
+                    .min(1.);
+                row.child(
+                    h_flex()
+                        .w_full()
+                        .h(px((*h as f32 * scale).max(36.)))
+                        .justify_center()
+                        .bg(p.control_fill(false))
+                        .debug_selector(|| "board-image-preview".into())
+                        .child(
+                            img(image.clone())
+                                .w(px(*w as f32 * scale))
+                                .max_w_full()
+                                .h_full()
+                                .object_fit(ObjectFit::Contain),
+                        ),
+                )
+            });
+        row.child(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .px(px(12.))
+                .py(px(if space.short { 5. } else { 8. }))
+                .gap(px(10.))
+                .when_some(preview.filter(|_| space.short), |r, (image, _, _)| {
+                    r.child(
                         div()
-                            .text_size(px(13.5))
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(name),
+                            .size(px(36.))
+                            .flex_none()
+                            .debug_selector(|| "board-image-preview".into())
+                            .child(img(image.clone()).size_full().object_fit(ObjectFit::Contain)),
                     )
-                    .child(label(details, p).font_family(tokens::CODE_FONT).text_size(px(11.))),
-            )
-            .when(!local, |row| row.child(glyph(Lucide::Download, p.icon)))
+                })
+                .when(preview.is_none(), |r| {
+                    r.child(glyph(Lucide::FileText, p.icon).size(px(17.)))
+                })
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(name),
+                        )
+                        .child(label(details, p).font_family(tokens::CODE_FONT).text_size(px(11.))),
+                )
+                .when(!local, |row| row.child(glyph(Lucide::Download, p.icon))),
+        )
     }
 
     fn send_failed(&self, post: &Outgoing, reason: &'static str, p: Palette, cx: &Context<Self>) -> Div {
@@ -455,11 +521,12 @@ impl Channels {
             .max_w_full()
             .flex_wrap()
             .child(
-                label(reason, p)
+                label("Not sent", p)
                     .max_w_full()
                     .whitespace_normal()
                     .text_color(p.destructive),
             )
+            .child(tool("delivery-info", Lucide::Info, reason, p))
             .child(
                 action("retry-post", "Retry", p)
                     .debug_selector(|| "board-retry-post".into())
@@ -479,7 +546,8 @@ impl Channels {
             )
     }
 
-    fn message_row(&self, row: Row<'_>, width: f32, p: Palette, cx: &Context<Self>, compact: bool) -> Stateful<Div> {
+    fn message_row(&self, row: Row<'_>, space: Space, p: Palette, cx: &Context<Self>, compact: bool) -> Stateful<Div> {
+        let width = space.width;
         let m = row.message();
         let root = matches!(row, Row::Root(_));
         let local = match row {
@@ -498,10 +566,24 @@ impl Channels {
             && !m.deleted
             && m.edited_at.is_none()
             && m.re.as_ref().and_then(|id| self.sessions.acknowledged.get(id)) == Some(&m.id);
-        let name = self.author_name(m);
+        let name = self.author_label(m);
         let bot = is_bot(m);
+        let selected = (root && self.destination.root.as_ref() == Some(&m.id))
+            || (self.conversations.matched.as_ref() == Some(&m.id) && (!root || self.destination.root.is_none()));
         let group = SharedString::from(format!("{}-{}", if root { "root" } else { "reply" }, m.id));
         let face = if width < 345. { 25. } else { 32. };
+        let sent = self.sent.as_ref().filter(|s| s.id == m.id && !m.deleted && !accepted);
+        let confirmation = |s: &crate::posting::Sent| {
+            let text = label("Sent", p)
+                .text_size(px(11.))
+                .flex_none()
+                .debug_selector(|| "board-sent".into());
+            if s.fading {
+                crate::motion::fade_out(text, "delivery-confirmed").into_any_element()
+            } else {
+                text.into_any_element()
+            }
+        };
         let head = h_flex()
             .items_center()
             .w_full()
@@ -550,6 +632,10 @@ impl Channels {
                     .text_size(px(11.)),
             )
             .when(m.edited_at.is_some(), |h| h.child(label("Edited", p)))
+            .when(local.is_some_and(|post| post.delivery == Delivery::Sending), |h| {
+                h.child(label("Sending…", p))
+            })
+            .when_some(sent, |h, s| h.child(confirmation(s)))
             .when(accepted, |h| h.child(label("Sent to Nexus", p).text_size(px(11.5))))
             .when(receipt, |h| {
                 h.when_some(self.sessions.target.repo.clone(), |h, repo| {
@@ -578,12 +664,50 @@ impl Channels {
                         .child(post_text(text, p)),
                 );
             }
+            if receipt
+                && let Some(root) = &m.re
+                && let Some(link) = self.sessions.links.get(root)
+                && let Some(id) = link.id.as_ref()
+            {
+                let root = root.clone();
+                let mut actions = h_flex()
+                    .min_w_0()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .mt(px(6.))
+                    .debug_selector(|| "board-session-receipt".into());
+                if !self.sessions.target.sample && nexus_client_core::url::valid_session_id(id) {
+                    let id = id.clone();
+                    actions = actions.child(
+                        action("receipt-open", "Open session", p)
+                            .bg(p.control_fill(false))
+                            .text_color(p.strong)
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.leave(Leave::OpenSession(id.clone()), cx)),
+                            ),
+                    );
+                }
+                if self.reading_destination()
+                    && self.can_request_turn(Pane::Thread)
+                    && self.reply_box.editor.edit.is_none()
+                    && self.writing.is_none()
+                    && !self.turn_pending(Pane::Thread)
+                {
+                    actions = actions.child(
+                        action("receipt-continue", "Continue with @Nexus", p)
+                            .debug_selector(|| "board-continue-session".into())
+                            .on_click(cx.listener(move |this, _, w, cx| this.prepare_session_request(&root, w, cx))),
+                    );
+                }
+                content = content.child(actions);
+            }
             content = content.children(
                 m.attachments
                     .iter()
-                    .map(|file| self.attachment_row(file, local.is_some(), p, cx)),
+                    .map(|file| self.attachment_row(file, space, local.is_some(), p, cx)),
             );
-            if let Some(post) = local
+            if self.reading_destination()
+                && let Some(post) = local
                 && let Delivery::Failed(reason) = post.delivery
             {
                 content = content.child(self.send_failed(post, reason, p, cx));
@@ -622,14 +746,25 @@ impl Channels {
             .id(group.clone())
             .group(group.clone())
             .relative()
+            .when(selected, |r| {
+                r.bg(p.selected)
+                    .child(div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(p.strong))
+                    .debug_selector(|| "board-selected-message".into())
+            })
             .items_start()
             .w_full()
             .px(px(if width < 520. { 12. } else { 24. }))
-            .py(px(if compact { 2. } else { 8. }))
+            .py(px(if compact {
+                2.
+            } else if space.short {
+                5.
+            } else {
+                8.
+            }))
             .gap(px(if width < 420. { 8. } else { 12. }))
             .hover(move |s| s.bg(p.hover))
             .when(!compact && !receipt, |r| {
-                r.child(avatar(name, &m.by.actor, bot, face, p))
+                r.child(avatar(self.author_name(m), &m.by.actor, bot, face, p))
             })
             .when(!compact && receipt, |r| {
                 r.child(
@@ -645,7 +780,10 @@ impl Channels {
                         ),
                 )
             })
-            .when(compact, |r| {
+            .when_some(sent.filter(|_| compact), |r, s| {
+                r.child(div().w(px(face)).flex_none().child(confirmation(s)))
+            })
+            .when(compact && sent.is_none(), |r| {
                 r.child(
                     label(clock(&m.created_at), p)
                         .w(px(face))
@@ -663,7 +801,7 @@ impl Channels {
                     .debug_selector(|| "board-sending".into())
             });
         }
-        row.when(!m.deleted, |row| {
+        row.when(!m.deleted && self.reading_destination(), |row| {
             if self.reacting.as_ref() == Some(&m.id) {
                 row.child(self.reaction_options(m, p, cx))
             } else {

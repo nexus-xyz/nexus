@@ -7,6 +7,9 @@ use std::time::Duration;
 
 pub(crate) struct Split {
     pub(super) width: Option<f32>,
+    /// Keyboard shortcuts are routed by the host while it holds a mutable borrow.
+    /// Use the last rendered layout instead of borrowing the host a second time.
+    pub(crate) visible: bool,
     focus: FocusHandle,
     save: Option<Task<()>>,
 }
@@ -15,6 +18,7 @@ impl Split {
     pub(crate) fn new(cx: &mut Context<Channels>) -> Self {
         Self {
             width: crate::platform::board_pane_width(),
+            visible: false,
             focus: cx.focus_handle(),
             save: None,
         }

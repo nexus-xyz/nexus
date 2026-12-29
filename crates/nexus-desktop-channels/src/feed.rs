@@ -40,6 +40,8 @@ impl Directory {
     }
 }
 
+pub(super) const REPLIES: u32 = 100;
+
 pub(super) enum Load {
     Directory(Destination),
     Messages(Destination),
@@ -137,7 +139,7 @@ async fn watch(board: Board, load: Load, tx: &Sender<Update>) -> Result<()> {
             (&a.created_at, a.id.len(), &a.id).cmp(&(&b.created_at, b.id.len(), &b.id))
         });
         let thread = if let Some(id) = root.as_ref() {
-            let t = read(tx, || board.thread(id, None, Some(100))).await?;
+            let t = read(tx, || board.thread(id, None, Some(REPLIES))).await?;
             std::iter::once(t.message).chain(t.replies).collect()
         } else {
             Vec::new()

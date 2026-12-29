@@ -22,7 +22,7 @@ pub(super) fn horizontal(p: Palette) -> Div {
         .bg(p.control_ring(false))
 }
 
-pub(super) fn tool(
+pub(crate) fn tool(
     id: impl Into<SharedString>,
     icon: Lucide,
     hint: impl Into<SharedString>,
@@ -45,7 +45,7 @@ pub(super) fn tool(
         .child(glyph(icon, p.icon).size(px(15.)))
 }
 
-pub(super) fn label(text: impl Into<SharedString>, p: Palette) -> Div {
+pub(crate) fn label(text: impl Into<SharedString>, p: Palette) -> Div {
     div()
         .text_size(px(12.))
         .line_height(px(17.))
@@ -68,7 +68,7 @@ pub(super) fn tag(text: impl Into<SharedString>, p: Palette) -> Div {
         .child(text.into())
 }
 
-pub(super) fn avatar(name: &str, seed: &str, bot: bool, size: f32, p: Palette) -> Div {
+pub(crate) fn avatar(name: &str, seed: &str, bot: bool, size: f32, p: Palette) -> Div {
     // Use the same hue for a person in the channel, their direct conversation and the face stack.
     let tint = Palette::route(nexus_desktop_values::presence::hue(seed) + 1);
     let tint = p

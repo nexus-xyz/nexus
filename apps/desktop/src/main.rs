@@ -517,11 +517,15 @@ fn show_notifications(mut notifications: futures::channel::mpsc::UnboundedReceiv
         {
             return;
         }
+        let channel = notify::channel_clicked(&response.tag);
         let agent = notify::agent_clicked(&response.tag);
         // The organization's: its page, here when this build draws it, else in the browser (`path_notices.rs`).
         let nexus = notify::nexus_clicked(&response.tag).flatten();
         // The window focused last comes forward, or a new one when all were closed to the tray (`windows.rs`).
         windows::with_workspace(cx, move |workspace, window, cx| {
+            if let Some(at) = channel {
+                workspace::open_channel_mention(workspace, &at, window, cx);
+            }
             if let Some(opens) = opens {
                 workspace.open_notified(&opens.thread_id, opens.pull, window, cx);
             }

@@ -186,6 +186,7 @@ mod base_pick;
 use crate::models::attached_files;
 pub(crate) use crate::models::code_picker;
 mod channels;
+pub(crate) use channels::open_channel_mention;
 mod docs_view;
 mod feedback_dialog;
 #[cfg(test)]

@@ -66,6 +66,24 @@ async fn lists_threads_with_the_token() {
 }
 
 #[tokio::test]
+async fn workspace_activity_pages_with_the_opaque_cursor_and_no_channel_filter() {
+    let (server, board) = board(vec![
+        Answer::json(200, json!({"threads":[], "cursor":"10", "older":"older+page"})),
+        Answer::json(200, json!({"threads":[], "cursor":"11"})),
+    ])
+    .await;
+    let first = board.recent_threads(None, 80).await.expect("first workspace page");
+    let older = board
+        .recent_threads(first.older.as_deref(), 80)
+        .await
+        .expect("older workspace page");
+    let requests = server.requests();
+    assert_eq!(requests[0].target, "/api/board/threads?limit=80");
+    assert_eq!(requests[1].target, "/api/board/threads?before=older%2Bpage&limit=80");
+    assert!(older.older.is_none());
+}
+
+#[tokio::test]
 async fn lists_channels_under_a_url_with_a_trailing_slash() {
     let page = json!({
         "channels": [{ "path": "www/errors", "lastIndex": 9, "messages": 3, "threads": 1 }, { "path": "www/deploys" }],

@@ -87,11 +87,24 @@ membership. Check that Escape discards changes and that **Ungroup** keeps every 
 Restart the desktop and verify the group order and folds. Groups are personal to this
 computer, Board address and user. Direct messages never appear in the checklist.
 
-Choose **New DM** on a server with private conversations.
-Pick one or two teammates and check the delivery note before sending.
-Choose **Search**, or press Command+F on macOS or Ctrl+F elsewhere.
-Press Enter to submit the full query.
-Select a workspace result to open its thread.
+Open **Unread**. Mentions and direct messages come first. Use the check beside one row
+to mark it read without opening it, or choose **Mark all as read**. Filter the sidebar
+to unread chats, then choose **Show all chats**. Mute one thread from its bell. A new
+mention in that thread should still show an unread dot. Muting its channel silences
+mentions in all its threads. These preferences apply to this account on this computer.
+
+Choose **Threads**, open a thread and type a reply. Close the thread, choose **Drafts**
+and reopen the reply. The channel draft should still be separate. Drafts last while
+the workspace stays open. Recent previews stay in memory.
+
+Choose **New direct message** beside **Direct messages**. Pick one or two teammates.
+Check the delivery note before sending. Use **Conversation details** to check the
+participants and any Slack connection.
+
+Choose **Search messages**, or press Command+F on macOS or Ctrl+F elsewhere.
+Press Enter to search. The tabs filter the matches the service returned.
+Use the arrow keys and Enter to open a result. Check that the matching reply is
+highlighted. At 720 × 480, go back to the results and verify the query is still there.
 Slack history links open in the browser.
 Slack settings appear only on a configured server.
 Review both the Slack permissions and cloud session access before connecting.
@@ -99,8 +112,12 @@ Review both the Slack permissions and cloud session access before connecting.
 If the Channels service enables `BOARD_THREAD_SESSIONS` for the workspace, typing `@ne`
 offers `@nexus`. Choosing it inserts a mention. Sending the message requests a session
 and can spend workspace credits. Use the local Gateway fixture below for automated tests.
-The separate **Nexus** button opens the private pane. **Put in message box** adds an
-unsent draft for review.
+In a confirmed session, **Continue with @Nexus** prepares a reply. Only sending
+the reply requests the next turn. A session retry reuses the saved message.
+
+**Ask privately** opens a separate pane. Try **Add to draft** and **Replace draft**.
+Undo each change and check that attachments and teammate mentions survive.
+Neither action sends a message.
 
 ### Check the Desktop against a local Board
 
@@ -128,13 +145,15 @@ cargo test --locked -p nexus-desktop-channels --lib -- \
 
 The test opens a private conversation with the teammate.
 It verifies that the third person cannot list or search it.
-It then opens a matching reply and refreshes the private thread.
+It then opens a matching reply, goes back to the search results in a narrow window
+and checks both drafts before refreshing the private thread.
 
 The Channels service's desktop fixture provides a local Gateway for thread sessions.
 The next test clicks a partial mention, sends a request and a follow-up, and verifies
 that only one session and one receipt exist. Use a new fixture for each run or run
-all five live tests serially with the empty-workspace test first.
-The composer test selects a teammate with Enter. It checks the saved actor ID and the bytes of a pasted image.
+all six live tests serially with the empty-workspace test first.
+The unread test checks priority, the exact mention, both bells and the thread draft filter.
+The composer test selects a teammate with Enter. It checks the saved actor ID, the pasted image bytes and the decoded preview.
 The retry test uses an invalid test credential for one send.
 It then saves the post and its file directly on the fixture to simulate a lost confirmation.
 It restores the fixture credential and clicks **Retry**. Check that Board keeps one copy and the next draft stays intact.

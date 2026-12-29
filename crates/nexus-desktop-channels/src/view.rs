@@ -1,5 +1,6 @@
 //! The native Channels workspace. Its navigation, timeline and composer share
 //! the same account-scoped entity, including when a thread replaces a narrow pane.
+mod catch_up;
 mod chat_tab;
 mod display;
 mod group_view;
@@ -9,15 +10,20 @@ mod message;
 mod navigation;
 #[cfg(feature = "native")]
 mod nexus;
-mod parts;
+mod notifications;
+mod panel_header;
+pub(crate) mod parts;
 mod picker;
 mod resize;
+mod send;
+mod shortcuts;
+mod thread;
 
 use super::conversations::Mode;
 use super::*;
 use crate::{palette::Palette, tokens, ui::buttons::glyph};
-pub(super) use display::reaction_key;
 use display::*;
+pub(super) use display::{reaction_key, short_date};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
 use parts::*;
@@ -145,16 +151,22 @@ impl Render for Region {
 }
 
 impl Channels {
+    fn secondary(&self) -> bool {
+        match self.conversations.mode {
+            Some(Mode::Threads) => self.conversations.preview,
+            Some(mode) => mode.side() && self.destination.path.is_some(),
+            None => self.nexus.open || self.destination.root.is_some(),
+        }
+    }
+
     fn layout(&self, window: &Window, cx: &App) -> Layout {
         let size = window.viewport_size();
         let sidebar = self.host.as_ref().map_or(0., |host| host.sidebar_width(cx));
-        Layout::at(
-            f32::from(size.width) - sidebar,
-            size.height.into(),
-            self.nexus.open || self.destination.root.is_some(),
-        )
-        .with_title_controls(sidebar == 0.)
-        .with_preference(self.split.width)
+        #[cfg(test)]
+        let sidebar = if self.host.is_none() { tokens::SIDEBAR } else { sidebar };
+        Layout::at(f32::from(size.width) - sidebar, size.height.into(), self.secondary())
+            .with_title_controls(sidebar == 0.)
+            .with_preference(self.split.width)
     }
 
     fn content(&self, layout: Layout, p: Palette, cx: &Context<Self>) -> Div {
@@ -174,8 +186,27 @@ impl Channels {
         if self.link.expanded {
             return body.child(self.slack_settings(p, cx));
         }
-        if self.conversations.mode.is_some() {
-            return body.child(self.conversation_panel(p, cx));
+        if let Some(mode) = self.conversations.mode {
+            let split = layout.thread > 0.;
+            let preview = self.conversations.preview;
+            if mode == Mode::Unread {
+                return body.child(self.catch_up(p, cx));
+            }
+            if mode == Mode::Threads {
+                return body
+                    .when(!preview || split, |r| r.child(self.catch_up(p, cx)))
+                    .when(preview, |r| r.child(self.panel(true, layout, p, cx)))
+                    .when(split, |r| r.child(self.resize_edge(layout, p, cx)));
+            }
+            let thread = self.destination.root.is_some();
+            if split || (mode == Mode::Search && preview) {
+                let main = Layout { thread: 0., ..layout };
+                body = body.child(self.panel(thread, main, p, cx));
+            }
+            if split || !preview {
+                body = body.child(self.conversation_panel(layout.thread, layout.compact, p, cx));
+            }
+            return body.when(split, |r| r.child(self.resize_edge(layout, p, cx)));
         }
         if self.destination.path.is_none() && !self.loading {
             return body.child(self.first_channel(p, cx));
@@ -211,20 +242,21 @@ impl Render for Channels {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = crate::palette::current(cx).solid();
         let layout = self.layout(window, cx);
+        self.split.visible = layout.thread > 0.;
         #[cfg(test)]
         if self.host.is_none() {
             // The standalone GPUI test window provides the two slots normally owned by Workspace.
-            let layout = Layout::at(
-                f32::from(window.viewport_size().width) - tokens::SIDEBAR,
-                window.viewport_size().height.into(),
-                self.nexus.open || self.destination.root.is_some(),
-            )
-            .with_preference(self.split.width);
+
             return h_flex()
                 .size_full()
+                .bg(canvas_color(p))
+                .text_color(p.foreground)
                 .child(
                     v_flex()
                         .w(px(tokens::SIDEBAR))
+                        .bg(p.sidebar)
+                        .px(px(8.))
+                        .pt(px(8.))
                         .h_full()
                         .flex_none()
                         .child(self.navigation(p, cx)),
@@ -292,7 +324,7 @@ mod tests {
                 let layout = super::Layout::at(width, 850., true);
                 let _panel = board.nexus_panel(layout, p, cx);
             }
-            board.insert_answer("suggestion", w, cx);
+            board.insert_answer("suggestion", false, w, cx);
             assert!(!board.nexus.open && board.writing.is_none());
             assert_eq!(board.channel_box.input.read(cx).value().to_string(), "public draft");
             assert_eq!(

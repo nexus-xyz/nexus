@@ -22,7 +22,52 @@ fn failure(error: Error) -> &'static str {
     }
 }
 
+/// One confirmation at a time. Replacing it also cancels the old timer.
+pub(super) struct Sent {
+    pub id: String,
+    pub fading: bool,
+    _timer: Task<()>,
+}
+
 impl Channels {
+    fn confirm_sent(&mut self, saved: &Message, cx: &mut Context<Self>) {
+        if saved.deleted {
+            return;
+        }
+        let timer = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(1400))
+                .await;
+            if this
+                .update(cx, |this, cx| {
+                    if let Some(sent) = &mut this.sent {
+                        sent.fading = true;
+                    }
+                    cx.notify();
+                })
+                .is_err()
+            {
+                log::debug!("Channels closed before the sent label faded");
+                return;
+            }
+            cx.background_executor().timer(crate::motion::UI).await;
+            if this
+                .update(cx, |this, cx| {
+                    this.sent = None;
+                    cx.notify();
+                })
+                .is_err()
+            {
+                log::debug!("Channels closed while the sent label faded");
+            }
+        });
+        self.sent = Some(Sent {
+            id: saved.id.clone(),
+            fading: false,
+            _timer: timer,
+        });
+    }
+
     pub(super) fn local_posts(&self, pane: Pane) -> &[Outgoing] {
         if pane == Pane::Thread && self.destination.root.is_none() {
             return &[];
@@ -51,14 +96,19 @@ impl Channels {
         result
     }
 
-    pub(super) fn acknowledge_outbox(&mut self, roots: &[ThreadSummary], replies: &[Message]) {
+    pub(super) fn acknowledge_outbox(&mut self, roots: &[ThreadSummary], replies: &[Message], cx: &mut Context<Self>) {
         let channel = self.target(Pane::Channel);
-        self.edit_outbox(&channel, |posts| {
+        let mut saved = self.edit_outbox(&channel, |posts| {
             posts.acknowledge(&channel, roots.iter().map(|r| &r.message))
         });
         if self.destination.root.is_some() {
             let thread = self.target(Pane::Thread);
-            self.edit_outbox(&thread, |posts| posts.acknowledge(&thread, replies.iter()));
+            saved = self
+                .edit_outbox(&thread, |posts| posts.acknowledge(&thread, replies.iter()))
+                .or(saved);
+        }
+        if let Some(saved) = saved {
+            self.confirm_sent(saved, cx);
         }
     }
 
@@ -90,6 +140,7 @@ impl Channels {
             Pane::Channel => self.timeline.set_follow_mode(FollowMode::Tail),
             Pane::Thread => self.replies.set_follow_mode(FollowMode::Tail),
         }
+        self.reconcile_activity(cx);
         self.dispatch_post(board, pane, request, tagged, window, cx);
     }
 
@@ -163,8 +214,17 @@ impl Channels {
                             // A snapshot can confirm, update or remove this post before
                             // the POST returns. Never reinsert the earlier version.
                             let pending = this.edit_outbox(&to, |posts| posts.remove(&to, &id));
-                            if pending && this.target(pane) == to {
-                                this.show_saved(&saved, pane);
+                            if pending && this.connected() {
+                                this.activity
+                                    .note(&saved, this.session.as_ref().map(|s| s.actor.as_str()), false);
+                                this.reconcile_activity(cx);
+                                if this.target(pane) == to {
+                                    this.show_saved(&saved, pane);
+                                    this.confirm_sent(&saved, cx);
+                                    if this.visible(cx) {
+                                        this.prepare_images(cx);
+                                    }
+                                }
                             }
                             if tagged {
                                 this.tagged_post(&saved, window, cx);

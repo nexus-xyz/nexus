@@ -110,8 +110,20 @@ impl Outbox {
         self.retain(to, |post| post.message.id != id)
     }
 
-    pub fn acknowledge<'a>(&mut self, to: &Destination, messages: impl Iterator<Item = &'a Message> + Clone) {
-        self.retain(to, |post| !messages.clone().any(|saved| post.matches(saved)));
+    pub fn acknowledge<'a>(
+        &mut self,
+        to: &Destination,
+        messages: impl Iterator<Item = &'a Message> + Clone,
+    ) -> Option<&'a Message> {
+        let mut latest = None;
+        self.retain(to, |post| {
+            if let Some(saved) = messages.clone().find(|saved| post.matches(saved)) {
+                latest = Some(saved);
+                return false;
+            }
+            true
+        });
+        latest
     }
 
     fn retain(&mut self, to: &Destination, keep: impl FnMut(&Outgoing) -> bool) -> bool {

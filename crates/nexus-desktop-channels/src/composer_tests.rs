@@ -141,3 +141,48 @@ fn escape_and_shift_enter_leave_handles_as_plain_text(cx: &mut TestAppContext) {
         assert!(v.channel_box.editor.picker.is_none());
     });
 }
+
+#[cfg(feature = "native")]
+#[gpui_kit::test]
+fn replace_and_append_are_undoable_and_do_not_post_or_change_the_attachment(cx: &mut TestAppContext) {
+    let (board, cx) = window(cx);
+    let draft = "Olá @[nexus:user:b]";
+    board.update_in(cx, |view, w, cx| {
+        let original = view.editable(draft);
+        view.channel_box
+            .input
+            .update(cx, |field, cx| field.set_value(original, w, cx));
+        view.channel_box
+            .editor
+            .draft
+            .files
+            .push(nexus_board_client::Attachment {
+                id: "file".into(),
+                name: "draft.txt".into(),
+                content_type: "text/plain".into(),
+                size: 3,
+            });
+    });
+    for replace in [true, false] {
+        board.update_in(cx, |view, w, cx| {
+            view.nexus.open = true;
+            view.insert_answer("Suggestion", replace, w, cx);
+            let current = mentions::message_text(view.channel_box.input.read(cx));
+            if replace {
+                assert_eq!(current, "Suggestion");
+            } else {
+                assert_eq!(current, format!("{draft}\n\nSuggestion"));
+            }
+            assert!(!view.nexus.open);
+            assert_eq!(view.channel_box.editor.draft.files[0].id, "file");
+            assert!(view.writing.is_none() && view.local_posts(super::Pane::Channel).is_empty());
+        });
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" });
+        cx.run_until_parked();
+        board.read_with(cx, |view, cx| {
+            assert_eq!(mentions::message_text(view.channel_box.input.read(cx)), draft);
+            assert_eq!(view.channel_box.editor.draft.files[0].id, "file");
+        });
+    }
+}

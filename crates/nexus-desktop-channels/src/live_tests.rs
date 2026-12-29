@@ -198,6 +198,10 @@ fn start_a_private_conversation_and_find_a_reply(cx: &mut TestAppContext) {
         assert!(!v.directory.room(path).expect("private room").synced);
         path.to_owned()
     });
+    click(cx, "board-profile");
+    assert!(view.read_with(cx, |v, _| v.conversations.mode
+        == Some(super::conversations::Mode::Profile)));
+    click(cx, "board-close-panel");
     type_text(cx, &view, "For our project");
     view.update_in(cx, |v, window, cx| {
         v.send(Pane::Channel, window, cx);
@@ -222,6 +226,11 @@ fn start_a_private_conversation_and_find_a_reply(cx: &mut TestAppContext) {
             .await
             .expect("private reply");
         assert!(other.direct_messages().await.expect("other rooms").is_empty());
+        let recent = other
+            .recent_threads(None, 80)
+            .await
+            .expect("other recent conversations");
+        assert!(recent.threads.iter().all(|row| row.message.channel != path));
         assert!(
             other
                 .search("violet")
@@ -231,6 +240,18 @@ fn start_a_private_conversation_and_find_a_reply(cx: &mut TestAppContext) {
                 .is_empty()
         );
     });
+    type_text(cx, &view, "Keep this private draft");
+    click(cx, "board-profile");
+    cx.simulate_resize(size(px(720.), px(480.)));
+    cx.update(|w, cx| w.draw(cx).clear(cx));
+    view.update_in(cx, |v, w, cx| {
+        assert!(!v.can_send(Pane::Channel, cx));
+        v.send(Pane::Channel, w, cx);
+        assert!(v.local_posts(Pane::Channel).is_empty());
+        assert_eq!(v.channel_box.input.read(cx).value().as_ref(), "Keep this private draft");
+    });
+    click(cx, "board-close-panel");
+    cx.simulate_resize(size(px(1320.), px(840.)));
     click(cx, "board-search");
     cx.update(|window, cx| window.draw(cx).clear(cx));
     cx.simulate_input("itinerary");
@@ -245,6 +266,26 @@ fn start_a_private_conversation_and_find_a_reply(cx: &mut TestAppContext) {
     wait_for(cx, "matching thread", |cx| {
         view.read_with(cx, |v, _| v.thread.len() == 2)
     });
+    view.read_with(cx, |v, cx| {
+        assert_eq!(v.conversations.matched.as_ref(), Some(&v.thread[1].id));
+        assert_eq!(v.channel_box.input.read(cx).value().as_ref(), "Keep this private draft");
+    });
+    cx.simulate_resize(size(px(720.), px(480.)));
+    type_text(cx, &view, "Reply draft");
+    click(cx, "board-back-to-list");
+    view.read_with(cx, |v, cx| {
+        assert!(!v.conversations.preview);
+        assert_eq!(v.conversations.input.read(cx).value().as_ref(), "itinerary");
+        assert!(!v.can_send(Pane::Thread, cx));
+    });
+    click(cx, "board-match");
+    view.read_with(cx, |v, cx| {
+        assert!(v.conversations.preview);
+        assert_eq!(v.reply_box.input.read(cx).value().as_ref(), "Reply draft");
+        assert_eq!(v.channel_box.input.read(cx).value().as_ref(), "Keep this private draft");
+    });
+    click(cx, "board-close-panel");
+    cx.simulate_resize(size(px(1320.), px(840.)));
     click(cx, "board-refresh");
     wait_for(cx, "refreshed DM", |cx| {
         view.read_with(cx, |v, _| !v.loading && v.thread.len() == 2)
@@ -316,6 +357,11 @@ fn typed_mention_and_pasted_image_reach_the_board(cx: &mut TestAppContext) {
         message.attachments[0].id.clone()
     });
     assert_eq!(runtime().block_on(board.download(&id)).unwrap().bytes, png);
+    wait_for(cx, "downloaded and decoded attachment", |cx| {
+        view.read_with(cx, |v, _| v.previews.get(&id).is_some())
+    });
+    cx.update(|w, cx| w.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("board-image-preview").is_some());
 
     type_text(cx, &view, "Next channel draft");
     click(cx, "board-open-thread");
@@ -391,11 +437,15 @@ fn unsent_post_retries_in_place_without_replacing_the_next_draft(cx: &mut TestAp
     view.read_with(cx, |v, cx| {
         assert_eq!(v.timeline.item_count(), 1);
         assert_eq!(v.roots[0].message.id, accepted.id);
+        assert_eq!(v.sent.as_ref().map(|s| &s.id), Some(&accepted.id));
         assert_eq!(v.roots[0].message.text, "Original");
         assert_eq!(v.roots[0].message.labels, request.labels);
         assert_eq!(v.roots[0].message.attachments, [file]);
         assert_eq!(v.channel_box.input.read(cx).value().to_string(), "Next draft");
     });
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.sent.is_none()));
 }
 
 #[gpui_kit::test]
@@ -439,7 +489,18 @@ fn tagging_nexus_starts_a_thread_and_routes_followups_to_the_same_session(cx: &m
         assert!(v.sessions.feedback.is_empty());
         (root, session.id.clone().expect("owner"))
     });
-    type_text(cx, &view, "@Nexus add a regression test");
+    click(cx, "board-continue-session");
+    cx.simulate_input("add a regression test");
+    cx.run_until_parked();
+    view.read_with(cx, |v, cx| {
+        assert_eq!(v.thread.len(), 2, "continuing only prepares a draft");
+        assert_eq!(
+            v.reply_box.input.read(cx).value().as_ref(),
+            "@nexus add a regression test"
+        );
+    });
+    cx.update(|w, cx| w.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("board-session-note").is_some());
     click(cx, "board-send-reply");
     wait_for(cx, "continued session", |cx| {
         view.read_with(cx, |v, _| {
@@ -453,4 +514,114 @@ fn tagging_nexus_starts_a_thread_and_routes_followups_to_the_same_session(cx: &m
         assert!(v.sessions.feedback.is_empty());
         assert!(!v.nexus.open && v.nexus.chats.is_empty());
     });
+}
+
+#[gpui_kit::test]
+#[ignore = "needs the disposable Board on BOARD_TEST_PORT"]
+fn unread_mentions_thread_drafts_and_notification_choices(cx: &mut TestAppContext) {
+    use super::conversations::Mode;
+    crate::paths::set_new_design_in_memory(true);
+    let (view, cx, url) = board_window(cx);
+    let peer = Board::new(&url, "local-peer").expect("teammate");
+    let path = "triage";
+    let other = "updates";
+    let root = runtime().block_on(async {
+        peer.post(&NewMessage::post(other, "Release updates")).await.unwrap();
+        peer.post(&NewMessage::post(path, "Please check the icon"))
+            .await
+            .unwrap()
+    });
+    click(cx, "board-refresh");
+    wait_for(cx, "new channels and workspace cursor", |cx| {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        view.read_with(cx, |v, _| {
+            !v.loading && v.unread.following() && v.directory.channels.iter().any(|c| c.path == path)
+        })
+    });
+    click(cx, "board-unread");
+    click(cx, "board-unread-filter");
+    view.update(cx, |v, cx| {
+        assert!(v.activity.unread_only);
+        assert_eq!(v.conversations.mode, Some(Mode::Unread));
+        v.mark_all_read(cx);
+    });
+    let reply = runtime().block_on(async {
+        peer.post(&NewMessage::post(other, "Now available")).await.unwrap();
+        let mention = peer
+            .post(&NewMessage::reply(&root.id, "@[nexus:user:usr_desktop] take a look"))
+            .await
+            .unwrap();
+        peer.post(&NewMessage::reply(&root.id, "Another reply")).await.unwrap();
+        mention
+    });
+    wait_for(cx, "priority mention and ordinary unread", |cx| {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        view.read_with(cx, |v, _| v.unread_count() == 2 && v.activity.order.len() == 2)
+    });
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.activity.order[0].path.as_deref(), Some(path));
+        assert_eq!(v.activity.unread_preview(path).unwrap().id, reply.id);
+        assert!(v.unread_direct());
+    });
+    view.update_in(cx, |v, w, cx| {
+        let elsewhere = nexus_desktop_services::notify::ChannelMention {
+            scope: "different workspace".into(),
+            path: path.into(),
+            root: root.id.clone(),
+            message: reply.id.clone(),
+        };
+        assert!(!v.open_mention(&elsewhere, w, cx));
+        assert_eq!(v.conversations.mode, Some(Mode::Unread));
+        assert!(v.unread(path));
+    });
+    click(cx, "board-view-mention");
+    assert_eq!(
+        view.read_with(cx, |v, _| v.destination.root.clone()),
+        Some(root.id.clone())
+    );
+    wait_for(cx, "revealed mention", |cx| {
+        view.read_with(cx, |v, _| !v.loading && v.thread.len() == 3)
+    });
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.destination.root.as_ref(), Some(&root.id));
+        assert_eq!(v.conversations.matched.as_ref(), Some(&reply.id));
+        assert!(v.unread(other) && !v.unread(path));
+    });
+    click(cx, "board-thread-bell");
+    click(cx, "board-mute");
+    assert!(view.read_with(cx, |v, _| v.muted(&v.destination) && !v.muted(&v.target(Pane::Channel))));
+    click(cx, "board-channel-bell");
+    click(cx, "board-mute");
+    click(cx, "board-thread-bell");
+    click(cx, "board-mentions");
+    assert!(view.read_with(cx, |v, _| !v.muted(&v.destination) && v.muted(&v.target(Pane::Channel))));
+    click(cx, "board-channel-bell");
+    click(cx, "board-mentions");
+    type_text(cx, &view, "The contrast is better");
+    click(cx, "board-threads");
+    wait_for(cx, "thread list", |cx| {
+        view.read_with(cx, |v, _| !v.activity.order.is_empty() && v.activity.loading.is_none())
+    });
+    click(cx, "board-drafts");
+    view.read_with(cx, |v, _| {
+        assert!(v.activity.order.as_slice() == std::slice::from_ref(&v.destination))
+    });
+    click(cx, "board-topic");
+    view.read_with(cx, |v, cx| {
+        assert!(v.conversations.preview);
+        assert_eq!(v.reply_box.input.read(cx).value().as_ref(), "The contrast is better");
+    });
+    click(cx, "board-close-topic");
+    click(cx, "board-unread");
+    click(cx, "board-mark-read");
+    view.update(cx, |v, cx| {
+        assert_eq!(v.conversations.mode, Some(Mode::Unread));
+        assert_eq!(v.unread_count(), 0);
+        v.mark_unread_for_test(path);
+        v.mark_unread_for_test(other);
+        v.reconcile_activity(cx);
+        cx.notify();
+    });
+    click(cx, "board-read-all");
+    assert!(view.read_with(cx, |v, _| v.unread_count() == 0 && v.activity.order.is_empty()));
 }

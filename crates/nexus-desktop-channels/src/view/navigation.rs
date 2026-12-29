@@ -16,6 +16,24 @@ enum Row {
 
 impl Channels {
     fn nav_items(&self) -> Vec<Row> {
+        if cfg!(feature = "native") && self.activity.unread_only {
+            let mut rows = vec![];
+            for (direct, name) in [(false, "Channels"), (true, "Direct messages")] {
+                let mut header = false;
+                for (index, c) in self.directory.channels.iter().enumerate() {
+                    if self.unread(&c.path) && self.directory.room(&c.path).is_some() == direct {
+                        if !header {
+                            rows.push(Row::Section(name));
+                            header = true;
+                        }
+                        if !self.folded.contains(name) || direct {
+                            rows.push(Row::Conversation(index, None));
+                        }
+                    }
+                }
+            }
+            return rows;
+        }
         let mut rows = vec![Row::Section("Channels")];
         let mut grouped = vec![Vec::new(); self.groups.items.len()];
         let mut loose = vec![];
@@ -119,8 +137,9 @@ impl Channels {
                     .when(section_name == "Channels" && self.link.status.is_some(), |r| {
                         r.child(
                             tool("connections", Lucide::Settings, tr("Manage connection"), p).on_click(cx.listener(
-                                |this, _, _, cx| {
+                                |this, _, w, cx| {
                                     cx.emit(Leave::Show);
+                                    this.change_panel(None, w, cx);
                                     this.nexus.open = false;
                                     this.link.expanded = true;
                                     cx.notify();
@@ -168,7 +187,14 @@ impl Channels {
                     let icon = if let Some(id) = peer
                         && peers.next().is_none()
                     {
-                        avatar(&name, &format!("nexus:user:{id}"), false, 19., p).into_any_element()
+                        avatar(
+                            &name,
+                            &format!("nexus:user:{id}"),
+                            false,
+                            if cfg!(feature = "native") { 28. } else { 19. },
+                            p,
+                        )
+                        .into_any_element()
                     } else {
                         glyph(Lucide::Users, p.icon).size(px(16.)).into_any_element()
                     };
@@ -186,30 +212,54 @@ impl Channels {
         // that conversation should add a row or clear the channel selection.
         let selected = self.visible(cx)
             && self.destination.path.as_deref() == Some(path.as_str())
-            && self.conversations.mode.is_none()
+            && self.conversations.mode.is_none_or(Mode::side)
             && !self.link.expanded;
         let to = Destination {
             path: Some(path.clone()),
             root: None,
         };
-        let unread = !selected && self.unread(&path);
+        let unread = self.unread(&path);
         let direct = self.directory.room(&path).is_some();
         let spoken = if unread {
             format!("{name}, {}", tr("Unread"))
         } else {
             name.clone()
         };
+        let expanded = direct && cfg!(feature = "native");
+        let draft = cfg!(feature = "native") && self.draft_at(&to, cx);
         let nav = nav_row(format!("board-nav-{path}"), spoken, p)
-            .h(px(NAV_HEIGHT))
+            .h(px(if expanded {
+                super::shortcuts::DIRECT_HEIGHT
+            } else {
+                NAV_HEIGHT
+            }))
             .pl(px(if group.is_some() { 32. } else { 16. }))
             .text_size(px(13.5))
             .when(selected, |r| {
                 r.bg(p.selected).text_color(p.strong).font_weight(FontWeight::MEDIUM)
             })
-            .child(h_flex().w(px(19.)).flex_none().justify_center().child(icon))
+            .child(
+                h_flex()
+                    .w(px(if expanded { 28. } else { 19. }))
+                    .flex_none()
+                    .justify_center()
+                    .child(icon),
+            )
             .when(unread, |r| r.text_color(p.strong).font_weight(FontWeight::SEMIBOLD))
-            .child(nav_label(name))
-            .when(unread && direct, |r| r.child(waiting_dot(p)))
+            .map(|r| {
+                if expanded {
+                    r.child(self.direct_label(name, &to, p))
+                } else {
+                    r.child(nav_label(name))
+                }
+            })
+            .when(draft, |r| {
+                r.child(glyph(Lucide::Pencil, p.secondary).size(px(13.)).flex_none())
+            })
+            .when(self.muted(&to), |r| {
+                r.child(glyph(Lucide::BellOff, p.secondary).size(px(13.)).flex_none())
+            })
+            .when(unread, |r| r.child(waiting_dot(p)))
             .on_click(cx.listener(move |this, _, w, cx| {
                 cx.emit(Leave::Show);
                 this.link.expanded = false;
@@ -225,17 +275,56 @@ impl Channels {
     }
 
     pub(super) fn navigation(&self, p: Palette, cx: &Context<Self>) -> Div {
-        let items = self.nav_items();
+        let mut items = self.nav_items();
         let mut group = v_flex().w_full().min_w_0().flex_none().pb(px(8.));
-        // Let the native sidebar own scroll for normal groups. Virtualize long lists only.
-        let visible_rows = if crate::platform::new_design() { RAIL_ROWS } else { 12 };
-        if items.len() <= visible_rows {
-            return group
-                .children(items.into_iter().filter_map(|row| self.path_row(row, p, cx)))
-                .children(self.group_editor(p, cx));
+        if cfg!(feature = "native") {
+            // The rail has its own column. Classic shares the scroll area with projects.
+            let (channels, dms) = if crate::platform::new_design() {
+                (RAIL_ROWS, RAIL_ROWS)
+            } else {
+                (8, 4)
+            };
+            group = group.child(self.shortcuts(p, cx));
+            if let Some(heading) = items.iter().position(|row| *row == Row::Section("Direct messages")) {
+                let people = items.split_off(heading + 1);
+                group = group
+                    .child(self.path_rows("board-paths", items, channels, NAV_HEIGHT, p, cx))
+                    .child(self.path_rows("board-people", people, dms, super::shortcuts::DIRECT_HEIGHT, p, cx));
+            } else {
+                group = group.child(self.path_rows("board-paths", items, channels, NAV_HEIGHT, p, cx));
+            }
+            if self.activity.unread_only {
+                group = group.child(
+                    action("board-show-all", "Show all chats", p)
+                        .mt(px(6.))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.activity.unread_only = false;
+                            cx.notify();
+                        })),
+                );
+            }
+        } else {
+            group = group.child(self.path_rows("board-paths", items, 12, NAV_HEIGHT, p, cx));
+        }
+        group.children(self.group_editor(p, cx))
+    }
+
+    // Virtualize channels and DMs separately. Their rows have different heights.
+    fn path_rows(
+        &self,
+        id: &'static str,
+        items: Vec<Row>,
+        limit: usize,
+        height: f32,
+        p: Palette,
+        cx: &Context<Self>,
+    ) -> Div {
+        let group = v_flex().w_full().min_w_0().flex_none();
+        if items.len() <= limit {
+            return group.children(items.into_iter().filter_map(|row| self.path_row(row, p, cx)));
         }
         let view = cx.weak_entity();
-        let list = uniform_list("board-paths", items.len(), move |range, _, cx| {
+        let list = uniform_list(id, items.len(), move |range, _, cx| {
             view.update(cx, |this, cx| {
                 range
                     .filter_map(|index| this.path_row(*items.get(index)?, p, cx))
@@ -243,8 +332,7 @@ impl Channels {
             })
             .unwrap_or_default()
         });
-        group = group.child(list.h(px(visible_rows as f32 * NAV_HEIGHT)).w_full());
-        group.children(self.group_editor(p, cx))
+        group.child(list.h(px(limit as f32 * height)).w_full())
     }
 }
 

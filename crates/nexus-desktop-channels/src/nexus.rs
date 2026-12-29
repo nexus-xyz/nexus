@@ -67,10 +67,11 @@ impl Channels {
                 .destination
                 .path
                 .as_deref()
-                .is_some_and(|p| self.directory.room(p).is_none())
+                .is_some_and(|p| !p.starts_with("dm/") && self.directory.room(p).is_none())
     }
 
     pub fn toggle_nexus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.unread.menu = None;
         if self.nexus.open {
             self.nexus.open = false;
             self.focus_current(window, cx);
@@ -86,7 +87,7 @@ impl Channels {
                 format!("#{}", self.channel_title())
             };
             self.nexus.input.update(cx, |input, cx| {
-                input.set_placeholder(format!("Ask Nexus about {context}"), window, cx);
+                input.set_placeholder(format!("Ask privately about {context}…"), window, cx);
                 input.focus(window, cx);
             });
         }

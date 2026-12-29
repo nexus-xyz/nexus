@@ -36,14 +36,11 @@ impl Channels {
 
     pub(super) fn heading(&self, layout: Layout, p: Palette, cx: &Context<Self>) -> Div {
         let row = h_flex().size_full().min_w_0().overflow_hidden();
-        if self.link.expanded || self.conversations.mode.is_some() {
-            let name = if self.link.expanded {
-                "Connections"
-            } else if self.conversations.mode == Some(Mode::People) {
-                "New direct message"
-            } else {
-                "Search messages"
-            };
+        if let Some(mode) = self.conversations.mode.filter(|_| !self.link.expanded) {
+            return self.panel_heading(mode, layout, p, cx);
+        }
+        if self.link.expanded {
+            let name = "Connections";
             let back = if crate::platform::new_design() {
                 "Back to chat"
             } else {
@@ -106,10 +103,13 @@ impl Channels {
             } else {
                 side.child(title("Thread", p).flex_none())
                     .when(split || side_width >= 410., |h| {
-                        h.child(rule(p)).child(label(self.channel_title(), p).min_w_0())
+                        h.child(rule(p)).child(label(self.current_name(), p).min_w_0())
                     })
                     .when(!split && side_width >= 274. && self.agent_available(), |h| {
-                        h.child(self.nexus_button(if side_width < 420. { 0. } else { side_width }, p, cx))
+                        let session = self.destination.root.as_ref().is_some_and(|root| {
+                            self.sessions.links.contains_key(root) || self.sessions.pending.contains_key(root)
+                        });
+                        h.child(self.nexus_button(if session { 0. } else { side_width }, p, cx))
                     })
             };
             side = side.child(div().flex_1());
@@ -141,6 +141,9 @@ impl Channels {
                         side = side.child(label("Session", p));
                     }
                 }
+            }
+            if !private && cfg!(feature = "native") {
+                side = side.child(self.bell(Pane::Thread, p, cx));
             }
             row = row.child(side.children(close));
         }
@@ -175,9 +178,6 @@ impl Channels {
                     .text_size(px(15.5))
                     .font_weight(FontWeight::MEDIUM),
             )
-            .when(width > 520. && !path.is_empty(), |r| {
-                r.child(tag(if room.is_some() { "Private" } else { "Workspace" }, p))
-            })
             .when(width > 715. && !path.is_empty(), |r| {
                 let context = if let Some(room) = room {
                     format!("{} participants", room.members.len())
@@ -188,7 +188,14 @@ impl Channels {
                     .child(label(context, p).text_size(px(13.)).min_w_0())
             })
             .child(div().flex_1())
-            .when(width > 730. && room.is_none(), |r| {
+            .when(room.is_some() && !self.nexus.open, |r| {
+                r.child(
+                    tool("channel-profile", Lucide::Users, "Conversation details", p)
+                        .debug_selector(|| "board-profile".into())
+                        .on_click(cx.listener(|this, _, w, cx| this.change_panel(Some(Mode::Profile), w, cx))),
+                )
+            })
+            .when(width > 830. && room.is_none(), |r| {
                 r.child(self.recent_people(p).mr(px(4.)))
             })
             .child(
@@ -196,6 +203,9 @@ impl Channels {
                     .debug_selector(|| "board-search".into())
                     .on_click(cx.listener(|this, _, w, cx| this.change_panel(Some(Mode::Search), w, cx))),
             );
+        if cfg!(feature = "native") && !path.is_empty() && !self.nexus.open {
+            head = head.child(self.bell(Pane::Channel, p, cx));
+        }
         if let Some(url) = history {
             head = head.child(
                 tool("history", Lucide::SquareArrowOutUpRight, "Open earlier messages", p)
@@ -208,7 +218,7 @@ impl Channels {
     }
 
     fn nexus_button(&self, width: f32, p: Palette, cx: &Context<Self>) -> Stateful<Div> {
-        let show_label = width >= 345.;
+        let show_label = width >= 420.;
         let name = "Ask Nexus privately";
         crate::ui::buttons::focusable(h_flex().id("board-nexus"), p)
             .flex_none()
@@ -231,14 +241,14 @@ impl Channels {
             .child(crate::motion::breathing_mark("board-nexus-mark", 14., p.strong).breathing(false))
             .when(show_label, |r| {
                 r.child(
-                    label("Nexus", p)
+                    label("Ask privately", p)
                         .text_color(p.strong)
                         .font_weight(FontWeight::MEDIUM)
                         .text_size(px(13.)),
                 )
             })
-            .when(width >= 445., |r| {
-                r.child(label(if cfg!(target_os = "macos") { "⌘ J" } else { "Ctrl J" }, p).text_size(px(11.)))
+            .when(width >= 620., |r| {
+                r.child(label(if cx.platform_info().is_mac() { "⌘ J" } else { "Ctrl J" }, p).text_size(px(11.)))
             })
             .on_click(cx.listener(|this, _, w, cx| this.toggle_nexus(w, cx)))
     }
@@ -279,6 +289,9 @@ impl Channels {
         if self.problem.is_some() || (empty && self.loading) {
             panel = panel.child(self.status(p, cx));
         }
+        if thread && let Some(root) = self.thread.first() {
+            panel = panel.child(self.thread_context(root, layout.compact, p, cx));
+        }
         if empty && !self.loading && self.problem.is_none() {
             panel = panel.child(
                 v_flex()
@@ -290,7 +303,7 @@ impl Channels {
                     .child(label("Write the first message below.", p)),
             );
         } else {
-            panel = panel.child(self.messages(thread, width, p, cx));
+            panel = panel.child(self.messages(thread, width, layout.compact, p, cx));
         }
         let pane = if thread { Pane::Thread } else { Pane::Channel };
         if thread

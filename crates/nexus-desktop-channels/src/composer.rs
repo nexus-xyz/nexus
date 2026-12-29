@@ -25,6 +25,7 @@ pub(super) struct Editor {
     pub draft: Draft,
     pub edit: Option<(String, u64)>,
     pub picker: Option<char>,
+    pub formatting: bool,
     pub highlighted: usize,
     pub scroll: UniformListScrollHandle,
     pub uploading: bool,
@@ -105,6 +106,12 @@ impl Composer {
                             editor.picker = None;
                         }
                         editor.completing = false;
+                    }
+                    if pane == Pane::Thread
+                        && this.conversations.mode == Some(crate::conversations::Mode::Threads)
+                        && this.draft_at(&this.destination, cx) != this.activity.active_draft
+                    {
+                        this.reconcile_activity(cx);
                     }
                     cx.notify();
                 }
@@ -200,7 +207,7 @@ impl Channels {
         if field.editor.edit.is_none() {
             let mut draft = std::mem::take(&mut field.editor.draft);
             draft.content = field.input.read(cx).content();
-            if !draft.content.text().is_empty() || !draft.files.is_empty() {
+            if !draft.content.text().trim().is_empty() || !draft.files.is_empty() {
                 self.drafts.insert(self.target(pane), draft);
             }
         }
@@ -248,8 +255,7 @@ impl Channels {
         self.writing.is_none()
             && self.destination.path.is_some()
             && self.visible(cx)
-            && self.conversations.mode.is_none()
-            && !self.link.expanded
+            && self.showing_pane(pane)
             && (pane == Pane::Channel || self.destination.root.is_some())
     }
 
@@ -393,6 +399,7 @@ impl Channels {
                     if uploading && this.target(pane) != to {
                         if let Ok(Written::Uploaded(file)) = result {
                             this.drafts.entry(to).or_default().files.push(file);
+                            this.reconcile_activity(cx);
                         }
                         cx.notify();
                         return;
@@ -411,6 +418,7 @@ impl Channels {
                         }
                     }
                     if uploading {
+                        this.reconcile_activity(cx);
                         this.upload_next(pane, window, cx);
                     }
                     cx.notify();

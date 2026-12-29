@@ -1,5 +1,6 @@
 //! Nexus Desktop's Channels: a signed-in board, scoped to the open account and the lifetime of the view. The window it
 //! shows in is its host ([`Host`]); the app's `workspace/channels.rs` holds the window's side.
+mod activity;
 mod composer;
 mod conversations;
 mod download;
@@ -14,6 +15,7 @@ mod paste;
 mod platform;
 mod position;
 mod posting;
+mod previews;
 mod sessions;
 mod spoken;
 mod unread;
@@ -117,6 +119,7 @@ pub struct Channels {
     link: link::Settings,
     conversations: conversations::Panel,
     directory: feed::Directory,
+    activity: activity::Activity,
     destination: Destination,
     host: Option<Rc<dyn Host>>,
     nexus: nexus::Assistant,
@@ -127,6 +130,8 @@ pub struct Channels {
     folded: std::collections::HashSet<&'static str>,
     roots: Vec<ThreadSummary>,
     thread: Vec<Message>,
+    origin_expanded: bool,
+    show_all_replies: bool,
     timeline: ListState,
     replies: ListState,
     channel_box: Composer,
@@ -134,6 +139,7 @@ pub struct Channels {
     deleting: Option<String>,
     drafts: HashMap<Destination, composer::Draft>,
     outbox: outbox::Outbox,
+    sent: Option<posting::Sent>,
     bookmarks: HashMap<Destination, position::Bookmark>,
     loading: bool,
     problem: Option<String>,
@@ -141,6 +147,7 @@ pub struct Channels {
     feed: Option<Task<()>>,
     writing: Option<Task<()>>,
     download: Option<download::Download>,
+    previews: previews::Images,
     reacting: Option<String>,
     first_new: Option<String>,
 }
@@ -161,6 +168,7 @@ impl Channels {
             unread: unread::Unread::load(session.as_ref().map(|s| s.intro_key.clone())),
             session,
             directory: Default::default(),
+            activity: Default::default(),
             destination: Default::default(),
             host: None,
             nexus: nexus::Assistant::new(window, cx),
@@ -169,6 +177,8 @@ impl Channels {
             folded: Default::default(),
             roots: vec![],
             thread: vec![],
+            origin_expanded: false,
+            show_all_replies: false,
             timeline: ListState::new(0, ListAlignment::Top, px(500.)),
             replies: ListState::new(0, ListAlignment::Top, px(500.)),
             channel_box: Composer::new(Pane::Channel, window, cx),
@@ -176,6 +186,7 @@ impl Channels {
             deleting: None,
             drafts: Default::default(),
             outbox: Default::default(),
+            sent: None,
             bookmarks: Default::default(),
             loading: false,
             problem: None,
@@ -183,6 +194,7 @@ impl Channels {
             feed: None,
             writing: None,
             download: None,
+            previews: Default::default(),
             reacting: None,
             first_new: None,
         };
@@ -236,14 +248,24 @@ impl Channels {
             && members.refresh(session)
         {
             self.conversations.check_recipients(&session.people);
+            self.filter_peers(cx);
             cx.notify();
         }
     }
 
     /// Channels came on screen.
     pub fn shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.mark_read(&self.destination.clone(), cx);
-        if self.nexus.open {
+        self.prepare_images(cx);
+        if self.showing_pane(self.active_pane()) {
+            self.mark_read(&self.destination.clone(), cx);
+        }
+        if matches!(
+            self.conversations.mode,
+            Some(conversations::Mode::Search | conversations::Mode::People)
+        ) && !self.conversations.preview
+        {
+            self.conversations.input.update(cx, |input, cx| input.focus(window, cx));
+        } else if self.nexus.open {
             self.nexus.input.update(cx, |input, cx| input.focus(window, cx));
         } else if self.conversations.mode.is_none() && !self.link.expanded {
             self.focus_current(window, cx);
@@ -283,6 +305,7 @@ impl Channels {
 
     fn navigate(&mut self, destination: Destination, window: &mut Window, cx: &mut Context<Self>) {
         self.change_panel(None, window, cx);
+        self.conversations.matched = None;
         if self.writing.is_some() {
             return;
         }
@@ -321,6 +344,7 @@ impl Channels {
             self.remember_position(Pane::Channel);
             self.save_draft(Pane::Channel, cx);
             self.roots.clear();
+            self.previews = Default::default();
             self.first_new = None;
         }
         self.destination = destination;
@@ -330,6 +354,8 @@ impl Channels {
             self.restore_draft(Pane::Channel, window, cx);
         }
         self.thread.clear();
+        self.origin_expanded = false;
+        self.show_all_replies = false;
         self.replies.reset(self.local_posts(Pane::Thread).len());
         self.replies.set_follow_mode(FollowMode::Tail);
         self.restore_draft(Pane::Thread, window, cx);
@@ -358,6 +384,7 @@ impl Channels {
         self.problem = None;
         self.directory.channels = list.channels;
         self.directory.rooms = list.rooms;
+        self.prepare_activity(cx);
         if self.destination != selected {
             self.select(selected, window, cx);
             if self.destination.path.is_some() && self.visible(cx) && self.conversations.mode.is_none() {
@@ -393,7 +420,18 @@ impl Channels {
                             feed::Update::Snapshot(roots, replies) => {
                                 this.loading = false;
                                 this.problem = None;
-                                this.acknowledge_outbox(&roots, &replies);
+                                this.acknowledge_outbox(&roots, &replies, cx);
+                                if this.conversations.results.is_some() {
+                                    for message in roots
+                                        .iter()
+                                        .flat_map(|r| std::iter::once(&r.message).chain(r.last.iter()))
+                                        .chain(&replies)
+                                    {
+                                        this.refresh_hit(message);
+                                    }
+                                }
+                                this.activity
+                                    .snapshot(&roots, this.session.as_ref().map(|s| s.actor.as_str()));
                                 if this.roots != roots {
                                     if this.first_new.is_none() && !this.roots.is_empty() {
                                         this.first_new = first_incoming(
@@ -420,6 +458,11 @@ impl Channels {
                                     this.thread = replies;
                                     this.check_session_receipt(cx);
                                 }
+                                if this.visible(cx) {
+                                    this.prepare_images(cx);
+                                }
+                                this.jump_to_match();
+                                this.reconcile_activity(cx);
                             }
                             feed::Update::Failed(e) => {
                                 this.loading = false;
@@ -430,8 +473,16 @@ impl Channels {
                                         | nexus_board_client::Error::Unauthorized(_)
                                         | nexus_board_client::Error::NotFound(_)
                                 ) {
+                                    if let Some(path) = this.destination.path.as_deref() {
+                                        this.activity.clear_path(path);
+                                        if let Some(results) = &mut this.conversations.results {
+                                            results.messages.retain(|m| m.channel != path);
+                                        }
+                                        this.conversations.matched = None;
+                                    }
                                     this.roots.clear();
                                     this.thread.clear();
+                                    this.previews = Default::default();
                                     this.timeline.reset(this.local_posts(Pane::Channel).len());
                                     this.replies.reset(this.local_posts(Pane::Thread).len());
                                 }

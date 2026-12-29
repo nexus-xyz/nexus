@@ -18,8 +18,8 @@ const holds = (app, words, timeout) => app.until((text) => has(text, words), tim
 
 async function press(app, row) { await app.click(110, ROW[row]); await app.wait(300); await app.quiet(); }
 
-/** Clicks in the text field at the foot of the channel, or of the thread beside it. */
-async function field(app, x = 700) { await app.click(x, app.page.viewportSize().height - 81); await app.wait(100); }
+/** The idle composer is one row high. Click its text field, away from the tools. */
+async function field(app, x = 700) { await app.click(x, app.page.viewportSize().height - 46); await app.wait(100); }
 
 const reads = Object.fromEntries(["light", "dark"].map((scheme) => [scheme, async (t) => {
   const app = await open(t, "/acme", { context: { colorScheme: scheme } });
@@ -142,7 +142,13 @@ export default {
     await app.page.keyboard.type("Windows"); await app.page.keyboard.press("Enter");
     for (let i = 0; i < 50 && !asked(t, "GET", /^\/search$/).length; i += 1) await app.wait(100);
     t.check(asked(t, "GET", /^\/search$/).length > 0, "the words go to the Board");
+    t.check(asked(t, "POST", /^\/messages$/).length === 0, "a search never posts the query to the channel");
     await app.wait(400); await app.quiet(); await t.shot("found");
+    await app.page.keyboard.press("Enter");
+    const result = await holds(app, "Who can test it on Windows?");
+    t.check(result.title === "Thread in # releases", `Enter opens the matching thread, got ${result.title}`);
+    t.check(asked(t, "POST", /^\/messages$/).length === 0, "opening a result sends nothing");
+    await t.shot("thread");
   },
 
   async "a sign-in that ran out"(t) {
