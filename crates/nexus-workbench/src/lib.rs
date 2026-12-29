@@ -515,6 +515,12 @@ pub trait Host: Send + Sync + 'static {
     fn with_local_acp_publication(&self, _f: &mut dyn FnMut(&str, acp_profile::LocalScope)) -> Result<()> {
         Err(local_acp::LOCAL_ONLY.into())
     }
+    /// [`Host::with_local_acp_owner`] for a run of `scope` that goes on under a sign-in that its person switched away
+    /// from, while the host keeps it for that run ([`Host::background_sign_ins`]): run once with that sign-in's owner.
+    /// The default, and with no such sign-in: refused, so only the current account counts.
+    fn with_kept_local_acp_owner(&self, _scope: &str, _f: &mut dyn FnMut(acp_profile::LocalScope)) -> Result<()> {
+        Err(local_acp::LOCAL_ONLY.into())
+    }
     /// A credential fingerprint for recovery, captured at launch. Never return a credential or a mutable account name.
     fn update_recovery_identity(&self) -> Option<String> {
         None
@@ -10400,12 +10406,13 @@ impl Workbench {
     }
 
     /// The scopes (organizations) with an agent running now, the current one or not. An agent keeps the token it
-    /// started with, so the app revokes a token only once its scope is gone from here.
+    /// started with, so the app revokes a token only once its scope is gone from here. Local ACP runs count too.
     pub fn live_scopes(&self) -> BTreeSet<String> {
-        self.all_live()
+        let built_in = self
+            .all_live()
             .into_iter()
-            .map(|(_, live)| live.scope.scope().to_owned())
-            .collect()
+            .map(|(_, live)| live.scope.scope().to_owned());
+        built_in.chain(self.inner.custom_processes.scopes()).collect()
     }
 
     pub fn cancel_update_restart(&self) {

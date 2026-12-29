@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::Path,
     sync::{Arc, Mutex},
 };
@@ -81,6 +81,8 @@ pub struct LocalProcess {
 #[derive(Clone)]
 pub(crate) struct Control {
     session: String,
+    /// The organization the run belongs to (`<gateway>|<org>`): its sign-in stays while the run goes on.
+    scope: String,
     prompts: mpsc::Sender<Waits>,
     shown: Arc<Shown>,
     decisions: mpsc::Sender<Decision>,
@@ -281,10 +283,30 @@ impl Processes {
         working.map(|control| control.session.clone()).collect()
     }
 
-    fn stop_all(&self) -> Vec<Control> {
+    /// The organization of each run that goes on now, once per run.
+    pub(crate) fn scopes(&self) -> Vec<String> {
+        let state = self.state();
+        let running = state.running.values().filter(|control| !control.shown.is_over());
+        running.map(|control| control.scope.clone()).collect()
+    }
+
+    /// The organization of each run in a turn now, once per run.
+    pub(crate) fn working_scopes(&self) -> Vec<String> {
+        let state = self.state();
+        let working = state.running.values().filter(|control| control.shown.works());
+        working.map(|control| control.scope.clone()).collect()
+    }
+
+    /// Stops every process but those of the sessions in `keep`, and each launch under way.
+    fn stop_all_but(&self, keep: &HashSet<String>) -> Vec<Control> {
         let mut state = self.state();
         state.epoch += 1;
-        let controls: Vec<_> = state.running.values().cloned().collect();
+        let controls: Vec<_> = state
+            .running
+            .values()
+            .filter(|control| !keep.contains(&control.session))
+            .cloned()
+            .collect();
         for control in &controls {
             control.request_stop();
         }
@@ -342,7 +364,13 @@ impl Workbench {
 
     /// Request shutdown without waiting for the processes to drain.
     pub fn request_stop_local_acp(&self) {
-        self.inner.custom_processes.stop_all();
+        self.request_stop_local_acp_but(&HashSet::new());
+    }
+
+    /// [`Workbench::request_stop_local_acp`] for every process but those of the sessions in `keep`: the runs of the
+    /// same person that go on under a sign-in they switched away from.
+    pub fn request_stop_local_acp_but(&self, keep: &HashSet<String>) {
+        self.inner.custom_processes.stop_all_but(keep);
     }
 
     /// Kill any local ACP processes left at the shutdown deadline.
@@ -362,7 +390,12 @@ impl Workbench {
 
     /// Close admission in the Desktop owner callback before draining its processes.
     pub async fn drain_local_acp(&self) {
-        for control in self.inner.custom_processes.stop_all() {
+        self.drain_local_acp_but(&HashSet::new()).await;
+    }
+
+    /// [`Workbench::drain_local_acp`] for every process but those of the sessions in `keep`.
+    pub async fn drain_local_acp_but(&self, keep: &HashSet<String>) {
+        for control in self.inner.custom_processes.stop_all_but(keep) {
             if let Err(error) = control.wait().await {
                 eprintln!("local ACP shutdown: {error}");
             }

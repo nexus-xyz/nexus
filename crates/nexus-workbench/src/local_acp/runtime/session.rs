@@ -89,6 +89,7 @@ pub(super) async fn launch(
             let group = Group::new(&child);
             let control = Control {
                 session: id.clone(),
+                scope: run.scope().workbench().to_owned(),
                 prompts,
                 shown: shown.clone(),
                 decisions,
@@ -130,6 +131,8 @@ pub(super) async fn launch(
                     .await;
                 control_done.send_replace(true);
                 wb.inner.custom_processes.state().running.remove(&key);
+                // The sign-in of an organization the person switched away from may go once no run holds it.
+                wb.release_sign_ins_soon();
                 drop(wb);
                 ended.send_replace(Some(result));
             });

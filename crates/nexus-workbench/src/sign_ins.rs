@@ -100,13 +100,21 @@ impl Workbench {
         self.inner.host.bots_gateway_for(scope, self.in_org(scope))
     }
 
-    /// The scope and identity of each run that goes on now.
+    /// The scope and identity of each run that goes on now. A local ACP run holds every sign-in of its organization: the
+    /// host keeps the one it goes on under, which this engine does not know.
     fn live_sign_ins(&self) -> Vec<(String, String)> {
         let mut held: Vec<(String, String)> = self
             .all_live()
             .into_iter()
             .filter_map(|(_, live)| Some((live.scope.scope().to_owned(), live.identity.clone()?)))
             .collect();
+        let local = self.inner.custom_processes.scopes();
+        if !local.is_empty() {
+            let current = self.inner.host.session_choice_identity();
+            let current = current.map(|identity| (self.config().scope, identity));
+            let kept = self.inner.host.background_sign_ins().into_iter().chain(current);
+            held.extend(kept.filter(|(scope, _)| local.contains(scope)));
+        }
         held.sort();
         held.dedup();
         held
@@ -139,7 +147,7 @@ impl Workbench {
 
     /// How many agents work now in each organization the person holds: the one shown, and each one with a background
     /// sign-in. An agent that waits for its next message does not count, nor one of an organization whose sign-in went,
-    /// such as the one before another person's sign-in, while it stops.
+    /// such as the one before another person's sign-in, while it stops. Local ACP agents count too.
     pub fn live_runs_by_scope(&self) -> BTreeMap<String, usize> {
         let mut runs = BTreeMap::new();
         for (thread, live) in self.all_live() {
@@ -153,6 +161,11 @@ impl Workbench {
             );
             if working && self.holds_scope(scope) {
                 *runs.entry(scope.to_owned()).or_insert(0) += 1;
+            }
+        }
+        for scope in self.inner.custom_processes.working_scopes() {
+            if self.holds_scope(&scope) {
+                *runs.entry(scope).or_insert(0) += 1;
             }
         }
         runs

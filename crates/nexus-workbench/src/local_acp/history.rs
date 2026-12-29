@@ -74,6 +74,11 @@ impl Run {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn scope(&self) -> &HistoryScope {
+        &self.scope
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn project_id(&self, store: &Store) -> Result<String> {
         Ok(self.current_thread(store)?.project_id)
     }
@@ -262,29 +267,59 @@ impl History<'_> {
         let wb = self.0;
         let mut operation = Some(operation);
         let mut result = Err(AccessError::Owner(super::LOCAL_ONLY.into()));
-        wb.inner
-            .host
-            .with_local_acp_owner(&mut |scope, owner| {
-                if let Some(operation) = operation.take() {
-                    result = (|| {
-                        if scope != wb.config().scope {
-                            return Err(AccessError::Owner(
-                                "The active account changed before accessing custom history.".into(),
-                            ));
-                        }
-                        let scope =
-                            HistoryScope::new(scope, owner.installation, owner.user).map_err(AccessError::Owner)?;
-                        if let Some((expected, error)) = expected
-                            && expected != &scope
-                        {
-                            return Err(AccessError::Owner(error.into()));
-                        }
-                        operation(owner, scope)
-                    })();
+        let current = wb.inner.host.with_local_acp_owner(&mut |scope, owner| {
+            result = (|| {
+                if scope != wb.config().scope {
+                    return Err(AccessError::Owner(
+                        "The active account changed before accessing custom history.".into(),
+                    ));
                 }
-            })
-            .map_err(AccessError::Owner)?;
+                let scope = HistoryScope::new(scope, owner.installation, owner.user).map_err(AccessError::Owner)?;
+                if let Some((expected, error)) = expected
+                    && expected != &scope
+                {
+                    return Err(AccessError::Owner(error.into()));
+                }
+                let operation = operation.take().ok_or(AccessError::Owner(super::LOCAL_ONLY.into()))?;
+                operation(owner, scope)
+            })();
+        });
+        if let Err(error) = current {
+            result = Err(AccessError::Owner(error));
+        }
+        // A run of an organization the person switched away from goes on under that organization's sign-in, while
+        // the host keeps it for the run ([`crate::Host::with_kept_local_acp_owner`]). Only a run's own calls: a list
+        // or a start is always the current account's.
+        if let (Some((expected, _)), Some(operation)) = (expected, operation.take())
+            && let Some(kept) = self.with_kept_owner(expected, operation)
+        {
+            return kept;
+        }
         result
+    }
+
+    /// Runs `operation` for a run in `expected`, under the sign-in its person switched away from. None when the host
+    /// keeps no sign-in of that run's person and organization.
+    fn with_kept_owner<T>(
+        &self,
+        expected: &HistoryScope,
+        operation: impl FnOnce(LocalScope, HistoryScope) -> std::result::Result<T, AccessError>,
+    ) -> Option<std::result::Result<T, AccessError>> {
+        let mut operation = Some(operation);
+        let mut result = None;
+        let kept = self
+            .0
+            .inner
+            .host
+            .with_kept_local_acp_owner(expected.workbench(), &mut |owner| {
+                let scope = HistoryScope::new(expected.workbench(), owner.installation, owner.user);
+                if scope.as_ref() == Ok(expected)
+                    && let Some(operation) = operation.take()
+                {
+                    result = Some(operation(owner, expected.clone()));
+                }
+            });
+        kept.ok().and(result)
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
