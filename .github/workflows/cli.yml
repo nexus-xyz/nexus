@@ -41,16 +41,14 @@ env:
   CI_CARGO_CLOSURE: apps/cli
   # A push to main diffs its `before` against its head, so a push outside the closure skips too.
   CI_PUSH_DIFFS: "true"
-  # A push skips when a green merge queue run of this workflow on the same commit passed these (`job` or
-  # `job :: step`), and the push changes neither the Rust cache key's inputs nor this file (.github/scripts/queue_proof.py).
-  # A step proves the checks ran, as in crates.yml. The diff rule above decides first: a push it would run still skips
-  # on this proof.
-  CI_QUEUE_PROOF: "cli :: cargo nextest"
   CARGO_TERM_COLOR: always
   # No debuginfo: with it, the test binaries filled the runner's disk and the linker died with SIGBUS (signal 7).
   CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
+  # On a push, each job checks its own nextest step on the same commit. A green job can have skipped the tests.
+  # Changes to the Rust cache inputs or this workflow prevent reuse (queue_proof.py).
+
   # The required check `cli`. The required checks must report on every pull request and merge group, so those events
   # have no `paths:` filter: the first step decides whether this change touches CI_PATHS (.github/scripts/ci_changed.py),
   # and every later step runs only when it does. A skipped change passes with its steps skipped, in one runner start.
@@ -78,7 +76,7 @@ jobs:
         env:
           # A push's `before` is all zeros when it creates the branch: git cannot diff it, so the checks run.
           BASE: ${{ github.event_name == 'push' && (github.event.before || 'none') || github.event.merge_group.base_sha || 'HEAD^1' }}
-          # Only a push asks the API whether the merge queue ran these checks (queue_proof.py).
+          CI_QUEUE_PROOF: "cli :: cargo nextest"
           CI_QUEUE_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
           # A draft asks the API whether the pull request is still one (ci_changed.py).
           CI_DRAFT_TOKEN: ${{ github.event.pull_request.draft && github.token || '' }}
@@ -86,7 +84,7 @@ jobs:
       - name: "Tests deferred: draft PR"
         if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft == 'true' }}
         run: |
-          message='tests deferred: draft PR; mark ready or add the `full-ci` label'
+          message='tests deferred: draft PR; mark ready or add the full-ci label'
           echo "::notice title=cli::$message"
           echo "cli: $message" >> "$GITHUB_STEP_SUMMARY"
       - name: Test the path decision
@@ -131,6 +129,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+      actions: read # the merge queue's run on this commit, read by the decision on a push
       pull-requests: read # whether a draft is still one, read by the decision
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -143,13 +142,15 @@ jobs:
         shell: bash
         env:
           BASE: ${{ github.event_name == 'push' && (github.event.before || 'none') || github.event.merge_group.base_sha || 'HEAD^1' }}
+          CI_QUEUE_PROOF: "windows :: cargo nextest, phone control"
+          CI_QUEUE_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
           CI_DRAFT_TOKEN: ${{ github.event.pull_request.draft && github.token || '' }}
         run: python .github/scripts/ci_changed.py "$BASE"
       - name: "Tests deferred: draft PR"
         if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft == 'true' }}
         shell: bash
         run: |
-          message='tests deferred: draft PR; mark ready or add the `full-ci` label'
+          message='tests deferred: draft PR; mark ready or add the full-ci label'
           echo "::notice title=windows::$message"
           echo "windows: $message" >> "$GITHUB_STEP_SUMMARY"
       - name: Install Rust

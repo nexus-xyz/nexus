@@ -81,6 +81,8 @@ pub mod settings_fields;
 pub mod short_links;
 pub mod shortcut_label;
 pub mod snooze;
+#[cfg(any(test, feature = "test-support"))]
+pub mod source_checks;
 pub mod source_selection;
 pub mod stash_parts;
 pub mod status_marks;

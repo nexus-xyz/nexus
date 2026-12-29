@@ -1,13 +1,13 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { confirm, FormRow, Row, useSave } from '@/features/settings'
+import { confirm, FormRow, Row, Section, useSave } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { connect, stopConsent } from '@/models/consent'
 import { call } from '@/services/platform'
 import { Badge, Button, Input } from '@/ui'
 import type { Connection, Connector } from '@shared/rest/connections'
 import { type AccountScope, works } from '@shared/rest/connectorConsent'
-import { disconnectAsk, ownerOf } from './connectorWords'
+import { canConnect, disconnectAsk, noWay, ownerOf } from './connectorWords'
 
 // What a person and an organization share of a connector: its accounts.
 
@@ -64,6 +64,42 @@ export function Account({ connector, account, shares, reconnect }: { connector: 
         Disconnect
       </Button>
     </Row>
+  )
+}
+
+interface AccountsOfProps {
+  scope: AccountScope
+  title: string
+  /** For the name of the button: "your", "Acme's". */
+  whose: string
+  foot?: string
+  connector: Connector
+  accounts: Connection[]
+  shares?: boolean
+  /** One can be added or connected again. */
+  open: boolean
+}
+/** The accounts of one owner, beside the organization's rules, and the way to connect the first. */
+export function AccountsOf({ scope, title, whose, foot, connector, accounts, shares, open }: AccountsOfProps) {
+  const [form, setForm] = useState(false)
+  const connect = useConnect(connector, scope, () => setForm(!form))
+  const cancels = form && !connector.oauth
+  return (
+    <Section title={title} action={connect.status} foot={foot}>
+      {accounts.map((account) => (
+        <Account key={account.account} connector={connector} account={account} shares={shares} reconnect={open && canConnect(connector) ? connect.press : undefined} />
+      ))}
+      {!accounts.length && (
+        <Row label="Not connected" hint={canConnect(connector) ? undefined : noWay(connector.name)}>
+          {canConnect(connector) && (
+            <Button size="sm" disabled={connect.busy} aria-label={`${cancels ? 'Cancel connecting' : 'Connect'} ${whose} ${connector.name} account`} aria-expanded={connector.oauth ? undefined : form} onClick={() => connect.press()}>
+              {cancels ? 'Cancel' : 'Connect'}
+            </Button>
+          )}
+        </Row>
+      )}
+      {cancels && canConnect(connector) && <KeyForm connector={connector} scope={scope} done={() => setForm(false)} />}
+    </Section>
   )
 }
 

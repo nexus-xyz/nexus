@@ -75,7 +75,8 @@ export function Connections() {
 
 type Opened = { id: string; form?: boolean }
 
-const personalFor = (connector: Connector, own: boolean) => own && connector.connects.includes('user') && connector.offered && connector.usable === 'yes'
+/** Whether the person can add an account of their own. */
+export const personalFor = (connector: Connector, own: boolean) => own && connector.connects.includes('user') && connector.offered && connector.usable === 'yes'
 
 function One({ connector, accounts, shared, own, open }: { connector: Connector; accounts: Connection[]; shared: Connection[]; own: boolean; open(what: Opened): void }) {
   const access = useAccess()

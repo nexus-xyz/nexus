@@ -39,7 +39,8 @@ env:
     desktop (macos-latest)
     desktop (windows-latest)
   CARGO_TERM_COLOR: always
-  # The app and the desktop crates split out of it, tested on each system. crates.yml tests them on Linux only.
+  # The app and the desktop crates split out of it. macOS and Windows test all of them. Linux lints all of them and tests
+  # the app only: crates.yml tests the others there.
   # nexus-host is here too: the desktop app's background service runs it on each system. So is nexus-desktop-core: its
   # stores of saved sign-ins differ on each system.
   DESKTOP_CRATES: >-
@@ -136,15 +137,13 @@ jobs:
         run: |
           rustup toolchain install 1.100 --profile minimal --component rustfmt,clippy --no-self-update
           rustup default 1.100
-      # bubblewrap: the agent sandbox's Linux test runs commands under bwrap; it skips when the runner cannot make a user
-      # namespace.
       - name: Linux packages GPUI needs
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends build-essential clang cmake ninja-build pkg-config \
             libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
-            libvulkan1 libasound2-dev libgtk-3-dev libayatana-appindicator3-dev dbus bubblewrap
+            libvulkan1 libasound2-dev libgtk-3-dev libayatana-appindicator3-dev dbus
       # CEF's distribution (about 320 MB) goes outside target/ and is fetched on each run. Before it saves, rust-cache
       # deletes every file in a target/ folder that is not a Cargo profile, so a saved target/cef had its folders and no
       # files. cef-dll-sys then found the folder without its archive.json and every later build failed.
@@ -170,10 +169,13 @@ jobs:
       - name: cargo clippy nexus-workbench tests (Windows)
         if: runner.os == 'Windows'
         run: cargo clippy --locked -p nexus-workbench --all-targets --all-features --no-deps -- -D warnings
+      # Linux: the app only. A crate in both this list and crates.yml would run its tests twice on one push.
       - name: cargo nextest
         if: ${{ needs.changes.outputs.draft != 'true' }}
-        shell: bash # Windows defaults to PowerShell, which would not split $DESKTOP_CRATES
-        run: cargo nextest run --locked $DESKTOP_CRATES
+        shell: bash # Windows defaults to PowerShell, which would not split $TEST_CRATES
+        env:
+          TEST_CRATES: ${{ runner.os == 'Linux' && '-p nexus-desktop-gpui' || env.DESKTOP_CRATES }}
+        run: cargo nextest run --locked $TEST_CRATES
       - name: Linux GPUI notification tests
         if: ${{ runner.os == 'Linux' && needs.changes.outputs.draft != 'true' }}
         run: cargo nextest run --locked -p gpui_platform_linux -E 'test(system_notifications::)'

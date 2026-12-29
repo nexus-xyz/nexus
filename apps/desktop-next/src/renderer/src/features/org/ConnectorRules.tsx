@@ -8,13 +8,13 @@ import { Button, Select, Sheet, Switch } from '@/ui'
 import { ServiceGlyph } from '@/ui/ServiceMark'
 import type { Availability, ChatPolicy, Connection, Connector } from '@shared/rest/connections'
 import { opensToAll, orderedTeams } from './connectorTeams'
-import { canConnect, groupOf, GROUPS, inOrder, LEVELS, levelsFor, noWay } from './connectorWords'
-import { Account, DRAWER, KeyForm, useConnect } from './ConnectorAccounts'
+import { canConnect, groupOf, GROUPS, inOrder, LEVELS, levelsFor } from './connectorWords'
+import { AccountsOf, DRAWER } from './ConnectorAccounts'
 import { useConnectorFilters } from './ConnectorFilters'
 import { backToTile, ConnectorShelf, ConnectorTile } from './ConnectorTile'
 import { TeamPick } from './TeamPick'
 import { ConnectorRequestsDecided, ConnectorRequestsOpen, showsOpenRequests, useConnectorRequests } from './ConnectorRequests'
-import { RefreshConnectors, useAccounts, useCatalog } from './Connections'
+import { personalFor, RefreshConnectors, useAccounts, useCatalog } from './Connections'
 import { AutomationGrants, WorkspaceInstalls } from './ConnectorInstalls'
 import { WriteChoice } from './WriteChoice'
 
@@ -54,7 +54,7 @@ export function ConnectorRulesPage() {
               // A rule for a connector that the catalog does not have: by its name.
               const known = catalog.data?.find((c) => c.id === rule.name)
               const connector: Connector = known ?? { id: rule.name, name: rule.name, purpose: '', category: '', oauth: false, offered: rule.offered, usable: 'unknown', connects: [], fields: [], about: '' }
-              return { rule, known, connector, name: connector.name, accounts: (accounts.data ?? []).filter((a) => a.connector === rule.name && a.scope === 'org') }
+              return { rule, known, connector, name: connector.name, accounts: (accounts.data ?? []).filter((a) => a.connector === rule.name && a.scope === 'org'), mine: accounts.data?.filter((a) => a.connector === rule.name && a.scope !== 'org') }
             }),
           )
           const all = lines.map((line) => line.connector)
@@ -134,6 +134,8 @@ interface Facts {
   connector: Connector
   /** The organization's own. */
   accounts: Connection[]
+  /** The person's own. Nothing until they are read. */
+  mine?: Connection[]
   policy: ChatPolicy | null
 }
 
@@ -169,7 +171,7 @@ function Line({ open, ...facts }: Facts & { open(): void }) {
 
 /** One connector's rules, beside the list, which stays where it was. */
 function Rule({ close, ...facts }: Facts & { close(): void }) {
-  const { rule, known, connector, accounts, policy } = facts
+  const { rule, known, connector, accounts, mine, policy } = facts
   const access = useAccess()
   const allTeams = useQuery({ queryKey: ['teams', 'tree'], queryFn: () => call('teams.tree'), retry: false })
   const [picked, setPicked] = useState(() => orderedTeams(rule.teams))
@@ -209,6 +211,13 @@ function Rule({ close, ...facts }: Facts & { close(): void }) {
           </Row>
         </Section>
       )}
+      {/* The rule says that each person connects their own, so the one who reads it can do that here. */}
+      {on && known && mine && personalFor(known, access.can('connections.manage_own')) && (mine.length > 0 || canConnect(known) || !known.connects.includes('org')) && (
+        <AccountsOf scope="user" title={mine.length > 1 ? 'Your accounts' : 'Your account'} whose="your" connector={known} accounts={mine} shares={accounts.length > 0} open foot={`Only you use it.${rule.availability === 'available' ? ' Everyone else connects their own in Settings, under You.' : ''}`} />
+      )}
+      {known && ((rule.offered && known.connects.includes('org')) || accounts.length > 0) && (
+        <AccountsOf scope="org" title={`${access.orgName}'s account`} whose={`${access.orgName}'s`} connector={known} accounts={accounts} open={rule.offered} foot={rule.offered ? 'Used by people without their own account, when access is set to Everyone.' : undefined} />
+      )}
       {/* What was allowed can be taken away from one that is off, too. */}
       {policy && ((on && rule.offered && known) || count > 0) && (
         <Section>
@@ -220,7 +229,6 @@ function Rule({ close, ...facts }: Facts & { close(): void }) {
         </Section>
       )}
       {choosing && policy && <WriteChoice connector={connector} base={policy} add={on && rule.offered && !!known} close={() => setChoosing(false)} />}
-      {known && ((rule.offered && known.connects.includes('org')) || accounts.length > 0) && <OrganizationAccounts connector={known} accounts={accounts} offered={rule.offered} />}
       {rule.offered && known && !known.connects.length && <Note>This connector uses your organization&apos;s setup, so there is no account to add here.</Note>}
       {known && (
         <Section title="Actions">
@@ -228,28 +236,5 @@ function Rule({ close, ...facts }: Facts & { close(): void }) {
         </Section>
       )}
     </Sheet>
-  )
-}
-
-function OrganizationAccounts({ connector, accounts, offered }: { connector: Connector; accounts: Connection[]; offered: boolean }) {
-  const access = useAccess()
-  const [form, setForm] = useState(false)
-  const connect = useConnect(connector, 'org', () => setForm(!form))
-  return (
-    <Section title={`${access.orgName}'s account`} action={connect.status} foot={offered ? 'Used by people without their own account, when access is set to Everyone.' : undefined}>
-      {accounts.map((account) => (
-        <Account key={account.account} connector={connector} account={account} reconnect={offered && canConnect(connector) ? connect.press : undefined} />
-      ))}
-      {!accounts.length && (
-        <Row label="Not connected" hint={canConnect(connector) ? undefined : noWay(connector.name)}>
-          {canConnect(connector) && (
-            <Button size="sm" disabled={connect.busy} aria-label={`${form && !connector.oauth ? 'Cancel connecting' : 'Connect'} ${access.orgName}'s ${connector.name} account`} aria-expanded={connector.oauth ? undefined : form} onClick={() => connect.press()}>
-              {form && !connector.oauth ? 'Cancel' : 'Connect'}
-            </Button>
-          )}
-        </Row>
-      )}
-      {form && !connector.oauth && canConnect(connector) && <KeyForm connector={connector} scope="org" done={() => setForm(false)} />}
-    </Section>
   )
 }

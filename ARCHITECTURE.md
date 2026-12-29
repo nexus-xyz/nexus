@@ -3,17 +3,16 @@
 This file is a map of the repository for a new contributor.
 It says what each part does, how the parts talk and where to look first.
 It stays short on purpose. Follow its links for detail.
-The desktop app has its own architecture file: [apps/desktop/ARCHITECTURE.md](apps/desktop/ARCHITECTURE.md).
+See the [desktop architecture](apps/desktop-next/docs/ARCHITECTURE.md) for the app people install today.
 For where code goes and how to test it, read [docs/guides/contributing.md](docs/guides/contributing.md).
 
 ## What this repository ships
 
-- The desktop app for macOS, Linux and Windows (`apps/desktop`, the crate `nexus-desktop-gpui`).
+- The Electron desktop app for macOS, Linux and Windows (`apps/desktop-next`). It runs sessions with the version of `nexus-host` that the app pins.
 - The `nexus` command line (`apps/cli`, the crate `nexus-cli`).
-- The desktop app's interface in a browser (`apps/web`, the crate `nexus-web-gpui`), GPUI built to WebAssembly. An early
+- The older GPUI interface in a browser (`apps/web`, the crate `nexus-web-gpui`), GPUI built to WebAssembly. An early
   version: chats only, signed in through nexus.inc. Its [README](apps/web/README.md) describes it.
 - The phone app for iPhone and Android (`apps/mobile`), an Expo app.
-- The next desktop app, on Electron (`apps/desktop-next`). It runs sessions with `nexus-host`, built from the commit that its own files name.
 - `nexus-host`, the headless host that runs Code sessions on a server (`crates/nexus-host`).
 - `@nexus/kit`, the TypeScript Gateway client that the phone app uses (`packages/kit`).
 
@@ -24,7 +23,9 @@ The Gateway serves its [HTTP contract](https://api.nexus.inc/v1/openapi.json).
 
 ```mermaid
 flowchart LR
-  desktop["desktop app<br/>apps/desktop"] --> client["nexus-client"]
+  electron["desktop app<br/>apps/desktop-next"] --> gateway
+  electron --> local["local nexus-host"]
+  desktop["older GPUI app<br/>apps/desktop"] --> client["nexus-client"]
   cli["nexus CLI<br/>apps/cli"] --> client
   client --> gateway[("Nexus Gateway")]
   desktop --> workbench["nexus-workbench"]
@@ -37,7 +38,7 @@ flowchart LR
   kit --> gateway
 ```
 
-- **Desktop to Gateway.** Views call a `Backend` (`crates/nexus-desktop-gateway/src/backend.rs`).
+- **GPUI to Gateway.** Views call a `Backend` (`crates/nexus-desktop-gateway/src/backend.rs`).
   `crates/nexus-desktop-gateway/src/lib.rs` runs each call through `nexus-client` on its own tokio runtime.
   The answer comes back to the UI as an event on a channel, because GPUI runs its own executor.
 - **Code sessions on this computer.** `crates/nexus-desktop-sessions/src/code_run.rs` runs agents through `nexus-workbench`.
@@ -52,7 +53,7 @@ flowchart LR
   File permissions alone cannot isolate processes that share an operating system account.
   Reconnecting Desktop preserves a running service's grants. Restarting the agent creates a new run outside the original consent.
   The agent must ask again.
-- **Web pages.** The desktop app draws pages with CEF in a separate process.
+- **Web pages.** The older GPUI app draws pages with CEF in a separate process.
   That process is the same binary, started with `--nexus-web-host` (`apps/desktop/src/web/protocol.rs`).
   Commands and events cross as JSON lines, and frames cross through shared memory.
   A page crash does not stop the app.
@@ -69,10 +70,10 @@ flowchart LR
 
 | Folder | What it holds |
 | --- | --- |
-| `apps/desktop` | The desktop app, drawn with GPUI. Read its [README](apps/desktop/README.md), [code guide](apps/desktop/docs/code-guide.md) and [ARCHITECTURE.md](apps/desktop/ARCHITECTURE.md). |
+| `apps/desktop` | The previous desktop app, drawn with GPUI. Read its [README](apps/desktop/README.md), [code guide](apps/desktop/docs/code-guide.md) and [ARCHITECTURE.md](apps/desktop/ARCHITECTURE.md). |
 | `apps/cli` | The `nexus` command line, one Rust binary. |
-| `apps/web` | The desktop app's interface in a browser, GPUI built to WebAssembly. Read its [README](apps/web/README.md). |
-| `apps/desktop-next` | The next desktop app (Electron, React). Its [README](apps/desktop-next/README.md) and [ARCHITECTURE.md](apps/desktop-next/docs/ARCHITECTURE.md) describe it. |
+| `apps/web` | The older GPUI interface in a browser, GPUI built to WebAssembly. Read its [README](apps/web/README.md). |
+| `apps/desktop-next` | The current desktop app (Electron, React). Its [README](apps/desktop-next/README.md) and [ARCHITECTURE.md](apps/desktop-next/docs/ARCHITECTURE.md) describe it. |
 | `apps/mobile` | The phone app (Expo, React Native). Its [README](apps/mobile/README.md) describes it. |
 | `crates` | The shared Rust crates. The next section lists them. |
 | `packages/kit` | `@nexus/kit`: the typed Gateway client, the core protocol's client and session store, and shared types in TypeScript. |
@@ -115,7 +116,7 @@ Each line names the crate's job and the workspace crates it depends on.
 | `nexus-desktop-protocol` | The core protocol in GPUI: the client on GPUI's executor, and entities for its subscriptions. Builds for wasm. | `nexus-protocol`, `nexus-protocol-client`, `nexus-session-store`, `nexus-task` |
 | `nexus-view-models` | What the apps show, from the protocol's rows: grouping, order, labels, marks and streamed replies, with fixtures for other languages. No UI, no I/O; builds for wasm. | `nexus-protocol`, `nexus-session-types`, `nexus-session-store` |
 | `nexus-assistant` | The Assistant's rules and its conversation's state: the agent API's paths, bodies, answers and words. No UI, no I/O; builds for wasm. | `nexus-client-core`, `nexus-session-types` |
-| `nexus-desktop-gpui` (`apps/desktop`) | The desktop app. | almost every crate above |
+| `nexus-desktop-gpui` (`apps/desktop`) | The previous desktop app. | almost every crate above |
 | `nexus-cli` (`apps/cli`) | The `nexus` binary. | `nexus-client`, `nexus-workbench`, `nexus-agent-memory`, `nexus-protocol-client`, `nexus-host`, `nexus-remote` |
 
 To print the current graph, run `cargo metadata --no-deps --format-version 1` and read each package's `dependencies`.
@@ -127,7 +128,7 @@ These rules hold today. Each one names where it is enforced or written.
 - **A Gateway path is named once, in `nexus-client`.** Its modules hold each `/v1/` path as a constant or a function.
   An example is `crates/nexus-client/src/notifications.rs`.
   The desktop ratchet counts `"/v1/` literals in the app and blocks growth.
-- **The desktop app reads `NEXUS_*` settings in one file**, `crates/nexus-desktop-services/src/config.rs`.
+- **The GPUI app reads `NEXUS_*` settings in one file**, `crates/nexus-desktop-services/src/config.rs`.
   The ratchet counts reads elsewhere and blocks growth.
 - **The desktop architecture counts only go down.** `apps/desktop/scripts/architecture_check.py` compares them with `architecture_baseline.json`.
   CI runs it in `.github/workflows/architecture.yml`.
@@ -159,7 +160,7 @@ Pull request checks, one workflow each:
 | Workflow | Checks |
 | --- | --- |
 | `.github/workflows/crates.yml` | The shared crates: format, clippy, tests, cargo-deny. |
-| `.github/workflows/desktop.yml` | The desktop app on Linux, macOS and Windows: clippy and tests. |
+| `.github/workflows/desktop.yml` | Clippy and tests for the GPUI app on Linux, macOS and Windows. |
 | `.github/workflows/cli.yml` | The CLI: clippy and tests. |
 | `.github/workflows/mobile.yml` | The kit and the phone app: typecheck, vitest, an Android debug build. |
 | `.github/workflows/architecture.yml` | The desktop architecture ratchet. |
