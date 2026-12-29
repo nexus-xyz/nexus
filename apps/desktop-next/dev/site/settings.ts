@@ -179,6 +179,15 @@ export async function settings(tools: Parameters<typeof eachOf>[0]) {
         await page.screenshot({ path: join(out, `push-${colorScheme}.png`) })
       }
     }),
+    () => each('settings: a link to one skill and to one repository opens it, and Back leaves the list', async (_site, _context, page) => {
+      await opened(page, 'acme')
+      for (const [address, one, list] of [['/skills#skl_1', 'release-notes', 'Your skills'], ['/settings/repositories#acme%2Fwebsite', 'acme/website', 'Repositories']] as const) {
+        await page.goto(`/app/acme${address}`)
+        await page.getByRole('heading', { name: one }).waitFor()
+        await page.locator('main').getByRole('button', { name: list, exact: true }).click()
+        await page.getByRole('heading', { name: one }).waitFor({ state: 'detached' })
+      }
+    }),
     () => each('settings: the Dark theme is shown dark on a light page', async (_site, _context, page) => {
       await opened(page, 'acme')
       const behind = (name: string) => page.locator('main').getByRole('radio', { name }).locator('.bg-background').first().evaluate((one) => getComputedStyle(one).backgroundColor)
