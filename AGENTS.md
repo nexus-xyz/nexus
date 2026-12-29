@@ -92,6 +92,8 @@ Read these before you change code:
 
 Open each PR as a draft. On a draft, the `crates`, `cli`, `desktop` and `web` workflows run only lint checks, unless it has the `full-ci` label.
 Mark it ready once, when the work is done and the checks below pass. That starts the full run on the same commit.
+After the tests passed once on a ready PR, a later push runs only lint checks in `crates`, `cli` and `desktop`. The merge queue runs the tests.
+A green check that says `tests deferred` is not a full run. To run the tests again on a new commit, add the `full-ci` label.
 Do not push to find out whether the code compiles. Before each push, run these for each crate you changed:
 
 ```sh

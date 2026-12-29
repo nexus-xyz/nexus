@@ -63,7 +63,8 @@ The [contributor guide](docs/guides/contributing.md) says where code goes, how s
 ## Tests and checks
 
 Locally, run only the tests of the modules you changed, and clippy for the packages you changed.
-CI runs the full suites below on every pull request that is ready for review. Do not run them locally.
+CI runs the full suites below on a pull request that is ready for review, until they pass once, and again in the merge
+queue. Do not run them locally.
 Look at a failure outside your change only when CI reports it.
 Filter tests by module path, for example
 `cargo nextest run --locked -p nexus-desktop-gpui -E 'test(/^workspace::sidebar::/)'`
@@ -75,7 +76,9 @@ that the CLI leaves off, so a workspace build tests a different CLI. These are t
 
 On a draft pull request, the `crates`, `cli`, `desktop` and `web` workflows run only lint checks, no tests.
 Mark the pull request ready to run everything on the same commit.
-To run everything on a draft, ask a maintainer to add the `full-ci` label.
+After the tests passed on a ready pull request, a later push to it runs only lint checks in `crates`, `cli` and
+`desktop`. The checks say `tests deferred`, and the merge queue runs the tests on the code that lands.
+To run everything on a draft or on a later push, ask a maintainer to add the `full-ci` label.
 
 Formatting, for every change:
 
