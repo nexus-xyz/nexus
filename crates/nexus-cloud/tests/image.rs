@@ -84,6 +84,8 @@ esac"#
             ("PATH".into(), format!("{}:/usr/bin:/bin", bin.display())),
             // The system files go here, not into this computer's /etc.
             ("SYSTEM_ROOT".into(), dir.join("root").display().to_string()),
+            // And what a script masks for the user manager goes here, not into this computer's.
+            ("XDG_RUNTIME_DIR".into(), dir.join("runtime").display().to_string()),
         ],
         ..Config::default()
     })
@@ -455,6 +457,158 @@ async fn an_image_whose_host_does_not_answer_never_becomes_the_one_new_machines_
     assert_eq!(ids.len(), 4, "every machine is deleted, also after a failed check");
     assert!(ids.iter().all(|id| fake.state(id).is_none()));
     assert!(!said.contains("boat_fake"), "the key is in the log");
+}
+
+/// Runs cloud-image-release.sh: the alias `nexus-cloud` goes to `image`.
+async fn release(fake: &FakeBoat, image: &str) -> std::process::Output {
+    nexus_workbench::process::async_command("sh")
+        .arg(script_path().with_file_name("cloud-image-release.sh"))
+        .env("BOAT_API_KEY", "boat_fake")
+        .env("BOAT_API_BASE", fake.url())
+        .env("RELEASE_IMAGE", image)
+        .env("CLOUD_IMAGE_POLL_S", "0.2")
+        .env("CLOUD_IMAGE_TIMEOUT_S", "60")
+        .env("CHECK_SECONDS", "3")
+        .env("CHECK_EVERY_S", "0.1")
+        .env("CHECK_GRACE_S", "2")
+        .output()
+        .await
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// The machines the alias was saved from, in order.
+fn alias_saves(fake: &FakeBoat) -> Vec<Value> {
+    fake.calls()
+        .iter()
+        .filter(|c| c.method == "POST" && c.path == "/saved-snapshots" && c.body["name"] == json!("nexus-cloud"))
+        .map(|c| c.body["sandboxId"].clone())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_without_the_alias_saves_the_version_and_leaves_the_alias_as_it_is() {
+    let dir = Scratch::new("image-version-only");
+    let (fake, _home) = boat(dir.path()).await;
+    let host = host_file(dir.path());
+    let first = build(&fake, &host, "0.1.0").await;
+    assert!(first.status.success(), "{}", text(&first));
+    assert_eq!(alias_saves(&fake).len(), 1);
+
+    let only = build_with(&fake, &host, "0.2.0", &[("ALIAS", "0")]).await;
+    assert!(only.status.success(), "{}", text(&only));
+    assert!(text(&only).contains("nexus-cloud was not changed"), "{}", text(&only));
+    assert_eq!(alias_saves(&fake).len(), 1, "the alias was not saved again");
+    let two = versions(&fake).await;
+    assert!(two.len() == 2 && two[1].starts_with("nexus-cloud-0-2-0-"), "{two:?}");
+
+    // The same inputs again: the version is there, and the alias is not this build's to compare.
+    let again = build_with(&fake, &host, "0.2.0", &[("ALIAS", "0")]).await;
+    assert!(
+        text(&again).contains("unchanged: nexus-cloud-0-2-0-"),
+        "{}",
+        text(&again)
+    );
+    assert_eq!(versions(&fake).await, two);
+
+    let wrong = build_with(&fake, &host, "0.3.0", &[("ALIAS", "no")]).await;
+    assert!(!wrong.status.success(), "{}", text(&wrong));
+    assert_eq!(versions(&fake).await, two);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_puts_the_alias_on_a_version_without_what_its_host_wrote() {
+    let dir = Scratch::new("image-release");
+    let (fake, home) = boat(dir.path()).await;
+    // A user manager that masks what it is asked to, and no host of this computer in sight.
+    let bin = dir.path().join("bin");
+    script(
+        &bin.join("systemctl"),
+        "case \"$*\" in *LoadState*) echo masked ;; *) echo 42; echo 0 ;; esac",
+    );
+    script(&bin.join("pgrep"), "exit 1");
+    script(&bin.join("pkill"), "exit 0");
+    let host = host_file(dir.path());
+    let built = build_with(&fake, &host, "0.1.0", &[("ALIAS", "0")]).await;
+    assert!(built.status.success(), "{}", text(&built));
+    let version = versions(&fake).await[0].clone();
+    assert!(alias_saves(&fake).is_empty());
+
+    // Not a version of this name: refused before boat is asked anything.
+    let before = fake.calls().len();
+    for wrong in ["nexus-cloud", "dev-nexus-cloud-0-1-0-0123abcd", "nexus-cloud-0-1-0"] {
+        let refused = release(&fake, wrong).await;
+        assert!(!refused.status.success(), "{wrong}: {}", text(&refused));
+    }
+    assert_eq!(fake.calls().len(), before);
+
+    // What a started host writes. The copy's machine has a host of its own again (here one folder stands for both).
+    let token = home.join(".nexus/host/token");
+    std::fs::write(&token, "t\n").unwrap_or_else(|e| panic!("{e}"));
+    let run = home.join(".nexus/host/run");
+    let next = home.clone();
+    let started = std::thread::spawn(move || {
+        for _ in 0..600 {
+            if !run.exists() {
+                // Not while the script still looks whether the folder is empty.
+                std::thread::sleep(Duration::from_secs(1));
+                host_answers(&next);
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    });
+    let released = release(&fake, &version).await;
+    assert!(released.status.success(), "{}", text(&released));
+    assert!(started.join().unwrap_or(false), "the host's folder went");
+    assert!(!token.exists(), "the host's token went");
+    assert!(
+        home.join(".nexus/host/0.1.0-test/nexus-host").is_file(),
+        "its program stayed"
+    );
+    assert_eq!(alias_saves(&fake).len(), 1);
+    assert_eq!(
+        names(&fake).await,
+        ["nexus-cloud".to_string(), version.clone()],
+        "no copy is left"
+    );
+    assert!(builders(&fake).iter().all(|id| fake.state(id).is_none()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_that_fails_leaves_the_alias_as_it_was() {
+    let dir = Scratch::new("image-release-bad");
+    let (fake, home) = boat(dir.path()).await;
+    let bin = dir.path().join("bin");
+    script(
+        &bin.join("systemctl"),
+        "case \"$*\" in *LoadState*) echo masked ;; *) echo 42; echo 0 ;; esac",
+    );
+    script(&bin.join("pgrep"), "exit 1");
+    script(&bin.join("pkill"), "exit 0");
+    let host = host_file(dir.path());
+    let built = build(&fake, &host, "0.1.0").await;
+    assert!(built.status.success(), "{}", text(&built));
+    let saved = names(&fake).await;
+    let version = versions(&fake).await[0].clone();
+
+    // A sign-in on the disk: nothing is saved.
+    let sign_in = home.join(".codex/auth.json");
+    std::fs::create_dir_all(sign_in.parent().unwrap_or(&home)).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(&sign_in, "{}\n").unwrap_or_else(|e| panic!("{e}"));
+    let refused = release(&fake, &version).await;
+    assert!(!refused.status.success(), "{}", text(&refused));
+    assert!(text(&refused).contains("secret or state found"), "{}", text(&refused));
+    std::fs::remove_file(&sign_in).unwrap_or_else(|e| panic!("{e}"));
+
+    // A copy whose host does not answer: the copy goes, the alias stays.
+    let silent = release(&fake, &version).await;
+    assert!(!silent.status.success(), "{}", text(&silent));
+    assert!(text(&silent).contains("failed its check"), "{}", text(&silent));
+
+    assert_eq!(alias_saves(&fake).len(), 1, "only the build's own save");
+    assert_eq!(names(&fake).await, saved);
+    assert!(builders(&fake).iter().all(|id| fake.state(id).is_none()));
 }
 
 /// The versioned snapshots of a boat, without the alias.

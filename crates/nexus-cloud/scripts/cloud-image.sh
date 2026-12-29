@@ -2,8 +2,12 @@
 # Builds the saved machine image ("golden image") that new Nexus cloud machines start from: a builder
 # machine on boat, the install (cloud-image-install.sh) over boat's /commands, a check that no secret got in, then
 # the saved snapshot `nexus-cloud-<version>-<hash>`, a machine started from it to see that its host runs and stays
-# reachable (cloud-image-check.sh), and then `nexus-cloud` (the alias the Gateway creates machines from). It always
-# deletes its machines, also when a step fails.
+# reachable (cloud-image-check.sh), and then `nexus-cloud` (the alias). It always deletes its machines, also when a step
+# fails.
+#
+# The alias is a release: whoever starts machines from it, or with a share code of it, gets the new image at once. So a
+# build of the image people use runs with ALIAS=0 and saves the versioned snapshot only, which nobody starts from until an
+# environment's settings name it. Moving the alias is a step of its own, cloud-image-release.sh, done with that change.
 #
 # Which versioned snapshots it deletes:
 #   - after a good build, those older than the three newest, never one KEEP_NAMES lists. Without KEEP_NAMES it deletes
@@ -45,6 +49,7 @@
 #                     desktop app pins none of them; the defaults were the latest on npm and PyPI on 2026-11-04.
 #   NEXUS_CLI_VERSION, NEXUS_CLI_SHA256   the pinned native Nexus CLI (linux-x64) and its download's checksum, as
 #                     `GET https://api.nexus.inc/cli/version?target=linux-x64` answers them. Raise both together.
+#   ALIAS             0: save the versioned snapshot only and leave the alias as it is (default 1). See above
 #   KEEP              versioned snapshots to keep (default 3)
 #   KEEP_NAMES        snapshots never to delete, separated by spaces: the ones an environment's settings name now, and
 #                     the ones they named before, which are the way back. Unset or empty: no old snapshot is deleted
@@ -71,6 +76,8 @@ uv_version="${UV_VERSION:-0.13.7}"
 nexus_cli_version="${NEXUS_CLI_VERSION:-0.45.0}"
 nexus_cli_sha256="${NEXUS_CLI_SHA256:-e993aa2de5b9f664aa257bdf9090526d26f659c01624dac1d25c0878179f7762}"
 keep="${KEEP:-3}"
+move_alias="${ALIAS:-1}"
+case "$move_alias" in 0|1) ;; *) echo "cloud-image: ALIAS is 0 or 1" >&2; exit 1 ;; esac
 wait_s="${CLOUD_IMAGE_TIMEOUT_S:-600}"
 deadline_s="${CLOUD_IMAGE_DEADLINE_S:-1200}"
 started_at="$(date +%s)"
@@ -106,7 +113,8 @@ alias_name="$image_name"
 . "$here/cloud-image-boat.sh"
 
 builder=""
-# The versioned snapshot this run saved, until the alias is saved too: a build that ends before that leaves none.
+# The versioned snapshot this run saved, until it passed its check and any alias is saved: a build that ends before
+# that leaves none.
 own=""
 cleanup() {
   status=$?
@@ -159,6 +167,10 @@ if [ "${FORCE:-}" != 1 ]; then
   newest="$(api GET /saved-snapshots | jq -r --arg prefix "$image_name-" '(.snapshots // .savedSnapshots // [])
     | map(select(.name | startswith($prefix))) | sort_by(.createdAt) | last | .name // empty')" || exit 1
   if [ -n "$newest" ] && [ "${newest##*-}" = "$hash" ]; then
+    if [ "$move_alias" = 0 ]; then
+      say "unchanged: $newest has these inputs (hash $hash); nothing built"
+      exit 0
+    fi
     source_of() { api GET "/saved-snapshots/$1" | jq -r '.snapshot.sourceSandboxId // .sourceSandboxId // empty'; }
     from_newest="$(source_of "$newest")" || exit 1
     from_alias="$(source_of "$alias_name" 2>/dev/null || true)"
@@ -214,30 +226,8 @@ for stage in host agents browser build finish; do
 done
 
 say "checking that the image holds no secret and every tool"
-# Each of these appears only when something signed in or a host ran here; any one in the image would be copied into
-# every person's machine.
-run_on_builder '
-bad=""
-for f in .nexus/host/agent.env .nexus/host/mcp.json .nexus/host/token .nexus/cloud/stop-key.header \
-  .config/gh/hosts.yml .config/ascii/boat/config.json .claude/.credentials.json .codex/auth.json \
-  .local/share/opencode/auth.json .nexus/factory/config.json .git-credentials .netrc; do
-  if [ -e "$HOME/$f" ]; then bad="$bad $f"; fi
-done
-# Text files only (-I): nexus-host and the Nexus CLI name the token prefix in their own strings.
-if [ -n "$(grep -rlsI "sk-ant-" "$HOME/.claude" "$HOME/.claude.json" "$HOME/.codex" "$HOME/.nexus" 2>/dev/null)" ]; then bad="$bad sk-ant-token"; fi
-if [ -n "$bad" ]; then echo "secret or state found:$bad" >&2; exit 1; fi
-# And the tools the image is for are there.
-missing=""
-for t in "$HOME/.local/bin/claude" "$HOME/.local/bin/codex" "$HOME/.local/bin/opencode" "$HOME/.local/bin/uv" \
-  "$HOME/.local/bin/nexus" "$HOME/.nexus/lib/nexus" "$HOME/.nexus/host/*/nexus-host" "$HOME/.boat/pre-stop" "$HOME/.boatignore"; do
-  ls $t >/dev/null 2>&1 || missing="$missing $t"
-done
-command -v ffmpeg >/dev/null 2>&1 || missing="$missing ffmpeg"
-command -v sccache >/dev/null 2>&1 || missing="$missing sccache"
-ls -d "$HOME"/.nexus/browsers/chromium-* >/dev/null 2>&1 || missing="$missing chromium"
-if [ -n "$missing" ]; then echo "missing:$missing" >&2; exit 1; fi
-echo "clean"
-' || fail "the image holds a secret or host state, or lacks a tool: it was not saved"
+holds="$(base64 < "$here/cloud-image-holds.sh" | tr -d '\n')"
+run_on_builder "printf %s '$holds' | base64 -d | sh" || fail "the image holds a secret or host state, or lacks a tool: it was not saved"
 
 say "stopping the builder so its disk is saved whole"
 api POST "/sandboxes/$builder/stop" '{}' >/dev/null || exit 1
@@ -248,19 +238,24 @@ save() {
   api POST /saved-snapshots "$(jq -n --arg s "$builder" --arg n "$1" '{sandboxId: $s, name: $n}')" >/dev/null || exit 1
   wait_for "$1 to be ready" snapshot_ready "$1"
 }
-# The version first, then a machine started from it, and only then the alias new machines start from: an image whose
-# host does not live through its first minutes stays a version nobody uses.
+# The version first, then a machine started from it, and only then the alias (not with ALIAS=0): an image
+# whose host does not live through its first minutes is deleted again.
 own="$name"
 save "$name"
 # The check takes about four minutes and seven at most, on top of the build's own limit.
-[ $(( $(date +%s) - started_at )) -lt $(( deadline_s - 300 )) ] || fail "too little time left to check $name: $alias_name was not changed"
+[ $(( $(date +%s) - started_at )) -lt $(( deadline_s - 300 )) ] || fail "too little time left to check $name: it is not kept"
 CHECK_IMAGE="$name" sh "$here/cloud-image-check.sh" || fail "a machine from $name failed its check: $alias_name was not changed"
-save "$alias_name"
+made="$name and $alias_name"
+if [ "$move_alias" = 1 ]; then
+  save "$alias_name"
+else
+  made="$name; $alias_name was not changed"
+fi
 own=""
 
 if [ -z "${KEEP_NAMES:-}" ]; then
   say "KEEP_NAMES is not set: no old snapshot is deleted"
-  say "done: $name and $alias_name"
+  say "done: $made"
   exit 0
 fi
 # Keep the newest $keep versioned snapshots (the alias never matches $image_name-<slug>'s prefix test below).
@@ -277,4 +272,4 @@ for stale in $old; do
   api DELETE "/saved-snapshots/$stale" >/dev/null || say "could not delete $stale"
 done
 
-say "done: $name and $alias_name"
+say "done: $made"
