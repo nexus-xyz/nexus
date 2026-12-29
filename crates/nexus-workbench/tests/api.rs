@@ -2092,6 +2092,44 @@ async fn works_while_the_setup_runs(once: bool) {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// A host that takes over in the middle of the setup closes the session's row, and opens it again when the setup runs
+/// once more: the row does not say failed meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_shows_that_its_setup_runs_again_after_a_restart() {
+    let s = setup("cloud-setup-again");
+    let (project, file) = with_setup_behind(&s).await;
+    let thread = create_on(&s, &project, "Read the code", true).await;
+    let id = thread["id"].as_str().unwrap_or_default().to_string();
+    prompts_when(&s, 1).await;
+    let mut cut_off: Value = std::fs::read(&file)
+        .ok()
+        .and_then(|text| serde_json::from_slice(&text).ok())
+        .unwrap_or_default();
+    // A commit that is not there: the second run begins, and ends at its first step.
+    cut_off["began"] = json!([{ "commit": "0".repeat(40), "settings": "" }]);
+    s.api.workbench().shutdown().await;
+    std::fs::write(&file, cut_off.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    let store = Store::open(&s.root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
+    let config = Config {
+        scope: "gw|org".into(),
+        shell: nexus_workbench::process::Shell::sh(),
+        ..Config::default()
+    };
+    let workbench = Workbench::new(store, s.host.clone(), config).unwrap_or_else(|e| panic!("{e}"));
+    let api = Api::new(workbench, s.machine.clone());
+    let asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    api.begin_cloud_setup("acme/web".into(), Vec::new(), file, Arc::new(Withdrawn(asks)));
+    let rows = |events: &[Value]| {
+        let rows = events.iter().filter(|e| e["event"]["kind"] == "setup");
+        rows.map(|e| e["event"]["status"].as_str().unwrap_or_default().to_string())
+            .collect::<Vec<_>>()
+    };
+    let events = wait_for(&api, &id, |events| rows(events).len() >= 4).await;
+    assert_eq!(rows(&events), ["running", "failed", "running", "failed"], "{events:?}");
+    api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// The person stops the agent while the setup runs. What the setup says at its end is Nexus's own: it starts no turn, and
 /// lets no message go that waits. The agent hears it once the person goes on.
 #[tokio::test]
