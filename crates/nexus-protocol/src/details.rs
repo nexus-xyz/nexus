@@ -30,6 +30,10 @@ pub struct SessionDetails {
     /// the first message after this time. Absent: `provider` is who pays until the person changes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_pays_from: Option<Time>,
+    /// The person let Nexus's own agent go on with this session on credits. This agent goes on again at `planPaysFrom`,
+    /// on the plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_agent: Option<String>,
     /// The person picked the paid credits of their plan for this session. They pay past the plan's limit until this time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_credits_until: Option<Time>,

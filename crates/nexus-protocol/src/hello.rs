@@ -123,6 +123,7 @@ open_enum! {
         AgentInstalls = "agentInstalls",
         PlanAccount = "planAccount",
         OwnKey = "ownKey",
+        NexusGoesOn = "nexusGoesOn",
         RewindFiles = "rewindFiles",
         MessageDelivery = "messageDelivery",
         SharedMemory = "sharedMemory",

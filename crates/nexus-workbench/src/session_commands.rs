@@ -39,6 +39,8 @@ use crate::{
 
 /// `configureSession`'s `via` for the paid credits of the person's own plan ([`crate::past_plan`]).
 const PLAN_CREDITS: &str = "planCredits";
+/// `via` of the press that lets Nexus's own agent go on, on Nexus credits ([`crate::nexus_takeover`]).
+const NEXUS_AGENT: &str = "nexusAgent";
 
 /// Why a command was not done.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -416,6 +418,9 @@ impl Api {
             let reason = "Only a session on the person's plan can use its credits.";
             return Err(Refusal::Argument("via", reason.into()));
         }
+        if args.via.as_deref() == Some(NEXUS_AGENT) {
+            return self.nexus_goes_on(args).await;
+        }
         let via = match &args.via {
             Some(_) if picks_credits => now.via,
             Some(via) => {
@@ -440,7 +445,9 @@ impl Api {
         let unpaid = |reason: String| Refusal::Argument("via", reason);
         let on_credits = crate::past_plan::picked(&self.wb, &now).is_some();
         if press == Some(Via::Subscription) && !picks_credits && (now.via != Via::Subscription || on_credits) {
-            crate::plan_then_key::person_picks_plan(&self.wb, &args.session).map_err(unpaid)?;
+            crate::plan_then_key::person_picks_plan(&self.wb, &args.session)
+                .await
+                .map_err(unpaid)?;
         }
         let picks_key = press == Some(Via::Nexus) && now.via != Via::Nexus;
         if picks_key && args.account.is_some() {
@@ -512,6 +519,20 @@ impl Api {
                 .map_err(unpaid)?;
         }
         Ok(())
+    }
+
+    /// The person's press on "Continue with Nexus". It changes the agent, so nothing else can change with it.
+    async fn nexus_goes_on(&self, args: ConfigureSessionArgs) -> Done {
+        let more = args.agent.is_some() || args.model.is_some() || args.effort.is_some() || args.mode.is_some();
+        if more || args.account.is_some() || args.fast.is_some() || args.orchestration.is_some() {
+            return Err(Refusal::Argument(
+                "via",
+                "Let Nexus go on first, then change the session.".into(),
+            ));
+        }
+        crate::nexus_takeover::person_picks_nexus(&self.wb, &args.session)
+            .await
+            .map_err(|reason| Refusal::Argument("via", reason))
     }
 
     /// `updateSession`.

@@ -5202,7 +5202,7 @@
             "string",
             "null"
           ],
-          "description": "Who pays for the new `agent`, such as `subscription` or `nexus`. Without it, the same as before. Without `agent`, and\nonly for a server with the `ownKey` feature: who pays for this session from now on. `nexus` is the\norganization's own key, for a session on the person's plan, until the plan resets. `planCredits` is the credits\nthat the person bought from the plan's maker, until then too. `subscription` is back to the plan alone."
+          "description": "Who pays for the new `agent`, such as `subscription` or `nexus`. Without it, the same as before. Without `agent`, and\nonly for a server with the `ownKey` feature: who pays for this session from now on. `nexus` is the\norganization's own key, for a session on the person's plan, until the plan resets. `planCredits` is the credits\nthat the person bought from the plan's maker, until then too. `nexusAgent` lets Nexus's own agent go on with a\nsession that waits for its plan, on Nexus credits, until then (the `nexusGoesOn` feature). `subscription` is back to the plan alone."
         },
         "account": {
           "type": [
@@ -5864,6 +5864,7 @@
         "agentInstalls",
         "planAccount",
         "ownKey",
+        "nexusGoesOn",
         "rewindFiles",
         "messageDelivery",
         "sharedMemory",
@@ -12155,6 +12156,13 @@
             }
           ],
           "description": "The person picked the organization's own key for this session, which started on their plan. The plan pays again from\nthe first message after this time. Absent: `provider` is who pays until the person changes it."
+        },
+        "planAgent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The person let Nexus's own agent go on with this session on credits. This agent goes on again at `planPaysFrom`,\non the plan."
         },
         "planCreditsUntil": {
           "anyOf": [

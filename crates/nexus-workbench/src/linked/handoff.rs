@@ -297,7 +297,7 @@ impl Workbench {
         } else {
             None
         };
-        crate::plan_then_key::keep_way_back(self, &id, record.summary.model.as_deref(), payer.back)?;
+        crate::plan_then_key::keep_way_back(self, &record.summary, payer.back)?;
         let children = self.store().replace_for_handoff(&caller, &record, identity.as_ref())?;
         let key = if root == caller_id {
             let counters = trees.remove(&root).unwrap_or_default();

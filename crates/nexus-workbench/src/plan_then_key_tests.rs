@@ -18,7 +18,7 @@ fn only_a_refusal_ends_the_keys_turn_for_good() {
 
 /// Starts no agent, and keeps who was to pay for each start.
 #[derive(Default)]
-struct NoStarts(Mutex<Vec<Via>>);
+pub(crate) struct NoStarts(Mutex<Vec<Via>>);
 
 impl Host for NoStarts {
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch>> {
@@ -37,11 +37,11 @@ impl Host for NoStarts {
     }
 }
 
-fn open(file: &std::path::Path, host: &std::sync::Arc<NoStarts>) -> Workbench {
+pub(crate) fn open(file: &std::path::Path, host: &std::sync::Arc<NoStarts>) -> Workbench {
     Workbench::attach(Store::open(file).expect("store"), host.clone(), Config::default()).expect("workbench")
 }
 
-fn stop_at(resets_at: i64) -> LimitStop {
+pub(crate) fn stop_at(resets_at: i64) -> LimitStop {
     LimitStop {
         resets_at: Some(resets_at),
         scheduled: true,
@@ -50,7 +50,7 @@ fn stop_at(resets_at: i64) -> LimitStop {
 }
 
 /// A session of `agent` on the plan that waits for its reset at `resets_at`.
-async fn waiting(workbench: &Workbench, project: &str, agent: SessionAgent, resets_at: i64) -> String {
+pub(crate) async fn waiting(workbench: &Workbench, project: &str, agent: SessionAgent, resets_at: i64) -> String {
     let started = workbench.create_thread(new_thread(project, agent)).await;
     let id = started.expect("session").id;
     until(|| workbench.record(&id).is_ok_and(|record| !record.summary.status.busy())).await;
@@ -60,7 +60,7 @@ async fn waiting(workbench: &Workbench, project: &str, agent: SessionAgent, rese
     id
 }
 
-fn starts(host: &NoStarts) -> Vec<Via> {
+pub(crate) fn starts(host: &NoStarts) -> Vec<Via> {
     host.0.lock().expect("starts").clone()
 }
 
@@ -189,7 +189,7 @@ async fn only_an_agent_that_keeps_its_conversation_takes_the_key() {
     person_picks_key(&workbench, &claude).await.expect("the key");
 }
 
-async fn until(met: impl Fn() -> bool) {
+pub(crate) async fn until(met: impl Fn() -> bool) {
     for _ in 0..500 {
         if met() {
             return;

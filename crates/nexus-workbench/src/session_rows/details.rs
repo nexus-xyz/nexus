@@ -25,7 +25,11 @@ impl Workbench {
     /// The details of `summary`, a session as the store has it, with its `side_chats`.
     pub(super) fn details_of(&self, mut summary: ThreadSummary, side_chats: Vec<ThreadSummary>) -> SessionDetails {
         self.fill_live_fields(&mut summary);
-        let plan_pays_from = crate::plan_then_key::way_back(self, &summary).map(|back| wire_time(back.resets_at));
+        let taken_over = crate::nexus_takeover::taken_over(self, &summary);
+        let plan_agent = taken_over.as_ref().map(|back| back.agent.as_str().to_owned());
+        let plan_pays_from = taken_over
+            .or_else(|| crate::plan_then_key::way_back(self, &summary))
+            .map(|back| wire_time(back.resets_at));
         let plan_credits_until = crate::past_plan::picked(self, &summary).map(|back| wire_time(back.resets_at));
         let worktree = summary.worktree.as_ref();
         SessionDetails {
@@ -36,6 +40,7 @@ impl Workbench {
                 None => route_id(summary.via, summary.agent).as_str().to_owned(),
             },
             plan_pays_from,
+            plan_agent,
             plan_credits_until,
             cost_usd: summary.cost_usd,
             context_tokens: summary.context_tokens,

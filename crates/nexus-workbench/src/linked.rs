@@ -1217,8 +1217,7 @@ impl Workbench {
             worktree.branch = Some(crate::branch_for(&config.branch_prefix, prompt, &record.summary.id));
         }
         if matches!(admission, ChildAdmission::Start { .. }) {
-            let model = record.summary.model.as_deref();
-            crate::plan_then_key::keep_way_back(self, &record.summary.id, model, payer.back)?;
+            crate::plan_then_key::keep_way_back(self, &record.summary, payer.back)?;
             self.store()
                 .insert_thread_with_account_pin(&record, admission.account().is_some())?;
             if let Some(live) = self.live(&parent.summary.id)

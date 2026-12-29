@@ -218,6 +218,8 @@ pub(crate) fn person_picks_credits(workbench: &Workbench, thread_id: &str) -> Re
             model: summary.model.clone(),
             named: summary.model.clone().unwrap_or_default(),
             fast: summary.fast,
+            effort: summary.effort,
+            credits: true,
         };
         let plan = crate::accounts::plan(summary.agent);
         let said = WbEvent::notice(format!(

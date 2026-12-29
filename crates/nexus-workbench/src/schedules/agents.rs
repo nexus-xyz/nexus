@@ -52,9 +52,17 @@ impl Workbench {
     /// The schedule starts off. It runs once the person turns it on: in Settings, or with Turn on on the card
     /// [`Self::request_schedule_enable`] shows.
     pub async fn schedule_for(&self, caller: &str, mut request: AgentSchedule) -> Result<ScheduleView, OrchError> {
-        let record = self.schedule_caller(caller)?;
+        let mut record = self.schedule_caller(caller)?;
         self.caller_trusted(&record)?.require_free(REVIEW_SCHEDULE)?;
         let ceiling = self.check_plan_mutation(&record, "schedule sessions")?;
+        if crate::nexus_takeover::taken_over(self, &record.summary).is_some() {
+            if request.agent == Some(SessionAgent::Nexus) {
+                let reason = "Nexus works here on credits only until the person's plan resets. A schedule of Nexus would \
+                              go on using them. Leave out the agent, or ask the person to add it in Settings.";
+                return Err(OrchError::new(OrchCode::AgentNotAllowed, reason));
+            }
+            crate::nexus_takeover::as_on_the_plan(self, &mut record.summary);
+        }
         self.allow_nexus(&record, request.agent.unwrap_or(record.summary.agent))?;
         let summary = record.summary;
         let agent = request.agent.unwrap_or(summary.agent);

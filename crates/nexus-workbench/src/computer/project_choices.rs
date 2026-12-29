@@ -97,6 +97,7 @@ impl Api {
             };
             // The organization's key paid there only until the plan resets. A new session starts on the plan.
             let prior = prior.map(|mut prior| {
+                crate::nexus_takeover::as_on_the_plan(wb, &mut prior.summary);
                 prior.summary.via = crate::plan_then_key::lasting_payer(wb, &prior.summary).via;
                 prior
             });

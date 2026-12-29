@@ -24,6 +24,7 @@ use nexus_workbench::{Config, Emit, Host, Launch, LaunchRequest, NewThread, NewW
 
 mod cut_between_turns;
 mod held;
+mod nexus_goes_on;
 mod past_plan;
 mod plan_then_key;
 mod start_account;
@@ -75,6 +76,7 @@ impl Host for TestHost {
                 "https://gateway.test/v1/anthropic".to_string(),
             ),
             ("FAKE_CLAUDE_DIR".to_string(), self.memory.to_string_lossy().to_string()),
+            ("FAKE_NEXUS_DIR".to_string(), self.memory.to_string_lossy().to_string()),
         ]
         .into_iter()
         .collect();
@@ -82,6 +84,7 @@ impl Host for TestHost {
         if request.via == Via::Nexus
             && let Some(refusal) = self.key_refusal.lock().unwrap_or_else(|p| p.into_inner()).clone()
         {
+            env.insert("FAKE_NEXUS_REFUSAL".into(), refusal.clone());
             env.insert("FAKE_CLAUDE_REFUSAL".into(), refusal);
         }
         let delay = *self.launch_delay.lock().unwrap_or_else(|p| p.into_inner());
@@ -98,7 +101,10 @@ impl Host for TestHost {
                 session_mcp: Default::default(),
                 attribution: None,
                 spawn: Spawn {
-                    program: PathBuf::from(env!("CARGO_BIN_EXE_fake-claude")),
+                    program: PathBuf::from(match request.agent {
+                        SessionAgent::Nexus => env!("CARGO_BIN_EXE_fake-nexus"),
+                        _ => env!("CARGO_BIN_EXE_fake-claude"),
+                    }),
                     args: request.args,
                     env,
                     cwd: request.cwd,
@@ -215,6 +221,10 @@ impl Host for TestHost {
     fn own_key_pays(&self, agent: SessionAgent) -> BoxFuture<'static, bool> {
         let pays = agent == SessionAgent::Claude && self.own_key.load(Ordering::SeqCst);
         Box::pin(async move { pays })
+    }
+
+    fn nexus_goes_on(&self, model: Option<String>) -> BoxFuture<'static, Result<Option<String>, String>> {
+        Box::pin(async move { Ok(model.map(|model| format!("nexus/{model}"))) })
     }
 
     fn plans(&self) -> BoxFuture<'static, Vec<PlanUsage>> {

@@ -8,8 +8,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::event::{LimitStop, SessionAgent, ThreadSummary, Via, WbEvent};
+use crate::event::{Effort, LimitStop, SessionAgent, ThreadSummary, Via, WbEvent};
 use crate::limit_stop::resets_on;
+use crate::nexus_takeover::{self, taken_over};
 use crate::{Emit, Live, RESET_GRACE_MS, Result, Workbench, driver, now_ms};
 
 /// How long a plan's session window lasts.
@@ -31,6 +32,11 @@ pub(crate) struct PlanBack {
     pub model: Option<String>,
     pub named: String,
     pub fast: bool,
+    #[serde(default)]
+    pub effort: Option<Effort>,
+    /// Past its limit the plan's maker would take the person's paid credits ([`LimitStop::credits`]).
+    #[serde(default)]
+    pub credits: bool,
 }
 
 /// Whether Gateway or the maker refused the call itself (a budget, a missing key, a model the key has not), as Claude
@@ -58,6 +64,13 @@ pub(crate) struct Payer {
 /// Who pays for what stays after the session or apart from it, such as a schedule or a fork: the plan it goes back to,
 /// never the key that stands in for it.
 pub(crate) fn lasting_payer(workbench: &Workbench, summary: &ThreadSummary) -> Payer {
+    if let Some(back) = taken_over(workbench, summary) {
+        return Payer {
+            via: Via::Subscription,
+            account: back.account,
+            back: None,
+        };
+    }
     let (via, account) = match way_back(workbench, summary) {
         Some(back) => (Via::Subscription, back.account),
         None => (summary.via, summary.account.clone()),
@@ -72,6 +85,14 @@ pub(crate) fn lasting_payer(workbench: &Workbench, summary: &ThreadSummary) -> P
 /// Who pays for a session of `agent` that works for this one: a subsession, a side chat, the one it hands off to. The
 /// key too, while the person has this session on it. Another agent has its own plan, and nobody switched that.
 pub(crate) fn helpers_payer(workbench: &Workbench, summary: &ThreadSummary, agent: SessionAgent) -> Payer {
+    // Nexus's own agent runs on credits only. What it starts of itself hands over with it, at the same reset.
+    if let Some(back) = taken_over(workbench, summary).filter(|_| agent == SessionAgent::Nexus) {
+        return Payer {
+            via: Via::Nexus,
+            account: None,
+            back: Some(back),
+        };
+    }
     match way_back(workbench, summary) {
         Some(back) if agent == summary.agent && !is_due(&back) => Payer {
             via: Via::Nexus,
@@ -86,20 +107,17 @@ pub(crate) fn helpers_payer(workbench: &Workbench, summary: &ThreadSummary, agen
     }
 }
 
-/// Before session `id` is saved, which [`helpers_payer`] put on the key: its own way back to the plan. A crash between
+/// Before `session` is saved, which [`helpers_payer`] put on the key: its own way back to the plan. A crash between
 /// the two leaves a way back that no session reads, never a session that stays on the key.
-pub(crate) fn keep_way_back(
-    workbench: &Workbench,
-    id: &str,
-    model: Option<&str>,
-    back: Option<PlanBack>,
-) -> Result<()> {
+pub(crate) fn keep_way_back(workbench: &Workbench, session: &ThreadSummary, back: Option<PlanBack>) -> Result<()> {
     let Some(mut back) = back else { return Ok(()) };
-    if model != Some(back.named.as_str()) {
+    let model = session.model.as_deref();
+    // The model of Nexus's own agent says nothing about the plan's.
+    if session.agent == back.agent && model != Some(back.named.as_str()) {
         back.model = model.map(str::to_string);
         back.named = model.unwrap_or_default().to_string();
     }
-    workbench.store().save_plan_back(id, &back)
+    workbench.store().save_plan_back(&session.id, &back)
 }
 
 /// The person's press: the organization's key pays for this session until the plan resets. One that waits for the reset
@@ -150,7 +168,7 @@ pub(crate) fn resets_at(workbench: &Workbench, summary: &ThreadSummary) -> i64 {
 }
 
 /// The model that answered last, as the agent named it: the one of the agent that runs, else of its last saved call.
-fn ran(workbench: &Workbench, thread_id: &str) -> Result<Option<String>> {
+pub(crate) fn ran(workbench: &Workbench, thread_id: &str) -> Result<Option<String>> {
     let live = workbench.live(thread_id);
     if let Some(model) = live.and_then(|live| live.state().connection.model.clone()) {
         return Ok(Some(model));
@@ -195,6 +213,8 @@ fn pay_with_key(workbench: &Workbench, thread_id: &str, resets_at: i64) -> Resul
             model: summary.model.clone(),
             named: named.clone().unwrap_or_default(),
             fast: summary.fast,
+            effort: summary.effort,
+            credits: summary.limited.is_some_and(|stop| stop.credits),
         };
         summary.model = named.or(summary.model.take());
         summary.via = Via::Nexus;
@@ -239,8 +259,11 @@ pub(crate) fn payer_was_picked(workbench: &Workbench, thread_id: &str) -> Result
 }
 
 /// The person's own press back: the plan pays from the next message on.
-pub(crate) fn person_picks_plan(workbench: &Workbench, thread_id: &str) -> Result<()> {
+pub(crate) async fn person_picks_plan(workbench: &Workbench, thread_id: &str) -> Result<()> {
     let summary = workbench.record(thread_id)?.summary;
+    if taken_over(workbench, &summary).is_some() {
+        return nexus_takeover::hand_back(workbench, thread_id, false).await;
+    }
     match way_back(workbench, &summary) {
         Some(_) => pay_with_plan(workbench, thread_id, None),
         None if summary.via == Via::Subscription => crate::past_plan::person_stops_credits(workbench, thread_id),
@@ -271,6 +294,10 @@ pub(crate) fn back_on_plan(workbench: &Workbench, thread_id: &str, live: Option<
 /// A turn or a start on the organization's key ended in `error`. When the key does not pay for it, the session waits
 /// for its plan, as it would without a key. Nothing is tried again.
 pub(crate) fn key_ended(workbench: &Workbench, thread_id: &str, error: &str, started: bool) -> Result<()> {
+    if taken_over(workbench, &workbench.record(thread_id)?.summary).is_some() {
+        nexus_takeover::failed(workbench, thread_id);
+        return Ok(());
+    }
     if started && !refused(error) {
         return Ok(());
     }
@@ -309,7 +336,7 @@ fn pay_with_plan(workbench: &Workbench, thread_id: &str, waits_for: Option<i64>)
             summary.limited = Some(LimitStop {
                 resets_at: waits_for,
                 scheduled: true,
-                credits: false,
+                credits: back.credits,
             });
         }
         let plan = crate::accounts::plan(back.agent);
@@ -339,4 +366,4 @@ pub(crate) fn other_payer(summary: &ThreadSummary, live: &Live) -> bool {
 
 #[cfg(test)]
 #[path = "plan_then_key_tests.rs"]
-mod tests;
+pub(crate) mod tests;

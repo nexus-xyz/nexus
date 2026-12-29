@@ -148,6 +148,7 @@ pub use nexus_session_types::picker_values;
 pub mod new_login;
 mod next_login_line;
 mod nexus_note;
+mod nexus_takeover;
 mod no_project;
 mod own_sandbox;
 mod past_plan;
@@ -567,6 +568,11 @@ pub trait Host: Send + Sync + 'static {
     /// the person can pick it for a session on their plan ([`plan_then_key`]).
     fn own_key_pays(&self, _agent: SessionAgent) -> BoxFuture<'static, bool> {
         Box::pin(async { false })
+    }
+    /// The model that Nexus's own agent goes on with here, on Nexus credits, when the person lets it take over a session
+    /// on their plan ([`nexus_takeover`]). `model` ran before. None: the agent's default. An error says why it can't.
+    fn nexus_goes_on(&self, _model: Option<String>) -> BoxFuture<'static, Result<Option<String>>> {
+        Box::pin(async { Err("Nexus's own agent cannot go on with this session here.".into()) })
     }
     /// The plans a session on the person's plan can run on: each agent's own login and each extra account, with their
     /// limits ([`plans`]), for [`rotate`]. A host may answer for Claude only. None by default: sessions stay where they
@@ -4951,7 +4957,12 @@ impl Workbench {
 
         let now = now_ms();
         let s = &source.summary;
-        let payer = plan_then_key::lasting_payer(self, s);
+        let taken_over = nexus_takeover::taken_over(self, s).filter(|_| subscription.is_none());
+        let payer = match &taken_over {
+            // Its conversation is Nexus's, so the copy starts there too, and goes back to the plan when this one does.
+            Some(_) => plan_then_key::helpers_payer(self, s, s.agent),
+            None => plan_then_key::lasting_payer(self, s),
+        };
         let record = ThreadRecord {
             summary: ThreadSummary {
                 name: None,
@@ -5050,6 +5061,7 @@ impl Workbench {
             .map(|stored| (stored.at, &stored.event));
         let sync_identity =
             sync_identity.filter(|identity| self.session_sync_identity(&source.scope).as_ref() == Some(identity));
+        plan_then_key::keep_way_back(self, &record.summary, payer.back)?;
         let saved = self
             .store()
             .insert_thread_copy(&record, copied, (now, &notice), sync_identity.as_ref());
@@ -5702,6 +5714,7 @@ impl Workbench {
         }
         check_images(&images)?;
         self.check_saved_provider_launch(thread_id)?;
+        nexus_takeover::back_at_reset(self, thread_id).await?;
         let waits_for_plan = past_plan::waits(self, thread_id);
         if !waits_for_plan {
             self.clear_limit_stop(thread_id)?;
