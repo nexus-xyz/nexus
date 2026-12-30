@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { LibraryData, LibraryRow } from '@shared/rest/library'
-import { agoOf, drawsItself, everyRow, filtered, kindName, makersOf, PLAIN, rowsIn, search, tabOf, whenOf } from './items'
+import { agoOf, drawsItself, everyRow, filtered, foundAt, kindName, makersOf, PLAIN, rowsIn, search, tabOf, whenOf } from './items'
 
 const row = (key: string, over: Partial<LibraryRow> = {}): LibraryRow => ({ key, id: key, own: false, page: true, pageId: '', title: key, format: 'html', version: 1, by: 'You', mine: true, outside: false, revoked: false, audience: '', reach: 'you', link: '', viewerUrl: '', updatedAt: '2026-12-01T00:00:00Z', ...over })
 const by = { mine: false, by: 'Ana Lima' }
@@ -21,7 +21,7 @@ const data: LibraryData = {
     ],
     next: '',
   },
-  pages: { rows: [row('page:pag_1', { own: true, pageId: 'pag_1' }), row('page:pag_4', { own: true, pageId: 'pag_4', updatedAt: '2026-12-05T00:00:00Z' })], next: '' },
+  pages: { rows: [row('page:pag_1', { id: 'pag_1', own: true, pageId: 'pag_1' }), row('page:pag_4', { id: 'pag_4', own: true, pageId: 'pag_4', updatedAt: '2026-12-05T00:00:00Z' })], next: '' },
 }
 const all = everyRow(data)
 const keys = (rows: readonly LibraryRow[]) => rows.map((r) => r.key)
@@ -31,6 +31,14 @@ describe('artifacts', () => {
   it('lists a page once, as your own, with the widest of its shares', () => {
     expect(keys(all)).toEqual(['plan', 'page:pag_4', 'chat', 'page:pag_1', 'theirs', 'off'])
     expect(all.find((r) => r.key === 'page:pag_1')).toMatchObject({ own: true, reach: 'link', link: '/a/1' })
+  })
+
+  it('opens what an address names, and your own page for a share of it', () => {
+    expect(foundAt(data, 'plan')?.key).toBe('plan')
+    expect(foundAt(data, 'pag_4')?.key).toBe('page:pag_4')
+    expect(foundAt(data, 'share')?.key).toBe('page:pag_1')
+    expect(foundAt(data, 'off')?.key).toBe('off')
+    expect(foundAt(data, 'art_nobody')).toBeUndefined()
   })
 
   it('starts with what you opened and what you made, and nothing of the others', () => {

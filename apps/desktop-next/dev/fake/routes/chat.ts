@@ -17,6 +17,8 @@ interface Share {
   people?: { email: string; status: string; opens: number; requestedAt?: string; message?: string }[]
 }
 const all = (world: World) => part(world, 'chatShares', (): Record<string, Share[]> => ({}))
+/** Every version of every session, with the session's title. */
+export const chatShares = (world: World) => Object.entries(all(world)).flatMap(([id, shares]) => shares.map((share) => ({ share, title: String(world.cloud?.sessions?.find(({ row }) => row.id === id)?.row.title ?? 'Session') })))
 const outside = ({ kind }: Share['audience']) => kind === 'external' || kind === 'public'
 const chatOf = (world: World, id = '') => {
   const found = world.cloud?.sessions?.find(({ row }) => row.id === id && row.kind === 'chat')
@@ -32,13 +34,6 @@ export const endChatShare = (world: World, id = '') => {
   const found = chatShare(world, id)
   if (found) end(found)
 }
-const outsideShare = (world: World, id?: string) => {
-  const found = chatShare(world, id)
-  if (!found || !outside(found.audience)) throw new Refused(404, 'artifact_not_found', 'No such artifact.')
-  return found
-}
-const access = ({ id, audience, status, opens = 0, reports = 0, people = [] }: Share) => ({ id, audience: audience.kind, status, opens, reports, people })
-
 export default {
   'POST /v1/chat/sessions/:session/suggest': () => ({ suggestion: 'Add a test for that' }),
   'GET /v1/chat/sessions/:session': ({ world, params }) => {
@@ -95,16 +90,5 @@ export default {
     chatOf(world, params.session)
     all(world)[params.session!]?.forEach(end)
     return { sessionId: params.session, visibility: 'private', revoked: [] }
-  },
-  'GET /v1/artifacts/:id/access': ({ world, params }) => access(outsideShare(world, params.id)),
-  'POST /v1/artifacts/:id/access': ({ world, params, body }) => {
-    const share = outsideShare(world, params.id)
-    const WORDS = { grant: 'granted', deny: 'denied', remove: 'removed' } as const
-    for (const [word, emails] of Object.entries(body as Record<string, string[]>)) {
-      const status = WORDS[word as keyof typeof WORDS]
-      if (!status) throw new Refused(400, 'invalid_request', 'Send grant, deny or remove.')
-      for (const person of share.people ?? []) if (emails.includes(person.email)) person.status = status
-    }
-    return access(share)
   },
 } satisfies Routes

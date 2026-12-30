@@ -1,0 +1,30 @@
+# cargo-deny enforces the license policy in deny.toml. This list tells
+# cargo-about which license to print. Prefer MIT for dual-licensed code.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "0BSD",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "ISC",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+
+# The exception in deny.toml applies to this crate only.
+[option-ext]
+accepted = ["MPL-2.0"]
+
+# The crate carries its license only in the opening comment of lib.rs.
+[qrcodegen.clarify]
+license = "MIT"
+
+[[qrcodegen.clarify.files]]
+path = "src/lib.rs"
+end = "*/"
+checksum = "b8764c4b987eeec9d0ceb4a958b531dc60fa79b3930125dd0d6552b1ecd08901"

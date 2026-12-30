@@ -14,9 +14,9 @@ the push changes neither the Rust cache key's inputs nor the workflow file (queu
 not with CI_CARGO_CLOSURE, since a closure is read from one tree.
 
 The patterns come from $CI_PATHS, one or more per line, as fnmatch globs: `*` also crosses `/`, so `apps/desktop/**`
-matches every file under apps/desktop. $CI_CARGO_CLOSURE names a Cargo package's folder: its folder
-and those of the local crates it builds (cargo_closure.py) join the patterns. BASE is fetched when the checkout lacks
-it.
+matches every file under apps/desktop. $CI_CARGO_CLOSURE lists Cargo package folders separated by whitespace.
+Those folders and their local dependency folders (cargo_closure.py) join the patterns.
+The script fetches BASE when the checkout lacks it.
 
 The required checks report on every pull request and every merge group, so a workflow cannot use `paths:` on those
 events: a check that never starts keeps the pull request waiting. This decides instead, and the skipped steps or jobs
@@ -87,18 +87,25 @@ def touches(commit: str, patterns: list[str]) -> bool:
     return changed is None or bool(matching(changed, patterns))
 
 
-def closure_patterns(package_dir: str) -> list[str] | None:
-    """`<folder>/**` for each folder of the package's closure, [] with no package, None when it cannot be read."""
-    if not package_dir:
+def closure_patterns(package_dirs: str) -> list[str] | None:
+    """Return `<folder>/**` for the union of whitespace-separated packages' closures.
+
+    Return [] with no packages and None if any closure cannot be read.
+    """
+    packages = package_dirs.split()
+    if not packages:
         return []
     try:
         import cargo_closure  # here, so a workflow without a closure never needs tomllib
 
-        folders = cargo_closure.closure(package_dir)
-        print(f"the closure of {package_dir}: {' '.join(folders)}")
+        closure: set[str] = set()
+        for package in packages:
+            closure.update(cargo_closure.closure(package))
+        folders = sorted(closure)
+        print(f"the closure of {' '.join(packages)}: {' '.join(folders)}")
         return [f"{folder}/**" for folder in folders]
     except Exception as error:  # noqa: BLE001 - any failure runs the checks
-        print(f"the closure of {package_dir} cannot be read: {error!r}", file=sys.stderr)
+        print(f"the closure of {' '.join(packages)} cannot be read: {error!r}", file=sys.stderr)
         return None
 
 

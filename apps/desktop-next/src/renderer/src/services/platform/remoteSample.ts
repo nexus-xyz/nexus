@@ -37,7 +37,6 @@ function start(): RemoteView {
         controllers: [],
       }),
     },
-    freshSignIn: true,
     names: { [PHONE]: 'iPhone' },
   }
 }
@@ -76,7 +75,7 @@ export const remoteSample: Own = {
 /** What the website answers: it has no engine on this computer. */
 const nowhere = async (): Promise<never> => Promise.reject(new Error('Remote control works in the Nexus app on your computer.'))
 export const remoteNowhere: Own = {
-  'remote.view': async () => ({ blocked: 'engine', device: { state: 'unknown', code: null, trust: 'approvals' }, control: null, freshSignIn: false, names: {} }),
+  'remote.view': async () => ({ blocked: 'engine', device: { state: 'unknown', code: null, trust: 'approvals' }, control: null, names: {} }),
   'remote.set': nowhere,
   'remote.answer': nowhere,
   'remote.sameNetwork': nowhere,

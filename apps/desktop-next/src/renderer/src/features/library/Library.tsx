@@ -6,8 +6,8 @@ import { navigate } from '@/models/navigation'
 import { setGallery, useSettings, useSidebarShown } from '@/models/settings'
 import { Button, EmptyState, IconButton, Select, Tabs, TabsList, TabsTrigger } from '@/ui'
 import type { LibraryRow } from '@shared/rest/library'
-import { useWholeLibrary } from './api'
-import { ACCESS, everyRow, filtered, KINDS, kindOf, makersOf, PLAIN, rowsIn, type Sort, SORTS, type Tab, tabOf, tabsFor } from './items'
+import { useShare, useWholeLibrary } from './api'
+import { ACCESS, everyRow, filtered, foundAt, KINDS, kindOf, makersOf, PLAIN, rowsIn, type Sort, SORTS, type Tab, tabOf, tabsFor } from './items'
 import { setLook, useLook } from './look'
 import { NewButton, Tiles } from './New'
 import { useOpened } from './opened'
@@ -18,15 +18,19 @@ export function LibraryPage({ tab: asked, open, v }: { tab?: string; open?: stri
   const tab = tabOf(asked)
   const library = useWholeLibrary()
   const all = useMemo(() => library.data && everyRow(library.data), [library.data])
+  const listed = useMemo(() => (open && library.data ? foundAt(library.data, open) : undefined), [library.data, open])
+  // A link names it, so it is read by its own id at once and does not wait for the lists.
+  const linked = useShare(open?.startsWith('art_') && !listed ? open : undefined)
   if (open) {
-    const listed = library.data ? [...library.data.pages.rows, ...library.data.withMe.rows, ...library.data.byMe.rows] : []
-    const row = listed.find((r) => r.key === open || r.id === open)
     const back = () => navigate('library', { tab })
+    // Your own page opens as yours, with Share and its versions, and only the lists know that it is.
+    const row = listed ?? (linked.data?.mine && linked.data.page && (library.isPending || library.reading) ? undefined : linked.data)
     if (row) return <Viewer key={row.key} row={row} version={Number(v) || 0} onVersion={(next) => navigate('library', { tab, open, v: next ? String(next) : undefined })} back={back} />
     // A page made a moment ago is not in the list that was read before: it is read by its own id.
     if (/^(page:)?pag_/.test(open) && !library.isPending) return <Fresh key={open} id={open.replace('page:', '')} version={Number(v) || 0} back={back} />
-    if (!library.isPending && !library.reading && !(library.error && !library.data)) return <Missing back={back} />
-    if (library.isPending || library.reading) return <WaitingLines what="the artifact" />
+    if (linked.error) return <EmptyState icon={AlertTriangle} title="Couldn't load the artifact" description={linked.error.message} action={<Button onClick={() => void linked.refetch()}>Try again</Button>} />
+    if (linked.isLoading || library.isPending || library.reading) return <WaitingLines what="the artifact" />
+    if (linked.data === null || library.data) return <Missing back={back} />
   }
   return <Gallery key={tab} tab={tab} library={library} all={all} />
 }

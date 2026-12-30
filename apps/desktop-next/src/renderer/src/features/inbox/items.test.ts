@@ -43,6 +43,7 @@ describe('inbox', () => {
     const to = (type: string, over = {}, kind = '') => targetOf(item('a', { kind, sources: [source(type, over)] }))
     expect(to('app_hosting', { appId: 'app_1' })).toEqual({ web: '/apps?app=app_1' })
     expect(to('meeting', { meetingId: 'mtg_1' })).toEqual({ web: '/meetings/mtg_1' })
+    expect(to('artifact_report', { artifactId: 'art_7' }, 'requests.artifact_reported')).toEqual({ settings: 'external-shares', row: 'art_7' })
     expect(to('limit_change')).toEqual({ settings: 'usage-limits' })
     expect(to('usage_month')).toEqual({ settings: 'usage' })
     expect(to('connector_request', {}, 'requests.connector_requested')).toEqual({ settings: 'connector-rules', row: 'requests' })

@@ -1,4 +1,4 @@
-//! A Code session's call through the pane: "say more", "status" and spoken progress notes.
+//! A Code session's call through the live call: "say more", "status" and spoken progress notes.
 
 use nexus_desktop_models::code_blocks::{Block, ToolCall, ToolOutput};
 
@@ -24,11 +24,11 @@ fn finish(fake: &Fake, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-/// A session's pane that asked "Explain the fix." and heard a long answer end: its brief was said, and cut.
+/// A session's call that asked "Explain the fix." and heard a long answer end: its brief was said, and cut.
 fn after_a_cut_brief(
     cx: &mut TestAppContext,
 ) -> (
-    Entity<VoicePane>,
+    Entity<VoiceCall>,
     Fake,
     Rc<RefCell<Vec<VoiceEvent>>>,
     &mut VisualTestContext,

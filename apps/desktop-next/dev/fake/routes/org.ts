@@ -69,12 +69,18 @@ const SETTINGS: Record<string, (value: unknown) => boolean> = {
 const placement = () => ({ placement: 'nexus_and_own', defaultProvider: 'nexus', personalRunners: false })
 const providers = () => [{ id: 'rpv_acme', name: 'Acme GCP', features: [], createdAt: '2026-11-03T09:00:00Z' }]
 /** `picked`: the app is on their GitHub account, with repositories. */
-const github = () => ({ picked: true, connects: false })
+const github = () => ({ picked: true, connects: false, approve: false })
 const review = () => ({ level: 'request_changes', default: true })
 const systems = () => [
   { id: 'ds_nexus', name: 'Nexus', builtIn: true, isDefault: true, variableCount: 84, componentCount: 12 },
   { id: 'ds_acme', name: 'Acme site', builtIn: false, isDefault: false, variableCount: 13, componentCount: 4 },
 ]
+
+function pickRepositories(world: Parameters<typeof part>[0]) {
+  const now = part(world, 'github', github)
+  now.picked = true
+  if (now.connects) part(world, 'connections', accounts).push({ connector: 'github', ...part(world, 'browser', browser), scope: 'user', status: 'active' })
+}
 
 export default {
   'GET /v1/orgs/page': ({ world }) => part(world, 'company', company),
@@ -105,15 +111,13 @@ export default {
   // One trip that also brings the person's own account.
   'POST /v1/github/installations/start': ({ world, body }) => {
     if ((body as { return?: string }).return !== 'app') throw new Refused(400, 'invalid_request_error', 'return is web or app')
-    part(world, 'github', github).connects = true
+    const now = part(world, 'github', github)
+    now.connects = true
+    if (now.approve) setTimeout(() => pickRepositories(world), world.approves)
     return { installUrl: 'https://github.example/apps/nexus?state=one-trip', connectsAccount: true }
   },
   // Where a check says that the person picked them on GitHub.
-  'POST /test/github': ({ world }) => {
-    const now = part(world, 'github', github)
-    now.picked = true
-    if (now.connects) part(world, 'connections', accounts).push({ connector: 'github', ...part(world, 'browser', browser), scope: 'user', status: 'active' })
-  },
+  'POST /test/github': ({ world }) => pickRepositories(world),
   'GET /v1/github/repositories': ({ world }) => ({ repositories: !part(world, 'github', github).picked ? [] : [{ id: '77:9001', fullName: 'acme/website', defaultBranch: 'main', private: true, account: 'acme', url: 'https://github.example/acme/website', linkedAt: '2026-11-03T09:00:00Z' }, { id: '77:9002', fullName: 'acme/docs', defaultBranch: 'main', private: false, account: 'acme', url: 'https://github.example/acme/docs' }, { id: '77:9003', fullName: 'acme/api', defaultBranch: 'main', private: true, account: 'acme', url: 'https://github.example/acme/api' }, { id: '77:9004', fullName: 'acme/unlinked', defaultBranch: 'main', private: true, account: 'acme', url: 'https://github.example/acme/unlinked' }, ...(world.linked ?? []).map((fullName, at) => ({ id: `77:${9100 + at}`, fullName, defaultBranch: 'main', private: true, account: 'acme', url: `https://github.example/${fullName}` }))] }),
   'GET /v1/design-systems': ({ world }) => ({ designSystems: part(world, 'designSystems', systems) }),
   'GET /v1/design-systems/:id': ({ world, params }) => {

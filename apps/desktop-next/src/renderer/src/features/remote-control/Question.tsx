@@ -31,12 +31,11 @@ export function RemoteQuestion({ question, close }: OverlayProps<'remote-questio
       setBusy(undefined)
     }
   }
-  // The first time it is also the person's yes to what Nexus servers keep, and the engine takes it only after a recent sign-in.
+  // The first time it is also the person's yes to what Nexus servers keep.
   const first = question.kind === 'turn-on' && view?.control?.consent !== true
-  const signsIn = first && !view?.freshSignIn
   const yes =
     question.kind === 'control' ? { label: 'Allow', act: () => answerDevice(question.ask.deviceId, 'allow') }
-    : { label: signsIn ? 'Sign in and turn on' : 'Turn on Remote control', act: () => turnOn(view) }
+    : { label: 'Turn on Remote control', act: () => turnOn(view) }
   const body = question.kind === 'control' ? CONTROL_BODY : first && view?.control?.endToEnd !== true ? `${TURN_ON_BODY} ${STORED}` : TURN_ON_BODY
   return (
     <Dialog
