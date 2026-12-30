@@ -187,9 +187,9 @@ impl Rig {
         }
     }
 
-    /// Lets the background sign-ins run their course.
+    /// Lets the background sign-ins run their course (up to 10 s, as [`Rig::signed_in`] waits).
     async fn settle(&self) {
-        for _ in 0..40 {
+        for _ in 0..200 {
             let idle = self
                 .cloud
                 .inner
@@ -394,7 +394,7 @@ async fn a_plan_workers_machine_is_a_bots_and_its_sign_in_goes_over_ssh_to_the_w
     let machine = session["machine"]["id"].as_str().expect("its machine").to_string();
     rig.gateway.host_online(&machine);
     rig.gateway.serve_bot_conversations(&[], false);
-    // A plan worker's machine, which Gateway's machine list does not mark.
+    rig.gateway.manage(&machine, "bot_worker");
     rig.gateway.list_worker(BOT, &machine);
     rig.poll().await;
     rig.settle().await;
@@ -421,6 +421,30 @@ async fn a_plan_workers_machine_is_a_bots_and_its_sign_in_goes_over_ssh_to_the_w
         "acknowledged on the worker's route"
     );
     assert_eq!(rig.gateway.bot_signed_in(BOT), None, "not as the bot's conversation");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reservation_that_names_a_machine_gateway_does_not_mark_gets_nothing_written() {
+    let rig = Rig::new(true, &[]).await;
+    let body = json!({ "repo": "acme/web", "agent": "claude", "prompt": "Fix the login" });
+    let session = rig.env.client.post("/v1/sessions", body).await.expect("a session");
+    let machine = session["machine"]["id"].as_str().expect("its machine").to_string();
+    rig.gateway.serve_bot_conversations(&[], false);
+    // The sign-in list names the machine, but Gateway's machine read does not mark it as a bot's.
+    rig.gateway.list_worker(BOT, &machine);
+    rig.poll().await;
+    rig.settle().await;
+    assert!(rig.written().is_empty(), "nothing written over SSH");
+    assert_eq!(
+        rig.gateway.worker_signed_in(BOT, WORKER_SESSION),
+        None,
+        "not acknowledged"
+    );
+    assert_eq!(
+        rig.gateway.host_calls(&machine),
+        Vec::new(),
+        "nothing went through Gateway"
+    );
 }
 
 /// A sync from a focus or a sign-in change, before the 30 s poll ran: it reads the sign-ins first, so it never connects
