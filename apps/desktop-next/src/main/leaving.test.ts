@@ -8,6 +8,7 @@ type Listen = (...args: unknown[]) => void
 type Win = {
   gone: boolean
   hidden: boolean
+  holds: boolean
   sent: { name: string; payload: { id: number } }[]
   webContents: Electron.WebContents
   close(): void
@@ -37,6 +38,8 @@ vi.mock('electron', () => {
     static getAllWindows = () => world.windows.filter((one) => !one.gone)
     gone = false
     hidden = false
+    /** The page's `beforeunload` tries to hold the close. */
+    holds = false
     sent: { name: string; payload: unknown }[] = []
     id = ++ids
     private events = listeners()
@@ -54,6 +57,11 @@ vi.mock('electron', () => {
       let stays = false
       this.events.emit('close', { preventDefault: () => (stays = true) })
       if (stays) return
+      if (this.holds) {
+        let goes = false
+        this.webContents.emit('will-prevent-unload', { preventDefault: () => (goes = true) })
+        if (!goes) return
+      }
       this.gone = true
       this.events.emit('closed')
     }
@@ -245,6 +253,97 @@ it('keeps a window whose notes are not saved while the person says so, and asks 
   two.close()
   await tick()
   expect(requests(two)).toHaveLength(2)
+})
+
+it('asks about the file text again after a note was not saved and the person stayed', async () => {
+  open()
+  const two = open()
+  windows.unsaved(two.webContents, 1, false)
+  // "Close anyway" for the file, then "Cancel" for the note.
+  world.answers = [0, 1]
+  two.close()
+  await tick()
+  reply(two, 1)
+  await tick()
+  world.asked = []
+  two.close()
+  await tick()
+  expect([two.gone, world.asked]).toEqual([false, ['A file has unsaved changes']])
+})
+
+it('closes after a discard, also when the page tries to hold the close', async () => {
+  open()
+  const two = open()
+  two.holds = true
+  windows.unsaved(two.webContents, 1, false)
+  world.answers = [0]
+  two.close()
+  await tick()
+  reply(two)
+  await tick()
+  expect(two.gone).toBe(true)
+})
+
+it('asks nothing of a window that is gone by the time its save ends', async () => {
+  open()
+  const two = open()
+  two.close()
+  await tick()
+  // A quit closes the window while it saves.
+  windows.letWindowsClose()
+  two.close()
+  reply(two, 1)
+  await tick()
+  expect([two.gone, world.asked]).toEqual([true, []])
+})
+
+it('saves again at the next close of a window that was hidden instead of closed', async () => {
+  const one = open(), two = open()
+  one.close()
+  two.close()
+  await tick()
+  reply(one)
+  await tick()
+  reply(two)
+  await tick()
+  expect([one.gone, two.gone, two.hidden]).toEqual([true, false, true])
+  open()
+  two.close()
+  await tick()
+  expect(requests(two)).toHaveLength(2)
+})
+
+it('closes a window whose page does not answer and has nothing waiting, after 1 s', async () => {
+  open()
+  const two = open()
+  two.close()
+  await vi.advanceTimersByTimeAsync(900)
+  expect(two.gone).toBe(false)
+  await vi.advanceTimersByTimeAsync(200)
+  expect([two.gone, world.asked]).toEqual([true, []])
+})
+
+it('saves before the last window closes, where the app does not go on without one', async () => {
+  windows.startWindows({ staysOpen: () => false, connect: () => {}, gone: () => {} })
+  const win = open()
+  win.close()
+  await tick()
+  expect([win.gone, requests(win).length]).toEqual([false, 1])
+  reply(win)
+  await tick()
+  expect(win.gone).toBe(true)
+})
+
+it('asks about file text that was typed while the window saved', async () => {
+  open()
+  const two = open()
+  two.holds = true
+  two.close()
+  await tick()
+  windows.unsaved(two.webContents, 1, false)
+  reply(two)
+  await tick()
+  expect([two.gone, world.asked]).toEqual([false, ['A file has unsaved changes']])
 })
 
 it('asks nothing when the last window only hides', async () => {

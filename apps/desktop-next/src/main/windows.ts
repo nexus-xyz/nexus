@@ -25,13 +25,12 @@ interface Entry {
   /** Files with unsaved text, and whether this computer keeps it. */
   unsaved: number
   kept: boolean
-  /** The person said to close it all the same. */
+  /** Its close is cleared: what had to be asked is answered, and the page has saved. */
   leaving: boolean
   /** The page has a note that is not on disk yet. */
   unwritten: boolean
   /** Its page is saving before it closes; then it may close. */
   closing: boolean
-  cleared: boolean
 }
 /** The one in front last comes first. The Ask Nexus panel and a Browser window are not here. */
 let order: Entry[] = []
@@ -151,7 +150,7 @@ export function newWindow({ address, hidden = false, plain = false }: { address?
     if (mac) win.setWindowButtonPosition(lightsAt(zoom))
     else win.setTitleBarOverlay({ color: '#00000000', symbolColor: symbols(), height: barHeight(zoom) })
   })
-  const entry: Entry = { win, ready: false, waiting: [], session: null, unsaved: 0, kept: true, leaving: false, unwritten: false, closing: false, cleared: false }
+  const entry: Entry = { win, ready: false, waiting: [], session: null, unsaved: 0, kept: true, leaving: false, unwritten: false, closing: false }
   order = [entry, ...order]
   if (maximized && !front && !hidden) win.maximize()
   windowState.track(win)
@@ -166,7 +165,7 @@ export function newWindow({ address, hidden = false, plain = false }: { address?
     if (quitting) return
     // The last one only hides: it is there again at once, with everything as it was.
     if (order.length > 1 || !live.staysOpen()) {
-      if (entry.cleared) return void (entry.cleared = false)
+      if (entry.leaving) return
       event.preventDefault()
       // A second click while it saves starts nothing.
       if (entry.closing) return
@@ -174,13 +173,15 @@ export function newWindow({ address, hidden = false, plain = false }: { address?
       void mayClose(entry)
         .then((yes) => {
           if (!yes || win.isDestroyed()) return
-          entry.cleared = true
+          entry.leaving = true
           win.close()
         })
         .finally(() => (entry.closing = false))
       return
     }
     event.preventDefault()
+    // A close that was cleared while another window was still there ends here: the next one asks and saves again.
+    entry.leaving = false
     hideWindow(win)
   })
   // The page holds text that a reload or a close would lose.
@@ -204,17 +205,19 @@ export function unsavedQuestion(count: number, kept: boolean, verb: 'Close' | 'Q
   }
 }
 async function mayDiscard(win: BrowserWindow, count: number, kept: boolean): Promise<boolean> {
+  // A quit can close the window while it saves. There is nothing left to ask about.
+  if (win.isDestroyed()) return false
   return (await dialog.showMessageBox(win, unsavedQuestion(count, kept))).response === 0
 }
 
 /** The files with unsaved text first, as the person may still say no; then what the page has not written yet. */
 async function mayClose(entry: Entry): Promise<boolean> {
-  if (entry.unsaved && !entry.leaving) {
-    if (!(await mayDiscard(entry.win, entry.unsaved, entry.kept))) return false
-    entry.leaving = true
-  }
+  const asked = entry.unsaved
+  if (asked && !(await mayDiscard(entry.win, asked, entry.kept))) return false
   const failed = await savePage(entry)
-  return !failed || mayDiscard(entry.win, failed, false)
+  if (failed && !(await mayDiscard(entry.win, failed, false))) return false
+  // Text typed while the page saved was not asked about, and `leaving` would let it go.
+  return asked > 0 || !entry.unsaved || mayDiscard(entry.win, entry.unsaved, entry.kept)
 }
 
 /** How long a page gets to save: with a note that waits, and with none that main knows of. */
