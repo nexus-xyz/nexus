@@ -87,6 +87,7 @@ mod session_id;
 mod session_name;
 mod setup_script;
 mod shared_memory;
+mod sign_in_prompt;
 mod signed_ins;
 #[cfg(unix)]
 mod signed_out;

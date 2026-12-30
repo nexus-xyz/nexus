@@ -1,5 +1,5 @@
-// What an open prompt shows and which answers it takes, by the `approval` event that opened it. The rules are those of
-// crates/nexus-protocol/src/prompt_events.rs.
+// What an open prompt shows and which answers it takes, by the event that opened it: an `approval`, or the notice of a
+// start that waits for a sign-in. The rules are those of crates/nexus-protocol/src/prompt_events.rs.
 import type { EventBody, OpenPrompt, PromptOption, PromptQuestion, QuestionOption } from "../types";
 
 export const QUESTION_TOOL = "AskUserQuestion";
@@ -84,4 +84,14 @@ export function promptOf(requestId: string, event: EventBody): OpenPrompt {
   if (typeof feature !== "string") return prompt;
   if (feature !== REVIEW_FULL) return { ...prompt, kind: "ui", options: [deny], feature };
   return { ...prompt, options: event.input == null ? [deny] : options, feature };
+}
+
+/** The prompt that a notice opens when the session's start waits for the person to sign its agent in. */
+export function signInOf(event: EventBody): OpenPrompt | undefined {
+  const { noticeKind: kind, text } = event;
+  if (!isObject(kind) || kind.type !== "signInWait") return undefined;
+  const { requestId, agent } = kind;
+  if (typeof requestId !== "string" || typeof agent !== "string") return undefined;
+  const summary = typeof text === "string" ? text.trim().split(/\s+/).join(" ") : "";
+  return { requestId, kind: "signIn", summary, options: [], agent };
 }

@@ -211,6 +211,7 @@ impl Workbench {
             self.stop_live(&live, StopReason::Stop, None);
             return;
         }
+        self.close_left_sign_in(id);
         let Some(record) = record else {
             return;
         };

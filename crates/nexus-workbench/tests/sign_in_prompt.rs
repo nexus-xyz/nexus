@@ -1,0 +1,230 @@
+//! A cloud machine's start that waits until the person signs its agent in (`src/sign_in_prompt.rs`): the session asks for
+//! it, the machine may sleep meanwhile, and the message reaches the agent once.
+
+use crate::support;
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering::SeqCst;
+use std::time::Duration;
+
+use nexus_protocol::turns::PromptKind;
+use nexus_workbench::event::{Decision, NoticeKind, SessionAgent, StoredEvent, ThreadStatus, TurnStatus, WbEvent};
+use nexus_workbench::lease::Work;
+use nexus_workbench::machine_awake::MachineAwake;
+use nexus_workbench::store::Store;
+use nexus_workbench::{Config, NewThread, Workbench};
+use support::*;
+
+const HOLDS_MS: i64 = 15 * 60 * 1000;
+
+/// A cloud machine whose session waits for its person.
+struct Machine {
+    s: Setup,
+    id: String,
+}
+
+fn cloud(config: Config) -> Config {
+    let folder = config.worktrees.clone().unwrap_or_else(std::env::temp_dir);
+    Config {
+        resume_cut_turns: true,
+        machine_awake: Some(Arc::new(MachineAwake::load(&folder.join("no-keep-awake.json")))),
+        ..config
+    }
+}
+
+/// The ids of the prompts that opened, and the ends that prompts had.
+fn asked(events: &[StoredEvent]) -> (Vec<String>, Vec<(String, Decision)>) {
+    let opened = events.iter().filter_map(|stored| match stored.event.notice_kind() {
+        Some(NoticeKind::SignInWait { request_id, .. }) => Some(request_id),
+        _ => None,
+    });
+    let ended = events.iter().filter_map(|stored| match &stored.event {
+        WbEvent::ApprovalResolved {
+            request_id, decision, ..
+        } => Some((request_id.clone(), *decision)),
+        _ => None,
+    });
+    (opened.collect(), ended.collect())
+}
+
+/// Starts a session, and answers once its agent's launch waits. `config`: the machine's.
+async fn starts(agent: SessionAgent, config: impl FnOnce(Config) -> Config) -> Machine {
+    let s = setup_with("sign-in-prompt", bounded(), false, config);
+    let log = s.root.join("read").to_string_lossy().into_owned();
+    s.host.extra.lock().expect("extra").insert("FAKE_READ_LOG".into(), log);
+    s.host.nobody_signs_in.store(true, SeqCst);
+    let new = NewThread {
+        agent,
+        ..new_root(&s.project, "hello there")
+    };
+    let workbench = s.workbench.clone();
+    // It answers after the launch, which waits.
+    nexus_task::spawn(async move { workbench.create_thread(new).await });
+    let launches = || s.host.launches.lock().expect("launches").clone();
+    until("the launch", || launches().len() == 1).await;
+    let id = launches()[0].thread_id.clone();
+    Machine { s, id }
+}
+
+impl Machine {
+    async fn waits(agent: SessionAgent) -> Machine {
+        let machine = starts(agent, cloud).await;
+        machine
+            .s
+            .wait_for_event(&machine.id, |events| asked(events).0.len() == 1)
+            .await;
+        machine
+    }
+
+    /// The machine sleeps under `workbench`, and wakes with a host in `scope`.
+    async fn sleeps(&self, workbench: &Workbench, scope: &str) -> Workbench {
+        workbench.shutdown_machine().await;
+        until_stopped(workbench, &self.id).await;
+        let store = Store::open(&self.s.root.join("workbench.sqlite3")).expect("store");
+        let config = cloud(Config {
+            scope: scope.into(),
+            worktrees: Some(self.s.root.join("worktrees")),
+            shell: nexus_workbench::process::Shell::sh(),
+            ..Config::default()
+        });
+        Workbench::new(store, self.s.host.clone(), config).expect("wakes")
+    }
+
+    fn launches(&self) -> usize {
+        self.s.host.launches.lock().expect("launches").len()
+    }
+
+    /// How many times the agent read the message.
+    fn read(&self) -> usize {
+        let text = std::fs::read_to_string(self.s.root.join("read")).unwrap_or_default();
+        let given = |line: &&str| !line.contains("\"method\"") || line.contains("\"turn/start\"");
+        text.lines()
+            .filter(given)
+            .filter(|line| line.contains("hello there"))
+            .count()
+    }
+
+    async fn end(self, workbench: Workbench) {
+        workbench.shutdown().await;
+        let _ = std::fs::remove_dir_all(&self.s.root);
+    }
+}
+
+fn events(workbench: &Workbench, id: &str) -> Vec<StoredEvent> {
+    workbench.events(id, 0).expect("events")
+}
+
+#[tokio::test]
+async fn a_start_that_waits_for_its_person_shows_a_prompt_and_stays_a_start() {
+    let machine = Machine::waits(SessionAgent::Codex).await;
+    let (workbench, id) = (&machine.s.workbench, &machine.id);
+    let prompts = workbench.open_prompts(id).expect("prompts");
+    assert_eq!(prompts.len(), 1);
+    let prompt = &prompts[0];
+    assert_eq!(
+        (&prompt.kind, prompt.agent.as_deref(), prompt.options.len()),
+        (&PromptKind::SignIn, Some("codex"), 0)
+    );
+    assert_eq!(prompt.summary, "Sign in to ChatGPT to start this session.");
+    assert!(prompt.request_id.starts_with("signin_turn_"), "{}", prompt.request_id);
+    assert_eq!(thread(workbench, id).status, ThreadStatus::Starting);
+    assert!(turn_ends(&events(workbench, id)).is_empty());
+
+    // It holds the machine for a while, and not for good.
+    let lease = workbench.lease();
+    let claim = lease
+        .claims()
+        .iter()
+        .find(|claim| claim.thread == *id)
+        .expect("a claim");
+    assert_eq!(claim.work, Work::Turn);
+    let until = claim.until.expect("an end");
+    assert!((lease.now()..=lease.now() + HOLDS_MS).contains(&until), "{until}");
+    assert!(lease.held());
+
+    // Nothing answers it but the sign-in.
+    let answer = workbench.approve(id, &prompt.request_id, Decision::Allow, None, None, None);
+    assert!(answer.is_err());
+    assert!(asked(&events(workbench, id)).1.is_empty());
+    let workbench = workbench.clone();
+    machine.end(workbench).await;
+}
+
+/// The machine sleeps twice while nobody signs in, and then somebody does. The agent gets the message once, under the one
+/// prompt that was there all along.
+#[tokio::test]
+async fn a_start_goes_on_after_the_machine_slept_and_asks_no_second_time() {
+    for agent in [SessionAgent::Claude, SessionAgent::Codex] {
+        let machine = Machine::waits(agent).await;
+        let id = &machine.id;
+        let request = asked(&events(&machine.s.workbench, id)).0.remove(0);
+
+        let again = machine.sleeps(&machine.s.workbench, "gw|org").await;
+        until("the second launch", || machine.launches() == 2).await;
+        assert_eq!(again.open_prompts(id).expect("prompts").len(), 1, "{agent:?}");
+        assert!(
+            again.lease().held(),
+            "{agent:?}: the person has just come back, so it waits for them again"
+        );
+
+        machine.s.host.nobody_signs_in.store(false, SeqCst);
+        let last = machine.sleeps(&again, "gw|org").await;
+        until("the turn's end", || {
+            turn_ends(&events(&last, id)).last() == Some(&TurnStatus::Completed)
+        })
+        .await;
+        let log = events(&last, id);
+        assert_eq!(
+            asked(&log),
+            (vec![request.clone()], vec![(request, Decision::Allow)]),
+            "{agent:?}: {log:#?}"
+        );
+        assert_eq!(
+            turn_ends(&log),
+            [TurnStatus::Interrupted, TurnStatus::Interrupted, TurnStatus::Completed],
+            "{agent:?}"
+        );
+        assert_eq!((machine.read(), machine.launches()), (1, 3), "{agent:?}");
+        let mine = |stored: &&StoredEvent| matches!(stored.event, WbEvent::User { .. });
+        assert_eq!(log.iter().filter(mine).count(), 1, "{agent:?}");
+        machine.end(last).await;
+    }
+}
+
+#[tokio::test]
+async fn a_stop_closes_the_prompt_awake_or_asleep() {
+    let awake = Machine::waits(SessionAgent::Codex).await;
+    let workbench = awake.s.workbench.clone();
+    workbench.stop(&awake.id).expect("stopped");
+    until_stopped(&workbench, &awake.id).await;
+    let (opened, ended) = asked(&events(&workbench, &awake.id));
+    assert_eq!(ended, [(opened[0].clone(), Decision::Expired)]);
+    awake.end(workbench).await;
+
+    // The host is up again, and does not know its person yet: nothing goes on, and the Stop comes first.
+    let asleep = Machine::waits(SessionAgent::Codex).await;
+    let id = asleep.id.clone();
+    let again = asleep.sleeps(&asleep.s.workbench, "local").await;
+    again.set_scope("gw|org");
+    again.hold_cut_turns();
+    assert!(asked(&events(&again, &id)).1.is_empty(), "a sleep closes nothing");
+    again.stop(&id).expect("stopped");
+    let (opened, ended) = asked(&events(&again, &id));
+    assert_eq!(ended, [(opened[0].clone(), Decision::Expired)]);
+    again.resume_cut_turns();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!((asleep.launches(), asleep.read()), (1, 0));
+    asleep.end(again).await;
+}
+
+/// On the person's own computer the wait keeps its limit, and nothing new shows.
+#[tokio::test]
+async fn only_a_cloud_machines_session_asks() {
+    let machine = starts(SessionAgent::Codex, |config| config).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let workbench = machine.s.workbench.clone();
+    assert_eq!(asked(&events(&workbench, &machine.id)).0, [] as [String; 0]);
+    let lease = workbench.lease();
+    assert!(lease.claims().iter().all(|claim| claim.until.is_none()));
+    machine.end(workbench).await;
+}

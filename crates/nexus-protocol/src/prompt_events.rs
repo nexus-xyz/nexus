@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use nexus_session_types::event::{PermissionSuggestion, QUESTION_TOOL, WbEvent};
+use nexus_session_types::event::{NoticeKind, PermissionSuggestion, QUESTION_TOOL, SessionAgent, WbEvent};
 use serde_json::Value;
 
 use crate::facts;
@@ -125,8 +125,17 @@ fn one_line(text: &str) -> String {
 }
 
 impl OpenPrompt {
-    /// The prompt that an `approval` event opens. `None` for any other event.
+    /// The prompt that an `approval` event opens, or a notice of a start that waits for a sign-in. `None` for any other
+    /// event.
     pub fn from_event(event: &WbEvent) -> Option<Self> {
+        if let WbEvent::Notice {
+            text,
+            kind: Some(NoticeKind::SignInWait { request_id, agent }),
+            ..
+        } = event
+        {
+            return Some(Self::of_sign_in(request_id, *agent, text));
+        }
         let WbEvent::Approval {
             request_id,
             tool,
@@ -152,6 +161,19 @@ impl OpenPrompt {
             prompt.options.retain(|option| option.decision == Decision::Deny);
         }
         Some(prompt)
+    }
+
+    /// The prompt of a start that waits until the person signs `agent` in. Nothing answers it: the sign-in closes it.
+    fn of_sign_in(request_id: &str, agent: SessionAgent, summary: &str) -> Self {
+        OpenPrompt {
+            request_id: request_id.to_owned(),
+            kind: PromptKind::SignIn,
+            summary: one_line(summary),
+            options: Vec::new(),
+            feature: None,
+            questions: Vec::new(),
+            agent: Some(agent.as_str().to_owned()),
+        }
     }
 
     /// The prompt of an approval's parts. It always has a summary, and a plain yes or no: a server that lost the event
@@ -185,6 +207,7 @@ impl OpenPrompt {
             options,
             feature: None,
             questions: if question { facts::questions(input) } else { Vec::new() },
+            agent: None,
         }
     }
 

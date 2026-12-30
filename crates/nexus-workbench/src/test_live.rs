@@ -60,6 +60,7 @@ pub(crate) fn live_of(
             starts_with: None,
             pid: None,
             pending: HashMap::new(),
+            sign_in: None,
             app_work: HashMap::new(),
             terminal_review_due: HashMap::new(),
             turns: VecDeque::new(),

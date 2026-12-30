@@ -1,5 +1,6 @@
 //! The prompts of a session that wait for the person, as the core protocol lists them (docs/protocol, "Turns and
-//! prompts"). They are read from the log: an `Approval` opens one, and an `ApprovalResolved` closes it.
+//! prompts"). They are read from the log: an `Approval` or a `SignInWait` notice opens one, and an `ApprovalResolved`
+//! closes it.
 //! What a prompt shows and offers is the protocol crate's: [`nexus_protocol::prompt_events`].
 
 pub use nexus_protocol::prompt_events::session_suggestion;
@@ -51,7 +52,7 @@ pub(crate) fn has_parent(reader: &Reader, thread_id: &str) -> Result<bool> {
 
 pub(crate) fn read(log: &impl Log, has_parent: bool) -> Result<Vec<OpenPrompt>> {
     let mut open: Vec<OpenPrompt> = Vec::new();
-    for stored in log.of_kinds(&["approval", "approvalResolved"], 0, i64::MAX)? {
+    for stored in log.of_kinds(&["approval", "approvalResolved", "notice"], 0, i64::MAX)? {
         match &stored.event {
             WbEvent::ApprovalResolved { request_id, .. } => open.retain(|prompt| prompt.request_id != *request_id),
             event => open.extend(opened(event, has_parent)),

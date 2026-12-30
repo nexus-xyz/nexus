@@ -495,7 +495,15 @@ fn session_claims(
         });
         true
     } else if !state.initialized || !state.turns.is_empty() || !state.line_is_empty() || state.steered_notices.holds() {
-        claims.push(Claim::new(id, if waits_on_crew { Work::Linked } else { Work::Turn }));
+        claims.push(Claim {
+            // A start that waits for the person's sign-in lets a cloud machine sleep after a while.
+            until: state
+                .sign_in
+                .as_ref()
+                .filter(|_| answer.is_some())
+                .map(crate::sign_in_prompt::Waits::holds_until),
+            ..Claim::new(id, if waits_on_crew { Work::Linked } else { Work::Turn })
+        });
         true
     } else {
         false
