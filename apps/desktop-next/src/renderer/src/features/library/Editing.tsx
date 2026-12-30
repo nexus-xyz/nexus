@@ -3,13 +3,14 @@ import { editorParts } from '@/features/files'
 import { loadAgain } from '@/lib/whenLoaded'
 import { Button } from '@/ui'
 import type { LibraryRow } from '@shared/rest/library'
+import type { BoardEditProps } from './edit/board/BoardEdit'
 import type { CanvasEditProps } from './edit/CanvasEdit'
 import type { EditProps } from './edit/Edit'
 import { Waiting } from './PageFrame'
 
-/** Formats that are text. A whiteboard and a sheet are edited in other ways. */
-const TEXT = ['html', 'md', 'jsx']
-export const mayEdit = (row: Pick<LibraryRow, 'page' | 'own' | 'edits' | 'revoked' | 'format'>) => row.page && !row.revoked && (row.own || !!row.edits) && TEXT.includes(row.format)
+/** What a person can edit by hand: text, and a whiteboard. */
+const EDITED = ['html', 'md', 'jsx', 'board']
+export const mayEdit = (row: Pick<LibraryRow, 'page' | 'own' | 'edits' | 'revoked' | 'format'>) => row.page && !row.revoked && (row.own || !!row.edits) && EDITED.includes(row.format)
 
 // Not a `part`: those load by themselves when the app is idle, and few people edit a page by hand.
 const load = async () => {
@@ -23,10 +24,10 @@ const loadCanvas = async () => {
 }
 const Canvas = lazy(() => loadAgain(loadCanvas))
 
-export const PageEdit = (props: EditProps) => (
-  <Suspense fallback={<Waiting />}>
-    <Edit key={props.page} {...props} />
-  </Suspense>
+const Board = lazy(() => loadAgain(async () => ({ default: (await import('./edit/board/BoardEdit')).BoardEdit })))
+
+export const PageEdit = ({ row, session, ...props }: EditProps & Omit<BoardEditProps, 'page' | 'onDone'>) => (
+  <Suspense fallback={<Waiting />}>{props.format === 'board' ? <Board key={props.page} page={props.page} row={row} session={session} onDone={props.onDone} /> : <Edit key={props.page} {...props} />}</Suspense>
 )
 
 /** The strip over a design or a deck that is edited where it is. */

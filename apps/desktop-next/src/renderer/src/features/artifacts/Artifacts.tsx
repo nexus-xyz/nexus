@@ -64,8 +64,8 @@ function Opened({ session, open, made, reading }: { session: string; open: strin
   // Not before its format is known: a whiteboard is no text.
   const edits = !!about && !!row && !!(listed || page.data) && mayEdit({ ...row, own })
   // A design and a deck are edited where they are.
-  const canvas = useOpened((all) => !!all[about ?? '']?.canvas)
-  if (edits && editing && !canvas) return <PageEdit page={about} title={title} format={row.format} onCanvas={(kind) => noteCanvas(about, kind)} onDone={() => editArtifact(session, false)} />
+  const canvas = useOpened((all) => !!all[about ?? '']?.canvas) && row?.format !== 'board'
+  if (edits && editing && !canvas) return <PageEdit page={about} title={title} format={row.format} row={own ? { ...row, own } : undefined} session={session} onCanvas={(kind) => noteCanvas(about, kind)} onDone={() => editArtifact(session, false)} />
   const edited = edits && !!editing
   const version = edited ? 0 : asked
   const shown = version || latest

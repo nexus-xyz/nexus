@@ -1,5 +1,6 @@
 import { afterEach } from 'vitest'
 import type { DraftBody, DraftEvent } from '@shared/rest/pageDraft'
+import type { Content } from './content'
 import { Draft, type DraftServer, type Keep, shaOf, type Times } from './draft'
 
 // Gateway in memory, for the tests of what people edit together.
@@ -47,9 +48,9 @@ export class Server {
     }
   }
 
-  async edit({ keep, off = false, ...times }: Partial<Times> & { keep?: Keep; off?: boolean } = {}): Promise<Draft> {
+  async edit({ keep, off = false, content, ...times }: Partial<Times> & { keep?: Keep; off?: boolean; content?: Content } = {}): Promise<Draft> {
     const line = { off }
-    const one = new Draft(this.for(line), { name: 'Ana', color: 'blue' }, keep, { flush: 0, pause: 0, look: 0, lookBlind: 0, preview: 0, retry: 0, ...times })
+    const one = new Draft(this.for(line), { name: 'Ana', color: 'blue' }, keep, { flush: 0, pause: 0, look: 0, lookBlind: 0, preview: 0, retry: 0, ...times }, content)
     this.#editors.set(one, line)
     open.push(one)
     await one.start()

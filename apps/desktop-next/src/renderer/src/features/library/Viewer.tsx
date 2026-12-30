@@ -38,13 +38,13 @@ export function Viewer({ row, version: asked, editing, onVersion, onEditing, bac
   // 0: the latest. An address can name a version that is not there.
   const may = !!page && mayEdit(row)
   /** A design and a deck are edited where they are. Any other page is edited as text, in place of the page. */
-  const canvas = useOpened((all) => !!all[page ?? '']?.canvas)
+  const canvas = useOpened((all) => !!all[page ?? '']?.canvas) && row.format !== 'board'
   const version = !editing && row.own && Number.isInteger(asked) && asked > 0 && asked < row.version ? asked : 0
   const shown: Open = { version: version || row.version, units, close: back, onVersion }
   if (editing && may && !canvas)
     return (
       <Page title={row.title} fill actions={<Back back={back} />}>
-        <PageEdit page={page} title={row.title} format={row.format} onCanvas={(kind) => noteCanvas(page, kind)} onDone={() => onEditing(false)} />
+        <PageEdit page={page} title={row.title} format={row.format} row={row.own ? row : undefined} onCanvas={(kind) => noteCanvas(page, kind)} onDone={() => onEditing(false)} />
       </Page>
     )
   return (

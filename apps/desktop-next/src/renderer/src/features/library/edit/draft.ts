@@ -1,10 +1,10 @@
 import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 import type { DraftBody, DraftEvent, PageNow, StoredDraft } from '@shared/rest/pageDraft'
-import { mergeText } from './mergeText'
+import { asText, type Content } from './content'
 
-// One person's copy of a page's shared draft. Everybody who edits the page has the same Yjs document: `source` is its
-// text, and `meta` says which version it is built on. The page on the website speaks the same, so what stands in the
+// One person's copy of a page's shared draft. Everybody who edits the page has the same Yjs document: it holds the page
+// as its format does (./content.ts), and `meta` says which version it is built on. The page on the website speaks the same, so what stands in the
 // document, and how it starts, are a contract.
 //
 // - It starts from a version's source, and every editor makes that start byte for byte the same (as Yjs client 0), so
@@ -68,12 +68,12 @@ export const fromBase64Url = (text: string) => Uint8Array.from(atob(text.replace
 export const shaOf = async (text: string) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))), (byte) => byte.toString(16).padStart(2, '0')).join('')
 
 /** The start of a draft: the same bytes in every editor. */
-export async function startOf(source: string, version: number): Promise<Uint8Array> {
+export async function startOf(source: string, version: number, content: Content = asText): Promise<Uint8Array> {
   const sha = await shaOf(source)
   const doc = new Y.Doc()
   doc.clientID = 0
   doc.transact(() => {
-    doc.getText('source').insert(0, source)
+    content.seed(doc, source)
     const meta = doc.getMap('meta')
     meta.set('base', version)
     meta.set('baseSha', sha)
@@ -127,12 +127,13 @@ export class Draft {
     private readonly user: { name: string; color: string },
     private readonly keep: Keep = { read: () => undefined, write: () => {} },
     times: Partial<Times> = {},
+    private readonly content: Content = asText,
   ) {
     this.#times = { ...TIMES, ...times }
   }
 
   get text(): string {
-    return this.doc.getText('source').toString()
+    return this.content.read(this.doc)
   }
   /** The version the text is built on. */
   get base(): number {
@@ -309,7 +310,7 @@ export class Draft {
     }
     await this.#version(latest)
     // The person sees what the server does not take, and can change it.
-    if (refused) this.type(mergeText(refused.onto, refused.text, this.text))
+    if (refused) this.type(this.content.merge(refused.onto, refused.text, this.text))
     // A draft can hold edits of somebody who closed before a pause. Whoever comes next saves them.
     const { doc } = this
     const dirty = (await shaOf(this.text)) !== this.#meta.get('baseSha')
@@ -321,15 +322,15 @@ export class Draft {
   /** Edits typed in a draft that is over since go onto the page's latest version. False: that version has them already. A text: the server refused it. */
   async #bring({ seed, state }: Unsent): Promise<boolean | { onto: string; text: string }> {
     const was = new Y.Doc()
-    for (const update of [await startOf(await this.server.source(seed), seed), fromBase64Url(state)]) Y.applyUpdate(was, update)
-    const ours = was.getText('source').toString()
+    for (const update of [await startOf(await this.server.source(seed), seed, this.content), fromBase64Url(state)]) Y.applyUpdate(was, update)
+    const ours = this.content.read(was)
     const before = await this.server.source(was.getMap('meta').get('base') as number)
     was.destroy()
     // Somebody who writes at the same moment can come first.
     for (let tries = 0; ; tries++) {
       const { version } = await this.server.latest()
       const theirs = await this.server.source(version)
-      const merged = mergeText(before, ours, theirs)
+      const merged = this.content.merge(before, ours, theirs)
       if (merged === theirs) return false
       try {
         if ((await this.server.save(merged, version)) !== undefined) return true
@@ -342,22 +343,10 @@ export class Draft {
   }
 
   /** Makes the text this one, as if typed. */
-  type(next: string): void {
-    const now = this.text
-    if (now === next) return
-    let from = 0
-    while (from < now.length && now[from] === next[from]) from++
-    let end = 0
-    while (end < Math.min(now.length, next.length) - from && now[now.length - 1 - end] === next[next.length - 1 - end]) end++
-    const text = this.doc.getText('source')
-    this.doc.transact(() => {
-      text.delete(from, now.length - end - from)
-      text.insert(from, next.slice(from, next.length - end))
-    })
-  }
+  type = (next: string): void => this.content.write(this.doc, next)
 
   async #open(seed: number, updates: readonly string[]): Promise<void> {
-    const start = await startOf(await this.server.source(seed), seed)
+    const start = await startOf(await this.server.source(seed), seed, this.content)
     this.awareness.destroy()
     this.doc.destroy()
     this.#pending = []
@@ -412,7 +401,7 @@ export class Draft {
     const theirs = await this.server.source(version)
     if (doc !== this.doc) return true
     const ours = this.text
-    const merged = mergeText(before, ours, theirs)
+    const merged = this.content.merge(before, ours, theirs)
     if (merged === theirs) return false
     if (this.#carries >= MAX_CARRIES) {
       this.#later('carry', this.#times.pause, () => ((this.#carries = 0), this.look()))
