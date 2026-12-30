@@ -3,7 +3,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+// Only the Unix tests type into a terminal.
+#[cfg(unix)]
 use base64::Engine;
+#[cfg(unix)]
 use base64::engine::general_purpose::STANDARD;
 use nexus_protocol::conformance::{AsyncTarget, Received};
 use nexus_protocol::wire::Time;

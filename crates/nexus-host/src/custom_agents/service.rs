@@ -690,8 +690,9 @@ fn title(text: &str) -> String {
     line.chars().take(TITLE).collect()
 }
 
-/// What the test plays as the agents: a proposal from a run that lives while `lives` is true.
-#[cfg(test)]
+/// What the test plays as the agents: a proposal from a run that lives while `lives` is true. For
+/// `v2::custom_agents_tests`, which run on Linux only.
+#[cfg(all(test, target_os = "linux"))]
 impl ServiceAgents {
     pub(crate) fn proposes(
         &self,

@@ -50,7 +50,8 @@ impl Run {
         }
     }
 
-    #[cfg(test)]
+    /// For the save tests, which run on Unix only.
+    #[cfg(all(test, unix))]
     pub(super) fn recorded(&self) -> Option<Outcome> {
         self.receipt.get().cloned()
     }
@@ -150,7 +151,8 @@ pub(super) fn fixture_run(
     })
 }
 
-#[cfg(test)]
+// For `v2::custom_agents_tests`, which run on Linux only.
+#[cfg(all(test, target_os = "linux"))]
 impl<A: super::Access> super::Adapter<A> {
     /// Proposes `profile` as a run of `session` does. The run lives while `lives` is true.
     pub(crate) fn test_proposes(

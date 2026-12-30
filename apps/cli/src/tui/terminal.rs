@@ -92,7 +92,8 @@ pub fn background() -> Option<(u8, u8, u8)> {
     None
 }
 
-/// `ESC ] 11 ; rgb:RRRR/GGGG/BBBB` (each part 1 to 4 hex digits) as 8-bit channels.
+/// `ESC ] 11 ; rgb:RRRR/GGGG/BBBB` (each part 1 to 4 hex digits) as 8-bit channels. Only Unix asks.
+#[cfg(unix)]
 pub fn parse_background(reply: &[u8]) -> Option<(u8, u8, u8)> {
     let text = String::from_utf8_lossy(reply);
     let rgb = text.split("rgb:").nth(1)?;
@@ -260,6 +261,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn reads_the_background_reply() {
         assert_eq!(
