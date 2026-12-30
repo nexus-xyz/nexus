@@ -22,20 +22,31 @@ const reported = async (page: Page) => {
 /** The Inbox's notice leads here. */
 const FROM_INBOX = { world: 'external-shares', path: '/settings?section=external-shares&row=art_10' }
 
-const add = (keys: boolean) => yours(async (page) => {
+const add = (keys: boolean, choose = true) => yours(async (page) => {
   await share(page)
   const dialog = box(page, 'Spend dashboard')
   const field = dialog.getByLabel('Add people, teams or emails')
-  await field.fill('ana')
-  const suggestion = dialog.getByRole('button', { name: /Ana Lima/ }).first()
+  const writes: string[] = []
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && /\/(share|access)$/.test(request.url())) writes.push(request.url())
+  })
+  await field.fill('ana li')
+  const suggestion = dialog.getByRole('button', { name: /Ana Lima/ })
+  await suggestion.waitFor()
+  await field.press('Enter')
+  if (await field.inputValue() !== 'ana li' || writes.length || await dialog.getByRole('list', { name: 'People with access' }).getByText('Ana Lima').count()) throw new Error('A partial name must not add anyone')
+  if (!(await dialog.getByText('Pick a name from the list.').count())) throw new Error('Explain how to choose the listed person')
+  if (!choose) return
   if (keys) await suggestion.press('Enter')
   else await suggestion.click()
   await dialog.getByRole('list', { name: 'People with access' }).getByText('Ana Lima').waitFor()
   await dialog.locator('[aria-busy="false"]').first().waitFor()
+  if (writes.length !== 1) throw new Error('Share only after the person is chosen')
   if (!(await field.evaluate((el) => el === document.activeElement))) throw new Error('Return to the field after choosing a person')
 })
 
 export default {
+  'partial-name': add(false, false),
   'add-person': add(false),
   'add-keys': add(true),
   message: yours(async (page) => {
