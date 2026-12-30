@@ -1,7 +1,9 @@
 import { type KeyboardEvent, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { MessageSquarePlus } from 'lucide-react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { keepFilePlace, placeOf } from '@/models/places'
-import { Button, EmptyState } from '@/ui'
+import { Button, EmptyState, IconButton } from '@/ui'
+import { askAbout } from '../ask'
 import { openNotebook } from '../read'
 import type { Notebook as Book } from '../notebook'
 import { Cell } from './Cell'
@@ -10,6 +12,8 @@ import '../prose.css'
 export interface Props {
   session: string
   path: string
+  forAgent: string
+  onAsk(words: string): void
   text: string
   cut: boolean
   showSource(): void
@@ -33,7 +37,7 @@ export function Notebook(props: Props) {
 
 const ESTIMATE = 132
 
-function Cells({ book: { cells, language }, session, path, image }: Props & { book: Book }) {
+function Cells({ book: { cells, language }, session, path, image, forAgent, onAsk }: Props & { book: Book }) {
   const scroller = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     // A slow file can arrive after the person has already moved back to the chat.
@@ -94,8 +98,15 @@ function Cells({ book: { cells, language }, session, path, image }: Props & { bo
       <div className="relative mx-auto max-w-4xl" style={{ height: list.getTotalSize() }}>
         {list.getVirtualItems().map((item) => (
           <div key={item.key} ref={list.measureElement} data-index={item.index} role="listitem" aria-posinset={item.index + 1} aria-setsize={cells.length}
-            className="absolute inset-x-0 top-0 py-3 pr-9 pl-12"
+            className="group/cell absolute inset-x-0 top-0 py-3 pr-9 pl-12"
             style={{ transform: 'translateY(' + item.start + 'px)' }}>
+            <IconButton
+              icon={MessageSquarePlus}
+              size="sm"
+              label="Ask about this cell"
+              className="absolute right-2 opacity-0 group-hover/cell:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+              onClick={() => onAsk(askAbout(cells[item.index]!, forAgent))}
+            />
             <Cell cell={cells[item.index]!} language={language} session={session} image={image} />
           </div>
         ))}

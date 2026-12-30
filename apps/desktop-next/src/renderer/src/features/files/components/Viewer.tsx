@@ -202,7 +202,7 @@ function Preview({ session, path, onBack, outside, file }: ViewerProps & { file:
             const to = linked(path, file.path)
             if (to) openFile(session, to, { line: file.line })
           }}>
-            <Notebook session={session} path={path} text={text} cut={data.cut} showSource={toggle} image={image} />
+            <Notebook session={session} path={path} forAgent={whole} onAsk={onAsk} text={text} cut={data.cut} showSource={toggle} image={image} />
           </FileOpener>
         </Suspense>
       )
