@@ -50,12 +50,33 @@ jobs:
   # On a push, each job checks its own nextest step on the same commit. A green job can have skipped the tests.
   # Changes to the Rust cache inputs or this workflow prevent reuse (queue_proof.py).
 
-  # The required check `cli`. The required checks must report on every pull request and merge group, so those events
-  # have no `paths:` filter: the first step decides whether this change touches CI_PATHS (.github/scripts/ci_changed.py),
-  # and every later step runs only when it does. A skipped change passes with its steps skipped, in one runner start.
-  # A decision that fails or times out runs the checks: only an explicit run=false skips them.
+  # In the queue, lint both feature sets alongside the two test jobs. Check paths before starting any build.
+  # Pull requests need only the default set. Main builds both together to fill one cache.
+  queue-paths:
+    if: github.event_name == 'merge_group'
+    runs-on: ${{ vars.RUNNER_OPEN_XS || vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.paths.outputs.run }}
+    steps:
+      - &checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: paths
+        env:
+          BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
+        run: python3 .github/scripts/ci_changed.py "$BASE"
+
   cli:
-    name: cli
+    name: ${{ github.event_name == 'merge_group' && format('cli ({0})', matrix.part) || 'cli' }}
+    needs: queue-paths
+    if: ${{ !cancelled() && needs.queue-paths.outputs.run != 'false' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(github.event_name == 'merge_group' && '["lint","default","minimal"]' || '["all"]') }}
     # Boat (RUNNER_OPEN_M, or RUNNER_OPEN_L while it is unset) for a push to main or a merge group (reviewed code, as on
     # main), or a pull request whose author and whoever started the run are both in NEXUS_DEV_LOGINS. Everything else,
     # and no such variable: ubuntu-latest. This picks a machine; it is not a security boundary.
@@ -66,18 +87,20 @@ jobs:
       actions: read # the merge queue's run on this commit, read by the decision on a push
       pull-requests: read # whether a draft is still one, read by the decision
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          # A pull request's merge commit and its first parent, the base branch. A merge group fetches its base.
-          fetch-depth: 2
-          persist-credentials: false
+      - *checkout
+      # In the queue the job already has this decision. Only an explicit false skips a check.
       - id: paths
+        if: github.event_name != 'merge_group'
         continue-on-error: true
         timeout-minutes: 5
         env:
           # A push's `before` is all zeros when it creates the branch: git cannot diff it, so the checks run.
           BASE: ${{ github.event_name == 'push' && (github.event.before || 'none') || github.event.merge_group.base_sha || 'HEAD^1' }}
-          CI_QUEUE_PROOF: "cli :: cargo nextest"
+          CI_QUEUE_PROOF: |-
+            cli (lint) :: cargo clippy
+            cli (lint) :: cargo clippy with default features
+            cli (minimal) :: cargo nextest
+            cli (default) :: cargo nextest with default features
           CI_QUEUE_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
           # A draft asks the API whether the pull request is still one (ci_changed.py).
           CI_DRAFT_TOKEN: ${{ github.event.pull_request.draft && github.token || '' }}
@@ -89,7 +112,7 @@ jobs:
           echo "::notice title=cli::$message"
           echo "cli: $message" >> "$GITHUB_STEP_SUMMARY"
       - name: Test the path decision
-        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
+        if: ${{ (matrix.part == 'all' || matrix.part == 'lint') && steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
         run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'
       - name: Install Rust
         if: ${{ steps.paths.outputs.run != 'false' }}
@@ -97,7 +120,7 @@ jobs:
           rustup toolchain install 1.100 --profile minimal --component rustfmt,clippy --no-self-update
           rustup default 1.100
       - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
-        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
+        if: ${{ matrix.part != 'lint' && steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
         with:
           tool: cargo-nextest@0.9.146
       # The cache holds ~/.cargo and target/. Only main saves it.
@@ -109,17 +132,34 @@ jobs:
       # A pull request tests the default features, which ship. The merge queue, and a push to main that runs the
       # checks, also test without them: a break only there sends the pull request back from the queue.
       - name: cargo clippy
-        if: ${{ steps.paths.outputs.run != 'false' && github.event_name != 'pull_request' }}
+        if: ${{ (matrix.part == 'all' || matrix.part == 'lint') && steps.paths.outputs.run != 'false' && github.event_name != 'pull_request' }}
         run: cargo clippy --locked -p nexus-cli --no-default-features --all-targets -- -D warnings
       - name: cargo nextest
-        if: ${{ steps.paths.outputs.run != 'false' && github.event_name != 'pull_request' }}
+        if: ${{ (matrix.part == 'all' || matrix.part == 'minimal') && steps.paths.outputs.run != 'false' && github.event_name != 'pull_request' }}
         run: cargo nextest run --locked -p nexus-cli --no-default-features
       - name: cargo clippy with default features
-        if: ${{ steps.paths.outputs.run != 'false' }}
+        if: ${{ (matrix.part == 'all' || matrix.part == 'lint') && steps.paths.outputs.run != 'false' }}
         run: cargo clippy --locked -p nexus-cli --all-targets -- -D warnings
       - name: cargo nextest with default features
-        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
+        if: ${{ (matrix.part == 'all' || matrix.part == 'default') && steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
         run: cargo nextest run --locked -p nexus-cli
+
+  # Outside the queue the single Linux job reports the required check itself.
+  queue-result:
+    name: ${{ github.event_name == 'merge_group' && 'cli' || 'cli queue result' }}
+    needs: [queue-paths, cli]
+    if: ${{ always() && github.event_name == 'merge_group' }}
+    runs-on: ${{ vars.RUNNER_OPEN_XS || vars.RUNNER_OPEN_L || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    steps:
+      - name: Both feature sets passed or no path matched
+        env:
+          PATHS: ${{ needs.queue-paths.result }}
+          RUN: ${{ needs.queue-paths.outputs.run }}
+          CLI: ${{ needs.cli.result }}
+        run: |
+          [[ "$PATHS" == success ]]
+          [[ "$CLI" == success || ( "$CLI" == skipped && "$RUN" == false ) ]]
 
   # The code that phone control runs only on Windows: the ConPTY relay, the console's keys and the loopback links of
   # Claude Code's hooks and Codex's app-server. Unit tests only: the agents need sign-ins, and tests/runner.rs is
