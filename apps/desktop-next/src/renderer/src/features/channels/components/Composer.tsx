@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent } from 'react'
+import { useId, useRef, useState, type KeyboardEvent } from 'react'
 import { ArrowUp, Bold, Code, Italic, Link, List, Paperclip, Strikethrough, X } from 'lucide-react'
 import type { BoardPerson } from '@shared/rest/board'
 import { PersonAvatar } from '@/features/faces'
@@ -26,6 +26,7 @@ export function Composer({ channel, re, placeholder, people }: { channel: string
   const text = useDrafts((drafts) => drafts[at] ?? '')
   const box = useRef<HTMLTextAreaElement>(null)
   const [caret, setCaret] = useState(0)
+  const list = useId()
   const [chosen, setChosen] = useState(0)
   const [dismissed, setDismissed] = useState<number>()
   const mention = mentionAt(text, caret)
@@ -82,10 +83,10 @@ export function Composer({ channel, re, placeholder, people }: { channel: string
   return (
     <div className="relative mx-auto w-full max-w-lane px-4 pb-3">
       {offered.length > 0 && (
-        <div role="listbox" aria-label="People" className="absolute bottom-full left-4 isolate z-10 mb-1 flex w-64 flex-col gap-px rounded-md bg-menu floats p-1 shadow-pop ring-1 ring-ring-menu">
+        <div id={list} role="listbox" aria-label="People" className="absolute bottom-full left-4 isolate z-10 mb-1 flex w-64 flex-col gap-px rounded-md bg-menu floats p-1 shadow-pop ring-1 ring-ring-menu">
           <Highlight of='[aria-selected="true"]' className="highlight-quick" />
           {offered.map((person, i) => (
-            <button key={person.actor} type="button" role="option" aria-selected={i === active} onMouseDown={(e) => e.preventDefault()} onClick={() => put(person)} className="flex h-8 items-center gap-2 rounded-control px-2 text-left text-sm">
+            <button key={person.actor} id={`${list}-${i}`} type="button" role="option" aria-selected={i === active} onMouseDown={(e) => e.preventDefault()} onClick={() => put(person)} className="flex h-8 items-center gap-2 rounded-control px-2 text-left text-sm">
               <PersonAvatar person={userOf(person.actor)} name={person.name} size={20} />
               <span className="min-w-0 flex-1 truncate">{person.name}</span>
               <span className="text-xs text-faint">@{person.handle}</span>
@@ -136,6 +137,9 @@ export function Composer({ channel, re, placeholder, people }: { channel: string
           ref={box}
           rows={1}
           aria-label={placeholder}
+          aria-autocomplete="list"
+          aria-controls={offered.length ? list : undefined}
+          aria-activedescendant={offered.length ? `${list}-${active}` : undefined}
           placeholder={placeholder}
           value={text}
           maxLength={10_000}
