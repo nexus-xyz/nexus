@@ -8,6 +8,8 @@ import type { CloudListRow } from "./cloud-sessions";
 const cache = new Map<string, unknown>();
 // As the app's `useStored`: one handle for each key, so a render does not make a new one.
 const handles = new Map<string, unknown>();
+const records = vi.hoisted(() => ({ load: () => undefined, save: () => undefined, remove: vi.fn() }));
+vi.mock("./cloud-start-record", () => ({ useStartRecords: () => records }));
 vi.mock("./auth", () => ({
   useStored: (kind: string, name: string) => {
     const key = `${kind}:${name}`;
@@ -162,6 +164,7 @@ it("forgets an ended row in the shared list and cache before refreshing", async 
   await act(async () => seen.drawer?.refresh());
   core.cloudSessions.mockImplementationOnce(async () => ({ sessions: await fresh.promise }));
   await act(async () => forgetCloudRow(core, "cloud:cm_1", "cs_1"));
+  expect(records.remove).toHaveBeenCalledExactlyOnceWith("cs_1");
   expect(seen.drawer?.rows.map((row) => row.key)).toEqual(["cloud:cs_2"]);
   expect(cache.get("cache:cloud-rows")).toEqual(seen.drawer?.rows);
   expect(core.cloudSessions).toHaveBeenCalledTimes(3);

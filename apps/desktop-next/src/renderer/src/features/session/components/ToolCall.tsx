@@ -6,7 +6,7 @@ import { cn } from '@/lib/cn'
 import { previewOutput } from '@/lib/toolText'
 import { askedOf, leftToPerson, serviceOf, toolDetail, type ToolKind, toolTarget, toolWords } from '@/lib/toolWords'
 import { Button, Collapse, Swap } from '@/ui'
-import { stopSetup, sendMessage, useServerOf } from '@/models/sessions'
+import { stopSetup, sendOnce, useServerOf, useSessionRow } from '@/models/sessions'
 import { openTool } from '@/models/pane'
 import { failed, notify } from '@/models/notices'
 import { call, platform } from '@/services/platform'
@@ -15,7 +15,7 @@ import { useFoundAt } from '../find'
 import { Stored } from '../stored'
 import { changedLines, fileOf, fixRequest } from '../toolFile'
 import { CallLogo } from './CallLogo'
-import { RowView } from './RowView'
+import { AgentSteps } from './AgentSteps'
 import { StepRow } from './StepRow'
 import { canLeave, ToBackground } from './ToBackground'
 import { SentFiles } from './SentFiles'
@@ -26,6 +26,24 @@ export const ICONS: Record<ToolKind, LucideIcon> = {
 }
 /** One that waits for the person says it in the last line (NowLine), not here too. */
 const NOTES: Partial<Record<ToolRow['state'], string>> = { denied: 'Denied', stopped: 'Stopped', failed: 'Failed' }
+
+/** Keep the decision when the step closes. A remounted row still sends with the same key. */
+function FixStep({ session, row, open }: { session: string; row: ToolRow; open: boolean }) {
+  const [asked, setAsked] = useState(false)
+  const busy = useSessionRow(session)?.busy
+  if (!open || asked || busy) return null
+  const ask = () => {
+    setAsked(true)
+    sendOnce(session, fixRequest(toolWords(row.name, row.input).done, toolDetail(row.input), row.output ?? ''), `fix:${session}:${row.key}`)
+  }
+  return (
+    <div className="py-1">
+      <Button size="sm" onClick={ask}>
+        Ask the agent to fix it
+      </Button>
+    </div>
+  )
+}
 
 /** A tool call: one line, which opens to what it did. */
 export function ToolCall({ row, session }: { row: ToolRow; session: string }) {
@@ -86,13 +104,7 @@ export function ToolCall({ row, session }: { row: ToolRow; session: string }) {
           <ToBackground session={session} call={row.id} />
         </div>
       )}
-      {state === 'failed' && open && !closed && (
-        <div className="pt-1 pb-1">
-          <Button size="sm" onClick={() => void sendMessage(session, fixRequest(words.done, toolDetail(input), row.output ?? ''))}>
-            Ask the agent to fix it
-          </Button>
-        </div>
-      )}
+      {state === 'failed' && !closed && <FixStep key={row.key} session={session} row={row} open={open} />}
       {row.images && (
         <div className="pt-1 pb-1.5">
           <SentFiles images={row.images} files={[]} start />
@@ -103,13 +115,7 @@ export function ToolCall({ row, session }: { row: ToolRow; session: string }) {
           <Changes row={row} session={session} />
         </Suspense>
       </Collapse>
-      {row.children.length > 0 && (
-        <div className="flex flex-col gap-0.5 pl-5">
-          {row.children.map((child) => (
-            <RowView key={child.key} row={child} session={session} />
-          ))}
-        </div>
-      )}
+      {row.children.length > 0 && <AgentSteps rows={row.children} session={session} />}
     </div>
   )
 }

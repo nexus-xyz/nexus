@@ -1,0 +1,26 @@
+{
+  "suite": "catalog_manifest",
+  "about": "Hostile catalog manifests: each must be refused. A case with `pending` is one the rules still accept; the runners check that it still does.",
+  "cases": [
+    { "name": "a var() as a colour", "input": { "dark": { "main": "var(--main)" } }, "expect": { "ok": false, "code": "bad_colour", "at": "dark.main" } },
+    { "name": "a colour name", "input": { "dark": { "main": "red" } }, "expect": { "ok": false, "code": "bad_colour" } },
+    { "name": "a colour keyword", "input": { "dark": { "hover": "inherit" } }, "expect": { "ok": false, "code": "bad_colour" } },
+    { "name": "a colour with spaces around it", "input": { "dark": { "main": " #000000" } }, "expect": { "ok": false, "code": "bad_colour" } },
+    { "name": "CSS after a colour", "input": { "dark": { "hover": "#00000010;background:url(x)" } }, "expect": { "ok": false, "code": "bad_colour" } },
+    { "name": "translucent text on the terminal", "input": { "dark": { "terminal-text": "#d1d1d6cc" } }, "expect": { "ok": false, "code": "translucent_text", "at": "dark.terminal-text" } },
+    { "name": "a key named __proto__", "input": { "dark": { "main": "#000000" }, "__proto__": { "polluted": true } }, "expect": { "ok": false, "code": "unknown_field", "at": "__proto__" } },
+    { "name": "a token named __proto__", "input": { "dark": { "__proto__": "#000000" } }, "expect": { "ok": false, "code": "unknown_token", "at": "dark.__proto__" } },
+    { "name": "an unknown token", "input": { "light": { "font": "#000000" } }, "expect": { "ok": false, "code": "unknown_token", "at": "light.font" } },
+    { "name": "a key beside the modes", "input": { "dark": { "main": "#000000" }, "name": "Mine" }, "expect": { "ok": false, "code": "unknown_field", "at": "name" } },
+    {
+      "name": "a layout that hides the agents",
+      "input": { "dark": { "main": "#000000" }, "layout": { "sidePane": { "tabs": ["artifacts", "side-chat"] } } },
+      "expect": { "ok": false, "code": "essential_hidden", "at": "layout.sidePane.tabs.agents" }
+    },
+    {
+      "name": "a layout page on a script address",
+      "input": { "dark": { "main": "#000000" }, "layout": { "focus": { "tool": "browser", "url": "javascript:alert(1)" } } },
+      "expect": { "ok": false, "code": "bad_url", "at": "layout.focus.url" }
+    }
+  ]
+}

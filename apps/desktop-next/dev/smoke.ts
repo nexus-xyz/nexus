@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises'
 import type { Page } from 'playwright-core'
 import { openBrowser } from './browser'
 import { startFake } from './fake/server'
-import { launch, needScreen } from './launch'
+import { launch, launchOnboarding, needScreen } from './launch'
 import { buildPage } from './page'
 import { sound } from './sound'
 
@@ -139,6 +139,21 @@ const inBrowser = async () => {
   return run('browser', tab).finally(() => browser.close())
 }
 const inElectron = async () => {
+  const first = await launchOnboarding(fake)
+  try {
+    await first.page.getByRole('heading', { name: 'Welcome to Nexus' }).waitFor()
+    await first.page.locator('[type=submit]').first().click()
+    await button(first.page, 'Skip').click()
+    await button(first.page, 'Connect GitHub').click()
+    await first.page.getByRole('heading', { name: 'GitHub is connected' }).waitFor()
+    await button(first.page, 'Continue').click()
+    await first.page.getByRole('heading', { name: 'Connect your work' }).waitFor()
+    await button(first.page, 'Continue').click()
+    await first.page.getByText(/^I read GitHub and found/).waitFor()
+    console.log('✓ electron: first launch to a session with Nexus')
+  } finally {
+    await first.close()
+  }
   const { page, close } = await launch(fake.at('default'))
   return run('electron', page).finally(close)
 }

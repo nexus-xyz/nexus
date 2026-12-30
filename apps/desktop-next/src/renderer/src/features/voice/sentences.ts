@@ -1,7 +1,6 @@
 import { spokenText } from './spoken'
 
-// An answer cut into sentences as it streams, so the voice says the first one while the rest is still written. A port
-// of crates/nexus-desktop-voice/src/sentences.rs.
+// An answer cut into sentences as it streams, so the voice says the first one while the rest is still written.
 //
 // A sentence ends at `.`, `!`, `?` or `…` (with any closing quote, bracket or emphasis) before a space, or at a line
 // break. A stop inside a number (3.5), after an abbreviation, inside an address or inside code does not end one, nor

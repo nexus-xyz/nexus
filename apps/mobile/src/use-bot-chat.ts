@@ -12,7 +12,7 @@ const RETRY_MS = 15_000;
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /**
- * One chat with a bot, as the desktop's (`crates/nexus-desktop-models/src/bots_chat.rs`): its conversation and the
+ * One chat with a bot, as the desktop's: its conversation and the
  * run cards in it, newest first. A bot other than Nexus has one conversation, which opening asks Gateway for (it makes
  * it on first use). Nexus has many: the chat opens the one kept from last time, or `pick`'s, or none until the first
  * message makes one. A message answers its run's card at once; while a card is queued or running the chat reads the

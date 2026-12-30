@@ -522,6 +522,10 @@ impl Workspace {
 
     /// Send what is in the composer.
     pub(super) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // In a voice call, typed words go into the call, which sends them back through `submit_now`.
+        if super::session_voice::send_into_call(self, window, cx) {
+            return;
+        }
         self.submit_now(false, window, cx);
     }
 

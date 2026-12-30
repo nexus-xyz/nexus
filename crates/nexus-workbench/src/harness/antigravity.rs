@@ -200,8 +200,7 @@ impl LaunchSettings {
 /// they print the link only when asked.
 const PAGE_CARD_LINE: &str = "The app shows a published page as a card, so you need not print its link when you publish it. When the person asks for a page's link, give the link from the tool answer's `View it:` line.";
 /// agy forwards no tool answer to the app (agy 1.5.15: an MCP tool's `tool_call_update` has no content), so the app
-/// finds a page only in the reply; the built-in server adds the link to the answer (nexus-desktop-mcp's
-/// `with_view_link`).
+/// finds a page only in the reply; the built-in server adds the link to the answer.
 const PAGE_LINK_LINE: &str = "After you create or update a page, print the viewer link from the tool answer's `View it:` line in your reply: the app shows the page as a card from that link.";
 
 /// The workbench's instructions as agy gets them, appended to its system prompt.
@@ -265,7 +264,6 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     }),
     mcp_result_wrapper: None,
     own_turn_quiet: OWN_TURN_QUIET,
-    approval_deadline: None,
     tool_presentation: None,
     mcp_tool_name: Some(mcp_tool_name),
     permission_presentation: None,

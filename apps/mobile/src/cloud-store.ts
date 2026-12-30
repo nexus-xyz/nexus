@@ -2,6 +2,7 @@ import type { CloudMachine, CoreClient, Session } from "@nexus/kit";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { useStored } from "./auth";
 import { cloudOff } from "./cloud-off";
+import { useStartRecords, type StartRecords } from "./cloud-start-record";
 import { appendedPage, moreCursor, refreshedPages, type CloudPages } from "./cloud-pages";
 import { cloudError, cloudRows, cloudRowState, latestOf, type CloudListRow, type LatestEvent } from "./cloud-sessions";
 
@@ -79,6 +80,7 @@ type Store = {
   view: CloudView;
   cache: RowCache;
   endedCache: Cache<string[]>;
+  startRecords: StartRecords;
   request?: AbortController;
   /** The read of the next older page. A refresh cancels it. */
   more?: AbortController;
@@ -88,7 +90,7 @@ type Store = {
 };
 const stores = new WeakMap<CoreClient, Store>();
 
-function storeOf(core: CoreClient, cache: RowCache, endedCache: Cache<string[]>): Store {
+function storeOf(core: CoreClient, cache: RowCache, endedCache: Cache<string[]>, startRecords: StartRecords): Store {
   let store = stores.get(core);
   if (!store) {
     const forgotten = new Set(endedCache.load());
@@ -96,12 +98,13 @@ function storeOf(core: CoreClient, cache: RowCache, endedCache: Cache<string[]>)
     const rows = listedRows(forgotten, cached);
     store = {
       view: { availability: "unknown", rows, loading: false, hasMore: false, loadingMore: false },
-      cache, endedCache, lists: { machines: [] }, listeners: new Set(), forgotten,
+      cache, endedCache, startRecords, lists: { machines: [] }, listeners: new Set(), forgotten,
     };
     stores.set(core, store);
   }
   store.cache = cache;
   store.endedCache = endedCache;
+  store.startRecords = startRecords;
   return store;
 }
 
@@ -121,7 +124,10 @@ export function forgetCloudRow(core: CoreClient, key: string, sessionId?: string
   if (!store) return;
   store.forgotten.add(key);
   // Gateway can still list the session with no machine after deletion, under its session key.
-  if (sessionId) store.forgotten.add(`cloud:${sessionId}`);
+  if (sessionId) {
+    store.forgotten.add(`cloud:${sessionId}`);
+    store.startRecords.remove(sessionId);
+  }
   store.endedCache.save([...store.forgotten]);
   store.request?.abort();
   store.request = undefined;
@@ -188,7 +194,7 @@ function loadMoreStore(core: CoreClient, store: Store) {
 export function useCloud(core: CoreClient, enabled: boolean): CloudView & { refresh: () => void; loadMore: () => void } {
   const cache = useStored<CachedRow[]>("cache", "cloud-rows");
   const endedCache = useStored<string[]>("cache", "ended-cloud-rows");
-  const store = storeOf(core, cache, endedCache);
+  const store = storeOf(core, cache, endedCache, useStartRecords());
   const subscribe = useCallback((listener: () => void) => {
     store.listeners.add(listener);
     return () => { store.listeners.delete(listener); };

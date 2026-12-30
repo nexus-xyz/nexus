@@ -73,3 +73,17 @@ test('the link to copy is the one that lets the most people in', () => {
   expect(linkOf([ana])).toBe('/a/ana')
   expect(linkOf([])).toBe('')
 })
+
+const guests = share('guests', { audience: 'external', people: ['jo@partner.test', 'kim@partner.test'] })
+test('people outside come and go on the link that they have', () => {
+  const access = readAccess([org, guests])
+  expect(planOf([org, guests], withMember(access, 'external', 'lee@partner.test', 'view'), 'never')).toEqual({ create: [], end: [], people: { id: 'guests', grant: ['lee@partner.test'], remove: [] } })
+  const fewer = withMember(access, 'external', 'kim@partner.test', undefined)
+  expect(planOf([org, guests], fewer, 'never')).toEqual({ create: [], end: [], people: { id: 'guests', grant: [], remove: ['kim@partner.test'] } })
+  // Gateway keeps one person on such a link, so the last one ends it.
+  expect(planOf([org, guests], withMember(fewer, 'external', 'jo@partner.test', undefined), 'never')).toEqual({ create: [], end: ['guests'] })
+})
+test('another version for readers is a new link, for people outside too', () => {
+  const plan = planOf([guests], { ...readAccess([guests]), pin: 2 }, 'never')
+  expect(plan).toEqual({ create: [{ audience: 'external', role: 'view', people: ['jo@partner.test', 'kim@partner.test'], version: 2 }], end: ['guests'] })
+})

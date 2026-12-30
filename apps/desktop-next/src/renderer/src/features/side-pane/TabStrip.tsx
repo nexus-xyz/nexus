@@ -36,7 +36,7 @@ export function TabStrip({ session, tool, onPick }: { session: string; tool: str
   const compact = shown.reduce((sum, one) => sum + widthOf(one, says(one.id)), 32) > room
   useEffect(() => {
     // A block: new Chrome's scrollIntoView answers a promise, which React would take for a cleanup and crash.
-    box.current?.querySelector('[role=tab][data-state=active]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
+    box.current?.querySelector('[role=tab][data-state=active]')?.parentElement?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
   }, [tool, compact])
   const close = (id: string) => closeTab(session, id, shown.find((one) => one.id !== id)!.id)
   const terminal = commands.get('terminal.new')
@@ -64,7 +64,7 @@ export function TabStrip({ session, tool, onPick }: { session: string; tool: str
                   {count !== undefined && <span className="text-xs text-muted-foreground">{count}</span>}
                   {((id !== tool && dots?.[id]) || busy || waiting) && <Dot busy={busy} waiting={waiting} />}
                 </TabsTrigger>
-                {CLOSABLE.has(id) && !compact && <IconButton size="sm" icon={X} label={`Close ${label}`} tooltip={false} onClick={() => close(id)} />}
+                {CLOSABLE.has(id) && (!compact || id === tool) && <IconButton size="sm" icon={X} label={`Close ${label}`} tooltip={false} onClick={() => close(id)} />}
               </span>
             )
           })}

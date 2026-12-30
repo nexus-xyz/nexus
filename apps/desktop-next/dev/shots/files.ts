@@ -53,7 +53,7 @@ export default {
       await page.getByRole('button', { name: 'Search in the text of files' }).click()
       await page.keyboard.type('x')
       assert.equal(await page.getByRole('textbox', { name: 'Search in files' }).inputValue(), 'x')
-      await page.getByRole('button', { name: 'Find files by name' }).click()
+      await page.getByRole('button', { name: 'Search in the text of files', pressed: true }).click()
       await page.getByRole('textbox', { name: 'Filter files' }).fill('')
       await page.keyboard.press('Control+p')
       await page.getByRole('combobox', { name: 'File name' }).fill('login.ts')

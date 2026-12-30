@@ -1,7 +1,7 @@
-//! Voice mode in the side chat, as in a Code session (`session_voice.rs`): the Assistant's voice button before Send
-//! opens the pane in the side chat's place, and each turn the person speaks goes out through the side chat's own send,
-//! exactly as typed and sent with Enter. Nexus says the side agent's prose as it streams, within the brief's budget
-//! (`voice/relay.rs`). Approvals and questions stay cards in the side chat: voice never answers them.
+//! Voice mode in the side chat, as in a Code session (`session_voice.rs`): Voice, before Send, starts a call that
+//! lives in the side chat's composer, and each turn the person speaks goes out through the side chat's own send,
+//! exactly as typed and sent with Enter. The sent message shows "Spoken" under it. Nexus says the side agent's prose
+//! as it streams, within the brief's budget (`voice/relay.rs`). Approvals and questions stay cards in the side chat: voice never answers them.
 //!
 //! The call belongs to the side chat that opened it, and ends when that side chat stops showing. Its end-of-call card
 //! goes in the side chat's log as a typed event (`wb_voice_call`), and the log draws it at its place (`history.rs`).
@@ -9,8 +9,9 @@ use super::*;
 use crate::palette::Palette;
 use gpui_kit::prelude::*;
 use nexus_desktop_voice::call::VoiceReply;
+use nexus_desktop_voice::in_composer;
 use nexus_desktop_voice::relay::{Relay, session_message};
-use nexus_desktop_voice::{VoiceEvent, VoicePane};
+use nexus_desktop_voice::{VoiceCall, VoiceEvent};
 use std::rc::Rc;
 
 /// What the voice calls the side chat, where the rest of an answer is.
@@ -22,10 +23,12 @@ const UNSENT: &str = "The message didn't reach the side chat. Say it again.";
 #[derive(Default)]
 pub(super) struct SideVoice {
     call: Option<SideCall>,
+    /// A turn goes out through the send now: the send does not hand it back to the call.
+    relaying: bool,
 }
 
 struct SideCall {
-    pane: Entity<VoicePane>,
+    pane: Entity<VoiceCall>,
     /// The spoken turn waiting for the side agent's turn to end.
     relay: Option<Relay>,
     _subscription: Subscription,
@@ -55,8 +58,8 @@ impl SideChat {
         self.can_compose() && self.request.is_none() && self.secret_id.is_none()
     }
 
-    /// The pane, while a call is open.
-    pub(super) fn voice_pane(&self, cx: &App) -> Option<Entity<VoicePane>> {
+    /// The call, while one is open.
+    pub(super) fn voice_call(&self, cx: &App) -> Option<Entity<VoiceCall>> {
         self.voice
             .call
             .as_ref()
@@ -64,61 +67,92 @@ impl SideChat {
             .map(|call| call.pane.clone())
     }
 
-    /// The voice button before Send, dimmed while the call is open. None where the composer cannot send, and until a
-    /// workspace shows this side chat.
-    pub(super) fn render_voice_button(&self, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let host = self.host.as_ref().filter(|host| host.alive(cx))?;
-        let signed_in = host.account_gateway(cx).is_some();
-        if !offered(nexus_desktop_voice::speaker::BUILT, signed_in, self.can_send()) {
-            return None;
+    /// The dictation `mic` ⇄ mute and Voice ⇄ End call, before Stop and Send. Only the mic where no call is offered.
+    pub(super) fn render_voice_controls(
+        &self,
+        mic: Option<AnyElement>,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let signed_in = self
+            .host
+            .as_ref()
+            .filter(|host| host.alive(cx))
+            .is_some_and(|host| host.account_gateway(cx).is_some());
+        let call = self.voice.call.as_ref().map(|call| call.pane.clone());
+        let in_call = self.voice_call(cx).is_some();
+        if !in_call && !offered(nexus_desktop_voice::speaker::BUILT, signed_in, self.can_send()) {
+            return mic;
         }
-        let in_call = self.voice_pane(cx).is_some();
-        Some(
-            nexus_desktop_voice::pane::button("side-voice", in_call, p)
-                .when(!in_call, |button| {
-                    button.on_click(cx.listener(|this, _, window, cx| this.start_voice(window, cx)))
-                })
-                .into_any_element(),
-        )
+        let chat = cx.weak_entity();
+        let start = move |window: &mut Window, cx: &mut App| {
+            chat.update(cx, |chat, cx| chat.start_voice(window, cx)).ok();
+        };
+        Some(in_composer::controls("side-voice", call.as_ref(), mic, start, p, cx).into_any_element())
     }
 
-    /// The pane in the side chat's place, under its head, while a call is open.
-    pub(super) fn render_voice(&self, p: Palette, cx: &App) -> Option<AnyElement> {
-        let pane = self.voice_pane(cx)?;
-        Some(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .bg(p.sidebar)
-                .child(pane)
-                .into_any_element(),
-        )
+    /// The call's state word over the empty box.
+    pub(super) fn render_voice_overlay(&self, p: Palette, cx: &App) -> Option<AnyElement> {
+        let call = self.voice.call.as_ref().map(|call| &call.pane);
+        let empty = self.input.read(cx).value().is_empty();
+        in_composer::overlay(call, empty, 14.5, p, cx)
     }
 
-    /// The voice button: open the pane. The microphone is asked for only now.
+    /// Whether its composer's box has the focus: ⇧⌘V then goes to its call.
+    pub fn composer_focused(&self, window: &Window, cx: &App) -> bool {
+        self.input.focus_handle(cx).contains_focused(window, cx)
+    }
+
+    /// ⇧⌘V: start a call, or end the one open.
+    pub fn toggle_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        in_composer::mark_keyed();
+        match self.voice_call(cx) {
+            Some(call) => call.update(cx, |call, cx| call.end(cx)),
+            None => self.start_voice(window, cx),
+        }
+    }
+
+    /// Typed words sent with Enter during a call go into it, then out through the send as a spoken turn's do. True
+    /// when the call took them.
+    pub(super) fn send_into_call(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.voice.relaying {
+            return false;
+        }
+        let call = self.voice.call.as_ref().map(|call| call.pane.clone());
+        let text = self.input.read(cx).value().to_string();
+        if !in_composer::type_words(call.as_ref(), &text, cx) {
+            return false;
+        }
+        self.input.update(cx, |input, cx| input.set_value("", window, cx));
+        true
+    }
+
+    /// The voice button: start a call in the composer. The microphone is asked for only now.
     fn start_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // ⇧⌘V starts no call where the button is not offered.
+        if !self.can_send() {
+            return;
+        }
         let Some(gateway) = self.host.as_ref().and_then(|host| host.account_gateway(cx)) else {
             return;
         };
         let speaker = gateway.voice();
-        let senses: Rc<dyn nexus_desktop_voice::pane::Senses> = Rc::new(gateway);
+        let senses: Rc<dyn nexus_desktop_voice::Senses> = Rc::new(gateway);
         self.start_voice_with(senses, speaker, window, cx);
     }
 
     /// [`SideChat::start_voice`] with its senses and voice given, for the tests.
     pub(super) fn start_voice_with(
         &mut self,
-        senses: Rc<dyn nexus_desktop_voice::pane::Senses>,
+        senses: Rc<dyn nexus_desktop_voice::Senses>,
         speaker: Box<dyn nexus_desktop_voice::speaker::Speaker>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.voice_pane(cx).is_some() {
+        if self.voice_call(cx).is_some() {
             return;
         }
-        let pane = cx.new(|cx| VoicePane::for_place(senses, speaker, PLACE, window, cx));
+        let pane = cx.new(|cx| VoiceCall::for_place(senses, speaker, PLACE, cx));
         let subscription = cx.subscribe_in(&pane, window, |this: &mut SideChat, pane, event, window, cx| {
             this.on_voice_event(pane, event, window, cx)
         });
@@ -127,12 +161,13 @@ impl SideChat {
             relay: None,
             _subscription: subscription,
         });
+        self.input.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
     fn on_voice_event(
         &mut self,
-        pane: &Entity<VoicePane>,
+        pane: &Entity<VoiceCall>,
         event: &VoiceEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -152,7 +187,8 @@ impl SideChat {
                 }
             }
             VoiceEvent::SwitchToText => self.input.focus_handle(cx).focus(window, cx),
-            VoiceEvent::Kept(_) => {}
+            // A relayed call's turns land through the side chat's send; the Assistant's events are not sent here.
+            VoiceEvent::Kept(_) | VoiceEvent::Heard { .. } | VoiceEvent::Answered(_) => {}
             // Only a Code session's call answers cards ("Answer cards by voice", `session_voice_cards.rs`): the side
             // chat's call never turns it on, so it never sends this.
             VoiceEvent::Card { .. } => {}
@@ -164,7 +200,7 @@ impl SideChat {
     /// text, files and stacked replies) waits aside meanwhile and comes back after, neither lost nor sent with it.
     fn relay_voice(
         &mut self,
-        pane: &Entity<VoicePane>,
+        pane: &Entity<VoiceCall>,
         turn: u64,
         words: &str,
         window: &mut Window,
@@ -191,7 +227,13 @@ impl SideChat {
         let replies = std::mem::take(&mut self.replies.stack);
         self.input
             .update(cx, |input, cx| input.set_value(words.clone(), window, cx));
+        // Typed words sent into the call are not spoken: they show without the label.
+        if !pane.read(cx).typed() {
+            in_composer::note_spoken(&words);
+        }
+        self.voice.relaying = true;
         self.send(false, window, cx);
+        self.voice.relaying = false;
         let left = self.input.read(cx).value().trim() == words;
         self.input.update(cx, |input, cx| input.set_value(typed, window, cx));
         self.draft = draft;
@@ -244,7 +286,7 @@ fn problem(text: String) -> VoiceReply {
     VoiceReply::Problem { text, offline: false }
 }
 
-fn answer(pane: &Entity<VoicePane>, turn: u64, reply: VoiceReply, cx: &mut App) {
+fn answer(pane: &Entity<VoiceCall>, turn: u64, reply: VoiceReply, cx: &mut App) {
     pane.update(cx, |pane, cx| pane.answered(turn, reply, cx));
 }
 

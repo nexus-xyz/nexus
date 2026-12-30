@@ -1,10 +1,10 @@
 ---
 title: The interface stays small
 severity: major
-paths: ["apps/desktop/src/**/*.rs", "crates/nexus-desktop-*/src/**/*.rs"]
+paths: ["apps/desktop-next/src/renderer/src/**/*.tsx"]
 ---
 
-Use this rule to review desktop changes that add something the person sees.
+Use this rule to review Electron desktop changes that add something the person sees.
 The person reaches detail through the agent, not through more interface.
 See [the interface rules](../../docs/engineering/rules.md#the-interface-stays-small).
 

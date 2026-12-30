@@ -2,7 +2,7 @@ import type { Availability, ChatPolicy, ChatWrite } from './connections'
 import { bool, list, obj, str } from './read'
 
 // Who may use a connector, and what Nexus may change with it, as they are read before a save. The page may show an odd
-// answer, but nothing is saved over one (GPUI: connectors/access_review.rs and policy.rs).
+// answer, but nothing is saved over one.
 
 const LEVELS = ['disabled', 'available', 'enabled_for_all']
 const unsure = () => new Error('The access list came back incomplete. Refresh before you change it.')
@@ -12,7 +12,7 @@ export function ruleOf(raw: unknown): Availability {
   const r = obj(raw)
   const teams = r.teams === null ? [] : r.teams
   if (!str(r.name) || !LEVELS.includes(str(r.availability)) || !Array.isArray(teams) || !teams.every((team) => typeof team === 'string' && team && team.trim() === team)) throw unsure()
-  return { name: str(r.name), availability: str(r.availability), teams: [...new Set(teams as string[])].sort(), byDefault: bool(r.default), offered: r.offered !== false, version: str(r.version) || undefined }
+  return { name: str(r.name), availability: str(r.availability), teams: [...new Set(teams as string[])].sort(), byDefault: bool(r.default), offered: r.offered !== false, choices: Array.isArray(r.choices) ? LEVELS.filter((level) => (r.choices as unknown[]).includes(level)) : undefined, version: str(r.version) || undefined }
 }
 
 export function rulesOf(answer: unknown): Availability[] {

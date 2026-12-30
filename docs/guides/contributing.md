@@ -4,22 +4,37 @@ This guide is for people who change code in this repository.
 It says where code goes, how state moves in the desktop app, how to test each part and how to debug.
 Read [ARCHITECTURE.md](../../ARCHITECTURE.md) first for the map.
 [CONTRIBUTING.md](../../CONTRIBUTING.md) covers setup, the pull request process and the sign-off.
+For the Electron app's own rules and commands, read
+[apps/desktop-next/docs/CONTRIBUTING.md](../../apps/desktop-next/docs/CONTRIBUTING.md) and
+[apps/desktop-next/docs/ARCHITECTURE.md](../../apps/desktop-next/docs/ARCHITECTURE.md).
 
 ## Where code goes
 
-### A desktop view
+### A desktop view or feature
 
-Give each feature its own view and its own state. Never add a field to `Workspace`.
-The architecture check fails when `Workspace` grows.
+Give each feature its own folder in `apps/desktop-next/src/renderer/src/features/<name>/`.
+Its `register.ts` adds tools, commands, routes, menu items, slots and overlays to the registry.
+Its `settingsPages.ts` adds pages to Settings. Nothing lists features in a shared file.
 
-- **A settings or account page.** Add a file in `apps/desktop/src/pages/`, a `PageId` variant and a `mod` line in `apps/desktop/src/pages/mod.rs`.
-  A page reads Gateway through its context, so it touches no shared file. Copy a small page, such as `apps/desktop/src/pages/audit.rs`.
-- **A side pane tool.** Add it in `crates/nexus-desktop-side/src/`, next to the browser, terminals, files and changes.
-- **Feature state.** Follow "My feature needs state" in the [desktop code guide](../../apps/desktop/docs/code-guide.md#my-feature-needs-state).
-  State that changes often becomes its own `Entity` with typed events. `NoticeHost` (`apps/desktop/src/workspace/notice_host.rs`) is the example.
-- **Logic with no UI.** Sorting, labels, parsing and defaults go in a plain function with unit tests, not in `render`.
-- **A widget or a token.** Put it in `apps/desktop/src/ui/`. That folder never calls Gateway.
-- **A new `NEXUS_*` setting.** Add an accessor in `crates/nexus-desktop-services/src/config.rs` and call it.
+- **A page of settings.** Use `defineSettingsSection` in the feature's `settingsPages.ts`.
+  Follow the parts and rules in [apps/desktop-next/docs/CONTRIBUTING.md](../../apps/desktop-next/docs/CONTRIBUTING.md).
+- **A side-pane tool.** Use `defineTool` in `register.ts` and load its component with `part(() => import(...))`.
+- **Feature state.** Keep state in `src/renderer/src/models/`, in a store with one owner.
+  Use `kept(name)` for what this device keeps for a person, `scopedStore` for a person's app state and
+  `deviceStore` for the device. Read [apps/desktop-next/docs/ARCHITECTURE.md](../../apps/desktop-next/docs/ARCHITECTURE.md), "State".
+- **Logic with no UI.** Sorting, labels, parsing and defaults go in a plain function with unit tests.
+  Shared session labels and grouping live in `apps/desktop-next/src/shared/view-models` and in the Rust crate `nexus-view-models`.
+- **Style and motion.** Use components from `@/ui` and the tokens in `src/renderer/src/ui/tokens.css`.
+  `npm run shots <feature>` shows the result in light and dark.
+
+### The desktop shell
+
+- Main process: `apps/desktop-next/src/main/`. It owns windows, menus, links, the tray, the Browser view and updates.
+  It never talks to Gateway.
+- Host process: `apps/desktop-next/src/host/`. It owns sign-in, tokens, sockets and the engine's lifecycle.
+  It starts `nexus-host` and connects to Gateway.
+- Page: `apps/desktop-next/src/renderer/src/`. It has no Node, no token and no socket.
+  `src/renderer/src/services/platform/` is its only door to the outside.
 
 ### A CLI command
 
@@ -28,13 +43,23 @@ The architecture check fails when `Workspace` grows.
 - The Rust CLI matches the TypeScript CLI's output, exit codes and errors (`apps/cli/src/lib.rs`). Keep that behavior.
 - Add its tests as a file in `apps/cli/tests/` and add a `mod` line in `apps/cli/tests/it.rs`.
 
+### A shared Rust crate
+
+- Put shared session logic in `crates/nexus-workbench`. Put the core protocol's types and conformance cases in
+  `crates/nexus-protocol` and `crates/nexus-protocol-fake`.
+- Add unit tests beside the code and integration tests in `crates/<crate>/tests/`.
+- Shared crates start processes through `nexus_workbench::process` and tasks through `nexus_task`.
+  `crates/clippy.toml` enforces both.
+
 ### A Gateway call
 
-- Name the path once in `crates/nexus-client/src/`, in the module for its area.
-  `crates/nexus-client/src/notifications.rs` shows the pattern: a constant or a function per route.
-- Test the path in a sibling `*_tests.rs`, as `crates/nexus-client/src/notifications_tests.rs` does.
-- In the desktop app, call it through `crates/nexus-desktop-gateway/src/lib.rs` and the `Backend` trait, or from a page's context.
-  Never write a `"/v1/` literal in the app.
+- In Rust, name the path once in `crates/nexus-client/src/`, in the module for its area.
+  `crates/nexus-client/src/audit.rs` shows the pattern: a constant or a function per route.
+  Test the path in a sibling `*_tests.rs`, as `crates/nexus-client/src/audit_tests.rs` does.
+- In the Electron app, add a REST domain in `apps/desktop-next/src/shared/rest/<domain>.ts`.
+  Call it from a model through `call(...)` from `@/services/platform`. Never write `fetch`, `WebSocket`,
+  `localStorage` or `window.nexus` outside `services/`.
+- If the core protocol has the operation, call it through `core(server).call(...)` from a model.
 - Check the route in the [Gateway's HTTP contract](https://api.nexus.inc/v1/openapi.json) first.
 
 ### A kit change
@@ -42,6 +67,8 @@ The architecture check fails when `Workspace` grows.
 - Edit `packages/kit/src/` and add a `*.test.ts` beside the file you change.
 - Export new public code from `packages/kit/src/index.ts`, or add a subpath to `exports` in `packages/kit/package.json`.
 - The phone app imports the kit from source, so a kit change reaches it at once.
+- `apps/desktop-next/src/shared/nexus-kit` is a copy of the kit in the Electron app. Run `npm run core:sync` in
+  `apps/desktop-next` after a kit change; do not edit the copy by hand.
 - After the merge, `.github/workflows/kit-release.yml` publishes `kit-<commit sha>` for other repositories.
   "The kit as a dependency" in the [README](../../README.md#the-kit-as-a-dependency) says how to bump a pin.
 
@@ -53,60 +80,64 @@ The architecture check fails when `Workspace` grows.
 
 ## How state moves in the desktop app
 
-1. A view calls a method on the `Backend` (`crates/nexus-desktop-gateway/src/backend.rs`). The call returns at once.
-2. `crates/nexus-desktop-gateway/src/lib.rs` runs the request through `nexus-client` on its own tokio runtime.
-3. The answer comes back as a `gateway::Event` on a channel. GPUI runs its own executor, so the two meet only there.
-4. The owner of that state updates it and notifies the smallest view that changed.
+1. The page asks `services/platform` for data. For sessions it uses the core protocol client in `src/shared/nexus-kit`.
+2. In Electron, the host process adds the token and carries the connection to `nexus-host` or to Gateway.
+   The page never sees the token or opens a socket itself.
+3. Models hold the state: live sessions in `models/sessions`, server data in TanStack Query, device data in
+   `kept`, `scopedStore` and `deviceStore`.
+4. Views read models with hooks and subscribe only to what they draw.
 
-Code sessions follow the same shape.
-`crates/nexus-desktop-sessions/src/code_run.rs` drives `nexus-workbench`, and its reports come back as `CodeEvent`s on a channel.
-Tests can put a fake behind `Backend`, so a view's test needs no network.
+A change on a server goes through `ask` or `inSession` in `models/change`. It makes the idempotency key and retries
+the call with the same key. Read [apps/desktop-next/docs/ARCHITECTURE.md](../../apps/desktop-next/docs/ARCHITECTURE.md)
+for the full state map.
 
-The rules: one state has one owner, one-of-many state is an enum, and scoped state resets by replacing its owner.
-[apps/desktop/ARCHITECTURE.md](../../apps/desktop/ARCHITECTURE.md) explains them and the target layers.
+## Rules that keep the app fast
 
-## Rules that keep frames cheap
+The Electron app measures draws, start, scroll, streaming and typing.
+`npm run check` includes the draw check (`apps/desktop-next/dev/draws.ts`), and `npm run perf` measures speed.
+In short:
 
-GPUI draws every frame on one thread. Work in `render` freezes the window.
-The full list is "Render rules" in the [desktop code guide](../../apps/desktop/docs/code-guide.md#render-rules). In short:
+- Read only the state a view shows. A view that reads all session rows draws on every streamed token.
+- Keep the same object for content that did not change, so rows below it do not draw again.
+- Load views and large parts with `part(() => import(...))` or another lazy import.
+- Use `AnimatedList`, `Swap`, `Collapse` and the other parts in `@/ui` for movement.
+- Do not put `backdrop-filter` on things that move. Do not use `+` or `~` after a bare element in CSS.
+- A scrolling list stays in the page; use the virtualized transcript and sidebar lists.
+- Nothing runs while the app is closed, hidden or out of sight when it does not need to.
 
-- `render` only builds elements. It never spawns, fetches, parses or syncs state.
-- Compute when data changes, keep the result and read it in `render`.
-- Use `uniform_list` or `list` for a list that can pass about 50 rows.
-- Give fast-changing state, such as a streamed answer or a timer, its own small view.
-- Cap a looping animation at 30 fps. The `motion::` helpers do this, and `crates/nexus-desktop-ui/src/motion/loops_capped.rs` tests it.
-- Nothing moves while the app is idle. Poll only while the result is on screen.
-
-`apps/desktop/scripts/architecture_check.py` blocks growth of the counts that cause these problems.
+`DRAWS=1 npx tsx dev/draws.ts` lists what drew more than the limit.
+The Electron app's own guide lists the limits and the traps.
+The architecture ratchet counts only the session engine: it blocks growth of the fields of `LiveState` and `Inner`,
+the files with an `impl Workbench` block, and the lines of `crates/nexus-workbench/src/lib.rs`.
 Run it before you push:
 
 ```sh
-python3 apps/desktop/scripts/architecture_check.py
+python3 .github/scripts/architecture_check.py
 ```
 
 If a count must grow, raise the baseline with `--update` and say why in the pull request.
-The check also limits the size of the session engine, `crates/nexus-workbench`.
-`--update` only lowers those limits. Raise one by hand in `architecture_baseline.json`.
+`--update` only lowers those limits. Raise one by hand and say why in the pull request.
 
 ## Run and write tests
 
-Run the commands from the repository root.
+Run the commands from the repository root unless a command says otherwise.
 Set `CARGO_PROFILE_DEV_DEBUG=0` to keep debug info off. It fills disks fast.
 If many tests fail with "too many open files", raise the limit first: `ulimit -n 65536`.
 
 Locally, run only the tests of the modules you changed: add the module path as a filter.
-For example, `cargo test --locked -p nexus-desktop-gpui workspace::sidebar::`.
+For example, `cargo test --locked -p nexus-agents entry::`, or for the Electron app
+`cd apps/desktop-next && npx vitest run src/renderer/src/features/sidebar`.
 CI runs the full suites in the table on every pull request that is ready for review. Do not run them locally.
 Look at a failure outside your change only when CI reports it.
 
 | Part | Full suite (CI) | CI workflow |
 | --- | --- | --- |
 | One shared crate | `cargo test --locked -p nexus-agents` | `crates.yml` |
-| All shared crates | `cargo test --locked --workspace --exclude nexus-desktop-gpui --exclude nexus-cli` | `crates.yml` |
-| Desktop app | `cargo test --locked -p nexus-desktop-gpui` | `desktop.yml` |
-| CLI | `cargo test --locked -p nexus-cli` | `cli.yml` |
+| All shared crates | `cargo nextest run --locked --workspace --exclude nexus-cli --all-features` | `crates.yml` |
+| Electron app | `cd apps/desktop-next && npm run check` | `desktop-next.yml`, called by `desktop.yml` |
+| CLI | `cargo nextest run --locked -p nexus-cli` | `cli.yml` |
 | Kit and phone app | `npm ci`, then `npm test` | `mobile.yml` |
-| Architecture check | `python3 apps/desktop/scripts/architecture_check.py` | `architecture.yml` |
+| Ratchet | `python3 .github/scripts/architecture_check.py` | `architecture.yml` |
 
 CI runs the Rust tests with `cargo nextest run`. Either runner works locally.
 The merge queue also runs the CLI suite with `--no-default-features`.
@@ -114,8 +145,10 @@ The merge queue also runs the CLI suite with `--no-default-features`.
 How to write each kind of test:
 
 - **Rust rules.** A unit test in an inline `mod tests` or a sibling `*_tests.rs`.
-- **Desktop views.** A GPUI test takes a `TestAppContext` and runs with no display.
-  `apps/desktop/src/pages/ui_tests.rs` shows the pattern. Use GPUI timers, not `smol::Timer`.
+- **Electron views and models.** Vitest tests sit beside the code as `*.test.ts`.
+  Use the fakes in `apps/desktop-next/dev/fake/`. For a view, run `npm run shots <feature>` and look at the pictures.
+- **The Electron app with the real engine.** Run `npm run core:check` with `NEXUS_HOST_BINARY`.
+  The long checks are described in [apps/desktop-next/docs/CONTRIBUTING.md](../../apps/desktop-next/docs/CONTRIBUTING.md).
 - **Agent sessions.** Use the stand-in agents in `crates/nexus-workbench/src/bin/`, such as `fake-claude.rs`, instead of a real agent.
 - **CLI commands.** Run the binary against a local stand-in for Gateway, as `apps/cli/tests/no_account.rs` does.
 - **Kit and phone app.** Vitest. The root `vitest.config.ts` turns `expo` and `react-native` imports into empty modules.
@@ -124,21 +157,35 @@ Every fix lands with a test that fails before the change.
 
 ## Debug
 
+Electron app variables:
+
 | Variable | Effect | Where it is read |
 | --- | --- | --- |
-| `NEXUS_LOG` | The desktop log level, such as `debug` or `warn,nexus_desktop_gpui=debug`. Logs go to stderr. Unset, the app reads `RUST_LOG`. | `crates/nexus-desktop-services/src/logging.rs` |
-| `NEXUS_UI_WATCHDOG=1` | Logs UI-thread stalls to `ui-stalls.log` in the app's data folder. Debug builds do it always. | `crates/nexus-desktop-services/src/watchdog.rs` |
-| `NEXUS_URL` | The Gateway to use. The desktop app reads it at launch. The CLI uses it when no config file is saved. | `crates/nexus-desktop-services/src/config.rs`, `crates/nexus-client/src/config.rs` |
-| `NEXUS_CONFIG` | Another path for the config file of `nexus-client`. The default is `~/.nexus/factory/config.json`. | `crates/nexus-client/src/config.rs` |
-| `CEF_PATH` | Where the build downloads CEF. The default is `target/cef`. Set `$HOME/.cache/nexus-cef` to share one copy. | `.cargo/config.toml`, `apps/desktop/build.rs` |
-| `NEXUS_BUILD_SHA` | The sha in the version string. Set `local` to stop a rebuild on each commit. | `build/version.rs` |
-| `NEXUS_WEB_TRACE=1` | Frame traces from the web host process. | `crates/nexus-desktop-services/src/config.rs` |
+| `NEXUS_URL` | The Gateway to use. | `apps/desktop-next/src/host/settings.ts` |
+| `NEXUS_HOST_BINARY` | The `nexus-host` engine binary to run. | `apps/desktop-next/src/main/host.ts`, `scripts/get.mjs` |
+| `NEXUS_REPO` | Another Nexus checkout for `npm run host:build`, `fake:build` and `core:sync`. | `apps/desktop-next/scripts/*.mjs` |
+| `NEXUS_FAKE_SERVE` | The made-up protocol server binary. | `apps/desktop-next/dev/fake/server.ts` |
+| `NEXUS_ELECTRON_LOCAL_ONLY=1` | Start without a Nexus account. | `apps/desktop-next/src/host/auth.ts` |
+| `NEXUS_ELECTRON_ENGINE_URL` | A fake engine in a development build. | `apps/desktop-next/src/host/local.ts` |
+| `NEXUS_DESKTOP_AGENT_SANDBOX=on` | Turn on the engine's agent sandbox. | `apps/desktop-next/src/host/paths.ts` |
+| `NEXUS_DESKTOP_DATA_DIR` | Another data folder. | `apps/desktop-next/src/host/paths.ts` |
 
-Point the app at a local Gateway like this:
+CLI variables:
+
+| Variable | Effect | Where it is read |
+| --- | --- | --- |
+| `NEXUS_URL` | The Gateway to use when no config file is saved. | `crates/nexus-client/src/config.rs` |
+| `NEXUS_CONFIG` | Another path for the config file of `nexus-client`. The default is `~/.nexus/factory/config.json`. | `crates/nexus-client/src/config.rs` |
+| `NEXUS_API_KEY` | An API key for one run, instead of the saved config. | `crates/nexus-client/src/config.rs` |
+
+Point the Electron app at a local Gateway like this, from `apps/desktop-next`:
 
 ```sh
-NEXUS_URL=http://localhost:8080 NEXUS_LOG=debug cargo run --locked --profile fast -p nexus-desktop-gpui
+NEXUS_URL=http://localhost:8080 npm run dev
 ```
 
-A page that does not open on Linux often means CEF is missing. The build prints a warning when it finds no `libcef` under `CEF_PATH`.
-On macOS, a plain `cargo run` has no app bundle, so web views do not start. [apps/desktop/README.md](../../apps/desktop/README.md) says how to package one.
+For the CLI:
+
+```sh
+NEXUS_URL=http://localhost:8080 cargo run --locked -p nexus-cli -- help
+```

@@ -7,7 +7,7 @@
 //! wrong sends into a conversation the person has not read. A held queue waits for Resume. Send now stops the answer,
 //! and its item goes next however the answer ends.
 //!
-//! Nexus GPUI keeps the queues in memory for the window's life; a session opened while idle with messages waiting holds them in
+//! The desktop app keeps the queues in memory for the window's life; a session opened while idle with messages waiting holds them in
 //! the same way ([`Queues::hold`]), because no answer will end to send them.
 
 use std::collections::{HashMap, HashSet};

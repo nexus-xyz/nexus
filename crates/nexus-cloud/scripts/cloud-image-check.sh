@@ -29,6 +29,9 @@
 #                          small, one or five: that many repositories at once, as on a person's new machine, where
 #                          the home folder may change in the middle, then an agent's first answer.
 #                          place: how fast the agent's program is, from the home folder and from outside it.
+#                          start: a session without a project on a machine that just came, as a person's first message
+#                          starts it: each step to the agent's first answer, then what a first look at each large program
+#                          of the image takes
 #                          home: what a setup can rely on while the home folder changes (cloud-image-check-home.sh)
 #   CHECK_LATER            1: a project of three small public repositories, cloned whole at the start and then with the
 #                          first one alone, with the time to the agent's first answer each way. The agent then fetches a
@@ -70,7 +73,7 @@ case "$setup" in
   *) [ "$wakes" -eq 0 ] || { echo "cloud-image-check: CHECK_SETUP has no wakes, but for sleep" >&2; exit 1; } ;;
 esac
 clones="${CHECK_CLONES:-}"
-case "$clones" in ""|1|small|one|five|place|home) ;; *) echo "cloud-image-check: CHECK_CLONES is 1, small, one, five, place, home or nothing" >&2; exit 1 ;; esac
+case "$clones" in ""|1|small|one|five|place|start|home) ;; *) echo "cloud-image-check: CHECK_CLONES is 1, small, one, five, place, start, home or nothing" >&2; exit 1 ;; esac
 [ -z "$clones" ] || [ -z "$session$setup$try" ] || { echo "cloud-image-check: CHECK_CLONES goes alone" >&2; exit 1; }
 [ -z "$clones" ] || [ "$wakes" -eq 0 ] || { echo "cloud-image-check: CHECK_CLONES has no wakes" >&2; exit 1; }
 later="${CHECK_LATER:-}"

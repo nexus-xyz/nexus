@@ -2,7 +2,7 @@ import type { Lead } from './pageIndex'
 import { broken, startsLower } from './text'
 
 // How a passage is found again: where it was, then by its exact words, then by words that are nearly them. The rules and
-// the numbers are the GPUI app's (nexus #2796, pdf_anchor.rs), and so is the form kept, so that a note opens in either app.
+// the numbers are the desktop app's (nexus #2796), and so is the form kept, so that a note opens in either app.
 
 /** Letters kept on each side of a passage. */
 const CONTEXT = 32

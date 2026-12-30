@@ -293,6 +293,7 @@ impl BotPage {
                 BotMic::On(look, actions) => render_mic(&look, &actions, palette, cx),
             });
         let body = ComposerBody {
+            overlay: None,
             textarea: Textarea::new(&input).appearance(false).bordered(false),
             empty: !has_text,
             stacked: composer.stacked.clone(),

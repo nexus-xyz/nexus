@@ -1,5 +1,5 @@
 /**
- * What a Code session does now, in the words the desktop puts over its composer (GPUI `composer.rs`, `code_dock.rs`):
+ * What a Code session does now, in the words the desktop puts over its composer:
  * "Working 1m 20s" or "Waiting for you", and the plan's progress, "2 of 5 done". Pure: no React Native, so vitest runs
  * it.
  */

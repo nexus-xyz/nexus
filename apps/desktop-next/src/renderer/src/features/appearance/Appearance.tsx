@@ -5,9 +5,11 @@ import type { ReplyStreaming } from '@shared/view-models'
 import { Block, Row, Section } from '@/features/settings'
 import { useTeam } from '@/features/team'
 import { charsIn, customColumn, RAIL, setPinPrompt, setReduceMotion, setReplies, setSounds, setTeam, setTheme, setWidth, setWidthChars, setWidthShare, setZoom, useSettings, WIDTH_CHARS, WIDTH_SHARE, ZOOM, zoomBy } from '@/models/settings'
+import { defaultInterface, leaveDefaultInterface, restoreDefaultInterface } from '@/models/interface'
 import { platform } from '@/services/platform'
 import { Button, Collapse, Switch } from '@/ui'
 import { Range } from './Range'
+import { chooseMode, type ModeId, MODES, useMode } from './modes'
 import { MiniWindow, ReplyPicture, Tiles, WidthPicture } from './Tiles'
 import { Transparency } from './Transparency'
 
@@ -51,6 +53,7 @@ export function Appearance() {
         <Row label="Agent logos" anchor="agent-logos"><Switch label="Agent logos" checked={useSettings((s) => s.agentLogos)} onCheckedChange={(agentLogos) => useSettings.setState({ agentLogos })} /></Row>
       </Section>
       <Colours />
+      <WorkMode />
       <Section title="Conversation">
         <Width />
         <Block label="Reply streaming" anchor="replies">
@@ -73,6 +76,22 @@ export function Appearance() {
           </Row>
         )}
       </Section>
+      <Section>
+        <Row
+          label="Default interface"
+          anchor="default-interface"
+          hint={defaultInterface ? "Nexus doesn't use your colors, layout or background until you reopen it normally." : 'Use the Nexus colors, layout and background on this device. Your themes stay in your account.'}
+        >
+          {defaultInterface && (
+            <Button size="sm" variant="ghost" onClick={leaveDefaultInterface}>
+              Reopen normally
+            </Button>
+          )}
+          <Button size="sm" onClick={restoreDefaultInterface}>
+            Restore
+          </Button>
+        </Row>
+      </Section>
     </>
   )
 }
@@ -87,10 +106,31 @@ const Halves = () => (
   </>
 )
 
+const MODE_TILES = [
+  { value: 'none' as const, label: 'None', picture: <MiniWindow /> },
+  ...(Object.keys(MODES) as ModeId[]).map((value) => ({ value, label: MODES[value].label, picture: <MiniWindow /> })),
+]
+
+/** A layout and a background for a way of working. Hidden tools stay in the palette's search. */
+function WorkMode() {
+  const mode = useMode((s) => s.mode)
+  return (
+    <Section>
+      <Block
+        label="Work mode"
+        anchor="work-mode"
+        hint={mode ? MODES[mode].about : 'Fit the layout and background to a way of working. Your colors stay the same.'}
+      >
+        <Tiles low label="Work mode" value={mode ?? 'none'} onPick={chooseMode} options={MODE_TILES} />
+      </Block>
+    </Section>
+  )
+}
+
 function TextSize() {
   const zoom = useSettings((s) => s.zoom)
   return (
-    <Row label="Text size" anchor="text-size" hint={<span className="text-base text-foreground">Applies to replies and code.</span>}>
+    <Row label="Text size" anchor="text-size" hint="Changes the size of everything in the window.">
       {zoom !== 1 && (
         <Button size="sm" variant="ghost" onClick={() => setZoom(1)}>
           Reset

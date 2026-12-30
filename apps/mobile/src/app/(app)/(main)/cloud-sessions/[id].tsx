@@ -3,7 +3,7 @@ import { cloudEventsToOpened } from "@nexus/kit/cloud-session-helpers";
 import { pendingCodeApprovals } from "@nexus/kit/remote-control";
 import { syncedTimeline } from "@nexus/kit/synced-timeline";
 import { router, Stack, useLocalSearchParams, useNavigation } from "expo-router";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { FlatList, Keyboard, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useAuth, useCore, useStored } from "@/auth";
 import { CloudAttachButton, CloudAttachmentTray, useCloudAttachments } from "@/cloud-attachment-controls";
@@ -16,6 +16,7 @@ import { CloudSessionFileSection } from "@/cloud-session-file-section";
 import { CloudSessionHeader } from "@/cloud-session-header";
 import { CloudSessionMenu, CloudSessionMenuButton, type CloudSessionMenuStep, type EndAction } from "@/cloud-session-menu";
 import { cloudStartFiles } from "@/cloud-start-files";
+import { CloudStartNotice, useCloudStartFiles } from "@/cloud-start-notice";
 import { forgetCloudRow, useCloud } from "@/cloud-store";
 import { CloudTaskSheet } from "@/cloud-task-sheet";
 import { CloudWaitingCard } from "@/cloud-waiting-card";
@@ -57,8 +58,6 @@ import { useEarlierForSummary, useSessionOutput } from "@/use-session-output";
 import { useSwitchOrg } from "@/use-switch-org";
 
 const TABS: { id: SessionTab; label: string }[] = [{ id: "summary", label: "Summary" }, { id: "transcript", label: "Transcript" }];
-const noDelivery = () => undefined;
-const noSubscription = () => () => undefined;
 
 /**
  * A cloud session on the phone: its live transcript, the agent's requests above the composer, and the composer,
@@ -68,10 +67,11 @@ const noSubscription = () => () => undefined;
  *
  * When Gateway's session server serves the session, it opens on the served screen (`/session/[id]`), read and steered
  * as a computer's session is; this screen is then only for its files, changes and machine (`manage`). Otherwise (an
- * end-to-end organization, the server or Remote control off) this screen reads and steers it, as before.
+ * end-to-end organization, the server or Remote control off) this screen reads and steers it, as before. `attach` (from
+ * the served screen, which takes no files) opens the attachment sheet.
  */
 export default function CloudSession() {
-  const { id, thread, ask, manage } = useLocalSearchParams<{ id: string; thread?: string; ask?: string; manage?: string }>();
+  const { id, thread, ask, manage, attach } = useLocalSearchParams<{ id: string; thread?: string; ask?: string; manage?: string; attach?: string }>();
   const core = useCore();
   const kept = manage === "1";
   // A `cm_…` id names a machine: its session's id is known once the cloud list read it (`CloudTranscript`).
@@ -79,10 +79,10 @@ export default function CloudSession() {
   const [writing, setWriting] = useState<string>();
   const served = useOpenServed(kept || thread ? undefined : id, writing === screen || !!cloudStartFiles(core, id));
   if (served) return <Loading alone />;
-  return <CloudTranscript key={screen} id={id} thread={thread} ask={ask === "1"} kept={kept} onWriting={() => setWriting(screen)} />;
+  return <CloudTranscript key={screen} id={id} thread={thread} ask={ask === "1"} kept={kept} attach={attach === "1"} onWriting={() => setWriting(screen)} />;
 }
 
-function CloudTranscript({ id, thread, ask, kept, onWriting }: { id: string; thread?: string; ask: boolean; kept: boolean; onWriting: () => void }) {
+function CloudTranscript({ id, thread, ask, kept, attach, onWriting }: { id: string; thread?: string; ask: boolean; kept: boolean; attach: boolean; onWriting: () => void }) {
   const core = useCore();
   const { ui } = useAuth();
   const navigation = useNavigation();
@@ -110,10 +110,9 @@ function CloudTranscript({ id, thread, ask, kept, onWriting }: { id: string; thr
     return TRANSCRIPT_VIEWS.find(({ id }) => id === saved) ?? TRANSCRIPT_VIEWS[0];
   });
   const row = view.row;
-  const start = cloudStartFiles(core, row?.sessionId ?? id);
-  const snapshot = start?.snapshot ?? noDelivery;
-  const delivery = useSyncExternalStore(start?.subscribe ?? noSubscription, snapshot, snapshot);
-  const startPending = delivery?.kind === "waiting" || delivery?.kind === "sending";
+  const startFiles = useCloudStartFiles(core, row?.sessionId ?? id, hasFiles);
+  const startPending = startFiles.pending;
+  const [attaching, setAttaching] = useState(attach);
   const sleepDetail = row?.asleep ? cloudSleepDetail(row.sleptBecause) : null;
   const sendBlockedReason = sleepDetail?.blocksSend ? sleepDetail.text : undefined;
   const title = view.session?.title?.trim() || row?.title || "Cloud session";
@@ -261,18 +260,11 @@ function CloudTranscript({ id, thread, ask, kept, onWriting }: { id: string; thr
     });
   };
 
-  const startNote = delivery?.kind === "waiting" ? "Your files go in once the machine is up."
-    : delivery?.kind === "sending" ? "Sending your files…"
-    : delivery?.kind === "failed" ? delivery.message : undefined;
-  const startNotice = startNote ? <>
-    <Text style={[styles.note, { color: delivery?.kind === "failed" ? theme.danger : theme.muted }]}
-      accessibilityLiveRegion="polite">{startNote}</Text>
-    {delivery?.kind === "failed" ? <Row label="Retry sending files" disabled={!!busy} onPress={start?.retry} /> : null}
-  </> : null;
+  const startNotice = <CloudStartNotice files={startFiles} disabled={!!busy} onAttach={() => { haptic("tap"); Keyboard.dismiss(); setAttaching(true); }} />;
   if (!row) return <>
     <Stack.Screen options={{ title: "Cloud session" }} />
     {view.missing ? <NotHere /> : view.error ? <Blank title="Couldn’t open this session" body={view.error} action={{ label: "Retry", onPress: view.refresh }} /> : <Loading alone />}
-    {startNotice}
+    {startFiles.delivery ? startNotice : null}
   </>;
 
   const target = hostMachine ? { machineId: hostMachine.id, machineState: hostMachine.state, sessionId: row.sessionId } : null;
@@ -389,7 +381,7 @@ function CloudTranscript({ id, thread, ask, kept, onWriting }: { id: string; thr
           style={[composerControls.input, { color: theme.foreground }]} accessibilityLabel="Message this session" testID="cloud-session-draft" />
         <View style={composerControls.toolbar}>
           <View style={composerControls.choices}>
-            <CloudAttachButton attachments={attachments} disabled={busy === "send"} />
+            <CloudAttachButton attachments={attachments} disabled={busy === "send"} shown={attaching} onShown={setAttaching} />
           </View>
           <ComposerSend theme={theme} onPress={stopping ? () => stop(false) : () => void send()} stopping={stopping}
             disabled={!!busy || (!stopping && (!!sendBlockedReason || !hasDraft || attachments.preparing || startPending))} loading={busy === "send" || busy === "stop"}

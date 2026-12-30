@@ -1,7 +1,6 @@
 //! What Nexus knows for a native shell: `GET /agent/memory`'s body read strictly, as the kit's `memoryViewOf`;
 //! the notes as Markdown files by kind, as Nexus UI's `lib/agent-memory-files.ts`; and the export, a ZIP of those files
-//! and `memory.json`, as its `lib/agent-memory-export.ts`. Nexus GPUI draws it
-//! (`desktop-gpui/src/pages/agent/memory.rs`).
+//! and `memory.json`, as its `lib/agent-memory-export.ts`.
 
 use serde_json::{Map, Value, json};
 

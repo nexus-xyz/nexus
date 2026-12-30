@@ -187,14 +187,16 @@ fn every_agents_mode_settings() {
         }
         #[cfg(feature = "muse")]
         for (mode, profile) in [
-            (M::Default, None),
-            (M::Plan, Some(":read-only")),
-            (M::AcceptEdits, Some(":ask-me")),
-            (M::Auto, Some(":auto-review")),
-            (M::BypassPermissions, Some(":unrestricted")),
+            (M::Default, ":ask-me"),
+            (M::Plan, ":read-only"),
+            (M::AcceptEdits, ":ask-me"),
+            (M::Auto, ":auto-review"),
+            (M::BypassPermissions, ":unrestricted"),
         ] {
-            let expected = profile.map_or_else(|| settings(&[]), |profile| settings(&[("permissionProfile", profile)]));
-            assert_eq!(harness(SessionAgent::Muse).mode_settings(mode, &run), expected);
+            assert_eq!(
+                harness(SessionAgent::Muse).mode_settings(mode, &run),
+                settings(&[("permissionProfile", profile)])
+            );
         }
         #[cfg(feature = "copilot")]
         for (mode, native, allow) in [
@@ -295,7 +297,10 @@ fn every_agent_has_a_supported_default_mode() {
             #[cfg(feature = "vibe")]
             SessionAgent::Vibe => &[M::Default, M::AcceptEdits, M::Auto, M::BypassPermissions],
             #[cfg(feature = "muse")]
-            SessionAgent::Muse => &[M::Plan, M::AcceptEdits, M::Auto, M::BypassPermissions],
+            SessionAgent::Muse => {
+                assert_eq!(harness.default_mode(), PermissionMode::Default);
+                &[M::Default, M::AcceptEdits, M::Plan, M::Auto, M::BypassPermissions]
+            }
             _ => &EVERY_MODE,
         };
         assert_eq!(harness.offered_modes(), expected, "{agent:?}");

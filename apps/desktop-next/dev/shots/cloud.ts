@@ -53,8 +53,51 @@ async function notesGo(page: Page) {
   return sent
 }
 
+function machinePanel(state: 'failed' | 'gone' | 'error' | 'retry') {
+  return {
+    path: '/session/cs_deploy',
+    refused: '500',
+    run: async (page: Page) => {
+      let down = state === 'error' || state === 'retry'
+      await page.route('**/v1/cloud/machines', (route) => {
+        if (down) return route.fulfill({ status: 500, json: { error: { message: 'Try later.' } } })
+        if (state === 'retry') return route.continue()
+        return route.fulfill({ json: { machines: [{ id: 'cm_cs_deploy', sessionId: 'cs_deploy', state }] } })
+      })
+      await page.reload()
+      await page.getByRole('button', { name: 'Cloud', exact: true }).click()
+      const panel = page.getByRole('dialog')
+      if (!down) {
+        await panel.getByText(state === 'gone' ? /machine was deleted/ : /machine stopped working/).waitFor()
+        assert.equal(await panel.getByText(/once it's running/).count(), 0)
+        return
+      }
+      await panel.getByText("Couldn't load the machine.").waitFor()
+      const retry = panel.getByRole('button', { name: 'Try again' })
+      await retry.waitFor()
+      if (state === 'retry') {
+        down = false
+        await retry.click()
+        await panel.getByRole('button', { name: 'View desktop' }).waitFor()
+      }
+    },
+  }
+}
+
 export default {
-  'start-notes': { world: 'notes-to-cloud', path: '/?project=pr_docs', run: notesGo },
+  'panel-failed': machinePanel('failed'),
+  'panel-gone': machinePanel('gone'),
+  'panel-error': machinePanel('error'),
+  'panel-retry': machinePanel('retry'),
+  'start-notes': {
+    world: 'notes-to-cloud',
+    path: '/?project=pr_docs',
+    run: async (page) => {
+      await notesGo(page)
+      const hint = page.getByText(/plan at no extra cost/)
+      assert.ok(await hint.evaluate((el) => el.scrollWidth <= el.clientWidth), 'the plan hint is clipped')
+    },
+  },
   // They go once, only the ones that agents share for this project, and none stays in what the app keeps of the start.
   'start-notes-sent': {
     world: 'notes-to-cloud',
@@ -160,6 +203,8 @@ export default {
       await meanwhile(page, 'Keep the old anchors working')
       await page.locator('[data-view]:not([inert]) [data-begins]').getByRole('button', { name: 'Stop' }).click()
       await page.getByText('Deleting the machine first').waitFor()
+      assert.equal(await page.getByText('Sent in this order once the agent has started').count(), 0)
+      await page.getByText('These messages go back to New session').waitFor()
     },
   },
   'start-elsewhere': {
@@ -171,6 +216,9 @@ export default {
       await page.reload()
       await page.getByText('Its message is on the device it was sent from').waitFor()
       await page.locator('[data-view]:not([inert]) [data-begins]').getByText('no machine is free right now').waitFor()
+      const view = page.locator('[data-view]:not([inert])')
+      await view.getByText("This session didn't start.", { exact: true }).waitFor()
+      await view.getByRole('button', { name: 'New session', exact: true }).waitFor()
     },
   },
   'start-stop-unsure': {

@@ -1,7 +1,7 @@
 //! Session sync on this computer: the workbench's `GatewayBackend` for the person signed in now, with this
 //! computer's device key from the keychain ([`crate::device_key`]). It is on by default. These gates
 //! remain: the managed `AllowLocalCache`, a sign-in, the device key, device trust, the confirmed approver, the
-//! organization's `sessionContent` and the per-computer Phone control switch. Nexus GPUI uses it from its
+//! organization's `sessionContent` and the per-computer Phone control switch. The desktop app uses it from its
 //! workbench host's `session_sync`, and runs it only while it owns the Code sessions store.
 //!
 //! The backend is built for one sign-in and never changes: a new sign-in, Gateway or organization drops it at once and

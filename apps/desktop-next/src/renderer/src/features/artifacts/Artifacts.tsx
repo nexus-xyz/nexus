@@ -1,10 +1,10 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { ChevronDown, ChevronLeft, ChevronRight, LibraryBig } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { Actions, canRemix, CommentsButton, exported, PageView, Remix, ShareDialog, SharedSession, type Units, useLibrary, usePage, usePointing, useThreads, Waiting } from '@/features/library'
+import { Actions, canRemix, CommentsButton, EditButton, exported, mayEdit, PageEdit, PageView, Remix, ShareDialog, SharedSession, type Units, useLibrary, usePage, usePointing, useThreads, Waiting } from '@/features/library'
 import { setMaximized, usePane } from '@/models/pane'
 import { useLive, useWhole } from '@/models/sessions'
-import { pageKey, showArtifacts, showVersion, useArtifact } from '@/models/workbench/artifacts'
+import { editArtifact, pageKey, showArtifacts, showVersion, useArtifact } from '@/models/workbench/artifacts'
 import { pauseFollowing } from '@/models/workbench/follow'
 import { Button, Icon, IconButton, Menu, MenuCheckItem, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from '@/ui'
 import type { LibraryRow } from '@shared/rest/library'
@@ -54,7 +54,7 @@ function Opened({ session, open, made, reading }: { session: string; open: strin
   const [pointing, setPointing] = usePointing(!!about && !comments.none, () => setAsides(true))
   const [share, setShare] = useState(false)
   const [units, setUnits] = useState<Units>()
-  const { version = 0 } = useArtifact(session)
+  const { version = 0, editing } = useArtifact(session)
 
   const title = page.data?.title || listed?.title || mine?.title || 'Nexus page'
   const latest = page.data?.version ?? listed?.version ?? 0
@@ -62,6 +62,9 @@ function Opened({ session, open, made, reading }: { session: string; open: strin
   const shown = version || latest
   // A page that no list has yet acts as one of the person's own: Gateway still decides.
   const row: LibraryRow | undefined = listed ?? (id ? { key: open, id, own, page: true, pageId: id, title, format: page.data?.format ?? 'html', version: latest, by: '', mine: own, outside: false, revoked: false, audience: '', reach: 'you', link: '', viewerUrl: '', updatedAt: '' } : undefined)
+  // Not before its format is known: a whiteboard is no text.
+  const edits = !!about && !!row && !!(listed || page.data) && mayEdit({ ...row, own })
+  if (edits && editing) return <PageEdit page={about} title={title} format={row.format} onDone={() => editArtifact(session, false)} />
   const now = { version: shown, units, close: () => showArtifacts(session), onVersion: (to: number) => showVersion(session, to || undefined) }
   const older = step(shown, latest, -1)
   const newer = step(shown, latest, 1)
@@ -103,6 +106,7 @@ function Opened({ session, open, made, reading }: { session: string; open: strin
           )}
           {!comments.none && <CommentsButton threads={comments.threads} open={asides} onOpen={(on) => (setAsides(on), on || setPointing(false))} />}
           {row && <Actions row={row} open={now} />}
+          {edits && <EditButton onEdit={() => editArtifact(session, true)} />}
           {own && (
             <Button size="sm" onClick={() => setShare(true)}>
               Share

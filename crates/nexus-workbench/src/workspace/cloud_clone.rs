@@ -51,13 +51,14 @@ pub(super) struct Place {
 
 /// One repository to clone: `owner/name`, and its folder's name in the project's folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Repository {
-    source: String,
-    folder: String,
+pub(super) struct Repository {
+    pub(super) source: String,
+    pub(super) folder: String,
 }
 
-/// Each repository's folder: its name. Two owners' repositories with the same name have the owner in front.
-fn repositories(sources: &[String]) -> Result<Vec<Repository>, String> {
+/// Each repository's folder: its name. Two owners' repositories with the same name have the owner in front. A cloud
+/// machine names a project's repositories' folders the same way.
+pub(super) fn repositories(sources: &[String]) -> Result<Vec<Repository>, String> {
     let mut named = Vec::new();
     for source in sources {
         let Ok(clone::Source::GitHub { owner, repo }) = clone::parse(source) else {
@@ -96,7 +97,7 @@ fn folder_name(name: &str) -> String {
 
 /// Whether `folder` is a whole clone of GitHub's `source`. Its own config says so: git itself would also find a
 /// repository around the folder.
-fn is_clone_of(folder: &Path, source: &str) -> bool {
+pub(super) fn is_clone_of(folder: &Path, source: &str) -> bool {
     let config = std::fs::read_to_string(folder.join(".git/config")).unwrap_or_default();
     let mut lines = config.lines().map(str::trim);
     let origin = lines

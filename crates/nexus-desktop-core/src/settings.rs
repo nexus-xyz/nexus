@@ -22,7 +22,7 @@ pub use nexus_client_core::DEFAULT_GATEWAY;
 /// hand; changeable in the panel's settings, and turned off by `GlobalShortcutEnabled`.
 pub const DEFAULT_SHORTCUT: &str = "Alt+Space";
 /// The shortcut that starts and stops a screen recording for an agent: ⌥⇧S, as Scrawl's (the tool this follows), one
-/// hand on the left. macOS only (crates/nexus-desktop-record).
+/// hand on the left. macOS only.
 pub const DEFAULT_RECORD_SHORTCUT: &str = "Alt+Shift+S";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -38,7 +38,7 @@ pub struct Settings {
     pub kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shortcut: Option<String>,
-    /// The shortcut that starts and stops a screen recording for an agent (macOS; default ⌥⇧S, crates/nexus-desktop-record).
+    /// The shortcut that starts and stops a screen recording for an agent (macOS; default ⌥⇧S).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record_shortcut: Option<String>,
     /// Nexus UI's base URL for links, when it is not `/app` on the Gateway (local development).
@@ -160,7 +160,7 @@ pub struct Settings {
     /// macOS and Linux; default false. Takes effect when the app starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_agents_running: Option<bool>,
-    /// Keep this computer awake during agent work in GPUI. Default true.
+    /// Keep this computer awake during agent work in the desktop app. Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_awake: Option<bool>,
     /// Settings › Keep awake's other choices ([`crate::keep_awake::KeepAwake`]): which activities hold the computer,
@@ -194,11 +194,11 @@ pub struct Settings {
     /// The panel's size as the person last left it (width, height in points; `panel::size`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub panel_size: Option<[f64; 2]>,
-    /// The Mac chat bar (GPUI app, macOS): the panel's shortcut opens the small bar over any app instead of the panel.
+    /// The Mac chat bar: the panel's shortcut opens the small bar over any app instead of the panel.
     /// On unless the person turned it off (Settings › App, `opens_chat_bar`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_bar: Option<bool>,
-    /// "Spoken progress notes" (GPUI app, Settings › App): in a voice call on a Code session, Nexus says a short note
+    /// "Spoken progress notes": in a voice call on a Code session, Nexus says a short note
     /// when the agent reaches a milestone. Off unless the person turned it on (`speaks_progress_notes`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice_progress_notes: Option<bool>,
@@ -246,11 +246,11 @@ pub struct Settings {
     /// `org` and `kind`). Settings lists them to switch back without signing in again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gateways: Vec<KnownGateway>,
-    /// Code sessions whose agent is sent its pull request's failed checks and requested changes on its own
-    /// (src/pr_watch.rs), by session id.
+    /// Code sessions whose agent is sent its pull request's failed checks and requested changes on its own, by
+    /// session id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pull_request_wakes: BTreeMap<String, AutoWake>,
-    /// The agent API's base URL for the agent pane (nexus-desktop-models' agent.rs); `NEXUS_AGENTS_API_URL` wins.
+    /// The agent API's base URL for the agent pane; `NEXUS_AGENTS_API_URL` wins.
     /// None: the pane says the agent is not available here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agents_api_url: Option<String>,
@@ -270,7 +270,7 @@ pub struct Settings {
         deserialize_with = "lenient_pr_footer"
     )]
     pub pr_footer: Option<PrFooterMode>,
-    /// The interface's language as a locale code (`es`, `pt-BR`; Settings › Appearance, the GPUI app's `i18n.rs`).
+    /// The interface's language as a locale code (`es`, `pt-BR`; Settings › Appearance).
     /// None: the computer's language when the app has it, else English.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
@@ -828,7 +828,7 @@ pub struct CloudAccountSetting {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github_saved_at: Option<i64>,
     /// The Nexus sign-in the secrets above belong to, as a one-way tag of its Gateway and token. Another sign-in, or
-    /// none, gets neither secret. Nexus GPUI keeps the tag it finds. None: saved before any tag.
+    /// none, gets neither secret. The desktop app keeps the tag it finds. None: saved before any tag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
 }

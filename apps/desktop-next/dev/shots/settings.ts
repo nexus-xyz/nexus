@@ -223,7 +223,7 @@ export default {
       const wide = await bars.evaluateAll((all) => all.filter((one) => one.parentElement!.scrollWidth > one.parentElement!.clientWidth).length)
       if (wide) throw new Error(`${wide} lines are wider than their place`)
       const says = await bars.nth(4).getAttribute('aria-valuetext')
-      if (!says?.startsWith('6% left, resets ')) throw new Error(`A screen reader hears "${says}"`)
+      if (!says?.startsWith('94% used, resets ')) throw new Error(`A screen reader hears "${says}"`)
     },
   },
   'agents-default': {
@@ -894,6 +894,9 @@ export default {
       await page.getByText("We don't know if your $999 purchase").waitFor()
     },
   },
+  /** The whole page at once: the balance panel, pay as you go beside the cards, the receipts. */
+  'billing-overview': at('billing', 'Receipts', { size: [1280, 1700] }),
+  'billing-overview-narrow': at('billing', 'Receipts', { size: [760, 2100] }),
   /** The page of a server that takes no payments. */
   'billing-off': { ...at('billing', "Billing isn't on yet"), world: 'billing-off', refused: '503' },
   /** What pay as you go costs is said before it is on. */

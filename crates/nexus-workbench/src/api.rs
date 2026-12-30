@@ -1170,11 +1170,12 @@ impl Api {
                 #[serde(rename_all = "camelCase", deny_unknown_fields)]
                 struct Answer {
                     accept: bool,
-                    #[serde(default)]
-                    signed_in_at: Option<i64>,
+                    /// Older apps send their last sign-in: accepted and ignored.
+                    #[serde(default, rename = "signedInAt")]
+                    _signed_in_at: Option<serde::de::IgnoredAny>,
                 }
                 let answer: Answer = args_of(name, args)?;
-                json(self.answer_remote_control(answer.accept, answer.signed_in_at).await)
+                json(self.answer_remote_control(answer.accept).await)
             }
             "wb_controller_answer" => {
                 #[derive(Deserialize)]
@@ -1215,7 +1216,7 @@ impl Api {
                 }
             }
             // The sessions with their live fields, and nothing else: no agent check and no Gateway call, so a window
-            // may read it on each reconnect (GPUI's `live_fields.rs`).
+            // may read it on each reconnect.
             "wb_threads" => json(
                 blocking({
                     let wb = self.wb.clone();
@@ -2234,6 +2235,8 @@ impl Api {
         let Some(start) = start else {
             // Ready already (a wake, a restart): the repository is there, so its `.agents/resume` runs.
             self.resume_cloud();
+            let (setup, path) = (self.setup.clone(), self.machine.tool_path());
+            nexus_task::spawn_blocking(move || setup.resume_history(&path));
             return;
         };
         let api = self.clone();
@@ -3674,13 +3677,9 @@ impl Api {
     }
 
     /// The person's answer to "Enable Remote control on this computer?" ([`crate::device_link::consent`]).
-    pub async fn answer_remote_control(
-        &self,
-        accept: bool,
-        signed_in_at: Option<i64>,
-    ) -> Result<crate::session_sync::control::Settings> {
+    pub async fn answer_remote_control(&self, accept: bool) -> Result<crate::session_sync::control::Settings> {
         let wb = self.wb.clone();
-        blocking(move || wb.answer_remote_control(accept, signed_in_at)).await
+        blocking(move || wb.answer_remote_control(accept)).await
     }
 
     /// The person's answer about a device that controls, or asks to control, this computer

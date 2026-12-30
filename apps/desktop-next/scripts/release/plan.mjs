@@ -1,4 +1,5 @@
 // Which commit is released, and as which version. It builds nothing. `gh` answers, with the token of the run.
+//   --candidate    start the daily jobs for this dispatch while the push checks run. Never plan a release.
 //   ASKED_SHA      what the person typed, or empty
 //   DRY_RUN        `true`: nothing is published, so any commit of main will do
 //   CHANNEL        beta or stable
@@ -42,6 +43,22 @@ const onMain = (sha) => {
   }
 }
 
+// A dispatch runs at the tip of the branch, not at an arbitrary commit from an input.
+// The release still needs both successful runs, including the named jobs, on exactly this commit.
+function candidate() {
+  const sha = process.env.GITHUB_SHA
+  if (ref !== 'refs/heads/main' || !/^[0-9a-f]{40}$/.test(sha) || (ASKED_SHA !== 'main' && ASKED_SHA !== sha)) {
+    throw new Error(`The candidate must match the tip of main at dispatch. This run is for ${ref} at ${sha}.`)
+  }
+  // Look for active runs first. A push can finish while we look up the successful jobs.
+  const running = api(`actions/workflows/desktop-next.yml/runs?head_sha=${sha}&branch=main&event=push&per_page=10`, '[.workflow_runs[] | select(.status == "queued" or .status == "in_progress" or .status == "pending")] | length')
+  const not = missing(sha)
+  if (!running && not.includes('desktop-next.yml')) throw new Error(`${sha} has no running or green desktop-next push checks on main.`)
+  const go = not.includes('desktop-next-daily.yml')
+  say('GITHUB_OUTPUT', `go=${go ? 'yes' : 'no'}`)
+  say('GITHUB_STEP_SUMMARY', `Candidate ${sha}. ${go ? 'Starting the long checks.' : 'The long checks already passed.'} Use this exact commit for the release after both workflows pass.`)
+}
+
 function plan() {
   if (ref !== 'refs/heads/main') throw new Error(`A release runs from main, not from ${ref}.`)
   if (!['beta', 'stable'].includes(CHANNEL) || !['beside', 'installed'].includes(PLACE)) throw new Error('For which channel and place?')
@@ -61,10 +78,10 @@ function plan() {
     onMain(sha)
     if (!canRelease(sha)) throw new Error(`${sha} is from before releases: it has no way to sign one.`)
     const not = dry ? [] : missing(sha)
-    if (not.length) throw new Error(`${sha} has no green run of ${not.join(' and ')} on main. Run desktop-next-daily by hand on main, or leave the commit empty for the newest one that has both.`)
+    if (not.length) throw new Error(`${sha} has no green run of ${not.join(' and ')} on main. If it is still the tip of main, run desktop-next-daily with candidate=${sha}. Otherwise leave the commit empty for the newest one that has both.`)
   } else {
     sha = git('rev-list', '--first-parent', '-n', '60', 'origin/main').split('\n').find((one) => canRelease(one) && (dry || !missing(one).length))
-    if (!sha) throw new Error('None of the last 60 commits on main has green checks and green long checks. Run desktop-next-daily by hand on main.')
+    if (!sha) throw new Error('None of the last 60 commits on main has green checks and green long checks. Run desktop-next-daily with candidate=main when the push checks start on main.')
   }
   // The engine that this app was made for and is tested with.
   const [engine] = /[0-9a-f]{40}/.exec(git('show', `${sha}:./src/shared/nexus-kit/README.md`)) ?? []
@@ -77,7 +94,8 @@ function plan() {
   say('GITHUB_STEP_SUMMARY', `${dry ? `Dry run of ${version} (${PLACE}). Nothing is published.` : `Release ${version} (${PLACE}).`}\n\nCommit ${sha}: ${git('log', '-1', '--format=%s', sha)}`)
 }
 try {
-  plan()
+  if (process.argv[2] === '--candidate') candidate()
+  else plan()
 } catch (error) {
   console.log(`::error::${error.message} Nothing was built or published.`)
   process.exit(1)

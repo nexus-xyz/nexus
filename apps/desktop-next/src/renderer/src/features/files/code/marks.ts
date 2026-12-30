@@ -2,7 +2,7 @@ import { type Extension, RangeSet, RangeSetBuilder, StateEffect, StateField, typ
 import { gutter, GutterMarker, type ViewUpdate, ViewPlugin } from '@codemirror/view'
 import { differing } from '../lines'
 
-// What changed against the last commit, beside the line numbers (GPUI file_view/git.rs).
+// What changed against the last commit, beside the line numbers.
 
 export type Mark = 'added' | 'modified' | 'deleted'
 

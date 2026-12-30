@@ -1,6 +1,6 @@
 //! The Nexus API's portable client core: what every client of Nexus Gateway shares, whatever sends its requests.
-//! Nexus Desktop and the `nexus` CLI use it through `nexus-client` (reqwest on tokio); the browser app (`apps/web`)
-//! uses it directly, over the browser's `fetch`. It builds for every target, `wasm32-unknown-unknown` included.
+//! Nexus Desktop and the `nexus` CLI use it through `nexus-client` (reqwest on tokio).
+//! It builds for every target, `wasm32-unknown-unknown` included.
 //!
 //! - [`url`]: paths and query strings encoded as the browser encodes them.
 //! - [`account`]: who is signed in, and in which organization.

@@ -56,7 +56,7 @@ const Box = ({ label, children }: { label: string; children: React.ReactNode }) 
   </section>
 )
 
-function ByCode({ machine, agent, plan }: { machine: string; agent: string; plan: string }) {
+export function ByCode({ machine, agent, plan }: { machine: string; agent: string; plan: string }) {
   const { status, old } = useMachineAgent(machine, agent)
   const signIn = status?.signIn
   const inside = status?.accounts?.some(({ state }) => state === 'signedIn')
@@ -73,7 +73,7 @@ function ByCode({ machine, agent, plan }: { machine: string; agent: string; plan
   if (old)
     return (
       <Box label={plan}>
-        <Line words={`${OLDER} Start a new session on your organization's key.`} alert />
+        <Line words={`${OLDER} Update Nexus to sign in on this machine.`} alert />
       </Box>
     )
   if (!status) return null

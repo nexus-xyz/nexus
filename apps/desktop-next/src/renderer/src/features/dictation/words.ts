@@ -1,5 +1,4 @@
-// Where the words go: at the caret, with a space where one is needed, and never over what the person typed since. A port
-// of `compose` of crates/nexus-desktop-services/src/dictation.rs, and of what the GPUI app keeps for it.
+// Where the words go: at the caret, with a space where one is needed, and never over what the person typed since.
 
 /** `words` between `before` and `after`. `caret`: right after the words. */
 export function compose(before: string, words: string, after: string): { text: string; caret: number } {

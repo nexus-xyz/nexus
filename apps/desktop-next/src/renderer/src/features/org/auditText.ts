@@ -1,4 +1,4 @@
-// The audit log's words (crates/nexus-desktop-pages/src/audit.rs).
+// The audit log's words.
 
 import type { AuditEvent } from '@shared/rest/audit'
 

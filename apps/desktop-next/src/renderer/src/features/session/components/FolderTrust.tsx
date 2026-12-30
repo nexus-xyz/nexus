@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Shield, ShieldCheck, X } from 'lucide-react'
+import { Shield, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { asksOf } from '@shared/view-models/attention'
 import { agentName } from '@/lib/format'
@@ -8,7 +8,7 @@ import { notify } from '@/models/notices'
 import { loadPart, part } from '@/models/registry'
 import { useSessionRow } from '@/models/sessions'
 import { call, platform } from '@/services/platform'
-import { Button, Icon, IconButton, Pill, Popover, PopoverContent, PopoverTrigger } from '@/ui'
+import { Button, Icon, IconButton, Pill, Pills, Popover, PopoverContent, PopoverTrigger } from '@/ui'
 
 const Question = part(() => import('./TrustQuestion').then((m) => m.TrustQuestion))
 
@@ -33,27 +33,24 @@ export function useFolderTrust(project: string, agent: string, told: (words: str
   return { name, turnsOn, error, answer }
 }
 
-/**
- * Asks once whether a folder's own agent settings may load. They can run commands, so nothing but a fresh press on
- * "Trust project" says yes, and there is no shortcut for it: until then the folder's settings stay off. This is the card
- * of New session, before anything runs; a session asks over its message box.
- */
-export function FolderQuestion({ project, agent }: { project: string; agent: string }) {
-  const [said, setSaid] = useState<string>()
-  const { name, turnsOn, error, answer } = useFolderTrust(project, agent, setSaid)
-  if (said)
-    return (
-      <p role="status" className="animate-arrive flex items-center gap-2 px-1 text-sm text-muted-foreground">
-        <Icon icon={said.startsWith('Trusted') ? ShieldCheck : Shield} size={14} />
-        {said}
-      </p>
-    )
-  if (!turnsOn) return null
-  return <Question key={`${project}:${turnsOn}`} name={name} turnsOn={turnsOn} error={error} onAnswer={answer} className="animate-arrive rounded-lg bg-card p-3 ring-1 ring-ring-panel" />
-}
-
 /** The projects whose question the person put aside. Nothing was answered: the folder's settings stay off. */
 const useAside = kept<true>('trust-aside')
+
+/**
+ * Asks whether a folder's own agent settings may load. They can run commands, so nothing but a fresh press on "Trust
+ * project" says yes, and there is no shortcut for it: until then the folder's settings stay off. New session asks in one
+ * slim line under its message box, before anything runs, and says what is off. Put aside, it asks no more there: the
+ * shield in a session's bar and the project's menu still do.
+ */
+export function FolderQuestion({ project, agent }: { project: string; agent: string }) {
+  const put = useAside((all) => !!all[project])
+  if (put) return null
+  return (
+    <Pills>
+      <Ask key={project} project={project} agent={agent} look="new" />
+    </Pills>
+  )
+}
 
 /**
  * A session in a folder of this computer asks in one slim line over the message box. Put aside, or answered later, it is
@@ -70,10 +67,10 @@ function Asked({ session, aside }: { session: string; aside: boolean }) {
   // One question at a time: what the agent waits on now comes first, and this one after it.
   if (row && asksOf(row) > 0) return null
   if (row?.where.kind !== 'local' || row.kind === 'chat' || !row.project || !row.agent || row.customAgent || put !== aside) return null
-  return <Ask key={row.project} project={row.project} agent={row.agent} aside={aside} />
+  return <Ask key={row.project} project={row.project} agent={row.agent} look={aside ? 'shield' : 'line'} />
 }
 
-function Ask({ project, agent, aside }: { project: string; agent: string; aside: boolean }) {
+function Ask({ project, agent, look }: { project: string; agent: string; look: 'new' | 'line' | 'shield' }) {
   const { name, turnsOn, error, answer } = useFolderTrust(project, agent, (words) => notify(words))
   const [open, setOpen] = useState(false)
   // It opens with the question in it, never empty: what it needs comes with the line, and a press before that waits.
@@ -82,11 +79,11 @@ function Ask({ project, agent, aside }: { project: string; agent: string; aside:
   const change = (next: boolean) => (next ? void loadPart(Question).catch(() => {}).then(() => setOpen(true)) : setOpen(false))
   if (!turnsOn) return null
   const question = (
-    <PopoverContent align="end" side={aside ? 'bottom' : 'top'} className="w-80">
+    <PopoverContent align="end" side={look === 'line' ? 'top' : 'bottom'} className="w-80">
       <Question key={turnsOn} name={name} turnsOn={turnsOn} error={error} onAnswer={answer} />
     </PopoverContent>
   )
-  if (aside)
+  if (look === 'shield')
     return (
       <div className="animate-fade">
         <Popover open={open} onOpenChange={change}>
@@ -100,11 +97,13 @@ function Ask({ project, agent, aside }: { project: string; agent: string; aside:
   return (
     <Pill>
       <Icon icon={Shield} size={14} className="shrink-0 text-icon" />
-      <span className="min-w-0 truncate">Project settings are off</span>
+      <span className="min-w-0 truncate" title={look === 'new' ? turnsOn : undefined}>
+        {look === 'new' ? `Off in this project: ${turnsOn}` : 'Project settings are off'}
+      </span>
       <Popover open={open} onOpenChange={change}>
         <PopoverTrigger asChild>
           <Button size="sm" variant="ghost">
-            Trust this folder?
+            {look === 'new' ? 'Review' : 'Trust this folder?'}
           </Button>
         </PopoverTrigger>
         {question}

@@ -4,6 +4,7 @@ import { startFake } from './fake/server'
 import { buildPage } from './page'
 import { hashOf, inSession } from './hash'
 import { typedTests } from './typed'
+import { editingTests } from './editing'
 
 // `npm run faults`: what must hold when something breaks. The real page on the fake, with one named call delayed, lost
 // or refused, the connection dropped, two windows on one storage, another person, or one server away.
@@ -177,9 +178,7 @@ async function attach(page: Page, name: string) {
 const tests: Record<string, (stage: Stage) => Promise<void>> = {
   async 'older cloud machine: a side chat is said plainly, the words stay, and another session has one'({ wire, open }) {
     const page = await open('/session/cs_old')
-    const website = page.getByRole('button', { name: 'Open on the website' })
     await say(page, '/side why this way?')
-    await website.waitFor()
     await page.getByText("This cloud machine can't do that yet.", { exact: true }).waitFor()
     await holds(page, '/side why this way?')
     is('forks offered after the refusal', await page.getByRole('button', { name: 'Fork from here' }).count(), 0)
@@ -1498,7 +1497,7 @@ Object.assign(tests, {
   },
 } satisfies typeof tests)
 
-Object.assign(tests, typedTests({ box, go }))
+Object.assign(tests, typedTests({ box, go }), editingTests({ go }))
 
 const asked = process.argv.slice(2).join(' ')
 const jobs = Object.entries(tests).filter(([name]) => name.includes(asked))

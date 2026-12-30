@@ -1,12 +1,13 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import { ArrowUp, Copy, Square, X } from 'lucide-react'
 import type { BoardInfo, BoardMessage } from '@shared/rest/board'
+import { samePerson } from '@/models/scope'
 import { notify } from '@/models/notices'
 import { Button, Icon, IconButton, Spinner, Splitter, Textarea } from '@/ui'
 import { Markdown } from '@/ui/Markdown'
 import { useThread, rootsOf, useThreads } from '../board'
 import { ask, change, EMPTY, MAX_QUESTION, stop, useTalks, wire } from '../private'
-import { destination, setDraft, useDrafts } from '../send'
+import { destination, setDraft, useDrafts, useMentions } from '../send'
 import { THREAD, useThreadWidth } from '../width'
 
 const SUGGESTIONS = [
@@ -23,19 +24,39 @@ export function PrivateAsk({ info, channel, thread, close }: { info: BoardInfo; 
   const [width, setWidth] = useThreadWidth()
   const box = useRef<HTMLTextAreaElement>(null)
   useEffect(() => box.current?.focus(), [at])
+  const log = useRef<HTMLDivElement>(null)
+  const follow = useRef(true)
+  useLayoutEffect(() => {
+    const box = log.current
+    if (box && follow.current) box.scrollTop = box.scrollHeight
+  }, [talk.turns, talk.busy])
   const messages: BoardMessage[] = thread ? (replies ? [replies.message, ...replies.replies] : []) : (roots ?? []).map((one) => one.message)
   const person = (actor: string) => info.people.find((one) => one.actor === actor)
   const loading = thread ? !replies : !roots
   const long = [...talk.draft].length > MAX_QUESTION
   const send = () => {
     if (loading || !talk.draft.trim() || long) return
+    follow.current = true
     const question = talk.draft.trim()
     const message = wire(question, messages, (one) => one.author?.name || person(one.actor)?.name || 'Workspace member', (actor) => person(actor)?.handle)
     void ask(at, question, message)
   }
-  const insert = (answer: string) => {
-    const draft = useDrafts.getState()[at] ?? ''
-    setDraft(at, draft ? `${draft}\n\n${answer}` : answer)
+  const draft = useDrafts((drafts) => drafts[at] ?? '')
+  const insert = (answer: string, replace = false) => {
+    const mentions = useMentions.getState()[at] ?? []
+    const previous = useDrafts.getState()[at] ?? ''
+    if (replace && draft !== previous) return notify('Your draft changed. Review it before replacing it.')
+    const next = previous && !replace ? `${previous}\n\n${answer}` : answer
+    if (next.length > 10_000) return notify('This would exceed the 10,000 character limit.')
+    const current = samePerson()
+    setDraft(at, next, undefined, replace ? [] : mentions)
+    notify(replace ? 'Draft replaced' : 'Added to draft', {
+      action: { label: 'Undo', run: () => {
+        if (!current()) return
+        if (useDrafts.getState()[at] !== next) return notify('Your draft has changed since then.')
+        setDraft(at, previous, undefined, mentions)
+      } },
+    })
     close()
     const label = thread ? 'textarea[aria-label="Reply"]' : 'textarea[aria-label^="Message "]'
     requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(label)?.focus())
@@ -49,7 +70,15 @@ export function PrivateAsk({ info, channel, thread, close }: { info: BoardInfo; 
         </h2>
         <IconButton icon={X} label="Close Nexus" size="sm" onClick={close} />
       </div>
-      <div role="log" aria-label="Private answers" className="scroll-y flex min-h-0 flex-1 flex-col gap-4 px-4 py-3">
+      <div
+        ref={log}
+        onScroll={({ currentTarget: box }) => {
+          follow.current = box.scrollHeight - box.scrollTop - box.clientHeight < 2
+        }}
+        role="log"
+        aria-label="Private answers"
+        className="scroll-y flex min-h-0 flex-1 flex-col gap-4 px-4 py-3"
+      >
         {talk.turns.length === 0 && (
           <div className="flex flex-col items-start gap-1.5">
             <p className="text-sm text-muted-foreground">Ask about the recent messages here.</p>
@@ -74,6 +103,7 @@ export function PrivateAsk({ info, channel, thread, close }: { info: BoardInfo; 
                   <Button size="sm" variant="primary" onClick={() => insert(turn.answer!)}>
                     Add to message box
                   </Button>
+                  {draft && <Button size="sm" onClick={() => insert(turn.answer!, true)}>Replace draft</Button>}
                   <Button size="sm" variant="ghost" icon={Copy} onClick={() => void navigator.clipboard.writeText(turn.answer!).then(() => notify('Copied'))}>
                     Copy
                   </Button>

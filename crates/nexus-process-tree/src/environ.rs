@@ -71,17 +71,20 @@ fn starting(pid: u32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| parse_starting(&stat) == Some(true))
 }
 
-/// Reads a `/proc/<pid>/stat` line: the state is field 3, the size of its memory field 23, the address of its code
-/// field 26, and the environment is between the addresses in fields 50 and 51. A zombie and a kernel thread have no
-/// memory. A process with an empty environment has the same address twice, but so has one that is starting, for a
-/// moment. The kernel sets the address of the code after the environment, so only that tells them apart.
+/// Reads a `/proc/<pid>/stat` line: the state is field 3, the kernel's flags field 9, the address of its code field
+/// 26, and the environment is between the addresses in fields 50 and 51. A zombie, a process that ends and a kernel
+/// thread start nothing. A process with an empty environment has the same address twice, but so has one that is
+/// starting, for a moment. The kernel sets the address of the code after the environment, so only that tells them
+/// apart. The size of its memory does not: it reads as 0 for a moment of a start.
 #[cfg(any(test, target_os = "linux"))]
 fn parse_starting(stat: &str) -> Option<bool> {
+    /// `PF_EXITING` and `PF_KTHREAD` of the kernel's `include/linux/sched.h`.
+    const ENDS_OR_KERNEL: u64 = 0x4 | 0x0020_0000;
     let fields: Vec<&str> = stat[stat.rfind(')')? + 1..].split_whitespace().collect();
     let number = |field: usize| fields.get(field - 3)?.parse::<u64>().ok();
-    let (memory, code, start, end) = (number(23)?, number(26)?, number(50)?, number(51)?);
-    let ended = matches!(*fields.first()?, "Z" | "X");
-    Some(!ended && memory > 0 && (code == 0 || start != end))
+    let (flags, code, start, end) = (number(9)?, number(26)?, number(50)?, number(51)?);
+    let ended = matches!(*fields.first()?, "Z" | "X") || flags & ENDS_OR_KERNEL != 0;
+    Some(!ended && (code == 0 || start != end))
 }
 
 #[cfg(target_os = "macos")]
@@ -120,18 +123,23 @@ mod tests {
 
     #[test]
     fn tells_a_process_that_starts_from_one_with_no_environment() {
-        let stat = |state: &str, memory: u64, code: u64, start: u64, end: u64| {
+        let stat = |state: &str, flags: u64, code: u64, start: u64, end: u64| {
             let mut fields = vec!["0".to_owned(); 50];
-            (fields[0], fields[20], fields[23]) = (state.to_owned(), memory.to_string(), code.to_string());
+            (fields[0], fields[6], fields[23]) = (state.to_owned(), flags.to_string(), code.to_string());
             (fields[47], fields[48]) = (start.to_string(), end.to_string());
             format!("42 (a (b) c) {}", fields.join(" "))
         };
-        assert_eq!(parse_starting(&stat("R", 4096, 0, 0, 0)), Some(true));
-        assert_eq!(parse_starting(&stat("R", 4096, 0, 700, 700)), Some(true));
-        assert_eq!(parse_starting(&stat("R", 4096, 100, 700, 900)), Some(true));
-        assert_eq!(parse_starting(&stat("S", 4096, 100, 700, 700)), Some(false));
-        assert_eq!(parse_starting(&stat("Z", 0, 0, 0, 0)), Some(false));
-        assert_eq!(parse_starting(&stat("I", 0, 0, 0, 0)), Some(false));
+        assert_eq!(parse_starting(&stat("R", 0x0040_0000, 0, 0, 0)), Some(true));
+        assert_eq!(parse_starting(&stat("R", 0x0040_0000, 0, 700, 700)), Some(true));
+        assert_eq!(parse_starting(&stat("R", 0x0040_0000, 100, 700, 900)), Some(true));
+        assert_eq!(parse_starting(&stat("S", 0x0040_0000, 100, 700, 700)), Some(false));
+        assert_eq!(parse_starting(&stat("Z", 0x0040_000c, 0, 0, 0)), Some(false));
+        assert_eq!(parse_starting(&stat("R", 0x0040_0004, 0, 0, 0)), Some(false));
+        assert_eq!(parse_starting(&stat("I", 0x0020_8040, 0, 0, 0)), Some(false));
+        // Read from a process as it started: the size of its memory, field 23, is 0.
+        let starts = "928219 (sleep) R 925270 617752 617743 0 -1 4194304 3 0 0 0 0 0 0 0 20 0 1 0 1066376 0 0 \
+                      18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 1 0 0 0 0 0 0 0 0 140734176975745 0 0 0 0";
+        assert_eq!(parse_starting(starts), Some(true));
         assert_eq!(parse_starting("42 (sh) R 1"), None);
     }
 

@@ -83,12 +83,12 @@ async fn usage_accounts(lead: &Lead, agent: SessionAgent) -> Vec<String> {
 
 async fn assert_launch(lead: &Lead, answer: &Value, agent: SessionAgent, account_dir: Option<&std::path::Path>) {
     let child = answer["session_id"].as_str().expect("child id");
-    wait_for(&lead.s.workbench, child, |events| turn_ends(events).len() == 1).await;
+    let events = wait_for(&lead.s.workbench, child, |events| turn_ends(events).len() == 1).await;
     let launches = lead.s.host.launches.lock().expect("launches");
     let launch = launches
         .iter()
         .find(|launch| launch.thread_id == child)
-        .expect("child launch");
+        .unwrap_or_else(|| panic!("the child did not launch: {events:#?}"));
     assert_eq!(launch.agent, agent);
     assert_eq!(launch.via, Via::Subscription);
     assert_eq!(launch.account_dir.as_deref(), account_dir);

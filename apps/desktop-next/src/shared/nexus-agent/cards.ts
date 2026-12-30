@@ -1,7 +1,7 @@
 import { list, obj, str, strings } from '../rest/read'
 
 // What Nexus adds to an answer, read strictly: a part that does not fit is left out, never guessed. The rules are those
-// of the GPUI app (crates/nexus-assistant/src/agent_cards.rs, agent_remembered.rs, agent_watches.rs).
+// of the desktop app (crates/nexus-assistant/src/agent_cards.rs, agent_remembered.rs, agent_watches.rs).
 
 /** A field of a waiting write that the person may change. */
 export interface EditField {

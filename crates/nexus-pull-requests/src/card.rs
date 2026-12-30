@@ -1,6 +1,6 @@
 //! The words a window shows for a session's pull request watch ([`crate::watch::PullWatch`]): whether something waits
 //! to be sent to the agent, the Overview's one-word summary, and the note beside the agent's own watch.
-//! Nexus GPUI says them from here.
+//! The desktop app says them from here.
 
 use nexus_workbench::source_host::Host;
 

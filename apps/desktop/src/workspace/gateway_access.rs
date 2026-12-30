@@ -234,7 +234,7 @@ mod senses_tests {
     use std::sync::Arc;
 
     use super::AccountGateway;
-    use crate::voice::pane::Senses;
+    use crate::voice::Senses;
     use crate::workspace::navigation::test_backend::BackendProbe;
 
     #[test]

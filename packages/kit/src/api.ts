@@ -3557,7 +3557,7 @@ export interface AgentSessionSummary {
   model: string;
   /**
    * `nexus`: the agent's calls go through Core's gateway, each one reserved, metered and attributed to the session
-   * . `subscription`: the person's own Claude or ChatGPT login, calls straight to the provider; `usage` is what the agent
+   * `subscription`: the person's own Claude or ChatGPT login, calls straight to the provider; `usage` is what the agent
    * reported. `ori`: sessions from an internal decision, when the traffic went to the user's own OpenRouter account.
    */
   via: "ori" | "nexus" | "subscription";

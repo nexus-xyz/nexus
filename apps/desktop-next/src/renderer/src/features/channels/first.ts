@@ -4,5 +4,5 @@ import type { BoardDirectory } from '@shared/rest/board'
 export function firstToOpen({ channels, rooms }: BoardDirectory, groups: readonly { paths: readonly string[] }[], unread: readonly string[]): string | undefined {
   const grouped = groups.flatMap(({ paths }) => paths.filter((path) => channels.includes(path)))
   const listed = [...channels.filter((path) => !grouped.includes(path)), ...grouped, ...(rooms ?? []).map(({ path }) => path)]
-  return listed.find((path) => unread.includes(path)) ?? listed[0]
+  return unread.find((path) => listed.includes(path)) ?? listed[0]
 }

@@ -4,7 +4,7 @@
 //! A layout names items by stable ids ([`TOOLS`], [`PLACES`]). A list orders them; an item it leaves out is hidden.
 //! Only an item another way still opens may be hidden ([`HIDEABLE_TOOLS`], [`HIDEABLE_PLACES`]), so hiding never takes
 //! a feature away: the essentials are never in a hideable list. Anything unknown, repeated or unsafe refuses the whole
-//! layout. The browser may open at a web page, `https` only and without credentials.
+//! layout. The browser may open at a web page, `https` only, on a public host name and without credentials.
 
 use serde_json::{Map, Value};
 use unicode_properties::general_category::{GeneralCategoryGroup, UnicodeGeneralCategory};
@@ -101,12 +101,17 @@ fn order(value: &Value, known: &[&str], hideable: &[&str]) -> Result<Vec<String>
     }
 }
 
+/// The last labels of names only a local network answers: `localhost`, mDNS `.local`, the private-use `.internal`,
+/// the common `.lan`, and `.arpa` (the home network's `home.arpa` and the reverse-lookup names; no web page lives there).
+pub const LOCAL_SUFFIXES: &[&str] = &["localhost", "local", "internal", "lan", "arpa"];
+
 /// The lower-case host of an `https` address with a host and no credentials, as the browser may open it.
 ///
-/// Only the plain form is read: `https://`, a host name or a dotted IPv4 address, an optional port, then nothing or a
+/// Only the plain form is read: `https://`, a host name of two labels or more, an optional port, then nothing or a
 /// path, query or fragment. A host name's labels hold letters, digits, `-` and `_`. An international name is read in
-/// either form: Unicode letters (`bücher.example`) or ASCII punycode (`xn--bcher-kva.example`). Anything else a
-/// browser would rewrite first (backslashes, `@`, percent escapes, numeric hosts other than four bytes) is refused.
+/// either form: Unicode letters (`bücher.example`) or ASCII punycode (`xn--bcher-kva.example`), with an ASCII last
+/// label. Anything else a browser would rewrite first (backslashes, `@`, percent escapes) is refused. So is a host the
+/// local network answers: an IP address, a one-label name, and a name under [`LOCAL_SUFFIXES`].
 pub fn https_domain(address: &str) -> Option<String> {
     let address = address.trim_matches(|c: char| c <= ' ');
     let (scheme, rest) = address.split_once("://")?;
@@ -145,13 +150,16 @@ pub fn https_domain(address: &str) -> Option<String> {
     if !labels.iter().all(label_ok) {
         return None;
     }
-    // A host ending in a number is an IPv4 address to a browser: only the plain four-byte form is read.
+    // A host ending in a number is an IPv4 address to a browser, in any of its forms: no IP address is read.
     let last = labels[labels.len() - 1];
     let numeric = last.bytes().all(|b| b.is_ascii_digit())
         || (last.get(..2).is_some_and(|start| start.eq_ignore_ascii_case("0x"))
             && last[2..].bytes().all(|b| b.is_ascii_hexdigit()));
-    let byte = |label: &&str| label.parse::<u8>().is_ok() && (*label == "0" || !label.starts_with('0'));
-    if numeric && (labels.len() != 4 || name != host || !labels.iter().all(byte)) {
+    // A name only the local network answers: one label (`intranet`), or a name under [`LOCAL_SUFFIXES`]. The last
+    // label is ASCII (an international one in punycode), so no compatibility form (`ｌｏｃａｌ`, `１`) gets past these
+    // checks and becomes one of these names, or a number, in the browser.
+    let local = labels.len() < 2 || !last.is_ascii() || LOCAL_SUFFIXES.iter().any(|n| last.eq_ignore_ascii_case(n));
+    if numeric || local {
         return None;
     }
     Some(host.to_lowercase())

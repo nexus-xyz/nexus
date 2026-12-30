@@ -1,4 +1,4 @@
-import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
+import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { Columns2, Plus, Rows2, SquareTerminal, X } from 'lucide-react'
 import type { Terminal } from '@shared/nexus-kit/protocol/types'
@@ -28,7 +28,15 @@ export function Terminals({ session, trailing, titleBar }: TerminalsProps) {
   const layout = useLayout(session)
   const [refused, setRefused] = useState<string>()
   const [focused, setFocused] = useState<string>()
-  // As in GPUI, the tool opens with a shell. Once: after the person closes the last one, none opens by itself.
+  const tabs = useRef<HTMLDivElement>(null)
+  const deleting = useRef<HTMLButtonElement | null>(null)
+  // Closing waits for the server. Return to the selected tab only if the person did not move on.
+  useLayoutEffect(() => {
+    if (!deleting.current || deleting.current.isConnected) return
+    deleting.current = null
+    if (document.activeElement === document.body) tabs.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus()
+  }, [list.data])
+  // Open one shell on first use. Do not reopen it after the person closes the last shell.
   const first = useRef<string>(undefined)
   const { mutate: start, isPending: starting } = useMutation({ mutationFn: newGroup, onSuccess: (made) => setFocused(made.id), onError: failed("The terminal didn't start") })
   useEffect(() => {
@@ -110,7 +118,7 @@ export function Terminals({ session, trailing, titleBar }: TerminalsProps) {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <Bar titleBar={titleBar}>
-        <div role="tablist" aria-label="Terminals" className="scroll-x flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
+        <div ref={tabs} role="tablist" aria-label="Terminals" className="scroll-x flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
           {now.groups.map((g, i) => (
             <Tab
               key={g.id}
@@ -121,13 +129,20 @@ export function Terminals({ session, trailing, titleBar }: TerminalsProps) {
                 change((l) => ({ ...l, groups: l.groups.map((one) => (one.id === g.id ? { ...one, name } : one)) }))
                 changeTerminal(session, g.terminals[0]!, { kind: 'rename', title: name }).catch(() => {})
               }}
-              onClose={() => void end(g.terminals)}
-              onStep={(step) => change((l) => ({ ...l, active: l.groups[(i + step + l.groups.length) % l.groups.length]!.id }))}
+              onClose={(from) => {
+                deleting.current = from ?? null
+                void end(g.terminals)
+              }}
+              onStep={(step) => {
+                const next = (i + step + now.groups.length) % now.groups.length
+                change((l) => ({ ...l, active: l.groups[next]!.id }))
+                tabs.current?.querySelectorAll<HTMLElement>('[role="tab"]')[next]?.focus()
+              }}
             />
           ))}
         </div>
-        <IconButton icon={Columns2} label="Split right" disabled={group.terminals.length >= MAX_SPLITS} onClick={() => (change((l) => l), run(split(session, group.id, 'row').then((made) => setFocused(made.id))))} />
-        <IconButton icon={Rows2} label="Split down" disabled={group.terminals.length >= MAX_SPLITS} onClick={() => (change((l) => l), run(split(session, group.id, 'column').then((made) => setFocused(made.id))))} />
+        <IconButton icon={Columns2} label="Split right" disabled={group.terminals.length >= MAX_SPLITS} onClick={() => (change((l) => l), run(split(session, group.id, 'row')))} />
+        <IconButton icon={Rows2} label="Split down" disabled={group.terminals.length >= MAX_SPLITS} onClick={() => (change((l) => l), run(split(session, group.id, 'column')))} />
         <IconButton icon={Plus} label="New terminal" onClick={open} />
         {trailing}
       </Bar>
@@ -165,8 +180,17 @@ interface PanesProps {
 
 /** The shells of one tab, with dividers to drag. */
 function Panes({ session, takes, group, name, shells, focused, onFocus, onRestart, onClose }: PanesProps) {
-  const [shares, setShares] = useState<Record<string, number>>({})
   const box = useRef<HTMLDivElement>(null)
+  // Both the shortcut and the buttons append a shell. Restoring an existing group is not a split.
+  const count = useRef(group.terminals.length)
+  useLayoutEffect(() => {
+    if (group.terminals.length > count.current) {
+      onFocus(group.terminals.at(-1)!)
+      box.current?.lastElementChild?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    }
+    count.current = group.terminals.length
+  }, [group.terminals, onFocus])
+  const [shares, setShares] = useState<Record<string, number>>({})
   const row = group.direction === 'row'
   const share = (id: string) => shares[id] ?? 1
   const drag = (before: string, after: string, delta: number) => {
@@ -193,7 +217,7 @@ function Panes({ session, takes, group, name, shells, focused, onFocus, onRestar
               onRestart={() => onRestart(id)}
             />
             {group.terminals.length > 1 && (
-              <IconButton size="sm" icon={X} label="Close this terminal" onClick={() => onClose(id)} className="absolute top-1 right-3 opacity-0 group-focus-within/pane:opacity-100 group-hover/pane:opacity-100" />
+              <IconButton size="sm" icon={X} label="Close this terminal" onClick={() => onClose(id)} className="absolute top-1 right-3 bg-well opacity-0 group-hover/pane:opacity-100 focus-visible:opacity-100" />
             )}
           </div>
         </Fragment>
@@ -210,8 +234,11 @@ function Divider({ row, onDrag }: { row: boolean; onDrag(delta: number): void })
       tabIndex={0}
       aria-orientation={row ? 'vertical' : 'horizontal'}
       aria-label="Resize the terminals"
-      className={cn('shrink-0 bg-border', row ? 'w-px cursor-col-resize px-0 outline-offset-0' : 'h-px cursor-row-resize')}
-      style={{ touchAction: 'none' }}
+      className={cn(
+        'group/split relative z-10 flex shrink-0 touch-none items-center justify-center bg-border before:absolute',
+        row ? 'w-px cursor-col-resize before:inset-y-0 before:w-1.5' : 'h-px cursor-row-resize before:inset-x-0 before:h-1.5',
+      )}
+      onMouseDown={(e) => e.preventDefault()}
       onKeyDown={(e) => {
         const step = e.key === (row ? 'ArrowRight' : 'ArrowDown') ? 24 : e.key === (row ? 'ArrowLeft' : 'ArrowUp') ? -24 : 0
         if (!step) return
@@ -229,13 +256,20 @@ function Divider({ row, onDrag }: { row: boolean; onDrag(delta: number): void })
         last.current = now
       }}
       onLostPointerCapture={() => (last.current = null)}
-    />
+    >
+      <span aria-hidden className={cn('transition-state pointer-events-none shrink-0 rounded-full bg-grip opacity-0 group-hover/split:opacity-50 group-focus-visible/split:opacity-100 group-active/split:opacity-100', row ? 'h-full w-0.5' : 'h-0.5 w-full')} />
+    </div>
   )
 }
 
-function Tab({ name, selected, onSelect, onRename, onClose, onStep }: { name: string; selected: boolean; onSelect(): void; onRename(name: string): void; onClose(): void; onStep(step: number): void }) {
+function Tab({ name, selected, onSelect, onRename, onClose, onStep }: { name: string; selected: boolean; onSelect(): void; onRename(name: string): void; onClose(from?: HTMLButtonElement): void; onStep(step: number): void }) {
   const [editing, setEditing] = useState<string>()
   const tab = useRef<HTMLButtonElement>(null)
+  const restore = useRef(false)
+  useLayoutEffect(() => {
+    if (restore.current) tab.current?.focus()
+    restore.current = false
+  }, [editing])
   useEffect(() => {
     if (selected) tab.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, [selected])
@@ -253,19 +287,21 @@ function Tab({ name, selected, onSelect, onRename, onClose, onStep }: { name: st
         onChange={(e) => setEditing(e.target.value)}
         onBlur={save}
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return
           if (e.key === 'Enter') save()
           else if (e.key === 'Escape') setEditing(undefined)
           else return
+          restore.current = true
           e.preventDefault()
           e.stopPropagation()
         }}
         className="h-7 w-32 text-sm"
       />
     )
-  const keys = (e: KeyboardEvent) => {
+  const keys = (e: KeyboardEvent<HTMLButtonElement>) => {
     if (e.key === 'F2') setEditing(name)
     else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') onStep(e.key === 'ArrowRight' ? 1 : -1)
-    else if (e.key === 'Delete') onClose()
+    else if (e.key === 'Delete') onClose(e.currentTarget)
     else return
     e.preventDefault()
     e.stopPropagation()
@@ -275,7 +311,7 @@ function Tab({ name, selected, onSelect, onRename, onClose, onStep }: { name: st
       <button ref={tab} type="button" role="tab" aria-selected={selected} tabIndex={selected ? 0 : -1} title="Double-click to rename" onClick={onSelect} onDoubleClick={() => setEditing(name)} onKeyDown={keys} className="h-7 max-w-40 truncate pr-1 pl-2.5">
         {name}
       </button>
-      <IconButton size="sm" icon={X} label={`Close ${name}`} tooltip={false} tabIndex={-1} onClick={onClose} />
+      <IconButton size="sm" icon={X} label={`Close ${name}`} tooltip={false} tabIndex={-1} onClick={() => onClose()} />
     </span>
   )
 }
