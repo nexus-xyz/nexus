@@ -5,12 +5,12 @@ import { cn } from '@/lib/cn'
 import { agentName } from '@/lib/format'
 import { serviceOf, toolKind, toolWords } from '@/lib/toolWords'
 import { ICONS } from './ToolCall'
-import { BoxSide, Button, Chevron, Icon, Menu, MenuContent, MenuItem, MenuTrigger } from '@/ui'
+import { BoxSide, Button, Chevron, Icon, MenuItem, SplitButton } from '@/ui'
 import { useAim } from '@/ui/aim'
 import { commandOf, folderOf, isShownRun, lineOf, needsLabel, placeLine } from '../approval'
 import { featureOf } from '../prompts'
 import { CopyButton } from './Actions'
-import { Card, type CardProps, OnPage, Reason, useAnswer, useGuard, useWhole, YesKeys } from './Card'
+import { Card, type CardProps, OnPage, useAnswer, useGuard, useWhole, YesKeys } from './Card'
 import { Request, requestText } from './Request'
 import { ToolLogo } from './ServiceLogo'
 
@@ -19,12 +19,11 @@ export function Permission({ session, prompt, more, agent }: CardProps) {
   const { sent, error, answer, sending } = useAnswer(session, prompt.requestId)
   const where = useSessionRow(session)?.where
   const region = useRef<HTMLDivElement>(null)
-  const [denying, setDenying] = useState(false)
   const { ask, options } = prompt
   // Without its event the card has one line only, and that line is not the request.
   const needsApp = prompt.kind === 'ui' || featureOf(prompt) !== undefined
   const whole = useWhole(region, ask ? JSON.stringify(ask.input) : '') && !!ask && !needsApp
-  const { element, allowing, armed, aimed } = useGuard({ session, request: prompt.requestId, kind: 'permission', whole, allow: () => void answer('allow') })
+  const { element, allowing, aimed } = useGuard({ session, request: prompt.requestId, kind: 'permission', whole, allow: () => void answer('allow') })
 
   const offered = (decision: string) => options.find((option) => option.decision === decision)
   const rules = options.filter(({ decision }) => !['deny', 'allow', 'allowSession'].includes(decision))
@@ -33,7 +32,7 @@ export function Permission({ session, prompt, more, agent }: CardProps) {
   const folder = ask && folderOf(ask.input)
   const text = ask && requestText(agent, ask.tool, ask.input)
   const simple = ask && commandOf(agent, ask.tool, ask.input) !== undefined
-  const forSession = offered('allowSession')
+  const others = [...options.filter((option) => option.decision === 'allowSession'), ...rules]
   // Cards of a page are narrow, and have the buttons of the cards beside them.
   const small = useContext(OnPage) ? 'sm' : undefined
 
@@ -49,34 +48,7 @@ export function Permission({ session, prompt, more, agent }: CardProps) {
       more={more}
       footer={
         <>
-          {!denying && offered('deny') && !needsApp && (
-            <div className={cn('flex flex-wrap', !small && 'mr-auto -ml-2.5 @max-lg/footer:basis-full')}>
-              {whole && rules.length > 0 && (
-                <Menu>
-                  <MenuTrigger asChild>
-                    <Button size="sm" variant="ghost" disabled={sent} className="text-muted-foreground">
-                      Allow always…
-                    </Button>
-                  </MenuTrigger>
-                  <BoxSide value="bottom">
-                    <MenuContent>
-                      {rules.map(({ decision, label, rule }) => (
-                        // Where it is remembered is the choice, so the server's words for it stay.
-                        <MenuItem key={decision} detail={rule ? showHidden(rule) : undefined} onSelect={() => aimed() && void answer(decision)}>
-                          {label}
-                        </MenuItem>
-                      ))}
-                    </MenuContent>
-                  </BoxSide>
-                </Menu>
-              )}
-              <Button size="sm" variant="ghost" disabled={sent} className="text-muted-foreground" onClick={() => setDenying(true)}>
-                {small ? 'Say why…' : 'Deny with a reason…'}
-              </Button>
-            </div>
-          )}
-          {/* The reason field has its own Deny. A second one here would send a bare deny and drop the reason. */}
-          {offered('deny') && !denying && (
+          {offered('deny') && (
             <Button size={small} disabled={sent} onClick={() => void answer('deny')}>
               Deny
             </Button>
@@ -92,20 +64,33 @@ export function Permission({ session, prompt, more, agent }: CardProps) {
               Show the rest
             </Button>
           )}
-          {whole && forSession && (
-            <Button size={small} disabled={sent} onClick={(event) => (event.detail === 1 ? aimed() : armed()) && void answer('allowSession')}>
-              {forSession.label}
-            </Button>
-          )}
           {whole && offered('allow') && (
-            <Button size={small} variant="primary" disabled={sent} {...allowing}>
-              Allow
-              {!small && (
-                <span className="contents @max-[400px]/footer:hidden">
-                  <YesKeys />
-                </span>
-              )}
-            </Button>
+            // The menu leaves the request in view.
+            <BoxSide value="bottom">
+              <SplitButton
+                size={small}
+                variant="primary"
+                disabled={sent}
+                {...allowing}
+                more="More ways to allow"
+                menu={
+                  others.length > 0 &&
+                  others.map(({ decision, label, rule }) => (
+                    // Where it is remembered is the choice, so the server's words for it stay.
+                    <MenuItem key={decision} detail={rule ? showHidden(rule) : undefined} onSelect={() => aimed() && void answer(decision)}>
+                      {label}
+                    </MenuItem>
+                  ))
+                }
+              >
+                Allow
+                {!small && (
+                  <span className="contents @max-[400px]/footer:hidden">
+                    <YesKeys />
+                  </span>
+                )}
+              </SplitButton>
+            </BoxSide>
           )}
         </>
       }
@@ -124,9 +109,6 @@ export function Permission({ session, prompt, more, agent }: CardProps) {
         <p className="text-sm text-muted-foreground">This app didn&apos;t receive the full request, so you can&apos;t allow it.</p>
       )}
       {folder && <p className="text-xs break-words text-muted-foreground">In {showHidden(folder)}</p>}
-      {denying ? (
-        <Reason label="Deny" placeholder="Tell the agent what to do instead (optional)" disabled={sent} armed={armed} onSend={(message) => void answer('deny', message ? { message } : {})} onClose={() => (setDenying(false), region.current?.focus({ preventScroll: true }))} />
-      ) : null}
     </Card>
   )
 }
