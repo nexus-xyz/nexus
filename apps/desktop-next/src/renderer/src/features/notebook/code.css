@@ -20,7 +20,7 @@
   container-type: inline-size;
 }
 
-/* Keep the original whitespace for selection. Shift only the excess indent out of view. */
+/* Draw the measured indent without letting the hanging indent shift tab stops. */
 [data-whole-code] .code-lines > span {
   --indent: min(var(--leading-space, 0ch), max(18cqi, 100cqi - 40ch));
   --hang: min(calc(var(--indent) + 2ch), 24cqi);
@@ -28,7 +28,13 @@
   tab-size: 4;
   overflow: clip;
   padding-left: var(--hang);
-  text-indent: calc(var(--indent) - var(--leading-space, 0ch) - var(--hang));
+  text-indent: calc(var(--indent) - var(--hang));
+}
+
+/* Keep the original spaces and tabs in the selection without adding their width twice. */
+[data-whole-code] .code-lines > span > .whitespace-pre {
+  font-size: 0;
+  tab-size: 0;
 }
 
 /* A small elbow at each continuation. Its paint adds nothing to copied or spoken code. */
