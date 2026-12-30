@@ -52,8 +52,8 @@ export const tellState = () => sendAll('app.desktop.changed', desktopState())
 /** An address inside the page, such as `/session/th_1`. */
 const isPath = (path: unknown): path is string => typeof path === 'string' && path.length < 2_000 && /^\/(?![/\\])[^\t\r\n]*$/.test(path)
 
-/** The pill has four buttons and the way back, and Ask Nexus has no Browser. */
-const allowed = (surface: Surface, method: string) => (surface === 'pill' ? method === 'app.web.say' : surface !== 'panel' || !method.startsWith('app.web.'))
+/** Ask Nexus has no Browser. */
+const allowed = (surface: Surface, method: string) => surface !== 'panel' || !method.startsWith('app.web.')
 
 /** Today's app has its folder beside ours. */
 let pdfFolder: Promise<ReturnType<typeof pdfFiles>> | undefined

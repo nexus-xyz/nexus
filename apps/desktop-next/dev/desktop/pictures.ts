@@ -4,7 +4,7 @@ import { needDesk, pause, runChecks, type Checks } from './lab'
 import { pictures } from './scenes'
 
 // `npx tsx dev/desktop/pictures.ts [words]`: pictures of the whole screen, for what the page's own shots cannot show:
-// websites, the panel and the pill are windows and views of their own. They go to out/desktop.
+// websites and the panel are windows and views of their own. They go to out/desktop.
 
 needDesk()
 mkdirSync('out/desktop', { recursive: true })
