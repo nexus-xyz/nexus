@@ -10,7 +10,9 @@ const toggle = (page: Page) => page.getByRole('button', { name: 'Incognito chat'
 const settled = (page: Page) => page.waitForTimeout(900)
 const turnOn = async (page: Page) => {
   await toggle(page).click()
-  await page.getByRole('heading', { name: 'Incognito chat' }).waitFor()
+  await page.getByRole('heading', { name: 'Incognito session' }).waitFor()
+  // A session on the person's own plan: its terms apply, and Nexus picks no host.
+  assert.equal(await page.getByText('Zero-retention models only').count(), 0)
   await settled(page)
 }
 async function chatted(page: Page) {

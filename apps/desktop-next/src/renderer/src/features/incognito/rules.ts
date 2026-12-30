@@ -18,11 +18,20 @@ export const SAYS = {
   off: 'Incognito off.',
   pill: 'Incognito · not saved',
   title: 'Incognito chat',
-  facts: ['Not saved to your chats', 'No memory used or saved', 'Zero-retention models only'],
+  session: 'Incognito session',
   locked: 'The host keeps requests',
   ask: 'Ask privately',
   reply: 'Reply privately',
 } as const
+
+/** What the hero promises. The last fact is the backend's own: only Nexus's cloud picks zero-retention models. */
+const OWN_FACT: Record<Backend, string> = {
+  cloud: 'Zero-retention models only',
+  plan: "Your plan's terms apply",
+  key: "Your provider's terms apply",
+  local: 'Nothing leaves this device',
+}
+export const factsOf = (backend: Backend, chat: boolean) => [chat ? 'Not saved to your chats' : 'Not saved to your sessions', 'No memory used or saved', OWN_FACT[backend]]
 
 /** The 30 minutes after which a quiet chat goes, as Gateway's sweep does. */
 export const IDLE_MS = 30 * 60_000

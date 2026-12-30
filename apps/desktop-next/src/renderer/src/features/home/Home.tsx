@@ -342,6 +342,8 @@ export function Home({ project: asked }: { project?: string }) {
     !cut && project && start.data
       ? { agent: start.data.start.agent.value, here: project.server === 'local' && start.data.start.where.value.kind === 'local', provider: providerOn(start.data.start.agent.value, pay) ?? start.data.start.provider.value, account: chosen.account?.id, model: start.data.start.model.value, checking: pay?.kind === 'reading' || pay?.kind === 'unknown' }
       : undefined
+  /** What runs it, for what incognito promises. */
+  const backend = backendOf({ cloud: toCloud, provider: paying?.provider })
   /** The same words, in the project's folder here. A start that waits for a plan is not sent then. */
   const here = byPlan && platform().has.localEngine && picked && <RunHere key={key} project={key} onPick={(id) => (answer(undefined), split ? choosePlace({ where: { kind: 'local' } }) : pick(id))} />
   // On a phone what keeps it from starting stands over the message box: it comes into sight when it is said.
@@ -378,7 +380,7 @@ export function Home({ project: asked }: { project?: string }) {
         <div className="h-[calc(45%-130px)] min-h-12 shrink-0 phone:hidden" />
         <div className="mx-auto flex w-full max-w-[calc(var(--spacing-lane)+48px)] flex-col px-6 pb-12 phone:grow phone:px-3 phone:pb-0">
           {/* At a cold start the page is there at once: the mark turns until the sidebar's lists are in. */}
-          {secret.on ? <IncognitoHero /> : (
+          {secret.on ? <IncognitoHero backend={backend} chat={inCloud} /> : (
           <div data-title className="flex flex-col phone:grow phone:justify-center phone:py-6">
           <Turning turn={loading ? 'animate-spin' : ''} className="self-center text-foreground"><LogoMark className="size-8" /></Turning>
           <h1 className="mt-2 mb-5 text-center text-lg text-foreground phone:mb-0">What should we build?</h1>
@@ -394,7 +396,7 @@ export function Home({ project: asked }: { project?: string }) {
             {!cut && (project ?? awaited) && !(start.error && !start.data) && <><AgentChip start={start.data} onChoose={choose} project={(askCopy && !missing ? folders[0] : project ?? awaited)!} pay={pay} named={chosen.account?.id} own={own} />{paying && !own && <Gauge {...paying} />}</>}{unnamed && !cut && <LooksUp />}
           </Composer>
           </StartBox>
-          {secret.on && <IncognitoNote backend={backendOf({ cloud: toCloud, provider: paying?.provider })} />}
+          {secret.on && <IncognitoNote backend={backend} />}
           <div ref={steps} className="phone:order-1 phone:scroll-mb-40 phone:pb-1">
           <div data-step className="rounded-lg empty:hidden">
           {missing && <Suspense><MissingCopy key={key} project={key} cloud={() => choosePlace({ where: { kind: 'cloud' } })} /></Suspense>}

@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { Model } from '@shared/rest/policy'
-import { asksToClose, backendOf, forced, modelsFor, offered } from './rules'
+import { asksToClose, backendOf, factsOf, forced, modelsFor, offered } from './rules'
 
 const model = (id: string, more: Partial<Model> = {}): Model => ({ id, name: id, provider: 'p', description: '', context: 0, maxOutput: 0, inputUsd: '', outputUsd: '', allowed: true, comingSoon: false, service: false, surfaces: ['chat'], searches: false, zdr: true, ...more })
 
@@ -25,6 +25,13 @@ test('a model whose host may keep requests is locked, and one that is not for ch
 test('closing asks first only when the chat has messages', () => {
   expect(asksToClose([])).toBe(false)
   expect(asksToClose([{ role: 'user', content: 'hi' }])).toBe(true)
+})
+
+test('the hero promises zero-retention models only where Nexus picks the host', () => {
+  expect(factsOf('cloud', true)).toEqual(['Not saved to your chats', 'No memory used or saved', 'Zero-retention models only'])
+  expect(factsOf('plan', false)).toEqual(['Not saved to your sessions', 'No memory used or saved', "Your plan's terms apply"])
+  expect(factsOf('key', false).at(-1)).toBe("Your provider's terms apply")
+  expect(factsOf('local', false).at(-1)).toBe('Nothing leaves this device')
 })
 
 test('the line under the box names what runs the chat', () => {

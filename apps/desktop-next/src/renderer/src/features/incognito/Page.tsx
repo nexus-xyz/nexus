@@ -2,7 +2,7 @@ import { HatGlasses } from 'lucide-react'
 import { type CSSProperties, type ReactNode, useLayoutEffect, useRef, useState } from 'react'
 import { useIncognito } from '@/models/incognito'
 import { Icon } from '@/ui'
-import { FOOTNOTE, SAYS, type Backend } from './rules'
+import { factsOf, FOOTNOTE, SAYS, type Backend } from './rules'
 import './incognito.css'
 
 /**
@@ -29,18 +29,18 @@ export function IncognitoPage({ offered, children }: { offered: boolean; childre
   )
 }
 
-/** In place of the greeting: what an incognito chat keeps, which is nothing. */
-export function IncognitoHero() {
+/** In place of the greeting: what an incognito chat or session keeps, which is nothing. `chat`: a chat in Nexus's cloud. */
+export function IncognitoHero({ backend, chat }: { backend: Backend; chat: boolean }) {
   return (
     <div className="mb-5 flex flex-col items-center gap-2 text-center">
       <span className="incognito-in" data-step="glyph">
         <Icon icon={HatGlasses} size={32} className="text-foreground" />
       </span>
       <h1 className="incognito-in text-lg text-foreground" data-step="title">
-        {SAYS.title}
+        {chat ? SAYS.title : SAYS.session}
       </h1>
       <ul className="flex flex-wrap justify-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
-        {SAYS.facts.map((fact, nth) => (
+        {factsOf(backend, chat).map((fact, nth) => (
           <li key={fact} className="incognito-in" data-step="fact" style={{ '--nth': nth } as CSSProperties}>
             {fact}
           </li>
