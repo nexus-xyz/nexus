@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { call } from '@/services/platform'
-import { Button, Dialog, Input } from '@/ui'
+import { Button, Dialog, FieldLabel, Input } from '@/ui'
 import type { CrashSeen } from '@shared/contract'
 
 /** What a crash report says, and the choice to send it. */
@@ -32,7 +32,9 @@ export function CrashReport({ crash, onClose }: { crash: CrashSeen; onClose(): v
         </>
       }
     >
-      <Input aria-label="What were you doing? (optional)" placeholder="I had just opened a session and…" value={note} onChange={(e) => setNote(e.target.value)} />
+      <FieldLabel label="What were you doing? (optional)">
+        <Input placeholder="I had just opened a session and…" value={note} onChange={(e) => setNote(e.target.value)} />
+      </FieldLabel>
       <details className="mt-3 text-sm text-muted-foreground">
         <summary>What&apos;s in the report</summary>
         <p className="selectable mt-1">{crash.name}: {crash.message}. Nexus {crash.appVersion}, your system and its version. Your note, and your name, email and organization, so that the team can answer.</p>
