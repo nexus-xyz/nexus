@@ -16,7 +16,9 @@
 //!
 //! On macOS and Windows the app's data folder is also its config folder. Its worktrees, plan accounts, and model
 //! catalogs stay open. This folder holds no sign-in. On every system the sandbox closes its `cloud` folder, which
-//! holds the SSH key of each cloud machine (`nexus_host::agent_sandbox::desktop_closed_folders`).
+//! holds the SSH key of each cloud machine (`nexus_host::agent_sandbox::desktop_closed_folders`). It also closes the
+//! session store in the data folder, with its schedules and their approvals (`nexus_host::agent_sandbox::store_files`).
+//! Agents reach the store only through the app's tools.
 //! On macOS the sign-in stays in the Keychain, where its item's access list makes macOS ask the person before another program reads it; closing
 //! the Keychain would also close Claude Code's own login there.
 //!
@@ -61,7 +63,9 @@
 //! On those systems, it limits reads of secrets requested by other sessions.
 //! Files outside protected paths remain writable under the user's normal permissions.
 //! These include files that other programs run later, such as shell startup files, Git hooks and autostart entries.
-//! Desktop session history, transcripts, and the memory store outside protected paths remain readable and writable.
+//! Copies of the session store made before a layout change remain readable.
+//! Transcripts and the memory store outside protected paths remain readable and writable.
+//! On Linux, the session store's SQLite files that appear after launch stay reachable, as other closed files do.
 //! With `NEXUS_DESKTOP_AGENT_EMPTY_CLI_CONFIG` on, Desktop keeps its Nexus agent config and model
 //! context under `~/.nexus/desktop-agent-state`. The sandbox closes this folder and its parent.
 //! The first launch keeps legacy model context only when the sandbox is off.

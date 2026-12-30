@@ -189,7 +189,8 @@ export function fold(rows: readonly Row[], opened: Opened, busy: boolean): Item[
     if (agents.length) n--
     const row = rows[entry]!
     if (agents.length > 1) items.push({ kind: 'agents', key: `agents:${agents[0]!.key}`, rows: agents })
-    else if (isStep(row)) items.push(stepsOf([row], opened, entry === now))
+    // A sub-agent alone is a card of its own (components/AgentCard.tsx), not a step under a line.
+    else if (isStep(row) && !agents.length) items.push(stepsOf([row], opened, entry === now))
     else items.push({ kind: 'row', key: row.key, row })
   }
   return items

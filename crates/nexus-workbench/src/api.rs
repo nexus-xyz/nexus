@@ -2960,10 +2960,16 @@ impl Api {
             (None, Some(changes)) => Some(changes.for_agent()),
             (None, None) => None,
         };
+        // The repositories the setup could not get: its first session says them too.
+        let missing = self.setup.untold_missing().filter(|_| own);
         // A slash command goes alone: its agent hears it once it runs.
         let alone = crate::commands::goes_alone(&text);
         let context = match &told {
             Some(told) if !alone => nexus_note::after(&context, &nexus_note::note(told)),
+            _ => context,
+        };
+        let context = match &missing {
+            Some(missing) if !alone => nexus_note::after(&context, &nexus_note::note(&missing.for_agent())),
             _ => context,
         };
         let context = match cloud_setup::fetching_note(&named) {
@@ -3071,6 +3077,17 @@ impl Api {
         }
         for event in events {
             self.wb.append(&created.id, event)?;
+        }
+        if let Some(missing) = missing {
+            let text = missing.for_agent();
+            // As above: a start asked again finds it still held, and the person does not see it twice.
+            let again = alone && self.wb.take_back_notice(&created.id, &text);
+            if !alone || self.tell_running(&created.id, &text) {
+                self.setup.missing_told();
+            }
+            if !again {
+                self.wb.append(&created.id, missing.for_person())?;
+            }
         }
         Ok(created)
     }

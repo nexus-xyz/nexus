@@ -21,3 +21,9 @@
 [data-notebook-code] [role="listitem"]:has(> [data-prose] > .prose:last-child > * > [data-streamdown^="heading"]:last-child) {
   padding-bottom: 0;
 }
+
+/* A notebook shows every row of a table: only its sides scroll. Streamdown sets the height on the element. A table of
+   more than 2,000 rows keeps its own box, or a hostile one is a million pixels to lay out. */
+[data-notebook-code] [data-streamdown="table-wrapper"] > div:last-child:not(:has(tbody > tr:nth-child(2001))) {
+  max-height: none !important;
+}

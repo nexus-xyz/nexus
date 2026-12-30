@@ -46,6 +46,8 @@ export function covers(session: string, { on, sessions } = useFollowed.getState(
 export const useCovers = (session: string) => useFollowed((followed) => covers(session, followed))
 /** What the engine last told of the session's pull requests. */
 export const useTold = (session: string) => useFollowed(({ sessions }) => sessions[session]?.pullRequests)
+/** All of it: which one to show, when it was read, and why the last read failed. */
+export const useWatched = (session: string) => useFollowed(({ sessions }) => sessions[session])
 export const followed = () => Object.values(useFollowed.getState().sessions).flatMap((state) => state ?? [])
 
 /** Whether the app looks at a session by itself: one with a pull request that was used in the last 3 days. */

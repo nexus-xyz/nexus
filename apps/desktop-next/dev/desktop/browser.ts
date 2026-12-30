@@ -510,7 +510,7 @@ export const browser: Checks = {
     assert.match(String((await again).error), /declined/)
   }),
 
-  'agent: with the person elsewhere, a notification asks, the pill shows, and it cannot say yes': onBrowser(async ({ page, app, fake, base }) => {
+  'agent: with the person elsewhere, a notification asks, and no window comes up': onBrowser(async ({ page, app, fake, base }) => {
     const agent = await fake.agent(base)
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.hide())
     const asked = agent.tool(SESSION, 'browser_read')
@@ -518,31 +518,17 @@ export const browser: Checks = {
       const notes = JSON.stringify(await desk.notes())
       assert.match(notes, /wants to use the browser/)
     })
-    const pill = await until(() => {
-      const pill = app.windows().find((win) => win.url().endsWith('pill.html'))
-      assert.ok(pill)
-      return pill
-    })
-    await pill.getByText('Nexus has a question for you').waitFor()
-    await call(pill, 'app.web.say', { session: SESSION, say: 'allow-session' })
-    await assert.rejects(call(pill, 'app.info'))
-    await assert.rejects(call(pill, 'app.web.open', { session: SESSION, address: 'http://localhost:1' }))
-    await pause(300)
-    assert.equal((await state(page)).agent.ask?.kind, 'control')
-    // The pill goes away with this press, and may be gone before the click is reported done.
-    await pill.getByRole('button', { name: 'Take over' }).click().catch((error: Error) => assert.match(error.message, /has been closed/))
-    assert.match(String((await asked).error), /took over/)
-    await until(async () => assert.equal((await windows(app)).filter(({ url }) => url.endsWith('pill.html')).length, 0))
-    // A hidden window still gives the agent its page and picture.
-    const hidden = agent.tool(SESSION, 'browser_screenshot')
     const ask = await until(async () => {
       const { ask } = (await state(page)).agent
       assert.ok(ask)
       return ask
     })
     await call(page, 'app.web.say', { session: SESSION, say: 'allow-session', ask: ask.id })
-    assert.ok(String((await hidden).data).length > 1_000, JSON.stringify(await hidden).slice(0, 300))
-    // The agent's work opened no window of the app. The pill may be back: the agent works and no one looks.
-    assert.deepEqual((await windows(app)).filter(({ url, visible }) => visible && !url.endsWith('pill.html')).map(({ url }) => url), [])
+    assert.equal((await asked).error, undefined, JSON.stringify(await asked).slice(0, 300))
+    // A hidden window still gives the agent its page and picture.
+    const hidden = await agent.tool(SESSION, 'browser_screenshot')
+    assert.ok(String(hidden.data).length > 1_000, JSON.stringify(hidden).slice(0, 300))
+    // The agent's work opened no window of the app, and nothing shows over other apps.
+    assert.deepEqual((await windows(app)).filter(({ visible }) => visible).map(({ url }) => url), [])
   }),
 }

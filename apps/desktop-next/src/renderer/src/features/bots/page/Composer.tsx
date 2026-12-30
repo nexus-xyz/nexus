@@ -6,6 +6,7 @@ import { Dictate, useInvite } from '@/features/dictation'
 import { LANE } from '@/features/session'
 import { useAccess } from '@/models/access'
 import { addToDraft, keepDraft, onDraft, readDraft, restoreStashed, stash, stashed, takeSent } from '@/models/drafts'
+import { usePhone } from '@/models/settings'
 import { call } from '@/services/platform'
 import { plainError } from '@/lib/errorWords'
 import { cn } from '@/lib/cn'
@@ -118,6 +119,8 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
     requestAnimationFrame(() => box.setSelectionRange(back ? 0 : words.length, back ? 0 : words.length))
   }
   const hold = holdLine(bot)
+  const phone = usePhone()
+  const saved = !no && <Stash draft={draft} open={drafts} onOpenChange={setDrafts} />
   return (
     <div data-bottom-bar className={`${LANE} @container flex shrink-0 flex-col pt-1 pb-(--page-foot,16px)`}>
       <Collapse open={queued.length > 0}>
@@ -147,7 +150,7 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
               change(event.target.value)
             }}
             onKeyDown={press}
-            className={cn('selectable mb-1 field-sizing-content max-h-[clamp(38px,25vh,240px)] min-w-0 flex-1 resize-none bg-transparent px-2.5 py-2 text-base leading-normal text-foreground outline-none placeholder:text-faint focus-visible:shadow-none focus-visible:outline-none', PHONE_FIELD, 'phone:mb-0 phone:basis-full', invite === 'Speak now' && 'placeholder:text-foreground')}
+            className={cn('selectable mb-1 field-sizing-content max-h-[clamp(38px,25vh,240px)] phone:max-h-[calc(var(--seen-height,100dvh)*0.3)] min-w-0 flex-1 resize-none bg-transparent px-2.5 py-2 text-base leading-normal text-foreground outline-none placeholder:text-faint focus-visible:shadow-none focus-visible:outline-none', PHONE_FIELD, 'phone:mb-0 phone:basis-full', invite === 'Speak now' && 'placeholder:text-foreground')}
           />
           <Tools className="mb-1.5 phone:ml-auto">
             <Dictate field={draft} disabled={!!no} />
@@ -162,6 +165,7 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
         )}
       </Box>
       <Tray
+        rest={phone && saved}
         where={
           waits && (
             <span className="flex items-center gap-1.5 px-1.5 text-sm text-foreground">
@@ -189,7 +193,7 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
               <BotPays bot={bot} title="Billing" open={gauge} onOpenChange={(open) => useGauge.setState({ open })} onPick={(pays) => void changeBot(bot, { pays }, budget)} />
             </>
           )}
-          {!no && <Stash draft={draft} open={drafts} onOpenChange={setDrafts} />}
+          {!phone && saved}
       </Tray>
       </Shell>
     </div>

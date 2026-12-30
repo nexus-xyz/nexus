@@ -33,6 +33,8 @@ import { CitedAnswer, quotesPages } from '@/features/pdf'
 import { serviceNamed } from '@/lib/toolWords'
 import { CallPicture } from './CallLogo'
 import { CardRow, StepRow, UNDER } from './StepRow'
+import { AgentCard } from './AgentCard'
+import { isAgentCall } from '../agentCard'
 import { startedOf } from '../subsessions'
 import { writtenPage } from '@/lib/writtenPage'
 import { Made } from './Made'
@@ -86,6 +88,7 @@ export const RowView = memo(function RowView({ row, session, latest, live }: { r
             <StartedRow row={row} session={session} />
           </Suspense>
         )
+      if (isAgentCall(row)) return <AgentCard row={row} session={session} />
       return row.name === 'AskUserQuestion' ? <Asked row={row} /> : <Call row={row} session={session} />
     case 'inbox':
       return <Inbox row={row} />

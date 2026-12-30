@@ -2347,6 +2347,72 @@ async fn a_slash_command_first_still_hears_what_the_setup_left_out() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// A machine whose setup is `ready` without the project's repository `acme/api`. Its project.
+async fn ready_without_a_repository(s: &Setup) -> Value {
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let file = s.root.join("host/setup.json");
+    std::fs::create_dir_all(s.root.join("host")).unwrap_or_else(|e| panic!("{e}"));
+    let saved = json!({ "repo": "acme/web", "state": "ready", "path": s.repo, "projectId": project["id"],
+        "leftOut": [{ "repo": "acme/api", "reason": "No access: Gateway is out of reach" }] });
+    std::fs::write(&file, saved.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    let asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    s.api
+        .begin_cloud_setup("acme/web".into(), Vec::new(), file, Arc::new(Withdrawn(asks)));
+    project
+}
+
+/// A repository of the project that the setup could not get is said once, in the machine's first session: to its agent
+/// with the first message, and to the person. The next session says nothing, also on a host that starts again.
+#[tokio::test]
+async fn the_first_session_says_which_repositories_are_missing() {
+    let s = setup("cloud-setup-missing");
+    let project = ready_without_a_repository(&s).await;
+    let mut shown = Vec::new();
+    for text in ["Read the code", "Go on"] {
+        let thread = create_on(&s, &project, text, true).await;
+        let events = call(
+            &s.api,
+            "wb_thread_events",
+            json!({ "threadId": thread["id"], "afterSeq": 0 }),
+        )
+        .await;
+        let notices = events.as_array().cloned().unwrap_or_default();
+        let notices = notices.iter().filter(|stored| stored["event"]["kind"] == "notice");
+        shown.push(
+            notices
+                .filter(|stored| stored.to_string().contains("acme/api: No access"))
+                .count(),
+        );
+    }
+    assert_eq!(shown, [1, 0], "the person sees it once");
+    let read = prompts_when(&s, 2).await;
+    for text in read {
+        let first = text.starts_with("Read the code");
+        assert_eq!(text.contains("acme/api: No access"), first, "{text}");
+    }
+    let saved = std::fs::read_to_string(s.root.join("host/setup.json")).unwrap_or_default();
+    let saved: Value = serde_json::from_str(&saved).unwrap_or_default();
+    assert_eq!(saved["leftOutTold"], true, "a host that starts again knows it: {saved}");
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A slash command as the first message goes alone, and its agent hears of the missing repository apart.
+#[tokio::test]
+async fn a_slash_command_first_still_hears_which_repositories_are_missing() {
+    let s = setup("cloud-setup-slash-missing");
+    let project = ready_without_a_repository(&s).await;
+    let thread = create_on(&s, &project, "/review slow", true).await;
+    assert_eq!(prompts_when(&s, 1).await, ["/review slow"]);
+    let heard = heard_mid_turn(&s, thread["id"].as_str().unwrap_or_default()).await;
+    assert!(
+        heard.starts_with("<nexus_note>\n") && heard.contains("acme/api: No access"),
+        "{heard}"
+    );
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// The install of a repository that was fetched later was cut off twice: a host that starts then runs it no more, and the
 /// project's session shows it, and its agent hears it while it works.
 #[tokio::test]
