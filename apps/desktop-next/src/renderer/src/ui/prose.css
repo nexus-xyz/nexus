@@ -8,6 +8,12 @@
   color: var(--color-foreground);
   overflow-wrap: anywhere;
 }
+/* A sub-agent's own words, in its card: quieter than its parent's (features/session/components/AgentCard.tsx). */
+[data-voice="agent"] .prose {
+  font-size: var(--text-sm);
+  line-height: 20px;
+  color: var(--color-muted-foreground);
+}
 .prose > * > * {
   margin-block: 0;
 }

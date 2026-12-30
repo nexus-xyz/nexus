@@ -35,6 +35,8 @@ import { serviceNamed } from '@/lib/toolWords'
 import { CallLogo } from './CallLogo'
 import { StepRow } from './StepRow'
 import { ToolCall } from './ToolCall'
+import { AgentCard } from './AgentCard'
+import { isAgentCall } from '../agentCard'
 import { startedOf } from '../subsessions'
 import { writtenPage } from '@/lib/writtenPage'
 import { Made } from './Made'
@@ -83,6 +85,7 @@ export const RowView = memo(function RowView({ row, session, latest }: { row: Ro
             <StartedRow row={row} session={session} />
           </Suspense>
         )
+      if (isAgentCall(row)) return <AgentCard row={row} session={session} />
       return row.name === 'AskUserQuestion' ? <Asked row={row} /> : <Call row={row} session={session} />
     case 'inbox':
       return <Inbox row={row} />
