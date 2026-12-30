@@ -1,5 +1,8 @@
-import { X } from 'lucide-react'
-import { toggleIdeSession, useIsIde } from '@/models/ide'
+import { CodeXml, X } from 'lucide-react'
+import type { ReactNode } from 'react'
+import { Chip } from '@/features/composer'
+import { enterIde, toggleIdeSession, useIsIde } from '@/models/ide'
+import { hasFiles } from '@/models/workbench/files'
 import { placeOfProject, useHomeProject } from '@/models/workbench/place'
 import { IconButton, ViewBar } from '@/ui'
 import { IdeChip, SessionChip } from './Chips'
@@ -14,7 +17,7 @@ export const ProjectButtons = ({ place }: { place: string }) => (
 )
 
 /** The bar of New session. */
-export function ProjectChips() {
+export function ProjectChips({ end }: { /** On a phone: what stands there in the place of the editor's button, which the message box then has. */ end?: ReactNode }) {
   const project = useHomeProject((s) => s.project?.id)
   const place = project && placeOfProject(project)
   const ide = useIsIde(place)
@@ -22,7 +25,7 @@ export function ProjectChips() {
     return (
       <ViewBar className="relative">
         <span className="flex-1" />
-        {place && <ProjectButtons place={place} />}
+        {end || (place && <ProjectButtons place={place} />)}
       </ViewBar>
     )
   return (
@@ -31,4 +34,11 @@ export function ProjectChips() {
       <IconButton size="sm" icon={X} label="Hide the session" onClick={toggleIdeSession} />
     </div>
   )
+}
+
+/** The same way to the files and the editor, as a choice of the message box on a phone. */
+export function OpenEditor() {
+  const project = useHomeProject((s) => s.project?.id)
+  const place = project && placeOfProject(project)
+  return place && hasFiles(place) ? <Chip icon={CodeXml} onClick={() => enterIde(place)}>Open the editor</Chip> : null
 }

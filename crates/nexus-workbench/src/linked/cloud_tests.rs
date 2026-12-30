@@ -131,9 +131,14 @@ impl CloudSessions for Arc<FakeGateway> {
 
 struct TestHost {
     gateway: Option<Arc<FakeGateway>>,
+    /// The machine's own Gateway client, for the action relay: none unless a test sets it.
+    relay: Option<nexus_client::Client>,
 }
 
 impl Host for TestHost {
+    fn bots_gateway(&self) -> Option<nexus_client::Client> {
+        self.relay.clone()
+    }
     fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, crate::Result<Launch>> {
         Box::pin(async { Err("no local agents in this test".into()) })
     }
@@ -166,6 +171,10 @@ impl Drop for Setup {
 /// A workbench with one project on GitHub `acme/site` and one parent session in it, `t_parent`, whose Nexus session
 /// is `sessions`' last.
 fn setup(name: &str, cloud: bool, sessions: &[&str], mode: &str) -> Setup {
+    setup_with(name, cloud, sessions, mode, None)
+}
+
+fn setup_with(name: &str, cloud: bool, sessions: &[&str], mode: &str, relay: Option<nexus_client::Client>) -> Setup {
     let dir = std::env::temp_dir().join(format!("nexus-cloud-child-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("project folder");
@@ -183,6 +192,7 @@ fn setup(name: &str, cloud: bool, sessions: &[&str], mode: &str) -> Setup {
     let gateway = Arc::new(FakeGateway::default());
     let host = TestHost {
         gateway: cloud.then(|| gateway.clone()),
+        relay,
     };
     let config = Config {
         scope: "gw|org".into(),
@@ -904,8 +914,56 @@ async fn archive_session_refuses_a_cloud_child_and_its_conversation_stays() {
     assert_eq!(answer.results[0].last_message, "The build is green.");
 
     // Another session's cloud child is still not this one's to archive.
-    let refused = s.workbench.archive_cloud_child("t_parent", "cs_other");
+    let refused = s
+        .workbench
+        .archive_cloud_child("t_parent", "cs_other")
+        .await
+        .expect_err("not yours");
     assert_eq!(refused.code, OrchCode::NotYourSession);
+}
+
+/// With Gateway's action relay on, the archive goes to Gateway as `session.archive`, and the agent hears that it waits
+/// on the person; with it off, the old refusal stands and no action is asked.
+#[tokio::test]
+async fn archive_session_on_a_cloud_child_goes_through_the_relay_only_when_it_is_on() {
+    use crate::action_relay::fake_gateway::FakeGateway as Relay;
+    for on in [true, false] {
+        let waits = json!({"id": "act_1", "status": "awaiting_approval"});
+        let relay = Relay::start(
+            json!({"actionRelay": on}),
+            vec![(("POST", "/v1/actions"), (200, waits))],
+        )
+        .await;
+        let s = setup_with(
+            &format!("relay-{on}"),
+            true,
+            &["ns_1"],
+            "acceptEdits",
+            Some(relay.client("k")),
+        );
+        running_child(&s).await;
+        let answer = tool(&s, "archive_session", json!({"session_id": "cs_1"})).await;
+        let asked = relay.to("/v1/actions");
+        if on {
+            assert_ne!(answer["isError"], true, "{answer}");
+            let text = tool_text(&answer);
+            assert_eq!(text["status"], "awaiting_approval", "{text}");
+            assert_eq!(text["request_id"], "act_1");
+            assert!(
+                text["next"]
+                    .as_str()
+                    .is_some_and(|next| next.contains("app.action_status"))
+            );
+            assert_eq!(asked.len(), 1);
+            assert_eq!(
+                asked[0].body,
+                json!({"action": "session.archive", "target": ["cs_1"], "args": {}})
+            );
+        } else {
+            assert_eq!(tool_text(&answer), json!({"code": "failed", "message": NO_ARCHIVE}));
+            assert!(asked.is_empty(), "{asked:?}");
+        }
+    }
 }
 
 /// At the limit of kept machines only the person can make a place. The agent reads what to tell them, not what the

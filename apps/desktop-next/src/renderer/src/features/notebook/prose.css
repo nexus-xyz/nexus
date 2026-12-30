@@ -1,9 +1,21 @@
-/* Streamdown creates the display span. Use the same scroll timeline as scroll-edges-x. */
-[data-notebook-code] .prose .katex-display {
+/* Streamdown creates the display span, and wideFormulas.ts marks a block that a formula in its line makes too wide.
+   Use the same scroll timeline as scroll-edges-x. */
+[data-notebook-code] .prose .katex-display,
+[data-notebook-code] [data-wide-formula] {
   overflow-x: auto;
   mask-image: linear-gradient(to right, transparent, currentColor var(--fade-left), currentColor calc(100% - var(--fade-right)), transparent);
   animation-name: fade-left, fade-right;
   animation-timeline: scroll(self inline);
+}
+
+/* Room for what KaTeX draws below the last line, and a thumb before hover: a cut line can look complete. */
+[data-notebook-code] [data-wide-formula] {
+  overflow-y: hidden;
+  padding-bottom: calc(2 * var(--spacing));
+  margin-bottom: calc(-2 * var(--spacing));
+}
+[data-notebook-code] [data-wide-formula]::-webkit-scrollbar-thumb:horizontal {
+  background: var(--scrollbar-thumb) padding-box;
 }
 
 [data-notebook-code] [data-prose] .prose h1 {
@@ -20,4 +32,10 @@
 }
 [data-notebook-code] [role="listitem"]:has(> [data-prose] > .prose:last-child > * > [data-streamdown^="heading"]:last-child) {
   padding-bottom: 0;
+}
+
+/* A notebook shows every row of a table: only its sides scroll. Streamdown sets the height on the element. A table of
+   more than 2,000 rows keeps its own box, or a hostile one is a million pixels to lay out. */
+[data-notebook-code] [data-streamdown="table-wrapper"] > div:last-child:not(:has(tbody > tr:nth-child(2001))) {
+  max-height: none !important;
 }

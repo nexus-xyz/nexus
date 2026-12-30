@@ -93,7 +93,7 @@ export function serveRenderer() {
 // ---- Who may call main -----------------------------------------------------------------------------------------
 
 /** What a window is for. The app's own pages only. */
-export type Surface = 'app' | 'panel' | 'browser' | 'pill'
+export type Surface = 'app' | 'panel' | 'browser'
 const trusted = new Map<number, Surface>()
 
 /** From here on, `contents` may call main. Its page is one of the app's. */

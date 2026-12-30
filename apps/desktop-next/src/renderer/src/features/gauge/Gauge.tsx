@@ -93,13 +93,14 @@ function Back({ at }: { at: string }) {
   return left > 0 ? <span className="text-destructive @max-[440px]:hidden">{duration(left)}</span> : null
 }
 
-/** Fills with what is used: full and red once it is used up. */
+/** Fills with what is used, from the top and counterclockwise: full and red once it is used up. */
 function Ring({ left, used, low }: GaugeLook) {
   const round = 2 * Math.PI * 5.5
   return (
-    <svg data-used={used} width="14" height="14" viewBox="0 0 14 14" fill="none" strokeWidth="2" aria-hidden className="shrink-0 -rotate-90">
+    <svg data-used={used} width="14" height="14" viewBox="0 0 14 14" fill="none" strokeWidth="2" aria-hidden className="shrink-0">
       <circle cx="7" cy="7" r="5.5" className={left === 0 ? 'stroke-destructive/30' : low ? 'stroke-waiting/30' : 'stroke-border'} />
-      {used > 0 && <circle cx="7" cy="7" r="5.5" strokeDasharray={`${(Math.min(100, used) / 100) * round} ${round}`} className={left === 0 ? 'stroke-destructive' : low ? 'stroke-waiting' : 'stroke-muted-foreground'} />}
+      {/* A stroke starts at 3 o'clock and runs clockwise. Turn its start to the top, then mirror it so it runs counterclockwise. */}
+      {used > 0 && <circle cx="7" cy="7" r="5.5" transform="translate(14 0) scale(-1 1) rotate(-90 7 7)" strokeDasharray={`${(Math.min(100, used) / 100) * round} ${round}`} className={left === 0 ? 'stroke-destructive' : low ? 'stroke-waiting' : 'stroke-muted-foreground'} />}
     </svg>
   )
 }

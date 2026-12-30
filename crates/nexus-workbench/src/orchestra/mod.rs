@@ -21,6 +21,7 @@ mod inbox_tools;
 pub mod keep_awake;
 mod list_projects;
 mod read_session_result;
+pub mod relayed;
 pub mod tools;
 pub mod whoami;
 
@@ -553,9 +554,18 @@ impl Workbench {
         // Bot memory: every agent on a cloud machine, when Gateway serves it. Bot setup: every agent on any machine,
         // when Gateway serves it. Gateway admits only a bot's own run.
         let on_cloud = self.machine_awake().is_some();
-        let (bot_memory, bot_setup) = tokio::join!(
+        let offers_app = summary.orchestration && grants_app_actions(&tools);
+        let top_level = summary.parent_thread_id.is_none();
+        let relay_gateway = self
+            .inner
+            .host
+            .bots_gateway()
+            .filter(|_| on_cloud && offers_app && top_level);
+        let (bot_memory, bot_setup, relay) = tokio::join!(
             bot_memory::offered(on_cloud, self.inner.host.bots_gateway()),
             bot_setup::offered(self.inner.host.bots_gateway()),
+            // Asked only where it would change the answer: a local engine never reads it.
+            crate::action_relay::served(relay_gateway.as_ref()),
         );
         let toolsets = access.restrict(Toolsets {
             crew: self.crew_enabled(summary),
@@ -565,15 +575,13 @@ impl Workbench {
                     std::env::consts::OS,
                     self.sandbox_policy(&summary.id, summary.agent),
                 ),
-            app: if !summary.orchestration || !grants_app_actions(&tools) {
-                AppActions::None
-            } else if summary.parent_thread_id.is_none() {
-                AppActions::Full
-            } else if self.inner.host.mcp_setup().is_some() {
-                AppActions::Setup
-            } else {
-                AppActions::None
-            },
+            app: AppActions::decide(
+                offers_app,
+                top_level,
+                self.inner.host.mcp_setup().is_some(),
+                on_cloud,
+                relay,
+            ),
             // Only an agent that asks the person per call gets them: create_bot and set_bots_policy always ask first.
             bots: grants_app_actions(&tools) && self.bots_on().await,
             // Every agent on a cloud machine: the machine is the session's own.

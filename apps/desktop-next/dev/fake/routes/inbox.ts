@@ -5,8 +5,8 @@ import type { World } from '../world'
 // The app tells ages by the fake core's clock, so these are on it too.
 const BORN = Date.now()
 const ago = (hours: number) => new Date(START + Date.now() - BORN - hours * 3_600_000).toISOString()
-const one = (id: string, kind: string, group: string, subjectText: string, hours: number, extra: object = {}) => ({ id, kind, group, subjectText, createdAt: ago(hours), updatedAt: ago(hours), readAt: null as string | null, subject: { type: 'organization', id: 'org_acme' }, sources: [] as object[], count: 1, ...extra })
-const make = () => [
+export const one = (id: string, kind: string, group: string, subjectText: string, hours: number, extra: object = {}) => ({ id, kind, group, subjectText, createdAt: ago(hours), updatedAt: ago(hours), readAt: null as string | null, subject: { type: 'organization', id: 'org_acme' }, sources: [] as object[], count: 1, ...extra })
+export const make = () => [
   one('ntf_1', 'requests.approval_waiting', 'requests_and_approvals', 'Nexus wants to merge a pull request', 1, { sources: [{ type: 'approval', approvalId: 'apr_1' }] }),
   one('ntf_2', 'usage.hard_stop_reached', 'usage_and_billing', 'A spending limit stopped a call', 3, { sources: [{ type: 'spend' }] }),
   one('ntf_3', 'security.change', 'account_and_security', 'An API key was created', 5, { sources: [{ type: 'security_change', action: 'key.created' }] }),

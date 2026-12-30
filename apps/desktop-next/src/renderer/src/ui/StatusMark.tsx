@@ -6,12 +6,13 @@ import { Turning } from './Turning'
 
 export type Status = Mark | 'asleep' | 'unread'
 
-/** Idle shows nothing: a rested list is quiet. The words are the row's (its name for a screen reader). */
-export function StatusMark({ mark, className }: { mark: Status; className?: string }) {
+/** Idle shows nothing: a rested list is quiet. The words are the row's (its name for a screen reader).
+ *  `still`: it comes with what holds it, such as a card that pops itself; a second entrance inside it comes late (`npm run flicker`). */
+export function StatusMark({ mark, className, still }: { mark: Status; className?: string; still?: boolean }) {
   return (
     <span className={cn('inline-flex h-4 w-2.5 shrink-0 items-center justify-end', className)}>
       {mark !== 'idle' && (
-        <span key={mark} className={cn('relative size-2.5 animate-pop', colours[mark])}>
+        <span key={mark} className={cn('relative size-2.5', !still && 'animate-pop', colours[mark])}>
           {turns[mark] ? (
             <Turning turn={turns[mark]}>
               <Round>{shapes[mark]}</Round>

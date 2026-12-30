@@ -10,7 +10,7 @@ export function isPushDenied(error: unknown) {
   return said.includes('Could not register the GitHub credential') && said.includes("could not read Username for 'https://github.com")
 }
 
-export function PushDenied({ error, busy, onRetry }: { error: unknown; busy?: boolean; onRetry(): void }) {
+export function PushDenied({ error, busy, onRetry }: { error: unknown; busy?: boolean; onRetry?(): void }) {
   return (
     <div role="alert" className="flex min-w-0 flex-col items-start gap-1 text-xs">
       <p className="text-foreground">The push didn&apos;t go through. Your commit isn&apos;t on GitHub yet.</p>
@@ -18,9 +18,11 @@ export function PushDenied({ error, busy, onRetry }: { error: unknown; busy?: bo
         <summary className="cursor-pointer">Details</summary>
         <p className="selectable max-h-24 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere]">{sayError(error)}</p>
       </details>
-      <Button size="sm" loading={busy} onClick={onRetry}>
-        Try again
-      </Button>
+      {onRetry && (
+        <Button size="sm" loading={busy} onClick={onRetry}>
+          Try again
+        </Button>
+      )}
     </div>
   )
 }

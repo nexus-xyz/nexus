@@ -120,13 +120,4 @@ export interface WebEvents {
   'app.web.notice': { session: string; text: string }
   /** The agent starts to use the Browser (`agent`), the person brings it back from its window (`show`), or a key in a page asks for something around it. */
   'app.web.wants': { session: string; what: 'agent' | 'show' | 'address' }
-  /** To the small window over other apps only. */
-  'app.web.pill': PillState
-}
-/** What the small window over other apps shows. */
-export interface PillState {
-  session: string
-  title: string
-  site: string
-  agent: WebAgent
 }

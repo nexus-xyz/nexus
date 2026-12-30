@@ -40,8 +40,8 @@ export function startWindows(options: typeof live) {
 }
 
 export const appWindows = () => order.map(({ win }) => win)
-/** Every window that shows the app's page, the panel too. The pill has a small page of its own. */
-export const pageWindows = () => BrowserWindow.getAllWindows().filter(({ webContents }) => isTrusted(webContents) && surfaceFor(webContents) !== 'pill')
+/** Every window that shows the app's page, the panel too. */
+export const pageWindows = () => BrowserWindow.getAllWindows().filter(({ webContents }) => isTrusted(webContents))
 export const frontWindow = () => order[0]?.win
 const entryOf = (contents: WebContents) => order.find(({ win }) => win.webContents === contents)
 

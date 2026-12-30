@@ -14,6 +14,24 @@ body,
   cursor: default;
 }
 
+/* On a phone the page is as tall as what is seen of it: app/phone.ts. */
+html[data-phone] #root {
+  position: fixed;
+  inset: var(--seen-top, 0px) 0 auto;
+  height: var(--seen-height, 100%);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+}
+html[data-phone] {
+  --page-foot: max(8px, env(safe-area-inset-bottom));
+}
+html[data-phone="keyboard"] {
+  --page-foot: 8px;
+}
+/* The keyboard leaves no room for the greeting over a long message. */
+html[data-phone="keyboard"] main:has(textarea[data-composer]:not(:placeholder-shown)) [data-title] {
+  visibility: hidden;
+}
+
 /* The window is dragged by its title areas. Controls inside them stay clickable. */
 .drag {
   -webkit-app-region: drag;

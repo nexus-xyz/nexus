@@ -3,6 +3,7 @@ import { useFile } from '@/models/workbench/files'
 import { Markdown } from '@/ui/Markdown'
 import type { Cell as Entry } from '../notebook'
 import { splitProse } from '../prose'
+import { wideFormulas } from '../wideFormulas'
 import { notShown } from '../output/notShown'
 import { Fallback } from '../output/Fallback'
 import { Code } from './Code'
@@ -42,7 +43,7 @@ export const Cell = memo(function Cell({ cell, session, language, image }: Props
   if (cell.kind === 'raw') return <pre data-source className={plain}>{cell.source}</pre>
   if (cell.kind === 'markdown') {
     return (
-      <div data-source data-prose className="space-y-3 [&_.prose>*>:is(p,ul,ol,blockquote,h1,h2,h3,h4,h5,h6)]:max-w-2xl">
+      <div ref={wideFormulas} data-source data-prose className="space-y-3 [&_.prose>*>:is(p,ul,ol,blockquote,h1,h2,h3,h4,h5,h6)]:max-w-2xl">
         {splitProse(cell.source, cell.attachments).map((part, i) => {
           if (part.kind === 'markdown') return part.plain ? <pre key={i} className={plain}>{part.text}</pre> : <Markdown key={i} text={part.text} code={Fence} whole />
           if (part.kind === 'html') return <Fallback key={i} html={part.html} scripts={false} />
