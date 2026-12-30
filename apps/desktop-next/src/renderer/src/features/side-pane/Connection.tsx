@@ -33,7 +33,7 @@ export function ConnectionView({ session }: { session: string }) {
 
   return (
     <>
-      <ViewBar border className="pl-2!">
+      <ViewBar border className="[--bar-pad:8px]">
         <Button size="sm" variant="ghost" icon={ChevronLeft} onClick={() => hideConnection(session)}>
           Tools
         </Button>

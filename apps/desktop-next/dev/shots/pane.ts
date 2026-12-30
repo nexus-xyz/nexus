@@ -4,7 +4,19 @@ import type { Shots } from './shots'
 const at = { world: 'workbench', path: '/session/cs_bench' }
 const show = (page: Page) => page.getByRole('button', { name: 'Show the side pane' }).click()
 
+const expanded = async (page: Page) => {
+  await show(page)
+  const pane = page.getByRole('complementary', { name: 'Session tools' })
+  await pane.getByRole('button', { name: 'Expand', exact: true }).click()
+  await pane.getByRole('button', { name: 'Collapse', exact: true }).waitFor()
+  const tab = pane.getByRole('tab', { name: 'Changes' })
+  // A narrow window puts its own buttons over the bar. The first tab must still take a press.
+  await tab.click({ trial: true })
+}
+
 export default {
+  expanded: { ...at, run: expanded },
+  'expanded-phone': { ...at, size: [390, 844], run: expanded },
   /** A wide pane leaves the page enough room: its title and notices are whole in a 1280 window. */
   wide: {
     ...at,
