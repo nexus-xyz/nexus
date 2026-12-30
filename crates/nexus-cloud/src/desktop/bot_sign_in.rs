@@ -384,7 +384,10 @@ impl Inner {
         if self.setting(&machine).is_none() {
             self.sync().await?;
         }
-        if !self.managed(&machine) {
+        // Gateway's machine read now, apart from the sign-in list, must mark it for this kind of bot machine. The names
+        // above come from the sign-in list itself, so they do not count here.
+        let found = gateway.machine(&machine).await.map_err(|e| e.to_string())?;
+        if found.managed_by.as_deref() != Some(signing.by()) {
             return Err(format!(
                 "Machine {machine} is not marked as the bot's: nothing is written there."
             ));
