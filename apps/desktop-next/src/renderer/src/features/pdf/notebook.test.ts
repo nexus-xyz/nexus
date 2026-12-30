@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import type { Note } from '@shared/pdfNotes'
+import { newCard, type Note } from '@shared/pdfNotes'
 import type { Book } from './book'
+import { keyOf } from './read/key'
 import { Notebook } from './notebook'
 import { DocText } from './read/anchor'
 import { Blocks } from './read/blocks'
@@ -12,16 +13,17 @@ import { NO_PAGE, textAcross } from './read/text'
 
 // The rules are of nexus #2796 to #2901.
 
-const disk = vi.hoisted(() => ({ marks: null as Uint8Array | null, kept: undefined as unknown, answer: { notes: [] as unknown[], carried: false }, imports: { imported: [] as string[], notNow: false } }))
+const disk = vi.hoisted(() => ({ read: vi.fn(), save: vi.fn(), warn: vi.fn(), marks: null as Uint8Array | null, kept: undefined as unknown, answer: { notes: [] as unknown[], carried: false }, imports: { imported: [] as string[], notNow: false } }))
+vi.mock('@/models/notices', () => ({ notify: disk.warn }))
 vi.mock('@/services/platform', () => ({
   call: async (method: string, params: { notes: unknown; bytes: Uint8Array }) => {
     if (method === 'app.pdf.cacheGet') return disk.marks
     if (method === 'app.pdf.cachePut') return void (disk.marks = params.bytes)
-    if (method === 'app.pdf.notes') return disk.answer
+    if (method === 'app.pdf.notes') return disk.read() ?? disk.answer
     if (method === 'app.pdf.imports') return disk.imports
     if (method === 'app.pdf.keepImports') return void (disk.imports = params as never)
     disk.kept = params.notes
-    return true
+    return disk.save(params) ?? true
   },
 }))
 vi.mock('./book', () => ({ Book: { ends: ({ a, b }: { a: object; b: { page: number; glyph: number } }) => [a, { ...b, glyph: b.glyph - 1 }] } }))
@@ -62,6 +64,9 @@ async function notebookOn(book: Book) {
 }
 beforeEach(() => {
   vi.useFakeTimers()
+  disk.read.mockReset()
+  disk.save.mockReset()
+  disk.warn.mockReset()
   disk.marks = null
   disk.kept = undefined
   disk.answer = { notes: [], carried: false }
@@ -71,6 +76,185 @@ beforeEach(() => {
 afterEach(() => {
   for (const one of made.splice(0)) one.close()
   vi.useRealTimers()
+})
+
+const earlier: Note = {
+  id: 'earlier', created: 1, edited: 1, hue: 'mint',
+  kind: { kind: 'spot', at: { page: 1, x: 10, y: 10 } },
+  card: { ...newCard(), text: 'Earlier' },
+}
+function writeCard(notebook: Notebook) {
+  notebook.stick(1, [30, 40])
+  notebook.type(notebook.state.editing!, 'Oak')
+  notebook.stopEditing()
+}
+it.each(['close', 'write'] as const)('retries unsaved words on %s after the automatic retries end', async action => {
+  disk.save.mockReturnValue(false)
+  const notebook = await notebookOn(bookOf(LINES))
+  writeCard(notebook)
+  await vi.advanceTimersByTimeAsync(120000)
+  expect(disk.save).toHaveBeenCalledTimes(4)
+  disk.save.mockReturnValue(true)
+  await notebook[action]()
+  expect(disk.save).toHaveBeenCalledTimes(5)
+})
+
+it('shows the unsaved warning only when there is a local edit', async () => {
+  disk.read.mockRejectedValueOnce(new Error('Unavailable'))
+  const notebook = await notebookOn(bookOf(LINES))
+  expect(notebook.state.saved).toBe(true)
+  writeCard(notebook)
+  expect(notebook.state.saved).toBe(false)
+})
+
+it('warns once across reopens until a good read', async () => {
+  const reopen = async () => {
+    const notebook = new Notebook(bookOf(LINES), new Uint8Array(), '/unavailable.pdf')
+    await vi.advanceTimersByTimeAsync(300)
+    notebook.close()
+  }
+  disk.read.mockRejectedValueOnce(new Error()).mockRejectedValueOnce(new Error())
+  await reopen()
+  await reopen()
+  expect(disk.warn).toHaveBeenCalledTimes(1)
+  await reopen()
+  disk.read.mockRejectedValueOnce(new Error())
+  await reopen()
+  expect(disk.warn).toHaveBeenCalledTimes(2)
+})
+
+const both = [earlier, expect.objectContaining({ card: expect.objectContaining({ text: 'Oak' }) })]
+
+it.each(['write', 'timer', 'close'])('keeps earlier notes when %s comes before the read ends', async action => {
+  const read = Promise.withResolvers<typeof disk.answer>()
+  disk.read.mockReturnValueOnce(read.promise)
+  const notebook = await notebookOn(bookOf(LINES))
+  writeCard(notebook)
+  if (action === 'write') void notebook.write()
+  if (action === 'close') notebook.close()
+  await vi.advanceTimersByTimeAsync(1100)
+  expect(disk.kept).toBeUndefined()
+  read.resolve({ notes: [earlier], carried: false })
+  await vi.advanceTimersByTimeAsync(1100)
+  expect(disk.kept).toEqual(both)
+})
+
+it('keeps edits in memory through a failed read and retries before saving', async () => {
+  disk.read.mockRejectedValueOnce(new Error('Unavailable')).mockRejectedValueOnce(new Error('Still unavailable'))
+  disk.answer.notes = [earlier]
+  const notebook = await notebookOn(bookOf(LINES))
+  writeCard(notebook)
+  await notebook.write()
+  expect(disk.kept).toBeUndefined()
+  expect(notebook.state).toMatchObject({ ready: false, saved: false, notes: [{ card: { text: 'Oak' } }] })
+  await notebook.write()
+  expect(disk.kept).toEqual(both)
+  expect(notebook.state).toMatchObject({ ready: true, saved: true })
+})
+
+it('saves a card on close even before opening the notes file', async () => {
+  disk.answer.notes = [earlier]
+  const notebook = new Notebook(bookOf(LINES), new Uint8Array(), '/a.pdf')
+  writeCard(notebook)
+  notebook.close()
+  await vi.advanceTimersByTimeAsync(1100)
+  expect(disk.kept).toEqual(both)
+})
+
+it('keeps early edits when the file reopens before the first read finishes', async () => {
+  const read = Promise.withResolvers<typeof disk.answer>()
+  disk.read.mockReturnValueOnce(read.promise)
+  const first = await notebookOn(bookOf(LINES))
+  writeCard(first)
+  first.close()
+  disk.answer.notes = [earlier]
+  const reopened = await notebookOn(bookOf(LINES))
+  expect(reopened.state.notes).toEqual(both)
+  reopened.type(reopened.state.notes[1]!.id, 'Oak tree')
+  await reopened.write()
+  read.resolve(disk.answer)
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(disk.save).toHaveBeenCalledTimes(1)
+  expect(disk.kept).toMatchObject([earlier, { card: { text: 'Oak tree' } }])
+})
+
+it('finishes a closed tab from its bytes after a failed read', async () => {
+  const bytes = Uint8Array.of(1, 2, 3, 4)
+  const notebook = new Notebook(bookOf(LINES), bytes, '/closed.pdf')
+  disk.read.mockRejectedValueOnce(new Error('Unavailable'))
+  disk.answer.notes = [earlier]
+  writeCard(notebook)
+  notebook.close()
+  await vi.advanceTimersByTimeAsync(100)
+  expect(disk.save).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(3000)
+  expect(disk.save).toHaveBeenCalledWith(expect.objectContaining({ key: await keyOf(bytes), notes: both }))
+  expect(disk.warn).toHaveBeenCalledTimes(1)
+})
+
+it('keeps edits after close if the save request itself fails', async () => {
+  disk.save.mockRejectedValue(new Error('Unavailable'))
+  const first = new Notebook(bookOf(LINES), new Uint8Array(), '/offline.pdf')
+  writeCard(first)
+  first.close()
+  await vi.advanceTimersByTimeAsync(120000)
+  expect(disk.save).toHaveBeenCalledTimes(4)
+  expect(disk.warn).toHaveBeenCalledOnce()
+  expect(disk.warn).toHaveBeenCalledWith("These notes aren't saved. You lose them when Nexus closes.", { tone: 'error' })
+  disk.save.mockReturnValue(true)
+  disk.answer.notes = [earlier]
+  const reopened = new Notebook(bookOf(LINES), new Uint8Array(), '/offline.pdf')
+  made.push(reopened)
+  await vi.advanceTimersByTimeAsync(300)
+  expect(reopened.state.notes).toEqual(both)
+  await reopened.write()
+  expect(disk.kept).toEqual(both)
+})
+
+it('undoing an early card leaves the notes read from disk alone', async () => {
+  disk.answer.notes = [earlier]
+  const notebook = new Notebook(bookOf(LINES), new Uint8Array(), '/a.pdf')
+  made.push(notebook)
+  writeCard(notebook)
+  await vi.advanceTimersByTimeAsync(300)
+  expect(notebook.state.notes).toEqual(both)
+  expect(notebook.step('undo')).toBe(true)
+  expect(notebook.state.notes).toEqual([earlier])
+})
+
+it('retries a failed read by itself, warns once and saves the merged list', async () => {
+  disk.answer.notes = [earlier]
+  disk.read.mockRejectedValueOnce(new Error()).mockRejectedValueOnce(new Error())
+  const notebook = await notebookOn(bookOf(LINES))
+  writeCard(notebook)
+  await vi.advanceTimersByTimeAsync(10000)
+  expect(disk.kept).toEqual(both)
+  expect(disk.warn).toHaveBeenCalledTimes(1)
+  expect(notebook.state.saved).toBe(true)
+})
+
+it.each([false, 'notes-only'] as const)('bounds retries after a %s save and starts again on an edit', async result => {
+  disk.save.mockReturnValue(result)
+  const notebook = await notebookOn(bookOf(LINES))
+  writeCard(notebook)
+  await vi.advanceTimersByTimeAsync(120000)
+  expect(disk.save).toHaveBeenCalledTimes(4)
+  expect(notebook.state.saved).toBe(result === 'notes-only')
+  disk.save.mockReturnValue(true)
+  notebook.type(notebook.state.notes[0]!.id, 'Oak tree')
+  await vi.advanceTimersByTimeAsync(120000)
+  expect(disk.save).toHaveBeenCalledTimes(5)
+  expect(notebook.state.saved).toBe(true)
+})
+
+it('merges matching cards once by the more recent edit when the read ends', async () => {
+  const notebook = new Notebook(bookOf(LINES), new Uint8Array(), '/a.pdf')
+  made.push(notebook)
+  notebook.add(earlier)
+  notebook.add({ ...earlier, id: 'second', edited: 5 })
+  disk.answer.notes = [{ ...earlier, edited: 2 }, { ...earlier, id: 'second', edited: 4 }]
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(notebook.state.notes.map(n => [n.id, n.edited])).toEqual([['earlier', 2], ['second', 5]])
 })
 
 it('marks a passage, keeps it a second later, and the same passage again takes the new colour', async () => {

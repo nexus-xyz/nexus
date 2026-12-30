@@ -1,0 +1,73 @@
+import { bounded, noteOf, type Note } from '@shared/pdfNotes'
+import { notify } from '@/models/notices'
+import { call } from '@/services/platform'
+
+interface FileNotes { key: string; id?: string; file: string }
+export const retryAfter = (attempt: number) => Math.min(30_000, 1000 * 2 ** attempt)
+const NOTE_READ_ERROR = "Couldn't load your notes. New notes stay here until they can be saved."
+const warned = new Set<string>()
+export function readFailed(file: string) {
+  if (warned.has(file)) return
+  warned.add(file)
+  notify(NOTE_READ_ERROR, { tone: 'error' })
+}
+
+/** The local edit wins a tie. Two edits can share the same second. */
+export function mergeNotes(saved: readonly Note[], local: readonly Note[]) {
+  const all = new Map<string, Note>()
+  for (const note of [...saved, ...local]) {
+    const before = all.get(note.id)
+    if (!before || before.edited <= note.edited) all.set(note.id, note)
+  }
+  return bounded([...all.values()])
+}
+
+export async function readNotes(of: FileNotes) {
+  const { notes, carried } = await call('app.pdf.notes', of)
+  warned.delete(of.file)
+  return { of, notes: notes.flatMap(note => noteOf(note) ?? []), carried }
+}
+
+// A quick reopen can claim a closed tab's edits while its read is still in flight.
+const waiting = new Map<string, readonly Note[]>()
+export function takeNotes(file: string) {
+  const notes = waiting.get(file)
+  waiting.delete(file)
+  return notes
+}
+
+/** Finish from the page's own bytes. The closed book no longer has them. */
+export function finishNotes(file: string, local: readonly Note[], identity: () => Promise<FileNotes>, reading?: ReturnType<typeof readNotes>) {
+  const edits = mergeNotes(waiting.get(file) ?? [], local)
+  waiting.set(file, edits)
+  let failures = 0
+  let attempt = 0
+  const finish = async () => {
+    if (waiting.get(file) !== edits) return
+    try {
+      if (!reading) {
+        const of = await identity()
+        identity = async () => of
+        reading = readNotes(of)
+      }
+      const loaded = await reading
+      if (waiting.get(file) !== edits) return
+      const notes = mergeNotes(loaded.notes, edits)
+      const result = await call('app.pdf.keepNotes', { ...loaded.of, notes }).catch(() => undefined)
+      if (waiting.get(file) !== edits) return
+      if (result !== true && attempt < 3) {
+        setTimeout(finish, retryAfter(attempt++))
+      } else {
+        // A false reply means the app kept a copy. No reply leaves this page as the only copy.
+        if (result !== undefined) waiting.delete(file)
+        if (!result) notify("These notes aren't saved. You lose them when Nexus closes.", { tone: 'error' })
+      }
+    } catch {
+      if (waiting.get(file) !== edits) return
+      readFailed(file)
+      reading = undefined
+      setTimeout(finish, retryAfter(failures++))
+    }
+  }
+  void finish()
+}

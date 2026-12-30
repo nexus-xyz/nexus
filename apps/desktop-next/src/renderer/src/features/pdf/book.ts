@@ -133,7 +133,10 @@ export class Book {
 
   private keyed?: Promise<string>
   get key() {
-    return (this.keyed ??= keyOf(this.bytes))
+    if (this.keyed) return this.keyed
+    const key = this.keyed = keyOf(this.bytes)
+    void key.catch(() => { if (this.keyed === key) this.keyed = undefined })
+    return key
   }
 
   constructor(host: HTMLDivElement, private bytes: Uint8Array, reading: Reading) {

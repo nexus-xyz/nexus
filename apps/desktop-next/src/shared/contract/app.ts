@@ -120,8 +120,8 @@ export interface AppApi extends DesktopApi, ContactsApi, MicrophoneApi, WebApi {
   'app.pdf.keepReading': { params: { file: string; reading: object }; result: void }
   /** The notes in a PDF, by the hash of its bytes (`key`, features/pdf/read/key.ts). `carried`: they were made in the file as it was before. */
   'app.pdf.notes': { params: { key: string; id?: string; file: string }; result: { notes: Note[]; carried: boolean } }
-  /** False: they are here only for as long as the app is open. */
-  'app.pdf.keepNotes': { params: { key: string; id?: string; file: string; notes: readonly Note[] }; result: boolean }
+  /** False: they are here only for as long as the app is open. 'notes-only': they are saved, but not yet in the list that finds them when the file changes. */
+  'app.pdf.keepNotes': { params: { key: string; id?: string; file: string; notes: readonly Note[] }; result: boolean | 'notes-only' }
   /** Which marks of other apps in a PDF were imported (their ids), and whether the person wanted none, as today's app keeps it. */
   'app.pdf.imports': { params: { key: string }; result: { imported: string[]; notNow: boolean } }
   'app.pdf.keepImports': { params: { key: string; imported: readonly string[]; notNow: boolean }; result: void }

@@ -8,7 +8,8 @@ import { cardPlace } from './read/cardPlace'
 import { LEAST_STEP, REACH, Stroke, touches } from './read/ink'
 import type { Box } from './read/glyphs'
 import { cachedMarks, saveMarks } from './cache'
-import { idOf } from './read/key'
+import { idOf, keyOf } from './read/key'
+import { finishNotes, mergeNotes, readFailed, readNotes, retryAfter, takeNotes } from './noteSaving'
 import { inPageOrder, pointOf } from './read/notesList'
 import { glyphsUnder, type OtherMark, sameNote } from './read/marks'
 import { foldedRange, foldedStart, glyphsIn } from './read/pageIndex'
@@ -74,13 +75,15 @@ export class Notebook {
   /** What the last change was of: typing in one card is one step back. */
   private last?: string
   private gone = false
+  private opening?: ReturnType<typeof setTimeout>
 
   constructor(
     readonly book: Book,
     readonly bytes: Uint8Array,
     private readonly file: string,
   ) {
-    void this.open()
+    // The pages come first.
+    this.opening = setTimeout(() => void this.open(), 200)
   }
   get state() {
     return this.store.getState()
@@ -89,24 +92,51 @@ export class Notebook {
     if (!this.gone) this.store.setState(change)
   }
 
+  private loading?: ReturnType<typeof readNotes>
+  private failures = 0
+  private dirty = false
+  private attempts = 0
+
   private async open() {
-    // The pages come first.
-    await new Promise((done) => setTimeout(done, 200))
-    if (this.gone) return
-    const key = await this.book.key
-    if (this.gone) return
-    this.of = { key, id: idOf(this.bytes), file: this.file }
-    const { notes, carried } = await call('app.pdf.notes', this.of).catch(() => ({ notes: [], carried: false }))
-    if (this.gone) return
-    // What was made in the meantime stays.
-    this.set({ ready: true, notes: bounded([...notes.flatMap((note) => noteOf(note) ?? []), ...this.state.notes]) })
-    // `past`: changes from before it was known where they go.
-    if (carried || this.past.length) this.save()
-    await this.settle()
-    await this.lookForOthers()
+    if (this.loading) return this.loading.catch(() => undefined)
+    clearTimeout(this.opening)
+    const loading = this.loading = this.book.key.then(key => readNotes({ key, id: idOf(this.bytes), file: this.file }))
+    try {
+      const { of, notes, carried } = await loading
+      if (this.gone) return
+      this.of = of
+      const waiting = takeNotes(this.file)
+      const saved = waiting ? mergeNotes(notes, waiting) : notes
+      // Undoing an early edit must not undo the notes that arrived from disk.
+      if (this.dirty) {
+        const known = new Set(this.state.notes.map(note => note.id))
+        const earlier = saved.filter(note => !known.has(note.id))
+        const addEarlier = (step: readonly Note[]) => mergeNotes(earlier, step)
+        this.past = this.past.map(addEarlier)
+        this.future = this.future.map(addEarlier)
+      }
+      this.set({ ready: true, saved: true, notes: mergeNotes(saved, this.state.notes) })
+      if (carried || waiting || this.dirty) this.save()
+      void this.settle().then(() => this.lookForOthers())
+    } catch {
+      if (this.gone) return
+      if (this.dirty) this.set({ saved: false })
+      readFailed(this.file)
+      this.opening = setTimeout(() => void this.open(), retryAfter(this.failures++))
+    } finally {
+      this.loading = undefined
+    }
   }
+
   close() {
-    this.write()
+    if (this.gone) return
+    clearTimeout(this.opening)
+    clearTimeout(this.timer)
+    if (this.of) void this.write()
+    else if (this.dirty && this.state.notes.length) {
+      const { bytes, file } = this
+      finishNotes(file, this.state.notes, async () => ({ file, key: await keyOf(bytes), id: idOf(bytes) }), this.loading)
+    }
     this.gone = true
   }
 
@@ -224,18 +254,32 @@ export class Notebook {
   }
 
   private save() {
+    this.dirty = true
+    this.attempts = 0
+    if (!this.of && this.failures) this.set({ saved: false })
     clearTimeout(this.timer)
-    this.timer = setTimeout(() => this.write(), SAVE_AFTER)
+    this.timer = setTimeout(() => void this.write(), SAVE_AFTER)
   }
-  /** Now: before the window or the file goes. */
-  write() {
-    if (!this.timer || !this.of) return
+
+  /** An explicit save can also retry a failed read, but cannot pass a pending one. */
+  async write() {
+    if (this.gone || !this.dirty) return
     clearTimeout(this.timer)
-    this.timer = undefined
-    void call('app.pdf.keepNotes', { ...this.of, notes: this.state.notes }).then(
-      (saved) => this.set({ saved }),
-      () => this.set({ saved: false }),
-    )
+    if (!this.of) await this.open()
+    if (!this.of || this.gone || !this.dirty) return
+    clearTimeout(this.timer)
+    this.dirty = false
+    const notes = this.state.notes
+    const result = await call('app.pdf.keepNotes', { ...this.of, notes }).catch(() => false)
+    if (this.gone || this.state.notes !== notes) return
+    this.dirty = result === false
+    this.set({ saved: result !== false })
+    if (result !== true && this.attempts < 3) {
+      this.timer = setTimeout(() => {
+        this.dirty = true
+        void this.write()
+      }, retryAfter(this.attempts++))
+    }
   }
 
   // On the pages.
