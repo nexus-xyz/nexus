@@ -41,7 +41,7 @@ const offer = (page: Page) => page.getByRole('region', { name: 'Claude in the cl
 const joins = async (page: Page) => {
   await page.evaluate("location.hash = '#/'")
   // The page that opens takes the focus once it is there.
-  await page.getByRole('region', { name: /Trust/ }).or(page.getByText('Trust project')).first().waitFor()
+  await page.getByRole('button', { name: 'Review' }).waitFor()
   await page.getByRole('button', { name: 'Sign in', exact: true }).first().click()
   await page.getByRole('region', { name: /without an account/ }).getByRole('button', { name: /^Sign (up|in)/ }).first().click()
   await page.getByRole('button', { name: /^Sam Example/ }).waitFor()

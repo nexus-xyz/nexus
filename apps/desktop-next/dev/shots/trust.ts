@@ -41,22 +41,26 @@ export default {
       await page.getByRole('button', { name: 'Trust this folder?' }).waitFor({ state: 'detached' })
     },
   },
-  // New session asks before the first message, and says what a yes turns on.
+  // New session asks before the first message in one line that says what is off. A yes takes two presses.
   new: {
-    path: '/',
+    path: '/?project=pr_app',
     run: async (page) => {
-      await page.locator('main').getByRole('button', { name: 'docs' }).click()
-      await page.getByRole('menuitem', { name: /website/ }).or(page.getByRole('option', { name: /website/ })).or(page.getByRole('menuitemcheckbox', { name: /website/ })).first().click()
+      await page.getByText('Off in this project: 3 hooks, 2 pre-approved commands, 1 MCP server').waitFor()
+      await page.getByRole('button', { name: 'Review' }).click()
       await page.getByRole('group', { name: "Trust this project's Claude settings?" }).waitFor()
       await page.waitForTimeout(700)
       await page.getByRole('button', { name: 'Trust project' }).click()
       await page.getByText("Trusted. Claude will use this project's settings from your next message.").waitFor()
     },
   },
-  'new-small': { path: '/', size: [1050, 640], run: async (page) => {
-      await page.locator('main').getByRole('button', { name: 'docs' }).click()
-      await page.getByRole('menuitem', { name: /website/ }).or(page.getByRole('option', { name: /website/ })).or(page.getByRole('menuitemcheckbox', { name: /website/ })).first().click()
+  'new-small': { path: '/?project=pr_app', size: [1050, 640], run: async (page) => {
+      await page.getByRole('button', { name: 'Review' }).click()
       await page.getByRole('group', { name: "Trust this project's Claude settings?" }).waitFor()
+    } },
+  // Put aside, New session asks no more, and nothing was answered.
+  'new-aside': { path: '/?project=pr_app', run: async (page) => {
+      await page.getByRole('button', { name: 'Not now' }).click()
+      await page.getByText(/^Off in this project/).waitFor({ state: 'detached' })
     } },
   settings: {
     path: '/session/cs_login',
