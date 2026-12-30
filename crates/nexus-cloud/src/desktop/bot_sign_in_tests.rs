@@ -187,7 +187,7 @@ impl Rig {
         }
     }
 
-    /// Lets the background sign-ins run their course (up to 10 s, as [`Rig::signed_in`] waits).
+    /// Lets the background sign-ins run their course (up to 10 s, as [`Rig::signed_in`] waits). Panics if one still runs.
     async fn settle(&self) {
         for _ in 0..200 {
             let idle = self
@@ -202,6 +202,7 @@ impl Rig {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+        panic!("a bot's sign-in still runs after 10 s");
     }
 
     fn calls(&self, path: &str) -> Vec<GatewayCall> {
@@ -444,6 +445,24 @@ async fn a_reservation_that_names_a_machine_gateway_does_not_mark_gets_nothing_w
         rig.gateway.host_calls(&machine),
         Vec::new(),
         "nothing went through Gateway"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_reservation_on_a_machine_gateway_does_not_mark_is_not_named_here() {
+    let rig = Rig::new(true, &[]).await;
+    rig.gateway.serve_bot_conversations(&[BOT], false);
+    rig.gateway.reserve_unmarked();
+    rig.poll().await;
+    rig.settle().await;
+    let list = rig.env.client.get("/v1/cloud/machines").await.expect("the machines");
+    let items = list.as_array().or_else(|| list["machines"].as_array()).expect("a list");
+    let machine = items[0]["id"].as_str().expect("the reserved machine").to_string();
+    assert!(rig.written().is_empty(), "nothing written over SSH");
+    assert_eq!(rig.gateway.bot_signed_in(BOT), None, "not acknowledged");
+    assert!(
+        !rig.cloud.inner.bot_sign_ins.named(&machine),
+        "the refused reservation does not mark the machine as a bot's here"
     );
 }
 
