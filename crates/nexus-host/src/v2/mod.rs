@@ -348,6 +348,10 @@ fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> R
     if shared_memory::offered(server, peer) {
         ours.features.push(Feature::SharedMemory);
     }
+    // Incognito sessions keep nothing on this device: a cloud machine's engine does not offer them.
+    if server.local.is_some() && !server.on_cloud() {
+        ours.features.push(Feature::Incognito);
+    }
     Ok(Welcome {
         ours,
         offers,

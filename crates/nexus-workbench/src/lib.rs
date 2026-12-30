@@ -108,6 +108,7 @@ mod gone_folder;
 pub mod harness;
 pub mod hooks;
 pub mod idle_hold;
+mod incognito;
 pub mod inline_media;
 mod input_receipts;
 pub use nexus_session_types::hidden_chars;
@@ -2956,6 +2957,8 @@ impl Workbench {
     }
 
     fn recover(&self) -> Result<()> {
+        // Incognito sessions do not outlive the process that ran them.
+        self.sweep_incognito()?;
         let lost = self.store().open_sessions()?;
         *self.inner.lost.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = lost;
         // A setup script that was running when Nexus closed never ends: say so, or the log shows it running for good.
@@ -4371,6 +4374,10 @@ impl Workbench {
             .project(&new.project_id)?
             .ok_or_else(|| "That project is no longer open.".to_string())?;
         let id = id.unwrap_or_else(|| format!("t_{}", short_id()));
+        // An incognito session is bound to no sync, and its first message names neither it nor its branch.
+        let incognito = incognito::is(&id);
+        let sync_identity = sync_identity.filter(|_| !incognito);
+        let named_from = if incognito { "" } else { new.text.as_str() };
         start_timing::name(&id);
         // A subsession is its parent's person's. One without an account names nobody.
         let maker = match &new.parent {
@@ -4384,7 +4391,9 @@ impl Workbench {
             None => 0,
         };
         let worktree = match new.worktree {
-            Some(wanted) if new.provider.is_none() => Some(self.make_worktree(&project, &id, &new.text, wanted).await?),
+            Some(wanted) if new.provider.is_none() => {
+                Some(self.make_worktree(&project, &id, named_from, wanted).await?)
+            }
             _ => None,
         };
         start_timing::mark("worktree");
@@ -4394,7 +4403,10 @@ impl Workbench {
             summary: ThreadSummary {
                 id,
                 project_id: project.id,
-                title: title_of(&mentions::plain(&new.text)),
+                title: match incognito {
+                    true => incognito::TITLE.into(),
+                    false => title_of(&mentions::plain(&new.text)),
+                },
                 name: new.name,
                 agent: new.agent,
                 model: new.model.filter(|m| !m.is_empty()),
@@ -4452,7 +4464,7 @@ impl Workbench {
             scope: SessionOwner::new(scope, maker),
             fork_from: None,
             seed: None,
-            automatic_title: true,
+            automatic_title: !incognito,
             delivered_seq: 0,
             halt: None,
         };
@@ -4809,7 +4821,12 @@ impl Workbench {
         let gate = self.creation_gate(&linked::halts::message_gate(thread_id));
         let _gate = gate.lock().await;
         self.expire_inbox_of(thread_id, linked::inbox::frame::Expiry::Deleted, None);
-        self.store().delete_thread(thread_id)?;
+        if incognito::is(thread_id) {
+            self.store().delete_incognito(thread_id)?;
+            incognito::forget(thread_id);
+        } else {
+            self.store().delete_thread(thread_id)?;
+        }
         self.forget_gateway_owner(thread_id);
         self.inner
             .host
@@ -4858,6 +4875,9 @@ impl Workbench {
         // A side chat keeps no files of its own to fork from (side_chat.rs).
         if source.summary.side_chat {
             return Err("A side chat can't be forked. Bring its answer back to its session instead.".into());
+        }
+        if incognito::is(&source.summary.id) {
+            return Err(incognito::NO_COPY.into());
         }
         if let Some(subscription) = &subscription {
             if !harness::harness(subscription.agent).allows_subscription_fork() {
@@ -6666,6 +6686,11 @@ impl Workbench {
             rewind = None;
         }
         let resumed = record.native_started;
+        // An incognito session's agent kept nothing to resume from.
+        let incognito = incognito::is(&thread_id);
+        if incognito && (resumed || record.fork_from.is_some()) {
+            return Err(incognito::ENDED.into());
+        }
         // A fork's first start goes on from the source's conversation, as a new one.
         let fork = record.fork_from.as_deref().filter(|_| !resumed);
         if let (Some(Rewind::Tell), Say::User { text, .. } | Say::Steer { text, .. }) = (&rewind, &mut first) {
@@ -6693,9 +6718,13 @@ impl Workbench {
             &record.summary.id,
         );
         // Shared memory follows the project's Memory choice, and a review keeps to its repository.
-        let memory_sharing = self.memory_sharing_launch(&project, review);
+        // An incognito session reads and writes none.
+        let memory_sharing = match incognito {
+            true => nexus_agent_memory::Sharing::Off,
+            false => self.memory_sharing_launch(&project, review),
+        };
         // The project's synced memory as it stands now (project_memory_launch.rs). A review keeps to its repository.
-        project_memory_launch::bind_session(&thread_id, if review { "" } else { &project.id });
+        project_memory_launch::bind_session(&thread_id, if review || incognito { "" } else { &project.id });
         // Claude Code reads the workbench's instructions from a file: inline, they would put line breaks on its command
         // line, which `claude.cmd` can't be started with. Inline only when the file can't be written (a full disk).
         let instruction_channel = harness::harness(record.summary.agent).instructions();
@@ -6703,7 +6732,7 @@ impl Workbench {
         let memory = startup_memory::LaunchMemory::new(
             instruction_channel,
             record.summary.agent,
-            config.memory.as_ref(),
+            config.memory.as_ref().filter(|_| !incognito),
             Path::new(&folder),
             memory_sharing,
         );
@@ -6731,7 +6760,10 @@ impl Workbench {
             .instructions
             .as_deref()
             .filter(|_| !matches!(instruction_channel, harness::Instructions::SessionFile(_)));
-        let cloud = startup_memory::cloud(self, &record, instruction_channel, review).await;
+        let cloud = match incognito {
+            true => startup_memory::Cloud::none(instruction_channel),
+            false => startup_memory::cloud(self, &record, instruction_channel, review).await,
+        };
         let after = cloud.after([place.as_deref(), inline_project], footer.as_deref());
         let inline_memory = memory.as_ref().and_then(startup_memory::LaunchMemory::before_launch);
         // Windows uses an agent-only policy so the prompt and grant can agree before the host builds the spawn.
@@ -6800,6 +6832,7 @@ impl Workbench {
             instructions: instructions.as_deref(),
             prompt: prompt.as_deref(),
             name: record.summary.name.as_deref(),
+            incognito,
         };
         let agent = record.summary.agent;
         let is_agy = agent == SessionAgent::Antigravity;
@@ -7286,6 +7319,16 @@ impl Workbench {
             }
         };
         start_timing::mark("launch");
+        if incognito {
+            let own_login = record.summary.via == Via::Subscription && record.summary.provider.is_none();
+            if let Err(error) = incognito::launch(&thread_id, agent, own_login, &mut launch) {
+                drop(launch.local_run.take().map(|id| LocalRun {
+                    host: self.inner.host.clone(),
+                    id,
+                }));
+                return fail(self, steps.take(), error, None);
+            }
+        }
         // The session's program and login, before its tools and project settings are added.
         let titling = to_name.map(|text| (launch.spawn.clone(), text));
         // OpenCode's limit on the project's own config (claude_trust.rs), over anything the host set.
@@ -7513,8 +7556,9 @@ impl Workbench {
             }
             None => None,
         };
-        // Claude Code's transcript, put back where it will look when it is elsewhere ([`claude_transcripts`]).
-        if agent == SessionAgent::Claude {
+        // Claude Code's transcript, put back where it will look when it is elsewhere ([`claude_transcripts`]). An
+        // incognito session's agent writes none, and the workbench keeps no copy.
+        if agent == SessionAgent::Claude && !incognito {
             let place = claude_transcripts::Place::of(&launch.spawn.env, &launch.spawn.cwd);
             if let Some(place) = place.clone().filter(|_| resumed || fork.is_some()) {
                 self.restore_transcript(&thread_id, place, fork.unwrap_or(&record.native_id))

@@ -23,6 +23,7 @@ fn fixture_with_input() -> (Workbench, Arc<Owner>, Arc<Live>, UnboundedReceiver<
         instructions: None,
         prompt: None,
         name: None,
+        incognito: false,
     });
     driver.open();
     driver.read(r#"{"id":2,"result":{"thread":{"id":"native"}}}"#);

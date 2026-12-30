@@ -214,6 +214,29 @@ impl LocalAgentT for Opencode {
         false
     }
 
+    /// OpenCode has no switch for its session database, and writes it under `XDG_DATA_HOME` (checked with OpenCode
+    /// 2.6.7 `acp`). The run's data and state go to its scratch folder, which the caller deletes. Its own sign-in is in
+    /// that same data folder, so on its own login it cannot.
+    fn incognito(&self, run: crate::incognito::IncognitoRun<'_>) -> bool {
+        if run.own_login {
+            return false;
+        }
+        for (name, folder) in [("XDG_DATA_HOME", "data"), ("XDG_STATE_HOME", "state")] {
+            let path = run.scratch.join(folder).to_string_lossy().into_owned();
+            run.env.insert(name.into(), path);
+        }
+        let mut config = run
+            .env
+            .get("OPENCODE_CONFIG_CONTENT")
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+            .filter(serde_json::Value::is_object)
+            .unwrap_or_else(|| json!({}));
+        config["share"] = json!("disabled");
+        run.env.insert("OPENCODE_CONFIG_CONTENT".into(), config.to_string());
+        crate::incognito::without_telemetry(run.env);
+        true
+    }
+
     fn newest_conversation(&self, _home: &Path, _cwd: &Path, _since: SystemTime) -> Option<String> {
         None
     }

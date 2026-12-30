@@ -286,6 +286,7 @@ fn opencode_uses_the_steering_extension_only_when_advertised() {
         instructions: None,
         prompt: None,
         name: None,
+        incognito: false,
     };
     let steer = || Say::LinkedSteer {
         seq: 11,

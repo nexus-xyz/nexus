@@ -154,6 +154,7 @@ fn local_driver(start: &Start<'_>, cwd: &Path) -> Result<acp::Driver> {
             instructions: None,
             prompt: None,
             name: None,
+            incognito: false,
         },
         acp::Profile::generic(start.name().to_owned()),
     ))

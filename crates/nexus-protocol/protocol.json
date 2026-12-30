@@ -5418,6 +5418,13 @@
           },
           "description": "Attachments from `uploadAttachment`."
         },
+        "incognito": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Keep nothing of the session after it closes. It does not sync, reads and writes no shared memory, exports no\nusage, and its agent keeps no history of its own. The server deletes it when it closes, and at its next start.\nIt cannot go on after its agent ends. Only for a server with the `incognito` feature: another one ignores it."
+        },
         "account": {
           "type": [
             "string",
@@ -5993,7 +6000,8 @@
         "sessionsByPerson",
         "schedulesByPerson",
         "sessionDirectory",
-        "signIn"
+        "signIn",
+        "incognito"
       ],
       "x-nexus-open": true
     },
@@ -13296,6 +13304,10 @@
             }
           ],
           "description": "More facts, in a list that asked for `details`. A server without the `sessionDetails` feature never sends it."
+        },
+        "incognito": {
+          "type": "boolean",
+          "description": "It started with `incognito`: the server keeps nothing of it after it closes."
         }
       },
       "required": [
@@ -14187,6 +14199,13 @@
             "type": "string"
           },
           "description": "Attachments from `uploadAttachment`."
+        },
+        "incognito": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Keep nothing of the session after it closes. It does not sync, reads and writes no shared memory, exports no\nusage, and its agent keeps no history of its own. The server deletes it when it closes, and at its next start.\nIt cannot go on after its agent ends. Only for a server with the `incognito` feature: another one ignores it."
         }
       },
       "required": [

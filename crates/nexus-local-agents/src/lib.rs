@@ -31,6 +31,7 @@ pub use codex_rollouts::rollout;
 mod environment;
 pub mod grok;
 mod grok_models;
+pub mod incognito;
 pub mod install;
 pub mod install_method;
 pub mod launch;

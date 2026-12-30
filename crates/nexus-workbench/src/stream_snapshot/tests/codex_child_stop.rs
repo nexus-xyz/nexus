@@ -23,6 +23,7 @@ async fn a_childs_first_scoped_item_exposes_its_interrupt_target_after_a_spend_t
             instructions: None,
             prompt: None,
             name: None,
+            incognito: false,
         });
         driver.open();
         driver.read(r#"{"id":2,"result":{"thread":{"id":"native"}}}"#);

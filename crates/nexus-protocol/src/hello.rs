@@ -146,6 +146,7 @@ open_enum! {
         /// session that only the person uses, and catches the page's return to a loopback address of the machine. The
         /// request is an open prompt of the session, also when its agent is not running.
         SignIn = "signIn",
+        Incognito = "incognito",
     }
 }
 

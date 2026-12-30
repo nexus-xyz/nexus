@@ -110,6 +110,15 @@ pub(crate) struct Cloud {
 }
 
 impl Cloud {
+    /// No project notes from the cloud: an incognito session reads no memory.
+    pub(crate) fn none(instructions: Instructions) -> Cloud {
+        Cloud {
+            instructions,
+            inline: None,
+            session: None,
+        }
+    }
+
     /// What the inline prompt says after the shared memory: `before`, the project's instructions, then `footer`.
     pub(crate) fn after(&self, before: [Option<&str>; 2], footer: Option<&str>) -> Option<String> {
         let parts = before.into_iter().chain([self.inline.as_deref(), footer]);

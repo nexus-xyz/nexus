@@ -480,6 +480,7 @@ async fn a_stop_before_the_agent_opens_its_session_ends_the_turn() {
             instructions: None,
             prompt: None,
             name: None,
+            incognito: false,
         };
         let mut agent = crate::acp::Driver::new(&start, crate::acp::Profile::generic("Sample".into()));
         agent.open();

@@ -59,6 +59,11 @@ pub struct StartIntent {
     /// Attachments from `uploadAttachment`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<String>,
+    /// Keep nothing of the session after it closes. It does not sync, reads and writes no shared memory, exports no
+    /// usage, and its agent keeps no history of its own. The server deletes it when it closes, and at its next start.
+    /// It cannot go on after its agent ends. Only for a server with the `incognito` feature: another one ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incognito: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

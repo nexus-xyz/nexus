@@ -1009,6 +1009,7 @@ async fn check_opencode_steer_order(timing: AcpSteerTiming) {
             instructions: None,
             prompt: None,
             name: None,
+            incognito: false,
         },
         crate::harness::opencode::ACP_PROFILE,
     );

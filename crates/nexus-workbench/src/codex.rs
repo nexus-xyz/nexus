@@ -177,6 +177,8 @@ pub struct Driver {
     rewind_required: bool,
     cwd: String,
     prompt: String,
+    /// The thread starts `ephemeral`: Codex keeps no rollout of it ([`Start::incognito`]).
+    ephemeral: bool,
     mode: PermissionMode,
     /// Codex's auto review answers the approvals: it was last told Auto, or a resumed thread came back with it.
     /// Leaving Auto has to say "user" once.
@@ -301,6 +303,7 @@ impl Driver {
                 .prompt
                 .map(str::to_owned)
                 .unwrap_or_else(|| nexus_agents::Codex.instructions().text()),
+            ephemeral: start.incognito,
             mode: start.mode,
             reviewing: start.mode == PermissionMode::Auto,
             // A session saved in fast mode asks for it on its first turn; one that is not keeps Codex's own default.
@@ -1537,6 +1540,9 @@ impl Protocol for Driver {
             params["threadId"] = json!(self.native_id);
             if self.fork { "thread/fork" } else { "thread/resume" }
         } else {
+            if self.ephemeral {
+                params["ephemeral"] = json!(true);
+            }
             "thread/start"
         };
         vec![
@@ -2135,6 +2141,7 @@ mod tests {
             instructions: None,
             prompt: None,
             name: None,
+            incognito: false,
         })
     }
 
@@ -2285,6 +2292,7 @@ mod tests {
             instructions: None,
             prompt: None,
             name: None,
+            incognito: false,
         });
         fast.open();
         lines(&mut fast, &[json!({"id":2,"result":{"thread":{"id":"thr_1"}}})]);
@@ -2316,6 +2324,33 @@ mod tests {
         assert!(matches!(out.as_slice(), [Out::Init { .. }]), "{out:?}");
     }
 
+    /// Codex keeps no rollout of an incognito thread; a normal one it keeps, to resume.
+    #[test]
+    fn an_incognito_thread_starts_ephemeral() {
+        let start = |incognito| {
+            let mut driver = Driver::new(&Start {
+                mode: PermissionMode::Default,
+                model: None,
+                effort: None,
+                fast: false,
+                native_id: "thr_old",
+                resume: false,
+                fork: false,
+                cwd: "/r",
+                rewind: None,
+                rewind_required: false,
+                on_subscription: false,
+                instructions: None,
+                prompt: None,
+                name: None,
+                incognito,
+            });
+            written(&driver.open())[2]["params"].get("ephemeral").cloned()
+        };
+        assert_eq!(start(true), Some(json!(true)));
+        assert_eq!(start(false), None);
+    }
+
     #[test]
     fn auto_has_codex_review_its_own_approvals() {
         let mut c = Driver::new(&Start {
@@ -2333,6 +2368,7 @@ mod tests {
             instructions: None,
             prompt: None,
             name: None,
+            incognito: false,
         });
         let start = &written(&c.open())[2];
         assert_eq!(start["params"]["approvalPolicy"], "on-request");
@@ -2363,6 +2399,7 @@ mod tests {
             instructions: None,
             prompt: None,
             name: None,
+            incognito: false,
         });
         c.open();
         assert!(c.say(user("next")).is_empty());
@@ -2640,6 +2677,7 @@ mod tests {
                 instructions: None,
                 prompt: None,
                 name: None,
+                incognito: false,
             });
             c.open();
             let mut result = json!({"thread":{"id":"thr_old"},"model":"gpt-6-luna"});
@@ -4282,6 +4320,7 @@ mod tests {
             instructions: None,
             prompt: None,
             name: None,
+            incognito: false,
         });
         c.open();
         let _ = lines(
@@ -4317,6 +4356,7 @@ mod tests {
             instructions: None,
             prompt: None,
             name: None,
+            incognito: false,
         });
         routed.launch_model("gpt-6.1-sol");
         routed.open();

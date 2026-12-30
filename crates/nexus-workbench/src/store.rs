@@ -81,6 +81,8 @@ pub use identity::UnknownThread;
 pub(crate) mod browser_sites;
 #[path = "store/deleted_copies.rs"]
 pub(crate) mod deleted_copies;
+#[path = "store/incognito.rs"]
+pub(crate) mod incognito;
 #[path = "store/layout.rs"]
 pub(crate) mod layout;
 #[path = "store/mcp_commands.rs"]

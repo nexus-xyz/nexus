@@ -51,6 +51,7 @@ fn stderr_hook_redacts_across_reads_and_flushes_at_eof() {
         instructions: None,
         prompt: None,
         name: None,
+        incognito: false,
     };
     let crate::harness::Launching { mut protocol, steps } = super::launching(&start);
     let mut steps = steps.expect("Muse steps");

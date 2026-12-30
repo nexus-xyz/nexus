@@ -20,9 +20,10 @@ const STORE = 'workbench.sqlite3'
  * The layout of the store that this knows (crates/nexus-workbench/src/store/layout.rs). Layout 3 names the person of a
  * schedule (./rest.ts, `nameSchedules`). Layout 4 keeps the way back to the plan of a session that the organization's
  * key pays for meanwhile (`#payer`). Layout 5 keeps the sites that the person let the agent's browser use: they are
- * trust decisions, so none comes over.
+ * trust decisions, so none comes over. Layout 6 lists the incognito
+ * sessions, which never come over (`attachOld`).
  */
-const LAYOUT = 5
+const LAYOUT = 6
 
 /** The other store is not one that this app can read. Its sessions stay where they are, and the person hears of it. */
 export class UnknownStore extends Error {}
@@ -121,7 +122,10 @@ export function attachOld(db: DatabaseSync, from: string) {
   const lost = ALWAYS.filter((name) => !has.includes(name))
   if (lost.length) throw new UnknownStore(`the installed app's store is of a kind this app does not know (no ${lost.join(', ')})`)
   const missing = Object.keys(LATER).filter((name) => !has.includes(name))
-  db.exec(`create temp view theirs as select ${['*', ...missing.map((name) => `${INSTEAD[name] ?? 'null'} as ${name}`)].join(', ')} from old.threads`)
+  // An incognito session keeps nothing: it never comes over.
+  const incognito = db.prepare("select 1 from old.sqlite_master where name = 'incognito_sessions'").get()
+  const kept = incognito ? ' where id not in (select thread_id from old.incognito_sessions)' : ''
+  db.exec(`create temp view theirs as select ${['*', ...missing.map((name) => `${INSTEAD[name] ?? 'null'} as ${name}`)].join(', ')} from old.threads${kept}`)
 }
 
 function canWrite(folder: string): boolean {

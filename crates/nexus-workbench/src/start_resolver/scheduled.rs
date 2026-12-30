@@ -61,6 +61,7 @@ impl Api {
             branch_prefix: None,
             review: None,
             attachments: Vec::new(),
+            incognito: None,
         };
         let account = self.workbench().start_authority();
         let start = self

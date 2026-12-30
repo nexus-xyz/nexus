@@ -636,6 +636,7 @@ mod tests {
             instructions: None,
             prompt: None,
             name: None,
+            incognito: false,
         }
     }
 

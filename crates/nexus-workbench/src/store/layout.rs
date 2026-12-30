@@ -38,6 +38,7 @@ pub(crate) const STEPS: &[Step] = &[
     super::schedule_person::STEP,
     super::plan_back::STEP,
     super::browser_sites::STEP,
+    super::incognito::STEP,
 ];
 
 const FIRST: i64 = 1;
