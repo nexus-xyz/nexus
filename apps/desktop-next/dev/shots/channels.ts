@@ -63,6 +63,18 @@ export default {
       await page.getByRole('button', { name: 'Message', exact: true }).waitFor()
     },
   },
+  'synced-message': {
+    world: 'channels',
+    path: '/channel/dm%2Fu_kit-u_sam',
+    run: async (page) => {
+      await page.route(/\/board\/dms$/, (route) => route.fulfill({ json: { dms: [{ path: 'dm/u_kit-u_sam', members: ['u_kit', 'u_sam'], synced: true }] } }))
+      await page.reload()
+      await page.getByText('Direct message synced with Slack').waitFor()
+      const title = page.getByRole('heading', { name: 'Kit Moreno' })
+      assert.ok(await title.evaluate((el) => el.scrollWidth <= el.clientWidth), 'the sync label cuts off the name')
+      await page.getByRole('button', { name: 'Members, 2' }).click({ trial: true })
+    },
+  },
   'profile-message': {
     world: 'channels',
     path: '/channel/general',
