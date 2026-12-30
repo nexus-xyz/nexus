@@ -52,6 +52,7 @@ export function Card({ title, agent, logo, place, note, error, more = 0, childre
           <div className="min-w-0 flex-1">
             <h3 className="line-clamp-3 text-base font-medium text-pretty break-words text-foreground">{title}</h3>
             {page.about}
+            {place && <p className="text-xs wrap-anywhere text-muted-foreground">{place}</p>}
           </div>
           {logo}
           {more > 0 && <span className="mt-0.5 shrink-0 text-xs text-faint tabular-nums">1 of {more + 1}</span>}

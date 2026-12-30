@@ -160,16 +160,18 @@ export function Requests({ session, prompts, agent, quiet: asked, bare }: { sess
   if (prompts.length === 1 && open) return <Permission key={open.requestId} session={session} prompt={open} more={0} agent={agent} />
   return (
     <div role="group" aria-label={needsLabel(prompts)} className="flex min-h-0 flex-col gap-2">
-      <div className={cn('flex max-h-40 flex-col overflow-y-auto', bare ? '-mx-2' : cn('rounded-md bg-card p-1', open || asked ? 'shadow-panel' : 'shadow-asks'))}>
+      <div className={cn('flex min-h-0 flex-col', bare ? '-mx-2' : cn('rounded-md bg-card p-1', open || asked ? 'shadow-panel' : 'shadow-asks'))}>
         {!bare && (
           <h2 className="flex items-center gap-2 px-2 py-1.5 text-sm font-medium text-foreground">
             <span className="size-2 shrink-0 rounded-full bg-waiting" />
             {needsLabel(prompts)}
           </h2>
         )}
-        {prompts.map((prompt, at) => (
-          <Line key={prompt.requestId} at={at} session={session} prompt={prompt} agent={agent} open={prompt === open} onToggle={() => toggle(prompt.requestId)} />
-        ))}
+        <div className="scroll-y max-h-36">
+          {prompts.map((prompt, at) => (
+            <Line key={prompt.requestId} at={at} session={session} prompt={prompt} agent={agent} open={prompt === open} onToggle={() => toggle(prompt.requestId)} />
+          ))}
+        </div>
       </div>
       {open && <Permission key={open.requestId} session={session} prompt={open} more={0} agent={agent} />}
     </div>
@@ -193,37 +195,44 @@ function Line({ at, session, prompt, agent, open, onToggle }: { at: number; sess
   // A line that is cut, or is not all of it, has to be read in its card first.
   const quick = whole && !cut && prompt.options.some(({ decision }) => decision === 'allow')
   // The one above it can go away under the pointer, and Review can become Allow there.
-  const aim = useAim(`${at} ${quick} ${open}`)
+  const aim = useAim(`${at} ${quick} ${open}`, !sent)
   return (
-    <div className="flex min-h-8 items-center gap-1 rounded-sm pr-1 hover:bg-hover">
-      <button type="button" aria-expanded={open} onClick={onToggle} className="flex min-w-0 flex-1 items-center gap-2 rounded-sm py-1 pl-2 text-left text-sm">
-        <Chevron open={open} />
-        {prompt.ask && (toolKind(prompt.ask.tool) === 'mcp' ? <ToolLogo service={serviceOf(prompt.ask.tool, prompt.ask.input)} /> : <Icon icon={ICONS[toolKind(prompt.ask.tool)]} size={14} className="shrink-0 text-faint" />)}
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span ref={label} className={cn('truncate whitespace-pre', !(prompt.ask && toolKind(prompt.ask.tool) === 'mcp') && 'font-mono')}>
-            {error ?? line}
-          </span>
-          {folder && (
-            <span ref={place} className="truncate text-xs text-faint">
-              In {showHidden(folder)}
+    <>
+      <div className={cn('flex min-h-8 items-center gap-1 rounded-sm pr-1', open ? 'bg-selected' : 'hover:bg-hover')}>
+        <button type="button" aria-expanded={open} onClick={onToggle} className="flex min-w-0 flex-1 items-center gap-2 rounded-sm py-1 pl-2 text-left text-sm">
+          <Chevron open={open} />
+          {prompt.ask && (toolKind(prompt.ask.tool) === 'mcp' ? <ToolLogo service={serviceOf(prompt.ask.tool, prompt.ask.input)} /> : <Icon icon={ICONS[toolKind(prompt.ask.tool)]} size={14} className="shrink-0 text-faint" />)}
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span ref={label} className={cn('truncate whitespace-pre', !(prompt.ask && toolKind(prompt.ask.tool) === 'mcp') && 'font-mono')}>
+              {line}
             </span>
-          )}
-        </span>
-      </button>
-      {sent ? (
-        <span className="px-2 text-xs text-muted-foreground">{sending}</span>
-      ) : (
-        !open && (
-          <>
-            <Button size="sm" variant="ghost" onClick={() => void answer('deny')}>
-              Deny
-            </Button>
-            <Button size="sm" {...(quick ? aim(() => void answer('allow')) : { onClick: onToggle })}>
-              {quick ? 'Allow' : 'Review'}
-            </Button>
-          </>
-        )
+            {folder && (
+              <span ref={place} className="truncate text-xs text-faint">
+                In {showHidden(folder)}
+              </span>
+            )}
+          </span>
+        </button>
+        {sent ? (
+          <span className="px-2 text-xs text-muted-foreground">{sending}</span>
+        ) : (
+          !open && (
+            <>
+              <Button size="sm" variant="ghost" onClick={() => void answer('deny')}>
+                Deny
+              </Button>
+              <Button size="sm" {...(quick ? aim(() => void answer('allow')) : { onClick: onToggle })}>
+                {quick ? 'Allow' : 'Review'}
+              </Button>
+            </>
+          )
+        )}
+      </div>
+      {error && (
+        <p role="alert" className="px-2 pb-1 text-xs wrap-anywhere text-destructive">
+          {error}
+        </p>
       )}
-    </div>
+    </>
   )
 }
