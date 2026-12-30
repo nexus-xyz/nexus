@@ -5,7 +5,9 @@ import { setPlatform } from '@/services/platform'
 import { chooseMode, forgetMode, MODES, type ModeId, sameArrangement, useMode } from './modes'
 
 beforeAll(async () => {
-  setPlatform({ os: 'linux', has: {} } as never)
+  // Main with this one window: Restore asks it, and it pushes Restore back (as in restore.test.ts).
+  const { restoreHere } = await import('@/models/interface')
+  setPlatform({ os: 'linux', has: {}, call: async () => restoreHere() } as never)
   await Promise.all(Object.values(import.meta.glob(['../*/register.ts'])).map((load) => load()))
 }, 60_000)
 
