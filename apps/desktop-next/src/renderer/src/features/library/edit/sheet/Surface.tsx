@@ -207,6 +207,9 @@ function Edge({ column, width, onDrag, onDone }: { column: number; width: number
   )
 }
 
+/** In the open list of a cell: that is under the grid for React, and over it on the page. */
+const elsewhere = (event: { currentTarget: Element; target: EventTarget }) => !event.currentTarget.contains(event.target as Node)
+
 /** `onSave`: the person asks for a version now. */
 export function Surface({ grid, onSave }: { grid: Grid; onSave(): void }) {
   const state = useSyncExternalStore(grid.subscribe, () => grid.state)
@@ -257,8 +260,7 @@ export function Surface({ grid, onSave }: { grid: Grid; onSave(): void }) {
   }, [look])
 
   const key = (event: KeyboardEvent<HTMLDivElement>) => {
-    // The list of a cell is under it for React, and not on the page.
-    if (event.nativeEvent.isComposing || !event.currentTarget.contains(event.target as Node)) return
+    if (event.nativeEvent.isComposing || elsewhere(event)) return
     const mod = event.metaKey || event.ctrlKey
     if (mod && event.key.toLowerCase() === 's') return (event.preventDefault(), onSave())
     if (grid.key({ key: event.key, mod, shift: event.shiftKey, alt: event.altKey })) event.preventDefault()
@@ -281,7 +283,7 @@ export function Surface({ grid, onSave }: { grid: Grid; onSave(): void }) {
   }
   const down = (event: PointerEvent<HTMLDivElement>) => {
     // A finger moves the sheet. What it presses comes as a click.
-    if (event.button !== 0 || event.pointerType === 'touch' || event.target instanceof HTMLTextAreaElement) return
+    if (elsewhere(event) || event.button !== 0 || event.pointerType === 'touch' || event.target instanceof HTMLTextAreaElement) return
     const found = under(event)
     if (!found.inside) return
     // The button of a list selects its cell by itself, as it opens.
@@ -301,7 +303,7 @@ export function Surface({ grid, onSave }: { grid: Grid; onSave(): void }) {
     if (pull === 'cells' ? place.row !== to.row || place.column !== to.column : place[pull] !== to[pull]) choose({ inside: true, on: pull, place }, true)
   }
   const click = (event: { target: EventTarget; nativeEvent: Event; clientX: number; clientY: number }) => {
-    if ((event.nativeEvent as globalThis.PointerEvent).pointerType !== 'touch' || event.target instanceof HTMLTextAreaElement || (event.target as Element).closest('[data-list]')) return
+    if (elsewhere(event) || (event.nativeEvent as globalThis.PointerEvent).pointerType !== 'touch' || event.target instanceof HTMLTextAreaElement || (event.target as Element).closest('[data-list]')) return
     const found = under(event)
     const name = addressOf(found.place)
     const again = tapRef.current.name === name && Date.now() - tapRef.current.at < AGAIN
@@ -414,7 +416,7 @@ export function Surface({ grid, onSave }: { grid: Grid; onSave(): void }) {
         onPointerUp={() => (pullRef.current = undefined)}
         onPointerCancel={() => (pullRef.current = undefined)}
         onClick={click}
-        onDoubleClick={(event) => !(event.target instanceof HTMLTextAreaElement) && under(event).on === 'cells' && !choosing && grid.enter()}
+        onDoubleClick={(event) => !elsewhere(event) && !(event.target instanceof HTMLTextAreaElement) && under(event).on === 'cells' && !choosing && grid.enter()}
         onScroll={({ currentTarget: box }) => setView((was) => ({ ...was, top: box.scrollTop, left: box.scrollLeft }))}
         className="relative min-h-0 flex-1 cursor-cell overflow-auto overscroll-contain bg-background outline-none select-none focus-visible:shadow-none"
       >

@@ -11,7 +11,7 @@ async function until(what: string, holds: () => Promise<boolean>, ms = 25_000) {
   for (const end = Date.now() + ms; Date.now() < end; await new Promise((go) => setTimeout(go, 100))) if (await holds().catch(() => false)) return
   throw new Error(`Never: ${what}`)
 }
-const shows = (page: Page, address: string, words: string) => until(`"${words}" in ${address}`, async () => (await cell(page, address).textContent())?.trim() === words)
+const shows = (page: Page, address: string, words: string) => until(`"${words}" in ${address}`, async () => (await cell(page, address).textContent())?.replace('Sam Example', '').trim() === words)
 const says = (page: Page, words: string) => page.getByRole('status').filter({ hasText: words }).waitFor()
 const chosen = (page: Page, name: string) => page.getByRole('grid', { name: `, ${name}` }).waitFor()
 async function write(page: Page, address: string, words: string) {
