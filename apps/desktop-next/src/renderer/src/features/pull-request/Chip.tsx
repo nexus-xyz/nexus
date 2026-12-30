@@ -37,7 +37,7 @@ function Chip({ session }: { session: string }) {
           {more.length > 0 && <span className="text-muted-foreground">+{more.length}</span>}
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-96">
+      <PopoverContent align="end" className="w-96 max-w-(--radix-popover-content-available-width)">
         <Card session={session} pulls={pulls} />
       </PopoverContent>
     </Popover>
