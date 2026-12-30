@@ -39,6 +39,10 @@ export function hoursMinutes(ms: number): string {
 const clockAt = (ms: number) => timeOfDay(new Date(ms).toISOString())
 
 const CAUSES: Record<string, string> = {
+  plan_login_reconnect: 'Reconnect your ChatGPT plan in Settings and authorize it in bot billing.',
+  plan_login_own_cloud: 'ChatGPT plans require Nexus Cloud.',
+  plan_logins_off: 'ChatGPT plans are unavailable for cloud sessions.',
+  agent_subscriptions_off: 'Your organization has disabled personal plans.',
   cloud_capacity: 'No cloud machine was free.',
   cloud_busy: 'The cloud was busy starting machines.',
   cloud_provider_error: 'The cloud provider failed.',
@@ -71,6 +75,7 @@ function waitsFor(reason: RunReason | undefined, agent: string): Note | undefine
     case 'no_plan':
       return { trouble: false, title: `Waiting for your ${plan}`, detail: agent === 'codex' ? 'Connect it for cloud sessions in Settings, or change billing.' : 'Connect it and keep the desktop app open, or change billing.', act: 'connect' }
     case 'plan_unsupported':
+      if (agent === 'codex') return { trouble: false, title: 'Check your ChatGPT plan', detail: 'Authorize your current cloud login in bot billing, or change who pays.', act: 'switch-account' }
       return { trouble: false, title: 'No plan can run this agent in the cloud', detail: 'Pick another agent, or who pays.', act: 'switch-account' }
     case 'waiting_for_computer':
       return { trouble: false, title: 'Waiting for your computer' }

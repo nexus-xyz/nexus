@@ -53,6 +53,7 @@ export async function changeBot(bot: Bot, change: BotChange, budget = 'the budge
   try {
     const now = await call('bots.change', { bot: bot.id, change })
     if (same()) keep(now)
+    if (same() && bot.pays === 'plan' && change.pays === 'plan' && !change.agent && agentOf(now.agent) === 'codex') notify('ChatGPT login authorized for this bot')
     if (same() && (change.pays || change.agent) && needsComputer(now)) startBots(true)
     return true
   } catch (error) {

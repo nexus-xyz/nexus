@@ -217,6 +217,10 @@ export default {
       await on.getByRole('radio', { name: /^ChatGPT plan/ }).click()
       assert.deepEqual((await saved).request().postDataJSON(), { pays: 'plan' })
       await on.getByRole('radio', { name: /^ChatGPT plan/, checked: true }).waitFor()
+      const approval = on.waitForResponse((response) => response.url().endsWith('/v1/bots/bot_deps') && response.request().method() === 'PATCH')
+      await on.getByRole('button', { name: 'Authorize the current ChatGPT login' }).click()
+      assert.deepEqual((await approval).request().postDataJSON(), { pays: 'plan' })
+      await on.getByText('ChatGPT login authorized for this bot').waitFor()
     },
   },
   // Nobody picked who pays: the plan does, as it does for a session, and the dialog has no billing choice.

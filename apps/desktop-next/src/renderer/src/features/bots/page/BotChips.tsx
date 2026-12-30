@@ -106,6 +106,11 @@ function Payers({ pays, title, onPick, disabled }: { pays: PaysFor; title: strin
           </button>
         ))}
       </div>
+      {pays.agent === 'codex' && pays.payer === 'plan' && plan && !plan.off && (
+        <button type="button" className="focus-ring self-start rounded-sm text-xs font-medium text-secondary hover:text-foreground" disabled={disabled} onClick={() => onPick('plan')}>
+          Authorize the current ChatGPT login
+        </button>
+      )}
       <p className="text-xs text-pretty text-muted-foreground">Applies to all future runs of this bot, including scheduled ones.</p>
       <div className="-mx-1 flex gap-1 border-t border-border pt-2">
         {[
