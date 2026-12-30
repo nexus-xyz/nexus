@@ -37,7 +37,7 @@ import { NoProjectPlace } from './NoProject'
 import { Recents } from './Recents'
 import { useCloudNotes } from '@/models/sessions/cloudNotes'
 import { PlanHint, Starters } from './Starters'
-import { changed, choicesFor, forgetChoices, goesNow, type Intent, keepLast, keepShown, lastWorkedIn, NONE, opensWith, savedNow, savedProject, useChosen, useLastProject, usePicked } from './start'
+import { changed, choicesFor, forgetChoices, type Intent, keepLast, keepShown, lastWorkedIn, NONE, opensWith, savedNow, savedProject, useChosen, useLastProject, usePicked, waiting } from './start'
 import { ACCESS, NotSeen, ownMachine, sawPayer, usePay, usePlanQuestion, useStart } from './startWith'
 import type { begin as Begin } from './begin'
 import { readBegin } from './index'
@@ -90,8 +90,8 @@ export function Home({ project: asked }: { project?: string }) {
   const [guessed, setGuessed] = useState(false)
   // An Enter before the lists are in is not lost: it goes when they are in and the tray's own answer is, if nothing of it changed.
   const [early, setEarly] = useState<{ project?: string; words: string; saw: Parameters<typeof sawPayer>[0]; look?: true }>()
-  /** Such a message, and New session had shown them no project to send it to. */
-  const open = !!early && early.project === undefined && !asked && last === ''
+  /** Such a message, and only the lists say where to: it follows a better guess. */
+  const open = !!early && !asked && last === ''
   // Before the lists are in: the one that it will be, by what was there in the last run. A send waits for the list (`unsure`).
   const saved = savedNow(useSaved())
   if (!loading && (recent === undefined || (guessed && whole && open))) {
@@ -99,9 +99,7 @@ export function Home({ project: asked }: { project?: string }) {
     setGuessed(!whole)
   }
   const before = loading ? savedProject(saved, asked, last) : undefined
-  /** That one is still to come, so no other stands in its place meanwhile. */
-  const comes = loading && (!!before || !!asked || (last !== NONE && last !== ''))
-  const listed = opensWith(projects, { asked, last, before: before?.id, recent, comes })
+  const { project: listed, comes, unsure: unlisted } = opensWith({ projects, asked, last, before: before?.id, recent, loading })
   // A repository that has no project yet stays the choice until the session is sent, which makes one.
   const kept = usePickedRepository()
   const madeOf = projects.find(({ id }) => id === kept?.project)
@@ -191,9 +189,8 @@ export function Home({ project: asked }: { project?: string }) {
   const stopped = refused ?? start.error
   const setRefused = (refused?: Error) => useRefused.setState({ refused })
   const nowhere = none && !local && !signedIn && standing !== 'checking'
-  // Until both lists are in, the project the person had last may not be there yet: a send would start elsewhere.
-  // With none before, the one on the screen is it.
-  const unsure = loading && !(repo && start.data) && picked?.id !== (asked ?? last) && (asked !== undefined || (last !== NONE && (last !== '' || !picked)))
+  // Until the lists are in, the project may not be known yet, or not be the one the person had last: a send would start elsewhere.
+  const unsure = unlisted && !(repo && start.data)
   const tray = { agent: start.data?.start.agent.value, pay }
   const read = !project || !!start.error || (!!start.data && !start.isPlaceholderData && pay?.kind !== 'reading')
   const waits = !!early && !early.look
@@ -201,13 +198,15 @@ export function Home({ project: asked }: { project?: string }) {
   const unseen = useRef(false)
   useEffect(() => {
     // Another Enter meanwhile sends it to the project that shows by then.
-    if (!early || early.look || unsure || !read || (open && (!whole || loading))) return
+    if (!early || early.look || unsure || !read) return
+    const next = waiting(early.project, picked?.id, { projects, asked, last, recent, loading, whole })
+    if (next === 'waits') return
     let over = false
     void Promise.resolve().then(() => {
       if (over) return
       const same = early.words === readDraft('home')
       // The box takes it only once it no longer waits.
-      const goes = goesNow(early.project, picked?.id, projects, { asked, last, recent })
+      const goes = next === 'goes'
       flushSync(() => setEarly(same && !goes ? { ...early, look: true } : undefined))
       if (!same || !goes) return
       unseen.current = !sawPayer(early.saw, tray, undefined)
@@ -216,7 +215,7 @@ export function Home({ project: asked }: { project?: string }) {
     return () => void (over = true)
     // `tray` and the lists are those of the draw in which all of it is read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [early, unsure, read, picked?.id, open, whole, loading])
+  }, [early, unsure, read, picked?.id, recent, whole, loading])
   const looks = !!early?.look && early.words === readDraft('home')
   // The engine did not start, and the send would run here. The card below says why.
   const broken = useConnection((s) => (s.problem ? "Nexus couldn't start on this computer." : s.state === 'update-waits' ? 'Nexus has to update first.' : undefined))

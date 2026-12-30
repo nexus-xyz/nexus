@@ -1,9 +1,9 @@
-import { expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { PlanApproval, PlansView } from '@shared/contract'
 import type { AgentAccess } from '@shared/rest/agents'
 
 vi.mock('@/services/platform', () => ({ platform: () => ({ has: { localEngine: true } }), call: async () => null, on: () => () => {} }))
-const { changed, choicesFor, folderFor, forgetChoices, goesNow, lastWorkedIn, opensWith, savedProject, useChosen, usePicked, wishOf } = await import('./start')
+const { changed, choicesFor, folderFor, forgetChoices, lastWorkedIn, opensWith, savedProject, useChosen, usePicked, waiting, wishOf } = await import('./start')
 const { payOf, sawPayer } = await import('./startWith')
 
 it('keeps what was picked for its own project only, until the session starts', () => {
@@ -45,21 +45,111 @@ it('names the same project from the lists of the last run, or none', () => {
 
 it('opens with the last project, else where they worked, else the first', () => {
   const projects = ['a', 'b', 'c'].map((id) => ({ id }))
-  const opens = (more: Partial<Parameters<typeof opensWith>[1]>) => opensWith(projects, { last: '', ...more })?.id
+  const opens = (more: Partial<Parameters<typeof opensWith>[0]>) => opensWith({ projects, last: '', loading: false, ...more }).project?.id
   expect([opens({}), opens({ last: 'b' }), opens({ recent: 'c' }), opens({ last: 'none' })]).toEqual(['a', 'b', 'c', undefined])
-  // Nothing stands in for one that the list does not have yet.
-  expect(opens({ last: 'gone', comes: true })).toBeUndefined()
+  // Nothing stands in for one that the list does not have yet, or for the one they worked in last, which nobody knows yet.
+  expect([opens({ last: 'gone', loading: true }), opens({ loading: true }), opens({ asked: 'gone', loading: true })]).toEqual([undefined, undefined, undefined])
 })
 
-it('sends what was sent before the lists were in, when it is clear where', () => {
+it('asks before a waiting message goes to a project that nobody showed or meant', () => {
   const projects = ['a', 'b'].map((id) => ({ id }))
-  const goes = (shown: string | undefined, now: string | undefined, more: Partial<Parameters<typeof goesNow>[3]> = {}, all = projects) => goesNow(shown, now, all, { last: '', recent: '', ...more })
-  // It goes where they saw it go, and never to another one, however likely.
-  expect([goes('b', 'b'), goes('b', 'a', { last: 'a' }), goes('b', undefined)]).toEqual([true, false, false])
-  // None was shown. The one they mean without saying it: of the address, the last one, where they worked, the only one.
-  expect([goes(undefined, 'a', { asked: 'a', last: 'b' }), goes(undefined, 'b', { last: 'b', recent: 'a' }), goes(undefined, 'b', { recent: 'b' }), goes(undefined, 'a', {}, [{ id: 'a' }]), goes(undefined, undefined, {}, []), goes(undefined, undefined, { last: 'none' })]).toEqual([true, true, true, true, true, true])
-  // Another one stands in for one that is gone, or the first of many: that is for them to say.
-  expect([goes(undefined, 'b', { asked: 'gone', last: 'b' }), goes(undefined, 'a', { last: 'gone', recent: 'a' }), goes(undefined, 'a')]).toEqual([false, false, false])
+  const becomes = (shown: string | undefined, now: string | undefined, more: Partial<Parameters<typeof waiting>[2]> = {}) => waiting(shown, now, { projects, last: '', recent: '', loading: false, whole: true, ...more })
+  expect([becomes('b', 'a', { last: 'a' }), becomes('b', undefined), becomes(undefined, 'b', { asked: 'gone', last: 'b' }), becomes(undefined, 'a', { last: 'gone', recent: 'a' }), becomes(undefined, 'a')]).toEqual(Array(5).fill('asks'))
+  // The only one is meant, and so is none where there is none.
+  expect([becomes(undefined, 'a', { projects: [{ id: 'a' }] }), becomes(undefined, undefined, { projects: [] }), becomes(undefined, undefined, { last: 'none' })]).toEqual(Array(3).fill('goes'))
+})
+
+/** New session at a start: what comes, in which order, and an Enter in between. They worked last in `web`, of this computer. */
+describe('a message sent while the project lists come in', () => {
+  type Step = 'person' | 'cloud' | 'local' | 'no cloud' | 'no local' | 'Enter'
+  const ALL = { cloud: ['docs'], local: ['web', 'api'] }
+  /** What this device remembers. `before`: only the lists of the last run. `frame`: shown before it is known who it is. */
+  const MEMORY: Record<string, { last: string; before?: string; frame?: string }> = {
+    nothing: { last: '' },
+    'the lists': { last: '', before: 'web' },
+    'the last project': { last: 'web', before: 'web' },
+    'the last project, by its id alone': { last: 'web' },
+    'a last project of the cloud': { last: 'docs', before: 'docs' },
+    'what the website showed': { last: 'web', before: 'web', frame: 'web' },
+    'no project': { last: 'none' },
+  }
+
+  /** As Home.tsx has it. */
+  function run(steps: Step[], memory: (typeof MEMORY)[string]) {
+    const known = { person: false, cloud: false, local: false, given: new Set<string>() }
+    let recent: string | undefined
+    let guessed = false
+    let early: { shown?: string; asks?: true } | undefined
+    let sent: { to?: string } | undefined
+    const seen = new Set<string | undefined>()
+    /** `none` is on the screen only when no list is awaited. */
+    const sawAtEnter: string[] = []
+    const draw = () => {
+      const lists = { projects: (['cloud', 'local'] as const).flatMap((one) => (known[one] ? ALL[one] : [])).map((id) => ({ id })), last: known.person ? memory.last : (memory.frame ?? ''), whole: known.given.size === 0, loading: known.given.size === 0 && !(known.cloud && known.local) }
+      const saved = known.person ? memory.before : memory.frame
+      if (!lists.loading && (recent === undefined || (guessed && lists.whole && early && lists.last === ''))) {
+        recent = known.local ? 'web' : known.cloud ? 'docs' : ''
+        guessed = !lists.whole
+      }
+      const { project, unsure } = opensWith({ ...lists, recent, before: lists.loading ? saved : undefined })
+      return { ...lists, recent, now: project?.id, shows: project?.id ?? (lists.loading ? saved : undefined), unsure }
+    }
+    const settle = () => {
+      const page = draw()
+      seen.add(page.shows)
+      if (!early || early.asks || page.unsure || sent) return
+      const next = waiting(early.shown, page.now, page)
+      if (next === 'goes') sent = { to: page.now }
+      else if (next === 'asks') early.asks = true
+    }
+    settle()
+    for (const step of steps) {
+      if (step === 'person') known.person = true
+      else if (step === 'cloud' || step === 'local') {
+        known[step] = true
+        known.given.delete(step)
+      } else if (step === 'no cloud' || step === 'no local') known.given.add(step.slice(3))
+      else if (!sent) {
+        const page = draw()
+        sawAtEnter.push(page.shows ?? (page.loading ? 'loading' : 'none'))
+        if (page.unsure || (early && !early.asks)) early = { shown: page.shows }
+        else sent = { to: page.now }
+      }
+      settle()
+    }
+    return { sent, sawAtEnter, seen: [...seen] }
+  }
+
+  const orders: Step[][] = [
+    ['person', 'cloud', 'local'],
+    ['person', 'local', 'cloud'],
+    ['person', 'no local', 'cloud', 'local'],
+    ['person', 'cloud', 'no local', 'local'],
+    ['person', 'no cloud', 'local', 'cloud'],
+    ['person', 'local', 'no cloud', 'cloud'],
+    ['person', 'no local', 'no cloud', 'cloud', 'local'],
+    ['person', 'no cloud', 'no local', 'local', 'cloud'],
+    // The cloud's list needs the person, this computer's does not.
+    ['local', 'person', 'cloud'],
+    ['no local', 'person', 'cloud', 'local'],
+    ['no cloud', 'person', 'local', 'cloud'],
+    ['local', 'no cloud', 'person', 'cloud'],
+    ['no cloud', 'local', 'person', 'cloud'],
+  ]
+  /** One Enter at each place, and an impatient person's: one after each step from there on. */
+  const presses = (order: Step[]) => order.flatMap((_, at): Step[][] => [[...order.slice(0, at), 'Enter', ...order.slice(at)], [...order.slice(0, at), 'Enter', ...order.slice(at).flatMap((step): Step[] => [step, 'Enter'])]])
+  const late = (order: Step[]) => order.some((step) => step.startsWith('no '))
+
+  for (const [name, memory] of Object.entries(MEMORY))
+    it.each(orders.flatMap(presses).map((steps) => [steps.join(', '), steps] as const))(`${name}: %s`, (_, steps) => {
+      const { sent, sawAtEnter, seen } = run(steps, memory)
+      const meant = memory.last === 'none' ? undefined : memory.last || 'web'
+      expect(sent).toBeDefined()
+      // Only when a list was given up, and another project stood there at an Enter, does it go to that one.
+      if (sent!.to !== meant) expect([late(steps), sawAtEnter.includes(sent!.to ?? 'none')]).toEqual([true, true])
+      // No other project passes by on the screen while the lists come.
+      if (!late(steps) && memory.last !== 'none') expect(seen.filter((one) => one !== undefined && one !== meant)).toEqual([])
+    })
 })
 
 it('in the cloud the usual payer pays, and never another one without a word', () => {

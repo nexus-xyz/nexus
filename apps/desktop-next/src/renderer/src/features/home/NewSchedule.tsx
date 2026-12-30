@@ -42,7 +42,7 @@ export function NewSchedule({ project: asked }: { project?: string }) {
   // Looked up once, so that no session at work changes the choice meanwhile.
   const [recent, setRecent] = useState<string>()
   if (recent === undefined && loaded) setRecent(lastWorkedIn([...useLists.getState().sessions.values()].filter(({ server }) => server === 'local')) ?? '')
-  const project = loaded ? opensWith(projects, { asked, last: last === NONE ? '' : last, recent }) : undefined
+  const project = loaded ? opensWith({ projects, asked, last: last === NONE ? '' : last, recent, loading: false }).project : undefined
   useSaysProject(project)
   const [{ of, ...picked }, setPicked] = useState<Intent & { of?: string }>(HERE)
   const own = of === project?.id ? picked : HERE
