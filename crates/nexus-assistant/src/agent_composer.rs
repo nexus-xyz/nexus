@@ -1,7 +1,6 @@
 //! The Assistant's composer for a native shell: the Auto chip's model, what `@` picks as context
 //! and what `/` runs as a skill. The agent API's `GET` and `PUT /agent/model` and `GET /agent/context` read strictly,
-//! the picks an ask carries, the skills and the menus' rules, as the kit's `agent-composer.ts`. Nexus GPUI draws it
-//! (`desktop-gpui/src/pages/agent.rs`).
+//! the picks an ask carries, the skills and the menus' rules, as the kit's `agent-composer.ts`.
 //!
 //! An older API answers 404 for each route: it reads as [`Read::Off`], and the shell draws no chip and an empty `@` menu.
 //! A bad row of a list is left out. The agent API reads each pick again from the caller's own data, so a pick never

@@ -12,7 +12,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero-dark.png">
-    <img src="docs/assets/readme/hero-light.png" width="830" alt="The Nexus desktop app: the sidebar with sessions grouped by project, a Claude Code session that fixed a flaky checkout test, and the workbench showing the uncommitted changes.">
+    <img src="docs/assets/readme/hero-light.png" width="830" alt="The Nexus desktop app: the sidebar with sessions grouped by project, a Claude Code session that fixed a flaky checkout test, and the side pane with the changes.">
   </picture>
 </p>
 
@@ -37,8 +37,8 @@ Mistral Vibe runs on your computer only.
 Every session gets a workbench with a browser, a terminal, files and changes.
 You can follow and answer synced sessions from your phone.
 
-This repository holds the native desktop app for macOS, Linux and Windows, the `nexus` command line, and the phone app.
-The desktop app draws its interface on the GPU with [GPUI](https://www.gpui.rs), the UI framework behind the Zed editor.
+This repository holds the desktop app for macOS, Linux and Windows, the `nexus` command line, and the phone app.
+The desktop app is built with Electron. Its sessions run in a separate Rust service, so they go on when a window closes.
 
 <!--
   Demo video goes here: a short GIF or MP4 of one session from prompt to merged pull request.
@@ -47,7 +47,7 @@ The desktop app draws its interface on the GPU with [GPUI](https://www.gpui.rs),
 
 ## Install
 
-You need a Nexus account to use the app. If you have none, the first sign-in in your browser creates it.
+Sign in to use Nexus online. To run local agents without an account, choose **Continue without an account**.
 
 **Desktop app.** Download a package for your platform from the [download page](https://nexus.inc/download),
 or install it with one command.
@@ -80,32 +80,45 @@ irm https://api.nexus.inc/install.ps1 | iex
 
 **Phone.** [The mobile app](#the-mobile-app) is in `apps/mobile`, and you can build it from this repository.
 
-The app talks to the Nexus Gateway through the `nexus-client` crate.
-Point it at another Gateway with the `NEXUS_URL` environment variable.
+The desktop app’s host process connects to Nexus Gateway and to the local `nexus-host` engine.
+The `nexus` CLI talks to it through the `nexus-client` crate.
+Point either at another Gateway with the `NEXUS_URL` environment variable.
 
 ## Features
 
 <table>
 <tr>
 <td width="50%" valign="top">
-  <img src="docs/assets/readme/agents.png" width="100%" alt="The model picker: Auto or a specific agent and model, who pays for the session, the reasoning level and the permissions.">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/agents-dark.png">
+    <img src="docs/assets/readme/agents-light.png" width="100%" alt="The model picker: your Claude and ChatGPT accounts, the models of the chosen one, and how hard it thinks.">
+  </picture>
   <h3>Every agent, one place</h3>
   <p>Run Claude Code, Codex, Grok, OpenCode, Antigravity, Muse Code and Mistral Vibe in parallel sessions. Pick the agent and model per session. Pay with your own plan or your team's budget, where the agent supports it.</p>
 </td>
 <td width="50%" valign="top">
-  <img src="docs/assets/readme/workbench.png" width="100%" alt="The Changes tab of the workbench, showing the uncommitted diff of a test fix.">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/workbench-dark.png">
+    <img src="docs/assets/readme/workbench-light.png" width="100%" alt="The Changes tab beside a session, with the diff of each file.">
+  </picture>
   <h3>A workbench beside every session</h3>
   <p>Check the agent's work without leaving the conversation: a browser, terminals, files and changes, and the session's GitHub pull request with its checks, reviews and review threads.</p>
 </td>
 </tr>
 <tr>
 <td width="50%" valign="top">
-  <img src="docs/assets/readme/sessions.png" width="100%" alt="The sidebar with projects, each listing its sessions, and the team budget left for this month.">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/sessions-dark.png">
+    <img src="docs/assets/readme/sessions-light.png" width="100%" alt="The sidebar with bots, and with projects that each list their sessions.">
+  </picture>
   <h3>Sessions grouped by project</h3>
   <p>Every session lives under its project, so you can see at a glance what each agent is working on and pick up where you left off.</p>
 </td>
 <td width="50%" valign="top">
-  <img src="docs/assets/readme/anywhere.png" width="100%" alt="The menu that picks where a session runs: this computer or a cloud machine.">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/anywhere-dark.png">
+    <img src="docs/assets/readme/anywhere-light.png" width="100%" alt="The menu that picks where a session runs: this computer, a cloud machine, a new worktree or the project folder.">
+  </picture>
   <h3>On your computer or in the cloud</h3>
   <p>Run a session on this computer, with your files and tools, or on a cloud machine that keeps working when your laptop sleeps.</p>
 </td>
@@ -117,81 +130,40 @@ Point it at another Gateway with the `NEXUS_URL` environment variable.
 - **[Share secrets with coding agents](docs/guides/secrets.md).** Provide a credential outside chat and revoke access to its file.
 - **Follow from your phone.** The phone app lists the same sessions as the desktop, so you can answer an agent or allow a command from anywhere.
 - **Sign in once.** A browser-approved device flow, with the token kept in the operating system's credential store.
-- **Chat with models.** Answers stream as Markdown with code highlighting. Pick a model, or leave it on Auto.
+- **Ask without a project.** Open a session with no project to ask a question or think something through. Pick a model, or leave it on Auto.
 - **Always one shortcut away.** The app lives in the tray or menu bar, and opens a small ask window from a global shortcut.
 - **Open source.** The desktop app, the command line and the mobile app are MIT licensed.
 
 ## How it works
 
-The app is one Rust crate that draws its windows with GPUI. A root `Workspace` view holds the sidebar, the main area,
-the side pane and the overlays. Calls to the Gateway go through `nexus-client`. Coding sessions, the workbench and
-the shared host service live in the `nexus-workbench`, `nexus-host` and `nexus-remote` crates. Embedded web pages run
-in CEF, in a separate web host process, so a page crash does not stop the app. [ARCHITECTURE.md](ARCHITECTURE.md)
-maps the repository, and the [contributor guide](docs/guides/contributing.md) says where code goes.
+The desktop app is in `apps/desktop-next`. Its page is a React app that also runs in a browser.
+Sessions on your computer run in `nexus-host`, a Rust service that goes on when the window closes.
+The app and the service speak one protocol, and cloud machines run the same service.
+Session logic is in the `nexus-workbench` crate. Calls to the Gateway from Rust go through `nexus-client`.
+[ARCHITECTURE.md](ARCHITECTURE.md) maps the repository.
+The app's own [guide](apps/desktop-next/docs/ARCHITECTURE.md) says how it is built.
 
 | Path | What it is |
 | --- | --- |
-| `apps/desktop` | Nexus Desktop. |
-| `apps/desktop-next` | The next Nexus Desktop, on Electron. Its [README](apps/desktop-next/README.md) says how to run it. |
+| `apps/desktop-next` | Nexus Desktop, on Electron, and its page in a browser. Its [README](apps/desktop-next/README.md) says how to run it. |
 | `apps/cli` | The `nexus` CLI. See [The `nexus` CLI](#the-nexus-cli). |
 | `apps/mobile` | The phone app. See [The mobile app](#the-mobile-app). |
-| `packages/kit` | `@nexus/kit`, the TypeScript kit the phone app uses. |
+| `packages/kit` | `@nexus/kit`, the TypeScript kit the phone app and the desktop page use. |
 | `crates/` | The shared Rust crates. See [Crates](#crates). |
-| `vendor/` | Patched copies of GPUI's crates, `global-hotkey` and `alacritty_terminal`. See [vendor/README.md](vendor/README.md). |
 
 ## Build from source
 
-You need Rust 1.100, installed with [rustup](https://rustup.rs). `rust-toolchain.toml` pins it, so rustup installs it
-the first time you run `cargo` in the repository.
+To run the desktop app, follow [its start guide](apps/desktop-next/docs/START.md). It needs Node 22.12 or newer, and no Rust.
+To install a release, see [apps/desktop-next/docs/INSTALL.md](apps/desktop-next/docs/INSTALL.md).
 
-Then install the system packages for your platform.
-
-| Platform | What to install |
-| --- | --- |
-| macOS | Xcode command line tools (`xcode-select --install`), then `brew install cmake ninja` |
-| Linux (Debian, Ubuntu) | `sudo apt install build-essential clang cmake libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libvulkan1 ninja-build libasound2-dev libgtk-3-dev libayatana-appindicator3-dev` |
-| Linux (Arch) | `sudo pacman -S base-devel clang cmake fontconfig freetype2 wayland libxkbcommon libxkbcommon-x11 libxcb vulkan-icd-loader ninja alsa-lib gtk3 libayatana-appindicator`, plus your GPU's Vulkan driver |
-| Windows | Microsoft C++ Build Tools ("Desktop development with C++") and Ninja |
-
-Build and run from the repository root:
-
-```sh
-cargo run -p nexus-desktop-gpui --locked --release
-```
-
-The first build takes several minutes. Use the committed `Cargo.lock`.
-A debug build of GPUI is much slower, so use `--release` to judge how the app feels.
-
-For a faster edit loop, use the `fast` profile:
-
-```sh
-cargo run -p nexus-desktop-gpui --locked --profile fast
-```
-
-Two optional settings save time when you build more than once:
-
-- `CEF_PATH=$HOME/.cache/nexus-cef` shares one download of the embedded browser (CEF) between checkouts.
-- `NEXUS_BUILD_SHA=local` stops each commit from rebuilding the app for its version string.
-
-### Stand-in logos
-
-Some logos are not in this repository, because they are not cleared for open-source use.
-The repository's `.cargo/config.toml` sets `NEXUS_HELD_STAND_INS=1`, so `build.rs` draws a plain stand-in for each
-missing logo. A build from source therefore shows stand-ins where an official package shows those logos.
-The tests that check a real logo's drawing skip in such a build.
-
-### Prebuilt rich-text renderer
-
-`apps/desktop/rich-text/assets/renderer.js` and `renderer.css` are prebuilt files. The app loads them in its
-embedded browser to draw rich Markdown, with math and diagrams. Their source is not published yet. We plan to
-publish it later.
-The third-party packages in the bundle, and their licenses, are listed in `renderer.js.packages.json` beside them.
+The Rust crates and the CLI use Rust 1.100, installed with [rustup](https://rustup.rs). `rust-toolchain.toml` pins it,
+so rustup installs it the first time you run `cargo` in the repository.
 
 ## The `nexus` CLI
 
-`apps/cli` is the `nexus` command-line tool. It signs in to Nexus, chats with models, starts coding agents
+`apps/cli` is the `nexus` command-line tool. It signs in to Nexus, asks models questions, starts coding agents
 (`nexus claude`, `nexus codex`), manages a team's settings, and runs the Nexus MCP server (`nexus mcp`).
-It needs the same Rust toolchain as the app, but not the app's system packages.
+It uses the Rust toolchain above. It needs no desktop UI packages.
 
 Build and run it from the repository root:
 
@@ -199,24 +171,26 @@ Build and run it from the repository root:
 cargo run -p nexus-cli --locked -- help
 ```
 
-Build it on its own, with `-p nexus-cli`, not with `--workspace`. The desktop app turns on features of shared crates
+Build it on its own, with `-p nexus-cli`, not with `--workspace`. The desktop engine turns on features of shared crates
 that the CLI leaves off, so a workspace build gives a different CLI.
 
 ## Crates
 
-The crates in `crates/` are shared by the app and the CLI. Five are meant for crates.io (`publish = ["crates-io"]`).
-None is published there yet.
+The crates in `crates/` are shared by the desktop engine, the CLI and the other Nexus apps.
+Seven are meant for crates.io (`publish = ["crates-io"]`). None is published there yet.
 
 | Crate | What it is |
 | --- | --- |
 | [`nexus-client`](crates/nexus-client) | The client core for the Nexus API: HTTP, sign-in, config, streaming. |
+| [`nexus-client-core`](crates/nexus-client-core) | The portable Gateway client core: paths, answer types, errors and the chat stream. |
 | [`nexus-agents`](crates/nexus-agents) | The coding agents Nexus launches, and the facts about each one. |
 | [`nexus-providers`](crates/nexus-providers) | How a coding agent's session is reached and paid. Plain values, no I/O. |
 | [`nexus-local-agents`](crates/nexus-local-agents) | What this machine has of each coding agent: binary, version, sign-in. |
 | [`nexus-agent-memory`](crates/nexus-agent-memory) | Local memory notes that coding agents share. |
+| [`nexus-credentials`](crates/nexus-credentials) | Credential names and delivery rules for Nexus cloud machines and Desktop. |
 
-The other crates (`nexus-workbench`, `nexus-host`, `nexus-remote` and the `nexus-desktop-*` crates, among others) are
-internal to this repository and are not published. Each of the five has a README with a short example.
+The other crates (`nexus-workbench`, `nexus-host`, `nexus-remote`, `nexus-protocol` and the other `nexus-desktop-*` and helper crates) are
+internal to this repository and are not published. Each of the seven has a README.
 
 ## The mobile app
 
@@ -267,7 +241,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 All participants follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 For help, see [SUPPORT.md](SUPPORT.md). To find release notes, see [CHANGELOG.md](CHANGELOG.md). [RELEASING.md](RELEASING.md) says how each artifact is released.
 To report a security problem, follow [SECURITY.md](SECURITY.md).
-What the app sends over the network, and how to turn usage data off, is in [PRIVACY.md](PRIVACY.md).
+What the app sends over the network, and how to turn error reports off, is in [PRIVACY.md](PRIVACY.md).
 Project decisions are described in [GOVERNANCE.md](GOVERNANCE.md).
 
 ## License

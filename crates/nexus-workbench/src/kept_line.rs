@@ -379,13 +379,14 @@ impl Workbench {
         self.kept_words().retain(|(session, _), _| session != thread_id);
     }
 
-    /// The agent could not take message `seq`. A refused one is not owed: the sender has the error. One that was kept
+    /// The agent could not take message `seq`. A refused one is not owed: the sender has the error, and may
+    /// send it again with the same id ([`Self::refuse_owed`]). One that was kept
     /// (`again`) is kept again, and so is one that a shutdown cut.
     pub(crate) fn settle_refused(&self, thread_id: &str, seq: i64, again: bool) {
         let settled = if again || self.shutting_down() {
             self.keep(thread_id, &[seq])
         } else {
-            self.drop_owed(thread_id, &[seq]).map(|_| ())
+            self.refuse_owed(thread_id, seq)
         };
         if let Err(error) = settled {
             eprintln!("nexus-workbench: {thread_id}: {error}");

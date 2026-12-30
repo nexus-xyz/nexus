@@ -2,7 +2,7 @@
 //! Past [`MAX_LOG`] the file moves to `resources.jsonl.old`, so the log holds about the last day and never grows
 //! without bound. A line is 2 to 5 KB, more with more sessions: 32 MiB holds about 12 hours, and the old file 12 more.
 //!
-//! The recorder runs on a thread of its own, not on GPUI's executors: when the computer stalls, the late line and
+//! The recorder runs on a thread of its own, not on the desktop app's executors: when the computer stalls, the late line and
 //! its long `interval_ms` are the evidence, and a busy UI thread must not delay it.
 
 use std::io::{BufRead as _, Write as _};

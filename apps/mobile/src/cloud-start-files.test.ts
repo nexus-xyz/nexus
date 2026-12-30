@@ -4,6 +4,7 @@ import { cloudStartFiles, keepCloudStartFiles } from "./cloud-start-files";
 const files = [{ name: "notes.txt", mimeType: "text/plain", bytes: new Uint8Array([65]) }];
 const machine = { id: "cm_1", state: "ready", hostOnline: true } as const;
 const ready = { state: "running", machine, threadId: "t_1" } as const;
+const records = { load: () => undefined, save: () => undefined, remove: () => undefined };
 const target = { sessionId: "cs_1", machineId: "cm_1", threadId: "t_1" };
 
 afterEach(() => vi.useRealTimers());
@@ -16,7 +17,7 @@ describe("files for a new Cloud session", () => {
       .mockResolvedValueOnce({ ...ready, threadId: null })
       .mockResolvedValue(ready) };
     const send = vi.fn(async () => undefined);
-    keepCloudStartFiles(core, "cs_1", files, send);
+    keepCloudStartFiles(core, "cs_1", files, send, records);
     const start = cloudStartFiles(core, "cs_1");
     expect(start?.snapshot()).toEqual({ kind: "waiting" });
     await vi.advanceTimersByTimeAsync(3_000);
@@ -35,7 +36,7 @@ describe("files for a new Cloud session", () => {
       .mockReturnValueOnce(late)
       .mockResolvedValue({ ...ready, machine: { ...machine, state: "sleeping", hostOnline: false } }) };
     const send = vi.fn(async () => undefined);
-    keepCloudStartFiles(core, "cs_1", files, send);
+    keepCloudStartFiles(core, "cs_1", files, send, records);
     await vi.advanceTimersByTimeAsync(60_000);
     const start = cloudStartFiles(core, "cs_1");
     expect(start?.snapshot()).toEqual({ kind: "failed", message: "Could not send your files. The machine took too long to start." });
@@ -54,7 +55,7 @@ describe("files for a new Cloud session", () => {
     vi.useFakeTimers();
     const core = { cloudSession: vi.fn(async () => ready) };
     const send = vi.fn(async () => undefined).mockRejectedValueOnce(new Error("The upload failed."));
-    keepCloudStartFiles(core, "cs_1", files, send);
+    keepCloudStartFiles(core, "cs_1", files, send, records);
     await vi.advanceTimersByTimeAsync(60_000);
     const start = cloudStartFiles(core, "cs_1");
     expect(start?.snapshot()).toEqual({ kind: "failed", message: "Could not send your files. The upload failed." });

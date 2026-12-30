@@ -3,8 +3,7 @@ import { asksOf } from '@shared/view-models/attention'
 import type { Row } from '@/models/sessions'
 import { duration } from '@/lib/format'
 
-// What a subsession's card, a fan-out's compare card and the crew line say and offer
-// (GPUI: subsession_card/rules.rs, compare_card/rules.rs, crew_line.rs).
+// What a subsession's card, a fan-out's compare card and the crew line say and offer.
 
 type ToolRow = Extract<Row, { kind: 'tool' }>
 

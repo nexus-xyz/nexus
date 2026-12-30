@@ -43,6 +43,7 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
   const log = working && steps.get(working.id)?.log
   const stops = !!working && (working.turn ? canStop(working.turn) || working.turn.state === 'stopping' : log?.kind === 'read' && log.events.length > 0)
   const stopping = useStopping((s) => !!working && !!s[working.id]) || working?.turn?.state === 'stopping'
+  const stop = stops && mine ? () => void stopRun(bot.id, working) : undefined
   const waits = runs[0]?.status === 'needs_decision'
 
   // Before the next key can come, and with what was written since the first draw.
@@ -87,6 +88,13 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
   const press = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) return
     const box = event.currentTarget
+    if (event.key === 'Escape') {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+      if (box.value || !stop || stopping) return
+      event.preventDefault()
+      stop()
+      return
+    }
     // The saved drafts are those of the sessions too: one list, the same key.
     if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.code === 'KeyS') {
       event.preventDefault()
@@ -143,8 +151,8 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
           />
           <Tools className="mb-1.5">
             <Dictate field={draft} disabled={!!no} />
-            {stops && mine && <StopButton disabled={stopping} onClick={() => void stopRun(bot.id, working!)} />}
-            {(text.trim() || !(stops && mine)) && <SendButton label={runs.some(live) ? 'Queue' : 'Send'} disabled={sending || !chat || !!no || !text.trim()} onClick={() => void send()} />}
+            {stop && <StopButton disabled={stopping} onClick={stop} />}
+            {(text.trim() || !stop) && <SendButton label={runs.some(live) ? 'Queue' : 'Send'} disabled={sending || !chat || !!no || !text.trim()} onClick={() => void send()} />}
           </Tools>
         </div>
         {problem && (

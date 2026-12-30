@@ -1,8 +1,9 @@
 import type { AccountChanged, Org, Project, ProjectsChanged, SessionRow, SessionsChanged } from '@shared/nexus-kit/protocol/types'
+import { fromRoom, roomSessions } from '@shared/channelSessions'
 import { AccountList, SessionList } from '@shared/nexus-kit/protocol/session-store'
 import type { Watch, WatchItem } from '@shared/nexus-kit/protocol/client'
 import { replaceEqualDeep } from '@tanstack/react-query'
-import { core, type CoreServerName } from '@/services/core'
+import { core, type CoreServerName, refusesOrg, type Status } from '@/services/core'
 import { kept } from '../kept'
 import { useCopy } from '../copies'
 import { joinProjects } from './join'
@@ -49,6 +50,7 @@ interface Source {
   /** They were read, or cannot be: there is nothing to wait for. */
   projectsIn: boolean
   watches: Watch[]
+  stops: (() => void)[]
   /** The cloud's own list, with its projects. */
   account?: AccountList
 }
@@ -122,6 +124,15 @@ function readLinks(projects: Lists['projects']) {
   }, () => {})
 }
 
+// A verified plan may already have a row from a Gateway that predates thread filtering.
+let rooms = new Set<string>()
+onScopeReset(() => rooms.clear())
+export function keepInThread(session: string) {
+  if (rooms.has(session)) return
+  rooms.add(session)
+  publish()
+}
+
 function publish() {
   frame?.()
   frame = undefined
@@ -131,6 +142,12 @@ function publish() {
   // Without an account there is no cloud, so nothing to wait for.
   const loaded = { local: false, cloud: goesWithout(), nexus: false }
   const projectsIn = { ...loaded }
+  // An old window can already know a side chat before its cloud parent arrives.
+  const cloud = sources.get('cloud')?.sessions.rows ?? []
+  const side = [...was.beside.values()].filter(({ server }) => server === 'cloud')
+  rooms = roomSessions(side.length ? [...cloud, ...side.map(({ row, parent }) => ({ ...row, parent }))] : cloud, rooms)
+  const beside = side.some(({ row }) => rooms.has(row.id))
+    ? new Map([...was.beside].filter(([id]) => !rooms.has(id))) : was.beside
   for (const server of ['nexus', 'cloud', 'local'] as const) {
     const source = sources.get(server)
     if (!source) continue
@@ -139,15 +156,19 @@ function publish() {
     loaded[server] = source.sessions.loaded || none
     projectsIn[server] = source.projectsIn || none
     // One session has one row: that of its start, until the start is answered.
-    for (const row of source.sessions.rows) if (was.sessions.has(row.id) || named.has(row.id) || !isOnItsWay(row, server)) sessions.set(row.id, once(known[server], row, () => ({ row: withTitle(row), server })))
+    for (const row of source.sessions.rows) {
+      if (rooms.has(row.id)) continue
+      if (was.sessions.has(row.id) || named.has(row.id) || !isOnItsWay(row, server)) sessions.set(row.id, once(known[server], row, () => ({ row: withTitle(row), server })))
+    }
     for (const project of source.projects) projects.set(project.id, once(placed[server], project, () => ({ ...project, server })))
   }
   // Those that no server has named yet.
-  for (const [id, one] of Object.entries(useStarts.getState())) if (one && !one.session) sessions.set(id, once(begun, one, () => ({ row: rowOf(id, one), server: one.server })))
+  for (const [id, one] of Object.entries(useStarts.getState())) if (one && !one.session && !rooms.has(id)) sessions.set(id, once(begun, one, () => ({ row: rowOf(id, one), server: one.server })))
   const list = sameItems(was.projects, projects.values()) ? was.projects : [...projects.values()]
   const changed = list !== was.projects || reading !== list
   useLists.setState({
     unsure: !!sources.get('local')?.unsure,
+    beside,
     sessions: sameItems(was.sessions.values(), sessions.values()) ? was.sessions : sessions,
     projects: list,
     joined: changed ? joinProjects(list, cloudIsOff() ? [] : savedLinks.getState().cloud ?? [], useCopy.getState()) : was.joined,
@@ -157,18 +178,40 @@ function publish() {
   if (changed) readLinks(list)
 }
 
+/** How long a connection may stay shut before its list counts as failed, in ms. */
+const SETTLE = 4_000
+
+function setFailed(server: CoreServerName, failed: boolean) {
+  useLists.setState((state) => {
+    if (!!state.failed[server] === failed) return state
+    const next = { ...state.failed }
+    if (failed) next[server] = true
+    else delete next[server]
+    return { failed: next }
+  })
+}
+
 function start(server: CoreServerName) {
   const client = core(server)
-  const source: Source = { sessions: new SessionList(), unsure: false, projects: [], projectsIn: false, watches: [] }
+  const source: Source = { sessions: new SessionList(), unsure: false, projects: [], projectsIn: false, watches: [], stops: [] }
   sources.set(server, source)
+  // A connection that does not open may do so in a moment, as while the engine starts: only one that stays shut is a failure.
+  let shut: ReturnType<typeof setTimeout> | undefined
+  const look = (status: Status) => {
+    if (status.kind === 'up' || refusesOrg(status) || source.sessions.loaded) shut = void clearTimeout(shut)
+    else if (status.kind !== 'connecting') shut ??= setTimeout(() => !source.sessions.loaded && setFailed(server, true), SETTLE)
+  }
+  source.stops.push(client.statusChanges(look), () => clearTimeout(shut))
   source.watches.push(
     client.watchSessions({ details: true }, (item: WatchItem<SessionsChanged>) => {
-      if (item.kind === 'ended') useLists.setState(({ failed }) => ({ failed: { ...failed, [server]: true } }))
+      if (item.kind === 'ended') setFailed(server, true)
       else if (item.kind === 'started') source.sessions.watchAgain()
       else if (item.kind === 'push') {
         const was = source.unsure
         source.unsure = !!item.push.personUnknown
-        if (source.sessions.apply(item.push) || was !== source.unsure) publishSoon()
+        const applied = source.sessions.apply(item.push)
+        if (useLists.getState().failed[server]) setFailed(server, false)
+        if (applied || was !== source.unsure) publishSoon()
       }
       if (item.kind === 'started' && server === 'local') void readProjects()
       // An engine from before the watch on projects: a session in an unknown one says there is a new one.
@@ -244,7 +287,10 @@ export async function readCloudProjects() {
 }
 
 function startLists() {
-  for (const { watches } of sources.values()) for (const watch of watches) watch.end()
+  for (const { watches, stops } of sources.values()) {
+    for (const watch of watches) watch.end()
+    for (const stop of stops) stop()
+  }
   sources.clear()
   useLists.setState({ failed: {} })
   if (!goesWithout()) start('cloud')
@@ -272,6 +318,10 @@ export function takeRow(server: CoreServerName, row: SessionRow) {
 
 /** Keeps a side chat known, so that it can be shown and written to. It stays out of the lists. */
 export function takeBeside(server: CoreServerName, parent: string, row: SessionRow) {
+  if (rooms.has(parent) || rooms.has(row.id) || (server === 'cloud' && fromRoom(row))) {
+    keepInThread(row.id)
+    return
+  }
   useLists.setState(({ beside }) => ({ beside: new Map(beside).set(row.id, { row: withTitle(row, 'Side chat'), server, parent }) }))
 }
 

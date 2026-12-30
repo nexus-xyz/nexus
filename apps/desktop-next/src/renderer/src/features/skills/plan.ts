@@ -1,6 +1,6 @@
 import type { Install } from '@shared/rest/catalog'
 
-// What adding a setup would do against what Nexus has, as GPUI plans it (crates/nexus-importers/src/catalog.rs
+// What adding a setup would do against what Nexus has (crates/nexus-importers/src/catalog.rs
 // `setup`): what is already there is skipped, so adding twice adds nothing.
 
 export const MAX_INSTRUCTIONS = 64 * 1024

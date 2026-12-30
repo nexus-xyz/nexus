@@ -34,7 +34,7 @@ export function DeleteSession({ session, close }: OverlayProps<'delete-session'>
   return (
     <Dialog
       open
-      onOpenChange={(open) => !open && close()}
+      onOpenChange={(open) => !open && !busy && close()}
       title={`Delete “${row.title}”?`}
       description={
         cloud
@@ -53,8 +53,8 @@ export function DeleteSession({ session, close }: OverlayProps<'delete-session'>
       }
       footer={
         <>
-          <Button onClick={close}>Cancel</Button>
-          <Button variant="danger" disabled={busy || checking} onClick={() => void run()}>
+          <Button disabled={busy} onClick={close}>Cancel</Button>
+          <Button variant="danger" loading={busy} disabled={checking} onClick={() => void run()}>
             {lost ? 'Delete anyway' : 'Delete'}
           </Button>
         </>

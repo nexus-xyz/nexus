@@ -1,23 +1,20 @@
 import { type ReactNode, useState } from 'react'
 import { showHidden } from '@shared/links'
-import { keyCaps } from '@/models/keys'
+import { modeDoes } from '@/features/model-picker'
 import { configureSession, knownSession, useSessionRow } from '@/models/sessions'
 import { createSession } from '@/models/sessions/create'
 import { startWords } from '@/models/sessions/starting'
 import { navigate } from '@/models/navigation'
+import { modeName } from '@/lib/agentWords'
 import { agentName } from '@/lib/format'
-import { Button, Keys } from '@/ui'
+import { Button } from '@/ui'
 import { Markdown } from '@/ui/Markdown'
 import { planOf } from '../prompts'
-import { Card, type CardProps, Reason, useAnswer, useGuard } from './Card'
+import { Card, type CardProps, Reason, useAnswer, useGuard, YesKeys } from './Card'
 import { useChoices } from './SessionPickers'
 
 /** The yeses of a plan: the mode that the agent goes on in. The first is the one a key gives. */
-const GO = [
-  ['default', 'Yes, manually approve edits', 'Asks before each change'],
-  ['acceptEdits', 'Yes, auto-accept edits', 'Edits freely, asks for the rest'],
-  ['auto', 'Yes, and auto-approve', 'Runs most actions on its own'],
-] as const
+const GO = ['default', 'acceptEdits', 'auto'] as const
 
 /** A button's label over what it does, in a few words. */
 function Choice({ label, does, children }: { label: string; does: string; children?: ReactNode }) {
@@ -88,16 +85,16 @@ export function PlanCard({ session, prompt, more, agent }: CardProps) {
           </div>
           <div className="ml-auto flex flex-wrap justify-end gap-2">
             {GO.slice(1).map(
-              ([mode, label, does]) =>
+              (mode) =>
                 modes.includes(mode) && (
                   <Button key={mode} className="h-auto" disabled={sent} onClick={(event) => (event.detail === 1 ? aimed() : armed()) && void go(mode)}>
-                    <Choice label={label} does={does} />
+                    <Choice label={modeName(mode)} does={modeDoes(agent, mode) ?? ''} />
                   </Button>
                 ),
             )}
             <Button variant="primary" className="h-auto" disabled={sent} {...allowing}>
-              <Choice label={GO[0][1]} does={GO[0][2]}>
-                <Keys quiet caps={keyCaps('Mod+Enter')} className="text-current! opacity-80" />
+              <Choice label={modeName(GO[0])} does={modeDoes(agent, GO[0]) ?? ''}>
+                <YesKeys />
               </Choice>
             </Button>
           </div>

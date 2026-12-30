@@ -393,8 +393,14 @@ export class Book {
     this.set({ zoom })
     if (!this.viewer?.pagesCount) return
     const at = this.aim ?? this.state.spot
-    if (typeof zoom === 'string') this.viewer.currentScaleValue = zoom === 'fit_width' ? 'page-width' : 'page-fit'
-    else this.viewer.currentScale = zoom.scale * POINT
+    if (typeof zoom === 'string') {
+      this.viewer.currentScaleValue = zoom === 'fit_width' ? 'page-width' : 'page-fit'
+      // The spread keeps 5 px at each side of each page (pages.css): fit width makes room for them.
+      if (zoom === 'fit_width' && this.state.layout === 'book') {
+        const room = this.host.clientWidth
+        if (room > 40) this.viewer.currentScale *= (room - 20) / room
+      }
+    } else this.viewer.currentScale = zoom.scale * POINT
     this.place(at)
   }
   /** `origin`: the point of the window that stays where it is. Else the middle of the view does. */

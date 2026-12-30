@@ -1,4 +1,4 @@
-// What a tool call did to a file, for its row. GPUI: tool_body.rs `editor_target`, tool_rows.rs `fix_request`.
+// What a tool call did to a file, for its row.
 
 const FILE_TOOLS = /^(Read|Write|Edit|MultiEdit|NotebookEdit)$/
 const text = (value: unknown) => (typeof value === 'string' ? value : '')

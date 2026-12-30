@@ -1,6 +1,6 @@
 import { defineLater } from './api'
 
-// Gateway's projects, as crates/nexus-client/src/projects.rs names the routes and nexus-desktop-models reads them.
+// Gateway's projects (crates/nexus-client/src/projects.rs).
 
 export interface ProjectRepo {
   /** Gateway's key for it, `github:<id>`. */
@@ -68,6 +68,10 @@ declare module './api' {
     'projects.create': { params: { name: string; personal: boolean }; result: GatewayProject }
     'projects.rename': { params: One & { name: string }; result: void }
     'projects.delete': { params: One; result: void }
+    /** Null: the server keeps no description yet. */
+    'projects.description': { params: One; result: string | null }
+    /** False: the server keeps no description yet. */
+    'projects.saveDescription': { params: One & { text: string }; result: boolean }
     /** The repositories that the organization linked. */
     'projects.linkedRepos': { params: void; result: LinkedRepo[] }
     /** Adds it, or changes the branch that cloud machines clone. `base` null: the default branch. */
@@ -98,6 +102,8 @@ export default defineLater<'projects'>({
   'projects.create': true,
   'projects.rename': true,
   'projects.delete': true,
+  'projects.description': true,
+  'projects.saveDescription': true,
   'projects.linkedRepos': true,
   'projects.setRepo': true,
   'projects.removeRepo': true,

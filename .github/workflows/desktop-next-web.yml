@@ -1,8 +1,6 @@
+# Moves the website's production address, by hand. desktop-next.yml builds the files on each push to main and moves dev.
 name: desktop-next-web
 on:
-  push:
-    branches: [main]
-    paths: ['apps/desktop-next/**', '.github/actions/desktop-next-*/**']
   workflow_dispatch:
     inputs:
       action:
@@ -21,47 +19,11 @@ defaults:
     shell: bash
 
 jobs:
-  check:
-    if: github.repository == 'nexus-xyz/nexus' && github.ref == 'refs/heads/main' && github.event_name == 'push'
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/desktop-next-set-up
-      - run: |
-          node --test scripts/web/*.test.mjs
-          npm run build:site
-          node scripts/web/files.mjs
-      - name: Scan the built files before sharing them
-        run: |
-          curl -fsSL --retry 3 https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o "$RUNNER_TEMP/leaks.tar.gz"
-          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/leaks.tar.gz" | sha256sum -c
-          tar -xzf "$RUNNER_TEMP/leaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
-          "$RUNNER_TEMP/gitleaks" dir out/site --redact --config scripts/web/gitleaks.toml
-      - name: Wait for the size limits on this push
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/web/size.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: site
-          path: apps/desktop-next/out/site
-          if-no-files-found: error
-          retention-days: 1
-
   move:
-    needs: check
-    if: >-
-      !cancelled() && github.repository == 'nexus-xyz/nexus' && github.ref == 'refs/heads/main' &&
-      (needs.check.result == 'success' || github.event_name == 'workflow_dispatch')
+    if: github.repository == 'nexus-xyz/nexus' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 35
-    environment: ${{ github.event_name == 'push' && 'desktop-next-web-dev' || 'desktop-next-web-production' }}
+    environment: desktop-next-web-production
     concurrency:
       group: desktop-next-web-addresses
       cancel-in-progress: false
@@ -85,23 +47,12 @@ jobs:
         run: |
           [[ "$ASKED_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo 'Enter the full commit on dev.'; exit 1; }
           GITHUB_STEP_SUMMARY=/dev/null GITHUB_OUTPUT=/dev/null timeout 120 node scripts/release/plan.mjs
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: github.event_name == 'push'
-        with:
-          name: site
-          path: apps/desktop-next/out/site
       - name: Move the address and check every file
         env:
           WEB_DEV_HOST: ${{ vars.WEB_DEV_HOST }}
           WEB_LIVE_HOST: ${{ vars.WEB_LIVE_HOST }}
           WEB_PREVIOUS_HOST: ${{ vars.WEB_PREVIOUS_HOST }}
           VERCEL_TOKEN: ${{ secrets.DESKTOP_NEXT_WEB_TOKEN }}
-          ACTION: ${{ inputs.action || 'dev' }}
+          ACTION: ${{ inputs.action }}
           COMMIT: ${{ inputs.sha || github.sha }}
-        run: |
-          newer=$(git rev-list -1 --first-parent "$GITHUB_SHA..origin/main" -- . '../../.github/actions/desktop-next-*')
-          if [[ "$ACTION" == dev && -n "$newer" ]]; then
-            echo 'A newer app change is on main. Leaving dev alone.'
-            exit 0
-          fi
-          node scripts/web/release.mjs
+        run: node scripts/web/release.mjs

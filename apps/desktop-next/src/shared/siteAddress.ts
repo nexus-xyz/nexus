@@ -22,6 +22,8 @@ const PAGES: readonly (readonly [site: string, app: string])[] = [
   ['/library', '/library'],
   ['/board', '/channels'],
   ['/board/:channel', '/channel/:channel'],
+  ['/meetings', '/meetings'],
+  ['/meetings/:meeting', '/meeting/:meeting'],
 ]
 
 /** Addresses of before, and pages of the website that are part of another view here. They open that view, and the address then says its own. */
@@ -32,6 +34,7 @@ const OLD: readonly (readonly [site: string, app: string])[] = [
   ['/inbox', '/inbox'],
   ['/artifacts', '/library'],
   ['/pages', '/library?tab=yours'],
+  ['/artifacts/external', '/settings?section=external-shares'],
   ['/artifacts/:id', '/library?open=:id'],
   // `?v=` stays: an old version opens too.
   ['/pages/:id', '/library?open=page%3A:id'],
@@ -43,6 +46,8 @@ const OLD: readonly (readonly [site: string, app: string])[] = [
   ['/usage/breakdown', '/settings?section=usage'],
   ['/usage/adoption', '/settings?section=usage'],
   ['/usage/limits', '/settings?section=usage-limits'],
+  ['/meetings/notes', '/meetings?tab=notes'],
+  ['/meetings/series', '/meetings?tab=recurring'],
 ]
 
 /** A page of Settings: where the website has it, when that is not `/settings/<section>`. */
@@ -67,6 +72,7 @@ const SETTINGS: Record<string, string> = {
   bots: '/bots',
   models: '/models',
   'model-providers': '/models/providers',
+  apps: '/apps',
 }
 /** One team, as Settings names it: `row=team:<slug>`. The website has a page for each. */
 const TEAM = /^team:(.+)$/
@@ -156,6 +162,11 @@ export function fromSite(path: string, search = '', hash = ''): string | undefin
     query.delete('channel')
     return join(`/channel/${encodeURIComponent(channel)}`, query)
   }
+  // One app, as emails and older notices name it.
+  if (page === '/apps' && query.get('app')) {
+    anchor = query.get('app')!
+    query.delete('app')
+  }
   for (const [site, app] of [...OLD, ...PAGES]) {
     const named = fit(site, page)
     if (!named) continue
@@ -198,14 +209,4 @@ export function owned(path: string, owns: readonly Owned[]): boolean {
     const named = fit(pattern, page)
     return !!named && !Object.values(named).some((value) => not.includes(value.toLowerCase()))
   })
-}
-
-/** The same address, as the website's own page: it leaves one it lists to the app, except with this (docs/WEB.md, "The way back"). */
-export function asWebsite(path: string): string {
-  const [, page = '', search = '', hash = ''] = /^([^?#]*)(\?[^#]*)?(#.*)?$/.exec(path) ?? []
-  const query = new URLSearchParams(search)
-  // Some pages of the website name a part of theirs so (`/agent?view=vault`).
-  if (query.has('view')) return path
-  query.set('view', 'website')
-  return `${page}?${query}${hash}`
 }

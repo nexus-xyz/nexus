@@ -108,6 +108,8 @@ pub struct Hub {
     moves: broadcast::Sender<Moved>,
     /// How many apps are connected ([`Hub::app_joined`]).
     apps: watch::Sender<usize>,
+    /// How many of the version 1 clients are Nexus Desktop ([`Hub::desktop_joined`]).
+    desktops: watch::Sender<usize>,
     /// The app asked its own service to stop ([`Hub::ask_stop`]).
     stop: Arc<tokio::sync::Notify>,
     /// The commands of the app in this program that carry what the person typed.
@@ -141,7 +143,7 @@ impl Drop for NamedApp {
     }
 }
 
-/// An app's connection, counted until it is dropped ([`Hub::app_joined`]).
+/// An app's connection, counted until it is dropped ([`Hub::app_joined`], [`Hub::desktop_joined`]).
 pub(crate) struct AppHere(watch::Sender<usize>);
 
 impl Drop for AppHere {
@@ -311,7 +313,8 @@ pub struct Heartbeat {
     pub agent_idle_since: Option<i64>,
     /// Unix ms: the person's last call. None if there was none since the host started.
     pub interacted_at: Option<i64>,
-    /// Unix ms: when the machine's next scheduled run is due. None when no schedule is on and timed.
+    /// Unix ms: when the machine's next scheduled run is due, or its next session continues at its limit's reset. None
+    /// when neither waits for a time.
     pub next_run_at: Option<i64>,
     /// Unix ms: until when the person or an agent asked to keep the machine awake. None when nothing holds it. An
     /// agent's request that does not count (its switch is off, or the machine limit) is left out.
@@ -345,6 +348,7 @@ impl Hub {
             agents: crate::v2::agents::Agents::default(),
             moves: broadcast::channel(PUSH_QUEUE).0,
             apps: watch::Sender::new(0),
+            desktops: watch::Sender::new(0),
             stop: Arc::new(tokio::sync::Notify::new()),
             typed: crate::typed_input::TypedInputs::default(),
             session_apps: crate::session_apps::SessionApps::default(),
@@ -402,6 +406,17 @@ impl Hub {
 
     pub(crate) fn app_here(&self) -> bool {
         *self.apps.borrow() > 0
+    }
+
+    /// Nexus Desktop connected, to any host. It answers an agent's note writes. A phone and Gateway's own stream connect
+    /// as clients too, and answer none.
+    pub(crate) fn desktop_joined(&self) -> AppHere {
+        self.desktops.send_modify(|desktops| *desktops += 1);
+        AppHere(self.desktops.clone())
+    }
+
+    pub(crate) fn desktop_here(&self) -> bool {
+        *self.desktops.borrow() > 0
     }
 
     /// The app asked its own service to stop (`host_stop`). Kept until [`Hub::stop_asked`] hears it.
@@ -879,6 +894,13 @@ impl Server {
                     Err(error) => Answer::Error(error),
                 },
             },
+            call if DEVICE_SETUP_CALLS.contains(&call) => Reply {
+                id: request.id,
+                answer: match self.device_setup(call, &request.args, peer).await {
+                    Ok(value) => Answer::Ok(value),
+                    Err(error) => Answer::Error(error),
+                },
+            },
             "host_folder" => Reply {
                 id: request.id,
                 answer: match self.folder(&request.args) {
@@ -1112,6 +1134,43 @@ impl Server {
         }
         host.local_sync().set_device(text);
         Ok(())
+    }
+
+    /// A `host_device_*` call ([`DEVICE_SETUP_CALLS`]): the person's app on this computer sets this computer up as one of
+    /// their devices, with the key store this service keeps (`nexus_workbench::session_sync::device_setup`). Only that
+    /// app may: a client Gateway relays cannot confirm an approver, trust Gateway's list or approve a device.
+    async fn device_setup(&self, call: &str, args: &Value, peer: Peer) -> Result<Value, String> {
+        if peer != Peer::Local {
+            return Err(DEVICE_SETUP_REFUSED.into());
+        }
+        self.own_service()?;
+        let text = |name: &str| {
+            args.get(name)
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+                .ok_or_else(|| format!("Name the {name}."))
+        };
+        let workbench = self.api.workbench();
+        fn json<T: serde::Serialize>(value: Result<T, String>) -> Result<Value, String> {
+            value.and_then(|value| serde_json::to_value(value).map_err(|error| error.to_string()))
+        }
+        match call {
+            DEVICE_STANDING_CALL => json(workbench.device_standing().await),
+            DEVICE_CONFIRM_APPROVER_CALL => json(workbench.confirm_device_approver(text("approverId")?).await),
+            DEVICE_CARRY_APPROVER_CALL => json(
+                workbench
+                    .carry_device_approver(std::path::Path::new(text("from")?))
+                    .await,
+            ),
+            DEVICE_TRUST_GATEWAY_CALL => json(workbench.trust_gateway_devices().await),
+            DEVICE_APPROVE_CALL => json(
+                workbench
+                    .approve_device(text("code")?)
+                    .await
+                    .map(|name| json!({ "name": name })),
+            ),
+            _ => Err(DEVICE_SETUP_REFUSED.into()),
+        }
     }
 
     /// An app signs the service out (`signOutEngine`), and the service keeps running.
@@ -1361,9 +1420,9 @@ impl Server {
     /// holds it item by item.
     pub fn heartbeat(&self) -> Result<Heartbeat, String> {
         let workbench = self.api.workbench();
-        let next_run_at = workbench.next_schedule_at();
         let awake = workbench.machine_awake();
         let now = now_ms();
+        let next_run_at = workbench.next_wake_at(now);
         // A host that cannot read its sessions cannot tell that nothing runs: it says busy rather than let a command
         // be cut. Without a report Gateway would sleep the machine once the host is silent for long enough.
         let threads = match workbench.threads() {
@@ -1549,6 +1608,27 @@ const DEVICE_KEY_REFUSED: &str = "Only the Nexus app on this computer hands this
 const NOT_A_DEVICE_KEY: &str = "Not a device key.";
 const SIGNED_OUT_KEY: &str = "Sign the Nexus service in before handing it a device key.";
 
+/// This computer's standing as one of the person's devices: the trust Gateway offers and this computer follows, and
+/// whether its approver is confirmed.
+pub const DEVICE_STANDING_CALL: &str = "host_device_standing";
+/// The person compared the approver's code (`approverId`) with that device's own screen.
+pub const DEVICE_CONFIRM_APPROVER_CALL: &str = "host_device_confirm_approver";
+/// The confirmation of this computer's approver, from another app's key store on this computer (`from`), when it is
+/// this person's, for this device and for the approver Gateway lists now.
+pub const DEVICE_CARRY_APPROVER_CALL: &str = "host_device_carry_approver";
+/// The person opted in to Gateway's own device trust on this computer.
+pub const DEVICE_TRUST_GATEWAY_CALL: &str = "host_device_trust_gateway";
+/// Approve the device that waits with the code it shows (`code`).
+pub const DEVICE_APPROVE_CALL: &str = "host_device_approve";
+const DEVICE_SETUP_CALLS: [&str; 5] = [
+    DEVICE_STANDING_CALL,
+    DEVICE_CONFIRM_APPROVER_CALL,
+    DEVICE_CARRY_APPROVER_CALL,
+    DEVICE_TRUST_GATEWAY_CALL,
+    DEVICE_APPROVE_CALL,
+];
+const DEVICE_SETUP_REFUSED: &str = "Only the Nexus app on this computer sets this computer up as one of your devices.";
+
 /// Who is at the other end of a connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Peer {
@@ -1604,6 +1684,8 @@ struct Subscription {
     authority: Option<(String, String)>,
     /// Set for an app on its own service, until it leaves.
     app: Option<AppHere>,
+    /// Set for Nexus Desktop, until it leaves.
+    desktop: Option<AppHere>,
     /// An app that named itself: its id, its place in the count until it leaves, and the pushes for it alone.
     named: Option<(String, NamedApp, AppPushes)>,
 }
@@ -1697,6 +1779,9 @@ where
         active,
         authority,
         app: is_app.then(|| server.hub.app_joined()),
+        // On a cloud machine, only Desktop says this feature. A Desktop from before it counts as away: it takes the
+        // notes that waited when it connects.
+        desktop: active.then(|| server.hub.desktop_joined()),
         named: hello.hello.app.filter(|app| !app.is_empty()).map(|app| {
             let (guard, pushes) = server.hub.named_app(&app);
             (app, guard, pushes)
@@ -1762,6 +1847,14 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for WriteDeadline<S> {
     }
 }
 
+/// One frame may be as large as a message: a client sends each call in one frame. Gateway takes a page of 16 MiB, whose
+/// JSON is larger than the 16 MiB that a frame has otherwise.
+pub(crate) fn socket_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
+    let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
+    let message = config.max_message_size;
+    config.max_frame_size(message)
+}
+
 /// One client, from the upgrade until it leaves (or the host stops, or it stops reading for [`WRITE_STALL`]).
 pub async fn connection<S>(stream: S, server: Arc<Server>, stop: watch::Receiver<bool>)
 where
@@ -1780,7 +1873,7 @@ where
     // (in `--port` mode any local user can connect).
     let Ok(Ok(ws)) = tokio::time::timeout(
         HELLO_TIMEOUT,
-        tokio_tungstenite::accept_hdr_async(stream, refuse_browsers),
+        tokio_tungstenite::accept_hdr_async_with_config(stream, refuse_browsers, Some(socket_config())),
     )
     .await
     else {
@@ -1815,6 +1908,7 @@ pub async fn serve_socket<S>(
         active,
         mut authority,
         app: _app,
+        desktop: _desktop,
         named,
     } = match hello {
         Ok(pushes) => pushes,
@@ -1902,7 +1996,8 @@ pub async fn serve_socket<S>(
                             authority=server.tools_host.as_ref().map(|host|host.signed_in());
                         }
                         let relay=server.app_tools().and_then(|tools| tools.relay.clone());
-                        let owner=authority.clone();
+                        // A hello with no sign-in works on the service's own, as its other calls do.
+                        let owner=authority.clone().or_else(||server.tools_host.as_ref().map(|host|host.signed_in()));
                         let replies=replies.clone();
                         nexus_task::spawn_blocking(move||{
                             let answer=match (controls,relay,owner) {
@@ -2205,6 +2300,42 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn only_the_apps_own_connection_sets_this_computer_up_as_a_device() {
+        let server = local_service(false);
+        let host = server.local.as_ref().expect("the app's service");
+        host.sign_in("https://gateway.invalid", "nxc_first", "https://gateway.invalid|acme");
+        let ask = |call: &str, args: Value, peer: Peer| {
+            let request = Request {
+                id: 1,
+                call: call.into(),
+                args,
+            };
+            let server = &server;
+            async move { server.answer(request, peer).await.answer }
+        };
+        for call in DEVICE_SETUP_CALLS {
+            let args = json!({ "approverId": "dev_a", "from": "/nowhere", "code": "ABCD" });
+            for peer in [Peer::Relayed, Peer::Gateway] {
+                assert_eq!(
+                    ask(call, args.clone(), peer).await,
+                    Answer::Error(DEVICE_SETUP_REFUSED.into()),
+                    "{call}"
+                );
+            }
+            // The app's own connection reaches the engine, which has no session sync without a device key.
+            assert_eq!(
+                ask(call, args, Peer::Local).await,
+                Answer::Error(nexus_workbench::session_sync::device_setup::NOT_READY.into()),
+                "{call}"
+            );
+        }
+        assert_eq!(
+            ask(DEVICE_APPROVE_CALL, json!({}), Peer::Local).await,
+            Answer::Error("Name the code.".into())
+        );
+    }
+
+    #[tokio::test]
     async fn local_service_reloads_the_watch_notice_limit() {
         let server = local_service(false);
         crate::local::set_subsessions_source(|| {
@@ -2370,6 +2501,56 @@ pub(crate) mod tests {
         assert!(!server.hub.app_here());
     }
 
+    /// A phone and Gateway's own stream answer no note write. While only they are connected, the note waits on the cloud
+    /// machine, as with no client at all. Desktop still gets it.
+    #[tokio::test]
+    async fn a_note_waits_while_only_a_phone_and_gateway_are_connected() {
+        use nexus_workbench::secret_files::ACTIVE_FEATURE;
+        let server = local_service(false);
+        let dir = tempfile::tempdir().expect("a folder");
+        let signed_in: crate::app_relay::Current = Arc::new(|| ("gw|acme".into(), "me".into()));
+        let relay = crate::app_relay::AppRelay::bind(server.hub.clone(), signed_in).expect("relay");
+        relay.keep_memory(Arc::new(crate::memory_queue::MemoryQueue::new(
+            dir.path().join("memory-queue.json"),
+            dir.path().join("memory-copy"),
+            Arc::new(|_: &str| None),
+        )));
+        let token = relay.grant("t1", "gw|acme", "ns_1", "me");
+        let write = |text: &'static str| {
+            let (address, token) = (relay.address(), token.clone());
+            nexus_task::spawn_blocking(move || {
+                nexus_workbench::memory::relay_write(&address, &token, "remember", &json!({ "text": text }))
+            })
+        };
+        let greet = async |peer: Peer, features: Value| {
+            let packet = json!({"hello": {"token": "", "protocol": PROTOCOL, "clientFeatures": features}});
+            let mut input = futures::stream::iter([Ok(Message::text(packet.to_string()))]);
+            hello(&mut input, &server, peer).await.expect("hello")
+        };
+
+        let mut phone = greet(Peer::Relayed, json!([])).await;
+        let _gateway = greet(Peer::Gateway, json!([RAW_FEATURE])).await;
+        let kept = write("Waits").await.expect("answered");
+        assert_ne!(kept["isError"], true, "{kept}");
+        assert!(kept.to_string().contains("Kept on this machine"), "{kept}");
+        assert!(phone.pushes.try_recv().is_err(), "the phone is not asked");
+
+        let mut desktop = greet(Peer::Relayed, json!([ACTIVE_FEATURE])).await;
+        let saved = write("Goes");
+        let push = desktop.pushes.recv().await.expect("the call");
+        let push: Value = serde_json::from_str(&push).expect("json");
+        assert_eq!(push["event"], nexus_workbench::app_socket::CALL_EVENT);
+        let result = json!({"content": [{"type": "text", "text": "saved"}], "isError": false});
+        relay
+            .answered(&json!({"id": push["payload"]["id"], "reply": {"jsonrpc": "2.0", "id": 1, "result": result}}))
+            .expect("answered");
+        assert_eq!(saved.await.expect("answered"), result);
+        // Desktop leaves, and the phone stays.
+        drop(desktop);
+        let kept = write("Waits too").await.expect("answered");
+        assert!(kept.to_string().contains("Kept on this machine"), "{kept}");
+    }
+
     #[tokio::test]
     async fn secret_controls_follow_the_authenticated_window_across_sign_in() {
         tokio::time::timeout(std::time::Duration::from_secs(10), check_secret_windows())
@@ -2421,6 +2602,14 @@ pub(crate) mod tests {
         let rows = a.call(SNAPSHOT, Value::Null).await.expect("snapshot");
         assert_eq!(rows[0]["name"], "key");
         assert!(!rows.to_string().contains("private-fixture"));
+        // The Electron app hands the service its sign-in by another call, so its hello has none.
+        let (client, stream) = tokio::io::duplex(65536);
+        nexus_task::spawn(connection(stream, server.clone(), stopped.clone()));
+        let (plain, _, _plain_events) = nexus_remote::client::open(Box::new(client), &server.token, None)
+            .await
+            .expect("connected");
+        let own = plain.call(SNAPSHOT, Value::Null).await.expect("the service's own");
+        assert_eq!(own[0]["id"], rows[0]["id"]);
         let (b, _other_events) = connect(org("first")).await;
         b.call(REVOKE, json!({"thread":"thread","ids":[rows[0]["id"]]}))
             .await

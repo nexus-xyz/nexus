@@ -1,6 +1,5 @@
 //! "Enable Remote control on this computer?" (`nexus_workbench::device_link::consent`): asked once per account here.
-//! Nothing goes to Gateway's session server before a yes. A yes needs a sign-in within the last 18 hours, so a stale
-//! one first asks the person to sign in again. The answer stays on this computer.
+//! Nothing goes to Gateway's session server before a yes. The answer stays on this computer.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex};
@@ -14,7 +13,6 @@ use super::view::ROW_TEXT_INSET;
 use super::{DevicesPage, Load, palette, ui};
 
 use consent::{ASK, TITLE};
-const SIGN_IN_AGAIN: &str = "To turn it on, sign in again first. Nexus asks for a sign-in within the last 18 hours.";
 
 /// What the page shows for the question.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,8 +20,6 @@ pub(super) enum Ask {
     Hidden,
     /// The question, with Enable and Not now.
     Question,
-    /// The question, with a sign-in first: the last one is too old.
-    SignInAgain,
 }
 
 /// The prompt's state on the page.
@@ -38,15 +34,13 @@ pub(super) struct Prompt {
 /// Whether the question shows: Remote control is available, the organization does not keep end-to-end encrypted
 /// sessions, and the person has not said yes here. It shows by itself until the first answer; after a no, only when
 /// the person turns the switch on (`reopened`).
-pub(super) fn ask(settings: &Settings, reopened: bool, fresh: bool) -> Ask {
+pub(super) fn ask(settings: &Settings, reopened: bool) -> Ask {
     let open = settings.consent.is_none() || reopened;
     let end_to_end = settings.end_to_end == Some(true);
     if !settings.available || end_to_end || settings.consent == Some(true) || !open {
         Ask::Hidden
-    } else if fresh {
-        Ask::Question
     } else {
-        Ask::SignInAgain
+        Ask::Question
     }
 }
 
@@ -90,14 +84,6 @@ fn note_row(detail: Div) -> Div {
 }
 
 impl DevicesPage {
-    fn signed_in_at(&self) -> Option<i64> {
-        crate::paths::signed_in_at(self.ctx.gateway.url())
-    }
-
-    fn sign_in_fresh(&self) -> bool {
-        consent::sign_in_fresh(self.signed_in_at(), super::now_ms())
-    }
-
     pub(super) fn answer_remote_control(&mut self, accept: bool, cx: &mut Context<Self>) {
         if self.remote_consent.busy {
             return;
@@ -107,7 +93,7 @@ impl DevicesPage {
         };
         self.remote_consent.busy = true;
         self.remote_consent.error = None;
-        let request = commands.answer_remote_control(accept, self.signed_in_at());
+        let request = commands.answer_remote_control(accept);
         cx.spawn(async move |this, cx| {
             let answer = request
                 .await
@@ -161,21 +147,17 @@ impl DevicesPage {
             let detail = ui::setting_detail(line, p).when(full, |detail| detail.text_color(p.waiting()));
             return Some(note_row(detail).pt(px(12.)));
         }
-        let shown = ask(settings, self.remote_consent.reopened, self.sign_in_fresh());
-        if shown == Ask::Hidden {
+        if ask(settings, self.remote_consent.reopened) == Ask::Hidden {
             return None;
         }
         let p = palette(cx);
         let busy = self.remote_consent.busy;
-        let actions = match shown {
-            Ask::SignInAgain => h_flex().gap_2().child(
-                ui::primary_button("remote-consent-sign-in", "Sign in again", p)
-                    .on_click(cx.listener(|this, _, _, _| this.ctx.gateway.sign_out())),
-            ),
-            _ if busy => h_flex()
+        let actions = if busy {
+            h_flex()
                 .gap_2()
-                .child(ui::disabled_button("remote-consent-enable", "Enabling…", p)),
-            _ => h_flex()
+                .child(ui::disabled_button("remote-consent-enable", "Enabling…", p))
+        } else {
+            h_flex()
                 .gap_2()
                 .child(
                     ui::ghost_button("remote-consent-later", "Not now", p)
@@ -184,15 +166,14 @@ impl DevicesPage {
                 .child(
                     ui::primary_button("remote-consent-enable", "Enable", p)
                         .on_click(cx.listener(|this, _, _, cx| this.answer_remote_control(true, cx))),
-                ),
+                )
         };
-        let detail = if shown == Ask::SignInAgain { SIGN_IN_AGAIN } else { ASK };
         Some(
             v_flex()
                 .child(
                     ui::card_row()
                         .child(ui::icon_tile(Lucide::ShieldCheck, p))
-                        .child(ui::setting_lines(TITLE, detail, p).flex_1())
+                        .child(ui::setting_lines(TITLE, ASK, p).flex_1())
                         .child(actions),
                 )
                 .when_some(self.remote_consent.error.clone(), |column, error| {
@@ -233,21 +214,16 @@ mod tests {
 
     #[test]
     fn the_question_shows_once_until_the_person_turns_the_switch_on_again() {
-        assert_eq!(ask(&settings(false, None), false, true), Ask::Hidden, "unavailable");
+        assert_eq!(ask(&settings(false, None), false), Ask::Hidden, "unavailable");
+        assert_eq!(ask(&end_to_end(None), true), Ask::Hidden, "end-to-end organization");
+        assert_eq!(ask(&settings(true, None), false), Ask::Question);
+        assert_eq!(ask(&settings(true, Some(false)), false), Ask::Hidden, "said no");
         assert_eq!(
-            ask(&end_to_end(None), true, true),
-            Ask::Hidden,
-            "end-to-end organization"
-        );
-        assert_eq!(ask(&settings(true, None), false, true), Ask::Question);
-        assert_eq!(ask(&settings(true, None), false, false), Ask::SignInAgain);
-        assert_eq!(ask(&settings(true, Some(false)), false, true), Ask::Hidden, "said no");
-        assert_eq!(
-            ask(&settings(true, Some(false)), true, true),
+            ask(&settings(true, Some(false)), true),
             Ask::Question,
             "switch on after a no"
         );
-        assert_eq!(ask(&settings(true, Some(true)), true, true), Ask::Hidden, "said yes");
+        assert_eq!(ask(&settings(true, Some(true)), true), Ask::Hidden, "said yes");
     }
 
     #[test]

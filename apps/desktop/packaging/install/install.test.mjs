@@ -25,6 +25,7 @@ printf '%s %s\\n' "$tool" "$*" >> "$FIXTURE/calls"
 case "$tool" in
   uname) if [ "\${1:-}" = -m ]; then echo "$FAKE_ARCH"; else echo "$FAKE_OS"; fi ;;
   sysctl) echo "$FAKE_APPLE_SILICON" ;;
+  sw_vers) echo "$FAKE_MACOS" ;;
   getconf) [ -n "$FAKE_GLIBC" ] && printf 'glibc %s\\n' "$FAKE_GLIBC" ;;
   ldd)
     if [ "$1" = --version ]; then printf '%s\\n' "$FAKE_LDD_VERSION"; exit; fi
@@ -105,7 +106,7 @@ function fixture(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const bin = join(dir, "bin");
   for (const sub of ["bin", "home", "tmp", "files", "apps"]) mkdirSync(join(dir, sub));
-  for (const name of ["curl", "uname", "sysctl", "hdiutil", "ditto", "codesign", "spctl", "pgrep", "osascript", "sleep", "open", "mv", "getconf", "ldd", "df", "update-desktop-database", "xdg-mime"]) {
+  for (const name of ["curl", "uname", "sysctl", "sw_vers", "hdiutil", "ditto", "codesign", "spctl", "pgrep", "osascript", "sleep", "open", "mv", "getconf", "ldd", "df", "update-desktop-database", "xdg-mime"]) {
     writeFileSync(join(bin, name), fake, { mode: 0o755 });
   }
   return dir;
@@ -128,6 +129,16 @@ function tarball(dir, name = "nexus-desktop-9.9.9-linux-x86_64") {
   const made = spawnSync("tar", ["-C", "pack", "-cJf", join("files", `${name}.tar.xz`), name], { cwd: dir });
   assert.equal(made.status, 0, String(made.stderr));
   return { file: `${name}.tar.xz`, bytes: readFileSync(file) };
+}
+
+// `next` as the switch writes it: the app that takes this one's place, by the keys of `platforms`.
+function offerNext(dir, key, file, bytes, minimumSystem) {
+  writeFileSync(join(dir, "files", file), bytes);
+  const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
+  const { downloads, ...head } = manifest;
+  head.platforms[key] = { url: `${BASE}/9.9.9/old`, signature: "abc" };
+  head.next = { [key]: { version: "10.0.0", url: `${BASE}/10.0.0/${file}`, signature: "abc", minimumSystem, sha256: sha(bytes), size: bytes.length } };
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify({ ...head, downloads }, null, 2));
 }
 
 function writeManifest(dir, downloads, { multiline = false } = {}) {
@@ -194,6 +205,7 @@ function run(dir, { args = [], env = {}, cwd } = {}) {
       FAKE_OS: "Darwin",
       FAKE_ARCH: "arm64",
       FAKE_APPLE_SILICON: "1",
+      FAKE_MACOS: "15.1",
       FAKE_SIGNATURE: "pass",
       FAKE_GATEKEEPER: "pass",
       FAKE_GLIBC: "2.35",
@@ -241,6 +253,29 @@ test("macOS: reads a manifest whose entries span several lines", (t) => {
   const r = run(dir);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(marker(apps), "new app");
+});
+
+for (const [macos, version] of [["13.0", "10.0.0"], ["26.1", "10.0.0"], ["12.7.6", "9.9.9"], ["11.0", "9.9.9"], ["", "9.9.9"]]) {
+  test(`macOS ${macos || "that does not say its version"} gets ${version} once the next app is offered`, (t) => {
+    const { dir, apps } = macFixture(t);
+    offerNext(dir, "darwin-aarch64-dmg", "nexus-desktop-10.0.0-macos-arm64.dmg", "the next app", "13.0");
+    const r = run(dir, { env: { FAKE_MACOS: macos } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, new RegExp(`Installing Nexus Desktop ${version.replaceAll(".", "\\.")}`));
+    assert.match(r.calls, new RegExp(`^curl .*/${version}/nexus-desktop-${version}-macos-arm64\\.dmg$`, "m"));
+    assert.equal(marker(apps), "new app");
+  });
+}
+
+test("Linux gets the next app once it is offered, and not on an older glibc than it needs", (t) => {
+  for (const [glibc, version] of [["2.39", "10.0.0"], ["2.35", "9.9.9"]]) {
+    const dir = linuxFixture(t);
+    const { file, bytes } = tarball(dir, "nexus-desktop-10.0.0-linux-x86_64");
+    offerNext(dir, "linux-x86_64-tarball", file, bytes, "2.36");
+    const r = run(dir, { env: { FAKE_OS: "Linux", FAKE_ARCH: "x86_64", FAKE_GLIBC: glibc } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.calls, new RegExp(`^curl .*nexus-desktop-${version}-linux`, "m"));
+  }
 });
 
 test("macOS: --no-launch and NEXUS_NO_LAUNCH=1 do not open the app", (t) => {
@@ -660,6 +695,14 @@ test("install.ps1: downloads, checks the hash, runs the installer silently, open
   assert.match(r.stdout, /LOG start nexus-desktop-9\.9\.9-windows-x86_64\.exe \/S/);
   assert.match(r.stdout, /LOG start nexus-desktop-gpui\.exe\s*$/m, "it opens the installed app");
   assert.doesNotMatch(r.stdout, /LOG .*\?/, "no query string");
+});
+
+test("install.ps1: takes the next app once it is offered", { skip: !hasPwsh && "pwsh is not installed" }, (t) => {
+  const next = { version: "10.0.0", url: `${BASE}/10.0.0/nexus-desktop-10.0.0-windows-x86_64.exe`, signature: "abc", minimumSystem: "10.0", sha256: sha("fake installer"), size: 14 };
+  const r = runPs(t, { manifest: { ...psManifest(sha("fake installer")), next: { "windows-x86_64-exe": next } }, body: "Install-Nexus" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /Installing Nexus Desktop 10\.0\.0/);
+  assert.match(r.stdout, /nexus-desktop-10\.0\.0-windows/);
 });
 
 test("install.ps1: NEXUS_NO_LAUNCH=1 does not open the app", { skip: !hasPwsh && "pwsh is not installed" }, (t) => {

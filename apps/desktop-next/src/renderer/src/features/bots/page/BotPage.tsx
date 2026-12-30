@@ -63,7 +63,7 @@ function Head({ bot, tab }: { bot: Bot; tab: Tab }) {
   )
   return (
     <div className="@container shrink-0">
-      <ViewBar border className="@container">
+      <ViewBar border>
         <BotMark bot={bot} size={20} className="text-foreground" />
         <div className="flex min-w-0 flex-1 items-center gap-2">
           {renaming ? (
@@ -83,7 +83,7 @@ function Head({ bot, tab }: { bot: Bot; tab: Tab }) {
           {bot.paused && <Tag>Paused</Tag>}
         </div>
         <div className="no-drag flex shrink-0 items-center gap-1">
-          <span className="flex @max-[560px]:hidden">
+          <span className="flex @max-[640px]:hidden">
             <PageTabs bot={bot.id} tab={tab} />
           </span>
           {canChange(bot, admin) && <RunButton bot={bot} />}
@@ -108,7 +108,7 @@ function Head({ bot, tab }: { bot: Bot; tab: Tab }) {
         </div>
       </ViewBar>
       {/* A phone's bar has no room for the tabs and the bot's buttons: the tabs stand under it. */}
-      <div className="hidden justify-center border-b border-border py-1.5 @max-[560px]:flex">
+      <div className="hidden justify-center border-b border-border py-1.5 @max-[640px]:flex">
         <PageTabs bot={bot.id} tab={tab} />
       </div>
     </div>

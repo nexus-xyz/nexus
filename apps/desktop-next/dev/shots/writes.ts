@@ -220,7 +220,7 @@ export default {
     run: async (page) => {
       await click(page, 'Actions for Launch plan')
       await page.getByRole('menuitem', { name: 'Add to a session…' }).click()
-      await click(page.getByRole('dialog'), 'New session')
+      await page.getByRole('option', { name: 'New session', exact: true }).first().click()
       await referred(page, 'Launch plan')
       await see(page, /^Launch plan \(.*\)\.md$/)
     },
@@ -231,7 +231,7 @@ export default {
       await click(page, 'Actions for Spend dashboard')
       await page.getByRole('menuitem', { name: 'Add to a session…' }).click()
       await page.getByLabel('Search sessions').fill('date library')
-      await click(page.getByRole('dialog'), 'Pick a date library')
+      await page.getByRole('option', { name: 'Pick a date library' }).click()
       await referred(page, 'Spend dashboard')
       await see(page, /^Spend dashboard \(.*\)\.txt$/)
     },
@@ -557,7 +557,7 @@ export default {
       await sheet.getByRole('button', { name: 'Editor: what Platform can do' }).waitFor()
       // Someone outside only reads, at the version that shows when it is held there.
       await add('jo@partner.test')
-      await see(page, 'Outside Acme')
+      await see(page, /^External/)
       await sheet.getByRole('switch', { name: 'Always show the latest version' }).click()
       await see(page, 'Viewers see version 4. Editors always see the latest.')
       await again()

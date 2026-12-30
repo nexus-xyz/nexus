@@ -4,6 +4,7 @@
 
 - Port 47800: Gateway. It gives a made-up git credential, as Gateway does for a session's push, and answers model calls
   with the command a message names as run: `COMMAND`, step after step until its output says WORK DONE, then a closing line.
+  The call that names a session gets a name.
   Anything else is not found, as for a machine whose Gateway has that part off.
 - Port 47801: GitHub over https, reached as a proxy (`http.proxy`), so git and the host's credential helper see the real
   name `github.com` and no request can leave the machine. It serves FOLDER/repo.git to who brings the credential and
@@ -33,6 +34,8 @@ FOLDER = os.path.abspath(sys.argv[1])
 GATEWAY, GITHUB = (0, 0) if sys.argv[2:] == ["any"] else (47800, 47801)
 TERMINAL = "mcp__nexus_app__terminal_run"
 REPOSITORY = "mcp__nexus_app__get_repository"
+# The name that the model gives a session. cloud-image-check-session.py looks for it.
+NAMED = "Check how a session gets its name"
 # What the host tells an agent of the project's setup (nexus-workbench's `behind.rs`), and the word for it in the log.
 SETUP = [
     ("runs", "The project's setup still runs in the background."),
@@ -180,6 +183,10 @@ class Gateway(Handler):
         else:
             block = {"type": "text", "text": ""}
             text = "the work ended" if tools else "<block>no</block>"
+            # The call that names a session (nexus-workbench's titler.rs). It has no tools.
+            if not tools and "You name coding sessions" in json.dumps(ask.get("system")):
+                log("model: names the session")
+                text = NAMED
             delta = {"type": "text_delta", "text": text}
         stop = "tool_use" if run else "end_turn"
         message = {"id": "msg_" + secrets.token_hex(8), "type": "message", "role": "assistant", "model": ask.get("model"),

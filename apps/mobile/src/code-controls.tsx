@@ -53,6 +53,10 @@ interface Props {
   settings?: React.ReactNode;
   /** When the current turn started (ms since 1970), for "Working 1m 20s"; null or absent says "Working". */
   startedAt?: number | null;
+  /** A message waits while this is true: the files of a cloud start are on their way. Stop and answers do not wait. */
+  holdSend?: boolean;
+  /** Said above the composer. */
+  notice?: React.ReactNode;
 }
 
 /**
@@ -71,7 +75,7 @@ export function CodeControls(props: Props) {
 
 type Control = ReturnType<typeof useCodeControl>;
 
-export function CodeControlForm({ events, agent, running, unlocked, checkingKey = false, unconfirmed, settings, startedAt = null, control, draftStore, linkNote }: Pick<Props, "events" | "agent" | "running" | "unlocked" | "checkingKey" | "unconfirmed" | "bottom" | "settings" | "startedAt" | "linkNote"> & { control: Control; draftStore?: CodeDraftStore }) {
+export function CodeControlForm({ events, agent, running, unlocked, checkingKey = false, unconfirmed, settings, startedAt = null, control, draftStore, linkNote, holdSend = false, notice }: Pick<Props, "events" | "agent" | "running" | "unlocked" | "checkingKey" | "unconfirmed" | "bottom" | "settings" | "startedAt" | "linkNote" | "holdSend" | "notice"> & { control: Control; draftStore?: CodeDraftStore }) {
   const theme = useTheme();
   const delivered = control.delivery.kind === "completed" && control.delivery.action.kind === "send" ? control.delivery.action.text : undefined;
   const [draft, setDraft] = useCodeDraft(draftStore, unsentText(control.delivery), delivered);
@@ -124,6 +128,7 @@ export function CodeControlForm({ events, agent, running, unlocked, checkingKey 
   const asleep = unlocked && control.control.kind === "offline" ? control.control.waits?.computer : undefined;
   // Stop has its own slot: it stays sendable while a message or an answer waits for the computer.
   const submit = (action: CodeAction) => {
+    if (holdSend && action.kind === "send") return;
     const waits = !ready && !!asleep && action.kind === "send";
     if (!(ready || waits) || (slotOf(action) === "stop" ? stopPending : pending)) return;
     haptic("send");
@@ -137,6 +142,7 @@ export function CodeControlForm({ events, agent, running, unlocked, checkingKey 
   const status = confirm ? null : !unlocked ? checkingKey ? "Opening the session’s key…" : "This phone needs the session’s current key." : control.control.kind !== "ready" && !ownReceipt ? linkNote ?? controlText(control.control) : control.delivery.kind === "completed" ? null : receipt;
   const stopStatus = ready && control.stop.kind !== "completed" ? stopReceipt : null;
   const stopping = running && !draft.trim() && !asleep;
+  const cannotSend = pending || holdSend || !draft.trim();
   const sendLater = canSendLater({ ready, asleep, stopping, delivery: control.delivery });
 
   return (
@@ -189,6 +195,7 @@ export function CodeControlForm({ events, agent, running, unlocked, checkingKey 
           onRetry={() => { haptic("tap"); void control.retry(slot); }} onStopChecking={() => { haptic("tap"); control.stopChecking(slot); }}
           onCancel={() => { haptic("tap"); void control.cancel(slot); }} onRecheck={() => { haptic("tap"); void control.recheck(slot); }} />
       ))}
+      {notice}
       <Composer theme={theme} focused={focused} box={lines > 1}>
         <TextInput value={draft} onChangeText={setDraft} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
           onContentSizeChange={(event) => setLines(linesOf(event.nativeEvent.contentSize.height - INPUT_PAD))}
@@ -198,15 +205,15 @@ export function CodeControlForm({ events, agent, running, unlocked, checkingKey 
           <View style={styles.settings}>{settings}</View>
           {running && draft.trim() ? <Pressable onPress={() => submit({ kind: "stop" })} disabled={!ready || stopPending} style={[composerControls.target, (!ready || stopPending) && styles.dim]} accessibilityRole="button" accessibilityLabel="Stop this session" accessibilityState={{ disabled: !ready || stopPending }} testID="code-control-stop"><View style={[composerControls.send, { borderColor: theme.border, borderWidth: StyleSheet.hairlineWidth }]}><Icon name="stop" size={13} color={theme.foreground} /></View></Pressable> : null}
           {sendLater ? (
-            <Pressable onPress={() => submit({ kind: "send", text: draft.trim() })} disabled={pending || !draft.trim()}
-              style={[styles.later, { backgroundColor: theme.primary }, (pending || !draft.trim()) && styles.dim]}
-              accessibilityRole="button" accessibilityState={{ disabled: pending || !draft.trim() }}
+            <Pressable onPress={() => submit({ kind: "send", text: draft.trim() })} disabled={cannotSend}
+              style={[styles.later, { backgroundColor: theme.primary }, cannotSend && styles.dim]}
+              accessibilityRole="button" accessibilityState={{ disabled: cannotSend }}
               accessibilityHint="Runs once when the computer is back, within 24 hours" testID="code-control-send-later">
               <Text numberOfLines={1} style={[styles.buttonText, { color: theme.onPrimary }]}>{`Send when ${asleep} is back`}</Text>
             </Pressable>
           ) : (
             <ComposerSend theme={theme} onPress={() => submit(stopping ? { kind: "stop" } : { kind: "send", text: draft.trim() })}
-              disabled={!ready || (stopping ? stopPending : pending || !draft.trim())} loading={stopping ? stopPending : pending} stopping={stopping}
+              disabled={!ready || (stopping ? stopPending : cannotSend)} loading={stopping ? stopPending : pending} stopping={stopping}
               label={stopping ? "Stop this session" : "Send to computer"} testID={stopping ? "code-control-stop" : "code-control-send"} />
           )}
         </View>

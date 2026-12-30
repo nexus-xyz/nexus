@@ -1,9 +1,9 @@
 //! One updater per process. The host supplies time and a feed; neither windows nor tests own a timer.
 //! Nexus for desktop uses it, on one feed per channel: `desktop/<channel>/latest.json` on downloads.nexus.inc, and
 //! `desktop-oss/beta/latest.json` for the beta that the open-source repository releases. Everyone, Nexus staff
-//! included, picks stable or the beta ([`ChannelChoice`]): one version line, with no feed chosen by an account. The GPUI
+//! included, picks stable or the beta ([`ChannelChoice`]): one version line, with no feed chosen by an account. The desktop app
 //! build reads its package under `platforms["<os>-<arch>-<format>"]` ([`manifest::package_target`]). Older Nexus
-//! installs read `<os>-<arch>-<installer>`, then `<os>-<arch>`. The feed carries neither, so they never install a GPUI
+//! installs read `<os>-<arch>-<installer>`, then `<os>-<arch>`. The feed carries neither, so they never install a desktop app
 //! package.
 pub mod cache;
 pub mod cef;
@@ -265,7 +265,7 @@ pub enum Trigger {
 
 pub struct Coordinator {
     pub snapshot: Snapshot,
-    /// Whose feed: it decides the manual fallback. Nexus GPUI has no download page or install script yet.
+    /// The app determines which feed to use for a manual download.
     app: App,
     /// An asynchronous result may publish only into the session that started it.
     pub generation: u64,

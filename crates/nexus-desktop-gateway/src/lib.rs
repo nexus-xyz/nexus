@@ -1945,8 +1945,6 @@ impl Gateway {
         crate::keychain::save_new_sign_in(&self.inner.url, &token);
         crate::paths::set_sign_in_minted(&self.inner.url, true);
         self.allow_future_restore();
-        // "Enable Remote control on this computer?" asks for a recent sign-in.
-        crate::paths::set_signed_in_at(&self.inner.url, nexus_desktop_services::clock::now_ms());
         // The services started by SignedIn read their credentials from the keychain.
         self.send_all(|| Event::SignedIn);
         self.clear_device_attempt(cancelled);

@@ -7,7 +7,8 @@
 # (https://api.nexus.inc/install.sh is the CLI's installer, not this one.)
 #
 # It reads https://downloads.nexus.inc/desktop/stable/latest.json, downloads the file for this machine, checks its
-# SHA-256 and installs it. Run it again to update. It needs no account, no gcloud, no jq and no python.
+# SHA-256 and installs it. `next` there is the app that takes this one's place: this machine gets it when its system is
+# new enough, and else the last version that opens here (macOS 11 and 12). Run it again to update. It needs no account, no gcloud, no jq and no python.
 #
 # macOS (Apple silicon or Intel): Nexus.app into /Applications, or ~/Applications when /Applications is not writable.
 #   It installs only when Apple confirms a notarized Developer ID.
@@ -42,6 +43,28 @@ entry() { tr -d '\r\n' < "$1" | sed -n "s/.*\"$2\": *{\\([^}]*\\)}.*/\\1/p"; }
 field() { printf '%s\n' "$1" | sed -n "s/.*\"$2\": *\"\\([^\"]*\\)\".*/\\1/p"; }
 # number <entry> <name>: a number field of an entry.
 number() { printf '%s\n' "$1" | sed -n "s/.*\"$2\": *\\([0-9][0-9]*\\).*/\\1/p"; }
+
+# at_least <version> <minimum>: whether the first two numbers of a system's version are at least the minimum's.
+at_least() {
+  awk -v have="$1" -v need="$2" 'BEGIN {
+    split(have, current, "."); split(need, minimum, ".")
+    exit !(current[1]+0 > minimum[1]+0 || (current[1]+0 == minimum[1]+0 && current[2]+0 >= minimum[2]+0))
+  }'
+}
+
+# choose <kind> <key> <this system's version>: sets LINE and VERSION to what this machine gets. `next` uses keys
+# that other lists have too, so its entry is known by `minimumSystem`, which no other has.
+choose() {
+  LINE="$(tr -d '\r\n' < "$MANIFEST" | sed -n "s/.*\"$2\": *{\([^}]*\"minimumSystem\"[^}]*\)}.*/\1/p")"
+  minimum="$(field "$LINE" minimumSystem)"
+  if [ -n "$minimum" ] && [ -n "$(field "$LINE" sha256)" ] && [ -n "$3" ] && at_least "$3" "$minimum"; then
+    VERSION="$(field "$LINE" version)"
+  else
+    LINE="$(entry "$MANIFEST" "$1")"
+  fi
+  [ -n "$LINE" ] || die "Nexus $VERSION has no $1 download"
+  say "Installing Nexus Desktop $VERSION"
+}
 
 sha256() {
   if command -v sha256sum > /dev/null 2>&1; then
@@ -82,13 +105,11 @@ download() {
   die "Could not download $download_url. Check your connection or proxy and retry. You can also try $DOWNLOAD_PAGE."
 }
 
-# fetch <kind>: downloads the file for <kind> into $TMP, checks it, and prints its path.
+# fetch <kind>: downloads the file that `choose` chose into $TMP, checks it, and prints its path.
 fetch() {
-  line="$(entry "$MANIFEST" "$1")"
-  [ -n "$line" ] || die "Nexus $VERSION has no $1 download"
-  url="$(field "$line" url)"
-  want="$(field "$line" sha256)"
-  size="$(number "$line" size)"
+  url="$(field "$LINE" url)"
+  want="$(field "$LINE" sha256)"
+  size="$(number "$LINE" size)"
   [ -n "$url" ] && [ -n "$want" ] || die "the $1 entry in the manifest has no url or sha256"
   case "$url" in
     "$FILE_PREFIX"*) ;;
@@ -122,13 +143,14 @@ is_nexus_install() { [ -f "$1/nexus-desktop-gpui" ] && [ -x "$1/nexus-desktop-gp
 install_macos() {
   # Rosetta makes uname report x86_64 in a translated shell, so ask the CPU first: Apple silicon gets the arm64 build.
   if [ "$(sysctl -n hw.optional.arm64 2> /dev/null || echo 0)" = 1 ]; then
-    kind=macos-arm64-dmg
+    kind=macos-arm64-dmg key=darwin-aarch64-dmg
   elif [ "$(uname -m)" = x86_64 ]; then
-    kind=macos-x86_64-dmg
+    kind=macos-x86_64-dmg key=darwin-x86_64-dmg
   else
     die "Nexus Desktop has no build for this Mac ($(uname -m))."
   fi
   need hdiutil "It ships with macOS."
+  choose "$kind" "$key" "$(sw_vers -productVersion 2> /dev/null || true)"
   dmg="$(fetch "$kind")"
   dest="${NEXUS_APP_DIR:-/Applications}"
   mkdir -p "$dest" 2> /dev/null || true
@@ -202,10 +224,7 @@ check_linux_platform() {
       die "Could not detect glibc. Nexus Desktop needs glibc $MIN_GLIBC or later. Use a distribution such as Ubuntu 22.04 or later."
       ;;
   esac
-  if ! awk -v have="$glibc_version" -v need="$MIN_GLIBC" 'BEGIN {
-    split(have, current, "."); split(need, minimum, ".")
-    exit !(current[1]+0 > minimum[1]+0 || (current[1]+0 == minimum[1]+0 && current[2]+0 >= minimum[2]+0))
-  }'; then
+  if ! at_least "$glibc_version" "$MIN_GLIBC"; then
     die "This system has glibc $glibc_version. Nexus Desktop needs glibc $MIN_GLIBC or later. Upgrade your distribution or use Ubuntu 22.04 or later."
   fi
 }
@@ -254,6 +273,7 @@ install_linux() {
   if [ -e "$app" ] && ! is_nexus_install "$app"; then
     die "$app exists and is not a Nexus install. Choose another NEXUS_INSTALL_DIR. Nothing was installed."
   fi
+  choose linux-x86_64-tarball linux-x86_64-tarball "$glibc_version"
   pkg="$(fetch linux-x86_64-tarball)"
   # Stage beside the old folder, so both moves are renames on one file system.
   parent="$(dirname "$app")"
@@ -353,7 +373,6 @@ main() {
   download "$MANIFEST_URL" "$MANIFEST" "" -fsSL --retry 3 --connect-timeout 15 --max-time 60
   VERSION="$(tr -d '\r\n' < "$MANIFEST" | grep -o '"version": *"[^"]*"' | head -n 1 | sed 's/.*: *"\(.*\)"/\1/' || true)"
   [ -n "$VERSION" ] || die "$MANIFEST_URL has no version"
-  say "Installing Nexus Desktop $VERSION"
   case "$os" in
     Darwin) install_macos ;;
     Linux) install_linux ;;

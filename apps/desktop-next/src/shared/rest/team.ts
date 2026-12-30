@@ -1,6 +1,6 @@
 import { defineRest } from './api'
 
-// Who in the organization is here (GPUI's team_presence.rs). The protocol has no word for it.
+// Who in the organization is here. The protocol has no word for it.
 
 export interface Teammate {
   id: string

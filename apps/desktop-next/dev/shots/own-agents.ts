@@ -89,6 +89,8 @@ export default {
       await page.getByRole('log').getByText('Sort the pictures by size').waitFor()
       await box(page).waitFor({ state: 'detached' })
       await works.waitFor({ state: 'hidden' })
+      const line = page.getByRole('status').filter({ hasText: 'was removed from your agents' })
+      await line.getByRole('button', { name: 'New session' }).waitFor()
     },
   },
 } satisfies Shots

@@ -435,6 +435,24 @@ export default {
     await page.getByRole('button', { name: /^Sentry/ }).click()
     await page.getByRole('dialog', { name: 'Sentry' }).getByText('did not answer', { exact: false }).waitFor()
   }),
+  'permissions-failed-sections': {
+    ...one,
+    world: 'nexus-many',
+    path: '/settings?section=assistant',
+    refused: 'Failed to load resource',
+    run: async (page) => {
+      await page.getByText('Always allowed').waitFor()
+      for (const url of ['**/v1/agent/runs-on', '**/v1/agent/watches', '**/v1/meetings/status']) await page.route(url, (route) => route.abort())
+      await page.evaluate(() => sessionStorage.setItem('keeps', '1'))
+      await page.reload()
+      await page.getByText('Always allowed').waitFor()
+      // Parts that failed alike say it once, so how many messages there are is not fixed.
+      await page.getByText("Couldn't load").first().waitFor()
+      for (const url of ['**/v1/agent/runs-on', '**/v1/agent/watches', '**/v1/meetings/status']) await page.unroute(url)
+      for (let n = 0; n < 3 && (await page.getByRole('button', { name: 'Try again' }).count()); n++) await page.getByRole('button', { name: 'Try again' }).first().click()
+      for (const title of ['Runs on', 'Meetings', 'Alerts']) await page.getByRole('heading', { name: title }).waitFor()
+    },
+  },
   'permissions-alerts': { world: 'nexus-many', path: '/settings?section=assistant', run: (page) => page.getByText('Ask Nexus to make one').scrollIntoViewIfNeeded() },
   'permissions-alert': {
     world: 'nexus-many',

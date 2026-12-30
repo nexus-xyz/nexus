@@ -28,6 +28,7 @@ use crate::attachments::{self, About, FileInput};
 use crate::driver::Protocol;
 use crate::event::{Decision, Image, SessionAgent, Via, WbEvent};
 use crate::harness::harness;
+use crate::late_answer;
 use crate::linked::cloud::Location;
 use crate::linked::merge::MergeOutcome;
 use crate::session_choice::{self, Preference};
@@ -180,6 +181,34 @@ impl Workbench {
         }
         let agent = self.record(thread_id)?.summary.agent;
         Ok(harness(agent).session_features().steers_mid_turn)
+    }
+
+    /// [`Self::approve`], from an async caller. An agent whose answer to an ask carries no text (ACP) gets the reason
+    /// given with a denial as the person's own queued message ([`Self::queue_denial_reason`]). So does an answer to a
+    /// question that a stop of the host closed ([`crate::late_answer`]).
+    pub async fn answer(
+        &self,
+        thread_id: &str,
+        request_id: &str,
+        decision: Decision,
+        message: Option<String>,
+        suggestion: Option<usize>,
+        answers: Option<Map<String, Value>>,
+    ) -> Result<()> {
+        if let Some(text) = message.as_deref().filter(|text| !text.trim().is_empty())
+            && decision == Decision::Allow
+            && let Some(question) = late_answer::closed_question(self, thread_id, request_id).await?
+        {
+            return late_answer::send(self, thread_id, &question, text).await;
+        }
+        self.queue_denial_reason(thread_id, request_id, decision, message.as_deref())
+            .await?;
+        let (this, thread_id, request_id) = (self.clone(), thread_id.to_string(), request_id.to_string());
+        nexus_task::spawn_blocking(move || {
+            this.approve(&thread_id, &request_id, decision, message, suggestion, answers)
+        })
+        .await
+        .map_err(|error| error.to_string())?
     }
 
     /// The approval that opened prompt `request_id`, while it waits for its answer.
@@ -341,15 +370,14 @@ impl Api {
 
     /// `answerSessionPrompt`: with one of the decisions the prompt offers.
     pub async fn answer_session_prompt(&self, args: AnswerSessionPromptArgs) -> Done {
-        let (session, request) = (args.session, args.request_id);
+        let (session, request) = (args.session.clone(), args.request_id.clone());
         if args.answers.is_some() && args.decision != Asked::Allow {
             let reason = "Only an allowed prompt has answers.".to_owned();
             return Err(Refusal::Argument("answers", reason));
         }
-        let opened = self
-            .wb
-            .open_approval(&session, &request)?
-            .ok_or(Refusal::PromptNotOpen)?;
+        let Some(opened) = self.wb.open_approval(&session, &request)? else {
+            return self.answer_closed_question(&session, &request, args).await;
+        };
         let has_parent = self.wb.record(&session)?.summary.parent_thread_id.is_some();
         let prompt = open_prompts::opened(&opened, has_parent).ok_or(Refusal::PromptNotOpen)?;
         let WbEvent::Approval {
@@ -402,6 +430,33 @@ impl Api {
             REQUEST_GONE => Refusal::PromptNotOpen,
             _ => Refusal::Refused(reason),
         })
+    }
+
+    /// An answer to a prompt that is not open: it goes on as the person's message when a stop of the host closed it
+    /// ([`crate::late_answer`]).
+    async fn answer_closed_question(&self, session: &str, request: &str, args: AnswerSessionPromptArgs) -> Done {
+        if args.decision != Asked::Allow {
+            return Err(Refusal::PromptNotOpen);
+        }
+        let closed = late_answer::closed_question(&self.wb, session, request).await?;
+        let question = closed.ok_or(Refusal::PromptNotOpen)?;
+        if let Some(reason) = args
+            .answers
+            .as_ref()
+            .and_then(|given| unfit_answers(&question.input, given))
+        {
+            return Err(Refusal::Argument("answers", reason));
+        }
+        let message = args.message.filter(|message| !message.trim().is_empty());
+        let text = message
+            .or_else(|| {
+                args.answers
+                    .as_ref()
+                    .map(|given| late_answer::words(&question.input, given))
+            })
+            .filter(|text| !text.trim().is_empty())
+            .ok_or_else(|| Refusal::Argument("message", "An answer to a question needs its text.".into()))?;
+        Ok(late_answer::send(&self.wb, session, &question, &text).await?)
     }
 
     /// `configureSession`: another agent first, then what changes with the session's own.

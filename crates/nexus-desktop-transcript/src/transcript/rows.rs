@@ -184,7 +184,23 @@ fn draw<H: TranscriptHost>(host: &H, ix: usize, block: &Block, palette: Palette,
                 linked: from.is_some(),
                 rewound: *rewound,
             };
-            message::message(host, ix, sent, *at, text, palette, cx)
+            let row = message::message(host, ix, sent, *at, text, palette, cx);
+            // A message said in a voice call carries "Spoken" under it.
+            if nexus_desktop_ui::spoken::was_spoken(text) {
+                v_flex()
+                    .w_full()
+                    .gap(px(4.))
+                    .child(row)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .justify_end()
+                            .child(nexus_desktop_ui::spoken::spoken_label(palette)),
+                    )
+                    .into_any_element()
+            } else {
+                row
+            }
         }
         Block::Thinking(text, ms) => thought::<H>(host, ix, text, *ms, palette, cx),
         Block::Tool {

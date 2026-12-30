@@ -10,7 +10,11 @@ const subscribe = (listener: () => void) => {
 }
 const changed = () => listeners.forEach((listener) => listener())
 
-/** `reason` is what Gateway said, or undefined while nothing failed. `said`: another part of the page says it. */
+/** What the part says that speaks for others too. It stays where it is when another one fails. */
+export const SHARED = "Couldn't load parts of this page"
+
+/** `reason` is what Gateway said, or undefined while nothing failed. `said`: another part of the page says it. `shared`:
+ *  this one says it for others. */
 export function useFailure(reason: string | undefined, retry: () => unknown) {
   const id = useId()
   const latest = useRef(retry)
@@ -30,6 +34,7 @@ export function useFailure(reason: string | undefined, retry: () => unknown) {
     for (const [key, one] of failed) if (one.reason === reason) return key !== id
     return false
   })
+  const shared = useSyncExternalStore(subscribe, () => !said && [...failed.values()].filter((one) => one.reason === reason).length > 1)
   const retryAll = () => [...failed.values()].forEach((one) => one.reason === reason && one.retry())
-  return { said, retryAll }
+  return { said, shared, retryAll }
 }

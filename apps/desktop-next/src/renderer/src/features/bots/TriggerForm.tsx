@@ -24,7 +24,9 @@ interface Props {
 
 /** What wakes the bot, and what it does then. */
 export function TriggerForm({ start, editing, projects, cap, close, save }: Props) {
-  const [draft, setDraft] = useState<TriggerDraft>(() => (typeof start === 'string' ? emptyDraft(start) : start))
+  const [initial] = useState(() => (typeof start === 'string' ? emptyDraft(start) : start))
+  const [draft, setDraft] = useState(initial)
+  const dirty = JSON.stringify(draft) !== JSON.stringify(initial)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string>()
   const repos = useRepos(projects)
@@ -48,6 +50,7 @@ export function TriggerForm({ start, editing, projects, cap, close, save }: Prop
     <Sheet
       open
       onOpenChange={(open) => !open && !saving && close()}
+      requireExplicitClose={dirty || saving}
       title={KINDS[draft.kind].label}
       mark={<Icon icon={KIND_ICONS[draft.kind]!} size={18} className="text-icon" />}
       footer={

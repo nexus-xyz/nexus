@@ -195,6 +195,8 @@ impl LocalAgentT for Vibe {
     }
 
     /// Vibe ends each MCP call after 60 seconds and drops its answer. 50 seconds leaves time for the answer to reach it.
+    /// The 60 seconds start when Vibe sends `tools/call`, after any approval, so the wait for approval does not count.
+    /// Vibe reads `tool_timeout_sec` only from its own config: servers sent in ACP `session/new` get the 60 s default.
     fn tool_wait_limit(&self) -> Option<Duration> {
         Some(Duration::from_secs(50))
     }

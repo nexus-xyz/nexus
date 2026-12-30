@@ -57,8 +57,22 @@ export function useWork() {
     if (trip) stopConsent(trip.connector, trip.scope)
     setTrips((all) => ({ ...all, [id]: undefined }))
   }
-  const unread = catalog.error ?? accounts.error
-  return { rows, known, connect, stop, error: error ?? (!known && unread ? `Couldn't read your connectors. ${plain(unread).message}` : undefined) }
+  const [retrying, setRetrying] = useState(false)
+  const unread = (!catalog.data && catalog.error) || (!accounts.data && accounts.error)
+  const retry = async () => {
+    setRetrying(true)
+    try {
+      await Promise.all([!catalog.data && catalog.refetch(), !accounts.data && accounts.refetch()])
+    } finally {
+      setRetrying(false)
+    }
+  }
+  return {
+    rows, known, connect, stop,
+    retry: unread || retrying ? retry : undefined,
+    retrying,
+    error: unread ? `Couldn't read your connectors. ${plain(unread).message}` : error,
+  }
 }
 
 const joinedNow = (accounts: { connector: string; status: string }[] | undefined, missing: readonly string[]) => !!accounts?.some((one) => missing.includes(one.connector) && one.status === 'active')

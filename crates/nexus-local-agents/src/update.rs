@@ -31,7 +31,8 @@ pub enum UpdatePlan {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdateCommand {
     agent: Agent,
-    installation: Installation,
+    // Boxed: an `Installation` holds several paths, which would make every `UpdatePlan` as large as `Run`.
+    installation: Box<Installation>,
     action: Action,
 }
 
@@ -123,7 +124,7 @@ fn plan(agent: Agent, installation: &Installation, version: Option<&str>, writab
     let run = |action| {
         UpdatePlan::Run(UpdateCommand {
             agent,
-            installation: installation.clone(),
+            installation: Box::new(installation.clone()),
             action,
         })
     };

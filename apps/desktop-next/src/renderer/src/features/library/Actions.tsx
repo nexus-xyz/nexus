@@ -5,6 +5,7 @@ import { confirm, useWeb } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { navigate } from '@/models/navigation'
 import { notify } from '@/models/notices'
+import { openOverlay } from '@/models/overlay'
 import { call } from '@/services/platform'
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator, IconButton, Menu, MenuContent, MenuItem, type MenuItemProps, MenuSeparator, MenuTrigger } from '@/ui'
 import type { LibraryRow } from '@shared/rest/library'
@@ -77,7 +78,7 @@ function useActions(row: LibraryRow, open?: Open) {
       {row.own && <Item onSelect={() => setShows('versions')}>Version history…</Item>}
       {!row.page && !row.revoked && <Item onSelect={download}>Download Markdown…</Item>}
       {(manages || row.own) && <Line />}
-      {manages && row.outside && <Item onSelect={browser}>Manage access in browser…</Item>}
+      {manages && row.guests && <Item onSelect={() => openOverlay('share-outside', { id: row.id, title: row.title })}>Manage access…</Item>}
       {manages && (
         <Item destructive onSelect={stop}>
           Stop sharing…

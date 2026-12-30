@@ -19,6 +19,17 @@ const sendUntil = async (page: Page, then: Locator) => {
   await then.waitFor()
 }
 const card = (page: Page) => page.getByRole('region', { name: 'Connect Claude' })
+/** The browser's tab was closed: the person ends the wait, and can sign in again at once. */
+const cancelsAndSignsInAgain = async (page: Page) => {
+  const again = page.getByRole('button', { name: 'Sign in again' })
+  const cancel = page.getByRole('button', { name: 'Cancel', exact: true })
+  await again.click()
+  await cancel.click()
+  await cancel.waitFor({ state: 'detached' })
+  assert.equal(await page.getByText("Couldn't sign in").count(), 0)
+  await again.click()
+  await cancel.waitFor()
+}
 const account = (page: Page, name: RegExp) => page.getByRole('tab', { name })
 /** What the host says from the start. */
 const given = async (page: Page, view: object) => {
@@ -30,7 +41,7 @@ const offer = (page: Page) => page.getByRole('region', { name: 'Claude in the cl
 const joins = async (page: Page) => {
   await page.evaluate("location.hash = '#/'")
   // The page that opens takes the focus once it is there.
-  await page.getByRole('region', { name: /Trust/ }).or(page.getByText('Trust project')).first().waitFor()
+  await page.getByRole('button', { name: 'Review' }).waitFor()
   await page.getByRole('button', { name: 'Sign in', exact: true }).first().click()
   await page.getByRole('region', { name: /without an account/ }).getByRole('button', { name: /^Sign (up|in)/ }).first().click()
   await page.getByRole('button', { name: /^Sam Example/ }).waitFor()
@@ -166,6 +177,16 @@ export default {
       await page.getByRole('button', { name: 'Sign in again' }).waitFor()
       assert.equal(await page.locator('[data-bottom-bar]').getByRole('textbox').count(), 0)
       assert.equal(await page.getByRole('button', { name: 'Show the terminal' }).count(), 0)
+    },
+  },
+  personOnlySigningIn: {
+    world: 'cloud-person-only',
+    path: '/session/cs_docs',
+    run: async (page) => {
+      await page.getByText('It is now four steps.').waitFor()
+      await page.locator('[data-bottom-bar]').getByRole('textbox').fill('Go on')
+      await page.keyboard.press('Enter')
+      await cancelsAndSignsInAgain(page)
     },
   },
   // The organization has machines of its own: the plan is not offered there, and the person reads why.
@@ -414,6 +435,14 @@ export default {
       await page.getByText('Sign in to Nexus again').waitFor()
     },
   },
+  signingInAgain: {
+    world: 'cloud-plan',
+    path: '/settings?section=agents',
+    run: async (page) => {
+      await given(page, { offers: { claude: undefined, codex: undefined }, signInAgain: true })
+      await cancelsAndSignsInAgain(page)
+    },
+  },
   // An Enter before the page knows who pays: nothing starts before the person read it. The next one does.
   early: { world: 'cloud-plans', path: '/?project=pr_docs', run: async (page) => void (await tooEarly(page)) },
   earlyAgain: {
@@ -456,6 +485,27 @@ export default {
       await page.getByRole('textbox').press('Enter')
       await page.waitForTimeout(500)
       assert.deepEqual(starts, [])
+    },
+  },
+  // A cloud that takes them: they go up first, and the start names them.
+  filesGo: {
+    world: 'cloud-plan-files',
+    path: '/?project=pr_docs',
+    run: async (page) => {
+      const starts: string[] = []
+      page.on('request', (request) => request.method() === 'POST' && request.url().includes('/v1/sessions') && starts.push(request.postData() ?? ''))
+      await page.locator('main').getByRole('button', { name: /Opus/ }).last().waitFor()
+      await page.getByRole('textbox').fill('Make the quick start shorter')
+      await page.locator('main input[type=file]').setInputFiles({ name: 'log.txt', mimeType: 'text/plain', buffer: Buffer.from('x') })
+      await page.waitForTimeout(500)
+      assert.equal(await page.getByText("A cloud session on your own plan can't take files yet.").count(), 0)
+      const start = page.getByRole('button', { name: 'Start', exact: true })
+      await page.getByRole('textbox').press('Enter')
+      await start.or(page.locator('#root')).first().waitFor()
+      if (await start.isVisible()) await start.click()
+      await page.waitForURL(/#\/session\/(?!new_)/)
+      assert.equal(starts.length, 1)
+      assert.match(starts[0]!, /"attachments":\["[^"]+"\]/)
     },
   },
   // At the limit in the cloud: the account can change, and nothing goes on before its agent starts again.

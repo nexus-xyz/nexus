@@ -24,6 +24,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::cloud_agent::coding_cloud_agent;
 
+#[path = "personal_files_secrets.rs"]
+mod secrets;
+pub use secrets::looks_secret;
+
 /// The first line of the person's own block in an agent's instructions file on a cloud machine.
 pub const BLOCK_BEGIN: &str = "<!-- nexus-personal:begin. Your own instructions from your computer, copied by the Nexus app on every connect. -->";
 /// Its last line.
@@ -355,43 +359,19 @@ fn secret_name(name: &str) -> bool {
         || lower.ends_with(".env")
 }
 
-/// Whether `text` holds a key or a token in a well-known shape: a provider key (`sk-…`), a GitHub, Slack, AWS or Nexus
-/// token, or a private key block.
-pub fn looks_secret(text: &str) -> bool {
-    if text.contains("PRIVATE KEY-----") {
-        return true;
-    }
-    const SHAPES: [(&str, usize); 12] = [
-        ("sk-", 20),
-        ("ghp_", 20),
-        ("gho_", 20),
-        ("ghu_", 20),
-        ("ghs_", 20),
-        ("ghr_", 20),
-        ("github_pat_", 22),
-        ("xoxb-", 10),
-        ("xoxp-", 10),
-        ("AKIA", 16),
-        ("nxs_", 16),
-        ("nxsa_", 16),
-    ];
-    let token = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
-    text.split(|c: char| !token(c)).any(|word| {
-        SHAPES.iter().any(|(start, rest)| {
-            word.strip_prefix(start)
-                .is_some_and(|tail| tail.len() >= *rest && tail.chars().any(|c| c.is_ascii_digit()))
-        })
-    })
-}
-
 /// Whether `path` is a plain relative path inside a skills folder: `<skill>/<file>`, no `..`, no root, nothing hidden.
+/// A `\` is refused before the path is split: Windows splits at it and other systems do not, and the answer must be the
+/// same on both.
 pub fn safe_skill_path(path: &str) -> bool {
+    if path.contains('\\') {
+        return false;
+    }
     let path = Path::new(path);
     let mut parts = 0;
     for part in path.components() {
         match part {
             Component::Normal(name) => match name.to_str() {
-                Some(name) if !hidden(name) && !name.contains('\\') => parts += 1,
+                Some(name) if !hidden(name) => parts += 1,
                 _ => return false,
             },
             _ => return false,

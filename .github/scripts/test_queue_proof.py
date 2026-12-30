@@ -12,9 +12,11 @@ import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import queue_proof  # noqa: E402
+import ci_changed
+import queue_proof
 
 REPO = "acme/app"
 SHA = "a" * 40
@@ -121,6 +123,44 @@ class QueueRanTest(unittest.TestCase):
             queue_proof.github_api("secret", "http://127.0.0.1:1", seconds=-1)("repos")
 
 
+class WindowsCliTest(unittest.TestCase):
+    """The CLI's two jobs share a workflow, not their proof. The Cargo closure limits proof to the push head."""
+
+    workflow = ".github/workflows/cli.yml"
+    step = "cargo nextest, phone control"
+
+    def should_run(self, windows: dict[str, Any] | None = None, changed: str = "apps/cli/src/lib.rs") -> bool:
+        linux = {**job("cli"), "steps": [{"name": "cargo nextest", "conclusion": "success"}]}
+        jobs = [linux] if windows is None else [linux, windows]
+        api = FakeApi([run(path=self.workflow)], {7: jobs})
+        env = {
+            "GITHUB_REPOSITORY": REPO, "GITHUB_SHA": SHA,
+            "GITHUB_WORKFLOW_REF": f"{REPO}/{self.workflow}@refs/heads/main",
+            "CI_QUEUE_TOKEN": "secret", "CI_QUEUE_PROOF": f"windows :: {self.step}",
+        }
+        with (
+            mock.patch.dict(os.environ, env),
+            mock.patch.object(queue_proof, "github_api", return_value=api),
+            mock.patch.object(ci_changed, "changed_files", return_value=[changed]),
+        ):
+            return ci_changed.push_after_queue("before", [changed], None)[0]
+
+    def test_linux_alone_or_a_skipped_windows_step_does_not_prove_phone_control(self) -> None:
+        self.assertTrue(self.should_run())
+        for result in ("skipped", "failure", "cancelled"):
+            with self.subTest(result=result):
+                self.assertTrue(self.should_run({**job("windows"), "steps": [{"name": self.step, "conclusion": result}]}))
+
+    def test_only_a_matching_windows_run_skips_and_cache_or_workflow_changes_still_run(self) -> None:
+        windows = {**job("windows"), "steps": [{"name": self.step, "conclusion": "success"}]}
+        self.assertFalse(self.should_run(windows))
+        self.assertTrue(self.should_run({**windows, "head_sha": "b" * 40}))
+        self.assertTrue(self.should_run({**windows, "conclusion": "failure"}))
+        for changed in ("Cargo.lock", "apps/cli/Cargo.toml", "rust-toolchain.toml", ".cargo/config.toml", self.workflow):
+            with self.subTest(changed=changed):
+                self.assertTrue(self.should_run(windows, changed))
+
+
 class PushRanTest(unittest.TestCase):
     """The walk over a push's commits, newest first: c is the pushed commit."""
 
@@ -192,7 +232,7 @@ class ScriptTest(unittest.TestCase):
         test = self
 
         class Handler(BaseHTTPRequestHandler):
-            def do_GET(self) -> None:  # noqa: N802
+            def do_GET(self) -> None:
                 ok = self.headers.get("Authorization") == "Bearer secret"
                 if "/workflows/" in self.path:
                     sha = self.path.split("head_sha=")[1].split("&")[0]
@@ -212,7 +252,8 @@ class ScriptTest(unittest.TestCase):
                 pass
 
         self.server = HTTPServer(("127.0.0.1", 0), Handler)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        # Check for shutdown every 10 ms instead of waiting up to half a second after each test.
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
 
     def tearDown(self) -> None:
         self.server.shutdown()
@@ -243,7 +284,7 @@ class ScriptTest(unittest.TestCase):
         })
         script = Path(__file__).resolve().parent / "ci_changed.py"
         proc = subprocess.run([sys.executable, str(script), before or self.before], cwd=checkout, env=env,
-                              capture_output=True, text=True, timeout=60)
+                              capture_output=True, text=True, timeout=60, check=False)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         run, _, rest = out.read_text().partition("\n")
         self.assertEqual(rest, "draft=false\n")

@@ -55,11 +55,13 @@ export function CloudSessionMenu({ step, title, canSleep, target, onAsk, onClose
 export type CloudEndWarningStep = Extract<CloudSessionMenuStep, { kind: "warning" }>;
 
 /**
- * The warning before Archive or Delete ends a machine that may hold unpushed work, for a sheet: the session's menu and
- * a list row's long press (`cloud-row-menu.tsx`) show the same one.
+ * The warning before Archive or Delete ends a machine that may hold work saved nowhere else, for a sheet: the
+ * session's menu and a list row's long press (`cloud-row-menu.tsx`) show the same one.
  */
-export function CloudEndWarning({ step, onClose, onEnd }: {
+export function CloudEndWarning({ step, note, onClose, onEnd }: {
   step: CloudEndWarningStep;
+  /** What stays, said with what is deleted. */
+  note?: string;
   onClose: () => void;
   onEnd: (action: EndAction, force: boolean) => void;
 }) {
@@ -70,10 +72,11 @@ export function CloudEndWarning({ step, onClose, onEnd }: {
         {step.worktrees.map((path) => <Footnote key={path}>{path}</Footnote>)}
       </ScrollView>
     </> : <>
-      <SheetTitle>The phone can't check this machine for commits that aren't on GitHub.</SheetTitle>
-      <Footnote>To keep unpushed work, push it from the desktop first.</Footnote>
+      <SheetTitle>This machine may have uncommitted changes, or commits that aren't on GitHub.</SheetTitle>
+      <Footnote>The phone can't check. To keep that work, commit and push it first.</Footnote>
     </>}
     <Footnote>This permanently deletes the cloud machine and its files.</Footnote>
+    {note ? <Footnote>{note}</Footnote> : null}
     <SheetRow label="Keep the session" onPress={onClose} />
     <SheetRow label={step.action === "archive" ? "Archive anyway" : "Delete anyway"} tone="danger" onPress={() => onEnd(step.action, true)} />
   </>;

@@ -1,4 +1,4 @@
-import { dropCover, leaveForWebsite } from './appOff'
+import { dropCover, leavePaused } from './appOff'
 import { forgetPerson, rememberName } from './forgetPerson'
 import { writeNothing } from './persist'
 import { SiteSession } from './platform/siteSession'
@@ -26,7 +26,7 @@ if (site) {
     session?.back()
   }
   const say = siteTabs(person, { another: startOver, out: () => void letGo(), back })
-  onSite.session = (gateway, tell) => (session = new SiteSession(gateway, { whose, ui: `${location.origin}/app`, tell, startOver, appOff: () => void leaveForWebsite(), met: (user) => rememberName(person, user) }))
+  onSite.session = (gateway, tell) => (session = new SiteSession(gateway, { whose, ui: `${location.origin}/app`, tell, startOver, appOff: () => void leavePaused(), met: (user) => rememberName(person, user) }))
   onSite.signOut = async () => {
     const forgotten = letGo()
     clearScreen()

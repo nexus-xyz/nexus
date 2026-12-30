@@ -77,6 +77,7 @@ export function sessionSteps({ page, home, project, say, until, worktree }: Cont
     'loads a folder’s own settings once the person trusts it': async () => {
       const mark = await hooked('mill')
       await newSession('mill')
+      await main.getByRole('button', { name: 'Review' }).click()
       await trust.waitFor()
       assert.ok(!existsSync(mark), 'the hook ran before the person answered')
       await page.waitForTimeout(1000)
@@ -113,7 +114,7 @@ export function sessionSteps({ page, home, project, say, until, worktree }: Cont
       await say('make a plan')
       await card.waitFor()
       await page.waitForTimeout(1000)
-      await card.getByRole('button', { name: 'Yes, auto-accept edits' }).click()
+      await card.getByRole('button', { name: 'Edit files' }).click()
       await card.waitFor({ state: 'detached' })
       await log.getByText('Accepted: the plan').last().waitFor()
       await main.getByRole('button', { name: /Edit files/ }).waitFor()

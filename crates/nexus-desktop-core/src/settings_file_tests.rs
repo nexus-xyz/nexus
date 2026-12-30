@@ -1,4 +1,6 @@
 use std::process::{Child, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::json;
 
@@ -74,7 +76,8 @@ fn other(role: &str, path: &Path) -> Child {
         .args(["--exact", "settings_file::tests::the_other_process"])
         .env(ROLE, role)
         .env(FILE, path)
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .expect("another process")
 }
@@ -85,8 +88,10 @@ fn processes_that_write_at_once_lose_no_change() {
     let (_folder, path) = settings(r#"{"org":"acme"}"#);
     let others = ["service", "older"].map(|role| other(role, &path));
     write_all("app", &path);
-    for mut process in others {
-        assert!(process.wait().expect("its end").success());
+    for process in others {
+        let end = process.wait_with_output().expect("its end");
+        let said = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        assert!(end.status.success(), "{}{}", said(&end.stdout), said(&end.stderr));
     }
     let now = load(&path);
     for role in ["app", "service", "older"] {
@@ -97,6 +102,32 @@ fn processes_that_write_at_once_lose_no_change() {
     assert_eq!(now.branch_prefix, Some(format!("service-{last}/")));
     assert_eq!(now.language, Some(format!("app-{last}")));
     assert_eq!(now.org.as_deref(), Some("acme"));
+}
+
+/// A writer that takes the lock again and again does not keep it from one that waits.
+#[test]
+fn a_wait_gets_the_lock_from_a_writer_that_takes_it_again_and_again() {
+    let (_folder, path) = settings("{}");
+    let done = Arc::new(AtomicBool::new(false));
+    let (first, holds) = std::sync::mpsc::channel();
+    let writer = std::thread::spawn({
+        let (path, done) = (path.clone(), done.clone());
+        move || {
+            while !done.load(Ordering::SeqCst) {
+                let Ok(_held) = hold(&path, WAIT) else {
+                    panic!("the writer's lock")
+                };
+                let _ = first.send(());
+                // A slow save. The lock is free only between two of them.
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    });
+    holds.recv().expect("the writer holds the lock");
+    let waited = hold(&path, WAIT).is_ok();
+    done.store(true, Ordering::SeqCst);
+    writer.join().expect("the writer");
+    assert!(waited, "the wait got the lock");
 }
 
 /// The app and the service can be of different versions.

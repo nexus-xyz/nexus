@@ -2,7 +2,9 @@ import { useQuery } from '@tanstack/react-query'
 import { Loaded, Row, Section, useSave } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { call, platform } from '@/services/platform'
+import { site } from '@/services/site'
 import { Checkbox, Switch } from '@/ui'
+import { PushHere } from './PushHere'
 import { ThisBrowser } from './ThisBrowser'
 import { Pause, YourWork } from './ThisComputer'
 
@@ -35,7 +37,7 @@ function Organization() {
   const save = useSave(['notifications'])
   if (!signedIn) return null
   return (
-    <Section title={personal || !orgName ? 'From your account' : `From ${orgName}`} anchor="matrix" action={save.status} foot={`All of them also appear in your Inbox. For now, push notifications only go to your phone.`}>
+    <Section title={personal || !orgName ? 'From your account' : `From ${orgName}`} anchor="matrix" action={save.status} foot={site ? 'All of them also appear in your Inbox. Push goes to your phone, and to each browser where you turn it on.' : 'All of them also appear in your Inbox. Push goes to your phone, and to browsers where you turn it on at nexus.inc.'}>
       <Loaded query={settings} what="your settings">
         {(all) => {
           const columns = CHANNELS.filter(([channel]) => all.some((one) => one.channel === channel))
@@ -82,6 +84,7 @@ function Organization() {
                   )}
                 </div>
               ))}
+              {site && <PushHere save={save.save} busy={save.busy} />}
             </>
           )
         }}

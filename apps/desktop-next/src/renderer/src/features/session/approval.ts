@@ -3,7 +3,7 @@ import type { Prompt } from '@/models/sessions'
 import { toolKind, toolWords } from '@/lib/toolWords'
 
 // When an answer to a permission counts. A card can come up under a press that was meant for something else, so a key
-// allows only after a moment, and only once the whole request was in view (GPUI: approval_keys.rs, card_input.rs).
+// allows only after a moment, and only once the whole request was in view.
 
 export { AIMING, ARMING, mayAllow, mayClick } from '@/ui/aim'
 
@@ -53,7 +53,7 @@ export function meantFor(card: Shown, target: EventTarget | null): boolean {
   return !card.element.contains(target) && !!placeOf(card)?.contains(target) && !typing()
 }
 
-// ---- What a request says (GPUI: permission_input.rs)
+// ---- What a request says
 
 const COMMAND = ['command', 'cmd', 'Command', 'CommandLine']
 const FOLDER = ['cwd', 'workdir', 'working_directory']

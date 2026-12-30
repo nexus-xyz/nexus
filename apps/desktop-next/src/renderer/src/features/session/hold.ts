@@ -7,7 +7,7 @@ import { now as clock } from '@/services/core'
 import { call } from '@/services/platform'
 
 // A message that was allowed goes out a few seconds later. Until then the person can take it back, and afterwards the
-// line says how it ended (GPUI: write_undo.rs).
+// line says how it ended.
 
 const DAY = 24 * 60 * 60_000
 const LOOKS = 5

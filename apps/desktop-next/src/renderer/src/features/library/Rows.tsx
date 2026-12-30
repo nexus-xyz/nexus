@@ -135,7 +135,7 @@ function placeOf(cards: boolean, x: number, y: number, width: number, height: nu
 }
 
 /** Asked once for all cards. While the window changes its size the pictures stay as they are, and are made again when it rests. */
-function usePaper(wide: number, high: number): Paper {
+export function usePaper(wide: number, high: number): Paper {
   const [dark, sharp] = [useDark(), useSharp()]
   const [rested, setRested] = useState([wide, high] as const)
   // The first size counts at once: nothing is there yet.

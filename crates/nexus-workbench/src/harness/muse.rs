@@ -15,15 +15,29 @@ use crate::event::{AgentCapabilities, Effort, PermissionMode, SessionAgent, Via}
 use crate::mcp_servers::{self, HttpEntry, McpServer, Values};
 use crate::muse::Driver;
 
-pub(crate) fn permission_profile(mode: PermissionMode) -> Option<&'static str> {
+/// Muse Code's profile for each mode (https://dev.meta.ai/docs/muse-code/permissions). Ask me lets the person decide
+/// every approval, so it is Manual. Muse has no profile that accepts edits alone: Accept edits asks too, as Codex's
+/// does, so sessions saved in it still open.
+pub(crate) fn permission_profile(mode: PermissionMode) -> &'static str {
     match mode {
-        PermissionMode::Plan => Some(":read-only"),
-        PermissionMode::AcceptEdits => Some(":ask-me"),
-        PermissionMode::Auto => Some(":auto-review"),
-        PermissionMode::BypassPermissions => Some(":unrestricted"),
-        PermissionMode::Default => None,
+        PermissionMode::Plan => ":read-only",
+        PermissionMode::Default | PermissionMode::AcceptEdits => ":ask-me",
+        PermissionMode::Auto => ":auto-review",
+        PermissionMode::BypassPermissions => ":unrestricted",
     }
 }
+
+/// `--reasoning-effort` and `turn/start`'s `reasoningEffort` (https://dev.meta.ai/docs/muse-code/configuration).
+const EFFORTS: &[Effort] = &[
+    Effort::Disabled,
+    Effort::Minimal,
+    Effort::Low,
+    Effort::Medium,
+    Effort::High,
+    Effort::Xhigh,
+    Effort::Max,
+    Effort::Ultra,
+];
 
 impl Harness for Muse {
     fn args(&self, _start: &Start, _run: &RunFacts) -> Vec<String> {
@@ -87,7 +101,7 @@ impl Harness for Muse {
             uses_desktop_launch_setup: false,
             offers_workspace_choice: false,
             uses_simple_approvals: false,
-            effort_selection: false,
+            effort_selection: true,
             persistent_effort: false,
             cursor_starts_turn: false,
             local_only: true,
@@ -108,7 +122,7 @@ impl Harness for Muse {
     }
 
     fn usual_efforts(&self) -> &'static [Effort] {
-        &[]
+        EFFORTS
     }
 
     fn label(&self) -> &'static str {
@@ -148,12 +162,7 @@ impl Harness for Muse {
     }
 
     fn mode_settings(&self, mode: PermissionMode, _run: &RunFacts) -> ModeSettings {
-        ModeSettings(
-            permission_profile(mode)
-                .into_iter()
-                .map(|profile| ("permissionProfile", profile.into()))
-                .collect(),
-        )
+        ModeSettings(vec![("permissionProfile", permission_profile(mode).into())])
     }
 
     fn no_auto_reason(&self) -> Option<&'static str> {
@@ -162,15 +171,16 @@ impl Harness for Muse {
 
     fn offered_modes(&self) -> &'static [PermissionMode] {
         &[
-            PermissionMode::Plan,
+            PermissionMode::Default,
             PermissionMode::AcceptEdits,
+            PermissionMode::Plan,
             PermissionMode::Auto,
             PermissionMode::BypassPermissions,
         ]
     }
 
     fn default_mode(&self) -> PermissionMode {
-        PermissionMode::Plan
+        PermissionMode::Default
     }
 
     fn mode_change_requires_restart(&self, _started: PermissionMode, _next: PermissionMode) -> bool {

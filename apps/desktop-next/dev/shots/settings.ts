@@ -94,6 +94,10 @@ export default {
           await page.waitForFunction(() => !document.querySelector('[role="status"][aria-label^="Loading"]'))
           const said = await page.getByText('Nexus could not be reached.').count()
           if (said !== 1) throw new Error(`Said ${said} times`)
+          if (section === 'cloud-machines') {
+            await page.getByText("Couldn't load parts of this page").waitFor()
+            if (await page.getByText('Your own cloud', { exact: true }).isVisible()) throw new Error('A title stands over nothing')
+          }
         },
       },
     ]),
@@ -219,7 +223,7 @@ export default {
       const wide = await bars.evaluateAll((all) => all.filter((one) => one.parentElement!.scrollWidth > one.parentElement!.clientWidth).length)
       if (wide) throw new Error(`${wide} lines are wider than their place`)
       const says = await bars.nth(4).getAttribute('aria-valuetext')
-      if (!says?.startsWith('6% left, resets ')) throw new Error(`A screen reader hears "${says}"`)
+      if (!says?.startsWith('94% used, resets ')) throw new Error(`A screen reader hears "${says}"`)
     },
   },
   'agents-default': {
@@ -499,6 +503,16 @@ export default {
   'managers-phone': { path: '/settings?section=members', size: [390, 844], run: async (page) => page.getByText('Who can manage billing').scrollIntoViewIfNeeded() },
   managers: { path: '/settings?section=members', run: async (page) => page.getByText('Who can manage billing').scrollIntoViewIfNeeded() },
   'company-phone': { path: '/settings?section=general', size: [390, 844], run: async (page) => page.getByText('Keep member profiles private').scrollIntoViewIfNeeded() },
+  'company-links-phone': {
+    path: '/settings?section=general',
+    size: [390, 844],
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Add link' }).click()
+      await page.getByRole('textbox', { name: 'Link 1 address' }).waitFor()
+      const wide = await page.locator('input[aria-label^="Link 1"], button').evaluateAll((all) => all.filter((one) => (one.getAttribute('aria-label')?.startsWith('Link 1') || one.textContent?.trim() === 'Remove') && one.getBoundingClientRect().right > innerWidth + 1).length)
+      if (wide) throw new Error(`${wide} link controls run off the side`)
+    },
+  },
   company: at('general', 'Keep member profiles private'),
   'company-address': { path: '/settings?section=general', run: async (page) => { await page.getByRole('textbox', { name: 'Page address' }).fill('acme-labs'); await page.getByRole('button', { name: 'Change', exact: true }).click(); await page.getByRole('dialog').waitFor() } },
   'company-address-phone': { path: '/settings?section=general', size: [390, 844], run: async (page) => { await page.getByRole('textbox', { name: 'Page address' }).fill('acme-labs'); await page.getByRole('button', { name: 'Change', exact: true }).click(); await page.getByRole('dialog').waitFor() } },
@@ -1108,6 +1122,10 @@ export default {
       await page.getByRole('heading', { name: 'Appearance' }).waitFor()
       await page.keyboard.type('claude')
       await page.getByRole('navigation', { name: 'Settings' }).getByRole('button').first().getByText('Claude account').waitFor()
+      const cut = await page.getByRole('navigation', { name: 'Settings' }).locator('button').evaluateAll((rows) =>
+        rows.flatMap((row) => Array.from(row.querySelectorAll('span.truncate'))).filter((one) => one.scrollWidth > one.clientWidth + 1 && !one.getAttribute('title')).length,
+      )
+      if (cut) throw new Error(`${cut} cut search results have no tooltip`)
     },
   },
   'search-lands': {

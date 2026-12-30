@@ -3,8 +3,8 @@ import { cn } from '@/lib/cn'
 import { Icon } from './Icon'
 import { LogoMarkSmall } from './Logo'
 
-// The marks of agents and of the companies that make models. Most drawings are the ones that the GPUI app ships, unchanged
-// (apps/desktop/assets/marks in this repository). Each is a trademark of its owner: NOTICE says where they come from and
+// The marks of agents and of the companies that make models. Most drawings are the ones that the desktop app ships, unchanged.
+// Each is a trademark of its owner: NOTICE says where they come from and
 // what they are used for. An agent or a maker without one gets the same plain glyph.
 
 /** Each drawing is a file of its own, painted through a mask in one colour: in the first load they would weigh 6 KB. */
@@ -74,3 +74,10 @@ export function AgentMark({ of, size = 16, className }: { of: string | null | un
   if (!file) return <Icon icon={Bot} size={size} className={cn('text-icon', className)} />
   return <span aria-hidden className={cn('inline-block shrink-0 text-foreground [[data-hide-agent-logos]_&]:hidden', className)} style={{ width: size, height: size, backgroundColor: COLORS[mark], mask: `url("${file}") center / contain no-repeat` }} />
 }
+
+/** The same in a tile, for the head of a card. */
+export const AgentTile = ({ of }: { of: string | null | undefined }) => (
+  <span aria-hidden className="flex size-8 shrink-0 items-center justify-center rounded-control bg-control shadow-raised [[data-hide-agent-logos]_&]:hidden">
+    <AgentMark of={of} size={18} />
+  </span>
+)

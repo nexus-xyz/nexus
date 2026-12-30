@@ -1,5 +1,5 @@
 // What the person asks of the call itself, not of the agent. Only a short, whole phrase counts: "continue with the
-// refactor" is an instruction and goes to the agent. A port of crates/nexus-desktop-voice/src/asides.rs.
+// refactor" is an instruction and goes to the agent.
 
 export type Aside = 'more' | 'status'
 

@@ -26,7 +26,13 @@ export default {
       await page.getByRole('button', { name: 'Open after.png' }).click()
       await page.getByRole('dialog').getByText('2 of 2 · 640 × 360', { exact: false }).waitFor()
       await page.keyboard.press('ArrowLeft')
-      await page.getByRole('dialog').getByText('1 of 2 · 640 × 360', { exact: false }).waitFor()
+      const dialog = page.getByRole('dialog')
+      await dialog.getByText('1 of 2 · 640 × 360', { exact: false }).waitFor()
+      const frame = await dialog.boundingBox()
+      const close = await dialog.getByRole('button', { name: 'Close' }).boundingBox()
+      if (!frame || !close || close.x + close.width > frame.x + frame.width) throw new Error('Close is outside the picture viewer')
+      const name = dialog.locator('span').filter({ hasText: /^before\.png$/ })
+      if (!(await name.evaluate((el) => el.clientWidth >= el.scrollWidth))) throw new Error('The file name is clipped')
     },
   },
 } satisfies Shots

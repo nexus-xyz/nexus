@@ -123,6 +123,19 @@ export default {
       assert.equal(await row(page, /Opus/).count(), 6)
     },
   },
+  sixSearch: {
+    world: 'accounts-six',
+    run: async (page) => {
+      await open(page)
+      await search(page).fill('opus')
+      const long = page.getByText('di.with.a.long.name@studio-somewhere.dev', { exact: true }).first()
+      await long.waitFor()
+      await long.hover()
+      await page.mouse.move(0, 0)
+      await long.hover()
+      await page.getByRole('tooltip').filter({ hasText: 'di.with.a.long.name@studio-somewhere.dev' }).waitFor()
+    },
+  },
   nothing: {
     ...four,
     run: async (page) => {
@@ -323,7 +336,14 @@ export default {
     },
   },
   // An older engine put it on another account than the person's: the session says so at once.
-  nowOn: { ...leavesOld, run: goesAway },
+  nowOn: {
+    ...leavesOld,
+    run: async (page) => {
+      await goesAway(page)
+      const message = page.getByText('It was on ana@acme.com.')
+      assert.ok(await message.evaluate((el) => el.clientWidth > el.clientHeight), 'account actions squeezed the notice into a column')
+    },
+  },
   nowOnSpent: {
     ...leaves,
     world: 'accounts-leaves-spent',
@@ -370,12 +390,12 @@ export default {
   sixWeekOut: looksAt('six', /ChatGPT.*Used up$/),
   key: looksAt('odd', /API key/),
   // The ring beside it follows the account that is picked, before the first message.
-  ring: ringOf('six', /^di\.with/, /Fable/, /Week · Fable: 8% left/),
+  ring: ringOf('six', /^di\.with/, /Fable/, /Week · Fable: 92% used/),
   // With no room for all of it, it scrolls.
-  ringLow: { ...ringOf('six', /^di\.with/, /Fable/, /Week · Fable: 8% left/), size: [1000, 640] },
+  ringLow: { ...ringOf('six', /^di\.with/, /Fable/, /Week · Fable: 92% used/), size: [1000, 640] },
   ringOut: ringOf('six', /^ed@/, /Opus/, /5 hours: used up/),
-  ringFull: ringOf('six', /^bo@/, /Opus/, /100% left/),
-  ringOld: ringOf('odd', /^old@/, /Opus/, /Week: 38% left/),
+  ringFull: ringOf('six', /^bo@/, /Opus/, /0% used/),
+  ringOld: ringOf('odd', /^old@/, /Opus/, /Week: 62% used/),
   ringSwitch: {
     world: 'accounts-leaves',
     run: async (page) => {

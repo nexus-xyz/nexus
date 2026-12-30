@@ -1,6 +1,6 @@
 //! Discover for a native shell: the static words of the kit's `agent-discover.ts` (the ideas, what each
 //! connector unlocks, What's new) and the live parts of Nexus UI's `lib/agent-discover.ts` (Connect more, the autonomy
-//! ladder, the safe next steps). Nexus GPUI draws it (`desktop-gpui/src/pages/agent/discover.rs`).
+//! ladder, the safe next steps).
 //!
 //! Discover grows with the agent. A new capability or connector adds an idea to the kit and a line to its news; copy
 //! both here in the same change, so every app says the same.

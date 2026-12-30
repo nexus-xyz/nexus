@@ -6,7 +6,7 @@ import { bool, list, obj, seg, str } from './read'
 export interface CloudChoices {
   /** The team that a session's spend counts for. */
   defaultTeam?: string
-  /** The organization offers web search (GPUI: `web_search_offered`). */
+  /** The organization offers web search. */
   webSearch: boolean
 }
 

@@ -2,7 +2,7 @@
 //! for the person at a provider (boat.dev in v1), running the same `nexus-host` a server runs. Gateway holds the
 //! provider account ([`gateway`]), so the person pastes no provider key, and the same machine shows on every device
 //! they sign in on. To the Code screen it is one more machine: the app lists it with `kind: "cloud"` and its
-//! [`CloudInfo`] ([`MachineView`]), and reaches its host through [`Cloud::call`]. Nexus GPUI (desktop-gpui/src/cloud.rs)
+//! [`CloudInfo`] ([`MachineView`]), and reaches its host through [`Cloud::call`]. The desktop app
 //! runs this module and gives it a [`CloudEnv`]. This module adds what a server does not have:
 //!
 //! - **The person's machines come from Gateway** ([`Cloud::sync`]): on start, every 30 seconds, after a sign-in or an
@@ -51,7 +51,7 @@
 //!   machines, no host build) stop a connect's tries; the error shows with "Try again".
 //!
 //! Nothing here takes a UI toolkit ([`CloudEnv`]), so the tests drive the same code against the fake Gateway (over the
-//! fake boat server) and a local sshd (desktop-gpui's src/cloud/tests.rs).
+//! fake boat server) and a local sshd.
 
 mod auto_retry;
 pub use auto_retry::AUTO_RETRIES;
@@ -479,7 +479,7 @@ pub struct CloudPort {
 }
 
 /// What the cloud machines need from the app: its settings, keychain, Gateway sign-in, events and relay sink. Nexus
-/// GPUI's is its `GpuiEnv`; the tests have their own.
+/// The desktop app has its own; the tests have their own.
 pub trait CloudEnv: Send + Sync + 'static {
     fn settings(&self) -> Settings;
     fn update_settings(&self, change: &mut dyn FnMut(&mut Settings)) -> Result<(), String>;
@@ -564,7 +564,7 @@ fn local_gh(dirs: &[PathBuf]) -> PathBuf {
 
 /// Whether a build that installs `source` may reach a machine through Gateway's relay. The relay reaches the host the
 /// machine already runs and installs nothing, so a build with its own host ([`Source::Local`]: a developer's
-/// `NEXUS_HOST_BINARY`, or the gpui-dev build's host beside its executable) connects over SSH, which installs it.
+/// `NEXUS_HOST_BINARY`, or the development build's host beside its executable) connects over SSH, which installs it.
 fn relays(source: &Source) -> bool {
     !matches!(source, Source::Local { .. })
 }

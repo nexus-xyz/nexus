@@ -43,7 +43,7 @@ export function gatewayUrl(settings = readSettings()): string {
   return LEGACY[trimmed] ?? trimmed
 }
 
-/** What an administrator presets for every Nexus client on the machine (`ManagedConfig` in GPUI). */
+/** What an administrator presets for every Nexus client on the machine. */
 function managedUiUrl(): string | undefined {
   const path =
     process.env.NEXUS_MANAGED_CONFIG ??
