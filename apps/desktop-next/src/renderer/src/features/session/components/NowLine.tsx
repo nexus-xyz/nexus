@@ -36,16 +36,20 @@ export function NowLine({ session, showsLast }: { session: string; showsLast: bo
   useTick(1000)
   if (said && !waits && !stopping) return <div className="h-7" />
   return (
-    <div className="flex h-7 items-center gap-2">
+    <div className="flex min-h-7 items-center gap-x-2 @max-[400px]:flex-wrap">
       {waits ? <StatusMark mark="you" className="mr-0.5 -ml-5" /> : !quiet && <Spinner size={12} className="-ml-5 shrink-0" />}
-      <div role="status" className={quiet ? 'sr-only' : 'flex min-w-0'}>
+      <div role="status" className={quiet ? 'sr-only' : 'flex min-w-0 @max-[400px]:flex-1'}>
         <LiveCall call={waits ? liveCall('Waiting for you') : stopping ? liveCall('Stopping…') : call} atOnce={waits || stopping} still={waits} className={cn('gap-2', waits && 'text-foreground')} />
       </div>
-      {slow && !showsLast && !waits && !stopping && <ToBackground key={slow} session={session} call={slow} />}
+      {slow && !showsLast && !waits && !stopping && (
+        <div className="shrink-0 empty:hidden @max-[400px]:order-last @max-[400px]:w-full">
+          <ToBackground key={slow} session={session} call={slow} />
+        </div>
+      )}
       {/* At the other end: the words change with each call, and would push it around. */}
       <span className="ml-auto flex shrink-0 gap-2 text-xs text-faint">
         {startedAt && <span className="tabular-nums">{clock(now() - Date.parse(startedAt))}</span>}
-        {stops && !stopping && <span>Esc to stop</span>}
+        {stops && !stopping && <span className="@max-[400px]:hidden">Esc to stop</span>}
       </span>
     </div>
   )

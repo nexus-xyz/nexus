@@ -222,6 +222,8 @@ export default {
       await log(page).getByText('Running', { exact: true }).waitFor()
       await log(page).getByText('npm run test:watch').waitFor()
       await page.getByRole('button', { name: 'Move to background' }).waitFor()
+      const command = log(page).getByText('npm run test:watch')
+      assert.ok(await command.evaluate((node) => node.clientWidth >= node.scrollWidth), 'the background action cuts off the command')
     },
   },
   // A question that stops nothing says so. A number picks, Enter sends.

@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import type { Shots } from './shots'
+import daily from './daily'
+import ide from './ide'
 
 export default {
+  background: { ...daily.background, size: [390, 844] },
+  started: { ...ide.started, size: [390, 844] },
   clock: {
     world: 'odd',
     path: '/session/cs_command',
