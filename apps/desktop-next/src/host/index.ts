@@ -1,3 +1,4 @@
+import { join } from 'node:path'
 import type { MessagePortMain } from 'electron'
 import type { HostEventName, HostEvents, HostMethod } from '@shared/contract'
 import type { CoreServerName } from '@shared/core'
@@ -99,7 +100,23 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
   local.signedIn = remote.signedIn
   auth.beforeSignOut = remote.beforeSignOut
   remote.watchOn((on) => toMain({ kind: 'remote-on', on }))
-  const context: HostContext = { auth, local, plans, remote, code: codeOf(local, broadcast), cloudOff: () => cloud.off, cloudLooked: (looks) => cloud.looked(looks), sessionOpened: (session) => carry.opened(session), authState: () => (restoring ? { status: 'checking' } : auth.state()) }
+  const code = codeOf(local, broadcast)
+  let service: ReturnType<HostContext['latex']> | undefined
+  const latex = () => service ??= import('./latex/service').then(({ LatexService }) => {
+    const compiler = new LatexService({
+      engine: code.engine,
+      root: join(dataDir(), 'latex'),
+      shipped: process.env.NEXUS_ELECTRON_LATEX!,
+      push: (state) => broadcast('latex.state', state),
+    })
+    process.once('SIGTERM', () => {
+      compiler.stopNow()
+      process.exit(0)
+    })
+    process.once('exit', () => compiler.stopNow())
+    return compiler
+  })
+  const context: HostContext = { auth, local, plans, remote, code, latex, cloudOff: () => cloud.off, cloudLooked: (looks) => cloud.looked(looks), sessionOpened: (session) => carry.opened(session), authState: () => (restoring ? { status: 'checking' } : auth.state()) }
 
   /** Ends the windows' core connections, by server. */
   const open: Record<CoreServerName, Set<(code: number | null) => void>> = { local: new Set(), cloud: new Set(), nexus: new Set() }

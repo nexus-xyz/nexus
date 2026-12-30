@@ -2,12 +2,14 @@ import type { AuthState, CloudOff } from '@shared/contract'
 import type { Auth } from './auth'
 import type { Documents } from './code/documents'
 import type { Engine } from './code/place'
+import type { LatexService } from './latex/service'
 import type { LocalService } from './local'
 import type { Plans } from './plans'
 import type { Remote } from './remote'
 
 /** What every host handler can reach. Built once in index.ts when main sends the config. */
 export interface HostContext {
+  latex(): Promise<LatexService>
   auth: Auth
   local: LocalService
   /** The person's plans on cloud machines. */

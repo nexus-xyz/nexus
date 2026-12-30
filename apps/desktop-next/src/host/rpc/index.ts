@@ -5,6 +5,7 @@ import { answerStart, startRequests } from '../startRequests'
 import { gatewayUrl } from '../settings'
 import { authHandlers } from './auth'
 import { codeHandlers } from './code'
+import { latexHandlers } from './latex'
 import { planHandlers } from './plans'
 import { projectHandlers } from './project'
 import { remoteHandlers } from './remote'
@@ -31,4 +32,4 @@ const hostHandlers: Handlers<keyof HostStateApi | keyof LocalApi> = {
 }
 
 /** What the host answers by itself. Gateway's REST calls are in src/shared/rest. */
-export const ownHandlers: Handlers<OwnMethod> = { ...hostHandlers, ...authHandlers, ...codeHandlers, ...planHandlers, ...projectHandlers, ...remoteHandlers, ...secretsHandlers }
+export const ownHandlers: Handlers<OwnMethod> = { ...hostHandlers, ...authHandlers, ...codeHandlers, ...latexHandlers, ...planHandlers, ...projectHandlers, ...remoteHandlers, ...secretsHandlers }
