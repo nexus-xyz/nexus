@@ -3,7 +3,7 @@ import { part } from '@/models/registry'
 import { ViewBar } from '@/ui'
 import type * as Ide from './Ide'
 
-export { ProjectChips } from './ProjectChips'
+export { OpenEditor, ProjectChips } from './ProjectChips'
 
 // The parts of the IDE that the window lays out. They load with the first IDE, not with the window.
 
