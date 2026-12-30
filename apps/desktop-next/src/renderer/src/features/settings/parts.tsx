@@ -24,12 +24,12 @@ export function Section({ title, hint, foot, action, anchor, children }: { title
     <section aria-label={title} data-anchor={anchor} className={cn('mb-5 rounded-md [&:has(>[data-card]>[data-said]):not(:has(>[data-card]>:not([data-said])))]:hidden', title && 'not-first:mt-8')}>
       {(title || action) && (
         // Without a title or a button there is only "Saved", which shows in the gap over the card.
-        <div className={cn('mb-2.5 flex gap-3', hint ? 'items-end' : 'min-h-5 items-center', !title && 'not-has-[button]:mb-0 not-has-[button]:h-0 not-has-[button]:min-h-0 not-has-[button]:items-end')}>
-          <div className="min-w-0 flex-1">
+        <div className={cn('mb-2.5 flex gap-3', title && 'flex-wrap gap-y-2', hint ? 'items-end' : 'min-h-5 items-center', !title && 'not-has-[button]:mb-0 not-has-[button]:h-0 not-has-[button]:min-h-0 not-has-[button]:items-end')}>
+          <div className={cn('flex-1', title ? 'min-w-40' : 'min-w-0')}>
             {title && <CardTitle>{title}</CardTitle>}
             {hint && <p className="mt-0.5 text-hint text-faint">{hint}</p>}
           </div>
-          {action}
+          {title && action ? <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">{action}</div> : action}
         </div>
       )}
       <div data-card className={cn(card, 'empty:hidden')}>
@@ -156,7 +156,7 @@ export function Row({ label, hint, lock, anchor, lead, icon, nested, open, away,
       <fieldset
         disabled={!!lock}
         className={cn(
-          'ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2 disabled:opacity-60 disabled:[&_:disabled]:opacity-100 [&_[role=combobox]]:h-7 [&_[role=combobox]]:rounded-sm [&_input:not([type=range])]:h-7 [&_input]:rounded-sm',
+          'ml-auto flex min-w-0 max-w-full shrink-0 flex-wrap items-center justify-end gap-2 disabled:opacity-60 disabled:[&_:disabled]:opacity-100 [&_[role=combobox]]:h-7 [&_[role=combobox]]:rounded-sm [&_input:not([type=range])]:h-7 [&_input]:rounded-sm',
           // A control of a row that opens stands over that button, and the rest of the row is still the button.
           open && 'pointer-events-none relative [&_button]:pointer-events-auto',
         )}
@@ -255,7 +255,7 @@ export function Options<V extends string>({ label, value, options, disabled, loc
 const DOTS = { good: 'bg-success', waiting: 'bg-waiting', bad: 'bg-failed', quiet: 'bg-icon' }
 /** How a thing is, in a row: a dot and a word. */
 export const Status = ({ tone = 'quiet', children }: { tone?: keyof typeof DOTS; children: ReactNode }) => (
-  <span className="flex items-center gap-1.5 text-xs whitespace-nowrap text-muted-foreground">
+  <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
     <span aria-hidden className={cn('size-[7px] shrink-0 rounded-full', DOTS[tone])} />
     {children}
   </span>
