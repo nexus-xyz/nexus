@@ -32,7 +32,7 @@ import { GETS_STARTED, STEP } from '@shared/nexus-agent/words'
 import { CitedAnswer, quotesPages } from '@/features/pdf'
 import { serviceNamed } from '@/lib/toolWords'
 import { CallPicture } from './CallLogo'
-import { CardRow, StepRow, UNDER } from './StepRow'
+import { CardRow, StepRow, SURFACE, UNDER } from './StepRow'
 import { startedOf } from '../subsessions'
 import { writtenPage } from '@/lib/writtenPage'
 import { Made } from './Made'
@@ -291,21 +291,18 @@ function Inbox({ row: { from, relation, text, state, session } }: { row: { from:
   const [open, setOpen] = useState(false)
   const who = relation === 'notice' ? `Nexus notice about ${from}` : `Message from ${from}`
   return (
-    <div>
-      <StepRow open={open} onPress={() => setOpen(!open)}>
-        <span className="shrink-0 text-foreground">{who}</span>
-        {!open && <span className="min-w-0 truncate">{text.split('\n')[0]}</span>}
-        {state && <span className="ml-auto shrink-0 text-xs text-faint">{INBOX[state] ?? state}</span>}
-      </StepRow>
-      <Collapse open={open} room="at-once">
-        <div className="flex flex-col items-start gap-1 py-1">
-          <div className="selectable text-sm whitespace-pre-wrap text-foreground">{text}</div>
-          {session && (
-            <button type="button" className="focus-ring rounded-sm text-xs text-muted-foreground hover:text-foreground" onClick={() => navigate('session', { session })}>
-              Open {from}
-            </button>
-          )}
-        </div>
+    <div className={cn('p-1', SURFACE)}>
+      <CardRow picture={<CallPicture of="sessions" />} open={open} onPress={() => setOpen(!open)} facts={state && <Swap of={state}>{INBOX[state] ?? state}</Swap>}>
+        <span className="max-w-full shrink-0 truncate text-foreground">{who}</span>
+        {!open && <span className="animate-fade min-w-0 truncate">{text.split('\n')[0]}</span>}
+      </CardRow>
+      <Collapse open={open} room="at-once" className={cn('flex flex-col items-start gap-1 pb-2', UNDER)}>
+        <div className="selectable text-sm whitespace-pre-wrap text-foreground">{text}</div>
+        {session && (
+          <button type="button" className="focus-ring rounded-sm text-xs text-muted-foreground hover:text-foreground" onClick={() => navigate('session', { session })}>
+            Open {from}
+          </button>
+        )}
       </Collapse>
     </div>
   )

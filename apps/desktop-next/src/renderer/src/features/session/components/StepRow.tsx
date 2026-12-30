@@ -15,6 +15,9 @@ export function StepRow({ open, onPress, children }: { open: boolean; onPress(ev
   )
 }
 
+/** The ground of what an agent did. */
+export const SURFACE = 'rounded-lg bg-well shadow-panel'
+
 /** What stands under a row of a card begins where its words do. */
 export const UNDER = 'pr-2.5 pl-[38px]'
 

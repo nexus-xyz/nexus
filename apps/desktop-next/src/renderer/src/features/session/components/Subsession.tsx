@@ -1,5 +1,5 @@
 import { type ReactNode, useMemo, useState } from 'react'
-import { Check, CircleStop, Cloud, GitBranch, X } from 'lucide-react'
+import { Cloud, GitBranch } from 'lucide-react'
 import type { SessionRow } from '@shared/nexus-kit/protocol/types'
 import type { ToolRow } from '@/models/registry'
 import { navigate } from '@/models/navigation'
@@ -12,14 +12,16 @@ import { call } from '@/services/platform'
 import { useTick } from '@/lib/useTick'
 import { agentName, modelName } from '@/lib/format'
 import { cn } from '@/lib/cn'
-import { AgentMark, Button, Chevron, Icon, Spinner } from '@/ui'
+import { AgentMark, AnimatedList, Button, Collapse, Grows, Icon, type Run, RunMark, Swap } from '@/ui'
 import { forPerson, isPlan, isSecret } from '../prompts'
 import { isQuestion } from '../questions'
 import { ACTION_WORDS, type Action, actionsOf, attemptActions, attemptState, branchLine, type CardState, changesOf, compareHeader, fanOutOf, live, mergeWords, promptsOf, startedOf, stateOf, timeOf, WORDS } from '../subsessions'
+import { CallPicture } from './CallLogo'
 import { stopCrew } from './CrewLine'
 import { callNow, LiveCall, liveCall } from './LiveCall'
 import { Requests } from './Permission'
 import { PlanBody } from './PlanBody'
+import { CardRow, SURFACE, UNDER } from './StepRow'
 
 const NO_ROWS: readonly Row[] = []
 
@@ -42,31 +44,21 @@ function Started({ session, child, prompt }: { session: string; child: string; p
 function Refused({ reason, task }: { reason: string; task?: string }) {
   const [open, setOpen] = useState(false)
   return (
-    <div className="rounded-md bg-card ring-1 ring-ring-panel">
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="focus-ring flex min-h-9 w-full items-center gap-2 rounded-md px-3 text-left text-sm">
-        <Icon icon={X} size={14} className="text-destructive" />
-        <span className="min-w-0 flex-1 truncate text-foreground">{task ?? 'Subsession'}</span>
-        <span className="text-xs text-destructive">Couldn&apos;t start</span>
-        <Chevron open={open} className="text-faint" />
-      </button>
-      {open && <p className="selectable px-3 pb-2 text-sm text-muted-foreground">{reason}</p>}
+    <div className={cn('p-1', SURFACE)}>
+      <CardRow picture={<CallPicture of="sessions" />} open={open} onPress={() => setOpen(!open)} facts={<span className="text-destructive">Couldn&apos;t start</span>} run="bad">
+        <span className="min-w-0 truncate text-foreground">{task ?? 'Subsession'}</span>
+      </CardRow>
+      <Collapse open={open} room="at-once" className={cn(UNDER, 'pb-2')}>
+        <p className="selectable text-sm text-muted-foreground">{reason}</p>
+      </Collapse>
     </div>
   )
 }
 
-const MARKS: Record<CardState, ReactNode> = {
-  running: <Spinner size={14} />,
-  needs: <span className="size-2 rounded-full bg-waiting" />,
-  completed: <Icon icon={Check} size={14} className="text-faint" />,
-  failed: <Icon icon={X} size={14} className="text-destructive" />,
-  stopped: <Icon icon={CircleStop} size={14} className="text-faint" />,
-}
+const RUNS: Record<CardState, Run> = { running: 'running', needs: 'waiting', completed: 'done', failed: 'bad', stopped: 'over' }
 
-/** A cloud child that starts or works shows where it runs in place of how it stands. */
-function Mark({ row, state }: { row: SessionRow | undefined; state: CardState }) {
-  const cloud = row?.where.kind === 'cloud' && (state === 'running' || state === 'completed')
-  return <span className="flex size-4 shrink-0 items-center justify-center">{cloud ? <Icon icon={Cloud} size={14} className={cn(state === 'running' ? 'text-working' : 'text-faint')} /> : MARKS[state]}</span>
-}
+/** Who works on it, by its mark. One that is not known yet is a session. */
+const Whose = ({ row }: { row: SessionRow | undefined }) => (row?.agent ? <span className="flex size-4 items-center justify-center"><AgentMark of={row.agent} size={15} /></span> : <CallPicture of="sessions" />)
 
 /** `more`: buttons beside its own, while it works. */
 export function SubsessionCard({ child, prompt, more }: { child: string; prompt?: string; more?: ReactNode }) {
@@ -80,39 +72,47 @@ export function SubsessionCard({ child, prompt, more }: { child: string; prompt?
   const branch = branchLine(row, !live(state))
   const starting = state === 'running' && (!row || row.state === 'starting') && row?.where.kind === 'cloud'
   return (
-    <article aria-label={`Subsession: ${title}`} className="rounded-md bg-card ring-1 ring-ring-panel">
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="focus-ring flex min-h-9 w-full items-center gap-2 rounded-md px-3 text-left text-sm">
-        <Mark row={row} state={state} />
-        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 py-1.5">
-          <span className="min-w-28 flex-1 truncate text-foreground">{title}</span>
-          {row?.agent && <Who row={row} className="text-xs text-faint" />}
-          {starting && <span className="shimmer shrink-0 text-xs">Starting in the cloud</span>}
-          {WORDS[state] && <span className={cn('shrink-0 text-xs', state === 'needs' ? 'text-waiting' : state === 'failed' ? 'text-destructive' : 'text-faint')}>{WORDS[state]}</span>}
-          {time && <span className="shrink-0 text-xs text-faint tabular-nums">{time}</span>}
-        </span>
-        <Chevron open={open} className="text-faint" />
-      </button>
-      <div className="flex flex-col gap-1.5 px-3 pb-2 empty:hidden">
+    <article aria-label={`Subsession: ${title}`} className={cn('@container p-1', SURFACE)}>
+      <CardRow
+        picture={<Whose row={row} />}
+        open={open}
+        onPress={() => setOpen(!open)}
+        run={RUNS[state]}
+        facts={
+          <span className="flex items-center gap-2">
+            {row?.agent && <Who row={row} className="@max-[480px]:hidden" />}
+            <Swap of={starting ? 'starting' : state} className={cn(state === 'needs' ? 'text-foreground' : state === 'failed' && 'text-destructive')}>
+              {starting ? <span className="shimmer">Starting in the cloud</span> : WORDS[state]}
+            </Swap>
+            {time && <span>{time}</span>}
+          </span>
+        }
+      >
+        <span className="min-w-0 truncate text-foreground">{title}</span>
+      </CardRow>
+      <Grows of={`${state} ${!!(branch || changes)}`} className={cn('flex flex-col gap-1.5 pb-1.5', UNDER)}>
         {live(state) && row && <Now child={child} state={state} agent={row.agent} />}
         {(branch || changes) && (
-          <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <p className="animate-fade flex items-center gap-1.5 text-xs text-muted-foreground">
             <Icon icon={GitBranch} size={12} />
             {branch && <span className="min-w-0 truncate font-hint">{branch}</span>}
             <Stat row={row} />
           </p>
         )}
-        {open && live(state) && <Running child={child} prompt={prompt} />}
+        <Collapse open={open && live(state)} room="at-once">
+          <Running child={child} prompt={prompt} />
+        </Collapse>
         <Actions child={child} state={state} more={live(state) && more} />
-      </div>
+      </Grows>
     </article>
   )
 }
 
-/** Who works on it: the agent's mark and the model, as people call it. */
+/** The model that works on it, as people call it, and whether that is in the cloud. */
 function Who({ row, className }: { row: SessionRow; className?: string }) {
   return (
     <span title={[agentName(row.agent), row.model].filter(Boolean).join(' · ')} className={cn('flex min-w-0 shrink-0 items-center gap-1.5', className)}>
-      <AgentMark of={row.agent} size={12} />
+      {row.where.kind === 'cloud' && <Icon icon={Cloud} size={13} className="shrink-0" />}
       <span className="truncate">{row.model ? modelName(row.model) : agentName(row.agent)}</span>
     </span>
   )
@@ -159,7 +159,7 @@ function Running({ child, prompt }: { child: string; prompt?: string }) {
   const plan = rows.findLast((one) => one.kind === 'tool' && one.name === 'TodoWrite')
   const line = said?.kind === 'text' ? said.text.split('\n').findLast((one) => one.trim())?.replace(/^[#\-*\s]+/, '') : undefined
   return (
-    <div className="animate-fade flex flex-col gap-1.5">
+    <div className="flex flex-col gap-1.5">
       {prompt && (
         <div className="rounded-sm bg-well px-3 py-2 text-sm text-muted-foreground">
           <p className={cn('selectable whitespace-pre-wrap', !whole && 'line-clamp-2')}>{prompt}</p>
@@ -239,8 +239,8 @@ function Compare({ attempts }: { attempts: readonly SessionRow[] }) {
   useTick(1000)
   const stoppable = attempts.filter((row) => !row.archived && live(stateOf(row))).map((row) => row.id)
   return (
-    <section aria-label="Attempts" className="rounded-md bg-card ring-1 ring-ring-panel">
-      <header className="flex min-h-9 items-center gap-2 px-3 text-sm">
+    <section aria-label="Attempts" className={SURFACE}>
+      <header className="flex min-h-11 items-center gap-2 pr-2 pl-3.5 text-sm">
         <span className="min-w-0 flex-1 py-1.5 font-medium text-pretty text-foreground [overflow-wrap:anywhere]">{compareHeader(attempts)}</span>
         {stoppable.length > 0 && (
           <Button size="sm" variant="ghost" onClick={() => stopCrew(stoppable)}>
@@ -248,17 +248,17 @@ function Compare({ attempts }: { attempts: readonly SessionRow[] }) {
           </Button>
         )}
       </header>
-      <ul>
+      <AnimatedList as="ul" className="border-t border-ring-panel p-1">
         {attempts.map((row) => {
           const state = attemptState(row)
           const word = state === 'running' ? timeOf(row, state, now()) : state === 'discarded' ? 'Discarded' : WORDS[state === 'completed' ? 'running' : state] // a finished one says nothing: its numbers do
           return (
-            <li key={row.id} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 border-t border-border px-3 py-1.5 text-sm">
-              <Mark row={row} state={state === 'discarded' ? 'stopped' : state} />
+            <li key={row.id} className="flex min-h-9 flex-wrap items-center gap-x-2.5 gap-y-0.5 px-2.5 py-1 text-sm">
+              <Whose row={row} />
               <span className="flex min-w-28 flex-1">
                 <Who row={row} className="shrink! text-foreground" />
               </span>
-              <span className={cn('text-xs', state === 'failed' ? 'text-destructive' : state === 'needs' ? 'text-waiting' : 'text-faint')}>{word}</span>
+              <span className={cn('text-xs', state === 'failed' ? 'text-destructive' : state === 'needs' ? 'text-foreground' : 'text-faint')}>{word}</span>
               <Stat row={row} />
               <span className="ml-auto flex shrink-0 gap-2 empty:hidden">
                 {attemptActions(row).map((action) => (
@@ -267,10 +267,11 @@ function Compare({ attempts }: { attempts: readonly SessionRow[] }) {
                   </Button>
                 ))}
               </span>
+              <RunMark run={RUNS[state === 'discarded' ? 'stopped' : state]} />
             </li>
           )
         })}
-      </ul>
+      </AnimatedList>
     </section>
   )
 }

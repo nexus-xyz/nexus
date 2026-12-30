@@ -9,7 +9,7 @@ import { Stored } from '../stored'
 import { AgentStatus } from './AgentStatus'
 import { CallPicture } from './CallLogo'
 import { CardRow } from './StepRow'
-import { SURFACE } from './StepsCard'
+import { SURFACE } from './StepRow'
 import { ToolCall } from './ToolCall'
 
 const SHOWN = 4

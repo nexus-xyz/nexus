@@ -1,7 +1,7 @@
-import { Check, Circle } from 'lucide-react'
+import { Circle } from 'lucide-react'
 import type { ToolRow } from '@/models/registry'
 import { cn } from '@/lib/cn'
-import { Icon, StatusMark } from '@/ui'
+import { Icon, RunMark } from '@/ui'
 import { Markdown } from '@/ui/Markdown'
 
 interface Todo {
@@ -17,9 +17,9 @@ export function PlanBody({ row: { input } }: { row: ToolRow }) {
   return (
     <ul className="flex flex-col gap-1 text-sm">
       {todos.map(({ content, status }, at) => (
-        <li key={at} className={cn('flex gap-2', status === 'in_progress' ? 'text-foreground' : 'text-muted-foreground')}>
+        <li key={at} className={cn('transition-state flex gap-2', status === 'in_progress' ? 'text-foreground' : 'text-muted-foreground')}>
           <span aria-hidden className="flex h-5 w-3.5 shrink-0 items-center justify-center">
-            {status === 'in_progress' ? <StatusMark mark="running" /> : <Icon icon={status === 'completed' ? Check : Circle} size={status === 'completed' ? 14 : 10} className={status === 'completed' ? 'text-success' : 'text-icon'} />}
+            {status === 'completed' || status === 'in_progress' ? <RunMark run={status === 'completed' ? 'done' : 'running'} /> : <Icon icon={Circle} size={10} className="text-icon" />}
           </span>
           <span className="sr-only">{status === 'completed' ? 'Done:' : status === 'in_progress' ? 'Now:' : 'To do:'}</span>
           <span className="min-w-0 [overflow-wrap:anywhere]">{content}</span>
