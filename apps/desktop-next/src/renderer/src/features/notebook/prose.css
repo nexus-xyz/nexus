@@ -21,3 +21,8 @@
 [data-notebook-code] [role="listitem"]:has(> [data-prose] > .prose:last-child > * > [data-streamdown^="heading"]:last-child) {
   padding-bottom: 0;
 }
+
+/* A notebook shows every row of a table: only its sides scroll. Streamdown sets the height on the element. */
+[data-notebook-code] [data-streamdown="table-wrapper"] > div:last-child {
+  max-height: none !important;
+}
