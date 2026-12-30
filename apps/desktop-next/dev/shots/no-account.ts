@@ -36,6 +36,7 @@ export default {
       await cloud(page)
       await page.getByRole('button', { name: 'Sign up' }).click()
       await page.getByText('Finish in your browser').waitFor()
+      if (!(await card(page, /use cloud/).evaluate((el) => el.contains(document.activeElement)))) throw new Error('Keep focus in the sign-in card')
     },
   },
   // The same words go on after the sign-in, and the app is open all the while.
@@ -52,7 +53,19 @@ export default {
       await page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('[data-view]:not([inert]) textarea')?.value === 'Make the footer smaller')
     },
   },
-  'sign-in': { ...none, run: async (page) => (await model(page).waitFor(), await page.getByRole('button', { name: 'Sign in', exact: true }).click(), await card(page, /without an account/).waitFor()) },
+  'sign-in': {
+    ...none,
+    run: async (page) => {
+      await model(page).waitFor()
+      const sidebar = page.getByRole('button', { name: 'Show sidebar' })
+      if (await sidebar.isVisible()) await sidebar.click()
+      await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+      const buttons = card(page, /without an account/).getByRole('button')
+      if ((await buttons.first().innerText()) !== 'Sign in') throw new Error('Sign in comes before Not now')
+      await buttons.first().press('Tab')
+      if (!(await buttons.last().evaluate((el) => el === document.activeElement))) throw new Error('Tab goes to Not now')
+    },
+  },
   models: {
     ...none,
     run: async (page) => {
@@ -68,7 +81,14 @@ export default {
   session: { ...none, path: '/session/cs_login', run: (page) => page.getByText('All 48 tests pass').waitFor() },
   settings: { ...none, path: '/settings?section=appearance', run: (page) => page.getByRole('heading', { name: 'Appearance' }).first().waitFor() },
   agents: { world: 'no-account-new', search: '&none', alone: true, path: '/settings?section=agents', run: (page) => page.getByRole('button', { name: 'Connect Claude' }).waitFor() },
-  account: { ...none, path: '/settings?section=account', run: (page) => card(page, /without an account/).waitFor() },
+  account: {
+    ...none,
+    path: '/settings?section=account',
+    run: async (page) => {
+      await card(page, /without an account/).waitFor()
+      if (await page.getByText('Public profile', { exact: true }).count()) throw new Error('Only list the profile after sign-in')
+    },
+  },
   locked: {
     ...none,
     path: '/settings?section=instructions',

@@ -34,6 +34,11 @@ export function NeedsAccount({ what, onClose, onSignedIn, look = 'card', classNa
   // They came here by a press in a menu, which is gone: Return and Escape are for this card now.
   const card = useRef<HTMLElement>(null)
   useEffect(() => {
+    const here = card.current
+    if (!here || step.kind === 'offer') return
+    if (document.activeElement === document.body || here.contains(document.activeElement)) here.focus()
+  }, [step.kind])
+  useEffect(() => {
     if (look !== 'line') return
     // The menu gives the focus back to its button as it goes.
     let frame = requestAnimationFrame(function take() {
@@ -53,8 +58,9 @@ export function NeedsAccount({ what, onClose, onSignedIn, look = 'card', classNa
   return (
     <section
       ref={card}
+      tabIndex={-1}
       aria-label={title}
-      className={cn('flex text-sm', line ? 'flex-wrap items-center justify-end gap-x-3 gap-y-2 py-2.5 pr-2.5 pl-3' : 'flex-col gap-3 p-4', look !== 'plain' && 'animate-arrive rounded-lg bg-card ring-1 ring-ring-panel', className)}
+      className={cn('flex text-sm outline-none', line ? 'flex-wrap items-center justify-end gap-x-3 gap-y-2 py-2.5 pr-2.5 pl-3' : 'flex-col gap-3 p-4', look !== 'plain' && 'animate-arrive rounded-lg bg-card ring-1 ring-ring-panel', className)}
       onKeyDown={(event) => {
         if (event.key !== 'Escape' || !(onClose || step.kind !== 'offer')) return
         event.preventDefault()
@@ -91,13 +97,14 @@ export function NeedsAccount({ what, onClose, onSignedIn, look = 'card', classNa
               </p>
             )}
           </div>
-          <div className={cn('flex shrink-0 items-center gap-1.5', !line && 'flex-row-reverse justify-end')}>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {!line && signUp}
             {onClose && (
               <Button variant="ghost" size={line ? 'sm' : undefined} onClick={onClose}>
                 Not now
               </Button>
             )}
-            {signUp}
+            {line && signUp}
           </div>
         </>
       )}
