@@ -22,7 +22,32 @@ const reported = async (page: Page) => {
 /** The Inbox's notice leads here. */
 const FROM_INBOX = { world: 'external-shares', path: '/settings?section=external-shares&row=art_10' }
 
+const add = (keys: boolean) => yours(async (page) => {
+  await share(page)
+  const dialog = box(page, 'Spend dashboard')
+  const field = dialog.getByLabel('Add people, teams or emails')
+  await field.fill('ana')
+  const suggestion = dialog.getByRole('button', { name: /Ana Lima/ }).first()
+  if (keys) await suggestion.press('Enter')
+  else await suggestion.click()
+  await dialog.getByRole('list', { name: 'People with access' }).getByText('Ana Lima').waitFor()
+  await dialog.locator('[aria-busy="false"]').first().waitFor()
+  if (!(await field.evaluate((el) => el === document.activeElement))) throw new Error('Return to the field after choosing a person')
+})
+
 export default {
+  'add-person': add(false),
+  'add-keys': add(true),
+  message: yours(async (page) => {
+    const message = 'I prepare the weekly report for our planning meeting. I need the totals and the list of projects from last quarter.'
+    await page.route('**/v1/artifacts/art_4/access', (route) => route.fulfill({ json: { people: [
+      { email: 'kim@partner.example', status: 'granted', opens: 4 },
+      { email: 'jo@partner.example', status: 'requested', message },
+    ] } }))
+    await share(page)
+    const words = box(page, 'Spend dashboard').getByText(message)
+    if (await words.evaluate((el) => el.scrollWidth > el.clientWidth)) throw new Error('Show the full request')
+  }),
   list: list(),
   'list-narrow': list(undefined, NARROW),
   picked: list(async (page) => {
@@ -72,6 +97,8 @@ export default {
     await box(page, 'Spend dashboard').getByRole('button', { name: 'Viewer: what lee@partner.example can do' }).click()
     await page.getByRole('menuitem', { name: 'Remove access' }).click()
     await box(page, 'Spend dashboard').getByText('lee@partner.example').waitFor({ state: 'detached' })
+    const expiry = box(page, 'Spend dashboard').getByRole('combobox', { name: 'Link expires' })
+    if (/\d+\/\d+\//.test(await expiry.innerText())) throw new Error('Name the month of the expiry date')
     const wrote = asked.filter((one) => /artifacts|pages/.test(one))
     if (wrote.join() !== 'POST /v1/artifacts/art_4/access') throw new Error(`It sent ${wrote.join()}`)
   }),

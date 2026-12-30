@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Building2, ChevronDown, Globe, Lock, Users } from 'lucide-react'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useLayoutEffect, useRef, useState } from 'react'
+import { cn } from '@/lib/cn'
 import { PersonAvatar } from '@/features/faces'
 import { useWeb, Waiting } from '@/features/settings'
 import { readerLine, usedFor } from '@/features/share'
@@ -56,6 +57,13 @@ function People({ page: { id, version }, sharing }: { page: Exported; sharing: S
   const ends = expiries(sharing)
   const { general, members, pin } = access
   const busy = !!next
+  const input = useRef<HTMLInputElement>(null)
+  const last = useRef<HTMLElement>(null)
+  // A save temporarily disables menu triggers and switches. Restore focus only if it went nowhere.
+  useLayoutEffect(() => {
+    const el = last.current
+    if (!busy && el?.isConnected && (document.activeElement === document.body || document.activeElement === el.closest('[role="dialog"]'))) el.focus()
+  }, [busy])
   const link = linkOf(shares)
   const outside = shares.filter(({ audience }) => audience === 'external')
   const known = (email: string) => outside.flatMap(({ readers }) => readers?.people ?? []).find((one) => one.email === email && one.status === 'granted')
@@ -90,6 +98,7 @@ function People({ page: { id, version }, sharing }: { page: Exported; sharing: S
     setNext(undefined)
   }
   const add = (kind: MemberKind, who: string) => {
+    input.current?.focus()
     if (kind === 'external' && sharing.blocked.external) return setProblem(sharing.blocked.external)
     setTyped('')
     if (who.toLowerCase() === me.email.toLowerCase() || members.some((one) => one.kind === kind && one.id === who)) return
@@ -116,21 +125,28 @@ function People({ page: { id, version }, sharing }: { page: Exported; sharing: S
   const nameOf = ({ kind, id: who }: Member) => (kind === 'teams' ? sharing.teams : sharing.people).find((one) => one.id === who)?.label ?? who
 
   return (
-    <div className="flex flex-col gap-1" aria-busy={busy}>
+    <div
+      className="flex flex-col gap-1"
+      aria-busy={busy}
+      onFocus={(e) => {
+        if (e.currentTarget.contains(e.target)) last.current = e.target
+      }}
+    >
       <Input
+        ref={input}
         aria-label="Add people, teams or emails"
         placeholder={org ? 'Add people, teams or emails' : 'Add people by email'}
         value={typed}
-        disabled={busy}
+        readOnly={busy}
         onChange={(e) => (setTyped(e.target.value), setProblem(''))}
         onKeyDown={(e) => {
-          if (e.key !== 'Enter' || e.nativeEvent.isComposing || !typed.trim()) return
+          if (busy || e.key !== 'Enter' || e.nativeEvent.isComposing || !typed.trim()) return
           e.preventDefault()
           addTyped()
         }}
       />
       {suggest(typed, sharing, access).map(({ kind, id: who, label }) => (
-        <button key={`${kind}:${who}`} type="button" className="transition-state -mx-2 rounded-control px-2 text-left hover:bg-hover active:bg-pressed" onClick={() => add(kind, who)}>
+        <button key={`${kind}:${who}`} disabled={busy} type="button" className="transition-state -mx-2 rounded-control px-2 text-left hover:bg-hover active:bg-pressed" onClick={() => add(kind, who)}>
           <Person team={kind === 'teams'} name={label} detail={kind === 'teams' ? 'Team' : who} email={kind === 'teams' ? undefined : who} />
         </button>
       ))}
@@ -140,7 +156,7 @@ function People({ page: { id, version }, sharing }: { page: Exported; sharing: S
           <ul aria-label="Requests" className="flex flex-col">
             {asking.map(({ share, reader }) => (
               <li key={reader.email}>
-                <Person name={reader.email} detail={reader.message ? `“${reader.message}”` : readerLine(reader)} email={reader.email}>
+                <Person wrap name={reader.email} detail={reader.message ? `“${reader.message}”` : readerLine(reader)} email={reader.email}>
                   <Button size="sm" aria-label={`Approve ${reader.email}`} disabled={busy} onClick={() => void answer(share, reader.email, 'grant')}>
                     Approve
                   </Button>
@@ -239,12 +255,12 @@ const Round = ({ icon }: { icon: typeof Users }) => (
   </span>
 )
 
-const Person = ({ name, detail, email, team, children }: { name: string; detail: string; email?: string; team?: boolean; children?: ReactNode }) => (
+const Person = ({ name, detail, email, team, wrap, children }: { name: string; detail: string; wrap?: boolean; email?: string; team?: boolean; children?: ReactNode }) => (
   <span className="flex min-h-12 items-center gap-2.5">
     {team ? <Round icon={Users} /> : <PersonAvatar person={email} name={name} size={32} />}
     <span className="flex min-w-0 flex-1 flex-col">
-      <span className="truncate text-sm text-foreground">{name}</span>
-      {detail && <span className="truncate text-xs text-muted-foreground">{detail}</span>}
+      <span className={cn('text-sm text-foreground', wrap ? 'break-words' : 'truncate')}>{name}</span>
+      {detail && <span className={cn('text-xs text-muted-foreground', wrap ? 'break-words' : 'truncate')}>{detail}</span>}
     </span>
     {children}
   </span>

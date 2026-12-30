@@ -1,3 +1,4 @@
+import { dayOf } from '@/lib/format'
 import type { Audience, PageShare, PeopleChange, ShareBody, Sharing } from '@shared/rest/pages'
 
 // Who can open a page, from its links. Each link has one audience and one role. General
@@ -96,7 +97,7 @@ export function expiries({ expiry: { maxDays, required }, shares }: Pick<Sharing
   const now = publicLink(shares)
   const never = !required && !maxDays
   return [
-    ...(now?.expiresAt ? [{ value: 'current', label: `On ${new Date(now.expiresAt).toLocaleDateString()}` }] : now && !never && !required ? [{ value: 'current', label: 'Never' }] : []),
+    ...(now?.expiresAt ? [{ value: 'current', label: `On ${dayOf(now.expiresAt)}` }] : now && !never && !required ? [{ value: 'current', label: 'Never' }] : []),
     ...(never ? [{ value: 'never', label: 'Never' }] : []),
     ...days.map((d) => ({ value: `${d}d`, label: d === 1 ? 'In 1 day' : `In ${d} days` })),
   ]
