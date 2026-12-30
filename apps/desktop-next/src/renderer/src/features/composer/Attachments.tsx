@@ -1,11 +1,19 @@
 import { FileText, X } from 'lucide-react'
+import { splitRefs } from '@/lib/artifactRefs'
 import { cn } from '@/lib/cn'
+import { readDraft } from '@/models/drafts'
 import { Icon, IconButton, Spinner } from '@/ui'
 import { type Attachment, cloudRefusal, removeFile, sizeText } from './files'
 
 /** The files of the message, over its text. `cloud`: it goes to a cloud session, which does not take every file. */
 export function Chips({ draft, files: given, cloud }: { draft: string; files: readonly Attachment[]; cloud?: boolean }) {
-  const files = given.map((one) => ({ ...one, no: cloud ? cloudRefusal(one) : undefined }))
+  const { refs } = splitRefs(readDraft(draft))
+  const files = given.map((one) => ({
+    ...one,
+    // The upload keeps its id so removing a reference still finds its source.
+    name: one.name.replace(/ \(([^()]+)\)(?=\.(?:md|txt)$)/, (suffix, id: string) => refs.some((ref) => ref.id === id) ? ' (source)' : suffix),
+    no: cloud ? cloudRefusal(one) : undefined,
+  }))
   return (
     <ul aria-label="Attached files" className="scroll-y flex max-h-[min(124px,20vh)] flex-wrap gap-1.5 px-3 pt-3">
       {files.map((one) => (
