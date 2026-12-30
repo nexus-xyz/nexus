@@ -710,11 +710,18 @@ async fn billing_is_live_and_independent_of_turns_and_falls_back_when_unavailabl
     until_stopped(&s.workbench, &thread.id).await;
     assert!(!read_billing(&probe).await.source.is_live());
     assert_eq!(
+        billing_requests(&s),
+        count,
+        "the missing method is remembered for that executable"
+    );
+    // On Windows the probe starts the executable once more to read its version, as a launcher can stay in place while
+    // the Grok behind it changes; it asks for no bill.
+    assert_eq!(
         std::fs::read_to_string(s.host.memory.join("args"))
             .expect("read the recorded Grok launches")
             .lines()
             .count(),
-        2,
+        if cfg!(windows) { 3 } else { 2 },
         "the missing method is remembered for that executable"
     );
 
@@ -729,6 +736,10 @@ async fn billing_is_live_and_independent_of_turns_and_falls_back_when_unavailabl
     #[cfg(not(unix))]
     std::fs::copy(&probe.program, &program).expect("copy the fake Grok to a new path");
     probe.program = program;
+    if cfg!(windows) {
+        // The version check above was this five-minute window's probe.
+        advance_billing_time(300).await;
+    }
     let live = read_billing(&probe).await;
     assert_eq!(
         live.limits.first().map(|limit| limit.used_percent),

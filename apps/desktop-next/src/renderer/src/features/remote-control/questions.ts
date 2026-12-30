@@ -11,8 +11,8 @@ export type Question =
 
 /** What the person agrees to by turning it on: said next to the switch, and in the dialog of a phone that asks. */
 export const STORED = 'Nexus servers keep your sessions while it is on, encrypted at rest and in transit.'
-export const CONTROL_BODY = 'It can start sessions here, send messages, answer approvals and stop turns. Allow it only if you just signed in on it. You can remove it in Settings › This computer › Remote control.'
-export const TURN_ON_BODY = 'Turn on Remote control to start and control sessions on this computer from your phone. You can turn it off in Settings › This computer › Remote control.'
+export const CONTROL_BODY = 'It can start sessions here, send messages, answer approvals and stop turns. Allow it only if you just signed in on it. You can remove it in Settings › Remote control.'
+export const TURN_ON_BODY = 'Turn on Remote control to start and control sessions on this computer from your phone. You can turn it off in Settings › Remote control.'
 
 /** "just now", "2 min ago", "3 h ago": as the engine says it (session_sync/control.rs `ago`). */
 export function ago(at: number, now = Date.now()): string {

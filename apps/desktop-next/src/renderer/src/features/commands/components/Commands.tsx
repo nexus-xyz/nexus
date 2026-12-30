@@ -1,10 +1,11 @@
 import { useQuery } from '@tanstack/react-query'
 import { type KeyboardEvent, useRef, useState } from 'react'
 import { MoreHorizontal, Plus, ScrollText, Square, Trash2, X } from 'lucide-react'
+import { showHidden } from '@shared/links'
 import type { Terminal, TerminalChange } from '@shared/nexus-kit/protocol/types'
 import { TerminalScreen } from '@/features/terminal'
 import { failed, notify } from '@/models/notices'
-import { type CommandTab, commandsIn, statusOf } from '@/models/workbench/commands'
+import { type CommandTab, commandsIn, statusOf, useEdits } from '@/models/workbench/commands'
 import { useNavigation } from '@/models/navigation'
 import { openTool } from '@/models/pane'
 import { sessionOf } from '@/models/sessions'
@@ -204,6 +205,8 @@ function Command({ session, command, open, place, onToggle }: { session: string;
   const status = statusOf(command)
   const running = command.state === 'running'
   const waits = command.state === 'awaitingUser'
+  const edit = useEdits((s) => (waits ? s[command.id] : undefined))
+  const title = showHidden(edit ?? (command.title || command.command || ''))
   const change = (next: TerminalChange) => changeTerminal(session, command.id, next).catch(failed("That didn't work"))
   const remove = async () => {
     try {
@@ -262,8 +265,8 @@ function Command({ session, command, open, place, onToggle }: { session: string;
             className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
           >
             <Chevron open={open} className="text-faint" />
-            <span className={cn('min-w-0 flex-1 truncate text-sm', !command.title && 'font-mono')} title={command.command ?? command.title}>
-              {command.title || command.command}
+            <span className={cn('min-w-0 flex-1 truncate text-sm', !command.title && 'font-mono')} title={showHidden(edit ?? command.command ?? command.title ?? '')}>
+              {title}
             </span>
           </button>
         )}
@@ -274,7 +277,7 @@ function Command({ session, command, open, place, onToggle }: { session: string;
         {running && !command.record && <IconButton size="sm" icon={Square} label="Stop" disabled={!!command.stopping} onClick={() => void change({ kind: 'stop' })} />}
         <Menu>
           <MenuTrigger asChild>
-            <IconButton size="sm" icon={MoreHorizontal} label={`More for ${command.title || command.command}`} tooltip={false} />
+            <IconButton size="sm" icon={MoreHorizontal} label={`More for ${title}`} tooltip={false} />
           </MenuTrigger>
           <MenuContent align="end">
             {running && !command.record && <MenuItem onSelect={() => void change({ kind: 'background', on: !command.background })}>{command.background ? 'Move to Active' : 'Move to Background'}</MenuItem>}
@@ -293,9 +296,9 @@ function Command({ session, command, open, place, onToggle }: { session: string;
       </div>
       {open && (
         <div className="flex flex-col gap-2 px-3 pb-2">
-          {command.reason && <p className="text-xs text-muted-foreground">{command.reason}</p>}
-          {waits ? <RequestText command={command} /> : <pre className="selectable max-h-24 overflow-auto rounded-md bg-well px-2 py-1.5 font-mono text-xs whitespace-pre-wrap">{command.command}</pre>}
-          {command.folder && <p className="truncate text-xs text-muted-foreground">in {command.folder}</p>}
+          {command.reason && <p className="text-xs text-muted-foreground">{showHidden(command.reason)}</p>}
+          {waits ? <RequestText command={command} /> : <pre className="selectable max-h-24 overflow-auto rounded-md bg-well px-2 py-1.5 font-mono text-xs wrap-anywhere whitespace-pre-wrap">{showHidden(command.command ?? '')}</pre>}
+          {command.folder && <p className="truncate text-xs text-muted-foreground">in {showHidden(command.folder)}</p>}
           {notes(command).map((note) => (
             <p key={note} className="text-xs text-muted-foreground">
               {note}

@@ -7,6 +7,10 @@ import type { StashProps } from './Stash'
 /** The drafts the person parked with Mod+S. Click or Enter brings one back, Delete removes it. */
 export function StashList({ drafts, draft, open, onOpenChange }: StashProps & { drafts: readonly Stashed[] }) {
   const button = useRef<HTMLButtonElement>(null)
+  const remove = (id: string) => {
+    if (drafts.length === 1) onOpenChange(false)
+    dropStashed(id)
+  }
   // In line with its button, and clear of the whole message box: Send and the microphone stay in reach.
   const place = useRef({
     getBoundingClientRect() {
@@ -41,12 +45,12 @@ export function StashList({ drafts, draft, open, onOpenChange }: StashProps & { 
                 type="button"
                 data-row
                 onClick={() => (restoreStashed(draft, id), onOpenChange(false))}
-                onKeyDown={(e) => (e.key === 'Delete' || e.key === 'Backspace') && dropStashed(id)}
+                onKeyDown={(e) => (e.key === 'Delete' || e.key === 'Backspace') && remove(id)}
                 className="min-w-0 flex-1 fade-end px-2 py-1.5 text-left outline-none"
               >
                 {text.trim().split('\n')[0]}
               </button>
-              <IconButton icon={X} label="Delete draft" size="sm" onClick={() => dropStashed(id)} />
+              <IconButton icon={X} label="Delete draft" size="sm" onClick={() => remove(id)} />
             </li>
           ))}
         </ul>

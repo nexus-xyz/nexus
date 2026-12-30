@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { SquareTerminal, X } from 'lucide-react'
+import { showHidden } from '@shared/links'
 import type { Terminal } from '@shared/nexus-kit/protocol/types'
 import { notify } from '@/models/notices'
 import { openTool } from '@/models/pane'
-import { declineCommand, lineOfCommand, runCommand, statusOf, useEdits } from '@/models/workbench/commands'
+import { declineCommand, lineOfCommand, runCommand, statusOf, useEdits, useSending } from '@/models/workbench/commands'
 import { cn } from '@/lib/cn'
 import { Badge, Button, Chevron, Icon, IconButton, RunDown } from '@/ui'
 import { useAim } from '@/ui/aim'
-import { RequestActions, RequestText } from './Request'
+import { Decline, RequestActions, RequestText } from './Request'
 
 /** How long a finished command stays. */
 const SHOW = 5000
@@ -42,7 +43,7 @@ function Finished({ session, command, onDone }: { session: string; command: Term
     }
   }, [held])
   const status = statusOf(command)
-  const name = command.title || lineOfCommand(command.command ?? '').line
+  const name = showHidden(command.title || lineOfCommand(command.command ?? '').line)
   return (
     <div
       role="status"
@@ -69,12 +70,17 @@ function Waiting({ session, waiting }: { session: string; waiting: readonly Term
   const [busy, setBusy] = useState(false)
   const [folded, setFolded] = useState(false)
   const edits = useEdits()
+  const sending = useSending()
+  const pending = waiting.some((one) => sending[one.id])
   // "Run all" only when everything it would run is on screen.
-  const seen = waiting.every((one) => opened[one.id] || (lineOfCommand(one.command ?? '').whole && edits[one.id] === undefined))
+  const seen = waiting.every((one) => {
+    const edit = edits[one.id]
+    return edit === undefined ? opened[one.id] || lineOfCommand(one.command ?? '').whole : opened[one.id] && !!edit.trim()
+  })
   // A row can move when its neighbours change, even when its own command stays the same.
   const place = JSON.stringify([folded, busy, waiting.map((one) => [one.id, one.command, edits[one.id], opened[one.id]])])
   const grouped = waiting.length > 1
-  const aim = useAim(place, seen && !folded && !busy)
+  const aim = useAim(place, seen && !folded && !busy && !pending)
   const all = async (answer: typeof runCommand) => {
     setBusy(true)
     // The list the person saw: what comes meanwhile is not answered.
@@ -98,11 +104,11 @@ function Waiting({ session, waiting }: { session: string; waiting: readonly Term
           !folded &&
           grouped && (
             <>
-              <Button size="sm" variant="ghost" onClick={() => void all(declineCommand)}>
+              <Button size="sm" variant="ghost" disabled={pending} onClick={() => void all(declineCommand)}>
                 Decline all
               </Button>
               {seen && (
-                <Button size="sm" variant="primary" {...aim(() => void all(runCommand))}>
+                <Button size="sm" variant="primary" disabled={pending} {...aim(() => void all(runCommand))}>
                   Run all
                 </Button>
               )}
@@ -113,18 +119,23 @@ function Waiting({ session, waiting }: { session: string; waiting: readonly Term
       </header>
       <ul hidden={folded} className="scroll-y max-h-64 overflow-y-auto border-t border-border">
         {waiting.map((one) => {
-          const { line, more, whole } = lineOfCommand(one.command ?? '')
+          const edit = edits[one.id]
+          const raw = edit ?? one.command ?? ''
+          const { line, more, whole } = lineOfCommand(raw)
           const open = !!opened[one.id]
-          const label = one.title && one.title !== one.command ? one.title : undefined
+          const label = edit === undefined && one.title && one.title !== one.command ? one.title : undefined
           // What is not all on the row is opened before it runs.
-          const onRow = whole && edits[one.id] === undefined
+          const onRow = whole && edit === undefined
           return (
             <li key={one.id} className="border-b border-border px-1.5 py-1 last:border-0">
               <div className="flex flex-wrap items-center gap-2">
                 <button type="button" aria-expanded={open} onClick={() => setOpened({ ...opened, [one.id]: !open })} className="flex min-w-40 flex-1 items-center gap-1.5 rounded-sm px-1.5 py-1 text-left hover:bg-hover">
                   <Chevron open={open} className="shrink-0 text-faint" />
-                  {label && <span className="max-w-[45%] shrink-0 truncate text-sm font-medium">{label}</span>}
-                  <span className={cn('min-w-0 flex-1 font-mono text-xs', open || !onRow ? 'truncate' : 'break-all whitespace-pre-wrap')}>{!open || !label ? line : ''}</span>
+                  {edit !== undefined && <Badge>Edited</Badge>}
+                  {label && <span className="max-w-[45%] shrink-0 truncate text-sm font-medium">{showHidden(label)}</span>}
+                  <span className={cn('min-w-0 flex-1 font-mono text-xs', open || !onRow ? 'truncate' : 'wrap-anywhere whitespace-pre-wrap')}>
+                    {!open || !label ? showHidden(whole ? raw : line) : ''}
+                  </span>
                   {!open && more > 0 && <span className="shrink-0 text-xs text-faint">+{more}</span>}
                 </button>
                 {!open &&
@@ -132,9 +143,7 @@ function Waiting({ session, waiting }: { session: string; waiting: readonly Term
                     <RequestActions session={session} command={one} open={false} place={place} grouped={grouped} />
                   ) : (
                     <div className="flex shrink-0 gap-1.5">
-                      <Button size="sm" variant="ghost" onClick={() => void declineCommand(session, one)}>
-                        Decline
-                      </Button>
+                      <Decline session={session} command={one} />
                       <Button size="sm" variant={grouped ? 'secondary' : 'primary'} onClick={() => setOpened({ ...opened, [one.id]: true })}>
                         Review
                       </Button>
@@ -143,9 +152,9 @@ function Waiting({ session, waiting }: { session: string; waiting: readonly Term
               </div>
               {open && (
                 <div className="flex flex-col gap-1.5 px-1.5 pt-1 pb-1">
-                  {one.reason && <p className="text-xs text-muted-foreground">{one.reason}</p>}
+                  {one.reason && <p className="text-xs text-muted-foreground">{showHidden(one.reason)}</p>}
                   <RequestText command={one} />
-                  {one.folder && <p className="truncate text-xs text-muted-foreground">{one.folder}</p>}
+                  {one.folder && <p className="truncate text-xs text-muted-foreground">{showHidden(one.folder)}</p>}
                   <div className="flex justify-end">
                     <RequestActions session={session} command={one} open place={place} grouped={grouped} />
                   </div>

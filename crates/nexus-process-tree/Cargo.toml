@@ -19,7 +19,8 @@ libc = "=0.2.191"
 libc = "=0.2.191"
 
 [target.'cfg(windows)'.dependencies]
-# The Job Object that holds a run's process tree, and a child on a restricted token (src/restricted.rs).
+# The Job Object that holds a run's process tree, a child on a restricted token (src/restricted.rs), and a handle a
+# child inherits (src/inherit.rs).
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",

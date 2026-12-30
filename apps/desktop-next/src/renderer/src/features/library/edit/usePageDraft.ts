@@ -3,6 +3,7 @@ import { useEffect, useReducer, useRef, useState } from 'react'
 import { useAccount } from '@/models/account'
 import { flushKept, kept, mayKeep } from '@/models/kept'
 import { notify } from '@/models/notices'
+import type { Content } from './content'
 import { Draft, type DraftServer, shaOf, type Unsent } from './draft'
 import { draftServer, listen } from './server'
 
@@ -34,11 +35,17 @@ function known(server: DraftServer) {
 const nothing = () => undefined
 const noSource = () => Promise.reject(new Error('The page is not open.'))
 
+/** How a format is edited, when not as text. `pause`: from the last change to a new version, in ms. */
+export interface How {
+  content: Content
+  pause: number
+}
+
 /**
- * The shared draft of a page, for as long as the view is there. `shown`: readers see newer text now.
- * Leaving it, in any way, saves what is left.
+ * The shared draft of a page, for as long as the view is there. `shown`: readers see newer text now. `how` does not
+ * change. Leaving it, in any way, saves what is left.
  */
-export function usePageDraft(page: string, shown: () => void = nothing) {
+export function usePageDraft(page: string, shown: () => void = nothing, how?: How) {
   const client = useQueryClient()
   const [tries, setTries] = useState(0)
   const [made, setMade] = useState<{ draft: Draft; textOf(sha: string): string | undefined; sourceOf(version: number): Promise<string>; leave(): Promise<void> }>()
@@ -61,6 +68,8 @@ export function usePageDraft(page: string, shown: () => void = nothing) {
       server,
       { name, color: tint() },
       { read: () => useUnsent.getState()[page], write: (unsent) => useUnsent.put(page, unsent) },
+      how && { pause: how.pause },
+      how?.content,
     )
     draft.subscribe(draw)
     let left: Promise<void> | undefined
@@ -104,7 +113,7 @@ export function usePageDraft(page: string, shown: () => void = nothing) {
       setFailure(undefined)
       void leave()
     }
-  }, [client, page, tries])
+  }, [client, page, tries, how])
   return {
     draft: made?.draft,
     textOf: made?.textOf ?? nothing,

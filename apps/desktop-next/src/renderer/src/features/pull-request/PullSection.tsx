@@ -5,7 +5,7 @@ import { navigate } from '@/models/navigation'
 import { sendMessage, updateSession, useSessionRow } from '@/models/sessions'
 import { call } from '@/services/platform'
 import { cn } from '@/lib/cn'
-import { Button, Icon, IconButton, Skeleton, Switch } from '@/ui'
+import { Badge, Button, Icon, IconButton, Skeleton, Switch } from '@/ui'
 import { Markdown } from '@/ui/Markdown'
 import { type Note, reviewLine, toFix } from './gh'
 import { readPull, trouble } from './read'
@@ -13,6 +13,7 @@ import { usePulls, useSource } from './source'
 import { setWatch, useWatches } from '@/models/pullWatch'
 import { covers, useCovers } from './follow'
 import { took } from './watch'
+import { badgeOf } from './tone'
 
 /** The session's pull requests in the Agents tab: what is wrong, and telling the agent. */
 export function PullSection({ session }: { session: string }) {
@@ -43,7 +44,7 @@ function Pulls({ session }: { session: string }) {
   )
 }
 
-function Card({ session, number, brief }: { session: string; number: string; brief: { title: string; url: string } }) {
+function Card({ session, number, brief }: { session: string; number: string; brief: { title: string; url: string; state: string } }) {
   const row = useSessionRow(session)!
   const watch = useWatches((s) => s[session])
   const [all, setAll] = useState(false)
@@ -63,6 +64,8 @@ function Card({ session, number, brief }: { session: string; number: string; bri
     retry: false,
   })
   const pull = read.data
+  const state = pull?.state ?? brief.state
+  const badge = state !== 'open' && badgeOf(state)
   const wrong = pull?.checks.filter((c) => c.state === 'failed' || c.state === 'running') ?? []
   const names = (state: string) => wrong.filter((c) => c.state === state).map((c) => c.name).join(', ')
   const fine = (pull?.checks.length ?? 0) - wrong.length
@@ -76,6 +79,7 @@ function Card({ session, number, brief }: { session: string; number: string; bri
       <div className="flex items-start gap-2">
         <p className="min-w-0 flex-1 font-medium">
           {[`#${number}`, pull?.title || brief.title].filter(Boolean).join(' · ')}
+          {badge && <span className="ml-1"><Badge tone={badge[1]}>{badge[0]}</Badge></span>}
           {pull && <span className="ml-1 text-xs font-normal text-muted-foreground">into {pull.base}</span>}
         </p>
         {source && <IconButton size="sm" icon={RotateCw} label="Refresh" busy={read.isFetching} onClick={() => void read.refetch()} />}

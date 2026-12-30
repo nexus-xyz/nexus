@@ -22,7 +22,7 @@ export function TrustQuestion({ name, turnsOn, error, onAnswer, className }: { n
         Trust this project's {name} settings?
       </h2>
       <p className="text-muted-foreground">
-        It would turn on {turnsOn}. Until you trust it, {name} uses only your own settings here. You can change this later from the sidebar project menu.
+        Trusting this project turns on {turnsOn}. Until then, {name} uses only your own settings here. To change this later, open the project's menu in the sidebar and choose Trust and memory.
       </p>
       {error && (
         <p role="alert" className="text-destructive">

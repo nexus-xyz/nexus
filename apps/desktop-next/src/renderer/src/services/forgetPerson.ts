@@ -8,7 +8,7 @@ import { dropPdfNotes } from './platform/pdfNotes'
 // microphone belong to the browser and stay, as does what the website itself keeps here, and another person's words.
 
 /** Not of one person by name, and about their work: a project's id, the last view. */
-const TRACES = ['lastRoute', 'home.project', 'shownSession', 'sidebar.folds', 'notices-dismissed', 'handoff', 'pinned-models']
+const TRACES = ['lastRoute', 'home.project', 'shown-project', 'shownSession', 'sidebar.folds', 'notices-dismissed', 'handoff', 'pinned-models']
 
 /** Whose a scope of models/account.ts is: `["https://nexus.inc","u_sam","org_acme"]`. */
 function userOf(scope: string): string | undefined {

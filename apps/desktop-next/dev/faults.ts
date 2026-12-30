@@ -6,6 +6,7 @@ import { hashOf, inSession } from './hash'
 import { typedTests } from './typed'
 import { canvasTests } from './canvas-editing'
 import { editingTests } from './editing'
+import { whiteboardTests } from './whiteboard-editing'
 
 // `npm run faults`: what must hold when something breaks. The real page on the fake, with one named call delayed, lost
 // or refused, the connection dropped, two windows on one storage, another person, or one server away.
@@ -472,6 +473,18 @@ const tests: Record<string, (stage: Stage) => Promise<void>> = {
     is('its files', (wire.sent('sendSessionMessage')[0]!.args!.attachments as string[]).length, 1)
     await go(page, '/')
     await holds(page, '')
+  },
+  async 'a start before the projects are in waits for those of this computer, also when its engine takes long'({ wire, open }) {
+    // On a device that kept nothing yet. After 4 s New session goes on with the cloud's list alone.
+    await wire.leave('local')
+    const page = await open('/')
+    await say(page, 'Bake the bread')
+    await page.waitForTimeout(6_000)
+    is('starts', wire.sent('createSession').length, 0)
+    await holds(page, 'Bake the bread')
+    wire.back('local')
+    await until(() => wire.sent('createSession').length === 1)
+    is('its project', wire.sent('createSession')[0]!.args!.project, 'pr_app')
   },
   async 'a start that fails says why on its page, keeps every word, and goes again'({ wire, open }) {
     const page = await open('/')
@@ -1498,7 +1511,7 @@ Object.assign(tests, {
   },
 } satisfies typeof tests)
 
-Object.assign(tests, typedTests({ box, go }), editingTests({ go }), canvasTests({ go }))
+Object.assign(tests, typedTests({ box, go }), editingTests({ go }), canvasTests({ go }), whiteboardTests({ go }))
 
 const asked = process.argv.slice(2).join(' ')
 const jobs = Object.entries(tests).filter(([name]) => name.includes(asked))

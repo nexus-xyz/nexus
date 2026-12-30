@@ -36,7 +36,7 @@ export function Permissions() {
       <MorningLook />
       <Alerts open={setAlert} />
       <Loaded query={privacy} what="the connected accounts">
-        {(view) => view && <Accounts view={view} />}
+        {(view) => view && <Accounts view={view} retry={() => void privacy.refetch()} busy={privacy.isFetching} />}
       </Loaded>
       <VaultRow open={() => setVault(true)} />
     </>

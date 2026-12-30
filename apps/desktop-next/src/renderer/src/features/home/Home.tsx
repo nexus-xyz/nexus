@@ -37,12 +37,13 @@ import { NoProjectPlace } from './NoProject'
 import { Recents } from './Recents'
 import { useCloudNotes } from '@/models/sessions/cloudNotes'
 import { PlanHint, Starters } from './Starters'
-import { changed, choicesFor, forgetChoices, type Intent, keepLast, lastWorkedIn, NONE, opensWith, savedProject, useChosen, useLastProject, usePicked } from './start'
+import { changed, choicesFor, forgetChoices, goesNow, type Intent, keepLast, keepShown, lastWorkedIn, NONE, opensWith, savedNow, savedProject, useChosen, useLastProject, usePicked } from './start'
 import { ACCESS, NotSeen, ownMachine, sawPayer, usePay, usePlanQuestion, useStart } from './startWith'
 import type { begin as Begin } from './begin'
 import { readBegin } from './index'
 import { OWN } from '@/models/ownAgents'
 import { planTakesFiles } from './planFiles'
+import { useReadyMachine } from './readyMachine'
 import { NO_BRANCH, NO_FILES, SEE_FILES } from './words'
 import { startWords, useRefused } from '@/models/sessions/starting'
 
@@ -84,9 +85,19 @@ export function Home({ project: asked }: { project?: string }) {
   // A project that is gone, or that another organization has, does not count.
   // With none picked before: where they worked last, looked up once, so that no session at work changes it meanwhile.
   const [recent, setRecent] = useState<string>()
+  // A list that did not come in time may still: until then where they worked last is a guess.
+  const whole = useLists((s) => (!s.failed.local || !coming) && (!s.failed.cloud || away))
+  const [guessed, setGuessed] = useState(false)
+  // An Enter before the lists are in is not lost: it goes when they are in and the tray's own answer is, if nothing of it changed.
+  const [early, setEarly] = useState<{ project?: string; words: string; saw: Parameters<typeof sawPayer>[0]; look?: true }>()
+  /** Such a message, and New session had shown them no project to send it to. */
+  const open = !!early && early.project === undefined && !asked && last === ''
   // Before the lists are in: the one that it will be, by what was there in the last run. A send waits for the list (`unsure`).
-  const saved = useSaved()
-  if (recent === undefined && !loading) setRecent(lastWorkedIn(useLists.getState().sessions.values(), savedProject(saved, asked, last)?.id) ?? '')
+  const saved = savedNow(useSaved())
+  if (!loading && (recent === undefined || (guessed && whole && open))) {
+    setRecent(lastWorkedIn(useLists.getState().sessions.values(), savedProject(saved, asked, last)?.id) ?? '')
+    setGuessed(!whole)
+  }
   const before = loading ? savedProject(saved, asked, last) : undefined
   /** That one is still to come, so no other stands in its place meanwhile. */
   const comes = loading && (!!before || !!asked || (last !== NONE && last !== ''))
@@ -98,9 +109,15 @@ export function Home({ project: asked }: { project?: string }) {
   const picked = repo ? undefined : ((!asked && madeOf) || listed)
   const none = !picked && !repo
   useSaysProject(picked)
+  useEffect(() => {
+    if (!loading && !asked) keepShown(picked)
+    // The list makes its rows again while agents work.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, asked, picked?.id, picked?.name])
   const local = platform().has.localEngine
   const signedIn = useSignedIn() !== null
-  const without = useStanding() === 'none'
+  const standing = useStanding()
+  const without = standing === 'none'
   const notYet = !!useCloudNotYet()
   /** They reached for the cloud without an account, or in an organization it does not take. The session stays on this computer meanwhile. */
   const [reached, setReached] = useState(false)
@@ -173,33 +190,33 @@ export function Home({ project: asked }: { project?: string }) {
   // A start that was refused stays said until the person changes something.
   const stopped = refused ?? start.error
   const setRefused = (refused?: Error) => useRefused.setState({ refused })
-  const nowhere = none && !local && !signedIn
+  const nowhere = none && !local && !signedIn && standing !== 'checking'
   // Until both lists are in, the project the person had last may not be there yet: a send would start elsewhere.
   // With none before, the one on the screen is it.
   const unsure = loading && !(repo && start.data) && picked?.id !== (asked ?? last) && (asked !== undefined || (last !== NONE && (last !== '' || !picked)))
-  // An Enter meanwhile is not lost: it goes when they are in and the tray's own answer is, if nothing of it changed.
-  const [early, setEarly] = useState<{ project?: string; words: string; saw: Parameters<typeof sawPayer>[0]; look?: true }>()
   const tray = { agent: start.data?.start.agent.value, pay }
   const read = !project || !!start.error || (!!start.data && !start.isPlaceholderData && pay?.kind !== 'reading')
   const waits = !!early && !early.look
   /** Who pays now is not what the tray showed at that Enter. */
   const unseen = useRef(false)
   useEffect(() => {
-    if (!early || early.look || unsure || !read) return
+    // Another Enter meanwhile sends it to the project that shows by then.
+    if (!early || early.look || unsure || !read || (open && (!whole || loading))) return
     let over = false
     void Promise.resolve().then(() => {
       if (over) return
       const same = early.words === readDraft('home')
       // The box takes it only once it no longer waits.
-      flushSync(() => setEarly(same && early.project !== picked?.id ? { ...early, look: true } : undefined))
-      if (!same || early.project !== picked?.id) return
+      const goes = goesNow(early.project, picked?.id, projects, { asked, last, recent })
+      flushSync(() => setEarly(same && !goes ? { ...early, look: true } : undefined))
+      if (!same || !goes) return
       unseen.current = !sawPayer(early.saw, tray, undefined)
       void Promise.resolve(sendBox('home')).finally(() => (unseen.current = false))
     })
     return () => void (over = true)
-    // `tray` is that of the draw in which all of it is read.
+    // `tray` and the lists are those of the draw in which all of it is read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [early, unsure, read, picked?.id])
+  }, [early, unsure, read, picked?.id, open, whole, loading])
   const looks = !!early?.look && early.words === readDraft('home')
   // The engine did not start, and the send would run here. The card below says why.
   const broken = useConnection((s) => (s.problem ? "Nexus couldn't start on this computer." : s.state === 'update-waits' ? 'Nexus has to update first.' : undefined))
@@ -212,6 +229,9 @@ export function Home({ project: asked }: { project?: string }) {
   const cannot = own && attached ? OWN_NO_FILES : plans && (chosen.base || chosen.review) ? NO_BRANCH : attached && plans && !planTakesFiles() ? `${NO_FILES} ${takesFiles() && keyed ? 'Remove them, or pick Nexus next to the model.' : 'Remove them to send.'}` : attached && byPlan && ownMachine(start.data) && !takesFiles() ? "A new cloud session can't take files yet. Remove them to send." : undefined
   /** Its first message goes to the cloud, wherever the project is. */
   const toCloud = !askCopy && !own && (inCloud || !!repo || (start.data ? start.data.start.where.value.kind !== 'local' : project?.server === 'cloud'))
+  // The server starts the machine while they type. Not for a choice that is still to be read or answered.
+  const settled = toCloud && byPlan && !cut && !repo && !unsure && !!start.data && !start.isPlaceholderData && !chosen.base && !chosen.review && project?.server === 'cloud'
+  useReadyMachine(settled && (!pay || pay.kind === 'plan' || pay.kind === 'nexus') ? { project: none ? undefined : project!.id, onPlan: pay?.kind === 'plan' } : undefined)
   /** The project's folder on this computer, whose files "@" finds before the session: a cloud project's is its copy here. */
   const copyHere = group?.server === 'cloud' ? (target.folder ?? folders.find(({ id }) => id === copy) ?? folders[0]) : group?.server === 'local' ? group : undefined
   // Only clones of the repositories count: a cloud session has those alone.
@@ -305,6 +325,7 @@ export function Home({ project: asked }: { project?: string }) {
       { box: 'home', seen: { start: known, pay: unseen.current ? undefined : pay, said: refused instanceof NotSeen ? refused : undefined } },
     )
     if (at) keepLast(none ? NONE : at.id)
+    if (at) keepShown(picked)
     setRefused(undefined)
     forgetChoices()
     return sent
@@ -332,7 +353,7 @@ export function Home({ project: asked }: { project?: string }) {
           <h1 className="mt-2 mb-5 text-center text-lg text-foreground">What should we build?</h1>
           </div>
           <OpensDown>
-          <Composer draft="home" cloud={toCloud && !cannot} projectFiles={projectFiles} blocked={askCopy || cut || nowhere || unsure || waits || dead || !!start.error || !!cannot} why={why} quiet onBlocked={() => (unsure && !dead && !cut ? setEarly({ project: (picked ?? awaited)?.id, words: readDraft('home'), saw: tray }) : steps.current?.querySelectorAll('[data-step]').forEach(draw))} placeholder={PLACEHOLDER} brief="Build anything" onSend={send} where={
+          <Composer draft="home" cloud={toCloud && !cannot} projectFiles={projectFiles} blocked={askCopy || cut || nowhere || unsure || waits || dead || !!start.error || !!cannot} why={why} quiet onBlocked={() => ((unsure || waits) && !dead && !cut ? setEarly({ project: (picked ?? awaited)?.id, words: readDraft('home'), saw: tray }) : steps.current?.querySelectorAll('[data-step]').forEach(draw))} placeholder={PLACEHOLDER} brief="Build anything" onSend={send} where={
             <>
               <ProjectChip project={group ?? awaited} unnamed={unnamed} projects={visible.filter(({ id }) => id !== workspace)} onPick={pick} onRepo={pickRepo} goes={repoGoes(signedIn, notYet, local)} repo={repo} />
               {none && !awaited && !unnamed && (local || notAllowed) && (signedIn || without) && <NoProjectPlace place={inCloud || notAllowed ? 'cloud' : 'here'} without={without} onPick={(place) => (setRefused(undefined), setChosen({}), setReached((without || notYet) && place === 'cloud'), !without && !(notYet && place === 'cloud') && usePicked.setState({ cloud: place === 'cloud' }))} />}

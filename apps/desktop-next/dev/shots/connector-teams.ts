@@ -31,7 +31,7 @@ const openAndPick = async (page: Page) => {
   const ask = page.getByRole('dialog', { name: 'Change access to GitHub?' })
   await ask.waitFor()
   const said = (await ask.innerText()).replace(/\s+/g, ' ')
-  const wanted = 'Now: Personal accounts only. After: Personal accounts only, only core, platform. Only these teams can use it. Each person connects their own account, and agents use only that.'
+  const wanted = 'Now: Personal accounts only. After: Personal accounts only (teams: Core, Platform). Only these teams can use it. Each person connects their own account, and agents use only that.'
   if (!said.includes(wanted)) throw new Error(`The question says: ${said}`)
   return { drawer, picked, ask }
 }
@@ -158,7 +158,7 @@ const opensAll = async (page: Page) => {
   const ask = page.getByRole('dialog', { name: 'Change access to GitHub?' })
   await ask.waitFor()
   const said = (await ask.innerText()).replace(/\s+/g, ' ')
-  const wanted = 'Now: Personal accounts only, only core. After: Personal accounts only. This opens it to every team in Acme. Each person connects their own account, and agents use only that.'
+  const wanted = 'Now: Personal accounts only (teams: Core). After: Personal accounts only. This opens it to every team in Acme. Each person connects their own account, and agents use only that.'
   if (!said.includes(wanted)) throw new Error(`The question says: ${said}`)
   return { drawer, ask, puts: () => puts }
 }
@@ -242,13 +242,14 @@ export default {
     path,
     refused: 'status of',
     run: async (page) => {
+      let down = true
       await page.route(
         (url) => url.pathname.endsWith('/v1/teams'),
-        (route) => route.fulfill({ status: 500, json: { error: { code: 'internal', message: 'The server is having trouble.' } } }),
+        (route) => down ? route.fulfill({ status: 500, json: { error: { code: 'internal', message: 'The server is having trouble.' } } }) : route.continue(),
       )
       await reload(page)
       const drawer = await openDrawer(page)
-      await drawer.getByRole('alert').getByText("Couldn't load the teams. Refresh to try again.").waitFor()
+      await drawer.getByText("Couldn't load the teams.", { exact: false }).waitFor()
       const trigger = drawer.getByRole('button', { name: /^Teams that can use GitHub:/ })
       await trigger.waitFor()
       assert.equal(await trigger.isDisabled(), true)
@@ -257,7 +258,9 @@ export default {
       page.on('request', (request) => {
         if (request.method() === 'PUT' && new URL(request.url()).pathname.endsWith('/v1/policies/connectors/github')) puts++
       })
-      await page.waitForTimeout(100)
+      down = false
+      await drawer.getByRole('button', { name: 'Try again', exact: true }).click({ timeout: 3000 })
+      await drawer.locator('button[aria-label^="Teams that can use GitHub"]:enabled').waitFor()
       assert.equal(puts, 0)
     },
   },
@@ -283,6 +286,7 @@ export default {
       assert.deepEqual(put.postDataJSON(), { availability: 'available', teams: ['core', 'platform'] })
       assert.equal(put.headers()['if-match'], '"1"')
       await ask.waitFor({ state: 'hidden' })
+      await page.getByText(/Only Core, Platform/).first().waitFor({ timeout: 3000 })
     },
   },
 } satisfies Shots

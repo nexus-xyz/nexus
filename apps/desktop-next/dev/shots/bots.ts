@@ -108,6 +108,8 @@ export default {
     run: async (on) => {
       await on.getByRole('button', { name: 'Run now' }).click()
       await on.getByText('Run requested').waitFor()
+      const name = on.getByRole('heading', { name: 'Release notes', exact: true })
+      assert.ok(await name.evaluate((el) => el.clientWidth >= el.scrollWidth), 'The bot name fits beside Run now')
     },
   },
   // Another run is under way, so this one waits behind it.
@@ -480,7 +482,15 @@ export default {
   },
   'talk-history': { world: 'bots-talk', path: page('bot_shepherd', 'history'), run: (on) => on.getByRole('button', { name: /CI failed on #412/ }).click() },
   'talk-narrow': { world: 'bots-talk', path: page('bot_shepherd'), size: [720, 700], run: (on) => on.getByText('Let me look at your open reviews.').waitFor() },
-  'chat-failed': { world, path: page('bot_docs'), run: (on) => on.getByRole('article').waitFor() },
+  'chat-failed': {
+    world,
+    path: page('bot_docs'),
+    run: async (on) => {
+      await on.getByRole('article').waitFor()
+      const name = on.getByRole('heading', { name: 'Docs checker', exact: true })
+      assert.ok(await name.evaluate((el) => el.clientWidth >= el.scrollWidth), 'The bot name fits above the conversation')
+    },
+  },
   'chat-paused': { world, path: page('bot_digest'), run: (on) => on.getByRole('button', { name: 'Resume' }).waitFor() },
   overview: { world, path: page('bot_triage', 'overview'), run: (on) => on.getByRole('article').nth(3).waitFor() },
   'trigger-delete': {

@@ -62,16 +62,16 @@ function Holding({ session, cloud }: { session: string; cloud: boolean }) {
             </Button>
           )}
         </div>
-        {error && (
-          <p role="alert" className="px-2 pb-1.5 text-destructive">
-            {error}
-          </p>
-        )}
         <AnimatedList as="ul" className="scroll-y flex max-h-80 flex-col">
           {secrets.map((one) => (
             <Secret key={one.id} secret={one} now={time} busy={busy([one])} onRevoke={() => revoke([one])} />
           ))}
         </AnimatedList>
+        {error && (
+          <p role="alert" className="px-2 pt-1.5 pb-1 text-destructive">
+            {error}
+          </p>
+        )}
       </PopoverContent>
     </Popover>
   )

@@ -57,6 +57,13 @@ export default {
       await page.getByRole('button', { name: 'Show the side pane' }).click()
       await page.getByRole('tab', { name: 'Files', exact: true }).click()
       await page.getByRole('tree', { name: 'Files' }).or(page.getByText('No files here')).waitFor()
+      const tray = page.locator('[data-strip]:visible').first()
+      if (await tray.isVisible() && await tray.evaluate((el) => el.clientWidth > 420)) {
+        for (const name of [/^Branch /, /^Permissions:/]) {
+          const label = tray.getByRole('button', { name }).locator('span.fade-end')
+          if (await label.evaluate((el) => el.clientWidth <= 1)) throw new Error(`Missing tray label: ${name}`)
+        }
+      }
     },
   },
   menu: {

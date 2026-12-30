@@ -29,7 +29,8 @@ app() {
   # Every program in it, the engine too: the system refuses one that is not hardened.
   while IFS= read -r one; do
     signed "$one" "${one#"$app/"}"
-    codesign --display --verbose=2 "$one" 2>&1 | grep -qE 'flags=0x[0-9a-f]+\([a-z,-]*runtime' || stop "${one#"$app/"} is without the hardened runtime."
+    # Read all of the output. With grep -q, codesign can get SIGPIPE after a match.
+    codesign --display --verbose=2 "$one" 2>&1 | grep -E 'flags=0x[0-9a-f]+\([a-z,-]*runtime' > /dev/null || stop "${one#"$app/"} is without the hardened runtime."
   done < <(find "$app" -type f -perm +111 -exec sh -c 'file -b "$1" | grep -q "Mach-O.*executable" && echo "$1"' _ {} \;)
   # The one that takes the place of today's app reads what that app kept in the keychain. A Mac asks for no password only
   # when the program meets the rule that today's app wrote on each entry: its id, and our team.

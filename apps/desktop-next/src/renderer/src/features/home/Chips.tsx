@@ -135,7 +135,7 @@ export function PlaceChip({ start, onChoose, onCloud, review, joined }: Props & 
   const name = joined ? local ? LOCAL : 'Cloud' : nameOf(places.find(({ value }) => same(value, where.value)))
   return (
     <>
-      <Picker wide chip={<Chip spare={!review} icon={review ? GitPullRequest : local ? Laptop : Cloud}>{review ? `Review ${reviewNumber(review)}` : apart && local ? (name === LOCAL ? 'Worktree' : `${name}, worktree`) : name}</Chip>}>
+      <Picker wide chip={<Chip data-place spare={!review} icon={review ? GitPullRequest : local ? Laptop : Cloud}>{review ? `Review ${reviewNumber(review)}` : apart && local ? (name === LOCAL ? 'Worktree' : `${name}, worktree`) : name}</Chip>}>
         {shown.map(({ value, name }) => (
           <MenuCheckItem key={`${value.kind}:${value.machine ?? ''}`} checked={joined ? joined === value.kind : same(value, where.value)} mark={<Icon icon={value.kind === 'local' ? Laptop : Cloud} />} detail={value.kind === 'cloud' && value.machine ? 'Same machine, in a separate worktree' : PLACES[value.kind]} onSelect={() => onChoose({ where: value })}>
             {nameOf({ value, name })}

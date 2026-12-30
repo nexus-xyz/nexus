@@ -12,162 +12,172 @@ const NOTE: &str = "Follow the blue fixture";
 const GUIDE: &str = "# Nexus Shared memory";
 const INDEX: &str = "<nexus-shared-memory>";
 
-#[tokio::test]
-async fn antigravity_appends_memory_on_new_and_load() {
-    check_startup(SessionAgent::Antigravity, "").await;
+#[test]
+fn antigravity_appends_memory_on_new_and_load() {
+    own_runtime(check_startup(SessionAgent::Antigravity, ""));
 }
 
 #[cfg(feature = "grok")]
-#[tokio::test]
-async fn grok_sends_qualified_memory_on_new_only() {
-    check_startup(SessionAgent::Grok, "nexus__").await;
+#[test]
+fn grok_sends_qualified_memory_on_new_only() {
+    own_runtime(check_startup(SessionAgent::Grok, "nexus__"));
 }
 
 #[cfg(all(feature = "copilot", any(target_os = "linux", target_os = "macos")))]
-#[tokio::test]
-async fn copilot_starts_with_the_shared_terminal_and_cleans_up_its_registry() {
-    let s = setup_with("copilot-launch", Default::default(), true, |config| {
-        nexus_workbench::Config {
-            terminal: true,
-            ..config
+#[test]
+fn copilot_starts_with_the_shared_terminal_and_cleans_up_its_registry() {
+    own_runtime(async {
+        let s = setup_with("copilot-launch", Default::default(), true, |config| {
+            nexus_workbench::Config {
+                terminal: true,
+                ..config
+            }
+        });
+        let new = nexus_workbench::NewThread {
+            worktree: Some(Default::default()),
+            ..request(&s, SessionAgent::Copilot)
+        };
+        let started = root(&s, new).await;
+        let worktree = started.worktree.as_ref().expect("a project worktree");
+        assert_ne!(std::path::Path::new(&worktree.path), s.root.join("repo"));
+        assert_eq!(started.via, Via::Subscription);
+        let args = last_record(&s, "args");
+        let args = args.as_array().expect("Copilot arguments");
+        assert!(args.contains(&json!("--allow-tool=nexus_app(terminal_read)")));
+        assert_eq!(last_record(&s, "copilot-registry"), json!({}));
+        let registry = last_record(&s, "copilot-registry-path");
+        let registry = std::path::Path::new(registry.as_str().expect("Copilot registry path"));
+        assert!(registry.is_file());
+        cleanup(s).await;
+        assert!(!registry.exists());
+    });
+}
+
+#[cfg(all(feature = "copilot", any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn copilot_refuses_projects_without_express_trust_before_spawning() {
+    own_runtime(async {
+        use nexus_workbench::event::WbEvent;
+
+        for declined in [false, true] {
+            let s = crate::support::setup_unanswered("copilot-project-trust", Default::default());
+            let repo = s.root.join("repo");
+            if declined {
+                s.workbench.set_claude_trust(&s.project, false).expect("decline trust");
+                std::fs::write(repo.join(".mcp.json"), r#"{"mcpServers":{}}"#).expect("write project config");
+            }
+            let started = root(&s, request(&s, SessionAgent::Copilot)).await;
+            s.wait_for_event(&started.id, |events| {
+                events.iter().any(|event| {
+                    matches!(&event.event, WbEvent::Error { text, .. }
+                    if text.contains(repo.to_string_lossy().as_ref()) && text.contains("Trust project"))
+                })
+            })
+            .await;
+            assert!(!s.host.memory.join("args").exists(), "Copilot did not spawn");
+            cleanup(s).await;
         }
     });
-    let new = nexus_workbench::NewThread {
-        worktree: Some(Default::default()),
-        ..request(&s, SessionAgent::Copilot)
-    };
-    let started = root(&s, new).await;
-    let worktree = started.worktree.as_ref().expect("a project worktree");
-    assert_ne!(std::path::Path::new(&worktree.path), s.root.join("repo"));
-    assert_eq!(started.via, Via::Subscription);
-    let args = last_record(&s, "args");
-    let args = args.as_array().expect("Copilot arguments");
-    assert!(args.contains(&json!("--allow-tool=nexus_app(terminal_read)")));
-    assert_eq!(last_record(&s, "copilot-registry"), json!({}));
-    let registry = last_record(&s, "copilot-registry-path");
-    let registry = std::path::Path::new(registry.as_str().expect("Copilot registry path"));
-    assert!(registry.is_file());
-    cleanup(s).await;
-    assert!(!registry.exists());
 }
 
-#[cfg(all(feature = "copilot", any(target_os = "linux", target_os = "macos")))]
-#[tokio::test]
-async fn copilot_refuses_projects_without_express_trust_before_spawning() {
-    use nexus_workbench::event::WbEvent;
+#[cfg(feature = "opencode")]
+#[test]
+fn opencode_loads_memory_from_a_store_owned_instruction_file() {
+    own_runtime(check_startup(SessionAgent::Opencode, ""));
+}
 
-    for declined in [false, true] {
-        let s = crate::support::setup_unanswered("copilot-project-trust", Default::default());
-        let repo = s.root.join("repo");
-        if declined {
-            s.workbench.set_claude_trust(&s.project, false).expect("decline trust");
-            std::fs::write(repo.join(".mcp.json"), r#"{"mcpServers":{}}"#).expect("write project config");
-        }
-        let started = root(&s, request(&s, SessionAgent::Copilot)).await;
-        s.wait_for_event(&started.id, |events| {
-            events.iter().any(|event| {
-                matches!(&event.event, WbEvent::Error { text, .. }
-                    if text.contains(repo.to_string_lossy().as_ref()) && text.contains("Trust project"))
-            })
-        })
-        .await;
-        assert!(!s.host.memory.join("args").exists(), "Copilot did not spawn");
+#[cfg(feature = "opencode")]
+#[test]
+fn opencode_reads_the_cloud_copy_with_read_only_guidance() {
+    own_runtime(async {
+        let s = setup("opencode-cloud-memory");
+        install_copy(&s);
+
+        root(&s, request(&s, SessionAgent::Opencode)).await;
+        let prompt = startup(&s, SessionAgent::Opencode);
+        assert_present(&prompt, "");
+        assert!(prompt.contains("This cloud session has a read-only copy"), "{prompt}");
+        assert!(prompt.contains("through their Nexus app"), "{prompt}");
+        assert!(prompt.contains("at the next connect"), "{prompt}");
         cleanup(s).await;
-    }
+    });
 }
 
-#[cfg(feature = "opencode")]
-#[tokio::test]
-async fn opencode_loads_memory_from_a_store_owned_instruction_file() {
-    check_startup(SessionAgent::Opencode, "").await;
-}
-
-#[cfg(feature = "opencode")]
-#[tokio::test]
-async fn opencode_reads_the_cloud_copy_with_read_only_guidance() {
-    let s = setup("opencode-cloud-memory");
-    install_copy(&s);
-
-    root(&s, request(&s, SessionAgent::Opencode)).await;
-    let prompt = startup(&s, SessionAgent::Opencode);
-    assert_present(&prompt, "");
-    assert!(prompt.contains("This cloud session has a read-only copy"), "{prompt}");
-    assert!(prompt.contains("through their Nexus app"), "{prompt}");
-    assert!(prompt.contains("at the next connect"), "{prompt}");
-    cleanup(s).await;
-}
-
-#[tokio::test]
-async fn antigravity_with_a_cloud_copy_needs_the_builtin_server() {
-    let s = setup("antigravity-cloud-memory");
-    install_copy(&s);
-    for mcp in [
-        SessionMcp {
-            cloud_without_tools: true,
-            ..Default::default()
-        },
-        SessionMcp {
-            left_out: vec!["nexus".into()],
-            ..Default::default()
-        },
-        SessionMcp {
-            app_servers: AppServers {
-                nexus: true,
+#[test]
+fn antigravity_with_a_cloud_copy_needs_the_builtin_server() {
+    own_runtime(async {
+        let s = setup("antigravity-cloud-memory");
+        install_copy(&s);
+        for mcp in [
+            SessionMcp {
+                cloud_without_tools: true,
                 ..Default::default()
             },
-            ..Default::default()
-        },
-        SessionMcp {
-            servers: builtin().servers,
-            ..Default::default()
-        },
-    ] {
-        *s.host.session_mcp.lock().expect("fake server setup") = mcp;
-        root(&s, request(&s, SessionAgent::Antigravity)).await;
-        assert_absent(&startup(&s, SessionAgent::Antigravity));
-    }
-    cleanup(s).await;
+            SessionMcp {
+                left_out: vec!["nexus".into()],
+                ..Default::default()
+            },
+            SessionMcp {
+                app_servers: AppServers {
+                    nexus: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            SessionMcp {
+                servers: builtin().servers,
+                ..Default::default()
+            },
+        ] {
+            *s.host.session_mcp.lock().expect("fake server setup") = mcp;
+            root(&s, request(&s, SessionAgent::Antigravity)).await;
+            assert_absent(&startup(&s, SessionAgent::Antigravity));
+        }
+        cleanup(s).await;
+    });
 }
 
 #[cfg(feature = "grok")]
-#[tokio::test]
-async fn grok_resume_with_memory_off_ignores_the_old_index() {
-    let s = setup("grok-resume-memory-off");
-    seed(&Store::new(s.root.join("shared-memory")));
-    let agent = SessionAgent::Grok;
-    let old_memory = root(&s, request(&s, agent)).await;
-    assert_present(&startup(&s, agent), "nexus__");
+#[test]
+fn grok_resume_with_memory_off_ignores_the_old_index() {
+    own_runtime(async {
+        let s = setup("grok-resume-memory-off");
+        seed(&Store::new(s.root.join("shared-memory")));
+        let agent = SessionAgent::Grok;
+        let old_memory = root(&s, request(&s, agent)).await;
+        assert_present(&startup(&s, agent), "nexus__");
 
-    s.workbench
-        .set_memory_sharing(&s.project, Sharing::Off)
-        .expect("turn off project memory");
-    let no_memory = root(&s, request(&s, agent)).await;
-    assert_absent(&startup(&s, agent));
+        s.workbench
+            .set_memory_sharing(&s.project, Sharing::Off)
+            .expect("turn off project memory");
+        let no_memory = root(&s, request(&s, agent)).await;
+        assert_absent(&startup(&s, agent));
 
-    for (id, expected) in [(&old_memory.id, true), (&no_memory.id, false)] {
-        s.workbench.stop(id).expect("stop Grok");
-        until_stopped(&s.workbench, id).await;
-        s.workbench.send(id, "again").await.expect("resume Grok");
-        answered(&s.workbench, id, "again").await;
+        for (id, expected) in [(&old_memory.id, true), (&no_memory.id, false)] {
+            s.workbench.stop(id).expect("stop Grok");
+            until_stopped(&s.workbench, id).await;
+            s.workbench.send(id, "again").await.expect("resume Grok");
+            answered(&s.workbench, id, "again").await;
 
-        assert!(last_record(&s, "session-meta").get("rules").is_none());
-        let prompt = last_record(&s, "prompts");
-        let blocks = prompt.as_array().expect("prompt blocks");
-        assert_eq!(blocks.last().expect("user message")["text"], "again");
-        assert_eq!(
-            prompt.to_string().contains("Ignore the earlier notes index."),
-            expected,
-            "{prompt}"
+            assert!(last_record(&s, "session-meta").get("rules").is_none());
+            let prompt = last_record(&s, "prompts");
+            let blocks = prompt.as_array().expect("prompt blocks");
+            assert_eq!(blocks.last().expect("user message")["text"], "again");
+            assert_eq!(
+                prompt.to_string().contains("Ignore the earlier notes index."),
+                expected,
+                "{prompt}"
+            );
+        }
+        s.workbench.send(&old_memory.id, "later").await.expect("continue Grok");
+        answered(&s.workbench, &old_memory.id, "later").await;
+        assert!(
+            !last_record(&s, "prompts")
+                .to_string()
+                .contains("Ignore the earlier notes index.")
         );
-    }
-    s.workbench.send(&old_memory.id, "later").await.expect("continue Grok");
-    answered(&s.workbench, &old_memory.id, "later").await;
-    assert!(
-        !last_record(&s, "prompts")
-            .to_string()
-            .contains("Ignore the earlier notes index.")
-    );
-    cleanup(s).await;
+        cleanup(s).await;
+    });
 }
 
 fn install_copy(s: &Setup) {
@@ -183,33 +193,35 @@ fn install_copy(s: &Setup) {
 }
 
 #[cfg(feature = "opencode")]
-#[tokio::test]
-async fn opencode_reuses_a_single_memory_instruction_file_on_resume() {
-    let s = setup("opencode-resume-file");
-    seed(&Store::new(s.root.join("shared-memory")));
-    let agent = SessionAgent::Opencode;
-    let started = root(&s, request(&s, agent)).await;
-    let config = last_record(&s, "opencode_config");
-    let files = config["instructions"].as_array().expect("instruction files");
-    let memory_file = files
-        .iter()
-        .find(|file| {
-            let file = file.as_str().expect("file name");
-            std::path::Path::new(file).starts_with(s.root.join("shared-memory/prompts"))
-        })
-        .expect("memory instruction file");
-    s.host.extra.lock().expect("fake environment").insert(
-        "OPENCODE_CONFIG_CONTENT".into(),
-        json!({"instructions": [memory_file]}).to_string(),
-    );
-    resume(&s, &started.id, "again").await;
-    let loads = std::fs::read_to_string(s.host.memory.join("loads")).expect("captured ACP session/load");
-    assert_eq!(loads.lines().count(), 1);
-    let resumed = last_record(&s, "opencode_config");
-    let resumed_files = resumed["instructions"].as_array().expect("resumed instruction files");
-    assert_eq!(resumed_files.iter().filter(|file| *file == memory_file).count(), 1);
-    assert_present(&startup(&s, agent), "");
-    cleanup(s).await;
+#[test]
+fn opencode_reuses_a_single_memory_instruction_file_on_resume() {
+    own_runtime(async {
+        let s = setup("opencode-resume-file");
+        seed(&Store::new(s.root.join("shared-memory")));
+        let agent = SessionAgent::Opencode;
+        let started = root(&s, request(&s, agent)).await;
+        let config = last_record(&s, "opencode_config");
+        let files = config["instructions"].as_array().expect("instruction files");
+        let memory_file = files
+            .iter()
+            .find(|file| {
+                let file = file.as_str().expect("file name");
+                std::path::Path::new(file).starts_with(s.root.join("shared-memory/prompts"))
+            })
+            .expect("memory instruction file");
+        s.host.extra.lock().expect("fake environment").insert(
+            "OPENCODE_CONFIG_CONTENT".into(),
+            json!({"instructions": [memory_file]}).to_string(),
+        );
+        resume(&s, &started.id, "again").await;
+        let loads = std::fs::read_to_string(s.host.memory.join("loads")).expect("captured ACP session/load");
+        assert_eq!(loads.lines().count(), 1);
+        let resumed = last_record(&s, "opencode_config");
+        let resumed_files = resumed["instructions"].as_array().expect("resumed instruction files");
+        assert_eq!(resumed_files.iter().filter(|file| *file == memory_file).count(), 1);
+        assert_present(&startup(&s, agent), "");
+        cleanup(s).await;
+    });
 }
 
 async fn resume(s: &Setup, id: &str, message: &str) {
@@ -389,7 +401,27 @@ fn assert_absent(prompt: &str) {
     assert!(!prompt.contains(GUIDE) && !prompt.contains(INDEX), "{prompt}");
 }
 
+thread_local! {
+    /// The fixtures that [`own_runtime`] removes once its runtime ends.
+    static FIXTURES: std::cell::RefCell<Vec<std::path::PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Runs `test` on a runtime of its own, then removes the fixtures that its [`cleanup`] calls noted. The workbench's
+/// tasks hold its store open until their runtime ends, and Windows deletes no open file (os error 32).
+fn own_runtime(test: impl std::future::Future<Output = ()>) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    runtime.block_on(test);
+    drop(runtime);
+    for root in FIXTURES.take() {
+        std::fs::remove_dir_all(root).expect("remove fixture");
+    }
+}
+
+/// Shuts the workbench down. Its fixture goes when [`own_runtime`] ends.
 async fn cleanup(s: Setup) {
     s.workbench.shutdown().await;
-    std::fs::remove_dir_all(s.root).expect("remove fixture");
+    FIXTURES.with_borrow_mut(|fixtures| fixtures.push(s.root.clone()));
 }

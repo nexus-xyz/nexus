@@ -52,7 +52,7 @@ export function EventRow({ run, turn, faint }: { run: Run; turn: Turn; faint: bo
     <div className="@container">
       <Line source={turn.source} {...eventWords(turn, run.message)} time={at(run.queuedAt)} faint={faint} open={open} press={fields.length ? () => setOpen(!open) : undefined} />
       {fields.length > 0 && (
-        <Collapse open={open}>
+        <Collapse open={open} room="at-once">
           <dl className="selectable grid grid-cols-[96px_minmax(0,1fr)] gap-x-3 gap-y-1 pt-1 pb-2 pl-6 text-sm">
             {fields.map(([name, value]) => (
               <div key={name} className="contents">
@@ -74,8 +74,8 @@ export function Fold({ runs, title, source, first, children }: { runs: readonly 
   return (
     <div className={cn('@container', !first && 'pt-7')}>
       <Line source={source} name={title} title={`Nothing to report between ${from} and ${to}.`} time={to} faint open={open} press={() => setOpen(!open)} />
-      <Collapse open={open}>
-        <div className="border-l border-border pl-4">{open && children}</div>
+      <Collapse open={open} room="at-once">
+        <div className="border-l border-border pl-4">{children}</div>
       </Collapse>
     </div>
   )
