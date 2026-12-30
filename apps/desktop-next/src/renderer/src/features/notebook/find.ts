@@ -21,6 +21,8 @@ export interface Matches {
 }
 
 export const LIMIT = 5000
+// Bound the pattern compiled on the reader thread when marking prose after a long paste.
+export const MAX_QUERY = 1000
 
 // Pause even inside a single cell with many HTML outputs. Only text crosses to the worker.
 export function* parts(cells: readonly Cell[], extract = words): Generator<Section> {
@@ -54,39 +56,19 @@ export function indexText(parts: Iterable<Section>) {
   return sections
 }
 
-// A long paste can exceed the engine's pattern limit. Match the rest at the exact
-// end of the first piece. Split before escaping and never split a Unicode character.
 export function pattern(words: string) {
-  const clean = words.trim().replace(/\s+/g, ' ')
-  const pieces = clean.match(/.{1,1024}/gu) ?? []
-  const expressions = pieces.map((piece, i) => new RegExp(piece.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&').replace(/ /g, '\\s+'), i ? 'iuy' : 'giu'))
-  return function* (text: string) {
-    const first = expressions[0]
-    if (!first || clean.length > text.length) return
-    first.lastIndex = 0
-    candidates: for (let match = first.exec(text); match; match = first.exec(text)) {
-      for (let i = 1; i < expressions.length; i++) {
-        const next = expressions[i]!
-        next.lastIndex = first.lastIndex
-        if (!next.test(text)) {
-          // A later, overlapping start may still match the whole paste.
-          first.lastIndex = match.index + (text.codePointAt(match.index)! > 0xffff ? 2 : 1)
-          continue candidates
-        }
-        first.lastIndex = next.lastIndex
-      }
-      yield { start: match.index, end: first.lastIndex }
-    }
-  }
+  return new RegExp(words.trim().replace(/[.*+?^$(){}|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+'), 'giu')
 }
 
 export function find(sections: Section[], words: string): Matches {
   const hits: Hit[] = []
-  if (!words.trim()) return { hits, more: false }
+  if (words.length > MAX_QUERY || !words.trim()) return { hits, more: false }
   const query = pattern(words)
   for (const { cell, output, text } of sections) {
-    for (const { start, end } of query(text)) {
+    for (const match of text.matchAll(query)) {
       if (hits.length === LIMIT) return { hits, more: true }
+      const start = match.index
+      const end = start + match[0].length
       const excerpt = output < 0 ? undefined : text.slice(Math.max(0, start - 100), Math.min(start + 2048, end + 100))
       hits.push({ cell, output, length: text.length, start, end, excerpt })
     }

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { find, indexText, LIMIT, parts } from './find'
+import { find, indexText, LIMIT, MAX_QUERY, parts } from './find'
 import { openNotebook } from './read'
 
 function read(...cells: unknown[]) {
@@ -66,15 +66,10 @@ it('keeps source offsets after letters whose lowercase form takes more space', (
   expect(text.slice(hit?.start, hit?.end)).toBe('𐐀WORD')
 })
 
-it('searches a long paste without exceeding the regular expression limit', () => {
-  const paste = 'a'.repeat(50000)
-  expect(find(read(raw('abc')), paste).hits).toEqual([])
-  expect(find(read(raw('x' + paste)), paste).hits).toMatchObject([{ start: 1, end: 50001 }])
-})
-
-it('retries overlapping starts and keeps offsets across a long phrase', () => {
-  const prefix = '𐐀'.repeat(1024)
-  const query = prefix + ' name'
-  const text = '𐐀' + prefix + '\n  NAME'
-  expect(find(read(raw(text)), query).hits).toMatchObject([{ start: 2, end: text.length }])
+it('accepts the longest query and ignores oversized pastes before compiling a pattern', () => {
+  const text = 'a'.repeat(50000)
+  const sections = read(raw(text))
+  expect(find(sections, text.slice(0, MAX_QUERY)).hits[0]?.end).toBe(MAX_QUERY)
+  expect(find(sections, text.slice(0, MAX_QUERY + 1))).toEqual({ hits: [], more: false })
+  expect(find(sections, text)).toEqual({ hits: [], more: false })
 })
