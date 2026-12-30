@@ -38,11 +38,16 @@ const many = (count: number) => count.toLocaleString('en-US')
 export class Grid {
   state: State = { sheet: { tabs: [{ id: 't1', name: 'Sheet1' }] }, tab: 't1', at: FIRST, to: FIRST, choosing: false, peers: [] }
   #doc?: Y.Doc
+  /** Only to look at, and to copy from. */
+  readonly readonly: boolean
   #awareness?: Awareness
   #undo?: Y.UndoManager
   #leave = () => {}
   readonly #mine = new Set<number>()
   readonly #heard = new Set<() => void>()
+  constructor(readonly = false) {
+    this.readonly = readonly
+  }
   #computed?: { sheet: Sheet; values: ComputedSheet }
 
   #focus = () => {}
@@ -85,6 +90,9 @@ export class Grid {
     this.#leave = () => {}
     this.#doc = undefined
   }
+
+  /** A sheet that is in no draft. */
+  look = (sheet: Sheet) => this.#set({ sheet, tab: sheet.tabs[0]!.id, at: FIRST, to: FIRST })
 
   get tab(): SheetTab {
     const { sheet, tab } = this.state
@@ -154,7 +162,7 @@ export class Grid {
   // ---- What is typed
 
   /** Without `text`: what the cell holds is changed. */
-  type = (text = inputOf(cellAt(this.tab, this.state.at)), bar = false) => this.#set({ typing: { text, bar }, choosing: false, note: undefined })
+  type = (text = inputOf(cellAt(this.tab, this.state.at)), bar = false) => this.readonly || this.#set({ typing: { text, bar }, choosing: false, note: undefined })
   /** What is typed so far goes into the cell. */
   leave() {
     const { typing, at } = this.state
@@ -177,7 +185,7 @@ export class Grid {
     return optionsAt(this.tab, this.state.at)
   }
   /** The list of the cell opens, or it is written into. */
-  enter = () => (this.options ? this.choose(true) : this.type())
+  enter = () => (this.readonly ? this.#move(1, 0) : this.options ? this.choose(true) : this.type())
   choose = (choosing: boolean) => this.#set({ choosing })
   pick = (option: string) => (this.choose(false), this.#do(typed(this.tab, this.state.at, option)))
 
@@ -259,7 +267,7 @@ export class Grid {
     const did = (run: () => unknown) => (run(), true)
     const arrow = ARROWS[key]
     if (arrow) {
-      if (alt) return key === 'ArrowDown' && !!this.options && did(() => this.choose(true))
+      if (alt) return key === 'ArrowDown' && !this.readonly && !!this.options && did(() => this.choose(true))
       const from = shift ? to : at
       const next = mod ? jump(this.tab, from, ...arrow) : { row: from.row + arrow[0], column: from.column + arrow[1] }
       return did(() => this.select(next, shift))

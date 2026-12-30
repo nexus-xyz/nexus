@@ -1,10 +1,11 @@
-import { Copy, Ellipsis, ExternalLink, FileText, FolderOpen, PanelRight } from 'lucide-react'
+import { Copy, Ellipsis, ExternalLink, FileText, FolderOpen, PanelRight, Sheet } from 'lucide-react'
 import { Suspense, useContext, useState } from 'react'
 import { cn } from '@/lib/cn'
+import { isTable } from '@/lib/table'
 import { failed, notify } from '@/models/notices'
 import { type Picture, startFiles, useServerOf } from '@/models/sessions'
 import { useFiles } from '@/features/composer'
-import { openFile } from '@/models/workbench/files'
+import { openFile, readFile } from '@/models/workbench/files'
 import { openTool } from '@/models/pane'
 import { part } from '@/models/registry'
 import { call, platform } from '@/services/platform'
@@ -81,6 +82,11 @@ function Card({ session, name, line, path }: { session?: string; name: string; l
             {at && (
               <MenuItem icon={PanelRight} onSelect={() => (openFile(at, path, { pin: true }), openTool(at, 'files'))}>
                 Open in Files
+              </MenuItem>
+            )}
+            {at && isTable(path) && (
+              <MenuItem icon={Sheet} onSelect={() => void import('@/features/library').then(({ importTable }) => importTable(name, async () => (await readFile(at, path)).bytes))}>
+                Make a sheet from it
               </MenuItem>
             )}
             {onThisComputer && DOCUMENT.test(path) && (

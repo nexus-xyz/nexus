@@ -1,14 +1,15 @@
-import { Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { AppWindow, ArrowLeft, Code, Copy, Eye, FolderSearch, RotateCw, Save, SquarePen, Trash2 } from 'lucide-react'
+import { AppWindow, ArrowLeft, Code, Copy, Eye, FolderSearch, RotateCw, Save, Sheet, SquarePen, Trash2 } from 'lucide-react'
 import { meant, warn, type Warned } from '@/lib/again'
+import { isTable } from '@/lib/table'
 import { openSideChat } from '@/models/beside'
 import { messageBox } from '@/models/box'
 import { addToDraft, writeDraft } from '@/models/drafts'
 import { failed, notify } from '@/models/notices'
 import { useFollowed } from '@/models/pdf'
 import { keepFilePlace, placeOf } from '@/models/places'
-import { closeFile, type Draft, openFile, PDF_LIMIT, setDraft, setFilesView, useFile, useFilesView, VIDEO, saveDraft } from '@/models/workbench/files'
+import { closeFile, type Draft, openFile, PDF_LIMIT, TEXT_LIMIT, setDraft, setFilesView, useFile, useFilesView, VIDEO, saveDraft } from '@/models/workbench/files'
 import { useServerOf } from '@/models/sessions'
 import { isProjectPlace } from '@/models/workbench/place'
 import { codeOf, sayError } from '@/models/workbench/server'
@@ -20,6 +21,9 @@ import { Editor } from './Editor'
 import { merge } from '../merge'
 import type { Outside } from '../outside'
 import { HtmlPreview, ImagePreview, imageType, MarkdownPreview, VideoPreview } from './Previews'
+
+// Not a `part`: those load by themselves when the app is idle, and few people open a table.
+const Table = lazy(() => import('@/features/library').then((library) => library.loadTable()))
 
 const size = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`)
 
@@ -62,17 +66,20 @@ export function Viewer({ session, path, onBack, outside }: ViewerProps) {
   const [armed, setArmed] = useState<Warned>()
   const rereading = armed !== undefined && armed.what === draft?.text
 
-  const kind = VIDEO.test(path) ? 'video' : imageType(path) && !path.endsWith('.svg') ? 'image' : /\.pdf$/i.test(path) ? 'pdf' : /\.(md|markdown)$/i.test(path) ? 'markdown' : /\.html?$/i.test(path) ? 'html' : /\.svg$/i.test(path) ? 'svg' : 'text'
-  const rendered = kind === 'image' || kind === 'video' || kind === 'pdf' || (kind !== 'text' && preview && !line)
+  const kind = VIDEO.test(path) ? 'video' : imageType(path) && !path.endsWith('.svg') ? 'image' : /\.pdf$/i.test(path) ? 'pdf' : /\.(md|markdown)$/i.test(path) ? 'markdown' : /\.html?$/i.test(path) ? 'html' : /\.svg$/i.test(path) ? 'svg' : isTable(path) ? 'table' : 'text'
+  /** Has no words to edit. */
+  const binary = /\.xlsx$/i.test(path)
+  const rendered = kind === 'image' || kind === 'video' || kind === 'pdf' || binary || (kind !== 'text' && preview && !line)
   // Only a session can write to its folder.
   const early = isProjectPlace(session)
-  const editable = !!data && data.text !== undefined && !data.cut && !early
+  const editable = !!data && data.text !== undefined && !data.cut && data.size <= TEXT_LIMIT && !early
   // The words are held, but the file cannot take them now.
   const lost = !draft ? undefined : file.error ? 'The file is no longer on disk.' : data && !editable ? 'The file on disk can no longer be edited here.' : undefined
   // The file changed on disk under the person's words. Changes to other lines come in by themselves.
   const theirs = draft && editable && data.sha256 !== draft.baseSha256 && data.text !== draft.text ? data : undefined
   const merged = useMemo(() => (theirs && draft ? merge(draft.base, draft.text, theirs.text!) : undefined), [theirs, draft])
   const clash = !!merged?.clash
+  const table = useMemo(() => (kind !== 'table' ? undefined : draft ? new TextEncoder().encode(draft.text) : data?.bytes), [kind, draft, data])
   const rebase = (text: string) => theirs && setDraft(session, path, { text, base: theirs.text!, baseSha256: theirs.sha256 })
   useEffect(() => {
     if (merged && !merged.clash) rebase(merged.text)
@@ -150,6 +157,14 @@ export function Viewer({ session, path, onBack, outside }: ViewerProps) {
         </Suspense>
       )
     }
+    if (rendered && kind === 'table') {
+      if (data.cut) return <EmptyState className="h-full" title="Too large to preview" description={`This file exceeds the 16 MB preview limit. ${outside ? 'Use Open in default app to view the full file.' : 'Open it on the computer that has it.'}`} />
+      return (
+        <Suspense fallback={<Skeleton className="m-4 h-64" />}>
+          <Table key={path} name={path} bytes={table!} />
+        </Suspense>
+      )
+    }
     if (data.text === undefined) return <EmptyState className="h-full" title="No preview for this file" description="This isn't a text file. Open it on the computer that has it." />
     const text = draft?.text ?? data.text
     if (rendered && kind === 'markdown') return <MarkdownPreview path={path} text={text} onOpen={(to) => openFile(session, to)} />
@@ -174,9 +189,10 @@ export function Viewer({ session, path, onBack, outside }: ViewerProps) {
             Save
           </Button>
         )}
-        {(kind === 'markdown' || kind === 'html' || kind === 'svg') && (
+        {(kind === 'markdown' || kind === 'html' || kind === 'svg' || (kind === 'table' && !binary)) && (
           <IconButton size="sm" icon={rendered ? Code : Eye} label={rendered ? 'Show source' : 'Show preview'} onClick={() => setFilesView(session, () => ({ preview: !rendered, line: undefined }))} />
         )}
+        {table && !data?.cut && <IconButton size="sm" icon={Sheet} label="Make a sheet from it" onClick={() => void import('@/features/library').then(({ importTable }) => importTable(path, () => Promise.resolve(table)))} />}
         <IconButton size="sm" icon={Copy} label="Copy file path" onClick={() => void copy(path, 'Path copied.')} />
         <IconButton size="sm" icon={rereading ? Trash2 : RotateCw} label={rereading ? 'Discard changes and reload' : 'Reload'} className={rereading ? 'bg-destructive/14 text-destructive' : undefined} onClick={readAgain} />
         {outside && (

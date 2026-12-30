@@ -187,10 +187,10 @@ export function SheetTabs({ grid }: { grid: Grid }) {
             </span>
           ) : (
             <span key={id} className={cn('flex shrink-0 items-center border-r border-border text-sm', id === here ? 'bg-selected text-foreground' : 'text-muted-foreground hover:bg-hover')}>
-              <button type="button" role="tab" aria-selected={id === here} onClick={() => (grid.show(id), grid.focus())} onDoubleClick={() => setNaming(id)} className={cn('h-full max-w-56 truncate pl-3', id === here ? 'pr-1' : 'pr-3')}>
+              <button type="button" role="tab" aria-selected={id === here} onClick={() => (grid.show(id), grid.focus())} onDoubleClick={() => grid.readonly || setNaming(id)} className={cn('h-full max-w-56 truncate pl-3', id === here && !grid.readonly ? 'pr-1' : 'pr-3')}>
                 {name}
               </button>
-              {id === here && (
+              {id === here && !grid.readonly && (
                 <Menu>
                   <MenuTrigger asChild>
                     <IconButton size="sm" icon={ChevronDown} label={`Options of ${name}`} tooltip={false} className="mr-1" />
@@ -209,7 +209,7 @@ export function SheetTabs({ grid }: { grid: Grid }) {
           ),
         )}
       </div>
-      <IconButton icon={Plus} label="Add a tab" side="top" className="mx-1" onClick={() => (grid.add(), grid.focus())} />
+      {!grid.readonly && <IconButton icon={Plus} label="Add a tab" side="top" className="mx-1" onClick={() => (grid.add(), grid.focus())} />}
     </div>
   )
 }

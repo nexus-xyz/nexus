@@ -1,5 +1,5 @@
 import { AlertTriangle, FileX, LayoutGrid, List } from 'lucide-react'
-import { type ReactNode, useDeferredValue, useMemo } from 'react'
+import { type DragEvent, type ReactNode, useDeferredValue, useMemo } from 'react'
 import { Page, PageSearch, WaitingLines } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { navigate } from '@/models/navigation'
@@ -8,6 +8,7 @@ import { Button, EmptyState, IconButton, Select, Tabs, TabsList, TabsTrigger } f
 import type { LibraryRow } from '@shared/rest/library'
 import { useShare, useWholeLibrary } from './api'
 import { ACCESS, everyRow, filtered, foundAt, KINDS, kindOf, makersOf, PLAIN, rowsIn, type Sort, SORTS, type Tab, tabOf, tabsFor } from './items'
+import { importFiles } from './importing'
 import { setLook, useLook } from './look'
 import { NewButton, Tiles } from './New'
 import { useOpened } from './opened'
@@ -47,6 +48,15 @@ const EMPTY: Record<Tab, [title: string, description?: string]> = {
   org: ['Nothing shared with your organization yet', 'Share an artifact with everyone in your organization to show it here.'],
 }
 const NONE: readonly LibraryRow[] = []
+/** A CSV or Excel file that is dropped on the page becomes a sheet. */
+const DROP = {
+  onDragOver: (event: DragEvent) => event.dataTransfer.types.includes('Files') && event.preventDefault(),
+  onDrop: (event: DragEvent) => {
+    if (!event.dataTransfer.files.length) return
+    event.preventDefault()
+    importFiles(event.dataTransfer.files)
+  },
+}
 
 function Gallery({ tab, library, all = NONE }: { tab: Tab; library: ReturnType<typeof useWholeLibrary>; all: readonly LibraryRow[] | undefined }) {
   // The sidebar has the same tabs, when it is there.
@@ -104,61 +114,63 @@ function Gallery({ tab, library, all = NONE }: { tab: Tab; library: ReturnType<t
     )
 
   return (
-    <Page title="Artifacts" wide actions={<NewButton />}>
-      {!listed && (
-        <div className="@container mb-5">
-          <div className="scroll-x">
-            <Tabs value={tab} onValueChange={(next) => navigate('library', { tab: next })}>
-              <TabsList>
-                {tabs.map((t) => (
-                  <TabsTrigger key={t.id} value={t.id} aria-label={t.label}>
-                    <span className="@max-[448px]:hidden">{t.label}</span>
-                    <span className="@min-[448px]:hidden">{t.short}</span>
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-            </Tabs>
+    <div className="contents" {...DROP}>
+      <Page title="Artifacts" wide actions={<NewButton />}>
+        {!listed && (
+          <div className="@container mb-5">
+            <div className="scroll-x">
+              <Tabs value={tab} onValueChange={(next) => navigate('library', { tab: next })}>
+                <TabsList>
+                  {tabs.map((t) => (
+                    <TabsTrigger key={t.id} value={t.id} aria-label={t.label}>
+                      <span className="@max-[448px]:hidden">{t.label}</span>
+                      <span className="@min-[448px]:hidden">{t.short}</span>
+                    </TabsTrigger>
+                  ))}
+                </TabsList>
+              </Tabs>
+            </div>
           </div>
-        </div>
-      )}
-      {tab === 'recent' && !searching && <Tiles />}
-      {(rows.length > 0 || !plain || library.isPending) && (
-        <div className="@container">
-          <PageSearch
-            label="Search artifacts"
-            value={look.query}
-            onChange={(e) => setLook({ query: e.target.value })}
-            onKeyDown={(e) => e.key === 'Escape' && look.query && (e.preventDefault(), e.stopPropagation(), setLook({ query: '' }))}
-            wrap
-            trailing={
-              <div className="flex min-w-0 items-center gap-2">
-                <Select label="Type" className="min-w-0!" value={kind} onValueChange={(next) => setLook({ kind: next })} options={KINDS.filter(({ value }) => value === 'all' || value === kind || kinds.has(value))} />
-                {tab === 'yours' ? (
-                  <Select label="Access" className="min-w-0!" value={seen} onValueChange={(next) => setLook({ access: next })} options={ACCESS.filter(({ value }) => value !== 'stopped' || stopped || seen === value)} />
-                ) : (
-                  <Select label="Made by" className="max-w-40 min-w-0!" value={who || ' '} onValueChange={(next) => setLook({ by: next.trim() })} options={[{ value: ' ', label: 'Anyone' }, ...makers.map((name) => ({ value: name, label: name }))]} />
-                )}
-                <Select label="Sort" className="min-w-0!" value={sort} onValueChange={(next: Sort) => setLook({ sort: next })} options={SORTS} />
-                <div role="group" aria-label="Layout" className="ml-auto flex shrink-0 gap-0.5">
-                  <IconButton icon={LayoutGrid} label="Gallery" aria-pressed={gallery} active={gallery} onClick={() => (setGallery(true), setLook({}))} />
-                  <IconButton icon={List} label="List" aria-pressed={!gallery} active={!gallery} onClick={() => (setGallery(false), setLook({}))} />
+        )}
+        {tab === 'recent' && !searching && <Tiles />}
+        {(rows.length > 0 || !plain || library.isPending) && (
+          <div className="@container">
+            <PageSearch
+              label="Search artifacts"
+              value={look.query}
+              onChange={(e) => setLook({ query: e.target.value })}
+              onKeyDown={(e) => e.key === 'Escape' && look.query && (e.preventDefault(), e.stopPropagation(), setLook({ query: '' }))}
+              wrap
+              trailing={
+                <div className="flex min-w-0 items-center gap-2">
+                  <Select label="Type" className="min-w-0!" value={kind} onValueChange={(next) => setLook({ kind: next })} options={KINDS.filter(({ value }) => value === 'all' || value === kind || kinds.has(value))} />
+                  {tab === 'yours' ? (
+                    <Select label="Access" className="min-w-0!" value={seen} onValueChange={(next) => setLook({ access: next })} options={ACCESS.filter(({ value }) => value !== 'stopped' || stopped || seen === value)} />
+                  ) : (
+                    <Select label="Made by" className="max-w-40 min-w-0!" value={who || ' '} onValueChange={(next) => setLook({ by: next.trim() })} options={[{ value: ' ', label: 'Anyone' }, ...makers.map((name) => ({ value: name, label: name }))]} />
+                  )}
+                  <Select label="Sort" className="min-w-0!" value={sort} onValueChange={(next: Sort) => setLook({ sort: next })} options={SORTS} />
+                  <div role="group" aria-label="Layout" className="ml-auto flex shrink-0 gap-0.5">
+                    <IconButton icon={LayoutGrid} label="Gallery" aria-pressed={gallery} active={gallery} onClick={() => (setGallery(true), setLook({}))} />
+                    <IconButton icon={List} label="List" aria-pressed={!gallery} active={!gallery} onClick={() => (setGallery(false), setLook({}))} />
+                  </div>
                 </div>
-              </div>
-            }
-          />
-        </div>
-      )}
-      <div>{body}</div>
-      {library.short && (
-        <p className="flex items-center justify-center gap-2 pt-6 text-xs text-muted-foreground">
-          Older artifacts didn't load.
-          <Button size="sm" onClick={() => void library.again()}>
-            Try again
-          </Button>
-        </p>
-      )}
-      {library.capped && found.length > 0 && <p className="pt-6 text-center text-xs text-faint">Only the newest 1,000 are here. Older ones are on the web.</p>}
-    </Page>
+              }
+            />
+          </div>
+        )}
+        <div>{body}</div>
+        {library.short && (
+          <p className="flex items-center justify-center gap-2 pt-6 text-xs text-muted-foreground">
+            Older artifacts didn't load.
+            <Button size="sm" onClick={() => void library.again()}>
+              Try again
+            </Button>
+          </p>
+        )}
+        {library.capped && found.length > 0 && <p className="pt-6 text-center text-xs text-faint">Only the newest 1,000 are here. Older ones are on the web.</p>}
+      </Page>
+    </div>
   )
 }
 
