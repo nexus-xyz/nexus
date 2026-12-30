@@ -21,7 +21,29 @@ const listed = (names: readonly string[], then: (page: Page) => Promise<unknown>
   await then(page)
 }
 
+/** Tab saves the name. Keys typed while that request is pending belong to Description. */
+async function rename(page: Page) {
+  let resume!: () => void
+  const held = new Promise<void>((resolve) => (resume = resolve))
+  await page.route('**/v1/projects/pr_docs', async (route) => {
+    if (route.request().method() === 'PATCH') await held
+    await route.continue()
+  })
+  const name = page.getByLabel('Project name')
+  const description = page.getByLabel('Project description')
+  await description.waitFor()
+  await name.fill('handbook')
+  await name.press('Tab')
+  await page.keyboard.type('New ')
+  resume()
+  if (!(await description.inputValue()).includes('New ')) throw new Error('Tab lost the next keystrokes')
+  await page.getByRole('heading', { name: 'handbook' }).waitFor()
+  await description.and(page.locator(':focus')).waitFor()
+}
+
 export default {
+  rename: { world: 'default@rename', path: at('general'), run: rename },
+  'rename-phone': { world: 'default@rename-phone', path: at('general'), size: [390, 844], run: rename },
   general: {
     path: at('general'),
     run: async (page) => {
