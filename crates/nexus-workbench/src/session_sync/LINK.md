@@ -311,6 +311,13 @@ Both sides must offer the feature to use it; with either side lacking it, sectio
 - **Backpressure**: nothing the computer sends on a link may be dropped silently. Sends wait for room in a bounded
   outbox; if a watch has to end anyway it sends an `error` with `threadId` first.
 - **Direct listener** runs only while Remote control and the same-network switch are both on (section 3).
+- **No sign-in age for the yes**: "Enable Remote control on this computer?" takes a yes with any sign-in.
+  The answer stays on the computer (`device_link/consent.rs`). A token used elsewhere cannot set it.
+  Gateway's record (`PUT /v1/computers/consent`) never sets it, and the computer sends that record again at each start.
+  A token-age check there would refuse old sign-ins at each restart, and it would still not gate the answer.
+  A refreshed token gets a new issue time, so the time does not show that the person is present.
+  Code that runs `nexus devices control on --yes` already runs as the person on that computer.
+  The yes grants no phone: each phone still needs its own grant on the computer (section 4).
 
 ### 10.9 Direct path over TLS (Android)
 
