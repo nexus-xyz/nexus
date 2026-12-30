@@ -8,7 +8,7 @@ const { call, notify, working, clear } = vi.hoisted(() => {
 vi.mock('@/services/platform', () => ({ call }))
 vi.mock('@/models/notices', () => ({
   notify: (title: string, ...options: unknown[]) => title === 'Printing…' ? working(title) : notify(title, ...options),
-  dropAbout: clear, useNotices: { setState: vi.fn() },
+  dropAbout: clear, useNotices: { setState: vi.fn(), subscribe: () => () => {} },
 }))
 
 const openOutside = vi.fn()

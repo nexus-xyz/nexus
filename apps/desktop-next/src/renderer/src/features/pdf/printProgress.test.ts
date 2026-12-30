@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { useNotices } from '@/models/notices'
+import { notify, useNotices } from '@/models/notices'
 import { printPdf, type Job } from './print'
 
 const { call } = vi.hoisted(() => ({ call: vi.fn() }))
@@ -107,4 +107,30 @@ it('does not bring back a dismissed notice when the next page arrives', async ()
   last.resolve()
   await done
   expect(call.mock.calls.map(([, m]) => m.kind)).toEqual(['page', 'page', 'finish'])
+})
+
+it('keeps Cancel reachable when three more notices arrive, without displacing the newest one', async () => {
+  const { done } = book()
+  await vi.advanceTimersByTimeAsync(1100)
+  const id = notices()[0]!.id
+  for (const title of ['One', 'Two', 'Three', 'Four']) notify(title)
+  expect(notices().map(item => item.title)).toEqual(['Printing…', 'Three', 'Four'])
+  expect(notices()[0]!.id).toBe(id)
+  notices()[0]!.action!.run()
+  await done
+  expect(notices().map(item => item.title)).toEqual(['Three', 'Four'])
+})
+
+it('resumes after focus returns inside a frame without a focus event in its parent', async () => {
+  vi.stubGlobal('document', { hasFocus: () => false })
+  const { next, last, done } = book()
+  next.resolve()
+  last.resolve()
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(call.mock.calls.map(([, m]) => m.kind)).toEqual(['page', 'page'])
+  vi.stubGlobal('document', { hasFocus: () => true })
+  await vi.advanceTimersByTimeAsync(500)
+  expect(call.mock.calls.map(([, m]) => m.kind)).toEqual(['page', 'page', 'finish'])
+  await done
+  expect(vi.getTimerCount()).toBe(0)
 })

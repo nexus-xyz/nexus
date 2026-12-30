@@ -20,6 +20,14 @@ export function printProgress(about: string) {
       : item), true)
   }
   notify('Printing…', { about, stays: true })
+  // A new notice can push the oldest one out of a full stack. Keep Cancel in that slot.
+  // Dismiss and sign-out shorten the stack, so neither brings this notice back.
+  const unsubscribe = useNotices.subscribe((items, previous) => {
+    const first = previous[0]
+    if (first?.about === about && items.length === previous.length && !items.some(item => item.about === about)) {
+      useNotices.setState([first, ...items.slice(1)], true)
+    }
+  })
   window.addEventListener('keydown', escape)
   const timer = setTimeout(() => { long = true; update() }, 1000)
   function end() {
@@ -40,6 +48,7 @@ export function printProgress(about: string) {
     },
     close() {
       end()
+      unsubscribe()
       dropAbout(about)
     },
   }

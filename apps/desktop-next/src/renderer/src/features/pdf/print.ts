@@ -49,9 +49,12 @@ async function foreground(signal: AbortSignal) {
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => end(new Error('Window still in background')), 600_000)
     const focus = () => { if (document.hasFocus()) end() }
+    // Only the child gets the focus event when the reader frame has the keyboard.
+    const check = setInterval(focus, 250)
     const cancel = () => end(signal.reason)
     function end(error?: unknown) {
       clearTimeout(timer)
+      clearInterval(check)
       signal.removeEventListener('abort', cancel)
       window.removeEventListener('focus', focus)
       if (error) reject(error)
