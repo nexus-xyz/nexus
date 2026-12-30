@@ -52,40 +52,60 @@ export async function readNotes(of: FileNotes) {
   return { of, notes: notes.flatMap(note => noteOf(note) ?? []), carried, sent }
 }
 
-// A quick reopen can claim a closed tab's edits while its read is still in flight.
-const waiting = new Map<string, readonly Note[]>()
-export function takeNotes(file: string) {
-  const notes = waiting.get(file)
+interface Draft { notes: readonly Note[]; removed: ReadonlySet<string> }
+const waiting = new Map<string, Draft>()
+
+function applyDraft(saved: readonly Note[], draft: Draft) {
+  return mergeNotes(saved.filter(note => !draft.removed.has(note.id)), draft.notes)
+}
+
+export function takeNotes(file: string, saved: readonly Note[]) {
+  const draft = waiting.get(file)
+  if (!draft) return
   waiting.delete(file)
-  return notes
+  return applyDraft(saved, draft)
 }
 
 // A replacement reader supersedes both an older reader and its pending disk read.
-// Keep the edits on the page until the new reader's save has reached the app.
-export function borrowNotes(file: string, identity: () => Promise<FileNotes>) {
+export function borrowNotes(file: string, saved: readonly Note[], identity: () => Promise<FileNotes>) {
   const pending = waiting.get(file)
   if (!pending) return
-  const notes = [...pending]
-  waiting.set(file, notes)
+  let draft = { ...pending }
+  waiting.set(file, draft)
+  const shown = applyDraft(saved, draft)
   return {
-    notes,
-    saved() { if (waiting.get(file) === notes) waiting.delete(file) },
-    finish() { if (waiting.get(file) === notes) saveWaiting(file, notes, identity) },
+    get notes() { return applyDraft(saved, draft) },
+    sending(some: readonly unknown[]) {
+      if (waiting.get(file) !== draft) return
+      const notes = bounded(some.flatMap(note => noteOf(note) ?? []))
+      const removed = new Set(draft.removed)
+      for (const note of [...shown, ...draft.notes]) removed.add(note.id)
+      for (const note of notes) removed.delete(note.id)
+      const sent = draft = { notes, removed }
+      waiting.set(file, sent)
+      return () => {
+        if (waiting.get(file) !== sent) return false
+        waiting.delete(file)
+        return true
+      }
+    },
+    finish() { if (waiting.get(file) === draft) saveWaiting(file, draft, identity) },
   }
 }
 
 /** Finish from the page's own bytes. The closed book no longer has them. */
 export function finishNotes(file: string, local: readonly Note[], identity: () => Promise<FileNotes>, reading?: ReturnType<typeof readNotes>) {
-  const edits = mergeNotes(waiting.get(file) ?? [], local)
-  waiting.set(file, edits)
-  saveWaiting(file, edits, identity, reading)
+  const pending = waiting.get(file)
+  const draft = { notes: mergeNotes(pending?.notes ?? [], local), removed: pending?.removed ?? new Set<string>() }
+  waiting.set(file, draft)
+  saveWaiting(file, draft, identity, reading)
 }
 
-function saveWaiting(file: string, edits: readonly Note[], identity: () => Promise<FileNotes>, reading?: ReturnType<typeof readNotes>) {
+function saveWaiting(file: string, draft: Draft, identity: () => Promise<FileNotes>, reading?: ReturnType<typeof readNotes>) {
   let failures = 0
   let attempt = 0
   const finish = async () => {
-    if (waiting.get(file) !== edits) return
+    if (waiting.get(file) !== draft) return
     try {
       let loaded
       for (;;) {
@@ -95,13 +115,13 @@ function saveWaiting(file: string, edits: readonly Note[], identity: () => Promi
           reading = readNotes(of)
         }
         loaded = await reading
-        if (waiting.get(file) !== edits) return
+        if (waiting.get(file) !== draft) return
         if (loaded.sent === (writes.get(file)?.sent ?? 0)) break
         reading = undefined
       }
-      const notes = mergeNotes(loaded.notes, edits)
+      const notes = applyDraft(loaded.notes, draft)
       const result = await keepNotes({ ...loaded.of, notes }).catch(() => undefined)
-      if (waiting.get(file) !== edits) return
+      if (waiting.get(file) !== draft) return
       if (result !== true && attempt < 3) {
         setTimeout(finish, retryAfter(attempt++))
       } else {
@@ -110,7 +130,7 @@ function saveWaiting(file: string, edits: readonly Note[], identity: () => Promi
         if (!result) notify("These notes aren't saved. You lose them when Nexus closes.", { tone: 'error' })
       }
     } catch (error) {
-      if (waiting.get(file) !== edits || fileChanged(error)) return
+      if (waiting.get(file) !== draft || fileChanged(error)) return
       readFailed(file)
       reading = undefined
       setTimeout(finish, retryAfter(failures++))

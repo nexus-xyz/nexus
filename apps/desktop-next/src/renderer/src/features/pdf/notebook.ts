@@ -131,8 +131,8 @@ export class Notebook {
       const { of, notes, carried } = await loading
       if (this.gone) return
       this.of = of
-      const waiting = takeNotes(this.file)
-      const saved = waiting ? mergeNotes(notes, waiting) : notes
+      const waiting = takeNotes(this.file, notes)
+      const saved = waiting ?? notes
       // Undoing an early edit must not undo the notes that arrived from disk.
       if (this.dirty) {
         const known = new Set(this.state.notes.map(note => note.id))

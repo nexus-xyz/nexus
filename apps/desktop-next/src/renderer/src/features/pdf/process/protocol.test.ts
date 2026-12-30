@@ -46,6 +46,7 @@ it('binds ranges, notes and reading positions to the open file', async () => {
   await run({ kind: 'block', id: 1, offset: 4 })
   expect(source.block).toHaveBeenCalledWith(4)
   await run({ kind: 'call', method: 'app.pdf.reading', id: 2, params: {} })
+  invoke.mockResolvedValueOnce({ notes: [], carried: false })
   await run({ kind: 'call', method: 'app.pdf.notes', id: 3, params: { key } })
   expect(invoke.mock.calls).toEqual([['app.pdf.reading', { file: 'here.pdf' }], ['app.pdf.notes', { key, file: 'here.pdf' }]])
   await expect(run({ kind: 'call', method: 'app.pdf.imports', id: 4, params: { key: '4-' + 'b'.repeat(32) } })).rejects.toThrow()

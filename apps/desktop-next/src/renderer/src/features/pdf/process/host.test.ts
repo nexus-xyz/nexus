@@ -520,3 +520,28 @@ it('does not restore a deleted saved note when an older pane hands off a differe
   const saved = invoke.mock.calls.at(-1)?.[1] as { notes?: Array<{ id: string }> }
   expect(saved.notes?.map(note => note.id)).toEqual(['birch'])
 })
+
+it.each(['edited', 'deleted'] as const)('keeps a carried note %s if the first save rejects as the frame dies', async action => {
+  const disk = await closingWithDraft()
+  const next = closing()
+  const saving = Promise.withResolvers<boolean>()
+  const edited = { ...card, edited: 2, card: { ...card.card, text: 'Oak revised' } }
+  invoke.mockResolvedValueOnce(empty).mockReturnValueOnce(saving.promise)
+    .mockResolvedValueOnce({ notes: [card], carried: false }).mockResolvedValueOnce(true)
+  next.port.receive(read)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(next.port.postMessage).toHaveBeenCalledWith(expect.objectContaining({ value: oak }))
+
+  next.port.receive({ ...read, method: 'app.pdf.keepNotes', params: { key, notes: action === 'edited' ? [edited] : [] } })
+  await vi.advanceTimersByTimeAsync(0)
+  next.port.dispatchEvent(new Event('close'))
+  saving.reject(new Error('Disconnected'))
+  disk.resolve(empty)
+  await vi.advanceTimersByTimeAsync(0)
+
+  expect(invoke).toHaveBeenLastCalledWith('app.pdf.keepNotes', expect.objectContaining({
+    notes: action === 'edited' ? [expect.objectContaining({
+      id: 'oak', edited: 2, card: expect.objectContaining({ text: 'Oak revised' }),
+    })] : [],
+  }))
+})
