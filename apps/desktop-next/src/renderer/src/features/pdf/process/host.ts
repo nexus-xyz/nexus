@@ -291,16 +291,17 @@ export class Pane {
       const source = this.props.source
       const grace = Promise.withResolvers<void>()
       request.end(grace.promise)
+      let received = false
       port.onmessage = ({ data }) => {
-        const drafts = closingNotes(data)
+        const drafts = !received && closingNotes(data)
         if (drafts) {
+          received = true
           request.finish(drafts)
-          port.onmessage = null
           grace.resolve()
           return
         }
         if (!fromReader(data, source) || data.kind !== 'call') return
-        if (data.method !== 'app.pdf.keepNotes' && data.method !== 'app.pdf.keepReading') return
+        if (data.method !== 'app.pdf.keepReading' && (received || data.method !== 'app.pdf.keepNotes')) return
         void request(data).catch(() => {})
       }
       const dispose = () => {

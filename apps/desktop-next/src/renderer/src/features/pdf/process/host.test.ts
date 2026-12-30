@@ -320,6 +320,17 @@ it('takes one bounded handoff only from the closing port and saves under the ope
   }))
 })
 
+it('saves the final reading position after a draft handoff', async () => {
+  const { pane, port } = closing()
+  pane.close()
+  invoke.mockImplementation(async (method) => method === 'app.pdf.notes' ? empty : true)
+  port.receive(drafts)
+  port.receive({ kind: 'call', method: 'app.pdf.keepReading', id: 8, params: { reading: FRESH } })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(invoke).toHaveBeenCalledWith('app.pdf.keepReading', { file: '/a.pdf', reading: FRESH })
+  expect(invoke).toHaveBeenCalledWith('app.pdf.keepNotes', oak)
+})
+
 it('keeps a closing card through failed reads beyond the lifetime of its frame', async () => {
   const { pane, port, frame } = closing()
   pane.close()
