@@ -92,6 +92,34 @@ async fn a_watched_command_nexus_closed_on_ends_interrupted_and_the_session_is_t
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// The agent hears of it with the session's next message, also when Nexus restarts again before that message.
+#[tokio::test]
+async fn a_second_restart_keeps_the_notice_for_the_next_message() {
+    let s = setup_terminal("watch-restart-twice");
+    let session = idle_session(&s).await;
+    let gate = s.root.join("never");
+    let command = run_watched(&s.workbench, &session.id, "w1", &gated(&gate, "exit 0")).await;
+    s.workbench.shutdown().await;
+    restart(&s).shutdown().await;
+
+    let again = restart(&s);
+    let native = nexus_workbench::store::Store::open(&s.root.join("workbench.sqlite3"))
+        .and_then(|store| store.thread(&session.id))
+        .expect("store")
+        .expect("the session")
+        .native_id;
+    for (message, turns) in [("Go on", 2), ("And then", 3)] {
+        again.send(&session.id, message).await.expect("sent");
+        wait_for(&again, &session.id, |events| turn_ends(events).len() == turns).await;
+        let heard = std::fs::read_to_string(s.host.memory.join(format!("{native}.prompts"))).expect("prompts");
+        assert_eq!(heard.matches(RESTARTED).count(), 1, "after {message}: {heard}");
+        assert!(heard.contains(&command) && heard.contains(message), "{heard}");
+    }
+    assert_eq!(restart_rows(&again.events(&session.id, 0).expect("events")), 1);
+    again.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// The app's background service starts with no sign-in, and the app signs it in after that.
 #[tokio::test]
 async fn a_session_is_told_when_the_service_is_signed_in_after_the_restart() {
