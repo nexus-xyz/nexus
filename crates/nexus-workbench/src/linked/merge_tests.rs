@@ -51,6 +51,9 @@ impl Repos {
             branch: BRANCH.into(),
             child_dir: Some(self.child()),
             title: "Fix the totals".into(),
+            folder: "The parent's folder",
+            onto: None,
+            message: merge_message("Fix the totals", BRANCH),
         }
     }
 }
@@ -212,4 +215,16 @@ fn siblings_share_the_parent_the_group_and_the_task_and_are_not_archived() {
     assert!(siblings(&threads, &alone, task).is_empty());
     // No task known (its first message isn't logged yet): no sibling is sure, so none.
     assert!(siblings(&threads, &kept, |_| None).is_empty());
+}
+
+/// An editor that saves a file as it was, or a build that writes it again, changes only its time.
+#[test]
+fn a_file_saved_again_as_it_was_does_not_stop_the_merge() {
+    let repos = Repos::new("saved-again");
+    commit(&repos.child(), "b.rs", "new\n", "add b");
+    let long_ago = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    let same = std::fs::File::options().write(true).open(repos.parent().join("a.rs"));
+    same.and_then(|file| file.set_modified(long_ago)).expect("another time");
+    let outcome = merge_into(&repos.target()).unwrap_or_else(|e| panic!("{e}"));
+    assert!(matches!(outcome, MergeOutcome::Merged { .. }), "{outcome:?}");
 }

@@ -4,14 +4,16 @@
 //! (`app_relay`). `--browser-mcp` relays the session's browser tools there too, and `--mcp-launch=<name>` starts one
 //! of a run's servers for an agent that takes them in its session. Each is `nexus_workbench`'s, as the desktop app runs
 //! them, so the host stays a static binary with no keychain or GUI code. On a cloud machine the built-in server also
-//! has the shared memory tools on the notes' read-only copy (`crate::cloud_tools`).
+//! has the shared memory tools on the notes' read-only copy (`crate::cloud_tools`). Their calls go to the host's socket
+//! (`nexus_workbench::memory::relay_call`): the host answers `recall` from the copy, and hands writes to the person's
+//! app or keeps them for it (`crate::memory_queue`).
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use nexus_client::{Client, Method, Result, Transport};
 use nexus_workbench::mcp_bridge::{app_socket_env, gemini_schema, relay_to_app, serve_lines};
-use nexus_workbench::mcp_servers::{ANTIGRAVITY_CLIENT, CLIENT_VAR, SERVE_ARG, TOKEN_VAR, URL_VAR};
+use nexus_workbench::mcp_servers::{ANTIGRAVITY_CLIENT, CLIENT_VAR, NEXUS_OFF_VAR, SERVE_ARG, TOKEN_VAR, URL_VAR};
 use serde_json::Value;
 
 use crate::files::Paths;
@@ -38,12 +40,19 @@ pub fn serve(args: &[String]) -> Option<i32> {
         let paths = std::env::var_os(REDACTION_DIR_ENV).map(PathBuf::from).map(Paths::at);
         return Some(builtin(paths.as_ref()));
     }
+    if args.iter().any(|arg| arg == nexus_workbench::video_routing::ARG) {
+        return Some(nexus_workbench::mcp_bridge::serve_video());
+    }
     nexus_workbench::mcp_bridge::serve_browser().or_else(nexus_workbench::mcp_launch::serve)
 }
 
 /// The built-in `nexus` server on stdin and stdout, as the desktop app's `--mcp` serves it.
 fn builtin(redaction: Option<&Paths>) -> i32 {
     let (Ok(url), Ok(token)) = (std::env::var(URL_VAR), std::env::var(TOKEN_VAR)) else {
+        if std::env::var_os(NEXUS_OFF_VAR).is_some() {
+            builtin_without_nexus();
+            return 0;
+        }
         eprintln!("nexus-host {SERVE_ARG}: start it from a Nexus session ({URL_VAR} and {TOKEN_VAR}).");
         return 1;
     };
@@ -59,14 +68,27 @@ fn builtin(redaction: Option<&Paths>) -> i32 {
             ..crate::gateway::client_options(&url, api_key)
         })
     };
+    // A run of a session Gateway owns: a tool call's Gateway requests go through the host, which adds the turn token
+    // (`crate::mcp_bot_turn`).
+    let forward = crate::mcp_bot_turn::Forward::from_env();
+    let call = |api_key: Option<String>,
+                headers: Vec<(String, String)>,
+                method: nexus_client::Method,
+                path: &str,
+                body: Option<Value>| {
+        runtime.block_on(async {
+            if let Some(forward) = &forward {
+                let body = redacted(redaction, body).await?;
+                if let Some(sent) = forward.send(api_key.clone(), &headers, &method, path, body.as_ref()) {
+                    return sent;
+                }
+                return gateway(api_key, headers).call(method, path, body).await;
+            }
+            call_gateway(gateway(api_key, headers), redaction, method, path, body).await
+        })
+    };
     let plain = |api_key: Option<String>, method: nexus_client::Method, path: &str, body: Option<Value>| {
-        runtime.block_on(call_gateway(
-            gateway(api_key, Vec::new()),
-            redaction,
-            method,
-            path,
-            body,
-        ))
+        call(api_key, Vec::new(), method, path, body)
     };
     // Connector changes go as this session's own agent link, as from the desktop app's built-in server.
     let label = match std::env::current_dir()
@@ -87,13 +109,7 @@ fn builtin(redaction: Option<&Paths>) -> i32 {
     let session = nexus_client::mcp::SessionLink::new(Some(token.clone()), label).made_with(machine);
     let unfenced = |method: nexus_client::Method, path: &str, headers: Vec<(String, String)>, body: Option<Value>| {
         let with_headers = |api_key: Option<String>, method: nexus_client::Method, path: &str, body: Option<Value>| {
-            runtime.block_on(call_gateway(
-                gateway(api_key, headers.clone()),
-                redaction,
-                method,
-                path,
-                body,
-            ))
+            call(api_key, headers.clone(), method, path, body)
         };
         session.call(&plain, &with_headers, method, path, body)
     };
@@ -109,7 +125,43 @@ fn builtin(redaction: Option<&Paths>) -> i32 {
             gemini_schema(&mut tool.input_schema);
         }
     }
-    // Set on a cloud machine only ([`crate::cloud_tools`]): `recall` on the notes' read-only copy.
+    // Set on a cloud machine only ([`crate::cloud_tools`]): the memory tools on the notes' read-only copy, their calls
+    // handed to this machine's host on the run's socket (`crate::memory_queue`).
+    let memory = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| nexus_agent_memory::tools::Session::from_mcp_env(&cwd, &|name| std::env::var(name).ok()));
+    let socket = app_socket_env();
+    let relay_memory = socket.as_ref().map(|(address, token)| {
+        move |name: &str, arguments: &Value| nexus_workbench::memory::relay_call(address, token, name, arguments)
+    });
+    let relay_memory = relay_memory
+        .as_ref()
+        .map(|relay| relay as nexus_workbench::memory::Relay<'_>);
+    let local = memory
+        .as_ref()
+        .map(|memory| nexus_workbench::memory::cloud_tools(memory, relay_memory))
+        .unwrap_or_default();
+    serve_lines(
+        std::io::stdin().lock(),
+        &mut |line| println!("{line}"),
+        &|message| {
+            let handle = || nexus_client::mcp::handle_with(&tools, &local, version, message, &send);
+            match &forward {
+                Some(forward) => forward.around(message, &local, handle),
+                None => handle(),
+            }
+        },
+        relay,
+    );
+    session.end(&plain);
+    0
+}
+
+/// The built-in server of a run that started while Nexus could not be reached: the memory tools and the tools the
+/// host's socket relays. It has no key.
+fn builtin_without_nexus() {
+    let relay = app_socket_env().map(|(address, token)| move |message: &Value| relay_to_app(&address, &token, message));
+    let relay = relay.as_ref().map(|relay| relay as &dyn Fn(&Value) -> Value);
     let memory = std::env::current_dir()
         .ok()
         .and_then(|cwd| nexus_agent_memory::tools::Session::from_mcp_env(&cwd, &|name| std::env::var(name).ok()));
@@ -120,11 +172,9 @@ fn builtin(redaction: Option<&Paths>) -> i32 {
     serve_lines(
         std::io::stdin().lock(),
         &mut |line| println!("{line}"),
-        &|message| nexus_client::mcp::handle_with(&tools, &local, version, message, &send),
+        &|message| nexus_client::mcp::handle_without_nexus(&local, crate::VERSION, message),
         relay,
     );
-    session.end(&plain);
-    0
 }
 
 async fn call_gateway(
@@ -134,43 +184,97 @@ async fn call_gateway(
     path: &str,
     body: Option<Value>,
 ) -> Result<Value> {
-    let body = match (redaction, body) {
-        (Some(paths), Some(body)) => Some(redact(paths, body).await?),
-        (_, body) => body,
-    };
+    let body = redacted(redaction, body).await?;
     client.call(method, path, body).await
 }
 
-async fn redact(paths: &Paths, body: Value) -> Result<Value> {
-    async fn call(paths: &Paths, body: Value) -> std::result::Result<Value, String> {
-        let token = tokio::fs::read_to_string(paths.token())
-            .await
-            .map_err(|error| error.to_string())?;
-        if let Ok(port) = tokio::fs::read_to_string(paths.port()).await {
-            let port = port.trim().parse::<u16>().map_err(|error| error.to_string())?;
-            let stream = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
-                .await
-                .map_err(|error| error.to_string())?;
-            let mut host = crate::client::connect(stream, token.trim()).await?;
-            host.call(REDACT_CALL, body).await.0
-        } else {
-            let stream = tokio::net::UnixStream::connect(paths.socket())
-                .await
-                .map_err(|error| error.to_string())?;
-            let mut host = crate::client::connect(stream, token.trim()).await?;
-            host.call(REDACT_CALL, body).await.0
+async fn redacted(redaction: Option<&Paths>, body: Option<Value>) -> Result<Option<Value>> {
+    Ok(match (redaction, body) {
+        (Some(paths), Some(body)) => Some(redact(paths, body).await?),
+        (_, body) => body,
+    })
+}
+
+// Only the redaction RPC's explicit refusal identifies a host failure. Transport and handshake errors can
+// contain private data. Never include them in stderr or in a tool response.
+#[derive(Debug, PartialEq, Eq)]
+enum RedactionFailure {
+    Connection,
+    Timeout,
+    HostRefusal,
+}
+
+impl RedactionFailure {
+    fn category(&self) -> &'static str {
+        match self {
+            Self::Connection => "connection",
+            Self::Timeout => "timeout",
+            Self::HostRefusal => "host-refusal",
         }
     }
-    tokio::time::timeout(Duration::from_secs(5), call(paths, body))
+}
+
+async fn request_redaction(paths: &Paths, body: Value) -> std::result::Result<Value, RedactionFailure> {
+    use RedactionFailure::Connection;
+    let token = tokio::fs::read_to_string(paths.token()).await.map_err(|_| Connection)?;
+    let reply = if let Ok(port) = tokio::fs::read_to_string(paths.port()).await {
+        let port = port.trim().parse::<u16>().map_err(|_| Connection)?;
+        let stream = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
+            .await
+            .map_err(|_| Connection)?;
+        let mut host = crate::client::connect(stream, token.trim())
+            .await
+            .map_err(|_| Connection)?;
+        host.call(REDACT_CALL, body).await.0
+    } else {
+        let stream = crate::client::open_socket(&paths.socket())
+            .await
+            .map_err(|_| Connection)?;
+        let mut host = crate::client::connect(stream, token.trim())
+            .await
+            .map_err(|_| Connection)?;
+        host.call(REDACT_CALL, body).await.0
+    };
+    reply.map_err(|error| {
+        if error == UNAVAILABLE {
+            RedactionFailure::HostRefusal
+        } else {
+            Connection
+        }
+    })
+}
+
+async fn with_deadline(
+    request: impl Future<Output = std::result::Result<Value, RedactionFailure>>,
+) -> std::result::Result<Value, RedactionFailure> {
+    tokio::time::timeout(Duration::from_secs(5), request)
         .await
-        .ok()
-        .and_then(std::result::Result::ok)
-        .ok_or_else(|| Transport::Other(UNAVAILABLE.into()).into())
+        .unwrap_or(Err(RedactionFailure::Timeout))
+}
+
+async fn redact(paths: &Paths, body: Value) -> Result<Value> {
+    use std::io::Write as _;
+    with_deadline(request_redaction(paths, body)).await.map_err(|failure| {
+        let _ = writeln!(
+            std::io::stderr(),
+            "nexus-host {SERVE_ARG}: redaction: {}",
+            failure.category()
+        );
+        Transport::Other(UNAVAILABLE.into()).into()
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_redactor_reports_only_timeout_after_five_seconds() {
+        let start = tokio::time::Instant::now();
+        let failure = with_deadline(std::future::pending()).await.expect_err("timeout");
+        assert_eq!(start.elapsed(), Duration::from_secs(5));
+        assert_eq!(failure.category(), "timeout");
+    }
 
     #[tokio::test]
     async fn cloud_tool_writes_use_the_hosts_current_secrets() {
@@ -181,7 +285,7 @@ mod tests {
         let home = dir.path().into();
         let (stop, done) = tokio::sync::watch::channel(false);
         let (ready, listening) = tokio::sync::oneshot::channel();
-        let host = tokio::spawn(crate::serve(
+        let host = nexus_task::spawn(crate::serve(
             paths.clone(),
             home,
             crate::Listen::Socket,

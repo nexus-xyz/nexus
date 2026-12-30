@@ -2,13 +2,15 @@
 //!
 //! A message waits in the `inbox` table (`store/inbox.rs`) as `pending` until its recipient is idle. Then the pump
 //! takes up to [`BATCH`] of them, frames them ([`frame`]), and sends them as one automatic turn. The person's queued
-//! messages go first: a run with any turn or queued message is not idle. The pump runs on a send, at a turn's end,
-//! when a paused queue empties, at startup, and when a halt clears. It never delivers to a halted, stopping, starting
-//! or archived session.
+//! messages go first. On an idle live run, the inbox and pending child results take turns, with the inbox first.
+//! The pump runs on a send, at a turn's end, when a paused queue empties, at startup, and when a halt or a tree's
+//! pause ends. It never delivers to a halted, stopping, starting or archived session, or in a tree that the spend cap
+//! or empty waits paused.
 //!
 //! One rule keeps it exactly once: a message becomes `delivered` in the same transaction that logs the `User` row
 //! carrying it (`WbEvent::User::inbox_ids`). Every change is logged in the recipient's log as it is made
 //! (`WbEvent::InboxSent`, `InboxEdited`, `InboxState`), so its transcript shows each message and how far it got.
+//! If the run stops before it sends the carrier to the agent, the messages return to `pending`.
 //!
 //! An item's ids ([`InboxId`]) are the table's own: no person queue control, which takes an event's seq, can reach it.
 
@@ -19,12 +21,16 @@ mod nudge;
 pub mod pull;
 mod steer_claim;
 
+use std::sync::Arc;
+
+use nexus_task::SpawnBoxed;
 use serde::Serialize;
 
 use super::{Halt, OrchCode, OrchError, refuse};
-use crate::event::{InboxRelation, InboxStatus, Sender, StoredEvent, ThreadStatus, WbEvent};
+use crate::app_actions::setup_rights::{self, Authority, Evidence};
+use crate::event::{InboxRelation, InboxStatus, Sender, SessionAgent, StoredEvent, ThreadStatus, WbEvent};
 use crate::store::{InboxNote, InboxRow, NewInbox, ThreadRecord};
-use crate::{SendContext, Workbench, now_ms};
+use crate::{Live, SendContext, Workbench, now_ms};
 
 /// How long a message waits before it expires: 24 hours.
 pub const TTL_MS: i64 = 24 * 60 * 60 * 1000;
@@ -37,8 +43,76 @@ pub const BATCH: usize = 10;
 
 /// `start`'s answer when the run is at work: the message stays in the inbox.
 pub(crate) const BUSY: &str = "That session is at work: the message waits in its inbox.";
+pub(crate) const QUIT: &str = "Nexus is shutting down.";
 /// `begin_turn`'s refusal of another session's message that would wait in the person's queue.
 pub(crate) const NOT_QUEUED: &str = "Another session's message waits in its inbox, not in the person's queue.";
+/// Rolls back the exact carrier unless a run takes responsibility for it.
+pub(crate) struct InboxAdmission<'a> {
+    workbench: &'a Workbench,
+    thread_id: &'a str,
+    seq: Option<i64>,
+}
+
+impl<'a> InboxAdmission<'a> {
+    pub(crate) fn begin(workbench: &'a Workbench, thread_id: &'a str) -> crate::Result<Self> {
+        if workbench.shutting_down() {
+            return Err(QUIT.into());
+        }
+        Ok(Self {
+            workbench,
+            thread_id,
+            seq: None,
+        })
+    }
+
+    pub(crate) fn log(&mut self, user: WbEvent) -> crate::Result<StoredEvent> {
+        self.workbench
+            .log_inbox_delivery(self.thread_id, user, |seq| self.track(seq))
+    }
+
+    pub(crate) fn track(&mut self, seq: i64) -> crate::Result<()> {
+        let admitted = self.workbench.inner.inbox_admissions.send_if_modified(|carriers| {
+            if self.workbench.shutting_down() {
+                return false;
+            }
+            *carriers.entry((self.thread_id.to_string(), seq)).or_default() += 1;
+            true
+        });
+        if !admitted {
+            return Err(QUIT.into());
+        }
+        self.seq = Some(seq);
+        Ok(())
+    }
+
+    pub(crate) fn keep(&mut self) {
+        if let Some(seq) = self.seq.take() {
+            self.workbench.inner.inbox_admissions.send_if_modified(|carriers| {
+                let key = (self.thread_id.to_string(), seq);
+                let Some(count) = carriers.get_mut(&key) else {
+                    return false;
+                };
+                *count -= 1;
+                if *count == 0 {
+                    carriers.remove(&key);
+                }
+                true
+            });
+        }
+    }
+}
+
+impl Drop for InboxAdmission<'_> {
+    fn drop(&mut self) {
+        if let Some(seq) = self.seq
+            && let Err(error) = self.workbench.restore_inbox_prompt(self.thread_id, seq)
+        {
+            eprintln!("nexus-workbench: {}: {error}", self.thread_id);
+        }
+        self.keep();
+    }
+}
+
 /// The refusal of a side chat as a message's target. A side chat (`side_chat.rs`) is a fork with its own log, and the
 /// inbox addresses sessions.
 pub(crate) const SIDE_CHAT_TARGET: &str =
@@ -64,6 +138,7 @@ pub(crate) struct Taken<'a> {
     pub counted: bool,
     pub key: Option<&'a str>,
     pub next_turn_only: bool,
+    pub setup_authority: Option<&'a Authority>,
 }
 
 impl Taken<'_> {
@@ -72,6 +147,7 @@ impl Taken<'_> {
         counted: false,
         key: None,
         next_turn_only: false,
+        setup_authority: None,
     };
 }
 
@@ -116,6 +192,7 @@ impl Workbench {
                 counted: true,
                 key,
                 next_turn_only: false,
+                setup_authority: None,
             },
         );
         let id = match accepted {
@@ -159,7 +236,7 @@ impl Workbench {
     }
 
     /// A retry: the message `sender_id` already sent `target_id` with `key`, as it stands now. None without a key, or
-    /// for a key not used yet. The caller asks under the target's message gate, so two sends with one key can't both
+    /// for a key not used within the time to live ([`TTL_MS`]). The caller asks under the target's message gate, so two sends with one key can't both
     /// miss it.
     pub(crate) fn inbox_repeat(
         &self,
@@ -168,7 +245,7 @@ impl Workbench {
         key: Option<&str>,
     ) -> Result<Option<InboxRow>, OrchError> {
         match key {
-            Some(key) => Ok(self.reader().inbox_keyed(sender_id, target_id, key)?),
+            Some(key) => Ok(self.reader().inbox_keyed(sender_id, target_id, key, now_ms())?),
             None => Ok(None),
         }
     }
@@ -186,6 +263,7 @@ impl Workbench {
             counted,
             key,
             next_turn_only,
+            setup_authority,
         }: Taken<'_>,
     ) -> Result<InboxId, OrchError> {
         let at = now_ms();
@@ -193,6 +271,14 @@ impl Workbench {
             thread_id: sender_id.into(),
             title: sender_title.into(),
         };
+        // `Acp` has no id on the wire: an event that names it would not save.
+        let agent = self
+            .reader()
+            .thread(sender_id)
+            .ok()
+            .flatten()
+            .map(|sender| sender.summary.agent)
+            .filter(|agent| *agent != SessionAgent::Acp);
         let taken = self.append_atomic(|store| {
             if relation != InboxRelation::Notice {
                 let (mine, all) = store.inbox_pending_counts(sender_id, target_id)?;
@@ -212,6 +298,9 @@ impl Workbench {
                 counted,
                 next_turn_only,
             })?;
+            // Before the commit: a delivery that sees the message sees its rights, not those of an earlier one.
+            self.setup_provenance()
+                .remember(Evidence::Inbox(id), setup_authority.cloned());
             let sent = store.append(
                 target_id,
                 at,
@@ -221,6 +310,7 @@ impl Workbench {
                     relation,
                     text: text.into(),
                     at,
+                    agent,
                 },
             )?;
             Ok((Some(InboxId(id)), vec![sent]))
@@ -244,10 +334,35 @@ impl Workbench {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
+        self.spawn_inbox_pump(runtime, thread_id, None);
+    }
+
+    /// When a result offer yielded, give it another chance if the inbox took no turn.
+    pub(super) fn spawn_inbox_pump(
+        &self,
+        runtime: tokio::runtime::Handle,
+        thread_id: &str,
+        yielded: Option<Arc<Live>>,
+    ) {
         let (this, id) = (self.clone(), thread_id.to_string());
-        runtime.spawn(async move {
-            if let Err(error) = this.pump_inbox(&id).await {
-                eprintln!("nexus-workbench: {id}: {error}");
+        runtime.spawn_boxed(async move {
+            let delivered = match this.pump_inbox(&id).await {
+                Ok(ids) => !ids.is_empty(),
+                Err(error) => {
+                    eprintln!("nexus-workbench: {id}: {error}");
+                    false
+                }
+            };
+            if !delivered
+                && let Some(live) = yielded
+                && this.live(&id).is_some_and(|current| Arc::ptr_eq(&current, &live))
+            {
+                let mut state = live.state();
+                if state.idle() && !state.settling_turn {
+                    state.results_next = true;
+                    drop(state);
+                    this.offer_results(&id);
+                }
             }
         });
     }
@@ -270,12 +385,22 @@ impl Workbench {
             eprintln!("nexus-workbench: inbox steers: {error}");
         }
         self.expire_inbox();
+        self.poke_waiting_inboxes();
+        self.settle_all_result_notes();
+    }
+
+    /// Every session with a message or a subscribed result waiting gets it.
+    pub(crate) fn poke_waiting_inboxes(&self) {
+        self.poke_waiting_messages();
+        self.resume_peer_results();
+    }
+
+    /// Every session with a message waiting gets it.
+    pub(super) fn poke_waiting_messages(&self) {
         match self.reader().inbox_recipients() {
             Ok(ids) => ids.iter().for_each(|id| self.poke_inbox(id)),
             Err(error) => eprintln!("nexus-workbench: inbox: {error}"),
         }
-        self.resume_peer_results();
-        self.settle_all_result_notes();
     }
 
     /// The pump, under the session's message gate. The ids it delivered.
@@ -295,10 +420,25 @@ impl Workbench {
                 return Ok(Vec::new());
             }
             let mut batch = self.store().inbox_pending(thread_id, BATCH)?;
+            // One sender per turn: its `User` row names that sender, and a parent's message resets the watch budget
+            // (`send_logged`'s `from_parent`). The first row (a reservation first) picks it; the rest wait a turn.
+            if let Some(sender) = batch.first().map(|row| row.sender_id.clone()) {
+                batch.retain(|row| row.sender_id == sender);
+            }
             batch.sort_unstable_by_key(|row| row.id);
             let Some(first) = batch.first() else {
                 return Ok(Vec::new());
             };
+            // A pump can run before the offer at notice release, or after the inbox's last turn ended.
+            if self.live(thread_id).is_some_and(|live| {
+                let state = live.state();
+                state.idle() && !state.settling_turn && state.results_next
+            }) {
+                self.offer_results(thread_id);
+                if !self.inbox_open(thread_id)? {
+                    return Ok(Vec::new());
+                }
+            }
             let ids: Vec<i64> = batch.iter().map(|row| row.id).collect();
             let from = Sender::Session {
                 thread_id: first.sender_id.clone(),
@@ -306,6 +446,7 @@ impl Workbench {
             };
             let context = SendContext {
                 inbox_ids: ids.clone(),
+                setup_authority: self.inbox_setup_authority(&batch),
                 ..Default::default()
             };
             match self
@@ -313,6 +454,7 @@ impl Workbench {
                 .await
             {
                 Ok(_) => {
+                    // Keep setup provenance for a prompt that has to return to the inbox after a failed launch.
                     // One turn carried the batch: the turns its other messages counted go back.
                     for row in batch.iter().skip(1) {
                         self.inbox_refund(row);
@@ -321,8 +463,7 @@ impl Workbench {
                 }
                 Err(error) if error == STALE => continue,
                 Err(error) => {
-                    self.undeliver(thread_id, &ids)?;
-                    if error == BUSY || super::halts::is_refusal(&error) {
+                    if matches!(error.as_str(), BUSY | QUIT) || super::halts::is_refusal(&error) {
                         return Ok(Vec::new());
                     }
                     return Err(error);
@@ -332,7 +473,15 @@ impl Workbench {
         Ok(Vec::new())
     }
 
-    /// Whether the session may take its inbox now: not halted, archived, stopping or starting, and idle.
+    /// Whether the messages waiting in the tree of `root` stay in their inboxes: the spend cap or empty waits paused it.
+    /// The limit on automatic turns alone does not hold them, because each was counted when it was sent.
+    fn tree_holds_inbox(&self, root: &str) -> bool {
+        let limits = self.config().orchestration;
+        self.trees().get(root).is_some_and(|tree| tree.stuck(&limits))
+    }
+
+    /// Whether the session may take its inbox now: not halted, dormant (archived or settled), stopping or starting, not
+    /// in a tree that holds its messages ([`Workbench::tree_holds_inbox`]), and idle.
     fn inbox_open(&self, thread_id: &str) -> crate::Result<bool> {
         if self.shutting_down() {
             return Ok(false);
@@ -340,7 +489,7 @@ impl Workbench {
         let Some(record) = self.reader().thread(thread_id)? else {
             return Ok(false);
         };
-        if record.summary.archived || Halt::of(&record).is_some() {
+        if record.summary.dormant() || Halt::of(&record).is_some() || self.tree_holds_inbox(&self.root_of(&record)?) {
             return Ok(false);
         }
         Ok(match self.live(thread_id) {
@@ -348,11 +497,16 @@ impl Workbench {
                 let state = live.state();
                 state.idle() && !state.settling_turn && !state.steered_notices.holds()
             }
-            None => record.summary.status != ThreadStatus::Starting,
+            None => record.summary.status != ThreadStatus::Starting && !crate::work_owner::waits(self, thread_id),
         })
     }
 
     /// The frame for `batch`, with each sender's agent as its session says now.
+    pub(crate) fn inbox_setup_authority(&self, batch: &[InboxRow]) -> Option<Authority> {
+        let provenance = self.setup_provenance();
+        setup_rights::shared(batch.iter().map(|row| provenance.authority(&Evidence::Inbox(row.id))))
+    }
+
     fn frame_of(&self, batch: &[InboxRow]) -> String {
         let agents: Vec<Option<&'static str>> = batch
             .iter()
@@ -378,7 +532,12 @@ impl Workbench {
 
     /// `send_logged`'s write of a `User` row that carries inbox messages: the row, each message's change to
     /// `delivered` and its `InboxState`, in one transaction. Refused, writing nothing, when one no longer waits.
-    pub(crate) fn log_inbox_delivery(&self, thread_id: &str, user: WbEvent) -> crate::Result<StoredEvent> {
+    fn log_inbox_delivery(
+        &self,
+        thread_id: &str,
+        user: WbEvent,
+        track: impl FnOnce(i64) -> crate::Result<()>,
+    ) -> crate::Result<StoredEvent> {
         let ids = match &user {
             WbEvent::User { inbox_ids, .. } => inbox_ids.clone(),
             _ => Vec::new(),
@@ -402,24 +561,25 @@ impl Workbench {
                     },
                 )?);
             }
+            // The registry lock in append_atomic orders this registration with shutdown.
+            track(row.seq)?;
             Ok((row, events))
         })
     }
 
-    /// A delivery no turn took: its messages wait again, and the row that carried them reads as not sent.
-    pub(crate) fn undeliver(&self, thread_id: &str, ids: &[i64]) -> crate::Result<()> {
+    /// Restores an inbox batch whose turn ended before it could send its opening prompt.
+    pub(crate) fn restore_inbox_prompt(&self, thread_id: &str, seq: i64) -> crate::Result<()> {
         self.append_atomic(|store| {
             let at = now_ms();
             let mut events = Vec::new();
-            let mut carried = None;
-            for &id in ids {
-                let Some(row) = store.inbox_row(id)? else { continue };
-                if row.state != InboxStatus::Delivered
+            for row in store.inbox_delivered_by(thread_id, seq)? {
+                let id = row.id;
+                if row.thread_id != thread_id
+                    || row.state != InboxStatus::Delivered
                     || !store.inbox_set_state(id, InboxStatus::Delivered, InboxStatus::Pending, None, None)?
                 {
                     continue;
                 }
-                carried = carried.or(row.delivered_seq);
                 events.push(store.append(
                     thread_id,
                     at,
@@ -431,7 +591,7 @@ impl Workbench {
                     },
                 )?);
             }
-            if let Some(seq) = carried {
+            if !events.is_empty() {
                 events.push(store.append(thread_id, at, &WbEvent::QueueCancel { seq })?);
             }
             Ok(((), events))

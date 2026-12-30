@@ -10,6 +10,8 @@
 //! With `approvals` at `auto`, nothing asks; at `auto-edit`, only `tool` does. With `FAKE_NEXUS_ASK` set, each one asks
 //! at every level. `FAKE_LAUNCH_RECORD`: a file it writes its arguments and its environment to as it starts, as JSON.
 //!
+//! `FAKE_NEXUS_REFUSAL`: every turn ends in this error, as when the credits are used up.
+//!
 //! It remembers as the real agent does: `--session <id>` keeps the conversation (two messages a turn) in
 //! `FAKE_NEXUS_DIR/<id>.json`, `--fork` goes on from a copy under a new id, and `--rewind <n>` keeps the first `n`
 //! messages. An answer names the earlier prompts it remembers (`(remembers: a | b)`).
@@ -90,15 +92,21 @@ fn main() {
             Some("prompt") => {
                 turn += 1;
                 // The first line: the app adds its own instructions below a session's first message.
-                // The first line: the app adds its own instructions below a session's first message.
-                let text = command["text"]
-                    .as_str()
+                // What an earlier agent did stands above it, when this one takes its session over.
+                let text = command["text"].as_str().unwrap_or("");
+                let text = text
+                    .rsplit("The person's new message follows.\n\n")
+                    .next()
                     .unwrap_or("")
                     .lines()
                     .next()
                     .unwrap_or("")
                     .to_string();
                 say(json!({ "type": "started", "turn": turn }));
+                if let Ok(refusal) = std::env::var("FAKE_NEXUS_REFUSAL") {
+                    say(json!({ "type": "error", "turn": turn, "message": refusal, "hint": null }));
+                    continue;
+                }
                 // Asks when it must, and reads the answer: allowed, unless denied.
                 let mut allowed = |ask: Value, auto: bool, say: &mut dyn FnMut(Value)| -> bool {
                     if auto && !always_ask {

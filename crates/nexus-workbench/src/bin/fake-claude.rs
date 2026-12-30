@@ -11,6 +11,8 @@
 //!   step left to take that message in, so it ends first and the message is answered as a turn of its own; with
 //!   `nostep hold`, the turn works on until it is stopped, and the message is answered after the stop, as Claude Code
 //!   answers a message it got during a tool call that the stop cut short.
+//!   With `ticking`, it also runs `echo step` with Bash every 200 ms while it works, as a child at work logs events.
+//! - `mute`: streams no reply of its own. With `slow`, a message that arrives mid-turn is the first thing it answers.
 //! - `crash`: exits with code 3 at once.
 //! - `orphan`: starts a process that outlives it (`sleep 30`, its pid in `orphan.pid` in its folder), then exits with
 //!   code 3; with `holdout`, that process keeps the agent's output open, as a shell it started can; with `detach`
@@ -29,7 +31,8 @@
 //!   result, the sub-agent ends twice (`task_updated`, then `task_notification` with its usage), one late progress
 //!   report follows, and last an end of a task `last1`.
 //! - `lateagent`: as Claude Code 2.1.292 does with sub-agents that outlive the turn. In the turn, a background sub-agent
-//!   `agent2` asks for two approvals (`sub-ask-1`, `sub-ask-2`) and a foreground one, `agent3`, for one (`sub-ask-3`).
+//!   `agent2` asks for a permission (`sub-ask-1`) and a question (`sub-ask-2`). Foreground `agent3` asks for permission
+//!   (`sub-ask-3`).
 //!   After the result, `agent2` writes text and runs a tool. The answer to `sub-ask-1` runs its command; then `agent2`
 //!   ends, the main agent answers it in a turn of its own, and a result with no turn open follows, then an end of a
 //!   task `last2`. With `thenexit`, it exits with code 3 right after `agent2`'s late frames.
@@ -56,7 +59,11 @@
 //! - `nearlimit`: reports the plan's five-hour limit 95% used (a `rate_limit_event`), as a call near the limit does.
 //! - `hitlimit`: the plan refuses the call at its five-hour limit, as Claude Code 2.1 reports it: a rejected
 //!   `rate_limit_event` that resets at `FAKE_CLAUDE_RESETS_AT` (epoch seconds), and a failed result.
-//! - `write`: writes the message to `msg-<n>.txt` in its folder as soon as it reads it.
+//! - `paidcredits`: the plan is used up, and the call is paid with the person's usage credits (`isUsingOverage`). The
+//!   turn goes on, as Claude Code's does.
+//!   With `FAKE_CLAUDE_REFUSAL`, every turn fails with its text, as a call that Gateway refuses does.
+//! - `write`: writes the message to `msg-<n>.txt` in its folder as soon as it reads it, as a command would: no call names
+//!   the file. With `write-call`, a `Write` call does.
 //! - `autoturn`: starts a streamed continuation when `automatic-<session>` appears in the fake's memory folder.
 //!   It finishes after receiving an interrupt or `finish-automatic-<session>`.
 //! - `pause`: takes 300 ms longer to end the turn.
@@ -64,17 +71,23 @@
 //!   `FAKE_CLAUDE_BACKGROUND_MS` later (default 1000; `task_notification`).
 //! - `recall`: repeats the whole message it was given, after `Heard:`.
 //! - `wakeup`: sets a wake-up ten minutes on (`FAKE_CLAUDE_WAKE_SECONDS` when set; `ScheduleWakeup`, reason "watching
-//!   CI run") and reports it scheduled; with `wakeup-refused`, the call fails, as a denied tool does. It never wakes
+//!   CI run", prompt "check CI" or `FAKE_CLAUDE_WAKE_PROMPT`) and reports it scheduled; with `wakeup-refused`, the call fails, as a denied tool does. It never wakes
 //!   by itself: `autoturn` begins the turn a wake-up would.
+//! - `repeating-timer`: sets a timer that repeats (`CronCreate`), with Claude Code 2.1.354's answer. It never comes.
 //! - `manycalls`: reports 500 more model calls' usage before the answer's own, as a long turn of many steps does.
+//! - `whichlogin`: says the login it started on (`FAKE_LOGIN`).
 //! - `relay`: the turn runs until told to end, as a lead waiting on the app's tools does. Each time a file `relay`
 //!   appears in `$FAKE_CLAUDE_DIR`, it is taken, and its text comes back as a `wait_sessions` call's result (an error
-//!   result when it starts with `ERROR `); `END` ends the turn. An interrupt ends it too.
+//!   result when it starts with `ERROR `); `NEARLIMIT` reports the plan as `nearlimit` does, within the turn; `END`
+//!   ends the turn. An interrupt ends it too.
+//! - `relay-usage-only`: report model calls only when a relay file contains `USAGE`.
 //! - `bgagent`: leaves a background sub-agent running past the turn. Once a file `bgagent-end` appears in
 //!   `$FAKE_CLAUDE_DIR` the sub-agent ends (a `stop_task` on it ends it as stopped); once `bgagent-turn` does, the agent
 //!   answers it in a turn of its own, as Claude Code 2.1.292 does (`nested-agents`). With `FAKE_CLAUDE_OWN_TURN_MS`,
 //!   that turn works that long before it ends, and an interrupt ends it then as interrupted.
-//! - `deaf`: with `slow`, the turn ignores an interrupt, as an agent that does not answer one in time.
+//! - `stubborn`: with `slow`, the turn ignores an interrupt, as an agent that does not answer one in time.
+//!   Not `deaf`, as it was: the ids Nexus writes into a message are hex, and one of them can spell that
+//!   (tests/stand_in_words.rs).
 //!   With `hold-after-eof`, it also keeps working after stdin closes.
 //! - `orchestrate`: as a lead given the app's `nexus_app` server (its `--mcp-config` and `NEXUS_APP_MCP_TOKEN`), calls
 //!   it over HTTP within the turn: `initialize`, `tools/list`, `start_session` (a `claude` child; `orchestrate codex 2`
@@ -83,7 +96,8 @@
 //! - `handoff` or `hand off`: as `orchestrate`, but calls `handoff_session` to the other agent the message names
 //!   (`codex` by default).
 //!
-//! `FAKE_LAUNCH_RECORD`: a file it writes its arguments and its environment to as it starts, as JSON.
+//! `FAKE_LAUNCH_RECORD`: a file it writes its arguments and its environment to as it starts, as JSON. Not when it is only
+//! asked for the plan or the models (`--no-session-persistence`): that is no session.
 //!
 //! `CLAUDE_CONFIG_DIR`: it also keeps each conversation as Claude Code does, a line per message in
 //! `$CLAUDE_CONFIG_DIR/projects/<working folder as a name>/<session id>.jsonl`, and `--resume` needs that file.
@@ -106,13 +120,15 @@
 //! and the prompts it read, one per line and in the order it read them, in `$FAKE_CLAUDE_DIR/<session id>.prompts`.
 
 use std::collections::HashSet;
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+#[path = "fake/input.rs"]
+mod input;
 #[path = "fake/mcp.rs"]
 mod mcp;
 
@@ -175,6 +191,9 @@ fn recorded_env() -> serde_json::Map<String, Value> {
 
 /// `FAKE_LAUNCH_RECORD`: what this process was started with, for the tests that check what the app gave it.
 fn record_launch(args: &[String]) {
+    if args.iter().any(|arg| arg == "--no-session-persistence") {
+        return;
+    }
     if let Ok(path) = std::env::var("FAKE_LAUNCH_RECORD") {
         let env: serde_json::Map<String, Value> = recorded_env();
         let staged = format!("{path}.tmp");
@@ -189,7 +208,12 @@ fn queue_probe(rx: &mpsc::Receiver<Value>, session: &str, replays: bool) -> bool
     let mut step = 0;
     let mut taken = 0;
     let mut boundary = Instant::now();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    // `FAKE_CLAUDE_PROBE_MS`: how long the probe works on when nothing interrupts it (10 s unless set).
+    let probe_ms = std::env::var("FAKE_CLAUDE_PROBE_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .unwrap_or(10_000);
+    let deadline = Instant::now() + Duration::from_millis(probe_ms);
     while Instant::now() < deadline {
         if Instant::now() >= boundary {
             if step > 0 {
@@ -264,6 +288,30 @@ fn initialize_settings_server(args: &[String], name: &str) {
     assert_eq!(reply["result"]["protocolVersion"], "2024-11-05");
 }
 
+/// The call that names a session: a run with its own system prompt and no saved transcript. `FAKE_CLAUDE_TITLE` is its
+/// answer; without it the call fails. With `FAKE_CLAUDE_TITLE_GATE`, it writes `<gate>.asked`, waits for `<gate>`, then
+/// answers and writes `<gate>.answered`, so a test can rename the session during the call.
+fn name_session() {
+    let mut asked = String::new();
+    let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut asked);
+    let Ok(title) = std::env::var("FAKE_CLAUDE_TITLE") else {
+        std::process::exit(1);
+    };
+    assert!(asked.contains("<message>"), "the first message: {asked}");
+    let gate = std::env::var("FAKE_CLAUDE_TITLE_GATE").ok();
+    if let Some(gate) = &gate {
+        let _ = std::fs::write(format!("{gate}.asked"), "");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !std::path::Path::new(gate).exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    out(json!({"type": "result", "subtype": "success", "is_error": false, "result": title}));
+    if let Some(gate) = &gate {
+        let _ = std::fs::write(format!("{gate}.answered"), "");
+    }
+}
+
 fn main() {
     if let Some(capture) = std::env::var_os("FAKE_PROMPT_CAPTURE") {
         let args: Vec<_> = std::env::args().collect();
@@ -276,8 +324,15 @@ fn main() {
     }
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("auth") && args.get(2).map(String::as_str) == Some("status") {
-        out(json!({"loggedIn": true, "authMethod": "claude.ai", "subscriptionType": "max"}));
+        let status = std::env::var("FAKE_CLAUDE_AUTH_STATUS")
+            .ok()
+            .map(|status| serde_json::from_str(&status).expect("Claude auth status fixture"))
+            .unwrap_or_else(|| json!({"loggedIn": true, "authMethod": "claude.ai", "subscriptionType": "max"}));
+        out(status);
         return;
+    }
+    if args.iter().any(|arg| arg == "--system-prompt") && args.iter().any(|arg| arg == "--no-session-persistence") {
+        return name_session();
     }
     record_launch(&args);
     if let Ok(server) = std::env::var("FAKE_CLAUDE_INIT_MCP") {
@@ -313,7 +368,7 @@ fn main() {
         eprintln!("Claude Code could not start.");
         std::process::exit(1);
     }
-    if resume.is_some() && count == 0 {
+    if resume.is_some() && count == 0 && std::env::var_os("FAKE_CLAUDE_EMPTY_SESSION").is_none() {
         eprintln!("No conversation found with session ID: {session}");
         std::process::exit(1);
     }
@@ -354,17 +409,7 @@ fn main() {
         let _ = std::fs::copy(from, to);
     }
 
-    let (tx, rx) = mpsc::channel::<Value>();
-    std::thread::spawn(move || {
-        for line in std::io::stdin().lock().lines() {
-            let Ok(line) = line else { break };
-            if let Ok(value) = serde_json::from_str::<Value>(&line)
-                && tx.send(value).is_err()
-            {
-                break;
-            }
-        }
-    });
+    let rx = input::lines();
 
     let mut total_cost = 0.0;
     let mut requests = 0;
@@ -546,8 +591,32 @@ fn main() {
                     );
                     continue;
                 }
+                // `FAKE_CLAUDE_SETTINGS`: the settings in force. Its runs report a sandbox that is off.
+                if message.pointer("/request/subtype").and_then(Value::as_str) == Some("get_settings")
+                    && let Ok(settings) = std::env::var("FAKE_CLAUDE_SETTINGS")
+                {
+                    let settings: Value = serde_json::from_str(&settings).expect("Claude settings fixture");
+                    out(
+                        json!({"type": "control_response", "response": {"subtype": "success", "request_id": id,
+                        "response": {"effective": settings}}}),
+                    );
+                    continue;
+                }
+                let initialize = message.pointer("/request/subtype").and_then(Value::as_str) == Some("initialize");
+                if initialize && std::env::var_os("FAKE_CLAUDE_FAIL_INIT").is_some() {
+                    out(json!({"type": "control_response", "response": {
+                        "subtype": "error", "request_id": id, "error": "account unavailable"
+                    }}));
+                    continue;
+                }
+                let response = if initialize && let Ok(account) = std::env::var("FAKE_CLAUDE_INIT_ACCOUNT") {
+                    let account: Value = serde_json::from_str(&account).expect("Claude account fixture");
+                    json!({"account": account})
+                } else {
+                    json!({})
+                };
                 out(
-                    json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response": {}}}),
+                    json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response": response}}),
                 );
                 if message.pointer("/request/subtype").and_then(Value::as_str) == Some("interrupt")
                     && let Ok(dir) = std::env::var("FAKE_CLAUDE_DIR")
@@ -555,13 +624,13 @@ fn main() {
                     std::fs::write(std::path::Path::new(&dir).join(format!("interrupt-{session}")), "")
                         .expect("write interrupt marker");
                 }
-                if message.pointer("/request/subtype").and_then(Value::as_str) == Some("initialize") {
+                if initialize {
                     per_task_stop = message.pointer("/request/perTaskStopAffordance") == Some(&json!(true));
                 }
                 if !initialized {
                     initialized = true;
                     out(
-                        json!({"type": "system", "subtype": "init", "session_id": session, "model": model, "cwd": std::env::current_dir().ok(), "slash_commands": ["compact", "review"], "skills":["fixture-check"], "plugins":[{"name":"fixture-plugin","path":"/private/fixture"}], "permissionMode":"default", "claude_code_version": version}),
+                        json!({"type": "system", "subtype": "init", "session_id": session, "model": model, "cwd": std::env::current_dir().ok(), "slash_commands": ["compact", "review"], "skills":["fixture-check"], "plugins":[{"name":"fixture-plugin","path":"/private/fixture"}], "permissionMode":"default", "claude_code_version": version, "sandbox_enabled": std::env::var_os("FAKE_CLAUDE_SETTINGS").map(|_| false)}),
                     );
                 }
             }
@@ -616,6 +685,11 @@ fn main() {
                         json!({"type":"system","subtype":"init","session_id":session,"model":model,"slash_commands":[],"claude_code_version":version}),
                     );
                 }
+                if text == "mcpcommands" {
+                    out(
+                        json!({"type":"system","subtype":"init","session_id":session,"model":model,"slash_commands":["compact","mcp__fixture__summarize"],"claude_code_version":version}),
+                    );
+                }
                 if text == "reinitialize" {
                     out(
                         json!({"type":"system","subtype":"init","session_id":session,"model":model,"slash_commands":["compact","review"],"claude_code_version":version}),
@@ -623,6 +697,15 @@ fn main() {
                 }
                 if let Ok(path) = std::env::var("FAKE_AGENT_INPUT_RECORD") {
                     let _ = std::fs::write(path, &text);
+                }
+                if let Ok(dir) = std::env::var("FAKE_CLAUDE_DIR")
+                    && std::fs::remove_file(std::path::Path::new(&dir).join("refuse-next-prompt")).is_ok()
+                {
+                    out(
+                        json!({"type":"result","subtype":"error_during_execution","is_error":true,
+                        "duration_ms":1,"result":"The fixture refused the prompt.","session_id":session}),
+                    );
+                    continue;
                 }
                 let text = text
                     .rsplit("The person's new message follows.\n\n")
@@ -632,7 +715,11 @@ fn main() {
                 // The words this fake acts on; the replay echoes the message as sent.
                 let sent = text;
                 let text = mcp::without_frame_extras(&sent);
-                if text.contains("crash") {
+                // `FAKE_CLAUDE_CRASH_ON_CONTINUE`: the Continue that resumes a crashed turn crashes too.
+                if text.contains("crash")
+                    || (text == nexus_workbench::CONTINUE
+                        && std::env::var_os("FAKE_CLAUDE_CRASH_ON_CONTINUE").is_some())
+                {
                     std::process::exit(3);
                 }
                 if replays
@@ -708,6 +795,23 @@ fn main() {
                 if text.contains("write") {
                     let _ = std::fs::write(format!("msg-{count}.txt"), format!("{text}\n"));
                 }
+                if let Ok(refusal) = std::env::var("FAKE_CLAUDE_REFUSAL") {
+                    out(
+                        json!({"type": "result", "subtype": "success", "is_error": true, "duration_ms": 1, "total_cost_usd": total_cost,
+                        "result": refusal, "session_id": session}),
+                    );
+                    continue;
+                }
+                if text.contains("paidcredits") {
+                    let resets_at = std::env::var("FAKE_CLAUDE_RESETS_AT")
+                        .ok()
+                        .and_then(|at| at.parse::<i64>().ok());
+                    out(
+                        json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "resetsAt": resets_at,
+                        "rateLimitType": "five_hour", "overageStatus": "allowed", "overageResetsAt": 1_893_456_000, "isUsingOverage": true,
+                        "unifiedWindows": {"five_hour": {"utilization": 1.0, "resetsAt": resets_at}}}}),
+                    );
+                }
                 if text.contains("hitlimit") {
                     let resets_at: i64 = std::env::var("FAKE_CLAUDE_RESETS_AT")
                         .ok()
@@ -729,6 +833,10 @@ fn main() {
                     json!({"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "message_start", "message": {"id": message_id, "model": model}}}),
                 );
                 let mut reply = format!("Message {count} of this session.");
+                if text.contains("whichlogin") {
+                    let login = std::env::var("FAKE_LOGIN").unwrap_or_default();
+                    reply.push_str(&format!(" Signed in as {login}."));
+                }
                 if text.contains("env") {
                     reply.push_str(&format!(
                         " Calls go to {}.",
@@ -748,6 +856,22 @@ fn main() {
                         set("CLAUDE_CODE_OAUTH_TOKEN"),
                         set("GH_TOKEN")
                     ));
+                }
+                if text.contains("write-call") {
+                    let call = format!("toolu_write_{count}");
+                    let path = std::env::current_dir()
+                        .expect("a folder")
+                        .join(format!("msg-{count}.txt"));
+                    out(
+                        json!({"type": "assistant", "parent_tool_use_id": null, "session_id": session,
+                        "message": {"id": format!("write-{count}"), "content": [{"type": "tool_use", "id": call,
+                        "name": "Write", "input": {"file_path": path, "content": format!("{text}\n")}}]}}),
+                    );
+                    out(
+                        json!({"type": "user", "parent_tool_use_id": null, "session_id": session,
+                        "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call,
+                        "content": "File created successfully"}]}}),
+                    );
                 }
                 if text.contains("openpr") {
                     // The agent opens a pull request from its shell: `gh pr create` prints its URL (created_pulls.rs).
@@ -848,7 +972,7 @@ fn main() {
                     let mut server = mcp::Server::claude(&args).expect("shared terminal server");
                     let called = server.call(
                         "terminal_run",
-                        json!({"command": "sleep 603", "request_id": "review-terminal"}),
+                        json!({"command": "sleep 603", "request_id": "review-terminal", "wait_ms": 0}),
                     );
                     out(
                         json!({"type": "assistant", "parent_tool_use_id": parent, "session_id": session,
@@ -959,14 +1083,32 @@ fn main() {
                         "description": "Work now", "subagent_type": "general-purpose", "is_backgrounded": false, "spawn_depth": 1,
                         "task_type": "local_agent"}),
                     );
-                    for (ask, agent, tool) in [
-                        ("sub-ask-1", "agent2", "toolu_la_cmd"),
-                        ("sub-ask-2", "agent2", "toolu_la_cmd2"),
-                        ("sub-ask-3", "agent3", "toolu_la_cmd3"),
+                    for (ask, agent, tool_id, tool, input) in [
+                        (
+                            "sub-ask-1",
+                            "agent2",
+                            "toolu_la_cmd",
+                            "Bash",
+                            json!({"command": "make"}),
+                        ),
+                        (
+                            "sub-ask-2",
+                            "agent2",
+                            "toolu_la_cmd2",
+                            "AskUserQuestion",
+                            json!({"questions": [{"question": "Where?"}]}),
+                        ),
+                        (
+                            "sub-ask-3",
+                            "agent3",
+                            "toolu_la_cmd3",
+                            "Bash",
+                            json!({"command": "make"}),
+                        ),
                     ] {
                         out(
-                            json!({"type": "control_request", "request_id": ask, "request": {"subtype": "can_use_tool", "tool_name": "Bash",
-                            "input": {"command": "make"}, "tool_use_id": tool, "agent_id": agent}}),
+                            json!({"type": "control_request", "request_id": ask, "request": {"subtype": "can_use_tool",
+                            "tool_name": tool, "input": input, "tool_use_id": tool_id, "agent_id": agent}}),
                         );
                     }
                     late_asks = vec!["sub-ask-1".into(), "sub-ask-2".into()];
@@ -1001,13 +1143,14 @@ fn main() {
                 if text.contains("wakeup") {
                     let call = format!("toolu_wake_{count}");
                     let refused = text.contains("wakeup-refused");
+                    let prompt = std::env::var("FAKE_CLAUDE_WAKE_PROMPT").unwrap_or("check CI".into());
                     let delay: f64 = std::env::var("FAKE_CLAUDE_WAKE_SECONDS")
                         .ok()
                         .and_then(|seconds| seconds.parse().ok())
                         .unwrap_or(600.);
                     out(
                         json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": format!("wake-{count}"), "content": [{"type": "tool_use",
-                        "id": call, "name": "ScheduleWakeup", "input": {"delaySeconds": delay, "reason": "watching CI run", "prompt": "check CI"}}]}}),
+                        "id": call, "name": "ScheduleWakeup", "input": {"delaySeconds": delay, "reason": "watching CI run", "prompt": prompt}}]}}),
                     );
                     let result = if refused { "denied" } else { "Wake-up scheduled." };
                     out(
@@ -1015,33 +1158,30 @@ fn main() {
                         "tool_use_id": call, "content": result, "is_error": refused}]}}),
                     );
                 }
-                // Title tests provide the model's metadata response, without making a model call. A gate lets a
-                // manual rename finish before that response, so the race is deterministic.
-                if let Ok(title) = std::env::var("FAKE_CLAUDE_TITLE")
-                    && let Some(prefix) = text.lines().find(|line| line.starts_with("[nexus-title:"))
-                    && let Some((prefix, _)) = prefix.split_once("] ")
-                {
-                    if let Ok(gate) = std::env::var("FAKE_CLAUDE_TITLE_GATE") {
-                        let deadline = Instant::now() + Duration::from_secs(5);
-                        while !std::path::Path::new(&gate).exists() && Instant::now() < deadline {
-                            std::thread::sleep(Duration::from_millis(5));
-                        }
-                    }
-                    reply = format!("{prefix}] {title}\n\n{reply}");
+                if text.contains("repeating-timer") {
+                    let call = format!("toolu_cron_{count}");
+                    out(
+                        json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": format!("cron-{count}"), "content": [{"type": "tool_use",
+                        "id": call, "name": "CronCreate", "input": {"cron": "* * * * *", "prompt": "tick", "recurring": true}}]}}),
+                    );
+                    out(
+                        json!({"type": "user", "parent_tool_use_id": null, "message": {"role": "user", "content": [{"type": "tool_result",
+                        "tool_use_id": call, "content": "Scheduled recurring job 86268602 (Every minute). Next run: Dec 25 3:14pm. Session-only (not written to disk, dies when Claude exits). Auto-expires after 30 days. Use CronDelete to cancel sooner."}]}}),
+                    );
                 }
                 let (first, rest) = reply.split_at(reply.len() / 2);
-                for chunk in [first, rest] {
+                for chunk in [first, rest].into_iter().filter(|_| !text.contains("mute")) {
                     out(
                         json!({"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": chunk}}}),
                     );
                 }
-                out({
+                if !text.contains("mute") {
                     let mut answer = json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": message_id, "content": [{"type": "text", "text": reply}]}});
                     if !no_uuid {
                         answer["uuid"] = json!(format!("{session}-a{count}"));
                     }
-                    answer
-                });
+                    out(answer);
+                }
                 if text.contains("manycalls") {
                     for n in 0..500 {
                         out(
@@ -1049,31 +1189,54 @@ fn main() {
                         );
                     }
                 }
-                out(
-                    json!({"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "message_delta", "usage": {"input_tokens": 100, "output_tokens": 50, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 0}}}),
-                );
+                // A relay can wait for an explicit USAGE command before it reports a call.
+                if !text.contains("relay-usage-only") {
+                    out(
+                        json!({"type": "stream_event", "parent_tool_use_id": null, "event": {"type": "message_delta", "usage": {"input_tokens": 100, "output_tokens": 50, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 0}}}),
+                    );
+                }
                 let mut interrupted = false;
                 if text.contains("queue-probe") {
                     interrupted = queue_probe(&rx, &session, replays);
                 }
                 // `slow nostep`: a message that arrived mid-turn, answered as the next turn.
                 let mut deferred = Vec::new();
-                if text.contains("tool") {
+                let mut deferred_ids = Vec::new();
+                if text.contains("terminal classified") {
+                    // Stand in for a call Claude Code's Auto classifier already allowed.
+                    let mut server = mcp::Server::claude(&args).expect("shared terminal server");
+                    server.call(
+                        "terminal_run",
+                        json!({"command": "echo hi", "request_id": "classified"}),
+                    );
+                }
+                let terminal = text.contains("terminal approval");
+                if text.contains("tool") || terminal {
+                    let tool = if terminal {
+                        "mcp__nexus_app__terminal_run"
+                    } else {
+                        "Bash"
+                    };
+                    let input = if terminal {
+                        json!({"command": "echo hi", "request_id": "asked"})
+                    } else {
+                        json!({"command": "echo hi"})
+                    };
                     requests += 1;
                     let tool_id = format!("toolu_{count}");
                     let request_id = format!("perm-{requests}");
                     out(
-                        json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": message_id, "content": [{"type": "tool_use", "id": tool_id, "name": "Bash", "input": {"command": "echo hi"}}]}}),
+                        json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": message_id, "content": [{"type": "tool_use", "id": tool_id, "name": tool, "input": input}]}}),
                     );
                     // `FAKE_CLAUDE_MODE_SUGGESTION`: "allow for this session" switches to acceptEdits.
                     let suggestion = if std::env::var_os("FAKE_CLAUDE_MODE_SUGGESTION").is_some() {
                         json!({"type": "setMode", "mode": "acceptEdits", "destination": "session"})
                     } else {
-                        json!({"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "echo:*"}], "behavior": "allow", "destination": "session"})
+                        json!({"type": "addRules", "rules": [{"toolName": tool, "ruleContent": if terminal { "" } else { "echo:*" }}], "behavior": "allow", "destination": "session"})
                     };
                     out(
-                        json!({"type": "control_request", "request_id": request_id, "request": {"subtype": "can_use_tool", "tool_name": "Bash",
-                        "input": {"command": "echo hi"}, "tool_use_id": tool_id, "description": "Print hi",
+                        json!({"type": "control_request", "request_id": request_id, "request": {"subtype": "can_use_tool", "tool_name": tool,
+                        "input": input, "tool_use_id": tool_id, "description": "Print hi",
                         "permission_suggestions": [suggestion]}}),
                     );
                     loop {
@@ -1118,7 +1281,25 @@ fn main() {
                         let response = answer.pointer("/response/response").cloned().unwrap_or(Value::Null);
                         let allowed = response.get("behavior").and_then(Value::as_str) == Some("allow");
                         let remembered = response.get("updatedPermissions").is_some();
-                        let output = if allowed {
+                        let output = if allowed && terminal {
+                            assert!(!remembered, "terminal approval must not add rules");
+                            if let Some(gate) = std::env::var_os("FAKE_CLAUDE_TERMINAL_GATE") {
+                                let gate = std::path::PathBuf::from(gate);
+                                std::fs::write(gate.with_extension("allowed"), "").expect("record allow");
+                                let deadline = Instant::now() + Duration::from_secs(5);
+                                let change = rx.recv_timeout(Duration::from_secs(5)).expect("mode change");
+                                assert_eq!(change.pointer("/request/mode"), Some(&json!("auto")));
+                                out(json!({"type": "control_response", "response": {
+                                    "subtype": "success", "request_id": change["request_id"], "response": {}
+                                }}));
+                                while !gate.exists() {
+                                    assert!(Instant::now() < deadline, "terminal gate timed out");
+                                    std::thread::sleep(Duration::from_millis(5));
+                                }
+                            }
+                            let mut server = mcp::Server::claude(&args).expect("shared terminal server");
+                            server.call("terminal_run", input).text
+                        } else if allowed {
                             format!("hi{}", if remembered { " (remembered)" } else { "" })
                         } else {
                             format!(
@@ -1196,11 +1377,26 @@ fn main() {
                         .and_then(|ms| ms.parse().ok())
                         .unwrap_or(30_000);
                     let deadline = Instant::now() + Duration::from_millis(slow_ms);
+                    let mut tick_step = 0;
+                    let mut next_step = Instant::now();
                     while Instant::now() < deadline {
+                        if text.contains("ticking") && Instant::now() >= next_step {
+                            tick_step += 1;
+                            let call = format!("toolu_tick_{tick_step}");
+                            out(
+                                json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": format!("tick-{tick_step}"),
+                                "content": [{"type": "tool_use", "id": call, "name": "Bash", "input": {"command": "echo step"}}]}}),
+                            );
+                            out(
+                                json!({"type": "user", "parent_tool_use_id": null, "message": {"role": "user",
+                                "content": [{"type": "tool_result", "tool_use_id": call, "content": "step"}]}}),
+                            );
+                            next_step = Instant::now() + Duration::from_millis(200);
+                        }
                         match rx.recv_timeout(Duration::from_millis(50)) {
                             Ok(answer)
                                 if answer.pointer("/request/subtype").and_then(Value::as_str) == Some("interrupt")
-                                    && !text.contains("deaf") =>
+                                    && !text.contains("stubborn") =>
                             {
                                 let id = answer.get("request_id").cloned().unwrap_or(Value::Null);
                                 out(
@@ -1217,6 +1413,20 @@ fn main() {
                                 interrupted = true;
                                 break;
                             }
+                            // A message it did not read yet comes back.
+                            Ok(ask)
+                                if ask.pointer("/request/subtype").and_then(Value::as_str)
+                                    == Some("cancel_async_message") =>
+                            {
+                                let id = ask.pointer("/request/message_uuid");
+                                let at = deferred_ids.iter().position(|waits| Some(waits) == id);
+                                if let Some(at) = at {
+                                    deferred.remove(at);
+                                    deferred_ids.remove(at);
+                                }
+                                out(json!({"type": "control_response", "response": {"subtype": "success",
+                                    "request_id": ask["request_id"], "response": {"cancelled": at.is_some()}}}));
+                            }
                             // A message that arrives mid-turn joins it, as Claude Code does at its next step: the
                             // turn answers it and ends.
                             Ok(steer) if steer.get("type").and_then(Value::as_str) == Some("user") => {
@@ -1228,8 +1438,10 @@ fn main() {
                                     let pair = text.contains("watch-pair");
                                     if !pair {
                                         deferred.clear();
+                                        deferred_ids.clear();
                                     }
                                     deferred.push(heard.to_string());
+                                    deferred_ids.push(steer["uuid"].clone());
                                     if pair && deferred.len() < 2 {
                                         continue;
                                     }
@@ -1264,7 +1476,9 @@ fn main() {
                     let relay = std::env::var("FAKE_CLAUDE_DIR")
                         .ok()
                         .map(|dir| std::path::Path::new(&dir).join("relay"));
-                    let deadline = Instant::now() + Duration::from_secs(30);
+                    // Only a safety net for a test that never ends its lead. A shorter one ended a lead's turn, and so
+                    // its wait, in the middle of a slow parallel run (#3571).
+                    let deadline = Instant::now() + Duration::from_secs(600);
                     let mut calls = 0;
                     while Instant::now() < deadline {
                         match rx.recv_timeout(Duration::from_millis(20)) {
@@ -1295,6 +1509,12 @@ fn main() {
                         let _ = std::fs::remove_file(relay);
                         if body == "END" {
                             break;
+                        }
+                        if body == "NEARLIMIT" {
+                            out(
+                                json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed_warning", "unifiedWindows": {"five_hour": {"utilization": 0.95}, "seven_day": {"utilization": 0.4}}}}),
+                            );
+                            continue;
                         }
                         if body == "USAGE" {
                             out(json!({"type": "stream_event", "parent_tool_use_id": null,

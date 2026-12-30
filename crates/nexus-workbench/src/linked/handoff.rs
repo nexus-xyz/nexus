@@ -27,15 +27,27 @@ pub struct HandOff {
     pub title: Option<String>,
     /// None: the old session's model for the same agent, else the agent's default.
     pub model: Option<String>,
-    /// Never above the old session's.
+    /// None inherits the old session's effort where supported.
     pub effort: Option<Effort>,
+}
+
+#[derive(Debug)]
+pub struct ArchiveResult {
+    pub was_running: bool,
+    pub expired_message_ids: Vec<i64>,
 }
 
 struct HandoffAdmission {
     caller: ThreadRecord,
-    chain: Vec<ThreadRecord>,
     mode: crate::PermissionMode,
     root: String,
+}
+
+struct StartedHandoff {
+    record: ThreadRecord,
+    caller: ThreadRecord,
+    children: Vec<ThreadRecord>,
+    account_lock: Option<crate::accounts::launch::LaunchLock>,
 }
 
 impl Workbench {
@@ -47,7 +59,9 @@ impl Workbench {
     /// subsessions (`agent_not_allowed`); a paused tree (`paused`); past the tree's starts (`starts_limit`); an
     /// unknown or ambiguous model (`unknown_model`).
     pub async fn hand_off(&self, caller_id: &str, mut hand_off: HandOff) -> Result<ThreadSummary, OrchError> {
-        if hand_off.model.as_deref().is_some_and(|model| !model.trim().is_empty()) {
+        if hand_off.agent == SessionAgent::Nexus
+            || hand_off.model.as_deref().is_some_and(|model| !model.trim().is_empty())
+        {
             self.check_handoff(caller_id, &hand_off, &self.trees())?;
         }
         if let Some(model) = self
@@ -63,7 +77,12 @@ impl Workbench {
         if self.missing_spend_prices() {
             self.inner.host.ensure_prices().await;
         }
-        let (record, caller, children) = self.admit_handoff(caller_id, &hand_off)?;
+        let StartedHandoff {
+            record,
+            caller,
+            children,
+            account_lock,
+        } = self.admit_handoff(caller_id, &hand_off)?;
         let id = record.summary.id.clone();
         let from = Sender::Session {
             thread_id: caller_id.into(),
@@ -71,7 +90,7 @@ impl Workbench {
         };
         let mut archived = caller.summary;
         archived.updated_at = record.summary.created_at;
-        self.on_archived(&archived);
+        self.on_archived(&archived, None);
         self.emit_summary(caller_id);
         self.emit_summary(&id);
         for child in children {
@@ -84,7 +103,8 @@ impl Workbench {
         let old = caller_id.to_string();
         let native_id = record.native_id;
         let prompt = hand_off.prompt.trim().to_string();
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
+            let _account_lock = account_lock;
             let start = async {
                 this.finish_archived_run(&old).await?;
                 if this.halt(&old)?.is_some() {
@@ -92,7 +112,7 @@ impl Workbench {
                     this.end_ended_child(&id);
                     return Ok(());
                 }
-                this.first_prompt(&id, &native_id, &prompt, Some(from.clone()), vec![])
+                this.first_prompt(&id, &native_id, &prompt, Some(from.clone()), None)
                     .await
             }
             .await;
@@ -136,7 +156,9 @@ impl Workbench {
         if c.archived {
             return refuse(OrchCode::BadInput, "This session is already archived.");
         }
+        self.allow_nexus(&caller, hand_off.agent)?;
         self.subsession_agent_allowed(hand_off.agent)?;
+        super::agent_may_spend(c, hand_off.agent)?;
         let mut chain = vec![caller.clone()];
         chain.extend(self.ancestors(&caller)?);
         let mode = self.mode_ceiling(&chain).unwrap_or_else(|| self.mode_in_force(&caller));
@@ -177,28 +199,14 @@ impl Workbench {
                 ),
             );
         }
-        Ok(HandoffAdmission {
-            caller,
-            chain,
-            mode,
-            root,
-        })
+        Ok(HandoffAdmission { caller, mode, root })
     }
 
-    fn admit_handoff(
-        &self,
-        caller_id: &str,
-        hand_off: &HandOff,
-    ) -> Result<(ThreadRecord, ThreadRecord, Vec<ThreadRecord>), OrchError> {
+    fn admit_handoff(&self, caller_id: &str, hand_off: &HandOff) -> Result<StartedHandoff, OrchError> {
         let gate = self.settings_gate(caller_id);
         let _settings = gate.lock().unwrap_or_else(|p| p.into_inner());
         let mut trees = self.trees();
-        let HandoffAdmission {
-            caller,
-            chain,
-            mode,
-            root,
-        } = self.check_handoff(caller_id, hand_off, &trees)?;
+        let HandoffAdmission { caller, mode, root } = self.check_handoff(caller_id, hand_off, &trees)?;
         if self.missing_spend_prices() {
             return refuse(
                 OrchCode::UnpricedModel,
@@ -214,6 +222,7 @@ impl Workbench {
             .filter(|title| !title.is_empty());
         let same_agent = hand_off.agent == c.agent;
         let now = now_ms();
+        let payer = crate::plan_then_key::helpers_payer(self, c, hand_off.agent);
         let record = ThreadRecord {
             summary: ThreadSummary {
                 id: format!("t_{}", short_id()),
@@ -226,10 +235,11 @@ impl Workbench {
                     .filter(|model| !model.is_empty())
                     .or_else(|| c.model.clone().filter(|_| same_agent)),
                 permission_mode: mode,
-                effort: self.effort_under_all(hand_off.agent, hand_off.effort.or(c.effort), &chain),
+                effort: super::child_effort(hand_off.agent, hand_off.effort, c),
                 fast: false,
                 // The old session's account only for the same agent: a Claude account is no Codex login.
-                account: c.account.clone().filter(|_| same_agent),
+                account: payer.account.filter(|_| same_agent),
+                via: payer.via,
                 status: ThreadStatus::Starting,
                 cost_usd: 0.0,
                 nexus_sessions: vec![],
@@ -240,7 +250,6 @@ impl Workbench {
                 listed_at: Some(now),
                 archived: false,
                 pinned: c.pinned,
-                pull_requests: Vec::new(),
                 pending: None,
                 capabilities: None,
                 started_mode: None,
@@ -266,7 +275,8 @@ impl Workbench {
                     title: c.title.clone(),
                     agent: c.agent,
                 }),
-                // Its place: the same project, parent, depth and orchestration, the name and the worktree.
+                // Its place: the same project, parent, depth and orchestration, the name and the worktree. Its pull
+                // requests and the ones it created come too, so it owns them; the archived session keeps its copy.
                 ..c.clone()
             },
             native_id: uuid::Uuid::new_v4().to_string(),
@@ -280,6 +290,15 @@ impl Workbench {
         };
         let id = record.summary.id.clone();
         let identity = self.inherited_sync_identity(&caller);
+        let account_lock = if same_agent && self.reader().account_is_pinned(&c.id)? {
+            c.account
+                .as_deref()
+                .map(|id| self.hold_start_account(c.agent, id))
+                .transpose()?
+        } else {
+            None
+        };
+        crate::plan_then_key::keep_way_back(self, &record.summary, payer.back)?;
         let children = self.store().replace_for_handoff(&caller, &record, identity.as_ref())?;
         let key = if root == caller_id {
             let counters = trees.remove(&root).unwrap_or_default();
@@ -289,7 +308,12 @@ impl Workbench {
             root
         };
         trees.entry(key).or_default().starts += 1;
-        Ok((record, caller, children))
+        Ok(StartedHandoff {
+            record,
+            caller,
+            children,
+            account_lock,
+        })
     }
 
     // Let the current tool return and the agent finish its turn. Reap the owner before reusing its checkout,
@@ -312,10 +336,10 @@ impl Workbench {
     }
 
     /// Archives session `caller_id` itself (`target` None), or a session it started, which stops first, with no halt.
-    /// The person can restore either. True when the archived session was running.
+    /// The person can restore either. Returns whether it was running and which of the caller's messages expired.
     ///
     /// Refused outside the current organization, in Plan only, with orchestration off, or for another session's child.
-    pub fn archive_session(&self, caller_id: &str, target: Option<&str>) -> Result<bool, OrchError> {
+    pub fn archive_session(&self, caller_id: &str, target: Option<&str>) -> Result<ArchiveResult, OrchError> {
         let caller = self.orchestrating_parent(caller_id)?;
         self.check_plan_mutation(&caller, "archive sessions")?;
         let id = match target.filter(|target| *target != caller_id) {
@@ -328,6 +352,7 @@ impl Workbench {
                         "That session is not in the organization Nexus is signed in to.",
                     );
                 }
+                self.allow_nexus(&caller, child.summary.agent)?;
                 child.summary.id
             }
         };
@@ -335,21 +360,25 @@ impl Workbench {
         if id != caller_id {
             self.stop_tree(&id, None)?;
         }
-        self.update(
+        let archived = self.update_with_archiver(
             &id,
             ThreadPatch {
                 archived: Some(true),
                 ..ThreadPatch::default()
             },
+            (id != caller_id).then_some(caller_id),
         )?;
         if id == caller_id && running {
             let this = self.clone();
-            tokio::spawn(async move {
+            nexus_task::spawn(async move {
                 if let Err(error) = this.finish_archived_run(&id).await {
                     eprintln!("nexus-workbench: {id}: {error}");
                 }
             });
         }
-        Ok(running)
+        Ok(ArchiveResult {
+            was_running: running,
+            expired_message_ids: archived.expired_message_ids,
+        })
     }
 }

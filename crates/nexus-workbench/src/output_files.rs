@@ -9,15 +9,26 @@ pub const FEATURE: &str = "file-previews";
 /// A host's hello names this when `wb_file_preview` takes an `offset` and answers images and PDFs in pieces of
 /// [`crate::output_media::CHUNK`]: a whole 16 MB file is about 21 MB in base64, over a WebSocket frame.
 pub const PIECES_FEATURE: &str = "file-preview-pieces";
+/// A host's hello names this when it saves a file the Files tool edited (`wb_file_write`).
+pub const WRITE_FEATURE: &str = "file-write";
 pub const MAX_MEDIA: u64 = 16 * 1024 * 1024;
+/// PDFs draw a page at a time, so a whole book opens: up to this size (a 541-page textbook is 21 MB).
+pub const MAX_PDF: u64 = 64 * 1024 * 1024;
 pub const MAX_TEXT: u64 = 1024 * 1024;
+/// What a save over the connection refuses: text over [`MAX_TEXT`], which no read gives whole.
+pub const WRITE_TOO_LARGE: &str = "This file is over the 1 MB editing limit. Open it on its machine to save it.";
+
+/// What a save refuses: a file outside the session's folder.
+pub const NOT_IN_PROJECT: &str = "Only files in the project can be saved here.";
+/// What a save refuses: the file no longer holds the text that was opened.
+pub const CHANGED_ON_DISK: &str = "This file changed on disk since it opened. Read it again, then make your edit.";
 
 /// Whether a preview shows: `ready`, or why not. The wire names are the Nexus app's (`FilePreview["status"]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Status {
     Ready,
-    /// An image or PDF over [`MAX_MEDIA`].
+    /// An image over [`MAX_MEDIA`], or a PDF over [`MAX_PDF`].
     TooLarge,
     /// Neither text nor an image or PDF.
     Unsupported,
@@ -103,7 +114,13 @@ fn read_error(error: io::Error) -> String {
 
 /// The whole file (text, or media up to [`MAX_MEDIA`]). [`read_piece`] reads media in pieces instead.
 pub fn read(root: &Path, path: &str) -> Result<Preview, String> {
-    read_at(root, path, None)
+    read_at(root, path, None, false)
+}
+
+/// As [`read`], with an image's or PDF's bytes handed back as they are instead of as base64 in `data`: for a view on
+/// the same computer, which would only decode them again (a 22 MB PDF is 30 MB of base64).
+pub fn read_bytes(root: &Path, path: &str) -> Result<(Preview, Option<Vec<u8>>), String> {
+    read_raw(root, path, None, false)
 }
 
 /// Save `text` over the project's file at `path`, only while it still holds `expected` (the text read): a change on
@@ -112,11 +129,11 @@ pub fn read(root: &Path, path: &str) -> Result<Preview, String> {
 pub fn write(root: &Path, path: &str, expected: &str, text: &str) -> Result<(), String> {
     let full = resolve(root, path)?;
     if root.canonicalize().map_or(true, |root| !full.starts_with(root)) {
-        return Err("Only files in the project can be saved here.".into());
+        return Err(NOT_IN_PROJECT.into());
     }
     // The check and the rename are not atomic: a write in that gap is lost. A lock would need the agent to take it too.
     if std::fs::read(&full).map_err(read_error)? != expected.as_bytes() {
-        return Err("This file changed on disk since it opened. Read it again, then make your edit.".into());
+        return Err(CHANGED_ON_DISK.into());
     }
     let name = full.file_name().unwrap_or_default().to_string_lossy();
     let next = full.with_file_name(format!(".{name}.nexus-save-{}", std::process::id()));
@@ -137,10 +154,26 @@ pub fn write(root: &Path, path: &str, expected: &str, text: &str) -> Result<(), 
     })
 }
 
+/// [`write`] for a save that comes over a connection (`wb_file_write`): the same checks, and text at most
+/// [`MAX_TEXT`], the most a read gives whole.
+pub fn write_capped(root: &Path, path: &str, expected: &str, text: &str) -> Result<(), String> {
+    if text.len() as u64 > MAX_TEXT || expected.len() as u64 > MAX_TEXT {
+        return Err(WRITE_TOO_LARGE.into());
+    }
+    write(root, path, expected, text)
+}
+
 /// As [`read`], but an image or PDF comes as the piece from `offset`, at most [`crate::output_media::CHUNK`] bytes;
 /// `size` says how many there are in all. Text is read whole as before (it is at most [`MAX_TEXT`]).
 pub fn read_piece(root: &Path, path: &str, offset: u64) -> Result<Preview, String> {
-    read_at(root, path, Some(offset))
+    read_at(root, path, Some(offset), false)
+}
+
+/// A read for a copy on the person's computer, which its apps open: as [`read`] or [`read_piece`], and an Office file
+/// comes as its bytes, up to [`MAX_MEDIA`]. Refused unless the file itself (a link's target) is a format
+/// [`can_open`] allows.
+pub fn read_copy(root: &Path, path: &str, offset: Option<u64>) -> Result<Preview, String> {
+    read_at(root, path, offset, true)
 }
 
 impl Preview {
@@ -215,17 +248,32 @@ where
     })
 }
 
+/// What a copy or "Open in default app" refuses: a file that another app could run.
+pub const NOT_OPENED: &str = "Open this file from your file manager. Nexus only launches document and image formats.";
+
 /// The file "Open in default app" opens: a document or image format only ([`can_open`]), never an executable.
 pub fn openable(root: &Path, path: &str) -> Result<PathBuf, String> {
     let file = resolve(root, path)?;
     if !can_open(&file) {
-        return Err("Open this file from your file manager. Nexus only launches document and image formats.".into());
+        return Err(NOT_OPENED.into());
     }
     Ok(file)
 }
 
-fn read_at(root: &Path, path: &str, offset: Option<u64>) -> Result<Preview, String> {
+fn read_at(root: &Path, path: &str, offset: Option<u64>, copy: bool) -> Result<Preview, String> {
+    let (mut preview, bytes) = read_raw(root, path, offset, copy)?;
+    if let Some(bytes) = bytes {
+        preview.data = Some(STANDARD.encode(bytes));
+    }
+    Ok(preview)
+}
+
+/// As [`read_at`], with an image's, PDF's or Office file's bytes beside the preview rather than in its `data`.
+fn read_raw(root: &Path, path: &str, offset: Option<u64>, copy: bool) -> Result<(Preview, Option<Vec<u8>>), String> {
     let full = resolve(root, path)?;
+    if copy && !can_open(&full) {
+        return Err(NOT_OPENED.into());
+    }
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     // A file replaced with a FIFO between resolution and open must not block a worker forever.
@@ -239,9 +287,20 @@ fn read_at(root: &Path, path: &str, offset: Option<u64>) -> Result<Preview, Stri
     if !metadata.is_file() {
         return Err("Only regular files can be previewed.".into());
     }
-    let media = media_type(&full);
-    let binary_media = media.starts_with("image/") || media == "application/pdf";
-    let limit = if binary_media { MAX_MEDIA } else { MAX_TEXT };
+    let office = copy && is_office(&full);
+    let media = if office {
+        "application/octet-stream"
+    } else {
+        media_type(&full)
+    };
+    let binary_media = office || media.starts_with("image/") || media == "application/pdf";
+    let limit = if media == "application/pdf" {
+        MAX_PDF
+    } else if binary_media {
+        MAX_MEDIA
+    } else {
+        MAX_TEXT
+    };
     let mut preview = Preview {
         path: full.to_string_lossy().into_owned(),
         media_type: media.into(),
@@ -255,7 +314,7 @@ fn read_at(root: &Path, path: &str, offset: Option<u64>) -> Result<Preview, Stri
     };
     if binary_media && metadata.len() > limit {
         preview.status = Status::TooLarge;
-        return Ok(preview);
+        return Ok((preview, None));
     }
     if let (true, Some(offset)) = (binary_media, offset) {
         use std::io::{Seek as _, SeekFrom};
@@ -268,8 +327,7 @@ fn read_at(root: &Path, path: &str, offset: Option<u64>) -> Result<Preview, Stri
             .read_to_end(&mut bytes)
             .map_err(read_error)?;
         preview.offset = Some(offset);
-        preview.data = Some(STANDARD.encode(bytes));
-        return Ok(preview);
+        return Ok((preview, Some(bytes)));
     }
     let mut bytes = Vec::new();
     file.take(limit + 1).read_to_end(&mut bytes).map_err(read_error)?;
@@ -277,9 +335,9 @@ fn read_at(root: &Path, path: &str, offset: Option<u64>) -> Result<Preview, Stri
     if binary_media {
         if preview.truncated {
             preview.status = Status::TooLarge;
-        } else {
-            preview.data = Some(STANDARD.encode(bytes));
+            return Ok((preview, None));
         }
+        return Ok((preview, Some(bytes)));
     } else if bytes.contains(&0)
         || std::str::from_utf8(&bytes).is_err_and(|error| !preview.truncated || error.error_len().is_some())
     {
@@ -288,28 +346,35 @@ fn read_at(root: &Path, path: &str, offset: Option<u64>) -> Result<Preview, Stri
         bytes.truncate(limit as usize);
         preview.text = Some(String::from_utf8_lossy(&bytes).into_owned());
     }
-    Ok(preview)
+    Ok((preview, None))
 }
 
 fn media_type(path: &Path) -> &'static str {
-    match path
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "avif" => "image/avif",
-        "svg" => "image/svg+xml",
-        "pdf" => "application/pdf",
-        "html" | "htm" => "text/html",
-        "md" | "markdown" => "text/markdown",
-        _ => "text/plain",
-    }
+    named_media_type(path).unwrap_or("text/plain")
+}
+
+/// What an image or a document is by its name.
+pub(crate) fn named_media_type(path: &Path) -> Option<&'static str> {
+    Some(
+        match path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            "avif" => "image/avif",
+            "svg" => "image/svg+xml",
+            "pdf" => "application/pdf",
+            "html" | "htm" => "text/html",
+            "md" | "markdown" => "text/markdown",
+            _ => return None,
+        },
+    )
 }
 
 /// Document associations only. Selecting an output must not turn an executable into a launch button.
@@ -343,16 +408,18 @@ pub fn can_open(path: &Path) -> bool {
             | "yml"
             | "toml"
             | "xml"
-            | "doc"
-            | "docx"
-            | "odt"
-            | "rtf"
-            | "xls"
-            | "xlsx"
-            | "ods"
-            | "ppt"
-            | "pptx"
-            | "odp"
+    ) || is_office(path)
+}
+
+/// Whether `path` is an Office document: an app opens it, and no preview shows it.
+pub fn is_office(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+        "doc" | "docx" | "odt" | "rtf" | "xls" | "xlsx" | "ods" | "ppt" | "pptx" | "odp"
     )
 }
 
@@ -436,6 +503,28 @@ mod tests {
         );
     }
 
+    /// A save over the connection makes the same checks, and refuses text no read gives whole.
+    #[test]
+    fn a_relayed_save_is_capped_and_checked_as_a_local_one() {
+        let f = Fixture::new();
+        let file = f.root().join("main.rs");
+        std::fs::write(&file, "old").expect("write the project file");
+        let long = "a".repeat(MAX_TEXT as usize + 1);
+        assert_eq!(
+            write_capped(&f.root(), "main.rs", "old", &long).expect_err("refuse text over the cap"),
+            WRITE_TOO_LARGE
+        );
+        assert_eq!(std::fs::read_to_string(&file).expect("read it back"), "old");
+        write_capped(&f.root(), "main.rs", "old", "new").expect("save text under the cap");
+        assert_eq!(std::fs::read_to_string(&file).expect("read it back"), "new");
+        let stale = write_capped(&f.root(), "main.rs", "old", "lost").expect_err("refuse a changed file");
+        assert!(stale.contains("changed on disk"), "{stale}");
+        let outside = f.0.join("outside.txt");
+        std::fs::write(&outside, "x").expect("write a file outside the project");
+        let error = write_capped(&f.root(), "../outside.txt", "x", "y").expect_err("refuse a file outside");
+        assert!(error.contains("in the project"), "{error}");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_save_never_writes_through_a_planted_temporary_name() {
@@ -463,11 +552,28 @@ mod tests {
         let big = f.root().join("large.pdf");
         std::fs::File::create(&big)
             .expect("create the oversized media file")
-            .set_len(MAX_MEDIA + 1)
+            .set_len(MAX_PDF + 1)
             .expect("set the oversized media length");
         let result = read(&f.root(), "large.pdf").expect("report the oversized media file");
         assert_eq!(result.status, Status::TooLarge);
         assert!(result.data.is_none());
+        // A book-sized PDF opens; an image that size does not.
+        std::fs::File::create(f.root().join("book.pdf"))
+            .expect("create a book-sized PDF")
+            .set_len(MAX_MEDIA + 1)
+            .expect("set its length");
+        assert_eq!(
+            read(&f.root(), "book.pdf").expect("read the book").status,
+            Status::Ready
+        );
+        std::fs::File::create(f.root().join("large.png"))
+            .expect("create an oversized image")
+            .set_len(MAX_MEDIA + 1)
+            .expect("set its length");
+        assert_eq!(
+            read(&f.root(), "large.png").expect("report the image").status,
+            Status::TooLarge
+        );
         std::fs::write(f.root().join("long.txt"), vec![b'a'; MAX_TEXT as usize + 100])
             .expect("write text beyond the preview limit");
         let result = read(&f.root(), "long.txt").expect("preview text up to the limit");
@@ -523,6 +629,23 @@ mod tests {
     }
 
     #[test]
+    fn a_read_on_this_computer_hands_media_bytes_over_as_they_are_and_text_as_before() {
+        let f = Fixture::new();
+        let pdf = b"%PDF-1.7\n\0\xff binary".to_vec();
+        std::fs::write(f.root().join("paper.pdf"), &pdf).expect("write the PDF fixture");
+        let (preview, bytes) = read_bytes(&f.root(), "paper.pdf").expect("read the PDF fixture");
+        assert_eq!(bytes.as_deref(), Some(&pdf[..]));
+        assert_eq!(preview.data, None, "no base64 copy beside the bytes");
+        assert_eq!((preview.status, preview.size), (Status::Ready, pdf.len() as u64));
+        let encoded = read(&f.root(), "paper.pdf").expect("read the PDF fixture as before");
+        assert_eq!(encoded.bytes().as_deref(), Some(&pdf[..]), "the same bytes either way");
+        assert_eq!(Preview { data: None, ..encoded }, preview);
+        std::fs::write(f.root().join("notes.txt"), "plain").expect("write the text fixture");
+        let (text, none) = read_bytes(&f.root(), "notes.txt").expect("read the text fixture");
+        assert_eq!((text.text.as_deref(), none), (Some("plain"), None));
+    }
+
+    #[test]
     fn reads_media_in_pieces_and_text_whole() {
         let f = Fixture::new();
         let chunk = crate::output_media::CHUNK;
@@ -548,6 +671,46 @@ mod tests {
         let whole = read(&f.root(), "deck.pdf").expect("read the PDF whole");
         assert_eq!(whole.offset, None);
         assert_eq!(decode(&whole), bytes);
+    }
+
+    /// An Office file comes as bytes only for a copy, in pieces and within the size limit; its preview stays
+    /// unsupported, as older apps expect.
+    #[test]
+    fn an_office_file_is_read_for_a_copy_only() {
+        let f = Fixture::new();
+        let chunk = crate::output_media::CHUNK;
+        let bytes: Vec<u8> = (0..chunk + 7).map(|n| (n % 241) as u8).collect();
+        std::fs::write(f.root().join("Deck.PPTX"), &bytes).expect("write the deck");
+        let preview = read_piece(&f.root(), "Deck.PPTX", 0).expect("preview the deck");
+        assert_eq!((preview.status, preview.data), (Status::Unsupported, None));
+        let read = |offset| std::future::ready(read_copy(&f.root(), "Deck.PPTX", offset));
+        let copy = futures::executor::block_on(read_whole(read, true)).expect("copy the deck");
+        assert_eq!(copy.bytes(), Some(bytes));
+        std::fs::write(f.root().join("notes.md"), "# Notes").expect("write the text fixture");
+        let text = read_copy(&f.root(), "notes.md", Some(0)).expect("copy text");
+        assert_eq!(text.text.as_deref(), Some("# Notes"));
+        std::fs::File::create(f.root().join("big.xlsx"))
+            .and_then(|file| file.set_len(MAX_MEDIA + 1))
+            .expect("make a large sheet");
+        let big = read_copy(&f.root(), "big.xlsx", Some(0)).expect("report the large sheet");
+        assert_eq!((big.status, big.data), (Status::TooLarge, None));
+    }
+
+    #[test]
+    fn a_copy_refuses_a_file_no_app_may_open() {
+        let f = Fixture::new();
+        std::fs::write(f.root().join("run.sh"), b"echo").expect("write the script");
+        assert_eq!(read_copy(&f.root(), "run.sh", Some(0)), Err(NOT_OPENED.into()));
+        assert!(read_copy(&f.root(), ".", Some(0)).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(f.root().join("run.sh"), f.root().join("letter.docx")).expect("link the script");
+            assert_eq!(
+                read_copy(&f.root(), "letter.docx", Some(0)),
+                Err(NOT_OPENED.into()),
+                "a link's target decides"
+            );
+        }
     }
 
     // `read_whole`: the Nexus app's `preview-pieces.test.ts`.

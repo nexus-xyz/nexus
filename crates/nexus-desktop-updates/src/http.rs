@@ -1,5 +1,5 @@
 //! A feed over HTTP: read a channel's `latest.json` and download one update file, with deadlines and failure codes.
-//! Nexus GPUI checks its feed with these and verifies the bytes with [`crate::verify`].
+//! The desktop app checks its feed with these and verifies the bytes with [`crate::verify`].
 //!
 //! The client is the host's: it must not follow redirects, so a request never leaves the URL it was meant for.
 //! TLS is reqwest's `rustls-no-provider` with aws-lc-rs installed by [`install_tls`].
@@ -9,7 +9,7 @@ use reqwest::header::{HeaderValue, USER_AGENT};
 use semver::Version;
 
 use crate::cache::{Artifact, Cache};
-use crate::manifest::{Manifest, Platform};
+use crate::manifest::{Manifest, Platform, Thin};
 use crate::{App, Channel, Failure, Release};
 
 /// A manifest check's deadline (README, "Distribution").
@@ -157,10 +157,27 @@ pub enum Mode {
 /// A newer release, ready for the host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Prepared {
-    /// The update file, verified against its signature and signed version.
-    Verified { bytes: Vec<u8>, url: String },
+    /// The update file, verified against its signature and signed version. `thin` when it is the package without CEF
+    /// (`manifest::Thin`), which installs only over the CEF it names.
+    Verified { bytes: Vec<u8>, url: String, thin: bool },
     /// Where to download it. Not downloaded or verified here.
     Announced { url: String },
+}
+
+/// This computer's system, for the oldest one that an app after this one opens on (`manifest::Next`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct System {
+    /// `macOS`, `Windows`, or `glibc` on Linux.
+    pub name: &'static str,
+    /// `None` when it could not be read: then nothing fits.
+    pub version: Option<String>,
+}
+
+impl System {
+    /// An entry that names no oldest system fits nowhere.
+    fn fits(&self, minimum: Option<&str>) -> bool {
+        matches!((&self.version, minimum), (Some(version), Some(minimum)) if crate::manifest::opens_on(minimum, version))
+    }
 }
 
 /// Progress for the host's snapshot: the version, bytes received, the total when known, and whether it is verifying.
@@ -181,10 +198,22 @@ pub struct Feed {
     /// The update keys: the base64 of one or more minisign public key files, separated by whitespace.
     pub pubkey: String,
     pub mode: Mode,
+    /// The installed CEF's id (`cef::Files::id`) when thin updates are on, `None` for the full package only. A thin
+    /// package for the same CEF is downloaded instead of the full one; any failure to get it takes the full one.
+    pub cef: Option<String>,
     /// Where a completed download is kept across launches.
     pub cache: Option<Cache>,
     pub progress: Progress,
+    pub system: System,
+    /// Set by a check that found an app after this one that this computer is too old for: what it needs, `macOS 13.0`.
+    pub needs: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    /// The name the release signs an update file under: [`crate::manifest::package_file`]. A test names its fixture.
+    pub file_name: FileName,
 }
+
+/// The name an update file is signed under, by version, package key ([`Feed::target`]) and whether it is the thin
+/// package. None: no file this computer can take.
+pub type FileName = fn(version: &str, target: &str, thin: bool) -> Option<String>;
 
 impl Feed {
     /// The folder the manifest is in. An update file must be under it: a manifest cannot send the app anywhere
@@ -215,17 +244,117 @@ impl Feed {
     }
 }
 
+/// A newer release's update files: the full package, and the thin one when it fits the installed CEF.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    pub full: Platform,
+    pub thin: Option<Thin>,
+    /// From the feed's `next`: an app after this one.
+    pub next: bool,
+}
+
+impl Feed {
+    /// The app that comes after this one, for an install that has the feed's own version. It must be newer than the
+    /// install and open on this system. On one that is too old the install stays as it is.
+    fn next(&self, manifest: &crate::manifest::Manifest) -> Option<Release<Candidate>> {
+        let next = manifest.next.get(&self.target)?;
+        let version = next.version.trim_start_matches('v');
+        if Version::parse(version).ok()? <= Version::parse(&self.installed).ok()? {
+            return None;
+        }
+        let minimum = next.minimum_system.as_deref();
+        if !self.system.fits(minimum) {
+            eprintln!(
+                "nexus-updates: {version} needs {minimum:?}, and this is {:?}",
+                self.system
+            );
+            if let (Some(_), Some(minimum)) = (&self.system.version, minimum) {
+                *self.needs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                    Some(format!("{} {minimum}", self.system.name));
+            }
+            return None;
+        }
+        Some(Release {
+            version: version.to_string(),
+            artifact: Candidate {
+                full: Platform {
+                    url: next.url.clone(),
+                    signature: next.signature.clone(),
+                },
+                thin: None,
+                next: true,
+            },
+        })
+    }
+
+    /// Whether the signed words fit the entry the file came from. A file from `next` must be signed as one, for this
+    /// name and this platform, so no other signed file can stand there. A file signed so is taken from nowhere else.
+    fn signed_as(&self, next: bool, bytes: &[u8], version: &str, file: &str, signature: &str) -> Result<(), Failure> {
+        if next {
+            crate::verify::verify_next(bytes, signature, &self.pubkey, version, file, &self.target)
+        } else {
+            crate::verify::verify_not_next(signature)
+        }
+    }
+
+    /// The verified bytes of one update file: from the cache when it holds this file, else downloaded and checked
+    /// against `signature`, `version` and the name this computer expects for it ([`Feed::file_name`]), then cached.
+    /// The feed's URL never names the file. The app after this one (`next`) is signed under the same full-package name.
+    async fn verified(
+        &self,
+        next: bool,
+        thin: bool,
+        version: &str,
+        url: &str,
+        signature: &str,
+    ) -> Result<Vec<u8>, Failure> {
+        let artifact = Artifact {
+            version: version.to_string(),
+            target: self.target.clone(),
+            url: url.to_string(),
+            signature: signature.to_string(),
+            file: (self.file_name)(version, &self.target, thin).unwrap_or_default(),
+        };
+        if let Some(bytes) = self
+            .cache
+            .as_ref()
+            .and_then(|cache| cache.load(&artifact, &self.pubkey))
+        {
+            (self.progress)(version, bytes.len() as u64, Some(bytes.len() as u64), true);
+            self.signed_as(next, &bytes, version, &artifact.file, signature)?;
+            return Ok(bytes);
+        }
+        (self.progress)(version, 0, None, false);
+        let bytes = download(&self.client, url, self.agent().as_ref(), |received, total| {
+            (self.progress)(version, received, total, false)
+        })
+        .await?;
+        (self.progress)(version, bytes.len() as u64, Some(bytes.len() as u64), true);
+        crate::verify::verify(&bytes, signature, &self.pubkey, version, &artifact.file)?;
+        self.signed_as(next, &bytes, version, &artifact.file, signature)?;
+        if let Some(cache) = &self.cache
+            && let Err(error) = cache.save(&artifact, &bytes)
+        {
+            eprintln!("nexus-updates: could not save completed download: {error}");
+        }
+        Ok(bytes)
+    }
+}
+
 impl crate::Feed for Feed {
-    type Candidate = Platform;
+    type Candidate = Candidate;
     type Prepared = Prepared;
 
-    async fn check(&self) -> Result<Option<Release<Platform>>, Failure> {
+    async fn check(&self) -> Result<Option<Release<Candidate>>, Failure> {
         let manifest = manifest(&self.client, &self.endpoint, self.agent().as_ref()).await?;
         let newer = matches!(
             (Version::parse(&manifest.version), Version::parse(&self.installed)),
             (Ok(remote), Ok(installed)) if remote > installed
         );
         if !newer {
+            if let Some(next) = self.next(&manifest) {
+                return Ok(Some(next));
+            }
             // Once the installed version catches up, the staged artifact is no longer needed.
             if let Some(cache) = &self.cache {
                 let _ = cache.clear();
@@ -233,15 +362,23 @@ impl crate::Feed for Feed {
             return Ok(None);
         }
         // A platform without a signed file is left out of the manifest: its people are not offered the update.
-        Ok(manifest.platform(&self.target).cloned().map(|artifact| Release {
+        let Some(full) = manifest.platform(&self.target).cloned() else {
+            return Ok(None);
+        };
+        let thin = manifest.thin(&self.target, self.cef.as_deref()).cloned();
+        Ok(Some(Release {
             version: manifest.version.clone(),
-            artifact,
+            artifact: Candidate {
+                full,
+                thin,
+                next: false,
+            },
         }))
     }
 
-    async fn prepare(&self, release: Release<Platform>) -> Result<Prepared, Failure> {
-        let url = release.artifact.url.clone();
-        if !self.in_folder(&url) {
+    async fn prepare(&self, release: Release<Candidate>) -> Result<Prepared, Failure> {
+        let Candidate { full, thin, next } = release.artifact;
+        if !self.in_folder(&full.url) {
             return Err(Failure::new(
                 "invalid_download_origin",
                 "The update download address is invalid. Contact support.",
@@ -249,35 +386,42 @@ impl crate::Feed for Feed {
             ));
         }
         if self.mode == Mode::Announce {
-            return Ok(Prepared::Announced { url });
+            return Ok(Prepared::Announced { url: full.url });
         }
-        let artifact = Artifact {
-            version: release.version.clone(),
-            target: self.target.clone(),
-            url: url.clone(),
-            signature: release.artifact.signature.clone(),
-        };
-        if let Some(bytes) = self
-            .cache
-            .as_ref()
-            .and_then(|cache| cache.load(&artifact, &self.pubkey))
-        {
-            (self.progress)(&release.version, bytes.len() as u64, Some(bytes.len() as u64), true);
-            return Ok(Prepared::Verified { bytes, url });
+        // The thin package, when there is one for this CEF. Whatever goes wrong with it, the full package follows.
+        if let Some(thin) = thin {
+            let bytes = if self.in_folder(&thin.url) {
+                self.verified(false, true, &release.version, &thin.url, &thin.signature)
+                    .await
+            } else {
+                Err(Failure::new(
+                    "invalid_download_origin",
+                    "outside the feed's folder",
+                    false,
+                ))
+            };
+            match bytes {
+                Ok(bytes) => {
+                    return Ok(Prepared::Verified {
+                        bytes,
+                        url: thin.url,
+                        thin: true,
+                    });
+                }
+                Err(failure) => eprintln!(
+                    "nexus-updates: the thin package for {} failed ({}: {}); downloading the full package",
+                    release.version, failure.code, failure.message
+                ),
+            }
         }
-        (self.progress)(&release.version, 0, None, false);
-        let bytes = download(&self.client, &url, self.agent().as_ref(), |received, total| {
-            (self.progress)(&release.version, received, total, false)
+        let bytes = self
+            .verified(next, false, &release.version, &full.url, &full.signature)
+            .await?;
+        Ok(Prepared::Verified {
+            bytes,
+            url: full.url,
+            thin: false,
         })
-        .await?;
-        (self.progress)(&release.version, bytes.len() as u64, Some(bytes.len() as u64), true);
-        crate::verify::verify(&bytes, &artifact.signature, &self.pubkey, &release.version)?;
-        if let Some(cache) = &self.cache
-            && let Err(error) = cache.save(&artifact, &bytes)
-        {
-            eprintln!("nexus-updates: could not save completed download: {error}");
-        }
-        Ok(Prepared::Verified { bytes, url })
     }
 }
 

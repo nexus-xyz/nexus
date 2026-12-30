@@ -3,6 +3,11 @@ use super::*;
 
 pub const FEATURE: &str = "session-commands";
 
+/// Whether the message is a slash command: an agent runs it only when nothing of ours is with it.
+pub(crate) fn goes_alone(text: &str) -> bool {
+    text.trim_start().starts_with('/')
+}
+
 pub(crate) fn native_name(text: &str) -> Option<&str> {
     let name = text.trim_start().strip_prefix('/')?.split_whitespace().next()?;
     (!name.is_empty() && name.bytes().all(|c| c.is_ascii_alphanumeric() || b"_:-".contains(&c))).then_some(name)
@@ -18,6 +23,10 @@ impl Workbench {
     ) -> Result<()> {
         if name.eq_ignore_ascii_case("compact") {
             return Err("Use the typed Compact conversation action.".into());
+        }
+        // Claude Code's sign-in opens a browser and waits in a terminal, which a session's process cannot do.
+        if name.eq_ignore_ascii_case("login") {
+            return Err("Sign in from Settings, then Agents and plans: select Sign in on the account's row.".into());
         }
         let live = self
             .live(thread_id)
@@ -65,7 +74,7 @@ impl Workbench {
             Some(user.seq),
             true,
             |state| defer || crate::queue_hold::can_submit_command(state),
-            crate::steered_notices::TurnCause::Ordinary,
+            crate::steered_notices::TurnCause::NativeCommand,
         )? {
             // The process stopped or got busy after the checks above, so the command never ran. Its message leaves the
             // conversation as a taken-back one does; the composer keeps the draft and shows this error.

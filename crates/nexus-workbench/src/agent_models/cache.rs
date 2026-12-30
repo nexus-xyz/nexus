@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
@@ -7,17 +7,22 @@ use futures::StreamExt;
 use crate::Result;
 use crate::api::{AgentInfo, Machine};
 use crate::event::SessionAgent;
+use crate::harness::harness;
 
 const TTL: Duration = Duration::from_secs(5 * 60);
 const UNKNOWN_MODEL_TTL: Duration = Duration::from_secs(30);
 const TOOL_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(20);
 const PICKER_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long [`Cache::installed`] waits for one agent.
+const LOOK_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The installed catalog shared by the API and linked sessions on this workbench.
 pub(crate) struct Cache {
     machine: Arc<dyn Machine>,
     entries: Mutex<HashMap<SessionAgent, Entry>>,
     probes: HashMap<SessionAgent, tokio::sync::Mutex<Option<Instant>>>,
+    /// When [`Cache::warm`] last began.
+    warmed: Mutex<Option<Instant>>,
 }
 
 #[derive(Clone)]
@@ -42,6 +47,7 @@ impl Cache {
                 .into_iter()
                 .map(|agent| (agent, Default::default()))
                 .collect(),
+            warmed: Mutex::default(),
         }
     }
 
@@ -51,6 +57,11 @@ impl Cache {
             .unwrap_or_else(|p| p.into_inner())
             .get(&agent)
             .cloned()
+    }
+
+    fn compatible(&self, info: &AgentInfo) -> Option<Entry> {
+        self.cached(info.agent)
+            .filter(|entry| entry.info.path == info.path && entry.info.version == info.version)
     }
 
     fn fresh(&self, agent: SessionAgent, max_age: Duration) -> Option<Entry> {
@@ -74,16 +85,30 @@ impl Cache {
     async fn read_for_tool(self: &Arc<Self>, agent: SessionAgent, max_age: Duration) -> Result<Entry> {
         // The tool can time out while the picker continues waiting for the same catalog.
         let cache = self.clone();
-        let read = tokio::spawn(async move { cache.read(agent, max_age).await });
+        let installed = Arc::new(OnceLock::new());
+        let current = installed.clone();
+        let read = nexus_task::spawn(async move { cache.read(agent, max_age, Some(&installed)).await });
         match tokio::time::timeout(TOOL_DISCOVERY_TIMEOUT, read).await {
             Ok(result) => result.map_err(|error| error.to_string())?,
-            Err(_) => self.cached(agent).ok_or_else(|| "Model discovery timed out.".into()),
+            // Never wait past the deadline or assume the cached agent is still installed.
+            Err(_) => current
+                .get()
+                .and_then(|info| self.compatible(info))
+                .ok_or_else(|| "Model discovery timed out.".into()),
         }
     }
 
-    async fn read(&self, agent: SessionAgent, max_age: Duration) -> Result<Entry> {
+    async fn read(
+        &self,
+        agent: SessionAgent,
+        max_age: Duration,
+        installed: Option<&OnceLock<AgentInfo>>,
+    ) -> Result<Entry> {
+        if !harness(agent).reads_model_catalog() {
+            return Err("Model discovery is unavailable for this agent.".into());
+        }
         let machine = self.machine.clone();
-        let (mut info, path) = tokio::task::spawn_blocking(move || (machine.agent(agent), machine.tool_path()))
+        let (mut info, path) = nexus_task::spawn_blocking(move || (machine.agent(agent), machine.tool_path()))
             .await
             .map_err(|error| error.to_string())?;
         if agent.coding().is_none() {
@@ -92,26 +117,24 @@ impl Cache {
                 info,
             });
         }
-        let compatible = || {
-            self.cached(agent)
-                .filter(|entry| entry.info.path == info.path && entry.info.version == info.version)
-        };
-        if let Some(entry) = compatible().filter(|entry| entry.at.elapsed() < max_age) {
+        if let Some(installed) = installed {
+            installed.get_or_init(|| info.clone());
+        }
+        if let Some(entry) = self.compatible(&info).filter(|entry| entry.at.elapsed() < max_age) {
             return Ok(entry.with_current_info(info));
         }
         let mut last_failure = self.probes[&agent].lock().await;
-        let previous = compatible();
+        let previous = self.compatible(&info);
         if let Some(entry) = previous.as_ref()
             && (entry.at.elapsed() < max_age || last_failure.is_some_and(|at| at.elapsed() < UNKNOWN_MODEL_TTL))
         {
             return Ok(entry.clone().with_current_info(info));
         }
 
-        info.models = self
-            .machine
-            .discover_models(&info, &path)
-            .await
-            .filter(|models| !models.is_empty());
+        match self.machine.discover_models(&info, &path).await {
+            Ok(models) => info.models = models.filter(|models| !models.is_empty()),
+            Err(error) => info.problem = Some(error),
+        }
         let finished = Instant::now();
         if info.models.is_none() {
             // Keep retrying cold discovery so a new sign-in can populate the picker immediately.
@@ -130,23 +153,77 @@ impl Cache {
         Ok(entry)
     }
 
+    /// Each agent of this machine and whether it is installed now. It reads no version and no models, and no agent
+    /// holds up another. Only a program that is there can be slow to look at, so one that is slow counts as installed.
+    pub(crate) async fn installed(&self) -> Vec<(SessionAgent, bool)> {
+        let listed = SessionAgent::ALL
+            .into_iter()
+            .filter(|agent| self.machine.offers(*agent));
+        let looks = listed.map(|agent| {
+            let machine = self.machine.clone();
+            let look = nexus_task::spawn_blocking(move || machine.has_agent(agent));
+            async move {
+                match tokio::time::timeout(LOOK_TIMEOUT, look).await {
+                    Ok(found) => (agent, found.unwrap_or(false)),
+                    Err(_) => (agent, true),
+                }
+            }
+        });
+        futures::future::join_all(looks).await
+    }
+
+    /// [`Cache::get`]'s answer. None: there is none, or it did not come in time.
+    pub(crate) async fn info(self: &Arc<Self>, agent: SessionAgent) -> Option<AgentInfo> {
+        Some(self.get(agent).await.ok()?.info)
+    }
+
+    /// Reads every agent's models behind the caller, at most once per [`TTL`], so that a later pick finds them.
+    pub(crate) fn warm(self: &Arc<Self>) {
+        {
+            let mut warmed = self.warmed.lock().unwrap_or_else(|p| p.into_inner());
+            if warmed.is_some_and(|at| at.elapsed() < TTL) {
+                return;
+            }
+            *warmed = Some(Instant::now());
+        }
+        let cache = self.clone();
+        drop(nexus_task::spawn(async move { cache.each(|_| {}).await }));
+    }
+
+    /// `agent` as it is installed now, with the models already read from it. It never waits for a read of them.
+    pub(crate) async fn known(&self, agent: SessionAgent) -> Result<AgentInfo> {
+        let machine = self.machine.clone();
+        let mut info = nexus_task::spawn_blocking(move || machine.agent(agent))
+            .await
+            .map_err(|error| error.to_string())?;
+        info.models = self.compatible(&info).and_then(|entry| entry.info.models);
+        Ok(info)
+    }
+
     /// Report the whole list as each agent finishes so a slow agent does not hold back other choices.
     pub(crate) async fn each(&self, mut landed: impl FnMut(Vec<AgentInfo>) + Send) -> Result<Vec<AgentInfo>> {
-        let mut agents: Vec<_> = SessionAgent::ALL
+        let listed: Vec<_> = SessionAgent::ALL
             .into_iter()
-            .map(|agent| {
+            .filter(|agent| self.machine.offers(*agent))
+            .collect();
+        let mut agents: Vec<_> = listed
+            .iter()
+            .map(|&agent| {
                 self.cached(agent)
                     .map_or_else(|| unavailable(agent), |entry| entry.info)
             })
             .collect();
-        let publish_partial = SessionAgent::ALL
-            .into_iter()
-            .any(|agent| agent.coding().is_some() && self.fresh(agent, TTL).is_none());
+        let publish_partial = listed.iter().any(|&agent| {
+            agent.coding().is_some() && harness(agent).reads_model_catalog() && self.fresh(agent, TTL).is_none()
+        });
         let mut pending = futures::stream::FuturesUnordered::new();
-        for (at, agent) in SessionAgent::ALL.into_iter().enumerate() {
+        for (at, agent) in listed.into_iter().enumerate() {
             pending.push(async move {
+                if !harness(agent).reads_model_catalog() {
+                    return (at, Ok(None));
+                }
                 // Agents have their own discovery timeouts. This backstop keeps a hung probe from blocking the form.
-                let read = tokio::time::timeout(PICKER_DISCOVERY_TIMEOUT, self.read(agent, TTL)).await;
+                let read = tokio::time::timeout(PICKER_DISCOVERY_TIMEOUT, self.read(agent, TTL, None)).await;
                 (at, read.ok().transpose())
             });
         }

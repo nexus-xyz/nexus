@@ -16,16 +16,6 @@ impl Workbench {
     }
 }
 
-impl Receipt {
-    /// The transcript's line for it: "Receipt: $12.00 at shop.example.com".
-    pub fn line(&self) -> String {
-        match &self.amount {
-            Some(amount) => format!("Receipt: {amount} at {}", self.merchant),
-            None => format!("Receipt: purchase at {} (price not shown on the page)", self.merchant),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;

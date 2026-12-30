@@ -1,12 +1,26 @@
 import { describe, expect, it } from "vitest";
-import { computerIssue, computerState, issueText, issueWords, linkStateText, linkStateWords, onlineText, removals, REMOVE_AND_REVOKE, REMOVE_FROM_LIST, removeFromListText, shortComputerName, STATE_DETAIL, STATE_WORDS } from "./computer-status";
+import { clearOff, noteOff, shownPresence } from "./computer-off";
+import { computerIssue, computerState, issueFix, issueText, issueWords, trustContext, linkStateText, linkStateWords, offReason, offText, onlineText, removals, REMOVE_AND_REVOKE, REMOVE_FROM_LIST, removeFromListText, shortComputerName, STATE_WORDS } from "./computer-status";
 
 describe("what the phone says about each computer", () => {
   it("names a verified computer's state: online, offline, or Remote control off", () => {
     expect(STATE_WORDS[computerState({ enabled: true }, true)]).toBe("Online");
     expect(STATE_WORDS[computerState({ enabled: true }, false)]).toBe("Offline");
     expect(computerState({ enabled: false }, true)).toBe("off");
-    expect(STATE_DETAIL.off).toBe("Remote control is off on this computer.");
+  });
+
+  it("reads only the refusals that mean Remote control is off or not allowed, and shows them on every screen", () => {
+    expect(offReason("remote_control_off")).toBe("remote_control_off");
+    expect(offReason("policy")).toBe("policy");
+    expect(offReason("unavailable")).toBeUndefined();
+    expect(offReason(undefined)).toBeUndefined();
+    const listed = { computerId: "c-off", generation: 4, enabled: true };
+    noteOff(listed, "remote_control_off");
+    expect(computerState(shownPresence(listed), true)).toBe("off");
+    // A new presence: the switch changed there, and the refusal no longer holds.
+    expect(computerState(shownPresence({ ...listed, generation: 5 }), true)).toBe("online");
+    clearOff(listed.computerId);
+    expect(computerState(shownPresence(listed), true)).toBe("online");
   });
 
   it("keeps a computer that does not verify, with its listed name and why", () => {
@@ -49,6 +63,26 @@ describe("what the phone says about each computer", () => {
     expect(issueText({ reason: "invalid" })).toContain("Couldn't verify");
     expect(issueWords({ reason: "unconfirmed" })).toBe("Not trusted yet");
   });
+
+  it("gives the next step for an untrusted computer from what this phone knows about trust", () => {
+    const untrusted = { reason: "untrusted" } as const;
+    const issue = { runnerDeviceId: "dev_mac" };
+    // Its device waits for this phone's approval: approve it, whatever else holds.
+    const waiting = trustContext(issue, [{ id: "dev_other" }, { id: "dev_mac" }], true);
+    expect(issueFix(untrusted, waiting)).toBe("approve");
+    expect(issueText(untrusted, undefined, waiting)).toBe("This computer waits for this phone's approval. Approve it in Computers, under Waiting for approval.");
+    // Gateway offers its list and this phone has not opted in: say so, and leave the choice to the person.
+    const opted = trustContext(issue, [{ id: "dev_other" }], true);
+    expect(issueFix(untrusted, opted)).toBe("trust");
+    expect(issueText(untrusted, undefined, opted)).toBe("This phone still uses approvals. Approve this computer on a trusted device, or choose Trust Gateway's list in Computers.");
+    // Nothing else known: connect them again.
+    expect(issueFix(untrusted, trustContext(issue, [], false))).toBe("connect");
+    // A listing with no device never matches a waiting one.
+    expect(trustContext({}, [{ id: "" }], false).approval).toBe(false);
+    // The other reasons keep their step.
+    expect(issueFix({ reason: "unconfirmed" }, waiting)).toBe("confirm");
+    expect(issueFix({ reason: "invalid" }, waiting)).toBeUndefined();
+  });
 });
 
 describe("what the phone says about a computer's device link", () => {
@@ -59,8 +93,13 @@ describe("what the phone says about a computer's device link", () => {
     expect(linkStateText({ kind: "asleep" }, "Studio")).toBe("Asleep — Nexus will reconnect when it wakes.");
     expect(linkStateText({ kind: "error", reason: "revoked" }, "Studio")).toMatch(/^This phone was removed from the computer/);
     expect(linkStateText({ kind: "error", reason: "taken_over" }, "Studio")).toMatch(/^Another Nexus took over this computer/);
-    expect(linkStateText({ kind: "error", reason: "remote_control_off" }, "Studio")).toBe("Turn on Remote control on Studio.");
+    expect(linkStateText({ kind: "error", reason: "remote_control_off" }, "Studio")).toBe("Turn on Remote control on Studio. In the Nexus desktop app, open Settings › Devices.");
     expect(linkStateText({ kind: "offline" }, "Studio")).toBe("Studio is offline. Open Nexus on it to use it from here.");
+  });
+
+  it("says the question shows on the computer once the phone asked there, and not under a policy", () => {
+    expect(offText("Studio", "remote_control_off", true)).toBe("Turn on Remote control on Studio. Nexus asked on that computer.");
+    expect(offText("Studio", "policy", true)).toBe(offText("Studio", "policy"));
   });
 });
 

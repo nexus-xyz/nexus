@@ -47,6 +47,10 @@ export interface GatewayFeatures {
   apps?: boolean;
   /** Coding agent sessions write `agent_session.*` audit events (`NEXUS_AUDIT_AGENT_SESSIONS`). An older Gateway leaves it out: off. */
   agentSessionAudit?: boolean;
+  /** Bots (`NEXUS_BOTS`): `/v1/bots`, the person's Nexus as a bot, and the bots they make. Left out: off. */
+  bots?: boolean;
+  /** A bot's chat runs as one conversation (`crates/nexus-client/src/bot_conversation.rs`). Left out: off. */
+  botConversation?: boolean;
 }
 
 /** `GET /v1/auth/whoami`'s `kind`: which credential called. */
@@ -1196,6 +1200,8 @@ export interface Session {
 /** `GET /v1/sessions`: one page of the caller's cloud agent sessions, newest first (by `createdAt`, then `id`). */
 export interface SessionList {
   sessions: Session[];
+  /** Agent IDs available for new Cloud sessions. An empty list enables none. Older Gateways omit this field. */
+  enabledCloudAgents?: string[];
   /** Where the next page starts; null on the last page. An older Gateway omits it and returns one page. */
   nextCursor?: string | null;
 }
@@ -1207,8 +1213,7 @@ export interface SessionListQuery {
 }
 
 /** One page of cloud agent sessions. `nextCursor` is null on the last page, and always from an older Gateway. */
-export interface SessionPage {
-  sessions: Session[];
+export interface SessionPage extends SessionList {
   nextCursor: string | null;
 }
 
@@ -1609,6 +1614,24 @@ export interface PresenceSettings {
   showOnline: boolean;
 }
 
+/** A colour theme the person keeps on their account: `custom-…`, and the theme as Nexus UI wrote it. */
+export interface AccountThemeEntry {
+  id: string;
+  /** Untrusted: check it before it reaches the screen. */
+  theme: unknown;
+}
+
+/** `PUT /v1/theme`: which colour theme the person wears (`nexus`, a built-in's id or an entry's), and their themes. */
+export interface ThemeChoice {
+  selected: string;
+  imported: AccountThemeEntry[];
+}
+
+/** `GET` and `PUT /v1/theme`: the choice and its version, 0 when the person never chose on any device. */
+export interface AccountTheme extends ThemeChoice {
+  version: number;
+}
+
 /** One member in `GET /v1/presence`. */
 export interface PresenceMember {
   userId: string;
@@ -1738,6 +1761,47 @@ export interface InvitationsRequest {
   dryRun?: boolean;
   /** Required to send more than one: the number of invitations you confirmed (409 `count_changed` if it differs). */
   expect?: number;
+  /**
+   * Buy the seats the invitations need first (owners and billing managers; 403 `seats_need_billing` for anyone else).
+   * Without it, a send that needs seats is refused with 409 `no_free_seat` and nothing is sent.
+   */
+  addSeats?: boolean;
+}
+
+/**
+ * The seats invitations need, in an organization whose seats have a limit: the dry run's `seats`, and `error.nexus` of
+ * a 409 `no_free_seat` (which has no prices). A pending invitation holds a seat.
+ */
+export interface InviteSeats {
+  limit?: number;
+  free: number;
+  /** Live invitations and pending team memberships. */
+  pending: number;
+  /** `free` less `pending`. */
+  available: number;
+  /** The seats to buy before the invitations can go. */
+  needed: number;
+  /** The seats come from a Stripe plan that is not ending, and no contract sets them. */
+  canBuy: boolean;
+  /** A seat's price for one `interval`, as a decimal string. */
+  perSeatUsd?: string;
+  /** What `needed` seats cost today, prorated, as a decimal string. */
+  amountDueUsd?: string;
+  interval?: "month" | "year";
+}
+
+/** `GET /v1/orgs/seats`: the organization's seats. `limit: null`: every member holds a seat. */
+export interface OrgSeats {
+  limit: number | null;
+  /** `stripe` (bought with the plan) or `grant` (set by Nexus). */
+  source?: "stripe" | "grant";
+  assigned: number;
+  free?: number;
+  pending?: number;
+  /** The most seats the owner can buy now; null when they cannot buy. */
+  max?: number | null;
+  canBuy?: boolean;
+  members: { userId: string; email: string; name: string; holdsSeat: boolean }[];
 }
 
 /** `not_signed_in`: in the Clerk organization with no Gateway user yet; they need to sign in once, not an invitation. */
@@ -1761,6 +1825,10 @@ export interface InvitationsResponse {
   toSend: number;
   results: InvitationResult[];
   counts: Record<InvitationStatus, number>;
+  /** Only where seats have a limit: whether the invitations need more seats than are free. */
+  seats?: InviteSeats;
+  /** The seats a real send bought (`addSeats`); 0 when none. */
+  seatsAdded?: number;
 }
 
 /** How people with a verified email on a domain join. `enterprise_sso` is set in Clerk, never through the API. */
@@ -2674,6 +2742,11 @@ export interface ModulesResponse {
 }
 
 export interface ConnectorSummary {
+  displayName?: string;
+  purpose?: string;
+  category?: string;
+  icon?: { path: string; hex: string } | null;
+  personalDefault?: ConnectorAvailabilityLevel;
   name: string;
   description: string;
   operations: { name: string; summary: string }[];
@@ -3253,7 +3326,7 @@ export interface RunVersions {
 }
 
 /** Coding agents this kit supports, by their API id. */
-export type AgentName = "claude" | "codex" | "antigravity" | "opencode" | "grok";
+export type AgentName = "claude" | "codex" | "antigravity" | "opencode" | "grok" | "copilot" | "muse" | "vibe";
 
 /** an internal decision's agent policy (deprecated alias of the agent's an internal decision rule): its allow list and its default. */
 export interface AgentModelPolicy {
@@ -3360,6 +3433,8 @@ export interface ModelEntry {
   max_output_tokens?: number;
   /** Rust gateway only: one hosted web search's list price in dollars, when the model can run a chat's search. */
   web_search_usd?: number;
+  /** Whether at least one host of the model keeps no data for this organization. An incognito chat uses only these. */
+  zdr?: boolean;
   /** Rust gateway only, supported models: how it reasons (`nexus-catalog`'s spec). */
   reasoning?: {
     mode: "effort" | "budget" | "none";
@@ -3484,7 +3559,7 @@ export interface AgentSessionSummary {
   model: string;
   /**
    * `nexus`: the agent's calls go through Core's gateway, each one reserved, metered and attributed to the session
-   * . `subscription`: the person's own Claude or ChatGPT login, calls straight to the provider; `usage` is what the agent
+   * `subscription`: the person's own Claude or ChatGPT login, calls straight to the provider; `usage` is what the agent
    * reported. `ori`: sessions from an internal decision, when the traffic went to the user's own OpenRouter account.
    */
   via: "ori" | "nexus" | "subscription";
@@ -3802,6 +3877,8 @@ export interface ChatSessionSummary extends ChatSessionState {
   costUsd: number;
   createdAt: string;
   updatedAt: string;
+  /** Whether Gateway keeps nothing of it but its metadata. Absent from a Gateway without incognito chats. */
+  incognito?: boolean;
 }
 
 /** What a stored chat 402 keeps of its details: short codes and ways forward, and amounts as decimal strings. */
@@ -3998,6 +4075,17 @@ export interface CreateChatSessionRequest {
   team?: string;
   /** Rust gateway only: let the model search the web in this session (default `true`). */
   webSearch?: boolean;
+  /**
+   * An incognito session (default `false`): Gateway keeps only its metadata, no title and no messages, and routes it
+   * only to zero-retention hosts. 403 `incognito_off` while the organization's `incognito` is `off`.
+   */
+  incognito?: boolean;
+}
+
+/** A prior turn of an incognito chat, which the client holds and sends back with each message. */
+export interface ChatHistoryTurn {
+  role: "user" | "assistant";
+  content: string;
 }
 
 export interface SendChatMessageRequest {
@@ -4011,6 +4099,11 @@ export interface SendChatMessageRequest {
   model?: string;
   mode?: ChatMode;
   team?: string;
+  /**
+   * Incognito sessions only: the prior turns, oldest first, at most 100. Gateway stores none of it. On any other
+   * session it is a 400 `history_not_allowed`.
+   */
+  history?: ChatHistoryTurn[];
 }
 
 /**
@@ -4153,6 +4246,9 @@ export interface OrgRecoveryKeyState {
 
 export type MobilePlace = "assistant" | "artifacts" | "customize";
 
+/** The organization's incognito chat policy (`OrgSettings.incognito`). */
+export type ChatIncognitoPolicy = "allowed" | "required" | "off";
+
 /**
  * `GET|PUT /v1/orgs/settings`. The Rust gateway adds the `artifacts.external*` settings (Nexus Artifacts
  * outside the organization, an internal decision limits): see `ArtifactSharingSettings`. It adds the `webSearch.*` settings too.
@@ -4180,7 +4276,17 @@ export interface OrgSettings extends Partial<ArtifactSharingSettings>, Partial<W
    * Changing it needs `synced_sessions.manage_policy`.
    */
   webSessionViewer?: boolean;
-  defaults: { chatRetentionDays: number; agentSubscriptions: boolean; growthEvents?: boolean; chatSuggestions?: boolean; hiddenMobilePlaces?: MobilePlace[]; sessionContent?: SessionContent; multiplayerSessions?: boolean; cloudHistory?: boolean; webSessionViewer?: boolean } & Partial<ArtifactSharingSettings> &
+  /**
+   * Whether a person's new device needs a trusted device's approval before it opens sessions (Rust gateway; off by
+   * default). On, the session server refuses an unapproved device: 409 `device_approval_required`.
+   */
+  requireDeviceApprovals?: boolean;
+  /**
+   * Incognito chats: `allowed` (the default), `required` (every new chat is incognito) or `off`. Absent from a Gateway
+   * without incognito chats: a client then shows no incognito toggle.
+   */
+  incognito?: ChatIncognitoPolicy;
+  defaults: { chatRetentionDays: number; agentSubscriptions: boolean; growthEvents?: boolean; chatSuggestions?: boolean; hiddenMobilePlaces?: MobilePlace[]; sessionContent?: SessionContent; multiplayerSessions?: boolean; cloudHistory?: boolean; webSessionViewer?: boolean; requireDeviceApprovals?: boolean } & Partial<ArtifactSharingSettings> &
     Partial<WebSearchSettings>;
   updatedAt?: string;
 }
@@ -4337,6 +4443,58 @@ export interface ReferredPerson {
    * email for them yet, and their reward needs one. Absent on older Gateways: read a null email as erased.
    */
   erased?: boolean;
+  /** How many of the program's missions the person finished. Absent on older Gateways. */
+  missionsDone?: number;
+  /** True once the person finished every mission. Absent on older Gateways. */
+  missionsComplete?: boolean;
+}
+
+/**
+ * The referral program for the signed-in person (`program` of `GET /v1/referrals`). The tier sets every amount. Absent
+ * on older Gateways: then the apps show no offer. `plan` is an id (`pro`, `v4_plus`); show `planName`, never the id.
+ */
+export interface ReferralProgram {
+  tier: number;
+  foundingUser?: boolean;
+  /** How many missions a new person finishes to unlock their discount. */
+  missions: number;
+  /** What a new person gets: `discountPercent` off their first `interval` of `plan`. */
+  invitee: { plan: string; planName?: string; interval: string; discountPercent: number };
+  /**
+   * What you get: `creditUsdPerInvitee` of promotional credit for each person who finishes every mission, which
+   * expires after `creditExpiresDays`; and a free month of `plan` for each `freeMonthEvery` confirmed paying people.
+   */
+  referrer: { creditUsdPerInvitee: number; creditExpiresDays: number; plan: string; planName?: string; freeMonthEvery: number };
+  /** The credit you earned from missions, in dollars. */
+  creditEarnedUsd: number;
+  /** People who paid, not yet confirmed. */
+  pendingPayers: number;
+  /** People whose payment Nexus confirmed. */
+  confirmedPayers: number;
+  /** Confirmed paying people toward the next free month: 0 to `freeMonthEvery - 1`. */
+  towardNextFreeMonth: number;
+  freeMonthsEarned: number;
+}
+
+/** One of the signed-in person's missions (`GET /v1/missions`). */
+export interface Mission {
+  /** `real_task`, `five_sessions`, `cloud_session`, `assistant` or `outside_model`; a newer Gateway can add more. */
+  key: string;
+  done: boolean;
+  /** ISO time the person finished it. Absent while it is not done. */
+  achievedAt?: string;
+}
+
+/** `GET /v1/missions`: the signed-in person's missions. A Gateway without it answers 404. */
+export interface MissionList {
+  missions: Mission[];
+  done: number;
+  total: number;
+  /**
+   * The discount the missions unlock. Present only when the person signed up through a person's referral link.
+   * `unlocked`: every mission is done. `used`: their first plan subscription started.
+   */
+  referral?: { discountPercent: number; plan?: string; planName?: string; interval?: string; unlocked: boolean; used: boolean };
 }
 
 /** `GET /v1/referrals` (Rust gateway): your referral code and a page of the people who joined through it. */
@@ -4373,6 +4531,8 @@ export interface ReferralList {
    * on older Gateways: read it as false, and promise no money.
    */
   rewardsActive?: boolean;
+  /** The program and your progress in it. Absent on older Gateways: then the apps show no offer. */
+  program?: ReferralProgram;
 }
 
 /**
@@ -4443,6 +4603,8 @@ export interface DeviceList {
    * at once, with no approver. Absent from an older Gateway: read that as `approvals`.
    */
   trust?: "approvals" | "gateway";
+  /** Whether the organization requires a trusted device to approve each new device. Absent from an older Gateway. */
+  orgRequiresApprovals?: boolean;
 }
 
 /** `POST /v1/devices`: your first device is trusted at once; anything later is pending until a trusted device approves it. */
@@ -4504,6 +4666,58 @@ export interface RevokeDeviceRequest {
   revokerDeviceId: string;
   /** Ed25519 over `nexus-device-revoke:v1:{deviceId}`, base64url. */
   signature: string;
+}
+
+/** Where a device reset is. A later Gateway may add states: read an unknown one as closed. */
+export type DeviceResetState = "waiting" | "canceled" | "claimed" | "expired" | (string & {});
+
+/**
+ * A reset of a person's devices that an admin starts: once `readyAt` passes, a new device claims it with the
+ * claim code and becomes the person's new root. Until then any trusted device of the person cancels it.
+ * Times are milliseconds since the epoch.
+ */
+export interface DeviceReset {
+  id: string;
+  tenantId: string;
+  personId: string;
+  /** The admin who started it. */
+  startedBy: string;
+  state: DeviceResetState;
+  createdAt: number;
+  readyAt: number;
+  expiresAt: number;
+  closedAt: number | null;
+  /** Who canceled or claimed it. */
+  closedBy: string | null;
+  /** The device that claimed it. */
+  deviceId: string | null;
+  /** Only in the admin's answer to a start: give it to the person out of band. */
+  claimCode?: string;
+}
+
+/** `GET /v1/devices/reset`, `GET /v1/orgs/members/{userId}/device-reset`: the open reset, or null. */
+export interface DeviceResetResponse {
+  reset: DeviceReset | null;
+}
+
+/** `POST /v1/devices/reset/cancel`, signed by one of the person's trusted devices. */
+export interface CancelDeviceResetRequest {
+  resetId: string;
+  deviceId: string;
+  /** Ed25519 over `nexus-device-reset-cancel:v1:{resetId}`, base64url. */
+  signature: string;
+}
+
+/**
+ * `POST /v1/devices/reset/claim`: the new device's keys and the admin's claim code. Before `readyAt` Gateway
+ * answers 409 `device_reset_not_ready`; a wrong code is 403 `invalid_claim_code`.
+ */
+export interface ClaimDeviceResetRequest {
+  resetId: string;
+  claimCode: string;
+  name: string;
+  encryptionKey: string;
+  signingKey: string;
 }
 
 /**

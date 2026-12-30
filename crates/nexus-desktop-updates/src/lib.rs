@@ -1,11 +1,12 @@
 //! One updater per process. The host supplies time and a feed; neither windows nor tests own a timer.
 //! Nexus for desktop uses it, on one feed per channel: `desktop/<channel>/latest.json` on downloads.nexus.inc, and
 //! `desktop-oss/beta/latest.json` for the beta that the open-source repository releases. Everyone, Nexus staff
-//! included, picks stable or the beta ([`ChannelChoice`]): one version line, with no feed chosen by an account. The GPUI
+//! included, picks stable or the beta ([`ChannelChoice`]): one version line, with no feed chosen by an account. The desktop app
 //! build reads its package under `platforms["<os>-<arch>-<format>"]` ([`manifest::package_target`]). Older Nexus
-//! installs read `<os>-<arch>-<installer>`, then `<os>-<arch>`. The feed carries neither, so they never install a GPUI
+//! installs read `<os>-<arch>-<installer>`, then `<os>-<arch>`. The feed carries neither, so they never install a desktop app
 //! package.
 pub mod cache;
+pub mod cef;
 mod choice;
 #[cfg(feature = "net")]
 pub mod host_download;
@@ -140,7 +141,9 @@ impl Disabled {
             Self::Managed => {
                 "Your organization manages updates. Contact your device administrator for a newer version."
             }
-            Self::PackageManager => "Your system package manager manages updates. Use it to update Nexus.",
+            Self::PackageManager => {
+                "This copy does not update itself. Update it where you got it, or get the newest Nexus at nexus.inc/download."
+            }
             Self::NoUpdater => "This build has no updater. Install a released desktop build to receive updates.",
             Self::MissingKey => "This build has no update verification key. Install a released desktop build.",
             Self::InvalidConfig => {
@@ -201,6 +204,8 @@ pub struct Snapshot {
     pub disabled_reason: Option<String>,
     pub deferred: bool,
     pub manual: Option<Manual>,
+    /// What newer versions need (`macOS 13.0`), when this computer's system is older. This install stays as it is.
+    pub needs_system: Option<String>,
 }
 
 impl Snapshot {
@@ -260,7 +265,7 @@ pub enum Trigger {
 
 pub struct Coordinator {
     pub snapshot: Snapshot,
-    /// Whose feed: it decides the manual fallback. Nexus GPUI has no download page or install script yet.
+    /// The app determines which feed to use for a manual download.
     app: App,
     /// An asynchronous result may publish only into the session that started it.
     pub generation: u64,
@@ -301,6 +306,7 @@ impl Coordinator {
                 error: None,
                 deferred: false,
                 manual: None,
+                needs_system: None,
             },
             earliest: now,
             failures: 0,

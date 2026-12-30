@@ -1,0 +1,81 @@
+import { useEffect } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { useLocalReady } from '@/models/connection'
+import { type Pay, payOf } from '@/models/cloudPay'
+import { usePlansView } from '@/models/cloudPlans'
+import type { CoreServerName } from '@/services/core'
+import { scopedStore } from '@/models/scope'
+import { savedStarts } from '@/models/sessions/saved'
+import { askUsual } from '@/models/sessions/usual'
+import { call } from '@/services/platform'
+import { type Intent, wishOf } from './start'
+
+// What a new session starts with, and who pays for it. Only New session and a start load it.
+
+export { type Pay, payOf } from '@/models/cloudPay'
+/** Undefined: it is no start in the cloud of its own, so the server says who pays. */
+export function usePay(cloud: boolean, agent: string | null | undefined, plan: string | null | undefined): Pay | undefined {
+  const view = usePlansView()
+  const access = useQuery({ ...ACCESS, enabled: cloud, retry: false })
+  if (!cloud) return undefined
+  const pay = payOf(agent, view, access.data, plan)
+  return pay.kind === 'unknown' && access.isPending ? { kind: 'reading' } : pay
+}
+interface Seen {
+  agent: string | null | undefined
+  pay: Pay | undefined
+}
+/** Whether the person saw who pays for what is sent. One that was picked was seen where it was picked, the usual one in the tray. */
+export const sawPayer = (tray: Seen, sent: Seen, plan: string | null | undefined) => plan !== undefined || (tray.agent === sent.agent && samePay(tray.pay, sent.pay))
+/** A start that waits, and nothing is wrong: the tray did not show yet who pays. `seen`: what this says instead, which counts as seen. */
+export class NotSeen extends Error {
+  constructor(words: string, readonly seen?: Seen) {
+    super(words)
+  }
+}
+const samePay = (a: Pay | undefined, b: Pay | undefined) => a?.kind === b?.kind && (a?.kind !== 'plan' || a.login === (b as typeof a).login)
+export const ACCESS = { queryKey: ['agents-access'], queryFn: () => call('agents.access') }
+/** A machine of its own: one that is on already has the payer of its first session. */
+export const ownMachine = (start: Start | undefined) => start?.start.where.value.kind === 'cloud' && !start.start.where.value.machine
+export type Start = Awaited<ReturnType<typeof askUsual>>
+
+/** What a session would start with, and what else the person can choose. `here`: the project is in the list. One that only the last run had is asked about once it is. */
+export function useStart(project: { id: string; server: CoreServerName } | undefined, chosen: Intent, here = true) {
+  // A service that came up since a refusal is asked again, without a press.
+  const up = useLocalReady()
+  const wish = wishOf(chosen)
+  const usual = Object.keys(wish).length === 0
+  const asked = useQuery({
+    // An empty choice says "the default", and a missing one leaves it to what is usual.
+    queryKey: ['start', project?.server, project?.id, wish, Object.keys(wish).sort().join(), project?.server === 'local' && up],
+    enabled: !!project && here,
+    // Until the answer is there: what stands on the page, or else what stood on it when the person was last here. It is
+    // marked as such (`isPlaceholderData`), so a send never takes it for the answer.
+    placeholderData: (before: Start | undefined) => before ?? (project && lastStart(project)),
+    queryFn: () => askUsual(project!.server, { project: project!.id, text: '', ...wish }),
+  })
+  const known = usual && !asked.isPlaceholderData ? asked.data : undefined
+  const [id, server] = [project?.id, project?.server]
+  useEffect(() => {
+    if (id === undefined || !server || !known) return
+    keepUsual({ id, server }, known)
+  }, [id, server, known])
+  return asked
+}
+
+/** The plan that a start waits for, asked for under the box of New session. */
+export const usePlanQuestion = scopedStore<{ now?: { agent: string; off?: boolean; plan?: string } }>(() => ({}))
+
+/** The last answer for each project, and for each server. Without it the row under the message box is empty at first, each time New session opens. */
+const useLast = scopedStore<Record<string, Start>>(() => ({}))
+export const lastStart = ({ id, server }: { id: string; server: CoreServerName }): Start | undefined => useLast.getState()[id] ?? useLast.getState()[server] ?? (savedStarts.getState()[server]?.start as Start | undefined)
+
+export function keepUsual({ id, server }: { id: string; server: CoreServerName }, known: Start) {
+  useLast.setState({ [id]: known, [server]: known })
+  const next = { project: id, start: shortened(known) }
+  if (JSON.stringify(next) !== JSON.stringify(savedStarts.getState()[server])) savedStarts.put(server, next)
+}
+
+/** A repository can have thousands of branches, and the row shows one. */
+const shortened = (start: Start): Start => (start.choices.base.length > BRANCHES ? { ...start, choices: { ...start.choices, base: start.choices.base.slice(0, BRANCHES), moreBases: true } } : start)
+const BRANCHES = 20

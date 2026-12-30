@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nexus_client::agent_entries::Agent;
+use nexus_client::local_agents::remove_env_var;
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::harness::{PlanDepth, PlanProbe, harness};
 use serde_json::{Value, json};
@@ -492,7 +493,7 @@ pub fn refresh_plan(config_path: &Path, agent: Agent, bin: &Path, env: &HashMap<
     let config_path = config_path.to_path_buf();
     let mut env = env.clone();
     for name in agent.entry().billing.plan_overrides {
-        env.remove(*name);
+        remove_env_var(&mut env, name);
     }
     let probe = PlanProbe {
         program: bin,
@@ -704,13 +705,21 @@ mod tests {
         let (url, seen) = gateway(200, Duration::ZERO);
         let on = Arc::new(AtomicBool::new(false));
         let flag = on.clone();
-        let beat = ActivityBeat::start_with(&url, "nx_key", Duration::from_millis(40), move || {
+        let (ask, asked) = std::sync::mpsc::channel();
+        let beat = ActivityBeat::start_with(&url, "nx_key", Duration::from_millis(5), move || {
+            let _ = ask.send(());
             flag.load(Ordering::SeqCst)
         });
-        std::thread::sleep(Duration::from_millis(200));
+        // The third question comes after the first two were acted on.
+        for _ in 0..3 {
+            asked.recv_timeout(Duration::from_secs(30)).expect("asked");
+        }
         assert!(seen.lock().expect("seen").is_empty(), "idle: nothing");
         on.store(true, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(200));
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        while seen.lock().expect("seen").is_empty() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         beat.stop();
         let seen = seen.lock().expect("seen");
         assert!(!seen.is_empty());
@@ -739,6 +748,21 @@ mod tests {
         assert!(command_beat(&config, "http://127.0.0.1:1", "nx_key").is_none());
     }
 
+    /// A handle on a directory that can change its times. Windows opens a directory only with
+    /// `FILE_FLAG_BACKUP_SEMANTICS`, and sets a time only with `FILE_WRITE_ATTRIBUTES` access.
+    fn open_dir(path: &Path) -> std::io::Result<std::fs::File> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .access_mode(0x0100) // FILE_WRITE_ATTRIBUTES
+                .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS
+                .open(path)
+        }
+        #[cfg(not(windows))]
+        std::fs::File::open(path)
+    }
+
     #[test]
     fn nothing_goes_and_the_queue_stays_when_it_cannot_be_claimed() {
         let config = dir().join("config.json");
@@ -746,7 +770,7 @@ mod tests {
         // A directory where the sending file goes: the claim cannot be written, so the same entries would go each run.
         let sending = beside(&config, SENDING_FILE);
         std::fs::create_dir_all(&sending).expect("dir");
-        std::fs::File::open(&sending)
+        open_dir(&sending)
             .expect("open")
             .set_modified(SystemTime::now() - SENDING_STALE - Duration::from_secs(1))
             .expect("age");

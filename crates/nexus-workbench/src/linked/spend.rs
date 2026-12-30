@@ -12,10 +12,10 @@ pub(crate) const STOP_NOTICE: &str = "Nexus interrupted the automatic turn becau
 
 /// Restore the explanation when the process ended before a later prompt reached the agent.
 pub(crate) fn notice_pending(events: &[crate::event::StoredEvent]) -> bool {
-    use crate::event::WbEvent;
+    use crate::event::{NoticeKind, WbEvent};
     let Some(index) = events
         .iter()
-        .rposition(|row| matches!(&row.event, WbEvent::Notice { text } if text == STOP_NOTICE))
+        .rposition(|row| row.event.notice_kind() == Some(NoticeKind::SpendStop))
     else {
         return false;
     };
@@ -123,7 +123,7 @@ impl Workbench {
         }
         for task in agents {
             let (this, id, run, root) = (self.clone(), thread_id.to_string(), live.clone(), root.to_string());
-            tokio::spawn(async move {
+            nexus_task::spawn(async move {
                 if let Err(error) = this.ask_about_task_on(&id, &run, TaskAsk::Stop(&task)).await {
                     eprintln!("nexus-workbench: {id}: {task}: {error}");
                 }
@@ -154,6 +154,37 @@ impl Workbench {
             return false;
         };
         self.trees().get(&root).is_some_and(|tree| tree.trip.is_some())
+    }
+
+    /// An input Gateway sends to its session `thread_id` meets the spend trip of its tree: the tree's counters start
+    /// again, since that input is cancelled in its place (`bot_turns`), as the person's own message starts them.
+    /// Returns whether it was tripped.
+    pub(crate) fn take_trip(&self, thread_id: &str) -> bool {
+        if !self.tripped(thread_id) {
+            return false;
+        }
+        let root = self
+            .reader()
+            .thread(thread_id)
+            .ok()
+            .flatten()
+            .and_then(|record| self.root_of(&record).ok());
+        if let Some(root) = root {
+            self.trees().remove(&root);
+        }
+        true
+    }
+
+    /// Trips the tree of session `thread_id` at once, as crossing its cap does: for the tests of what a trip refuses.
+    #[doc(hidden)]
+    pub fn trip_tree_now(&self, thread_id: &str) -> crate::Result<()> {
+        let record = self.record(thread_id)?;
+        let root = self.root_of(&record)?;
+        self.trees().entry(root).or_default().trip = Some(SpendTrip {
+            cap_usd: 0.0,
+            spent_usd: 0.0,
+        });
+        Ok(())
     }
 
     /// What the tree of `root` may still spend before it trips.

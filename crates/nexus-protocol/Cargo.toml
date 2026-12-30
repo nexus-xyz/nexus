@@ -1,0 +1,21 @@
+# The core protocol's wire types: the messages between the Nexus engine or Gateway and every app (docs/protocol).
+# Rust types are the schema's source. A test writes `protocol.json` from them, and CI fails when it is stale.
+# Portable: no I/O, so it builds for wasm32-unknown-unknown (web.yml's wasm32 lint keeps it so). Dependencies take
+# semver ranges, not exact pins, so Gateway can pin this crate by git revision and keep its own versions.
+[package]
+name = "nexus-protocol"
+description = "The Nexus core protocol's messages, operations and errors, with their JSON Schema."
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+publish = false
+license = "MIT"
+
+[dependencies]
+nexus-session-types.workspace = true
+schemars = { version = "1.2", default-features = false, features = ["derive", "std", "preserve_order"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["preserve_order"] }
+
+[lints]
+workspace = true

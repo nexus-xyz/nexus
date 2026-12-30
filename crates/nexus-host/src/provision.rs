@@ -9,10 +9,14 @@
 //!   `~/.claude/CLAUDE.md`, Codex's `$CODEX_HOME/AGENTS.md` or `~/.codex`), between [`BLOCK_BEGIN`] and
 //!   [`BLOCK_END`]. The rest of the file is the person's and stays. A symlinked file is written through to its target,
 //!   which keeps its mode. Under a lock on `<folder>/.nexus-md.lock`.
+//! - The person's own instructions and skills, when the app sends them ([`crate::personal_files`]).
 //! - git's global name and email; `gh auth login --with-token` and `gh auth setup-git` when `gh` is there and its
 //!   token differs. The token goes on standard input, never the command line. With `gitCredential` on a machine that
 //!   has a push grant ([`crate::git_push`]), none of that: the token stays off the disk, a sign-in with the same token
 //!   is signed out, and git's helper for github.com is this host, which asks Gateway for a short-lived token per push.
+//!   Without a Desktop token, install the helper and keep the machine's own `gh` sign-in.
+//! - The extra plan accounts the person picked for a session here, each in its own private file
+//!   ([`crate::plan_accounts`]).
 //! - Each agent's first-run marks (nexus-workbench's `cloud_agent`: Claude Code's `hasCompletedOnboarding` and
 //!   `autoUpdates: false` in `~/.claude.json`), so the agent starts without its welcome.
 //!
@@ -21,9 +25,8 @@
 //! how each went. Nothing is installed.
 
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::Write as _;
-use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -75,7 +78,7 @@ impl Places {
 }
 
 /// Applies `provision` at `places`: `{ "agentEnv", "mcp", "claudeMd", "codexMd", "gitName", "gitEmail", "github",
-/// "claude" }`, each step's outcome as PREPARE reported it (`written`, `kept`, `none`, `removed`, `set`, `already`,
+/// "claude", "planAccounts" }`, each step's outcome as PREPARE reported it (`written`, `kept`, `none`, `removed`, `set`, `already`,
 /// `failed`…). Blocks on files and commands: run it off the async threads.
 pub fn apply(places: &Places, provision: &HostProvision) -> Result<Value, String> {
     let mut report = Map::new();
@@ -83,7 +86,7 @@ pub fn apply(places: &Places, provision: &HostProvision) -> Result<Value, String
         report.insert(key.into(), Value::String(outcome.into()));
     };
     std::fs::create_dir_all(&places.root).map_err(|e| format!("Could not make {}: {e}", places.root.display()))?;
-    let _ = std::fs::set_permissions(&places.root, std::fs::Permissions::from_mode(0o700));
+    let _ = crate::files::chmod(&places.root, 0o700);
 
     // agent.env: null keeps it, an empty text removes it. mcp.json: null (or empty) removes it.
     let agent_env = match provision.agent_env.as_deref() {
@@ -109,6 +112,10 @@ pub fn apply(places: &Places, provision: &HostProvision) -> Result<Value, String
     for (file, folder) in &places.instructions {
         said(file.report, agent_md_in(folder, file.name, block));
     }
+    let personal = provision
+        .personal
+        .as_ref()
+        .map(|personal| crate::personal_files::apply(&places.instructions, personal));
 
     let use_helper = provision.git_credential && has_push_grant(places);
     if !use_helper {
@@ -119,7 +126,7 @@ pub fn apply(places: &Places, provision: &HostProvision) -> Result<Value, String
             }
         }
     }
-    if let Some(github) = &provision.github {
+    let token = if let Some(github) = &provision.github {
         let line = |value: &Option<String>| {
             value
                 .as_deref()
@@ -133,27 +140,34 @@ pub fn apply(places: &Places, provision: &HostProvision) -> Result<Value, String
         if let Some(email) = line(&github.email) {
             said("gitEmail", git_config(places, "user.email", &email));
         }
-        let token = line(&github.token).filter(|token| !token.chars().any(char::is_whitespace));
-        if let Some(token) = token.as_deref()
-            && use_helper
-        {
-            for (key, outcome) in helper_only(places, token) {
-                said(key, outcome);
-            }
-        } else if let Some(token) = token {
-            let (github, setup_git) = gh_login(places, &token);
-            said("github", github);
-            if let Some(setup_git) = setup_git {
-                said("setupGit", setup_git);
-            }
-        }
-    }
+        line(&github.token).filter(|token| !token.chars().any(char::is_whitespace))
+    } else {
+        None
+    };
     if use_helper {
+        for (key, outcome) in helper_only(places, token.as_deref()) {
+            said(key, outcome);
+        }
         let outcome = crate::git_push::install_gh(&crate::files::Paths::at(places.root.clone()), &places.home);
         said("ghCredential", if outcome.is_ok() { "set" } else { "failed" });
+    } else if let Some(token) = token {
+        let (github, setup_git) = gh_login(places, &token);
+        said("github", github);
+        if let Some(setup_git) = setup_git {
+            said("setupGit", setup_git);
+        }
     }
     for first_run in first_run_files() {
         said(first_run.report, first_run_marks(&places.home, &first_run));
+    }
+    if let Some(personal) = personal {
+        report.insert("personal".into(), personal);
+    }
+    if !provision.plan_accounts.is_empty() {
+        report.insert(
+            nexus_workbench::provision::PLAN_ACCOUNTS_REPORT.into(),
+            crate::plan_accounts::apply(&places.root, &provision.plan_accounts),
+        );
     }
     Ok(Value::Object(report))
 }
@@ -194,14 +208,13 @@ pub(crate) fn replace_file(path: &Path, bytes: &[u8], mode: u32) -> std::io::Res
 fn replace(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     let part = part_path(path);
     let written = (|| {
-        let mut out = OpenOptions::new()
+        let mut out = crate::files::private_file_options()
             .write(true)
             .create_new(true)
-            .mode(0o600)
             .open(&part)?;
         out.write_all(bytes)?;
         out.sync_all()?;
-        std::fs::set_permissions(&part, std::fs::Permissions::from_mode(mode))?;
+        crate::files::chmod(&part, mode)?;
         std::fs::rename(&part, path)
     })();
     if written.is_err() {
@@ -228,22 +241,24 @@ fn agent_md_in(folder: &Path, name: &str, block: Option<&str>) -> &'static str {
 /// (`.nexus-md.lock`): the old one goes, then `block` goes last. None only removes. The rest of the file stays. Answers
 /// `written`, `removed`, `none` or `failed`.
 pub(crate) fn marked_block_in(folder: &Path, name: &str, block: Option<&str>, marks: (&str, &str)) -> &'static str {
-    if std::fs::create_dir_all(folder).is_err() {
-        return "failed";
-    }
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .open(folder.join(".nexus-md.lock"));
-    let Ok(lock) = lock else {
-        return "failed";
-    };
-    let Ok(_held) = nix::fcntl::Flock::lock(lock, nix::fcntl::FlockArg::LockExclusive) else {
+    let Some(_held) = folder_lock(folder) else {
         return "failed";
     };
     agent_md(&folder.join(name), block, marks)
+}
+
+/// The lock on an agent's folder (`<folder>/.nexus-md.lock`, the folder made first), held until it is dropped. None
+/// when it cannot be taken.
+pub(crate) fn folder_lock(folder: &Path) -> Option<File> {
+    std::fs::create_dir_all(folder).ok()?;
+    let lock = crate::files::private_file_options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(folder.join(".nexus-md.lock"))
+        .ok()?;
+    lock.lock().ok()?;
+    Some(lock)
 }
 
 /// The block between `marks` in the instructions file at `link`: the old one goes, then `block` goes last. None only
@@ -300,7 +315,8 @@ fn agent_md(link: &Path, block: Option<&str>, (begin, end): (&str, &str)) -> &'s
     let mut out = lines.join("\n");
     out.push('\n');
     let mode = std::fs::metadata(&md)
-        .map(|meta| meta.permissions().mode() & 0o7777)
+        .ok()
+        .and_then(|meta| crate::files::permission_bits(&meta))
         .unwrap_or(0o600);
     match replace(&md, out.as_bytes(), mode) {
         Ok(()) => "written",
@@ -362,6 +378,14 @@ fn run(mut command: Command, input: Option<&str>) -> Option<(bool, String)> {
         .env("GH_NO_UPDATE_NOTIFIER", "1")
         .env("GH_PROMPT_DISABLED", "1")
         .env("GIT_TERMINAL_PROMPT", "0");
+    // Unit tests give each command a temporary HOME. Keep Git and gh inside it.
+    #[cfg(test)]
+    command
+        .env_remove("GIT_CONFIG_GLOBAL")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("GH_CONFIG_DIR")
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN");
     let mut child = command.spawn().ok()?;
     if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
         let _ = stdin.write_all(input.as_bytes());
@@ -444,12 +468,12 @@ fn has_push_grant(places: &Places) -> bool {
     crate::cloud::CloudFile::load(&places.root.join("cloud.json")).is_some_and(|file| file.push.is_some())
 }
 
-/// The GitHub token kept off the disk ([`HostProvision::git_credential`]): `gh` is not signed in, and is signed out
-/// when it holds this same token (the app signed it in before); git's helper for github.com is this binary, in place
-/// of every other one (`gh auth setup-git` left two). Reports `github=helper`, `githubLogout` and `gitHelper`.
-fn helper_only(places: &Places, token: &str) -> Vec<(&'static str, &'static str)> {
+/// Use the host as git's only helper for github.com. Only remove a `gh` login that matches the desktop token.
+/// With no desktop token, leave the machine's own login alone.
+fn helper_only(places: &Places, token: Option<&str>) -> Vec<(&'static str, &'static str)> {
     let mut report = vec![("github", "helper")];
-    if let Some((true, current)) = run(github_token_command(&places.home), None)
+    if let Some(token) = token
+        && let Some((true, current)) = run(github_token_command(&places.home), None)
         && current.trim() == token
     {
         let logout = gh_command(&places.home, &["auth", "logout", "--hostname", crate::git_push::HOST]);
@@ -502,7 +526,8 @@ fn first_run_marks(home: &Path, first_run: &FirstRun) -> &'static str {
     };
     text.push('\n');
     let mode = std::fs::metadata(&path)
-        .map(|meta| meta.permissions().mode() & 0o7777)
+        .ok()
+        .and_then(|meta| crate::files::permission_bits(&meta))
         .unwrap_or(0o600);
     match replace(&path, text.as_bytes(), mode) {
         Ok(()) => "set",
@@ -559,10 +584,17 @@ mod tests {
         );
     }
 
-    fn mode(path: &Path) -> u32 {
-        std::fs::metadata(path)
-            .map(|m| m.permissions().mode() & 0o777)
-            .unwrap_or(0)
+    /// Checks `path`'s mode on Unix. Windows has no modes to check.
+    fn assert_mode(path: &Path, want: u32) {
+        if cfg!(unix) {
+            let meta = std::fs::metadata(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert_eq!(
+                crate::files::permission_bits(&meta).map(|mode| mode & 0o777),
+                Some(want),
+                "{}",
+                path.display()
+            );
+        }
     }
 
     fn read(path: &Path) -> String {
@@ -579,6 +611,8 @@ mod tests {
             mcp: Some("{\"mcpServers\":{}}".into()),
             instructions: Some("# Nexus\nUse the tools.\n".into()),
             git_credential: false,
+            personal: None,
+            plan_accounts: Vec::new(),
         };
         let first = apply(&places, &provision).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(first["agentEnv"], "written");
@@ -588,8 +622,8 @@ mod tests {
         assert_eq!(first["claude"], "set");
         let env = places.root.join("agent.env");
         assert_eq!(read(&env), "CLAUDE_CODE_OAUTH_TOKEN=x\n");
-        assert_eq!(mode(&env), 0o600);
-        assert_eq!(mode(&places.root.join("mcp.json")), 0o600);
+        assert_mode(&env, 0o600);
+        assert_mode(&places.root.join("mcp.json"), 0o600);
         // What the host reads them with takes them.
         let files = crate::agent_files::AgentFiles::new(places.root.clone());
         assert_eq!(files.agent_env(), vec![("CLAUDE_CODE_OAUTH_TOKEN".into(), "x".into())]);
@@ -599,7 +633,7 @@ mod tests {
         let claude: Value = serde_json::from_str(&read(&dir.join(".claude.json"))).unwrap_or_default();
         assert_eq!(claude["hasCompletedOnboarding"], true);
         assert_eq!(claude["autoUpdates"], false);
-        assert_eq!(mode(&dir.join(".claude.json")), 0o600);
+        assert_mode(&dir.join(".claude.json"), 0o600);
 
         let second = apply(&places, &provision).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(second["claude"], "already");
@@ -633,7 +667,7 @@ mod tests {
         let md = dir.join(".claude/CLAUDE.md");
         std::fs::write(&md, format!("Mine.\n\n{BLOCK_BEGIN}\nold\n{BLOCK_END}\n\nAlso mine.\n"))
             .unwrap_or_else(|e| panic!("{e}"));
-        std::fs::set_permissions(&md, std::fs::Permissions::from_mode(0o644)).unwrap_or_else(|e| panic!("{e}"));
+        crate::files::chmod(&md, 0o644).unwrap_or_else(|e| panic!("{e}"));
         std::fs::write(dir.join(".claude.json"), "{\"theme\":\"dark\"}").unwrap_or_else(|e| panic!("{e}"));
         let provision = HostProvision {
             instructions: Some("new".into()),
@@ -644,7 +678,7 @@ mod tests {
             read(&md),
             format!("Mine.\n\nAlso mine.\n\n{BLOCK_BEGIN}\nnew\n{BLOCK_END}\n")
         );
-        assert_eq!(mode(&md), 0o644);
+        assert_mode(&md, 0o644);
         let claude: Value = serde_json::from_str(&read(&dir.join(".claude.json"))).unwrap_or_default();
         assert_eq!(claude["theme"], "dark");
         assert_eq!(claude["hasCompletedOnboarding"], true);
@@ -663,6 +697,8 @@ mod tests {
         assert!(without_block("", BLOCK_BEGIN, BLOCK_END).is_empty());
     }
 
+    /// Unix only: a symlink on Windows needs a privilege a test cannot count on.
+    #[cfg(unix)]
     #[test]
     fn a_symlinked_file_is_written_through() {
         let dir = temp("symlink");
@@ -701,9 +737,46 @@ mod tests {
         let report = apply(&places, &provision).unwrap_or_else(|e| panic!("{e}"));
         // No token: gh is left as it is.
         assert!(report.get("github").is_none());
-        if std::env::var_os("GIT_CONFIG_GLOBAL").is_none() && report["gitName"] == "set" {
+        if report["gitName"] == "set" {
             assert!(read(&dir.join(".gitconfig")).contains("Ada Lovelace"));
             assert_eq!(report["gitEmail"], "set");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_push_grant_installs_the_git_helper_without_a_desktop_token() {
+        let dir = temp("connector");
+        let places = places(&dir);
+        std::fs::create_dir_all(&places.root).expect("host folder");
+        std::fs::write(
+            places.root.join("cloud.json"),
+            r#"{"machineId":"m1","push":{"grant":"sealed"}}"#,
+        )
+        .expect("push grant");
+        let login = dir.join(".config/gh/hosts.yml");
+        std::fs::create_dir_all(dir.join(".config/gh")).expect("GitHub config folder");
+        std::fs::write(&login, "existing login").expect("independent login");
+        for github in [
+            None,
+            Some(Github {
+                name: Some("Ada".into()),
+                email: None,
+                token: None,
+            }),
+        ] {
+            let provision = HostProvision {
+                github,
+                git_credential: true,
+                ..HostProvision::default()
+            };
+            let report = apply(&places, &provision).expect("provision");
+            assert_eq!(report["github"], "helper");
+            assert_eq!(report["gitHelper"], "set");
+            assert!(report.get("githubLogout").is_none());
+            assert_eq!(read(&login), "existing login");
+            let git = read(&dir.join(".gitconfig"));
+            assert!(git.contains("git-credential") && git.contains("useHttpPath"), "{git}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -738,7 +811,7 @@ mod tests {
         assert_eq!(report["github"], "helper");
         assert!(report.get("setupGit").is_none());
         assert!(!dir.join(".config/gh/hosts.yml").exists(), "gh was not signed in");
-        if std::env::var_os("GIT_CONFIG_GLOBAL").is_none() && report["gitHelper"] == "set" {
+        if report["gitHelper"] == "set" {
             let git = read(&dir.join(".gitconfig"));
             assert!(git.contains("git-credential") && git.contains("useHttpPath"), "{git}");
             assert!(!git.contains("gho_kept_off_disk"), "{git}");

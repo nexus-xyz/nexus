@@ -17,8 +17,8 @@ An API key belongs to the person and acts with their role.
 ## Sign in
 
 ```sh
-nexus auth login                 # shows a one-time code and opens Nexus UI to approve it
-nexus auth login --no-browser    # only prints the link, for example over SSH
+nexus auth login                 # opens the browser: press Continue there
+nexus auth login --no-browser    # prints a link and a code to type there, for example over SSH
 nexus auth status                # the organization, the person, their role, the Gateway, and whether the token works
 nexus auth logout                # revokes the token and forgets it
 ```
@@ -58,7 +58,7 @@ On the phone, open Settings › Connections › Computers › Connect a computer
 Scan the QR code or paste the connection link from the computer.
 Choose Approve phone on the computer. The preview shows Approve device.
 If the computer is new and your account has trusted devices, use a phone you already trust.
-Choose Open computer when the phone shows that it is ready.
+The phone opens the computer once it is ready.
 A trusted phone lists each computer that waits under Computers › Waiting for approval.
 Tap it, check that its code matches the computer's screen, and tap Approve computer.
 

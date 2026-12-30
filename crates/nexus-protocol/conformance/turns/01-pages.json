@@ -1,0 +1,23 @@
+{
+  "name": "turn-pages",
+  "about": "A long answer comes in pages, whole when put together. offset counts UTF-16 units, and a page never cuts a character in two. An offset inside a character or past the end is refused, not moved. The session has a parent that this server does not hold: getTurn needs none.",
+  "covers": ["turns", "paging"],
+  "needs": ["limits"],
+  "setup": {"limits": {"turnTextUnits": 3}, "sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": "cs_lead", "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"}, "events": [{"kind": "user", "text": "Go"}, {"kind": "turnStart", "turnId": "tu_1"}, {"kind": "text", "id": "m_1", "text": "ab😀cd😀", "parent": null}, {"kind": "turnEnd", "turnId": "tu_1", "status": "completed", "costUsd": 0.01, "durationMs": 1000, "error": null}]}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "getTurn", "args": {"session": "cs_a", "turn": "tu_1"}}},
+    {"expect": {"id": 1, "ok": {"state": "done", "result": {"text": "ab", "textLength": 8, "nextOffset": 2}}}},
+    {"send": {"id": 2, "call": "getTurn", "args": {"session": "cs_a", "turn": "tu_1", "offset": 2}}},
+    {"expect": {"id": 2, "ok": {"state": "done", "result": {"text": "😀c", "textLength": 8, "nextOffset": 5}}}},
+    {"send": {"id": 3, "call": "getTurn", "args": {"session": "cs_a", "turn": "tu_1", "offset": 5}}},
+    {"expect": {"id": 3, "ok": {"state": "done", "result": {"text": "d😀", "textLength": 8, "nextOffset": null}}}},
+    {"send": {"id": 4, "call": "getTurn", "args": {"session": "cs_a", "turn": "tu_1", "offset": 8}}},
+    {"expect": {"id": 4, "ok": {"state": "done", "result": {"text": "", "textLength": 8, "nextOffset": null}}}},
+    {"send": {"id": 5, "call": "getTurn", "args": {"session": "cs_a", "turn": "tu_1", "offset": 3}}},
+    {"expect": {"id": 5, "error": {"type": "invalid_request_error", "code": "invalid_request", "param": "offset"}}},
+    {"send": {"id": 6, "call": "getTurn", "args": {"session": "cs_a", "turn": "tu_1", "offset": 9}}},
+    {"expect": {"id": 6, "error": {"type": "invalid_request_error", "code": "invalid_request", "param": "offset"}}}
+  ]
+}

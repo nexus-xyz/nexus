@@ -53,7 +53,7 @@ it.each(["apple", "google", "email"] as const)("completes %s sign-in through the
     expect(request.searchParams.get("provider")).toBe(provider);
     expect(request.searchParams.get("redirect_uri")).toBe(redirect);
     expect(redirect).toBe("https://nexus.inc/app/device/authorize/done");
-    expect(options).toMatchObject({ preferUniversalLinks: true, preferEphemeralSession: true });
+    expect(options).toMatchObject({ preferUniversalLinks: true, preferEphemeralSession: false });
     return { type: "success", url: `${redirect}?code=nxa_returned&state=${request.searchParams.get("state")}` };
   });
   wire.mockImplementation(async (input, init) => {
@@ -86,6 +86,17 @@ it("does not exchange or save a callback from another sign-in", async () => {
   expect(native.save).not.toHaveBeenCalled();
 });
 
+it("says Nexus refused the sign-in, not to check the connection, when Gateway refuses the code", async () => {
+  native.open.mockImplementation(async (url: string, redirect: string) =>
+    ({ type: "success", url: `${redirect}?code=nxa_used&state=${new URL(url).searchParams.get("state")}` }));
+  wire.mockResolvedValue(Response.json({ error: { message: "authorization code expired", code: "invalid_grant" } }, { status: 400 }));
+  const refused = await auth.signIn("google").then(() => "", (error: Error) => error.message);
+  expect(refused).toBe("Nexus refused this sign-in. Sign in again.");
+  wire.mockRejectedValue(new TypeError("Network request failed"));
+  await expect(auth.signIn("google")).rejects.toThrow("Couldn't complete sign-in. Check your connection and try again.");
+  expect(native.save).not.toHaveBeenCalled();
+});
+
 it.each(["cancel", "dismiss"])("lets a person retry after leaving the browser (%s)", async (type) => {
   native.open.mockResolvedValue({ type });
   await expect(auth.signIn("google")).resolves.toBeUndefined();
@@ -104,6 +115,26 @@ it.each([["android", "36"], ["ios", "17.3.1"]])("keeps the app-scheme return on 
     "xyz.nexus.app:/auth",
     expect.objectContaining({ preferUniversalLinks: false }),
   );
+});
+
+// A phone with no browser to show the sheet in (an Android with Chrome off): the sheet never opens.
+it.each([["android", "36"], ["ios", "27.0"]])("says it couldn't open sign-in when %s %s has no browser for the sheet", async (os, version) => {
+  Object.assign(native.platform, { OS: os, Version: version });
+  native.open.mockRejectedValue(new Error("No matching browser activity found"));
+  await expect(auth.signIn("google")).rejects.toThrow("Couldn't open sign-in. Try again.");
+  expect(wire).not.toHaveBeenCalled();
+  expect(native.save).not.toHaveBeenCalled();
+});
+
+it("says Nexus didn't answer, and saves nothing, when Gateway never answers the code exchange", async () => {
+  vi.useFakeTimers();
+  native.open.mockImplementation(async (url: string, redirect: string) =>
+    ({ type: "success", url: `${redirect}?code=nxa_returned&state=${new URL(url).searchParams.get("state")}` }));
+  wire.mockImplementation(() => new Promise<Response>(() => {}));
+  const said = auth.signIn("google").then(() => "", (error: Error) => error.message);
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(await said).toBe("Nexus didn't answer. Check your connection and sign in again.");
+  expect(native.save).not.toHaveBeenCalled();
 });
 
 it("opens one sheet when the person taps two methods before the first sheet opens", async () => {

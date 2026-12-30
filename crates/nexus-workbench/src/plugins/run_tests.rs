@@ -85,7 +85,9 @@ fn assert_runs_clean(launchable: &Launchable, policy: InheritedEnv) {
     assert_eq!(launchable.inherited, policy);
     assert!(!launchable.env.contains_key(LAUNCH_TOKEN_VAR));
     assert_eq!(launchable.cwd.as_deref(), Some(FOLDER));
-    assert_eq!(launchable.command, format!("{FOLDER}/bin/acme-notes"));
+    // Compared by components: Windows joins the plugin's folder with `\`.
+    let program = Path::new(FOLDER).join("bin").join("acme-notes");
+    assert_eq!(Path::new(&launchable.command), program);
     let command = started(launchable);
     assert_eq!(command.get_current_dir(), Some(Path::new(FOLDER)));
     let envs: BTreeMap<_, _> = command

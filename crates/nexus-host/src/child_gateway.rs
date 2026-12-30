@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
-use nexus_workbench::linked::cloud::{CloudRefusal, CloudSession, CloudSessions, CloudStart, GatewaySessions};
+use nexus_workbench::linked::cloud::{CloudRefusal, CloudSession, CloudSessions, CloudStart};
 use nexus_workbench::linked::local_child::{
     Delivered, GatewayLocalChildren, LocalChildren as LocalRoutes, Queued, Turn,
 };
@@ -17,12 +17,14 @@ fn unavailable(_: Unavailable) -> CloudRefusal {
     }
 }
 
-pub(crate) struct CloudChildren(pub Arc<GatewaySessions>, pub UploadSecrets);
+/// A cloud child's routes, with its prompts, titles and messages redacted before they leave the machine.
+pub(crate) struct CloudChildren(pub Arc<dyn CloudSessions>, pub UploadSecrets);
 
 impl CloudSessions for CloudChildren {
     fn start(&self, mut start: CloudStart) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>> {
         let (gateway, secrets) = (self.0.clone(), self.1.clone());
         Box::pin(async move {
+            start.check_agent()?;
             let redactor = secrets.snapshot().await.map_err(unavailable)?;
             redactor.content(&mut start.prompt).map_err(unavailable)?;
             redactor.content(&mut start.title).map_err(unavailable)?;
@@ -63,8 +65,13 @@ impl LocalRoutes for LocalChildren {
         self.0.queue(computer)
     }
 
-    fn take(&self, session: String, computer: String) -> BoxFuture<'static, Result<i64, CloudRefusal>> {
-        self.0.take(session, computer)
+    fn take(
+        &self,
+        session: String,
+        computer: String,
+        seen: Option<i64>,
+    ) -> BoxFuture<'static, Result<i64, CloudRefusal>> {
+        self.0.take(session, computer, seen)
     }
 
     fn delivered(&self, session: String, mut delivered: Delivered) -> BoxFuture<'static, Result<(), CloudRefusal>> {

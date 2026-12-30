@@ -10,6 +10,8 @@ use std::time::Duration;
 use futures::{SinkExt, StreamExt};
 use nexus_client::runner::protocol::{Inputs, Job, JobKind, Outcome, Stream};
 use nexus_client::runner::{Config, Event, Limits, Waits, run, run_job};
+use nix::sys::signal::{Signal, kill};
+use nix::unistd::Pid;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -185,11 +187,12 @@ async fn a_job_that_ignores_sigterm_is_killed_after_the_grace() {
 
 #[tokio::test]
 async fn a_daemon_that_keeps_the_pipes_open_does_not_hold_the_job() {
-    let started = std::time::Instant::now();
-    let (finished, _) = run_script("sleep 5 &\necho booted", &job(JobKind::Start), Limits::default()).await;
-    assert!(started.elapsed() < Duration::from_secs(4));
+    // The daemon outlives any slow start of the script, so the proof is that it still runs, not how long the job took.
+    let (finished, _) = run_script("sleep 120 &\necho $!", &job(JobKind::Start), Limits::default()).await;
+    let daemon = Pid::from_raw(finished.log.trim().parse().expect("the daemon's pid"));
+    let ended_by_us = kill(daemon, Signal::SIGKILL);
+    assert_eq!(ended_by_us, Ok(()), "the job waited until the daemon ended");
     assert_eq!(finished.exit_code, 0);
-    assert_eq!(finished.log, "booted\n");
 }
 
 // The whole line, against a fake Gateway.
@@ -235,7 +238,7 @@ async fn a_start_job_runs_the_script_and_reports_accepted_log_and_done() {
     let address = listener.local_addr().expect("ok");
     let seen_headers = Arc::new(Mutex::new(Vec::new()));
     let headers = seen_headers.clone();
-    let server = tokio::spawn(async move {
+    let server = nexus_task::spawn(async move {
         let (tcp, _) = listener.accept().await.expect("ok");
         let mut socket = tokio_tungstenite::accept_hdr_async(
             tcp,
@@ -276,7 +279,7 @@ async fn a_start_job_runs_the_script_and_reports_accepted_log_and_done() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let (stop_tx, stop_rx) = watch::channel(false);
     let config = config(format!("http://{address}"), path, "nxr_test", events.clone());
-    let runner = tokio::spawn(run(config, stop_rx));
+    let runner = nexus_task::spawn(run(config, stop_rx));
 
     let (hello, got) = server.await.expect("ok");
     assert_eq!(
@@ -319,7 +322,7 @@ async fn a_start_job_runs_the_script_and_reports_accepted_log_and_done() {
 async fn a_refused_first_connection_ends_the_runner_with_the_reason() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("ok");
     let address = listener.local_addr().expect("ok");
-    tokio::spawn(async move {
+    nexus_task::spawn(async move {
         let (tcp, _) = listener.accept().await.expect("ok");
         let mut tcp = tcp;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -348,7 +351,7 @@ async fn a_refused_first_connection_ends_the_runner_with_the_reason() {
 async fn a_job_that_ends_while_the_line_is_down_is_reported_after_the_reconnect() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("ok");
     let address = listener.local_addr().expect("ok");
-    let server = tokio::spawn(async move {
+    let server = nexus_task::spawn(async move {
         // First connection: a job that takes a moment, then the line is dropped.
         let (tcp, _) = listener.accept().await.expect("ok");
         let mut socket = tokio_tungstenite::accept_async(tcp).await.expect("ok");
@@ -377,7 +380,7 @@ async fn a_job_that_ends_while_the_line_is_down_is_reported_after_the_reconnect(
         "nxr_test",
         Arc::default(),
     );
-    let runner = tokio::spawn(run(config, stop_rx));
+    let runner = nexus_task::spawn(run(config, stop_rx));
     let (hello, done) = server.await.expect("ok");
     assert_eq!(hello["running"], json!([{ "jobId": "slow", "attempt": 1 }]));
     assert_eq!(done["jobId"], "slow");
@@ -390,7 +393,7 @@ async fn a_job_that_ends_while_the_line_is_down_is_reported_after_the_reconnect(
 async fn a_job_over_the_concurrency_is_rejected_at_once_and_not_run() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let address = listener.local_addr().expect("addr");
-    let server = tokio::spawn(async move {
+    let server = nexus_task::spawn(async move {
         let (tcp, _) = listener.accept().await.expect("accept");
         let mut socket = tokio_tungstenite::accept_async(tcp).await.expect("handshake");
         next_json(&mut socket).await;
@@ -417,7 +420,7 @@ async fn a_job_over_the_concurrency_is_rejected_at_once_and_not_run() {
         Arc::default(),
     );
     config.concurrency = 2;
-    let runner = tokio::spawn(run(config, stop_rx));
+    let runner = nexus_task::spawn(run(config, stop_rx));
     let got = server.await.expect("server");
     let rejected: Vec<&Value> = got.iter().filter(|m| m["type"] == "rejected").collect();
     assert_eq!(

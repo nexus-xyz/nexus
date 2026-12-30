@@ -5,7 +5,8 @@ import { ActivityIndicator, Alert, StyleSheet, View } from "react-native";
 import { useAuth, useCore } from "@/auth";
 import { CONFIRM_HREF, confirmLabel, UNCONFIRMED_TEXT } from "@/code-sessions";
 import { ConnectButton, ConnectHeader } from "@/connect-controls";
-import { computerState, issueText, linkStateText, linkStateWords, LIST_REMOVAL_UNSUPPORTED, onlineText, removals, REMOVE_AND_REVOKE, REMOVE_FROM_LIST, removeFromListText, removeText, STATE_DETAIL, STATE_WORDS } from "@/computer-status";
+import { shownPresence } from "@/computer-off";
+import { computerState, issueFix, issueText, linkStateText, linkStateWords, LIST_REMOVAL_UNSUPPORTED, onlineText, removals, REMOVE_AND_REVOKE, REMOVE_FROM_LIST, removeFromListText, removeText, STATE_DETAIL, STATE_WORDS, trustContext } from "@/computer-status";
 import { listRemovalAvailable, removeComputer, removeFromList, useComputers } from "@/computers";
 import { haptic } from "@/haptics";
 import { Footnote, Page, Row, Section } from "@/list";
@@ -16,7 +17,7 @@ import { useTheme } from "@/theme";
 import { useToast } from "@/toast";
 
 export default function Computers() {
-  const computers = useComputers();
+  const computers = useComputers({ poll: true });
   const theme = useTheme();
   const { switchOrg, gateway } = useAuth();
   const core = useCore();
@@ -92,14 +93,22 @@ export default function Computers() {
         const org = problem.reason === "organization" ? orgOf(problem.tenantId) : undefined;
         // Remove from list only: an unverified listing names no device this phone could revoke.
         const actions = issue.computerId ? menu(issue) : [];
+        // The step that fixes it, given what this phone knows about trust: Trust Gateway's list is its own row above.
+        const context = trustContext(issue, computers.pending, computers.gatewayWaits);
+        const fix = issueFix(problem, context);
+        const approval = fix === "approve" ? computers.pending.find((device) => device.id === issue.runnerDeviceId)?.approval : undefined;
+        const go = fix === "switch" && problem.reason === "organization" ? () => switchTo(problem.tenantId)
+          : fix === "confirm" || fix === "connect" ? () => { haptic("tap"); router.push(fix === "confirm" ? CONFIRM_HREF : "/computers/connect"); }
+            : approval ? () => { haptic("tap"); router.push({ pathname: "/computers/connect", params: { approve: approval } }); }
+              : undefined;
         return <RowMenu key={`${issue.computerId}:${n}`} title={issue.name} actions={actions}>{(onLongPress) => <Row
           label={issue.name}
           icon="computer"
-          detail={issueText(problem, org ? orgLabel(org) : undefined)}
-          value={problem.reason === "organization" ? "Switch" : problem.reason === "invalid" ? undefined : "Fix"}
+          detail={issueText(problem, org ? orgLabel(org) : undefined, context)}
+          value={fix === "switch" ? "Switch" : fix === "approve" && go ? "Approve" : go ? "Fix" : undefined}
           valueTone="primary"
           accessory={removing === issue.computerId ? <ActivityIndicator color={theme.muted} /> : problem.reason === "organization" && switching ? <ActivityIndicator color={theme.muted} /> : undefined}
-          onPress={problem.reason === "organization" ? () => switchTo(problem.tenantId) : problem.reason === "invalid" ? undefined : () => { haptic("tap"); router.push(problem.reason === "unconfirmed" ? CONFIRM_HREF : "/computers/connect"); }}
+          onPress={go}
           onLongPress={onLongPress}
           accessibilityActions={actions.map((action) => ({ name: action.key, label: action.label }))}
           onAccessibilityAction={({ nativeEvent }) => actions.find((action) => action.key === nativeEvent.actionName)?.onPress()}
@@ -154,7 +163,7 @@ export default function Computers() {
         {loading || computers.computers.length ? <Section title="Your computers" footer="Turn on Remote control on a computer to start sessions, send messages and answer approvals. The computer must be awake and online. Touch and hold a computer to remove it from this list, or to remove and revoke it.">
           {loading ? <Row label="Loading computers…" accessory={<ActivityIndicator color={theme.muted} />} /> : null}
           {computers.computers.map((computer) => {
-            const state = computerState(computer, computers.awake(computer));
+            const state = computerState(shownPresence(computer), computers.awake(computer));
             const actions = menu(computer, computer);
             // Its device link, once this phone opened one: online on the same network or through Nexus, asleep, or why not.
             const link = state === "off" ? undefined : computers.link(computer.computerId);

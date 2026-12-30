@@ -1,7 +1,7 @@
 //! Bounded output collection for local commands.
 
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// After a command exited, how long [`stdout_within`] still waits for the end of its output.
 const STDOUT_DRAIN: Duration = Duration::from_millis(500);
@@ -12,18 +12,32 @@ const STDOUT_DRAIN: Duration = Duration::from_millis(500);
 /// left running with the output open (a daemon a shell profile starts, say) must not hold the caller for good. So the
 /// output may include text a leftover process printed within that window: read what you need from it (a prefix, the
 /// first line), not all of it.
-pub fn stdout_within(
+pub fn stdout_within(command: std::process::Command, limit: Duration) -> Option<(std::process::ExitStatus, String)> {
+    stdout_before(command, Instant::now() + limit)
+}
+
+pub fn stdout_before(command: std::process::Command, deadline: Instant) -> Option<(std::process::ExitStatus, String)> {
+    stdout(command, deadline, true)
+}
+
+/// Interactive login shells must stay in the caller's foreground process group.
+pub(crate) fn shell_stdout(command: std::process::Command, limit: Duration) -> Option<String> {
+    stdout(command, Instant::now() + limit, false).map(|(_, stdout)| stdout)
+}
+
+fn stdout(
     mut command: std::process::Command,
-    limit: Duration,
+    deadline: Instant,
+    grouped: bool,
 ) -> Option<(std::process::ExitStatus, String)> {
     use std::io::Read;
     use std::sync::{Arc, Mutex};
-    let mut child = command
+    crate::probe::remaining(deadline).ok()?;
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    let (mut child, mut group) = crate::status_group::spawn(&mut command, grouped).ok()?;
     let mut stdout = child.stdout.take()?;
     let printed = Arc::new(Mutex::new(Vec::new()));
     let (ended, end) = std::sync::mpsc::channel::<()>();
@@ -46,33 +60,43 @@ pub fn stdout_within(
             let _ = ended.send(());
         });
     }
-    let started = std::time::Instant::now();
     let status = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
         match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() < limit => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
+            Ok(Some(status)) => {
+                group.reaped();
+                break status;
+            }
+            Err(_) => return None,
+            Ok(None) if !left.is_zero() => std::thread::sleep(left.min(Duration::from_millis(20))),
+            Ok(None) => {
+                group.end();
                 let _ = child.kill();
                 let _ = child.wait();
                 return None;
             }
         }
     };
-    let _ = end.recv_timeout(STDOUT_DRAIN);
+    let left = deadline.saturating_duration_since(Instant::now());
+    let _ = end.recv_timeout(STDOUT_DRAIN.min(left));
     let printed = printed.lock().map(|printed| printed.clone()).unwrap_or_default();
     Some((status, String::from_utf8_lossy(&printed).into_owned()))
 }
 
-pub(crate) fn async_command(program: &std::path::Path) -> tokio::process::Command {
-    hide_console(tokio::process::Command::new(program))
+/// Applies the host's sandbox before the async caller sets up its pipes.
+pub(crate) async fn async_probe(
+    agent: crate::Agent,
+    command: std::process::Command,
+    inherit_env: bool,
+    deadline: Instant,
+) -> std::io::Result<tokio::process::Command> {
+    crate::probe::command_async(agent, command, inherit_env, deadline, crate::probe::End::Immediate)
+        .await
+        .map(tokio::process::Command::from)
+        .map(hide_console)
 }
 
-/// The Node-aware agent command for a model-catalog probe.
-pub(crate) fn async_agent_command(program: &std::path::Path) -> tokio::process::Command {
-    hide_console(tokio::process::Command::from(crate::command(program)))
-}
-
-fn hide_console(command: tokio::process::Command) -> tokio::process::Command {
+pub(crate) fn hide_console(command: tokio::process::Command) -> tokio::process::Command {
     #[cfg(windows)]
     let command = {
         let mut command = command;

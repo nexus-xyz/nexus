@@ -11,16 +11,19 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use crate::models::{Effort, Model};
 use crate::output;
 
+/// How long Claude Code may take to answer. On a busy computer it starts in more than five seconds.
+const DEADLINE: Duration = Duration::from_secs(12);
+
 /// Read the same model metadata as Agent SDK's `supportedModels()`, without starting a model turn.
 pub async fn discover(program: &Path, path: &str) -> Option<Vec<Model>> {
-    discover_with_env(program, path, None).await
+    discover_with_env(program, path, None).await.ok().flatten()
 }
 pub(crate) async fn discover_with_env(
     program: &Path,
     path: &str,
     env: Option<&std::collections::HashMap<String, String>>,
-) -> Option<Vec<Model>> {
-    let mut command = output::async_command(program);
+) -> std::io::Result<Option<Vec<Model>>> {
+    let mut command = std::process::Command::new(program);
     if let Some(env) = env {
         command.env_clear().envs(env);
     }
@@ -43,15 +46,27 @@ pub(crate) async fn discover_with_env(
         ])
         .env("PATH", path)
         .env("CLAUDE_CODE_SKIP_PROMPT_HISTORY", "1")
-        .current_dir(std::env::temp_dir())
+        .current_dir(std::env::temp_dir());
+    let deadline = std::time::Instant::now() + DEADLINE;
+    let protected = crate::probe::command_async(
+        crate::Agent::Claude,
+        command,
+        env.is_none(),
+        deadline,
+        crate::probe::End::RenewLogin,
+    )
+    .await?;
+    let mut command = output::hide_console(protected.into());
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let mut child = command.spawn().ok()?;
-    let result = tokio::time::timeout(Duration::from_secs(5), async {
-        let mut stdin = child.stdin.take()?;
-        let stdout = child.stdout.take()?;
+        .stderr(Stdio::null());
+    let Ok(mut child) = crate::probe::spawn(&mut command, deadline, crate::probe::End::RenewLogin) else {
+        return Ok(None);
+    };
+    let result = tokio::time::timeout_at(deadline.into(), async {
+        let mut stdin = child.take_stdin()?;
+        let stdout = child.take_stdout()?;
         let initialize = json!({"type":"control_request", "request_id":"models", "request":{"subtype":"initialize"}});
         stdin.write_all(format!("{initialize}\n").as_bytes()).await.ok()?;
         stdin.flush().await.ok()?;
@@ -71,9 +86,8 @@ pub(crate) async fn discover_with_env(
     .await
     .ok()
     .flatten();
-    let _ = child.kill().await;
-    let _ = child.wait().await;
-    result
+    child.retire();
+    Ok(result)
 }
 
 fn parse(message: &Value) -> Option<Vec<Model>> {
@@ -95,10 +109,11 @@ fn parse(message: &Value) -> Option<Vec<Model>> {
             .into_iter()
             .flatten()
             .filter_map(|level| level.as_str().and_then(Effort::parse))
+            .filter(|effort| *effort != Effort::Persistent)
             .collect();
         models.push(Model {
             id: id.into(),
-            name: entry.get("displayName").and_then(Value::as_str).unwrap_or(id).into(),
+            name: full_name(entry).unwrap_or(id).into(),
             efforts,
             synthetic_default: false,
             resolved_id: entry
@@ -110,6 +125,18 @@ fn parse(message: &Value) -> Option<Vec<Model>> {
         });
     }
     Some(models)
+}
+
+/// A model's name with its version. Until Claude Code has downloaded its own model list (a new home, before the first
+/// message), it names a model "Sonnet" and keeps the version for the description: "Sonnet 5.6 · Most efficient".
+fn full_name(entry: &Value) -> Option<&str> {
+    let name = entry.get("displayName")?.as_str()?;
+    let described = entry.get("description").and_then(Value::as_str).and_then(|text| {
+        let (full, _) = text.split_once(" · ")?;
+        let version = full.strip_prefix(name)?.strip_prefix(' ')?;
+        (version.starts_with(|c: char| c.is_ascii_digit()) && !version.contains(' ')).then_some(full)
+    });
+    Some(described.unwrap_or(name))
 }
 
 #[cfg(test)]
@@ -133,7 +160,7 @@ mod tests {
     #[test]
     fn reads_new_models_and_alias_capabilities_without_a_name_allowlist() {
         let response = json!({"response":{"subtype":"success","response":{"models":[
-            {"value":"opus","resolvedModel":"claude-opus-next","displayName":"Next Opus", "supportedEffortLevels":["low","high","xhigh","max"]},
+            {"value":"opus","resolvedModel":"claude-opus-next","displayName":"Next Opus", "supportedEffortLevels":["low","high","xhigh","max","persistent"]},
             {"value":"claude-new-family","displayName":"New family", "supportedEffortLevels":["medium"]},
             {"value":"haiku","supportsEffort":false,"resolvedModel":""},
             {"value":"opus"}, {}
@@ -159,6 +186,52 @@ mod tests {
             parse(&json!({"response":{"subtype":"error","error":"unavailable"}})),
             None
         );
+    }
+
+    #[test]
+    fn a_short_name_takes_its_version_from_the_description() {
+        let named = |name: &str, description: &str| {
+            parse(&json!({"response":{"subtype":"success", "response":{"models":[
+                {"value":"model", "displayName":name, "description":description}
+            ]}}}))
+            .expect("models")
+            .remove(0)
+            .name
+        };
+        // What Claude Code 2.1.354 answers in a new home, then once it has its own list.
+        assert_eq!(
+            named("Sonnet", "Sonnet 5.6 · Most efficient for simpler tasks"),
+            "Sonnet 5.6"
+        );
+        assert_eq!(named("Sonnet 5.6", "Most efficient for simpler tasks"), "Sonnet 5.6");
+        // The default says which model it is today: its own name stays.
+        assert_eq!(
+            named(
+                "Default (recommended)",
+                "Opus 5.6 · For complex work and everyday tasks"
+            ),
+            "Default (recommended)"
+        );
+        assert_eq!(named("Sonnet", "Sonnet for long sessions · Uses more"), "Sonnet");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn waits_for_an_agent_that_starts_slowly() {
+        let dir = std::env::temp_dir().join(format!("nexus-claude-models-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).expect("directory");
+        let program = dir.join("claude");
+        crate::output::write_fake_script(
+            &program,
+            r#"#!/bin/sh
+read -r request
+sleep 6
+printf '%s\n' '{"type":"control_response","response":{"request_id":"models","subtype":"success","response":{"models":[{"value":"slow-model"}]}}}'
+"#,
+        );
+        let models = discover(&program, "/usr/bin:/bin").await.expect("catalog");
+        assert_eq!(models[0].id, "slow-model");
+        std::fs::remove_dir_all(dir).expect("cleanup");
     }
 
     #[cfg(unix)]

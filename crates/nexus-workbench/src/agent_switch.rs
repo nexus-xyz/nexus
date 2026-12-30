@@ -9,7 +9,9 @@ use serde_json::Value;
 use crate::event::{
     Effort, LeftConversation, Sender, SessionAgent, StoredEvent, ThreadStatus, ThreadSummary, Via, WbEvent,
 };
-use crate::{Emit, Result, Reverting, UpdateActivity, Workbench, conversation_block, copied_until, now_ms};
+use crate::{
+    Emit, Result, Reverting, ThreadRecord, UpdateActivity, Workbench, conversation_block, copied_until, now_ms,
+};
 
 /// How much of a shell command's output a handoff keeps: its end, where the result or the error is.
 const OUTPUT_TAIL: usize = 2 * 1024;
@@ -42,6 +44,16 @@ impl Workbench {
     /// The next message starts a fresh provider conversation with a bounded, visible-text handoff, or goes on from the
     /// agent's own earlier conversation in this session ([`way_back`]) with only what happened since.
     pub async fn switch_agent(&self, thread_id: &str, target: AgentSwitch) -> Result<ThreadSummary> {
+        self.switch_agent_checked(thread_id, target, |_| None).await
+    }
+
+    /// Check machine-specific launch requirements only for a new, valid choice, never for a completed retry.
+    pub(crate) async fn switch_agent_checked(
+        &self,
+        thread_id: &str,
+        target: AgentSwitch,
+        refusal: impl FnOnce(&AgentSwitch) -> Option<String>,
+    ) -> Result<ThreadSummary> {
         let _activity = UpdateActivity::begin(self)?;
         let _changing = Reverting::hold(self, thread_id)?;
         let before = self.record(thread_id)?;
@@ -54,6 +66,7 @@ impl Workbench {
         if before.summary.archived {
             return Err("Restore this session from the archive before switching agents.".into());
         }
+        self.allow_nexus(&before, target.agent).map_err(|error| error.message)?;
         if !can_switch(before.summary.agent, target.agent) {
             return Err("Choose Claude Code or Codex for this switch.".into());
         }
@@ -77,6 +90,9 @@ impl Workbench {
         if before.summary.agent != target.expected_agent {
             return Err("The session's agent changed. Choose the model again.".into());
         }
+        if let Some(reason) = refusal(&target) {
+            return Err(reason);
+        }
         // This also revokes old tool grants and resolves queued messages before collecting context.
         self.stop_tree_and_wait(thread_id).await?;
         self.checkpoint_written(thread_id).await;
@@ -87,69 +103,26 @@ impl Workbench {
             let mut record = store
                 .thread(thread_id)?
                 .ok_or("This session was deleted.".to_string())?;
-            if !self.in_scope(&record.scope) || record.scope != before.scope {
+            if !self.in_scope(&record.scope) || record.scope.scope() != before.scope.scope() {
                 return Err("The signed-in organization changed. Choose the model again.".into());
             }
             if record.summary.archived || record.summary.agent != target.expected_agent {
                 return Err("The session changed. Choose the model again.".into());
             }
             let events = store.events_after(thread_id, 0)?;
-            let retained = copied_until(&events, i64::MAX);
-            let turns = retained
-                .iter()
-                .filter(|e| matches!(e.event, WbEvent::TurnEnd { .. }))
-                .count();
             let label = crate::driver::label(target.agent);
-            let back = way_back(&events, &target);
-            let text = match back {
-                Some(_) => format!(
+            let (from, to) = (target.expected_agent, target.agent);
+            let Replaced { turns, went_back, left } = replace_agent(&mut record, &events, target);
+            let text = match went_back {
+                true => format!(
                     "Switched back to {label} at turn {turns}. The next message continues its earlier conversation, with what happened since. Earlier history stays here."
                 ),
-                None => format!(
+                false => format!(
                     "Switched to {label} at turn {turns}. The next message starts a fresh conversation with the original request and recent messages. Earlier history stays here."
                 ),
             };
-            // A conversation that has not started yet (a way back or a fork not taken) is still the one to go back to.
-            let left = if record.native_started {
-                Some(record.native_id.clone())
-            } else {
-                record.fork_from.clone()
-            }
-            .map(|native_id| LeftConversation {
-                native_id,
-                via: record.summary.via,
-                account: record.summary.account.clone(),
-            });
-            record.seed = Some(match &back {
-                Some((since, _)) => catch_up(&retained, *since, target.expected_agent),
-                None => handoff(&retained, target.expected_agent),
-            });
-            // A way back goes on from the old conversation as a new one (`--fork-session`, `thread/fork`), so a start
-            // that fails leaves the old one as it was.
-            record.fork_from = back.map(|(_, native_id)| native_id);
-            record.native_id = uuid::Uuid::new_v4().to_string();
-            record.native_started = false;
-            let summary = &mut record.summary;
-            summary.agent = target.agent;
-            summary.model = target.model;
-            summary.effort = target.effort;
-            summary.via = target.via;
-            summary.account = target.account;
-            summary.fast &= target.fast && crate::driver::fast_allowed(target.agent, target.via);
-            summary.status = ThreadStatus::Idle;
-            summary.context_tokens = None;
-            summary.context_window = None;
-            summary.limited = None;
-            summary.updated_at = now_ms();
-            store.save_thread_with_event(
-                &record,
-                &WbEvent::AgentSwitched {
-                    from: target.expected_agent,
-                    to: target.agent,
-                    text,
-                    left,
-                },
-            )?
+            store.forget_plan_back(thread_id)?;
+            store.save_thread_with_event(&record, &WbEvent::AgentSwitched { from, to, text, left })?
         };
         self.inner.terminals.revoke_agent_input(thread_id);
         if self.shown(thread_id) {
@@ -160,15 +133,80 @@ impl Workbench {
     }
 }
 
+/// What [`replace_agent`] did.
+pub(crate) struct Replaced {
+    /// How many turns the session has.
+    pub turns: usize,
+    /// The new agent goes on from its own earlier conversation.
+    pub went_back: bool,
+    pub left: Option<LeftConversation>,
+}
+
+/// Puts `target` in the place of the session's agent, in `record` only: its next message starts a conversation that is
+/// told what happened, or goes on from the one it left here before.
+pub(crate) fn replace_agent(record: &mut ThreadRecord, events: &[StoredEvent], target: AgentSwitch) -> Replaced {
+    let retained = copied_until(events, i64::MAX);
+    let turns = retained
+        .iter()
+        .filter(|e| matches!(e.event, WbEvent::TurnEnd { .. }))
+        .count();
+    let back = way_back(events, &target);
+    let went_back = back.is_some();
+    // A conversation whose agent has not answered yet (a way back or a fork not taken) is still the one to go back to.
+    // A rewound one that never answered has none.
+    let left = if record.native_started && record.seed.is_none() {
+        Some(record.native_id.clone())
+    } else {
+        record.fork_from.clone()
+    }
+    .map(|native_id| LeftConversation {
+        native_id,
+        via: record.summary.via,
+        account: record.summary.account.clone(),
+    });
+    record.seed = Some(match &back {
+        Some((since, _)) => catch_up(&retained, *since, target.expected_agent),
+        None => handoff(&retained, target.expected_agent),
+    });
+    // A way back goes on from the old conversation as a new one (`--fork-session`, `thread/fork`), so a start that
+    // fails leaves the old one as it was.
+    record.fork_from = back.map(|(_, native_id)| native_id);
+    record.native_id = uuid::Uuid::new_v4().to_string();
+    record.native_started = false;
+    let summary = &mut record.summary;
+    summary.agent = target.agent;
+    summary.model = target.model;
+    summary.effort = target.effort;
+    summary.via = target.via;
+    summary.account = target.account;
+    summary.fast &= target.fast && crate::driver::fast_allowed(target.agent, target.via);
+    summary.status = ThreadStatus::Idle;
+    summary.context_tokens = None;
+    summary.context_window = None;
+    summary.limited = None;
+    summary.updated_at = now_ms();
+    Replaced { turns, went_back, left }
+}
+
 /// Where a switch to `target.agent` goes back to: the event that switched away from it last, and the conversation it
 /// left there. None starts a fresh conversation: it never ran here, another payer would pay, a revert or rewind since
 /// its last turn took back turns its conversation has, or the session moved to a worktree its conversation never saw.
 fn way_back(events: &[StoredEvent], target: &AgentSwitch) -> Option<(i64, String)> {
-    let (at, left) = events.iter().rev().find_map(|e| match &e.event {
+    let mut switches = events.iter().rev().filter_map(|e| match &e.event {
         WbEvent::AgentSwitched { from, left, .. } if *from == target.agent => Some((e.seq, left.as_ref())),
         _ => None,
-    })?;
+    });
+    let (mut at, left) = switches.next()?;
     let left = left.filter(|left| left.via == target.via && left.account == target.account)?;
+    // A way back taken and left again before its agent answered: its conversation still ends where it was first left.
+    // A way back always starts as a fork under a new id (an agent that cannot fork refuses it), and an answered fork
+    // is left under that id, so the same id means the agent never answered.
+    for (seq, earlier) in switches {
+        if !earlier.is_some_and(|earlier| earlier.native_id == left.native_id) {
+            break;
+        }
+        at = seq;
+    }
     // Its last turn: a revert back to it (or later) takes nothing from its conversation.
     let last_turn = events
         .iter()
@@ -182,7 +220,7 @@ fn way_back(events: &[StoredEvent], target: &AgentSwitch) -> Option<(i64, String
     let undone = events.iter().filter(|e| e.seq > last_turn).any(|e| match &e.event {
         WbEvent::Revert { turn, .. } => *turn < last_turn,
         WbEvent::Rewind { before, .. } => *before < at,
-        WbEvent::Notice { text } => text.starts_with(crate::moving::MOVED),
+        event @ WbEvent::Notice { .. } => event.notice_kind() == Some(crate::event::NoticeKind::Moved),
         _ => false,
     });
     (!undone).then(|| (at, left.native_id.clone()))
@@ -618,7 +656,8 @@ mod tests {
         assert!(
             with(WbEvent::Rewind {
                 before: 4,
-                cursor: None
+                cursor: None,
+                files: None,
             })
             .is_some()
         );
@@ -627,12 +666,12 @@ mod tests {
         assert_eq!(
             with(WbEvent::Rewind {
                 before: 1,
-                cursor: None
+                cursor: None,
+                files: None,
             }),
             None
         );
-        let moved = format!("{} at /tmp/x", crate::moving::MOVED);
-        assert_eq!(with(WbEvent::Notice { text: moved }), None);
+        assert_eq!(with(crate::event::NoticeKind::Moved.notice("Now in /tmp/x.")), None);
         // A revert or rewind after Claude's last turn but before the switch never reached its conversation.
         let before_switch = |event: WbEvent| {
             let events = vec![
@@ -647,7 +686,8 @@ mod tests {
         assert_eq!(
             before_switch(WbEvent::Rewind {
                 before: 1,
-                cursor: None
+                cursor: None,
+                files: None,
             }),
             None
         );

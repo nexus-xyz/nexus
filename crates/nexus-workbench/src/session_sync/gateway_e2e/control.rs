@@ -48,6 +48,9 @@ impl Backend for HoldReceipts {
     fn control_lease(&self, thread: &str, enabled: bool) -> BoxFuture<'_, Result<()>> {
         self.backend.control_lease(thread, enabled)
     }
+    fn control_lease_end<'a>(&'a self, thread: &'a str) -> BoxFuture<'a, Result<()>> {
+        self.backend.control_lease_end(thread)
+    }
     fn control_commands(&self) -> BoxFuture<'_, Result<Vec<crate::session_sync::control::Command>>> {
         self.backend.control_commands()
     }
@@ -77,6 +80,7 @@ impl Host for ControlHost {
         use crate::computer::{AgentChoices, Availability, BillingPayer, RouteChoices};
         Box::pin(async move {
             Ok(crate::computer::settings::NativeChoices {
+                installed: agents.clone(),
                 agents: agents
                     .into_iter()
                     .map(|agent| AgentChoices {
@@ -108,6 +112,7 @@ impl Host for ControlHost {
                 attribution: None,
                 model: None,
                 nexus_session: None,
+                subscription_usage: None,
                 local_run: None,
                 local_provider: None,
                 spawn: crate::process::Spawn {
@@ -247,6 +252,7 @@ async fn real_gateway_delivers_phone_prompts_approval_answers_and_stop_to_the_ru
             worktree: None,
             parent: None,
             orchestration: false,
+            fast: false,
         })
         .await
         .expect("local session");
@@ -425,6 +431,7 @@ async fn real_gateway_delivers_phone_prompts_approval_answers_and_stop_to_the_ru
             worktree: None,
             parent: None,
             orchestration: false,
+            fast: false,
         })
         .await
         .expect("fresh session");

@@ -14,6 +14,8 @@ pub type AccountProfiles = std::collections::HashMap<SessionAgent, std::path::Pa
 pub struct NativeChoices {
     pub agents: Vec<AgentChoices>,
     pub logins: Vec<(SessionAgent, nexus_client::local_agents::Login)>,
+    /// The agents whose program is on this computer.
+    pub installed: Vec<SessionAgent>,
 }
 
 pub(crate) fn accepts(choices: &[AgentChoices], agent: SessionAgent, selection: &Selection) -> bool {
@@ -38,16 +40,9 @@ pub(crate) fn accepts(choices: &[AgentChoices], agent: SessionAgent, selection: 
         })
 }
 
-/// Whether the phone may start `agent` on this computer.
+/// The phone offers agents whose sessions it can open and control by their sync id.
 pub(super) fn phone_offers(agent: SessionAgent) -> bool {
-    match agent {
-        SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus => true,
-        SessionAgent::Antigravity => false,
-        #[cfg(feature = "grok")]
-        SessionAgent::Grok => false,
-        #[cfg(feature = "opencode")]
-        SessionAgent::Opencode => false,
-    }
+    crate::session_sync::syncs(agent)
 }
 
 impl Api {
@@ -58,8 +53,10 @@ impl Api {
         let wb = self.workbench();
         let agents: Vec<_> = SessionAgent::ALL
             .into_iter()
-            .filter(|agent| phone_offers(*agent))
-            .filter(|agent| session.as_ref().is_none_or(|(selected, _)| selected == agent))
+            .filter(|agent| match &session {
+                Some((selected, _)) => selected == agent,
+                None => phone_offers(*agent) && self.machine().offers(*agent),
+            })
             .collect();
         let profiles = match session {
             Some((agent, account)) => wb
@@ -78,7 +75,7 @@ impl Api {
             .control_by_sync(backend.identity(), thread)?
             .ok_or("This session does not belong to this computer and account.")?;
         if !self.workbench().sync_current(backend)
-            || self.workbench().record(&target.local)?.scope != backend.identity().scope
+            || self.workbench().record(&target.local)?.scope.scope() != backend.identity().scope
         {
             return Err("Account changed.".into());
         }
@@ -189,13 +186,7 @@ impl Api {
         thread: &str,
     ) -> Result<Outcome> {
         let local = self.owned_session_target(backend, thread)?;
-        let guard = crate::CreationGuard {
-            identity: backend.identity().clone(),
-            expires_at: target.expires_at,
-            generation: target.generation,
-            sender: target.sender.clone(),
-            selection: None,
-        };
+        let guard = crate::CreationGuard::of_request(backend.identity(), target, None);
         self.workbench().check_creation_admission(Some(&guard)).await?;
         let current = self.owned_session_target(backend, thread)?;
         if current.local != local.local {
@@ -224,13 +215,7 @@ impl Api {
         let record = self.workbench().record(&local.local)?;
         let profile = (record.summary.agent, record.summary.account);
         let choices = self.execution_choices(Some(profile.clone())).await?;
-        let guard = crate::CreationGuard {
-            identity: backend.identity().clone(),
-            expires_at: target.expires_at,
-            generation: target.generation,
-            sender: target.sender.clone(),
-            selection: None,
-        };
+        let guard = crate::CreationGuard::of_request(backend.identity(), target, None);
         self.workbench().check_creation_admission(Some(&guard)).await?;
         let current = self.owned_session_target(backend, thread)?;
         if current.local != local.local {
@@ -291,9 +276,13 @@ impl Api {
                 effort: Some(settings.effort),
                 ..crate::ThreadPatch::default()
             },
+            None,
         )?;
         Ok(Outcome::SessionUpdated {
             session: self.settings_snapshot(&local, &choices)?,
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

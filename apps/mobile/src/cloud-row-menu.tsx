@@ -2,8 +2,8 @@ import { useRef, useState } from "react";
 import { Platform } from "react-native";
 import { useCore } from "@/auth";
 import { cloudEnd } from "@/cloud-end";
-import { cloudEndTarget, cloudPinId, cloudRowActionKeys, endCloudRows, type CloudRowActionKey } from "@/cloud-row-actions";
-import { CloudEndWarning, type CloudEndWarningStep, type EndAction } from "@/cloud-session-menu";
+import { archivedTreeText, archiveTree, cloudEndTarget, cloudPinId, cloudRowActionKeys, endCloudRows, stayingText, type CloudRowActionKey } from "@/cloud-row-actions";
+import { CloudEndWarning, CloudSleepHeld, type CloudEndWarningStep, type EndAction } from "@/cloud-session-menu";
 import { cloudError, type CloudListRow } from "@/cloud-sessions";
 import { forgetCloudRow, useCloud } from "@/cloud-store";
 import { haptic } from "@/haptics";
@@ -18,27 +18,31 @@ import { createCloudSteer } from "@/use-cloud-steer";
 const AFTER_ROW_MENU_MS = Platform.OS === "ios" ? 400 : 250;
 
 type Pins = { keys: readonly string[]; set: (source: "cloud", id: string, pinned: boolean) => boolean };
-type Warning = { step: CloudEndWarningStep; rows: CloudListRow[]; title: string; tree: boolean };
+/** Archive with subsessions: the pinned subsessions it leaves, and the sessions it ended before the warning. */
+type Tree = { staying: number; ended: number };
+type Warning = { step: CloudEndWarningStep; rows: CloudListRow[]; title: string; tree?: Tree };
 type SwipeColors = Record<"pin" | "archive", Pick<SwipeAction, "color" | "ink">>;
 
 /**
  * A cloud session row's long-press menu and swipe, the same in Recents (`chats.tsx`) and the drawer
  * (`drawer-sessions.tsx`): Pin, Rename, Put to sleep, Archive, Archive with subsessions and Delete
- * (`cloud-row-actions.ts` says which a row gets). Archive and Delete go through `cloud-end.ts`, with the session
- * screen's warning sheet when unpushed work may be lost; an ended row leaves every list at once. Render `sheets` once.
+ * (`cloud-row-actions.ts` says which a row gets). Put to sleep, Archive and Delete go through `cloud-end.ts`, with the
+ * session screen's sheets when work holds the machine or unpushed work may be lost; an ended row leaves every list at
+ * once. Render `sheets` once.
  */
 export function useCloudRowActions(pins: Pins) {
   const core = useCore();
   const toast = useToast();
-  const { refresh } = useCloud(core, false);
+  const { refresh, rows: listed } = useCloud(core, false);
   const [warning, setWarning] = useState<Warning | null>(null);
   const [renaming, setRenaming] = useState<{ row: CloudListRow; title: string } | null>(null);
+  const [held, setHeld] = useState<{ row: CloudListRow; why: string } | null>(null);
   const ending = useRef(false);
   const flow = cloudEnd(core);
   const later = (step: () => void) => setTimeout(step, AFTER_ROW_MENU_MS);
   const failed = (error: unknown) => toast({ text: cloudError(error, "session"), haptic: "error" });
 
-  const end = (action: EndAction, rows: CloudListRow[], force: boolean, title: string, tree: boolean) => {
+  const end = (action: EndAction, rows: CloudListRow[], force: boolean, title: string, tree?: Tree) => {
     if (ending.current || !rows.length) return;
     ending.current = true;
     void endCloudRows(flow.end, rows, force).then(({ ended, held, worktrees, error }) => {
@@ -46,23 +50,27 @@ export function useCloudRowActions(pins: Pins) {
         forgetCloudRow(core, row.key, row.sessionId);
         pins.set("cloud", cloudPinId(row), false);
       }
+      const total = tree && { ...tree, ended: tree.ended + ended.length };
       if (error) return failed(error);
       if (held.length) {
         const step = { kind: "warning" as const, action, machineId: held[0]!.machineId!, worktrees };
-        return later(() => setWarning({ step, rows: held, title, tree }));
+        return later(() => setWarning({ step, rows: held, title, tree: total }));
       }
       const done = action === "archive" ? "Archived" : "Deleted";
-      toast({ text: tree ? `${done} “${title}” and its subsessions` : `${done} “${title}”`, haptic: "success" });
+      toast({ text: total ? archivedTreeText(total.ended, total.staying) : `${done} “${title}”`, haptic: "success" });
     }).finally(() => { ending.current = false; });
   };
 
-  const sleep = (row: CloudListRow) => {
+  const sleep = (row: CloudListRow, force: boolean) => {
     const target = cloudEndTarget(row);
     if (!target) return;
-    void flow.sleep(target).then(() => {
+    // A stream of its own, as Rename's: the host reserves its machine before Gateway puts it to sleep.
+    const steer = createCloudSteer(core);
+    void cloudEnd(core, undefined, (machineId) => steer.reserveSleep(machineId)).sleep(target, { force }).then((slept) => {
+      if (slept.kind === "held") return later(() => setHeld({ row, why: slept.why }));
       refresh();
       toast({ text: `Put “${row.title}” to sleep`, haptic: "success" });
-    }, failed);
+    }, failed).finally(() => steer.dispose());
   };
 
   const rename = () => {
@@ -92,23 +100,26 @@ export function useCloudRowActions(pins: Pins) {
       case "rename": return {
         key, label: "Rename", icon: { ios: "pencil", android: "edit" }, onPress: () => later(() => setRenaming({ row, title: row.title })),
       };
-      case "sleep": return { key, label: "Put to sleep", icon: { ios: "moon.zzz", android: "bedtime" }, onPress: () => sleep(row) };
+      case "sleep": return { key, label: "Put to sleep", icon: { ios: "moon.zzz", android: "bedtime" }, onPress: () => sleep(row, false) };
       case "archive": return {
-        key, label: "Archive", icon: { ios: "archivebox", android: "archive" }, onPress: () => end("archive", [row], false, row.title, false),
+        key, label: "Archive", icon: { ios: "archivebox", android: "archive" }, onPress: () => end("archive", [row], false, row.title),
       };
       case "archive-all": return {
         key, label: "Archive with subsessions", icon: { ios: "archivebox", android: "archive" },
-        onPress: () => end("archive", [row, ...children], false, row.title, true),
+        onPress: () => {
+          const { rows, staying } = archiveTree(row, children, listed, pins.keys);
+          end("archive", rows, false, row.title, { staying, ended: 0 });
+        },
       };
       case "delete": return {
-        key, label: "Delete", icon: { ios: "trash", android: "delete" }, destructive: true, onPress: () => end("delete", [row], false, row.title, false),
+        key, label: "Delete", icon: { ios: "trash", android: "delete" }, destructive: true, onPress: () => end("delete", [row], false, row.title),
       };
     }
   };
 
   /** The row's long-press menu, and its VoiceOver actions. `children` are the subsessions shown under a root. */
   const actions = (row: CloudListRow, children: readonly CloudListRow[] = []): RowAction[] =>
-    cloudRowActionKeys(row, children.length).map((key) => action(key, row, children));
+    cloudRowActionKeys(row, children.filter((child) => !pinned(child)).length).map((key) => action(key, row, children));
 
   /** The row's swipe: Pin, and Archive when the row has a machine to end. */
   const swipe = (row: CloudListRow, colors: SwipeColors): SwipeAction[] => actions(row).flatMap((item): SwipeAction[] => {
@@ -119,9 +130,15 @@ export function useCloudRowActions(pins: Pins) {
 
   const sheets = <>
     <Sheet visible={warning !== null} onClose={() => setWarning(null)}>
-      {warning ? <CloudEndWarning step={warning.step} onClose={() => setWarning(null)} onEnd={(action, force) => {
+      {warning ? <CloudEndWarning step={warning.step} note={stayingText(warning.tree?.staying ?? 0)} onClose={() => setWarning(null)} onEnd={(action, force) => {
         setWarning(null);
         if (force && action === warning.step.action) end(action, warning.rows, true, warning.title, warning.tree);
+      }} /> : null}
+    </Sheet>
+    <Sheet visible={held !== null} onClose={() => setHeld(null)}>
+      {held ? <CloudSleepHeld why={held.why} onClose={() => setHeld(null)} onSleep={() => {
+        setHeld(null);
+        sleep(held.row, true);
       }} /> : null}
     </Sheet>
     <Sheet visible={renaming !== null} onClose={() => setRenaming(null)}>

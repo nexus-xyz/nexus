@@ -1,0 +1,21 @@
+[
+  {"name": "a page that repeats events adds only the new ones", "steps": [
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "event": {"kind": "user", "text": "a"}}, {"seq": 2, "at": "2026-12-21T07:00:02Z", "event": {"kind": "user", "text": "b"}}]}}},
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 2, "partials": [], "prompts": [], "turn": null}}},
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 2, "at": "2026-12-21T07:00:02Z", "event": {"kind": "user", "text": "b"}}, {"seq": 3, "at": "2026-12-21T07:00:03Z", "event": {"kind": "user", "text": "c"}}]}}, "applied": "changed", "expect": {"seqs": [1, 2, 3]}},
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 3, "at": "2026-12-21T07:00:03Z", "event": {"kind": "user", "text": "c"}}]}}, "applied": "unchanged", "expect": {"seqs": [1, 2, 3]}}
+  ]},
+  {"name": "an event the store has does not open its prompt again", "steps": [
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "event": {"kind": "approval", "requestId": "rq_1", "toolUseId": null, "tool": "Bash", "input": {}, "description": "Run npm test", "suggestions": []}}, {"seq": 2, "at": "2026-12-21T07:00:02Z", "event": {"kind": "approvalResolved", "requestId": "rq_1", "decision": "allow", "message": null}}]}}, "expect": {"prompts": []}},
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "event": {"kind": "approval", "requestId": "rq_1", "toolUseId": null, "tool": "Bash", "input": {}, "description": "Run npm test", "suggestions": []}}]}}, "applied": "unchanged", "expect": {"prompts": []}}
+  ]},
+  {"name": "a gap is never kept: watch again from the last event", "steps": [
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "event": {"kind": "user", "text": "a"}}]}}},
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 1, "partials": [], "prompts": [], "turn": null}}},
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 2, "at": "2026-12-21T07:00:02Z", "event": {"kind": "user", "text": "b"}}, {"seq": 4, "at": "2026-12-21T07:00:04Z", "event": {"kind": "user", "text": "d"}}]}}, "applied": "watchAgain", "expect": {"seqs": [1, 2], "after": 2, "phase": "catchingUp"}},
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 3, "at": "2026-12-21T07:00:03Z", "event": {"kind": "user", "text": "c"}}, {"seq": 4, "at": "2026-12-21T07:00:04Z", "event": {"kind": "user", "text": "d"}}]}}, "applied": "changed", "expect": {"seqs": [1, 2, 3, 4]}}
+  ]},
+  {"name": "a push for another session changes nothing", "steps": [
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_b", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "event": {"kind": "user", "text": "a"}}]}}, "applied": "unchanged", "expect": {"seqs": []}}
+  ]}
+]

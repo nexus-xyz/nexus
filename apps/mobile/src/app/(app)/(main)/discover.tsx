@@ -1,11 +1,12 @@
 import {
   autonomyLadder,
-  DISCOVER_IDEAS,
+  ideasFor,
   safeNextSteps,
   unseenNews,
   type AgentApprovalsView,
   type AgentClient,
   type AgentMemoryView,
+  type ConnectorSummary,
 } from "@nexus/kit";
 import { router, type Href } from "expo-router";
 import { useEffect, useState } from "react";
@@ -23,7 +24,7 @@ import { openWeb } from "@/web-links";
  * Discover (A15): what Nexus can do, and how to let it do more, as Nexus UI's Discover view
  * (`agent-discover.tsx` there) and board A15 draw it, in the phone's grouped list:
  *
- * - Try these: ideas with the words filled in. A tap sends the line to the Assistant as the person's message.
+ * - Try these: ideas Nexus can answer here, with the words filled in. A tap sends the line to the Assistant as the person's message.
  * - Connect more: what each account unlocks. A tap opens the connector's page, where the person connects it.
  * - Autonomy: the approval tiers as a ladder, with the person's spend line and the kinds that still ask first.
  * - Teach it about you: how Nexus learns, "Tell Nexus something about you" (a note) and Open memory.
@@ -52,6 +53,7 @@ function DiscoverPage({ agent }: { agent: AgentClient }) {
   const [memory, setMemory] = useState<Part<AgentMemoryView>>({});
   const [approvals, setApprovals] = useState<Part<AgentApprovalsView>>({});
   const [rows, setRows] = useState<Part<ConnectRow[]>>({});
+  const [catalog, setCatalog] = useState<ConnectorSummary[]>();
   const [adding, setAdding] = useState<string | undefined>();
   const [working, setWorking] = useState(false);
 
@@ -70,7 +72,11 @@ function DiscoverPage({ agent }: { agent: AgentClient }) {
       () => !controller.signal.aborted && setApprovals({ failed: true }),
     );
     Promise.all([core.connectors(), core.connections().catch(() => ({ connections: [] }))]).then(
-      ([catalog, mine]) => !controller.signal.aborted && setRows({ data: connectRows(catalog.connectors, mine.connections) }),
+      ([read, mine]) => {
+        if (controller.signal.aborted) return;
+        setCatalog(read.connectors);
+        setRows({ data: connectRows(read.connectors, mine.connections) });
+      },
       () => !controller.signal.aborted && setRows({ failed: true }),
     );
     return () => controller.abort();
@@ -101,8 +107,8 @@ function DiscoverPage({ agent }: { agent: AgentClient }) {
   return (
     <Page>
       <Footnote>{`What ${assistant} can do, and how to let it do more.`}</Footnote>
-      <Section title="Try these" footer={`One tap sends the words to ${assistant}. Change them in the chat if you like.`}>
-        {DISCOVER_IDEAS.map((idea) => (
+      <Section title="Try these" footer={`One tap sends the words to ${assistant}. Change them in the session if you like.`}>
+        {ideasFor(catalog).map((idea) => (
           <Row key={idea.id} label={idea.title} detail={`“${idea.line}”`} detailTone="tertiary" chevron onPress={() => go(askNexusHref(idea.line) as Href)} accessibilityHint={`Sends it to ${assistant}`} />
         ))}
       </Section>

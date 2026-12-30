@@ -44,6 +44,7 @@ fn each_modes_serialized_rules_put_specific_allows_after_the_server_wildcards() 
                 expected.extend(builtin_reads.lines().map(|key| (key, "allow")));
                 for key in [
                     "nexus_app_wait_sessions",
+                    "nexus_app_read_session_result",
                     "nexus_app_list_sessions",
                     "nexus_app_list_projects",
                     "nexus_app_subscribe_session",
@@ -51,6 +52,8 @@ fn each_modes_serialized_rules_put_specific_allows_after_the_server_wildcards() 
                     "nexus_app_inbox_status",
                     "nexus_app_inbox_read",
                     "nexus_app_list_schedules",
+                    "nexus_app_check_usage",
+                    "nexus_app_whoami",
                     "nexus_app_report_to_parent",
                 ] {
                     expected.push((key, "allow"));
@@ -84,15 +87,25 @@ fn each_modes_serialized_rules_put_specific_allows_after_the_server_wildcards() 
                 .collect();
             assert_eq!(actual, expected);
         };
-        for (mode, agent, edit, rest, effect) in [
-            (PermissionMode::Default, "build", "ask", "ask", "ask"),
-            (PermissionMode::AcceptEdits, "build", "allow", "ask", "ask"),
-            (PermissionMode::Plan, "plan", "ask", "ask", "deny"),
-            (PermissionMode::BypassPermissions, "build", "allow", "allow", "allow"),
+        for (mode, agent, edit, rest, outside, effect) in [
+            (PermissionMode::Default, "build", "ask", "ask", "ask", "ask"),
+            (PermissionMode::AcceptEdits, "build", "allow", "ask", "ask", "ask"),
+            (PermissionMode::Auto, "build", "allow", "allow", "ask", "ask"),
+            (PermissionMode::Plan, "plan", "ask", "ask", "ask", "deny"),
+            (
+                PermissionMode::BypassPermissions,
+                "build",
+                "allow",
+                "allow",
+                "allow",
+                "allow",
+            ),
         ] {
-            for allow_reads in [false, true] {
+            for setting in [false, true] {
+                // Auto allows the read-only Nexus tools without the Settings option.
+                let allow_reads = setting || mode == PermissionMode::Auto;
                 let mut env = HashMap::new();
-                with_mode(&mut env, mode, &mcp, allow_reads);
+                with_mode(&mut env, mode, &mcp, setting);
                 let config = config(&env);
                 assert_eq!(config["default_agent"], agent);
                 check_rules(
@@ -102,7 +115,7 @@ fn each_modes_serialized_rules_put_specific_allows_after_the_server_wildcards() 
                         ("edit", edit),
                         ("bash", if terminal { "deny" } else { rest }),
                         ("webfetch", rest),
-                        ("external_directory", rest),
+                        ("external_directory", outside),
                     ],
                     allow_reads,
                 );
@@ -139,7 +152,7 @@ fn the_app_actions_are_allowed_outside_plan() {
         &[SERVER],
         crate::mcp_servers::AppServers {
             session_tools: Some(Toolsets {
-                app: true,
+                app: crate::orchestra::AppActions::Full,
                 ..Default::default()
             }),
             ..Default::default()
@@ -171,6 +184,7 @@ fn settings_preview_lists_all_opt_in_actions() {
         .lines()
         .chain([
             "nexus_app_wait_sessions",
+            "nexus_app_read_session_result",
             "nexus_app_list_sessions",
             "nexus_app_list_projects",
             "nexus_app_subscribe_session",
@@ -178,6 +192,8 @@ fn settings_preview_lists_all_opt_in_actions() {
             "nexus_app_inbox_status",
             "nexus_app_inbox_read",
             "nexus_app_list_schedules",
+            "nexus_app_check_usage",
+            "nexus_app_whoami",
             "nexus_app_report_to_parent",
             "nexus_app_terminal_read",
             "nexus_app_terminal_list",
@@ -236,6 +252,7 @@ fn reasoning_levels_are_opencodes_variant_ids() {
     assert_eq!((levels.value)(Effort::Xhigh), Some("xhigh"));
     assert_eq!((levels.value)(Effort::Max), Some("max"));
     assert_eq!((levels.value)(Effort::Ultra), None);
+    assert_eq!((levels.value)(Effort::Persistent), None);
 }
 
 #[test]
@@ -350,6 +367,7 @@ fn opencode_uses_the_steering_extension_only_when_advertised() {
         cwd: "/project",
         rewind: None,
         rewind_required: false,
+        on_subscription: false,
         instructions: None,
         prompt: None,
         name: None,
@@ -357,6 +375,7 @@ fn opencode_uses_the_steering_extension_only_when_advertised() {
     let steer = || Say::LinkedSteer {
         seq: 11,
         text: "Redirect".into(),
+        setup_authority: None,
     };
     let refused = [Out::LinkedSteer { seq: 11, taken: false }];
     for advertised in [Value::Null, json!(false), json!(true)] {

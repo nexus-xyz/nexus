@@ -24,21 +24,42 @@ const LIST_WAITS: [Duration; 4] = [
     Duration::from_secs(2),
 ];
 
+/// OpenCode 1 has no `api` command. Each call prints its help and fails, which takes seconds and looks like a server
+/// that is still starting, so it is not asked.
+pub(crate) fn lists_none(version: &str) -> bool {
+    let version = crate::read_version(version);
+    let major = version
+        .as_deref()
+        .and_then(|version| version.split('.').next()?.parse::<u32>().ok());
+    major.is_some_and(|major| major < 2)
+}
+
 /// None when OpenCode is too old to have `api`, its server does not answer in time, or it prints no model list.
-pub(crate) async fn discover(program: &Path, path: &str, env: Option<&HashMap<String, String>>) -> Option<Vec<Model>> {
+pub(crate) async fn discover(
+    program: &Path,
+    path: &str,
+    env: Option<&HashMap<String, String>>,
+) -> std::io::Result<Option<Vec<Model>>> {
     let mut listed = None;
     for wait in LIST_WAITS {
         tokio::time::sleep(wait).await;
         listed = api(program, path, env, "/api/model")
-            .await
+            .await?
             .and_then(|text| parse(&text));
-        if listed.as_ref().is_some_and(|models| !models.is_empty()) {
+        if listed.as_ref().is_some_and(|list| !list.models.is_empty()) {
             break;
         }
     }
-    let mut models = listed?;
+    let Some(list) = listed else {
+        return Ok(None);
+    };
+    // The default can be ready before the providers. A default alone would cache a startup miss as a catalog.
+    if !list.has_entries {
+        return Ok(Some(Vec::new()));
+    }
+    let mut models = list.models;
     let default = api(program, path, env, "/api/model/default")
-        .await
+        .await?
         .and_then(|text| default_id(&text));
     if let Some(id) = default {
         let efforts = models
@@ -58,26 +79,32 @@ pub(crate) async fn discover(program: &Path, path: &str, env: Option<&HashMap<St
             },
         );
     }
-    Some(models)
+    Ok(Some(models))
 }
 
-async fn api(program: &Path, path: &str, env: Option<&HashMap<String, String>>, route: &str) -> Option<String> {
-    let mut command = output::async_command(program);
+async fn api(
+    program: &Path,
+    path: &str,
+    env: Option<&HashMap<String, String>>,
+    route: &str,
+) -> std::io::Result<Option<String>> {
+    let mut command = std::process::Command::new(program);
     if let Some(env) = env {
         command.env_clear().envs(env);
     }
-    let output = command
-        .args(["api", "GET", route])
-        .env("PATH", path)
+    command.args(["api", "GET", route]).env("PATH", path);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut command = output::async_probe(crate::Agent::Opencode, command, env.is_none(), deadline).await?;
+    command
         .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    let output = tokio::time::timeout(Duration::from_secs(10), output).await.ok()?.ok()?;
-    output
+        .stderr(std::process::Stdio::null());
+    let Ok(output) = crate::probe::output(&mut command, false, deadline).await else {
+        return Ok(None);
+    };
+    Ok(output
         .status
         .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned()))
 }
 
 /// `<provider>/<model>` of one model of the server's answer.
@@ -95,14 +122,19 @@ fn default_id(text: &str) -> Option<String> {
     id_of(answer.get("data")?)
 }
 
+struct Listing {
+    /// Whether OpenCode reported any entries before we filtered the list.
+    has_entries: bool,
+    models: Vec<Model>,
+}
+
 /// The chat models the server lists, enabled and not retired, by provider then name. A name two providers share
 /// carries its provider ("GLM-5.3 · opencode-go"), so the rows tell them apart.
-fn parse(text: &str) -> Option<Vec<Model>> {
+fn parse(text: &str) -> Option<Listing> {
     let answer: Value = serde_json::from_str(text).ok()?;
+    let data = answer.get("data")?.as_array()?;
     let mut seen = std::collections::HashSet::new();
-    let mut entries: Vec<(String, String, &Value)> = answer
-        .get("data")?
-        .as_array()?
+    let mut entries: Vec<(String, String, &Value)> = data
         .iter()
         .filter(|entry| {
             entry
@@ -151,7 +183,7 @@ fn parse(text: &str) -> Option<Vec<Model>> {
                 .into_iter()
                 .flatten()
                 .filter_map(|variant| variant.get("id").and_then(Value::as_str).and_then(Effort::parse))
-                .filter(|effort| *effort != Effort::Ultra)
+                .filter(|effort| !matches!(effort, Effort::Ultra | Effort::Persistent))
                 .collect();
             efforts.sort();
             efforts.dedup();
@@ -165,7 +197,10 @@ fn parse(text: &str) -> Option<Vec<Model>> {
             }
         })
         .collect();
-    Some(models)
+    Some(Listing {
+        has_entries: !data.is_empty(),
+        models,
+    })
 }
 
 #[cfg(test)]
@@ -177,7 +212,7 @@ mod tests {
         let models = parse(
             r#"{"location":{"directory":"/home"},"data":[
             {"id":"gpt-5.5","providerID":"opencode","type":"chat","name":"GPT-5.5","enabled":true,"status":"active",
-             "variants":[{"id":"high"},{"id":"none"},{"id":"low"},{"id":"xhigh"},{"id":"medium"},{"id":"custom"}]},
+             "variants":[{"id":"high"},{"id":"none"},{"id":"low"},{"id":"xhigh"},{"id":"medium"},{"id":"persistent"},{"id":"custom"}]},
             {"id":"glm-5.3","providerID":"opencode-go","type":"chat","name":"GLM-5.3","variants":[]},
             {"id":"glm-5.3","providerID":"opencode","type":"chat","name":"GLM-5.3"},
             {"id":"qwen3.5:latest","providerID":"ollama","type":"chat","name":"Qwen3.5 9B"},
@@ -188,7 +223,8 @@ mod tests {
             {"providerID":"opencode","name":"no id"}
         ]}"#,
         )
-        .expect("model list");
+        .expect("model list")
+        .models;
         assert_eq!(
             models.iter().map(|model| model.id.as_str()).collect::<Vec<_>>(),
             [
@@ -215,13 +251,19 @@ mod tests {
     }
 
     #[test]
+    fn only_an_opencode_known_to_be_old_is_not_asked() {
+        assert!(lists_none("1.18.34"));
+        assert!(lists_none("opencode 1.0.142"));
+        assert!(!lists_none("2.0.0"));
+        assert!(!lists_none("2.4.0-beta.1"));
+        assert!(!lists_none("local"));
+    }
+
+    #[test]
     fn rejects_output_that_is_not_a_model_list() {
-        assert_eq!(parse("Unknown command: api"), None);
-        assert_eq!(
-            parse(r#"{"_tag":"ServiceUnavailableError","message":"starting"}"#),
-            None
-        );
-        assert_eq!(parse(r#"{"data":[]}"#), Some(vec![]));
+        assert!(parse("Unknown command: api").is_none());
+        assert!(parse(r#"{"_tag":"ServiceUnavailableError","message":"starting"}"#).is_none());
+        assert!(parse(r#"{"data":[]}"#).expect("empty list").models.is_empty());
         assert_eq!(
             default_id(r#"{"data":{"id":"qwen3.5:latest","providerID":"ollama"}}"#).as_deref(),
             Some("ollama/qwen3.5:latest")
@@ -246,7 +288,10 @@ case "$3" in
 esac
 "#,
         );
-        let models = discover(&program, "", None).await.expect("models");
+        let models = discover(&program, "", None)
+            .await
+            .expect("sandbox available")
+            .expect("models");
         assert_eq!(models[0].id, DEFAULT_ENTRY);
         assert_eq!(models[0].resolved_id.as_deref(), Some("zen/sol"));
         assert_eq!(models[0].efforts, [Effort::Low, Effort::Max]);
@@ -279,7 +324,10 @@ esac
                 calls = calls.display()
             ),
         );
-        let models = discover(&program, "", None).await.expect("models");
+        let models = discover(&program, "", None)
+            .await
+            .expect("sandbox available")
+            .expect("models");
         assert_eq!(
             models.iter().map(|model| model.id.as_str()).collect::<Vec<_>>(),
             [DEFAULT_ENTRY, "nexus/sol"]
@@ -290,29 +338,52 @@ esac
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn an_empty_list_stays_empty_after_the_last_wait() {
-        let dir = std::env::temp_dir().join(format!("nexus-opencode-models-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&dir).expect("directory");
-        let program = dir.join("opencode");
-        let calls = dir.join("calls");
+    async fn discover_with_default(data: &str) -> (Vec<Model>, String) {
+        let dir = tempfile::tempdir().expect("directory");
+        let program = dir.path().join("opencode");
         crate::output::write_fake_script(
             &program,
-            &format!(
-                r#"#!/bin/sh
-[ "$1" = api ] || exit 1
+            r#"#!/bin/sh
+[ "$1 $2" = 'api GET' ] || exit 1
 case "$3" in
-  /api/model) echo x >> '{calls}'; printf '%s' '{{"data":[]}}' ;;
-  /api/model/default) printf '%s' '{{"data":null}}' ;;
+  /api/model) printf L >> "$0.calls"; printf '{"data":%s}' "$LIST" ;;
+  /api/model/default) printf D >> "$0.calls"; printf '%s' '{"data":{"id":"sol","providerID":"zen"}}' ;;
   *) exit 1 ;;
 esac
 "#,
-                calls = calls.display()
-            ),
         );
-        assert_eq!(discover(&program, "", None).await, Some(vec![]));
-        let asked = std::fs::read_to_string(&calls).expect("calls");
-        assert_eq!(asked.lines().count(), LIST_WAITS.len());
-        std::fs::remove_dir_all(dir).expect("cleanup");
+        let env = HashMap::from([("LIST".into(), data.into())]);
+        let models = discover(&program, "", Some(&env))
+            .await
+            .expect("sandbox available")
+            .expect("model list");
+        let calls = std::fs::read_to_string(program.with_extension("calls")).expect("calls");
+        (models, calls)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_empty_list_stays_empty_after_the_last_wait() {
+        let (models, calls) = discover_with_default("[]").await;
+        assert_eq!(models, vec![]);
+        assert_eq!(calls, "LLLL");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_filtered_list_keeps_the_default() {
+        let (models, calls) = discover_with_default(r#"[{"id":"embed","providerID":"zen","type":"embedding"}]"#).await;
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].resolved_id.as_deref(), Some("zen/sol"));
+        assert_eq!(calls, "LLLLD");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_partial_list_keeps_the_unlisted_default() {
+        let (models, calls) = discover_with_default(r#"[{"id":"luna","providerID":"zen"}]"#).await;
+        assert_eq!(models[0].resolved_id.as_deref(), Some("zen/sol"));
+        assert_eq!(models[1].id, "zen/luna");
+        assert_eq!(calls, "LD");
     }
 }

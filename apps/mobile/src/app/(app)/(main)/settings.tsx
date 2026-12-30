@@ -3,9 +3,9 @@ import Constants from "expo-constants";
 import { useFocusEffect, type Href } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
 import { StyleSheet, Text, useWindowDimensions } from "react-native";
+import { PROJECT_MEMORY } from "@/project-memory-flag";
 import { useAuth, useCore, useStored } from "@/auth";
 import { keptConsent } from "@/consent-sheet";
-import { signInMethodsLink } from "@/links";
 import { Footnote, PAGE_GAP, Page, Row, Section } from "@/list";
 import { OrgRow } from "@/org-row";
 import { OrgSheet } from "@/org-sheet";
@@ -20,7 +20,7 @@ import { font, keptAppearance, text, useTheme, type AppearanceChoice } from "@/t
 import { usePermissions } from "@/use-permissions";
 import { usePlan } from "@/use-plan";
 import { useSwitchOrg } from "@/use-switch-org";
-import { openWeb } from "@/web-links";
+import { openSignInMethods as openWebSignInMethods } from "@/web-links";
 
 // Each part's title, in small capitals over its card. "Account" for You: the profile header above already says whose.
 const TITLES: Record<PartKey, string> = { you: "Account", org: "Organization", app: "App" };
@@ -67,7 +67,7 @@ export default function Settings() {
   const openSignInMethods = async (site: string) => {
     setMethodsProblem(undefined);
     // In Safari, marked as from the app, as every Nexus page the app opens: the in-app browser would show Buy credits.
-    if (!(await openWeb(signInMethodsLink(site), { ui: site }))) setMethodsProblem("Your account page could not be opened. Try again.");
+    if (!(await openWebSignInMethods(site))) setMethodsProblem("Your account page could not be opened. Try again.");
   };
   useFocusEffect(useCallback(() => {
     setLook(keptAppearance());
@@ -89,7 +89,7 @@ export default function Settings() {
   // On Free the budget is only a cap: "$99.99 of $100.00 left" would read as money beside a used-up free start.
   const budget = plan.kind === "free" ? "Free" : spend ? settingsLine(spend) : undefined;
   // Assistant only in a build with the agent API.
-  const hidden = [...(plan.kind === "unknown" ? ["/billing"] : []), ...(ui ? [] : ["/docs"]), ...(agent ? [] : ["/assistant-settings"])];
+  const hidden = [...(plan.kind === "unknown" ? ["/billing"] : []), ...(ui ? [] : ["/docs"]), ...(agent ? [] : ["/assistant-settings"]), ...(PROJECT_MEMORY ? [] : ["/projects"])];
   // A page you have no access to in this organization is not shown (Billing to an owner, Usage to an owner or admin).
   const parts = settingsFor({ personal, hidden: [...hidden, ...OPENED_ELSEWHERE], permissions });
   const matches = query.trim()

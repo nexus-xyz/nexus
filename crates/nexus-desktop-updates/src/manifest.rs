@@ -1,4 +1,4 @@
-//! A channel's `latest.json`, as `desktop/scripts/updater-manifest.mjs` writes it: a static updater manifest
+//! A channel's `latest.json`: a static updater manifest
 //! (`version`, `platforms` with each update file's URL and signature) plus `downloads`, every installer by kind.
 //! Nexus for desktop reads it here, under its package key ([`package_target`]). Older Nexus installs read the same
 //! feed under `<os>-<arch>-<installer>` and then the bare `<os>-<arch>` ([`target`]). The feed lists neither: they find
@@ -17,6 +17,53 @@ pub struct Manifest {
     pub platforms: BTreeMap<String, Platform>,
     #[serde(default)]
     pub downloads: BTreeMap<String, Download>,
+    /// Each platform's thin package, under the same key as `platforms`: the package without CEF, for an install whose
+    /// CEF is the same one. Older builds ignore it and read `platforms`, which always has the full package. An entry
+    /// this build cannot read is left out: the full package still installs.
+    #[serde(default, deserialize_with = "readable")]
+    pub thin: BTreeMap<String, Thin>,
+    /// Each platform's app that comes after this one, under the same key as `platforms`: a version of its own, and the
+    /// system it needs. Only an install that already has `version` looks here, so everybody first gets a build that
+    /// knows the rule ([`opens_on`]). Older builds ignore it and stay at `version`.
+    #[serde(default, deserialize_with = "readable")]
+    pub next: BTreeMap<String, Next>,
+}
+
+/// The entries of `thin` or `next` this build can read.
+fn readable<'de, D, T>(deserializer: D) -> Result<BTreeMap<String, T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let entries = serde_json::Value::deserialize(deserializer)?;
+    let entries = serde_json::from_value::<BTreeMap<String, serde_json::Value>>(entries).unwrap_or_default();
+    Ok(entries
+        .into_iter()
+        .filter_map(|(key, entry)| Some((key, serde_json::from_value(entry).ok()?)))
+        .collect())
+}
+
+/// A package without CEF, its signature, and the CEF it needs: the installed copy's `cef-version.txt` id
+/// ([`crate::cef::Files::id`]), `<version>+<sha256 of its file list>`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Thin {
+    pub url: String,
+    pub signature: String,
+    #[serde(default)]
+    pub size: Option<u64>,
+    pub cef: String,
+}
+
+/// The app that comes after this one, for one platform.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Next {
+    pub version: String,
+    pub url: String,
+    pub signature: String,
+    /// The oldest system it opens on: a version of macOS or Windows, or of glibc on Linux, such as `13.0`. An entry
+    /// without it is taken nowhere.
+    #[serde(default, rename = "minimumSystem")]
+    pub minimum_system: Option<String>,
 }
 
 /// One platform's update file and its signature (`<file>.sig`).
@@ -56,6 +103,31 @@ impl Manifest {
     pub fn platform(&self, target: &str) -> Option<&Platform> {
         self.platforms.get(target)
     }
+
+    /// The thin package for `target`, when the installed CEF (`installed`, its `cef-version.txt` id) is the one it
+    /// needs. `None` takes the full package: no thin package, thin updates off (`installed` is `None`), or another CEF.
+    pub fn thin(&self, target: &str, installed: Option<&str>) -> Option<&Thin> {
+        let installed = installed?;
+        self.thin.get(target).filter(|thin| thin.cef == installed)
+    }
+}
+
+/// Whether an app that needs the system version `minimum` opens on `system`: `13`, `13.0` and `13.0.0` are the same.
+/// Three numbers count. Windows can add a fourth (`10.0.22631.4460`), which is ignored in `system`. False when either
+/// is anything else: nobody gets an app that may not open.
+pub fn opens_on(minimum: &str, system: &str) -> bool {
+    fn numbers(version: &str) -> Option<[u32; 3]> {
+        let mut numbers = [0; 3];
+        for (at, part) in version.trim().split('.').enumerate() {
+            *numbers.get_mut(at)? = part.parse().ok()?;
+        }
+        Some(numbers)
+    }
+    let system = match system.trim().splitn(4, '.').collect::<Vec<_>>()[..] {
+        [major, minor, patch, _] => format!("{major}.{minor}.{patch}"),
+        _ => system.to_string(),
+    };
+    matches!((numbers(minimum), numbers(&system)), (Some(minimum), Some(system)) if minimum <= system)
 }
 
 /// This computer's update file as the app reads it: `<os>-<arch>-<format>`, the platform ([`target`]) and the package
@@ -75,6 +147,28 @@ fn package_key(target: &str) -> Option<String> {
         _ => return None,
     };
     Some(format!("{target}-{format}"))
+}
+
+/// The name a release signs the update file for package key `key` under (`package_file` and `thin_suffix` in
+/// `apps/desktop/packaging/feed.py`): `nexus-desktop-<version>-<os>-<arch>.<ext>`, with `-thin` before the extension
+/// for the thin package. The signature's `file:` must be this name, whatever the feed's URL says. None: a key no
+/// release publishes.
+pub fn package_file(version: &str, key: &str, thin: bool) -> Option<String> {
+    let (target, format) = key.rsplit_once('-')?;
+    let (os, arch) = match target.split_once('-')? {
+        ("darwin", "aarch64") => ("macos", "arm64"),
+        ("darwin", arch) => ("macos", arch),
+        (os @ ("linux" | "windows"), arch) => (os, arch),
+        _ => return None,
+    };
+    let extension = match format {
+        "dmg" => "dmg",
+        "exe" => "exe",
+        "tarball" => "tar.xz",
+        _ => return None,
+    };
+    let thin = if thin { "-thin" } else { "" };
+    Some(format!("nexus-desktop-{version}-{os}-{arch}{thin}.{extension}"))
 }
 
 /// This computer's platform as the update feed names it: `<os>-<arch>`, such as `linux-x86_64` or `darwin-aarch64`.
@@ -142,6 +236,97 @@ mod tests {
     }
 
     #[test]
+    fn a_thin_package_is_chosen_only_for_the_same_cef() {
+        let body = r#"{
+          "version": "1.0.0",
+          "platforms": {"linux-x86_64-tarball": {"url": "https://x/full.tar.xz", "signature": "ZnVsbA=="}},
+          "thin": {"linux-x86_64-tarball": {"url": "https://x/thin.tar.xz", "signature": "dGhpbg==", "size": 9, "cef": "156.0.15+ab"}}
+        }"#;
+        let manifest = Manifest::parse(body).expect("manifest");
+        let key = "linux-x86_64-tarball";
+        assert_eq!(
+            manifest.thin(key, Some("156.0.15+ab")).map(|thin| thin.url.as_str()),
+            Some("https://x/thin.tar.xz")
+        );
+        assert_eq!(manifest.thin[key].size, Some(9));
+        // Another CEF version, the same version built from other files, thin updates off, or another platform: the
+        // full package.
+        assert!(manifest.thin(key, Some("157.0.1+ab")).is_none());
+        assert!(manifest.thin(key, Some("156.0.15+cd")).is_none());
+        assert!(manifest.thin(key, None).is_none());
+        assert!(manifest.thin("windows-x86_64-exe", Some("156.0.15+ab")).is_none());
+        assert_eq!(manifest.platform(key).expect("full").url, "https://x/full.tar.xz");
+        // A feed without `thin`, as every feed before it: nothing thin, the full package as before.
+        let old = Manifest::parse(r#"{"version":"1.0.0","platforms":{}}"#).expect("old feed");
+        assert!(old.thin.is_empty());
+        // An entry without its CEF is not a thin package this build can check: it is left out, and the feed still reads.
+        let unreadable =
+            r#"{"version":"1.0.0","thin":{"a":{"url":"u","signature":"s"},"b":{"url":"u","signature":"s","cef":"c"}}}"#;
+        let manifest = Manifest::parse(unreadable).expect("the feed still reads");
+        assert!(manifest.thin("a", Some("c")).is_none());
+        assert!(manifest.thin("b", Some("c")).is_some());
+        assert!(
+            Manifest::parse(r#"{"version":"1.0.0","thin":5}"#)
+                .expect("the feed still reads")
+                .thin
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_next_app_is_read_beside_the_version_and_never_breaks_the_feed() {
+        let body = r#"{
+          "version": "0.15.4",
+          "platforms": {"darwin-aarch64-dmg": {"url": "https://x/a.dmg", "signature": "s"}},
+          "next": {
+            "darwin-aarch64-dmg": {"version": "0.16.0", "url": "https://x/b.dmg", "signature": "t", "minimumSystem": "13.0"},
+            "darwin-x86_64-dmg": {"version": "0.16.0"}
+          }
+        }"#;
+        let manifest = Manifest::parse(body).expect("manifest");
+        assert_eq!(manifest.version, "0.15.4");
+        let next = &manifest.next["darwin-aarch64-dmg"];
+        assert_eq!(
+            (next.version.as_str(), next.minimum_system.as_deref()),
+            ("0.16.0", Some("13.0"))
+        );
+        assert!(!manifest.next.contains_key("darwin-x86_64-dmg"));
+        for odd in ["5", "null", "[]", r#"{"a":1}"#] {
+            let manifest =
+                Manifest::parse(&format!(r#"{{"version":"1.0.0","next":{odd}}}"#)).expect("the feed still reads");
+            assert!(manifest.next.is_empty());
+        }
+    }
+
+    #[test]
+    fn an_app_opens_on_its_oldest_system_and_later() {
+        for (minimum, system) in [
+            ("13.0", "13"),
+            ("13", "13.0.1"),
+            ("13.0", "26.1"),
+            ("11.0", "15.7.2"),
+            ("10.0", "10.0.22631.4460"),
+            ("10.0.17763", "10.0.17763.1"),
+        ] {
+            assert!(opens_on(minimum, system), "{minimum} on {system}");
+        }
+        for (minimum, system) in [
+            ("13.0", "12.7.6"),
+            ("13.0", "9.9"),
+            ("13.1", "13"),
+            ("10.0.22631", "10.0.19045.9999"),
+            ("10.0", "6.3.9600.1"),
+            ("", "15.1"),
+            ("13.0", ""),
+            ("13.x", "15.1"),
+            ("13.0", "15.1 beta"),
+            ("1.2.3.4", "15.1"),
+        ] {
+            assert!(!opens_on(minimum, system), "{minimum} on {system}");
+        }
+    }
+
+    #[test]
     fn names_each_platforms_package() {
         assert_eq!(package_key("darwin-aarch64").as_deref(), Some("darwin-aarch64-dmg"));
         assert_eq!(package_key("darwin-x86_64").as_deref(), Some("darwin-x86_64-dmg"));
@@ -151,6 +336,24 @@ mod tests {
         assert_eq!(package_key("linux"), None);
         let this = package_target().expect("a supported platform");
         assert!(this.starts_with(&format!("{}-", target().expect("target"))));
+    }
+
+    /// The thin package's name puts `-thin` before the whole extension (`thin_suffix` in the feed script). The full
+    /// names are checked against the feed script's own manifest (`tests/release_feed.rs`).
+    #[test]
+    fn names_the_thin_package_and_no_unknown_one() {
+        let thin = |key| package_file("1.2.3", key, true);
+        assert_eq!(
+            thin("linux-x86_64-tarball").as_deref(),
+            Some("nexus-desktop-1.2.3-linux-x86_64-thin.tar.xz")
+        );
+        assert_eq!(
+            thin("darwin-aarch64-dmg").as_deref(),
+            Some("nexus-desktop-1.2.3-macos-arm64-thin.dmg")
+        );
+        for key in ["test", "linux-x86_64", "freebsd-x86_64-tarball", "windows-x86_64-msi"] {
+            assert_eq!(package_file("1.2.3", key, false), None, "{key}");
+        }
     }
 
     #[test]

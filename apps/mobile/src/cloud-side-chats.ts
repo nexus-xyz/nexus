@@ -7,20 +7,24 @@ import type { OpenedEvent } from "@nexus/kit/synced-sessions";
 import { syncedTimeline } from "@nexus/kit/synced-timeline";
 import { turnOpen } from "./cloud-sessions";
 import type { CloudSteer, SteerTarget } from "./cloud-steer";
+import { MessageKeys } from "./message-keys";
 
 export type SideChatRead = { afterSeq: number; events: RelayThreadEvent[] };
 
-/** Both kinds of cloud session use the host. Gateway's side chat contract is unavailable here. */
-export function cloudSideChats(steer: Pick<CloudSteer, "host">, target: SteerTarget) {
+/** Both kinds of cloud session use the host. Gateway's side chat contract is unavailable here.
+ * A read wakes the machine only with `wake`, which is for what the person asked for. */
+export function cloudSideChats(steer: Pick<CloudSteer, "host" | "peek">, target: SteerTarget) {
   const host = () => steer.host(target);
+  const reach = (wake: boolean) => wake ? steer.host(target) : steer.peek(target);
+  const keys = new MessageKeys();
   const isChild = (chat: RelaySideChat) => chat.sourceThreadId === target.threadId && chat.id !== target.threadId;
   const childId = (chat: RelaySideChat) => {
     if (!isChild(chat)) throw new Error("This side chat belongs to a different session.");
     return chat.id;
   };
   return {
-    async list() {
-      return (await relaySideChats(await host())).filter(isChild).sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id));
+    async list(_held: RelaySideChat[] | undefined, wake: boolean) {
+      return (await relaySideChats(await reach(wake))).filter(isChild).sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id));
     },
     async start() {
       const relay = await host();
@@ -29,10 +33,10 @@ export function cloudSideChats(steer: Pick<CloudSteer, "host">, target: SteerTar
       childId(chat);
       return chat;
     },
-    async read(chat: RelaySideChat, held?: SideChatRead): Promise<SideChatRead> {
+    async read(chat: RelaySideChat, held: SideChatRead | undefined, wake: boolean): Promise<SideChatRead> {
       const id = childId(chat);
       const afterSeq = held?.afterSeq ?? 0;
-      const fresh = await relayThreadEvents(await host(), { threadId: id, afterSeq });
+      const fresh = await relayThreadEvents(await reach(wake), { threadId: id, afterSeq });
       if (!fresh.length && held) return held;
       return {
         afterSeq: fresh.at(-1)?.seq ?? afterSeq,
@@ -42,7 +46,7 @@ export function cloudSideChats(steer: Pick<CloudSteer, "host">, target: SteerTar
     },
     async send(chat: RelaySideChat, message: string) {
       const id = childId(chat);
-      await relaySend(await host(), id, message, true);
+      await keys.send(id, message, async (key) => relaySend(await host(), id, message, true, key));
     },
     async approve(chat: RelaySideChat, approval: RelayApproval) {
       const id = childId(chat);

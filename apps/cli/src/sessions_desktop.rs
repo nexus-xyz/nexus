@@ -8,8 +8,8 @@ use crate::Context;
 use crate::error::{CliError, Error, Result};
 
 use super::{
-    ACCESS_REFUSED, CALL_WAIT, CONNECT_WAIT, DESKTOP_UNAVAILABLE, NO_ACCESS, NO_ANSWER, NOT_RUNNING, NOT_RUNNING_HINT,
-    SESSION_NOT_FOUND, message_of, save_token, saved_token, session_not_found, socket,
+    ACCESS_REFUSED, CALL_WAIT, CONNECT_WAIT, NO_ACCESS, NO_ANSWER, SESSION_NOT_FOUND, client_name, in_session,
+    message_of, save_token, saved_token, session_not_found, socket,
 };
 
 /// One request line to the app and its one reply line.
@@ -20,6 +20,8 @@ pub fn exchange(path: &Path, request: &Value, wait: Duration) -> Result<Value> {
 #[cfg(unix)]
 fn exchange_with(path: &Path, request: &Value, wait: Duration, limited: bool, sent: impl FnOnce()) -> Result<Value> {
     use std::io::{BufRead, BufReader, ErrorKind, Write};
+
+    use super::{DESKTOP_UNAVAILABLE, NOT_RUNNING, NOT_RUNNING_HINT};
 
     let start = Instant::now();
     let socket_error = |error: std::io::Error| {
@@ -61,7 +63,8 @@ fn exchange_with(_: &Path, _: &Value, _: Duration, _: bool, _: impl FnOnce()) ->
     Err(CliError::new("Outside access needs Nexus for desktop on macOS or Linux.").into())
 }
 
-/// A connection to the app as one client: its socket, its name, and its token once granted.
+/// A connection to the app as one client: its socket, its name, and its token once granted. In a Nexus session the
+/// name is the session's own client ([`client_name`]), so a grant saved for the person is never used there.
 pub struct Desktop<'a> {
     ctx: &'a Context,
     path: PathBuf,
@@ -78,11 +81,16 @@ impl<'a> Desktop<'a> {
         Ok(Desktop {
             ctx,
             path,
-            client: client.to_string(),
+            client: client_name(client, in_session(ctx)),
             wait_limit: None,
             final_read: None,
             access_requested: Cell::new(false),
         })
+    }
+
+    /// The name this connection asks for access with.
+    pub fn client(&self) -> &str {
+        &self.client
     }
 
     /// Bound every request by the time left for the command.
@@ -171,6 +179,26 @@ impl<'a> Desktop<'a> {
     /// Sends one MCP message with the saved token, asking for access first when there is none, and once more when the
     /// app no longer knows the token (revoked).
     pub fn send(&self, message: &Value) -> Result<Value> {
+        let from_session = in_session(self.ctx);
+        if from_session && message["method"] == "tools/call" {
+            let name = message["params"]["name"].as_str();
+            let scoped_send = name == Some("send_message") && message["params"]["arguments"]["as_session"].is_object();
+            // A session may turn a schedule off, never on, and delete one an agent added (the app checks which).
+            let read = matches!(
+                name,
+                Some(
+                    "list_sessions"
+                        | "show_session"
+                        | "find_app_action"
+                        | "list_schedules"
+                        | "pause_schedule"
+                        | "delete_schedule"
+                )
+            );
+            if !read && !scoped_send {
+                return Err(CliError::new("This action needs a person outside the session.").into());
+            }
+        }
         let saved = saved_token(self.ctx, &self.client);
         let fresh = saved.is_none();
         let token = match saved {
@@ -191,6 +219,15 @@ impl<'a> Desktop<'a> {
 
     /// Calls tool `name`: its structured answer, or its error as the CLI's.
     pub fn call(&self, name: &str, arguments: Value) -> Result<Value> {
+        // The app asks the person to allow each start, stop, message as them, approval answer and schedule run.
+        let confirmed = match name {
+            "start_session" | "stop_session" | "answer_approval" | "run_schedule" => true,
+            "send_message" => !arguments["as_session"].is_object(),
+            _ => false,
+        };
+        if confirmed && !in_session(self.ctx) {
+            self.ctx.io.err("Allow it in Nexus for desktop: it asks you now.");
+        }
         let reply = self.send(&json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}
         }))?;

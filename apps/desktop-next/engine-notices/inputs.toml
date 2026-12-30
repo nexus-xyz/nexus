@@ -1,0 +1,24 @@
+# .github/workflows/desktop-next-engine.yml builds --locked --profile host
+# -p nexus-host --bin nexus-host with the default features on these systems.
+manifest = "crates/nexus-host/Cargo.toml"
+first_party_license = "MIT"
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
+
+# Files inside the crates that cover bundled code or data. Paths start at
+# each crate's root. Include these in addition to the top-level notices.
+[extra_files]
+regex-syntax = ["src/unicode_tables/LICENSE-UNICODE"]
+ring = [
+    "src/polyfill/once_cell/LICENSE-MIT",
+    "src/polyfill/once_cell/LICENSE-APACHE",
+    "third_party/fiat/LICENSE",
+]
+
+# rusqlite's bundled feature links this C code into the engine.
+[extra_notices]
+libsqlite3-sys = "SQLite (public domain): https://www.sqlite.org/copyright.html"

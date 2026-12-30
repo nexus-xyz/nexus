@@ -1,6 +1,6 @@
 # Debug builds only: sign in to a local test Gateway with a pre-issued API key, with no sign-in sheet.
-# Not in the default run (`maestro test apps/mobile/.maestro` does not read subfolders): it needs a Gateway. CI runs it
-# against fake-gateway.mjs, which answers the one call this sign-in makes. Locally, on an Android emulator:
+# Not in the default run (`maestro test apps/mobile/.maestro` does not read subfolders): it needs a Gateway. CI runs this
+# folder against fake-gateway.mjs (apps/mobile/scripts/e2e.sh). Locally, on an Android emulator:
 #   FAKE_GATEWAY_KEY=nxk_aaaaaaaaaa node apps/mobile/.maestro/test-gateway/fake-gateway.mjs 8787 &
 #   adb reverse tcp:8787 tcp:8787
 #   maestro test -e APP_ID=<application id> -e GATEWAY_URL=http://127.0.0.1:8787 -e API_KEY=nxk_aaaaaaaaaa \
@@ -12,21 +12,26 @@ env:
   EXPECT_NAME: Maestro Tester
 ---
 # action: app.launch-signed-out
-- launchApp:
-    clearState: true
+- runFlow: ../common/launch-fresh.yaml
 - extendedWaitUntil:
     visible: "Sign in to Nexus"
     timeout: 300000
 
 # action: auth.key-sign-in-wrong-key
 # A key the Gateway refuses: shows why, and signs nothing in. This also shows the app's call reached the Gateway.
-- openLink: nexus://dev/key-sign-in?gateway=${GATEWAY_URL}&key=nxk_bbbbbbbbbb
+- runFlow:
+    file: ../common/open-link.yaml
+    env:
+      LINK: nexus://dev/key-sign-in?gateway=${GATEWAY_URL}&key=nxk_bbbbbbbbbb
 - extendedWaitUntil:
     visible: "The test Gateway refused this API key, or did not answer."
     timeout: 60000
 
 # action: auth.key-sign-in
-- openLink: nexus://dev/key-sign-in?gateway=${GATEWAY_URL}&key=${API_KEY}
+- runFlow:
+    file: ../common/open-link.yaml
+    env:
+      LINK: nexus://dev/key-sign-in?gateway=${GATEWAY_URL}&key=${API_KEY}
 - extendedWaitUntil:
     notVisible: "Signing in to the test Gateway…"
     timeout: 60000
@@ -35,7 +40,10 @@ env:
 # action: settings.read-back-account
 # Read back: signed out, this link lands on sign-in (settings-needs-sign-in.yaml). Signed in, Settings shows the person
 # the Gateway named for the key.
-- openLink: nexus://settings
+- runFlow:
+    file: ../common/open-link.yaml
+    env:
+      LINK: nexus://settings
 - extendedWaitUntil:
     visible: "${EXPECT_NAME}.*"
     timeout: 30000

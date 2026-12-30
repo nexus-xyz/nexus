@@ -1,0 +1,22 @@
+# One session as an app holds it: its events, streaming text, open prompts and turns, built from the core protocol's
+# pushes (docs/protocol). Every app that shows a session uses the same rules; `fixtures/` holds them as JSON for other
+# languages. Portable: no I/O and no UI toolkit, so it builds for wasm32-unknown-unknown (web.yml's wasm32 lint).
+[package]
+name = "nexus-session-store"
+description = "One Nexus session's state, built from the core protocol's pushes."
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+
+[dependencies]
+nexus-protocol.workspace = true
+nexus-session-types.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+serde.workspace = true
+
+[lints]
+workspace = true

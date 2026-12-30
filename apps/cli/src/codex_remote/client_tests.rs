@@ -10,9 +10,9 @@ use super::*;
 
 const THREAD: &str = "019a-thread";
 
-struct Fake(WebSocketStream<DuplexStream>);
+struct Fake<S = DuplexStream>(WebSocketStream<S>);
 
-impl Fake {
+impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> Fake<S> {
     async fn next(&mut self) -> Value {
         loop {
             match tokio::time::timeout(Duration::from_secs(5), self.0.next()).await {
@@ -114,7 +114,7 @@ async fn the_phone_answers_an_approval_the_tui_also_sees() {
     );
     answered.await.expect("task").expect("answered");
     assert!(matches!(event(&mut read).await,
-        WbEvent::Notice { text } if text == "Your phone allowed Bash for this session."));
+        WbEvent::Notice { text, .. } if text == "Your phone allowed Bash for this session."));
     fake.send(json!({"method": "serverRequest/resolved", "params": {"threadId": THREAD, "requestId": 0}}))
         .await;
     assert!(matches!(event(&mut read).await,
@@ -161,6 +161,120 @@ async fn an_approval_the_tui_answered_first_reads_as_its_answer_and_refuses_the_
         WbEvent::ApprovalResolved { request_id, decision: Decision::Expired, .. } if request_id == "exec-3#2"));
 }
 
+fn question(id: u64, item: &str) -> Value {
+    json!({"method": "item/tool/requestUserInput", "id": id, "params": {"threadId": THREAD, "turnId": "turn_1",
+        "itemId": item, "questions": [
+            {"id": "target", "header": "Target", "question": "Where should it deploy?", "isOther": true,
+             "isSecret": false, "options": [{"label": "staging", "description": "The test servers"}]},
+            {"id": "notes", "header": "Notes", "question": "Anything else?", "isOther": true, "isSecret": false,
+             "options": null}]}})
+}
+
+fn answer(request_id: &str, decision: Decision, answers: Option<Value>) -> Action {
+    Action::Approve {
+        request_id: request_id.into(),
+        decision,
+        message: None,
+        answers: answers.map(|answers| answers.as_object().expect("an object").clone()),
+    }
+}
+
+#[tokio::test]
+async fn the_phone_answers_codex_questions_by_their_ids() {
+    let (client, mut fake, mut read) = connected().await;
+    fake.send(json!({"method": "turn/started", "params": {"threadId": THREAD, "turn": {"id": "turn_1"}}}))
+        .await;
+    fake.send(question(3, "ask-1")).await;
+    let WbEvent::Approval {
+        request_id,
+        tool,
+        input,
+        suggestions,
+        ..
+    } = event(&mut read).await
+    else {
+        panic!("a question");
+    };
+    assert_eq!(request_id, "ask-1#3");
+    assert_eq!(tool, "AskUserQuestion");
+    assert_eq!(input["questions"][0]["id"], "target");
+    assert_eq!(input["questions"][0]["options"][0]["label"], "staging");
+    assert!(suggestions.is_empty());
+
+    // Allowed with no answer: refused, and the question stays open.
+    let empty = perform(&client, answer(&request_id, Decision::Allow, None));
+    assert!(empty.await.expect("task").is_err());
+
+    // The phone sends a list for each id; one string also reads as a list.
+    let answers = json!({"target": ["staging"], "notes": "ship it"});
+    let answered = perform(&client, answer(&request_id, Decision::Allow, Some(answers)));
+    assert_eq!(
+        fake.next().await,
+        json!({"id": 3, "result": {"answers": {"target": {"answers": ["staging"]}, "notes": {"answers": ["ship it"]}}}})
+    );
+    answered.await.expect("task").expect("answered");
+    assert!(matches!(event(&mut read).await,
+        WbEvent::Notice { text, .. } if text == "Your phone answered the question."));
+    fake.send(json!({"method": "serverRequest/resolved", "params": {"threadId": THREAD, "requestId": 3}}))
+        .await;
+    assert!(matches!(event(&mut read).await,
+        WbEvent::ApprovalResolved { request_id, decision: Decision::Allow, .. } if request_id == "ask-1#3"));
+
+    // Declined: Codex gets no answers.
+    fake.send(question(4, "ask-2")).await;
+    assert!(matches!(event(&mut read).await, WbEvent::Approval { .. }));
+    let declined = perform(&client, answer("ask-2#4", Decision::Deny, None));
+    assert_eq!(fake.next().await, json!({"id": 4, "result": {"answers": {}}}));
+    declined.await.expect("task").expect("declined");
+    assert!(matches!(event(&mut read).await,
+        WbEvent::Notice { text, .. } if text == "Your phone declined the question."));
+}
+
+#[tokio::test]
+async fn a_question_the_tui_answered_reads_as_answered() {
+    let (client, mut fake, mut read) = connected().await;
+    fake.send(json!({"method": "turn/started", "params": {"threadId": THREAD, "turn": {"id": "turn_1"}}}))
+        .await;
+    fake.send(question(5, "ask-3")).await;
+    assert!(matches!(event(&mut read).await, WbEvent::Approval { .. }));
+    fake.send(json!({"method": "serverRequest/resolved", "params": {"threadId": THREAD, "requestId": 5}}))
+        .await;
+    assert!(matches!(event(&mut read).await,
+        WbEvent::ApprovalResolved { request_id, decision: Decision::Allow, .. } if request_id == "ask-3#5"));
+    let late = perform(
+        &client,
+        answer("ask-3#5", Decision::Allow, Some(json!({"target": ["staging"]}))),
+    );
+    assert!(
+        late.await.expect("task").is_err(),
+        "an answered question takes no second answer"
+    );
+}
+
+#[tokio::test]
+async fn a_model_change_rides_on_the_next_turn_the_phone_starts() {
+    let (client, mut fake, mut read) = connected().await;
+    perform(
+        &client,
+        Action::Model {
+            model: "gpt-5.5".into(),
+        },
+    )
+    .await
+    .expect("task")
+    .expect("kept");
+    assert!(matches!(event(&mut read).await, WbEvent::Notice { text, .. } if text.contains("gpt-5.5")));
+    let sent = perform(&client, Action::Send { text: "fix it".into() });
+    let start = fake.answer("turn/start", json!({"turn": {"id": "turn_1"}})).await;
+    assert_eq!(start["params"]["model"], "gpt-5.5");
+    sent.await.expect("task").expect("sent");
+    // Codex keeps the model for the thread's later turns: the next turn names none.
+    let again = perform(&client, Action::Send { text: "more".into() });
+    let start = fake.answer("turn/start", json!({"turn": {"id": "turn_2"}})).await;
+    assert!(start["params"].get("model").is_none());
+    again.await.expect("task").expect("sent");
+}
+
 #[tokio::test]
 async fn a_message_starts_or_steers_a_turn_and_stop_interrupts_it() {
     let (client, mut fake, mut read) = connected().await;
@@ -169,7 +283,7 @@ async fn a_message_starts_or_steers_a_turn_and_stop_interrupts_it() {
     assert_eq!(start["params"]["threadId"], THREAD);
     assert_eq!(start["params"]["input"][0]["text"], "fix it");
     sent.await.expect("task").expect("sent");
-    assert!(matches!(event(&mut read).await, WbEvent::Notice { text } if text == "Your phone sent a message."));
+    assert!(matches!(event(&mut read).await, WbEvent::Notice { text, .. } if text == "Your phone sent a message."));
 
     fake.send(json!({"method": "turn/started", "params": {"threadId": THREAD, "turn": {"id": "turn_1"}}}))
         .await;
@@ -206,4 +320,58 @@ async fn a_message_starts_or_steers_a_turn_and_stop_interrupts_it() {
     drop(fake);
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(!client.ready(), "a closed app-server takes no command");
+}
+
+/// A loopback app-server, as `--ws-auth capability-token` runs it: it refuses a client whose bearer token is not
+/// `token` with 401.
+// tungstenite's handshake callback returns its own `ErrorResponse`, which is large.
+#[allow(clippy::result_large_err)]
+async fn loopback(token: &'static str) -> (String, tokio::task::JoinHandle<Option<Fake<tokio::net::TcpStream>>>) {
+    use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+    use tokio_tungstenite::tungstenite::http::StatusCode;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let url = format!("ws://{}", listener.local_addr().expect("address"));
+    let served = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let check = |request: &Request, response: Response| {
+            let bearer = request
+                .headers()
+                .get("authorization")
+                .and_then(|value| value.to_str().ok());
+            if bearer == Some(&format!("Bearer {token}")) {
+                return Ok(response);
+            }
+            let mut refused = ErrorResponse::new(None);
+            *refused.status_mut() = StatusCode::UNAUTHORIZED;
+            Err(refused)
+        };
+        let ws = tokio_tungstenite::accept_hdr_async(stream, check).await.ok()?;
+        let mut fake = Fake(ws);
+        fake.answer("initialize", json!({"userAgent": "fake"})).await;
+        Some(fake)
+    });
+    (url, served)
+}
+
+#[tokio::test]
+async fn on_a_loopback_port_the_client_joins_with_the_run_s_token_only() {
+    let (events, _read) = mpsc::unbounded_channel();
+    let (url, served) = loopback("the-run-s-token").await;
+    let wrong = Endpoint::Loopback {
+        url,
+        token: "another".into(),
+    };
+    let refused = Client::connect(&wrong, events.clone()).await.err();
+    assert_eq!(refused.as_deref(), Some(REFUSED));
+    assert!(served.await.expect("task").is_none());
+
+    let (url, served) = loopback("the-run-s-token").await;
+    let right = Endpoint::Loopback {
+        url,
+        token: "the-run-s-token".into(),
+    };
+    let client = tokio::spawn(async move { Client::connect(&right, events).await });
+    let mut fake = served.await.expect("task").expect("accepted");
+    assert_eq!(fake.next().await, json!({"method": "initialized"}));
+    client.await.expect("task").expect("initialized");
 }

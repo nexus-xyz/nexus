@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::event::{ThreadStatus, TurnStatus, WbEvent};
 use crate::store::ThreadRecord;
-use crate::{Emit, StopReason, Workbench, now_ms, process, short_id};
+use crate::{Emit, StopReason, Workbench, next_login_line, now_ms, process, short_id};
 
 /// Why a linked session's message or a result did not reach a halted session, or a halted linked session did not
 /// start: what `start` answers, and what a parent's tool call then reports. The person stopped or interrupted it.
@@ -24,9 +24,13 @@ pub(crate) fn refusal(halt: Halt) -> &'static str {
     }
 }
 
-/// Whether `start`'s error is a halt's refusal.
+/// Whether `start`'s error is a halt's refusal, a dormant session's (archived or settled, `snooze.rs`), or that of one
+/// that waits for its plan.
 pub(crate) fn is_refusal(error: &str) -> bool {
-    error == HALTED_BY_PERSON || error == HALTED_ABOVE
+    error == HALTED_BY_PERSON
+        || error == HALTED_ABOVE
+        || error == crate::past_plan::WAITS
+        || crate::snooze::is_dormant_refusal(error)
 }
 
 /// `start_session`'s refusal under a halt above the parent.
@@ -115,6 +119,22 @@ impl Workbench {
         }
     }
 
+    /// Halts the session and every session above it, whose turns wait for its result ([`crate::signed_out`]).
+    pub(crate) fn halt_up(&self, thread_id: &str) -> crate::Result<()> {
+        let _admissions = self.trees();
+        let mut seen = HashSet::new();
+        let mut next = Some(thread_id.to_string());
+        while let Some(id) = next.take().filter(|id| seen.insert(id.clone())) {
+            if let Some(record) = self.reader().thread(&id)? {
+                if Halt::of(&record) != Some(Halt::Fault) {
+                    self.put_halt(&record, Some(Halt::Person))?;
+                }
+                next = record.summary.parent_thread_id;
+            }
+        }
+        Ok(())
+    }
+
     /// The cascade: with `halt`, the session is halted with it, and every session below it with
     /// no halt of its own as [`Halt::Parent`]; then each running one stops, the deepest first, and each still starting
     /// ends as stopped at once. It walks the rows, so it reaches sessions that are starting or not running, and it runs
@@ -186,6 +206,7 @@ impl Workbench {
     /// Stops the session's agent, or ends it as stopped while its worktree is still being made: its setup script stops,
     /// and its setup task finds it ended and sends nothing (U3). With no row, only its agent.
     fn stop_one(&self, id: &str, record: Option<&ThreadRecord>) {
+        next_login_line::hold(self, id);
         if let Some(live) = self.live(id) {
             self.stop_live(&live, StopReason::Stop, None);
             return;
@@ -283,11 +304,15 @@ impl Workbench {
     }
 
     /// `begin_turn`'s check for a linked session's message or a result to a running agent, under its run's state lock
-    /// (where Interrupt writes its halt): why the halted session takes no such message. A halt that can't be read
-    /// counts as the person's.
+    /// (where Interrupt writes its halt): why the halted or dormant session takes no such message. Nexus's own notices
+    /// count too: a dormant session hears no watched command's exit. A halt that can't be read counts as the person's.
     pub(crate) fn message_refusal(&self, thread_id: &str) -> Option<&'static str> {
         match self.reader().thread(thread_id) {
-            Ok(record) => record.as_ref().and_then(Halt::of).map(refusal),
+            Ok(record) => record.as_ref().and_then(|record| {
+                crate::snooze::dormant_refusal(&record.summary)
+                    .or_else(|| Halt::of(record).map(refusal))
+                    .or_else(|| crate::past_plan::holds(self, &record.summary).then_some(crate::past_plan::WAITS))
+            }),
             Err(_) => Some(refusal(Halt::Fault)),
         }
     }
@@ -301,6 +326,18 @@ impl Workbench {
             eprintln!("nexus-workbench: {thread_id}: {failed}");
         }
         error
+    }
+
+    /// An input Gateway sends to its session `thread_id` meets the session's halt: the halt goes, since that input is
+    /// cancelled in its place (`bot_turns`). Under the run's state lock, where Interrupt writes its halt. Returns
+    /// whether there was one.
+    pub(crate) fn take_halt(&self, thread_id: &str) -> crate::Result<bool> {
+        let live = self.live(thread_id);
+        let _state = live.as_ref().map(|live| live.state());
+        match self.reader().thread(thread_id)? {
+            Some(record) if record.halt.is_some() => self.put_halt(&record, None).map(|()| true),
+            _ => Ok(false),
+        }
     }
 
     /// The turn of the person's own message begins, under its run's state lock: the session's halt goes, so an

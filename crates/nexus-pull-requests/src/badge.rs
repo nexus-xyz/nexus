@@ -1,4 +1,4 @@
-//! A session's pull request in its sidebar row, in one word: where it stands. Nexus GPUI's sidebar draws it.
+//! A session's pull request in its sidebar row, in one word: where it stands. The desktop app's sidebar draws it.
 //! Failed checks and conflicts are not here: they set the watch's "Needs you".
 
 use crate::pull_request::PullRequestStatus;
@@ -87,6 +87,7 @@ mod tests {
         Review {
             id: "1".into(),
             author: "alice".into(),
+            writer: true,
             state: state.into(),
             body: String::new(),
             submitted_at: None,

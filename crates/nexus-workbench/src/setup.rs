@@ -12,16 +12,19 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use futures::FutureExt as _;
+use futures::future::BoxFuture;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, OwnedMutexGuard, mpsc};
 
 use crate::default_setup::LocalSetup;
 use crate::event::{Image, SetupStatus, ThreadSummary, WbEvent};
 use crate::process::{self, Shell, Spawn};
-use crate::{AdmittedExecution, Result, Workbench};
+use crate::{AdmittedExecution, Result, SendContext, Workbench};
 
-/// A setup that runs longer than this is stopped (a first `npm ci` in a big repository takes minutes, not ten).
-pub const TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// A setup that prints nothing for this long is stopped as hung. One that keeps printing runs as long as it needs: a
+/// first `npm ci` or a cold build in a big repository can take far longer than ten minutes.
+pub const SILENCE: Duration = Duration::from_secs(10 * 60);
 /// How often what the script printed is written to the log while it runs.
 const FLUSH_EVERY: Duration = Duration::from_secs(1);
 /// The output kept in the log: its first `KEEP` bytes, then only its last `TAIL` (where a failure says why).
@@ -48,6 +51,26 @@ pub struct Outcome {
 pub async fn run(
     spawn: &Spawn,
     timeout: Duration,
+    stop: impl Future<Output = ()>,
+    flush: impl FnMut(String),
+) -> Outcome {
+    run_limited(spawn, timeout, false, stop, flush).await
+}
+
+/// [`run`], but `silence` counts from its last output: a script that keeps printing is never stopped for its time.
+pub async fn run_until_silent(
+    spawn: &Spawn,
+    silence: Duration,
+    stop: impl Future<Output = ()>,
+    flush: impl FnMut(String),
+) -> Outcome {
+    run_limited(spawn, silence, true, stop, flush).await
+}
+
+async fn run_limited(
+    spawn: &Spawn,
+    timeout: Duration,
+    from_last_output: bool,
     stop: impl Future<Output = ()>,
     mut flush: impl FnMut(String),
 ) -> Outcome {
@@ -80,7 +103,12 @@ pub async fn run(
     let mut cut: Option<SetupStatus> = None;
     let exit = loop {
         tokio::select! {
-            Some(chunk) = rx.recv() => output.push(&chunk),
+            Some(chunk) = rx.recv() => {
+                output.push(&chunk);
+                if from_last_output {
+                    deadline.as_mut().reset(tokio::time::Instant::now() + timeout);
+                }
+            }
             _ = tick.tick() => {
                 let ready = output.take();
                 if !ready.is_empty() {
@@ -130,7 +158,7 @@ const PIECE: usize = 8 * 1024;
 /// Sends what `pipe` prints, line by line (a line longer than [`PIECE`] in pieces), until it closes. Both streams
 /// share one channel, so a line over [`PIECE`] on one can have the other's output between its pieces in the log.
 fn pump(pipe: impl AsyncRead + Unpin + Send + 'static, tx: mpsc::UnboundedSender<String>) {
-    tokio::spawn(pieces(pipe, PIECE, move |piece| tx.send(piece).is_ok()));
+    nexus_task::spawn(pieces(pipe, PIECE, move |piece| tx.send(piece).is_ok()));
 }
 
 /// Reads `pipe` to its end, giving `send` each line, or each `max` bytes of a longer one (cut between characters).
@@ -256,14 +284,19 @@ pub(crate) fn shell_in(script: &str, cwd: &Path, extra: &[(String, String)], log
     // Nobody can answer a prompt or read colour codes here.
     env.insert("NO_COLOR".into(), "1".into());
     env.insert("FORCE_COLOR".into(), "0".into());
-    let (program, flag) = if cfg!(windows) {
-        ("cmd", "/C")
+    // cmd takes its command line as written ([`process::spawn`] passes it so): `/S /C "script"` runs the script with
+    // its own quotes, and `/D` skips the AutoRun commands in the registry.
+    let (program, args) = if cfg!(windows) {
+        (
+            "cmd",
+            vec!["/D".into(), "/S".into(), "/C".into(), format!("\"{script}\"")],
+        )
     } else {
-        ("/bin/sh", "-c")
+        ("/bin/sh", vec!["-c".into(), script.into()])
     };
     Spawn {
         program: PathBuf::from(program),
-        args: vec![flag.into(), script.into()],
+        args,
         env,
         cwd: cwd.to_path_buf(),
     }
@@ -282,6 +315,27 @@ static RUNNING: LazyLock<Mutex<HashMap<String, Running>>> = LazyLock::new(Defaul
 
 fn running() -> std::sync::MutexGuard<'static, HashMap<String, Running>> {
     RUNNING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// A message's place in the line for session `thread_id`'s setup script. The message is in the line from here on, also
+/// when nothing polls this yet: the messages sent after it cannot overtake it. None: no setup runs.
+pub(crate) fn place(thread_id: &str) -> BoxFuture<'static, Option<OwnedMutexGuard<()>>> {
+    let gate = running().get(thread_id).map(|running| running.gate.clone());
+    let mut place = async move { Some(gate?.lock_owned().await) }.boxed();
+    match (&mut place).now_or_never() {
+        Some(ended) => std::future::ready(ended).boxed(),
+        None => place,
+    }
+}
+
+/// A new session's first message, logged while its setup runs ([`Workbench::send_after_setup`]).
+pub(crate) struct First {
+    /// Its `User` row.
+    pub(crate) seq: i64,
+    /// Its [`place`], ahead of every message sent later.
+    pub(crate) place: BoxFuture<'static, Option<OwnedMutexGuard<()>>>,
+    /// The session's Stops before it ([`crate::next_login_line`]).
+    pub(crate) stops: u64,
 }
 
 /// The script a new worktree of a project runs: a plain local project's saved one. A Gateway project's own copy has no
@@ -367,12 +421,12 @@ impl Workbench {
             PathBuf::from(&worktree.path),
             crate::worktree_repo(Path::new(project), Path::new(&worktree.path)),
         );
-        tokio::spawn(async move {
+        nexus_task::spawn(async move {
             let _update_activity = update_activity;
-            let spawn = tokio::task::spawn_blocking(move || shell(&script, &worktree, &project, &login)).await;
+            let spawn = nexus_task::spawn_blocking(move || shell(&script, &worktree, &project, &login)).await;
             let outcome = match spawn {
                 Ok(spawn) => {
-                    run(&spawn, TIMEOUT, stop.notified(), |output| {
+                    run_until_silent(&spawn, SILENCE, stop.notified(), |output| {
                         let _ = wb.append(&thread_id, event(SetupStatus::Running, output, None, None));
                     })
                     .await
@@ -398,9 +452,8 @@ impl Workbench {
     /// Waits for the session's setup script, if one is running, and gives the place it held in line. The waiting
     /// messages take it one at a time in the order they came: the caller keeps the guard until its message reached
     /// the agent (`start` registered the run or queued the turn), so the next one cannot overtake it.
-    pub(crate) async fn wait_for_setup(&self, thread_id: &str) -> Option<tokio::sync::OwnedMutexGuard<()>> {
-        let gate = running().get(thread_id).map(|running| running.gate.clone())?;
-        Some(gate.lock_owned().await)
+    pub(crate) async fn wait_for_setup(&self, thread_id: &str) -> Option<OwnedMutexGuard<()>> {
+        place(thread_id).await
     }
 
     /// Stops the session's running setup script with its whole process group. It ends as
@@ -415,8 +468,32 @@ impl Workbench {
         true
     }
 
-    /// A new session's first message while its setup runs: sent from here, so making the session doesn't wait for the
-    /// setup. Sending fails into the session's log, where the person is by then.
+    /// Sends a new session's first message. `after_setup`: it is logged already, and waits for the setup.
+    pub(crate) async fn send_creation_message(
+        &self,
+        thread_id: &str,
+        text: &str,
+        images: Vec<Image>,
+        context: &str,
+        admitted_execution: Option<&AdmittedExecution>,
+        after_setup: Option<First>,
+    ) -> Result<()> {
+        let first = SendContext {
+            mentions: context,
+            creating: true,
+            typed_by_person: true,
+            admitted_execution,
+            stops: after_setup.as_ref().map(|first| first.stops),
+            after_setup,
+            ..SendContext::default()
+        };
+        nexus_task::boxed(|| self.send_with(thread_id, text, images, None, true, first)).await
+    }
+
+    /// A new session's first message while its setup runs. It is logged now, so it has its turn's id, a retry of the
+    /// start finds it, and a restart keeps it. It is sent from a task of its own, so making the session doesn't wait for
+    /// the setup. Nobody waits for that send: a refusal goes into the session's log, and the message is kept
+    /// ([`crate::kept_line`]). An agent that cannot start fails the message's turn, as in every session.
     pub(crate) fn send_after_setup(
         &self,
         thread_id: String,
@@ -424,25 +501,57 @@ impl Workbench {
         images: Vec<Image>,
         context: String,
         admitted: Option<AdmittedExecution>,
-    ) {
+    ) -> Result<()> {
+        let user = WbEvent::User {
+            text: text.trim_end().into(),
+            images: images.clone(),
+            from: None,
+            inbox_ids: vec![],
+        };
+        let stops = crate::next_login_line::stops(self, &thread_id);
+        let logged = self.log_person(&thread_id, None, user)?;
+        let seq = logged.ok_or("The first message was not logged.")?.seq;
+        let after_setup = Some(First {
+            seq,
+            place: place(&thread_id),
+            stops,
+        });
         let wb = self.clone();
         // The start's timing goes on in the spawned task: its line is written once the first message reached the agent.
         let timing = crate::start_timing::current();
-        let send = async move {
-            if let Err(text) = wb
-                .send_creation_message(&thread_id, &text, images, &context, admitted.as_ref())
-                .await
-            {
+        let direct = crate::app_actions::setup_rights::direct_input();
+        let send = nexus_task::boxed(|| async move {
+            let sent = nexus_task::boxed(|| {
+                wb.send_creation_message(&thread_id, &text, images, &context, admitted.as_ref(), after_setup)
+            })
+            .await;
+            if let Err(text) = sent {
                 crate::start_timing::failed();
-                let _ = wb.append(&thread_id, WbEvent::Error { text, detail: None });
-            }
-        };
-        tokio::spawn(async move {
-            match timing {
-                Some(timing) => timing.scope(send).await,
-                None => send.await,
+                if wb.reader().is_owed(&thread_id, seq).unwrap_or(true)
+                    && let Err(error) = wb.keep(&thread_id, &[seq])
+                {
+                    eprintln!("nexus-workbench: {thread_id}: {error}");
+                }
+                let _ = wb.append(
+                    &thread_id,
+                    WbEvent::Error {
+                        text,
+                        detail: None,
+                        code: None,
+                    },
+                );
             }
         });
+        nexus_task::spawn(async move {
+            let send = async {
+                match timing {
+                    Some(timing) => timing.scope(send).await,
+                    None => send.await,
+                }
+            };
+            crate::app_actions::setup_rights::with_input(direct, send).await;
+        });
+        Ok(())
     }
 }
 
@@ -462,35 +571,50 @@ mod tests {
         assert_eq!(worktree_script(None, true), None);
     }
 
+    /// The script in the shell the product runs: `/bin/sh` on Unix, `cmd` on Windows.
     fn sh(script: &str) -> Spawn {
         shell(script, &std::env::temp_dir(), &std::env::temp_dir(), &Shell::sh())
+    }
+
+    /// `unix` on Unix and `windows` on Windows. cmd has no loop that sleeps less than a second, so the Windows scripts
+    /// wait and loop in PowerShell.
+    fn script(unix: &str, windows: &str) -> Spawn {
+        sh(if cfg!(windows) { windows } else { unix })
+    }
+
+    /// Output with Unix line ends: cmd and PowerShell end each line with `\r\n`.
+    fn lf(text: &str) -> String {
+        text.replace("\r\n", "\n")
     }
 
     #[tokio::test]
     async fn streams_both_outputs_and_reports_the_exit() {
         let mut flushed = Vec::new();
         let outcome = run(
-            &sh("echo one; echo two >&2; exit 4"),
-            TIMEOUT,
+            &script("echo one; echo two >&2; exit 4", "echo one& (echo two)1>&2& exit 4"),
+            SILENCE,
             std::future::pending(),
             |out| flushed.push(out),
         )
         .await;
-        let all = flushed.concat() + &outcome.rest;
+        let all = lf(&(flushed.concat() + &outcome.rest));
         assert!(all.contains("one\n") && all.contains("two\n"), "{all:?}");
         assert_eq!((outcome.status, outcome.exit_code), (SetupStatus::Failed, Some(4)));
 
-        let outcome = run(&sh("true"), TIMEOUT, std::future::pending(), |_| {}).await;
+        let outcome = run(&script("true", "exit 0"), SILENCE, std::future::pending(), |_| {}).await;
         assert_eq!((outcome.status, outcome.exit_code), (SetupStatus::Done, Some(0)));
     }
 
     #[tokio::test]
     async fn a_process_left_printing_does_not_hold_the_end_back() {
         // The shell exits at once; its background child prints every 50 ms for 6 s.
-        let script = sh("(for i in $(seq 1 120); do echo tick; sleep 0.05; done) & exit 0");
+        let script = script(
+            "(for i in $(seq 1 120); do echo tick; sleep 0.05; done) & exit 0",
+            "start /b powershell -NoProfile -Command \"1..120 | % { 'tick'; Start-Sleep -Milliseconds 50 }\"& exit 0",
+        );
         // The login-shell lookup in `sh` stays outside the timer.
         let started = Instant::now();
-        let outcome = run(&script, TIMEOUT, std::future::pending(), |_| {}).await;
+        let outcome = run(&script, SILENCE, std::future::pending(), |_| {}).await;
         assert_eq!(outcome.status, SetupStatus::Done);
         assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
     }
@@ -513,7 +637,19 @@ mod tests {
 
         /// Shell that blocks until the gate is open.
         fn wait(&self) -> String {
-            format!("while [ ! -e '{}' ]; do sleep 0.02; done", self.0.display())
+            if cfg!(windows) {
+                format!("powershell -NoProfile -Command \"{}\"", self.powershell_wait())
+            } else {
+                format!("while [ ! -e '{}' ]; do sleep 0.02; done", self.0.display())
+            }
+        }
+
+        /// The PowerShell statement that blocks until the gate is open.
+        fn powershell_wait(&self) -> String {
+            format!(
+                "while (!(Test-Path '{}')) {{ Start-Sleep -Milliseconds 20 }}",
+                self.0.display()
+            )
         }
 
         fn open(&self) {
@@ -532,8 +668,12 @@ mod tests {
         let gate = Gate::new("hands-over");
         let mut flushed = Vec::new();
         // 'late' is only printed once 'early' has reached flush, so it must have been handed over while running.
+        let wait = gate.wait();
         let outcome = run(
-            &sh(&format!("echo early; {}; echo late", gate.wait())),
+            &script(
+                &format!("echo early; {wait}; echo late"),
+                &format!("echo early& {wait}& echo late"),
+            ),
             GATE_DEADLINE,
             std::future::pending(),
             |out| {
@@ -549,28 +689,37 @@ mod tests {
             SetupStatus::Done,
             "'early' was not handed over while the script ran"
         );
-        assert_eq!(flushed.first().map(String::as_str), Some("early\n"));
-        assert_eq!(flushed.concat() + &outcome.rest, "early\nlate\n");
+        assert_eq!(flushed.first().map(|out| lf(out)).as_deref(), Some("early\n"));
+        assert_eq!(lf(&(flushed.concat() + &outcome.rest)), "early\nlate\n");
     }
 
     #[tokio::test]
     async fn keeps_handing_output_over_after_the_first_tick() {
         // 'late' prints after the first tick and well before the exit, so a later tick hands it over, not the exit.
+        // On Windows, `ping -n 3` waits about 2 s and `ping -n 4` about 3 s.
         let mut flushed = Vec::new();
         let outcome = run(
-            &sh("echo early; sleep 1.5; echo late; sleep 2.5"),
-            TIMEOUT,
+            &script(
+                "echo early; sleep 1.5; echo late; sleep 2.5",
+                "echo early& ping -n 3 127.0.0.1 >nul& echo late& ping -n 4 127.0.0.1 >nul",
+            ),
+            SILENCE,
             std::future::pending(),
             |out| flushed.push(out),
         )
         .await;
-        assert_eq!(flushed.concat(), "early\nlate\n");
+        assert_eq!(lf(&flushed.concat()), "early\nlate\n");
         assert_eq!(outcome.rest, "");
+    }
+
+    /// Prints "begun", then waits 30 s.
+    fn begun_then_30_s() -> Spawn {
+        script("echo begun; sleep 30", "echo begun& ping -n 31 127.0.0.1 >nul")
     }
 
     #[tokio::test]
     async fn stops_a_script_that_runs_too_long() {
-        let script = sh("echo begun; sleep 30");
+        let script = begun_then_30_s();
         // The login-shell lookup in `sh` stays outside the timer.
         let started = Instant::now();
         let mut flushed = Vec::new();
@@ -584,17 +733,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_script_that_keeps_printing_runs_past_the_silence_limit() {
+        // A line each 0.1 s, for 3 s on Unix against a 1 s silence limit. On Windows, PowerShell can take more than a
+        // second to start, so it prints for 6 s against a 2 s limit.
+        let (script, silence) = if cfg!(windows) {
+            let script = "echo tick& powershell -NoProfile -Command \"1..60 | % { 'tick'; Start-Sleep -Milliseconds 100 }; 'finished'\"";
+            (sh(script), Duration::from_secs(2))
+        } else {
+            let script = "i=0; while [ $i -lt 30 ]; do echo tick; sleep 0.1; i=$((i+1)); done; echo finished";
+            (sh(script), Duration::from_secs(1))
+        };
+        let mut flushed = Vec::new();
+        let outcome = run_until_silent(&script, silence, std::future::pending(), |out| flushed.push(out)).await;
+        assert_eq!(outcome.status, SetupStatus::Done, "{flushed:?}");
+        assert!(outcome.duration > silence);
+        assert!(lf(&(flushed.concat() + &outcome.rest)).ends_with("finished\n"));
+    }
+
+    #[tokio::test]
+    async fn a_silent_script_is_stopped_after_the_silence_limit() {
+        let script = begun_then_30_s();
+        let started = Instant::now();
+        let outcome = run_until_silent(&script, Duration::from_millis(300), std::future::pending(), |_| {}).await;
+        assert_eq!(outcome.status, SetupStatus::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[tokio::test]
     async fn stop_ends_the_script_and_what_it_started() {
         let marker = std::env::temp_dir().join(format!("nexus-setup-stop-{}", std::process::id()));
         let _ = std::fs::remove_file(&marker);
-        let script = format!("echo begun; (sleep 1; touch '{}') & sleep 30", marker.display());
-        let script = sh(&script);
+        let script = script(
+            &format!("echo begun; (sleep 1; touch '{}') & sleep 30", marker.display()),
+            &format!(
+                "echo begun& start /b cmd /d /c \"ping -n 2 127.0.0.1 >nul& type nul >{}\"& ping -n 31 127.0.0.1 >nul",
+                marker.display()
+            ),
+        );
         // The login-shell lookup in `sh` stays outside the timer.
         let started = Instant::now();
         let mut flushed = Vec::new();
         let outcome = run(
             &script,
-            TIMEOUT,
+            SILENCE,
             tokio::time::sleep(Duration::from_millis(300)),
             |out| flushed.push(out),
         )
@@ -609,9 +790,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_missing_shell_fails_without_running() {
-        let mut spawn = sh("true");
+        let mut spawn = script("true", "exit 0");
         spawn.program = PathBuf::from("/nonexistent/shell");
-        let outcome = run(&spawn, TIMEOUT, std::future::pending(), |_| {}).await;
+        let outcome = run(&spawn, SILENCE, std::future::pending(), |_| {}).await;
         assert_eq!((outcome.status, outcome.exit_code), (SetupStatus::Failed, None));
         assert!(outcome.rest.contains("Could not start"));
     }
@@ -639,15 +820,26 @@ mod tests {
     #[tokio::test]
     async fn a_long_progress_bar_neither_hangs_nor_fills_the_log() {
         let outcome = run(
-            &sh("i=0; while [ $i -lt 20000 ]; do printf '\\r[%05d]' $i; i=$((i+1)); done; echo; echo done"),
-            TIMEOUT,
+            &script(
+                "i=0; while [ $i -lt 20000 ]; do printf '\\r[%05d]' $i; i=$((i+1)); done; echo; echo done",
+                &format!(
+                    "powershell -NoProfile -Command \"{}; [Console]::Out.WriteLine(); 'done'\"",
+                    bar(20000)
+                ),
+            ),
+            SILENCE,
             std::future::pending(),
             |_| {},
         )
         .await;
         assert_eq!(outcome.status, SetupStatus::Done);
         assert!(outcome.rest.contains("KiB of output left out"), "{}", outcome.rest);
-        assert!(outcome.rest.ends_with("done\n"), "{}", outcome.rest);
+        assert!(lf(&outcome.rest).ends_with("done\n"), "{}", outcome.rest);
+    }
+
+    /// The PowerShell statement that draws a bar `steps` times over itself with `\r`, with no newline.
+    fn bar(steps: u32) -> String {
+        format!("for ($i = 0; $i -lt {steps}; $i++) {{ [Console]::Out.Write(([char]13 + '[{{0:d5}}]') -f $i) }}")
     }
 
     /// The bar shows while the script still runs: a piece is flushed before the script ends, not only at its newline.
@@ -655,10 +847,17 @@ mod tests {
     async fn a_bar_with_no_newline_shows_before_the_script_ends() {
         let gate = Gate::new("bar");
         // The script ends only once a piece of the bar has reached flush.
-        let script = sh(&format!(
-            "i=0; while [ $i -lt 2000 ]; do printf '\\r[%05d]' $i; i=$((i+1)); done; {}; echo done",
-            gate.wait()
-        ));
+        let script = script(
+            &format!(
+                "i=0; while [ $i -lt 2000 ]; do printf '\\r[%05d]' $i; i=$((i+1)); done; {}; echo done",
+                gate.wait()
+            ),
+            &format!(
+                "powershell -NoProfile -Command \"{}; {}; 'done'\"",
+                bar(2000),
+                gate.powershell_wait()
+            ),
+        );
         let mut flushed = Vec::new();
         let outcome = run(&script, GATE_DEADLINE, std::future::pending(), |out| {
             if out.contains('[') {
@@ -678,7 +877,7 @@ mod tests {
             "{flushed:?}"
         );
         assert!(
-            (flushed.concat() + &outcome.rest).ends_with("done\n"),
+            lf(&(flushed.concat() + &outcome.rest)).ends_with("done\n"),
             "{flushed:?} {:?}",
             outcome.rest
         );

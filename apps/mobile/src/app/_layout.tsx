@@ -20,6 +20,7 @@ import { installDeviceTrust } from "@/device-trust";
 import { GUEST_ENABLED } from "@/guest";
 import { DiagramRenderer } from "@/markdown";
 import { ErrorBoundary as ReportingErrorBoundary, installReporting, useReporting } from "@/reporting";
+import { signInOptions } from "@/sign-in-status";
 import { restoreAppearance, useTheme } from "@/theme";
 
 void SplashScreen.preventAutoHideAsync();
@@ -32,6 +33,9 @@ LogBox.ignoreLogs(["[Reanimated] Dependencies should only be used on the web"]);
 // Expo's DOM components (expo 58) send their props as they mount, before the web view exists, and that call fails;
 // Expo sends them again once the page is ready. The diagram renderer (`DiagramRenderer`) logs it each time it mounts.
 LogBox.ignoreLogs(["Unable to find the 'DomWebView' view"]);
+// The end-to-end flows (apps/mobile/scripts/e2e.sh) run a debug build with Metro started with EXPO_PUBLIC_NEXUS_E2E=on.
+// There, a debug build's warning toast would cover the rows and the composer a flow taps. Release builds never show it.
+if (__DEV__ && process.env.EXPO_PUBLIC_NEXUS_E2E === "on") LogBox.ignoreAllLogs();
 restoreAppearance();
 installReporting();
 // The phone's trust checks remember revocations and verified devices across launches.
@@ -46,6 +50,7 @@ export function ErrorBoundary(props: ErrorBoundaryProps) {
 function Screens() {
   const { core } = useAuth();
   const theme = useTheme();
+  const dark = useColorScheme() === "dark";
   const revealed = useRef(false);
   useReporting(core);
   // The display cut is not in @expo-google-fonts: it is brand/v1.0's static file, copied with its license.
@@ -76,7 +81,7 @@ function Screens() {
         <Stack.Screen name="connect" />
       </Stack.Protected>
       <Stack.Protected guard={!core} redirectTo={connectionIntent() ? "/connect" : "/session/new"}>
-        <Stack.Screen name="sign-in" options={{ animation: "none" }} />
+        <Stack.Screen name="sign-in" options={signInOptions(Platform.OS, dark)} />
       </Stack.Protected>
       {/* Signed out, with guest mode built in: the guest Home, before sign-in. */}
       <Stack.Protected guard={!core && GUEST_ENABLED}>

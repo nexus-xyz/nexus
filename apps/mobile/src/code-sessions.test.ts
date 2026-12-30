@@ -2,7 +2,7 @@ import type { SyncedThread } from "@nexus/kit";
 import { PAIRING_TTL_MS } from "@nexus/kit/pairing";
 import { fixtureDevice, fixtureDeviceKey } from "@nexus/kit/synced-fixture";
 import { describe, expect, it } from "vitest";
-import { accessOf, costText, groupThreads, readerState, rowDetail, titleText, waitText } from "./code-sessions";
+import { accessOf, agentName, costText, groupThreads, readerState, rowDetail, titleOpening, titleText, waitText } from "./code-sessions";
 
 const thread = (overrides: Partial<SyncedThread> = {}): SyncedThread => ({
   threadId: "t1",
@@ -73,6 +73,12 @@ describe("a session's row", () => {
     expect(rowDetail(thread({ status: "error", agent: "codex", model: null, totals: { ...thread().totals, costUsd: "0" } }), undefined, name)).toBe("Failed · Codex");
   });
 
+  it("names every agent for people, and keeps an id it does not know", () => {
+    expect(["claude", "nexus", "antigravity", "opencode", "grok", "muse", "future-agent"].map(agentName))
+      .toEqual(["Claude Code", "Nexus", "Antigravity", "OpenCode", "Grok", "Muse Code", "future-agent"]);
+    expect(agentName(null)).toBeNull();
+  });
+
   it("writes money as the rest of the app does, and nothing for none", () => {
     expect(costText("1.5")).toBe("$1.50");
     expect(costText("0")).toBeNull();
@@ -98,5 +104,16 @@ describe("the list", () => {
     const created = "2026-11-05T10:00:00Z";
     expect(waitText(created, Date.parse(created), PAIRING_TTL_MS)).toBe("15 minutes left");
     expect(waitText(created, Date.parse(created) + 14.5 * 60_000, PAIRING_TTL_MS)).toBe("Under a minute left");
+  });
+});
+
+describe("titleOpening", () => {
+  it("holds a sealed thread back until its title answers, and a locked one while the session server may still list it", () => {
+    expect(titleOpening(thread({ keyVersion: 1, lastSeq: 4 }), undefined, false)).toBe(true);
+    expect(titleOpening(thread({ keyVersion: 1, lastSeq: 4 }), { state: "no-key" }, true)).toBe(true);
+    expect(titleOpening(thread({ keyVersion: 1, lastSeq: 4 }), { state: "no-key" }, false)).toBe(false);
+    expect(titleOpening(thread({ keyVersion: 1, lastSeq: 4 }), { state: "open", title: { title: "Fix", projectName: "p" } }, true)).toBe(false);
+    expect(titleOpening(thread({ keyVersion: null, lastSeq: 4 }), undefined, true)).toBe(false);
+    expect(titleOpening(thread({ keyVersion: 1, lastSeq: null }), undefined, true)).toBe(false);
   });
 });

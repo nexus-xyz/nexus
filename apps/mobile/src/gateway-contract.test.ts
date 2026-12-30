@@ -56,6 +56,9 @@ describe("the phone app's calls to Gateway against openapi.json", () => {
       "auth.tsx": ["fetch"],
       // `docs.tsx` reads Nexus UI's Markdown docs from its origin: a page of the site, not a Gateway operation.
       "app/(app)/(main)/docs.tsx": ["fetch"],
+      // `projects.tsx` lists the organization's projects (`GET /v1/projects`), behind the project memory switch: the
+      // core client has no method for that list yet.
+      "app/(app)/(main)/projects.tsx": ["path"],
       // Check the storage URL from the Kit before opening a file in the browser.
       "cloud-session-file-section.tsx": ["fetch"],
       // `dictation.tsx` opens the speech-to-text socket whose address the Gateway's `VoiceToken` gives: not a Gateway operation.
@@ -63,6 +66,8 @@ describe("the phone app's calls to Gateway against openapi.json", () => {
       // `cloud-socket.ts` opens the cloud machine's stream at the address and with the headers the kit's
       // `cloudMachineConnect` builds: the platform's WebSocket, which the kit does not hold.
       "cloud-socket.ts": ["socket"],
+      // `core-socket.ts` opens the core protocol's socket at the address the kit's `coreConnect` gives.
+      "core-socket.ts": ["socket"],
       // `link-socket.ts` opens a device link: Gateway's relay leg at the address and with the headers the kit's
       // `computerLinkConnect` builds, or a computer's private address from its encrypted `hello`.
       "link-socket.ts": ["socket"],

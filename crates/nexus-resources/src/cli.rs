@@ -1,4 +1,4 @@
-//! `nexus-desktop-gpui resources`: the report on the command line.
+//! The resources report on the command line.
 //!
 //! - no flags: one sample now, over one second;
 //! - `--watch[=SECONDS]`: a new sample every few seconds (5 by default) until Ctrl+C;

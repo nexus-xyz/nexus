@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 
 use super::{
     AccountFolders, AppTools, Harness, Instructions, LinkedPolicy, McpDelivery, McpStatus, ModeSettings, PlanDepth,
-    PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, TaskControlHints, effort_under,
+    PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, effort_under,
 };
-use crate::acp::{AppDiscovery, AppHttp, Driver, ModeMapping, Profile, SessionOpen, ThinkingLevels};
+use crate::acp::{AppDiscovery, AppHttp, Driver, ModeMapping, Profile, ProfileKind, SessionOpen, ThinkingLevels};
 use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
 use crate::mcp_servers::{McpServer, Values, session_servers};
@@ -36,15 +36,18 @@ pub(crate) fn stdio_args() -> Vec<String> {
 }
 
 static APP_HTTP: AppHttp = AppHttp {
-    prepare: |_, spawn| {
+    #[cfg(not(feature = "grok"))]
+    prepare: None,
+    #[cfg(feature = "grok")]
+    prepare: Some(|_, spawn| {
         Box::pin(async {
             let mut probe = super::acp_http::probe_spawn(spawn);
             nexus_local_agents::grok::subscription_env(&mut probe.env);
-            super::acp_http::check_http(&probe)
-                .await
+            super::acp_http::check_http(crate::event::SessionAgent::Grok, &probe)
+                .await?
                 .ok_or_else(|| crate::acp::app_http_unchecked("Grok"))
         })
-    },
+    }),
     tool_access: |_| crate::orchestra::AppToolAccess::Full,
     shell: "run_terminal_command",
     shell_aliases: &["run_terminal_cmd"],
@@ -69,29 +72,31 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     name: Cow::Borrowed("Grok"),
     sign_in: None,
     subscription_auth: Some(AUTH),
-    #[cfg(feature = "grok")]
-    plan_usage: Some(crate::plans::grok::from_acp),
     sign_in_help: Cow::Borrowed("Run `grok login` in a terminal"),
     gateway_provider: None,
     app_http: Some(&APP_HTTP),
-    meta: |mode, open, servers, memory| {
-        let tools = servers.session_tools;
-        let mut meta = json!({"yoloMode": false});
-        // Grok 1.0.100 keeps the session/new rules in its system prompt and reuses them on session/load.
-        if let SessionOpen::New = open {
-            let mut text = crate::driver::session_tool_instructions_for(super::ToolNames::ServerQualified, tools);
-            if tools.is_some_and(|tools| tools.terminal) {
-                use std::fmt::Write;
-                let server = crate::orchestra::SERVER;
-                let _ = write!(text, "\n\nPrefer `{server}__terminal_run` for terminal commands.");
+    kind: ProfileKind::BuiltIn {
+        #[cfg(feature = "grok")]
+        plan_usage: Some(crate::plans::grok::from_acp),
+        meta: |mode, open, servers, memory| {
+            let tools = servers.session_tools;
+            let mut meta = json!({"yoloMode": false});
+            // Grok 1.0.100 keeps the session/new rules in its system prompt and reuses them on session/load.
+            if let SessionOpen::New = open {
+                let mut text = crate::driver::session_tool_instructions_for(super::ToolNames::ServerQualified, tools);
+                if tools.is_some_and(|tools| tools.terminal) {
+                    use std::fmt::Write;
+                    let server = crate::orchestra::SERVER;
+                    let _ = write!(text, "\n\nPrefer `{server}__terminal_run` for terminal commands.");
+                }
+                crate::startup_memory::append(&mut text, memory);
+                meta["rules"] = json!(mcp::instructions(text));
             }
-            crate::startup_memory::append(&mut text, memory);
-            meta["rules"] = json!(mcp::instructions(text));
-        }
-        if let Some((key, enabled)) = auto_setting(mode) {
-            meta[key] = json!(enabled);
-        }
-        meta
+            if let Some((key, enabled)) = auto_setting(mode) {
+                meta[key] = json!(enabled);
+            }
+            meta
+        },
     },
     modes: Some(ModeMapping {
         native: mode_id,
@@ -109,20 +114,28 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
             })
         },
         confirm_opening: true,
+        listed_only: false,
         accepts_unreported_opening: true,
     }),
     auto: None,
+    mode_option: None,
+    usage: crate::acp::UsageCounts::PER_TURN,
+    context_from_usage_update: false,
     reports_auto_offered: false,
     levels: Some(ThinkingLevels {
+        listed_only: false,
         option: "reasoning_effort",
+        observed: None,
         value: nexus_local_agents::grok::reasoning_effort,
         unsupported: Cow::Borrowed("Grok thinks at low, medium, high or extra high, as its model lists them."),
     }),
     tool_presentation: None,
     mcp_tool_name: Some(mcp::tool_name),
+    permission_presentation: None,
     mcp_tool_output: Some(|raw, _| mcp::tool_output(raw)),
     tool_session_failure: Some(session_failure::notice),
     wait_for_tool_kind: true,
+    lists_every_change: false,
     mcp_result_wrapper: None,
     own_turn_quiet: Duration::from_secs(30),
 };
@@ -150,6 +163,10 @@ impl Harness for Grok {
         stdio_args()
     }
 
+    fn titler(&self) -> crate::titler::Titler {
+        crate::titler::Titler::OwnAnswer
+    }
+
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
         Box::new(Driver::new(start, ACP_PROFILE))
     }
@@ -158,32 +175,30 @@ impl Harness for Grok {
         None
     }
 
-    fn live_capabilities(&self, version: Option<&str>, _commands: Option<&[String]>) -> AgentCapabilities {
+    fn live_capabilities(&self, version: Option<&str>, commands: Option<&[String]>) -> AgentCapabilities {
         AgentCapabilities {
             version: version.map(String::from),
+            commands: commands.map(<[_]>::to_vec),
             ..AgentCapabilities::default()
         }
     }
 
     fn session_features(&self) -> SessionFeatures {
         SessionFeatures {
-            native_commands: None,
+            native_commands: Some(super::NativeCommands { compact: None }),
             compact_instructions_refusal: Some("Grok does not offer compaction in Nexus."),
             live_rename: false,
             reads_account: false,
-            discovers_skills: false,
+            skill_probe: None,
+            uses_desktop_launch_setup: true,
+            offers_workspace_choice: true,
+            uses_simple_approvals: false,
             effort_selection: true,
+            persistent_effort: false,
             cursor_starts_turn: false,
             local_only: true,
             deny_reason_as_message: true,
             steers_mid_turn: ACP_PROFILE.steering.supports_steering(),
-        }
-    }
-
-    fn task_control_hints(&self) -> TaskControlHints {
-        TaskControlHints {
-            update_to_stop: "Grok does not offer task stop in Nexus.",
-            cannot_background: "Grok does not offer background controls in Nexus.",
         }
     }
 
@@ -200,7 +215,7 @@ impl Harness for Grok {
     fn child_effort(&self, effort: Option<Effort>, ceiling: Option<Effort>) -> Option<Effort> {
         match ceiling {
             Some(Effort::Disabled | Effort::Minimal) => effort_under(effort, Some(Effort::Low)),
-            Some(Effort::Max | Effort::Ultra) => effort,
+            Some(Effort::Max | Effort::Ultra | Effort::Persistent) => effort,
             ceiling => effort_under(effort, ceiling),
         }
     }
@@ -227,6 +242,14 @@ impl Harness for Grok {
         id.to_owned()
     }
 
+    fn reads_model_catalog(&self) -> bool {
+        true
+    }
+
+    fn uses_gateway_model_policy(&self) -> bool {
+        true
+    }
+
     fn answers_asks(&self) -> bool {
         false
     }
@@ -236,7 +259,7 @@ impl Harness for Grok {
     }
 
     fn syncs(&self) -> bool {
-        false
+        true
     }
 
     fn mode_settings(&self, mode: PermissionMode, run: &RunFacts) -> ModeSettings {
@@ -311,7 +334,14 @@ impl Harness for Grok {
     fn read_plan(&self, probe: PlanProbe, depth: PlanDepth) -> Option<PlanFuture> {
         #[cfg(feature = "grok")]
         match depth {
-            PlanDepth::Limits => Some(Box::pin(crate::plans::grok::read_live(probe))),
+            PlanDepth::Limits => Some(Box::pin(crate::plans::grok::read_live(
+                probe,
+                crate::plans::TierUpdate::Remember,
+            ))),
+            PlanDepth::Report => Some(Box::pin(crate::plans::grok::read_live(
+                probe,
+                crate::plans::TierUpdate::Skip,
+            ))),
             PlanDepth::CachedOnly => Some(Box::pin(crate::plans::grok::read(probe.env))),
             PlanDepth::TierOnly => None,
         }
@@ -322,8 +352,12 @@ impl Harness for Grok {
         }
     }
 
-    fn plan_tier(&self, _name: &str) -> Option<&'static str> {
-        None
+    fn plan_tier(&self, name: &str) -> Option<&'static str> {
+        Some(match name {
+            "free" => "free",
+            "supergrok" => "supergrok",
+            _ => "unknown",
+        })
     }
 
     fn observed_plan(&self, _observation: &Value) -> PlanSeen {
@@ -331,6 +365,10 @@ impl Harness for Grok {
     }
 
     fn allows_subscription_fork(&self) -> bool {
+        false
+    }
+
+    fn passes_only_named_env(&self) -> bool {
         false
     }
 
@@ -361,6 +399,10 @@ impl Harness for Grok {
 
     fn accounts(&self) -> Option<AccountFolders> {
         None
+    }
+
+    fn creates_account_dirs(&self) -> bool {
+        true
     }
 
     fn plan_payer(&self) -> Option<&'static str> {

@@ -4,12 +4,14 @@
 #![allow(dead_code)]
 
 pub mod cross;
+#[cfg(feature = "grok")]
+pub mod isolated;
 pub mod review;
 pub mod watch;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -17,6 +19,7 @@ use futures::future::BoxFuture;
 use nexus_workbench::event::{
     Effort, PermissionMode, Sender, SessionAgent, StoredEvent, ThreadSummary, TurnStatus, Usage, Via, WbEvent,
 };
+use nexus_workbench::plans::PlanUsage;
 use nexus_workbench::process::{self, Spawn};
 use nexus_workbench::store::Store;
 use nexus_workbench::{
@@ -36,10 +39,21 @@ pub struct TestHost {
     pub sync: Mutex<Option<Arc<dyn nexus_workbench::session_sync::Backend>>>,
     /// Gateway's routes for local children, as a fake gives them (`tests/local_children.rs`).
     pub local_children: Mutex<Option<Arc<dyn nexus_workbench::linked::local_child::LocalChildren>>>,
+    /// Gateway's session routes for cloud children, as a fake gives them (`tests/orchestra/session_place.rs`).
+    pub cloud: Mutex<Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>>>,
     pub launches: Mutex<Vec<LaunchRequest>>,
+    pub plan_reads: AtomicUsize,
+    pub plan_usage: Mutex<Vec<PlanUsage>>,
+    pub plan_read_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     pub refuse_next_launch: AtomicBool,
     pub launch_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    /// Each launch waits for the person's sign-in, which never comes.
+    pub nobody_signs_in: AtomicBool,
     pub choice_identity: Mutex<Option<String>>,
+    /// The host signs in people, as on their own computer (`tests/work_owner.rs`).
+    pub person: AtomicBool,
+    /// Gateway with the person's sign-in.
+    pub gateway: Mutex<Option<nexus_client::Client>>,
     pub memory: PathBuf,
     /// More switches for the stand-ins, set before a launch.
     pub extra: Mutex<HashMap<String, String>>,
@@ -51,9 +65,11 @@ pub struct TestHost {
     /// The summaries the workbench sent (`wb:thread`), in order.
     pub summaries: Mutex<Vec<ThreadSummary>>,
     pub turn_end_events: Mutex<Vec<StoredEvent>>,
+    pub events_changed: tokio::sync::Notify,
     pub process_ends: Mutex<Vec<ProcessEnd>>,
     /// The program Nexus's agent starts as, instead of `fake-nexus`: the real CLI (`tests/nexus_runtime.rs`).
     pub nexus: Mutex<Option<PathBuf>>,
+    pub nexus_state_home: Mutex<Option<PathBuf>>,
     #[cfg(feature = "opencode")]
     pub opencode_program: Mutex<Option<PathBuf>>,
     pub antigravity_program: Mutex<Option<PathBuf>>,
@@ -64,15 +80,53 @@ pub struct TestHost {
     pub session_mcp: Mutex<nexus_workbench::mcp_servers::SessionMcp>,
     /// What the host answers when the workbench brings the person's agent context before a launch.
     pub agent_context_notice: Mutex<Option<String>>,
+    /// What the host answers as an organization's project's instructions, and the (scope, project) of each ask.
+    pub cloud_instructions: Mutex<nexus_workbench::project_links::CloudInstructions>,
+    pub cloud_instructions_asks: Mutex<Vec<(String, String)>>,
     /// The agents the workbench brought agent context for, in order.
     pub agent_context_calls: Mutex<Vec<SessionAgent>>,
+    /// The host reads its agents' choices for a phone: none to offer, and no error (`tests/device_link/away.rs`).
+    pub computer_choices: AtomicBool,
     #[cfg(feature = "grok")]
     pub grok_billing: AtomicBool,
     #[cfg(feature = "grok")]
     pub grok_reports: Mutex<Vec<nexus_workbench::plan_book::PlanReport>>,
 }
 
+/// Give a simulated ACP install its own canonical path so it owns its capability cache entry.
+pub fn fake_acp_install(root: &Path) -> PathBuf {
+    let binary = Path::new(env!("CARGO_BIN_EXE_fake-agy"));
+    let fake = root.join(binary.file_name().expect("fixture executable name"));
+    if std::fs::hard_link(binary, &fake).is_err() {
+        // A separate copier keeps concurrent forks from inheriting a writable executable.
+        #[cfg(unix)]
+        assert!(
+            process::command("cp")
+                .arg(binary)
+                .arg(&fake)
+                .status()
+                .expect("copy fixture executable")
+                .success()
+        );
+        #[cfg(not(unix))]
+        std::fs::copy(binary, &fake).expect("copy fixture executable");
+    }
+    fake
+}
+
 impl Host for TestHost {
+    fn prepare_nexus_agent<'a>(
+        &'a self,
+        spawn: &'a mut nexus_workbench::process::Spawn,
+    ) -> BoxFuture<'a, Result<Option<nexus_workbench::agent_cli_config::desktop::ContextReset>, String>> {
+        let home = self.nexus_state_home.lock().expect("fixture home").clone();
+        Box::pin(async move {
+            let Some(home) = home else { return Ok(None) };
+            let data = home.join("desktop-data");
+            nexus_workbench::agent_cli_config::desktop::prepare_launch(spawn, home, data, false).await
+        })
+    }
+
     fn opencode_config_roots(&self, _env: &HashMap<String, String>) -> nexus_workbench::opencode_config::Roots {
         nexus_workbench::opencode_config::Roots {
             system: Some(self.memory.join("system-opencode")),
@@ -85,14 +139,41 @@ impl Host for TestHost {
         self.grok_billing.load(Ordering::SeqCst)
     }
 
+    fn computer_choices(
+        &self,
+        agents: Vec<SessionAgent>,
+        _claude_account: Option<PathBuf>,
+    ) -> BoxFuture<'static, Result<nexus_workbench::computer::settings::NativeChoices, String>> {
+        let answers = self.computer_choices.load(Ordering::SeqCst);
+        Box::pin(async move {
+            if !answers {
+                return Err("Execution settings are not available on this computer.".into());
+            }
+            Ok(nexus_workbench::computer::settings::NativeChoices {
+                agents: vec![],
+                logins: vec![],
+                installed: agents,
+            })
+        })
+    }
+
     fn session_sync(&self) -> Option<Arc<dyn nexus_workbench::session_sync::Backend>> {
         self.sync.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
     fn local_children(&self) -> Option<Arc<dyn nexus_workbench::linked::local_child::LocalChildren>> {
         self.local_children.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
+    fn signs_in_a_person(&self) -> bool {
+        self.person.load(Ordering::SeqCst)
+    }
+    fn bots_gateway(&self) -> Option<nexus_client::Client> {
+        self.gateway.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
     fn session_choice_identity(&self) -> Option<String> {
         self.choice_identity.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+    fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
+        self.cloud.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
     fn opencode_allow_mcp_reads(&self) -> bool {
         self.opencode_allow_mcp_reads.load(Ordering::SeqCst)
@@ -112,12 +193,27 @@ impl Host for TestHost {
             .clone();
         Box::pin(async move { notice })
     }
+    fn cloud_instructions(
+        &self,
+        scope: &str,
+        project: &str,
+    ) -> BoxFuture<'static, nexus_workbench::project_links::CloudInstructions> {
+        let mut asks = self.cloud_instructions_asks.lock().unwrap_or_else(|p| p.into_inner());
+        asks.push((scope.into(), project.into()));
+        let kept = self
+            .cloud_instructions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Box::pin(async move { kept })
+    }
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch, String>> {
         let n = {
             let mut launches = self.launches.lock().unwrap_or_else(|p| p.into_inner());
             launches.push(request.clone());
             launches.len()
         };
+        let nobody_signs_in = self.nobody_signs_in.load(Ordering::SeqCst);
         let refused = self.refuse_next_launch.swap(false, Ordering::SeqCst);
         let gate = self.launch_gate.lock().expect("launch gate").clone();
         let memory = self.memory.to_string_lossy().into_owned();
@@ -137,12 +233,22 @@ impl Host for TestHost {
                 env!("CARGO_BIN_EXE_fake-codex"),
                 [("FAKE_CODEX_DIR".to_string(), memory)],
             ),
+            SessionAgent::Acp => return Box::pin(async { Err("custom ACP protocol is unavailable".into()) }),
             SessionAgent::Nexus => (
                 env!("CARGO_BIN_EXE_fake-nexus"),
                 [("FAKE_NEXUS_DIR".to_string(), memory)],
             ),
             #[cfg(feature = "grok")]
             SessionAgent::Grok => (env!("CARGO_BIN_EXE_fake-agy"), [("FAKE_GROK_DIR".to_string(), memory)]),
+            #[cfg(feature = "copilot")]
+            SessionAgent::Copilot => (
+                env!("CARGO_BIN_EXE_fake-agy"),
+                [("FAKE_COPILOT_DIR".to_string(), memory)],
+            ),
+            #[cfg(feature = "vibe")]
+            SessionAgent::Vibe => return Box::pin(async { Err("agent has no test process".into()) }),
+            #[cfg(feature = "muse")]
+            SessionAgent::Muse => return Box::pin(async { Err("agent has no test process".into()) }),
             SessionAgent::Antigravity => (env!("CARGO_BIN_EXE_fake-agy"), [("FAKE_AGY_DIR".to_string(), memory)]),
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => (env!("CARGO_BIN_EXE_fake-agy"), [("FAKE_AGY_DIR".to_string(), memory)]),
@@ -175,6 +281,13 @@ impl Host for TestHost {
             if let Some(gate) = gate {
                 gate.acquire().await.expect("launch gate").forget();
             }
+            if nobody_signs_in {
+                let never = std::future::pending::<()>();
+                let limit = std::time::Duration::from_secs(900);
+                nexus_workbench::sign_in_wait::until_signed_in(request.agent, limit, never)
+                    .await
+                    .ok_or("Fixture was not signed in.")?;
+            }
             if refused {
                 return Err("Fixture refused the launch.".into());
             }
@@ -184,14 +297,31 @@ impl Host for TestHost {
                 spawn: Spawn {
                     program,
                     args: request.args,
-                    env: env.into_iter().chain(extra).collect::<HashMap<_, _>>(),
+                    env: env
+                        .into_iter()
+                        .chain(windows_base())
+                        .chain(extra)
+                        .collect::<HashMap<_, _>>(),
                     cwd: request.cwd,
                 },
                 nexus_session: Some(format!("ns_{n}")),
+                subscription_usage: None,
                 local_run: None,
                 local_provider: None,
                 model: None,
             })
+        })
+    }
+
+    fn plans(&self) -> BoxFuture<'static, Vec<PlanUsage>> {
+        self.plan_reads.fetch_add(1, Ordering::SeqCst);
+        let plans = self.plan_usage.lock().expect("fixture plan usage").clone();
+        let gate = self.plan_read_gate.lock().expect("fixture plan gate").clone();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.acquire().await.expect("plan read gate").forget();
+            }
+            plans
         })
     }
 
@@ -225,6 +355,7 @@ impl Host for TestHost {
     }
 
     fn emit(&self, emit: Emit) {
+        let events_changed = matches!(&emit, Emit::Event(_) | Emit::Thread(_));
         match emit {
             #[cfg(feature = "grok")]
             Emit::Plan(report) if report.agent == SessionAgent::Grok => {
@@ -242,6 +373,9 @@ impl Host for TestHost {
             }
             _ => {}
         }
+        if events_changed {
+            self.events_changed.notify_waiters();
+        }
     }
 }
 
@@ -250,6 +384,29 @@ pub struct Setup {
     pub workbench: Workbench,
     pub project: String,
     pub root: PathBuf,
+}
+
+impl Setup {
+    /// Waits for the log or session summary to change until the predicate holds.
+    pub async fn wait_for_event(&self, id: &str, done: impl Fn(&[StoredEvent]) -> bool) -> Vec<StoredEvent> {
+        tokio::time::timeout(WAIT, async {
+            loop {
+                let changed = self.host.events_changed.notified();
+                let events = self.workbench.events(id, 0).expect("events");
+                if done(&events) {
+                    return events;
+                }
+                changed.await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out; events: {:#?}", self.workbench.events(id, 0)))
+    }
+}
+
+/// A setup script in the shell that runs it: `sh` on Unix, `cmd` on Windows.
+pub fn script(sh: &'static str, cmd: &'static str) -> &'static str {
+    if cfg!(windows) { cmd } else { sh }
 }
 
 pub fn git(dir: &Path, args: &[&str]) {
@@ -283,6 +440,18 @@ pub fn setup(name: &str, limits: Limits) -> Setup {
     setup_with(name, limits, true, |config| config)
 }
 
+#[test]
+fn fixtures_with_the_same_name_keep_separate_stores() {
+    let first = setup_with("shared-name", Limits::default(), false, |config| config);
+    let second = setup_with("shared-name", Limits::default(), false, |config| config);
+    assert_ne!(first.root, second.root);
+    for fixture in [first, second] {
+        let root = fixture.root.clone();
+        drop(fixture);
+        std::fs::remove_dir_all(root).expect("remove fixture folder");
+    }
+}
+
 pub fn setup_with(name: &str, limits: Limits, repository: bool, config: impl FnOnce(Config) -> Config) -> Setup {
     setup_with_workbench(name, limits, repository, config, open)
 }
@@ -305,8 +474,11 @@ fn build(
     open: impl FnOnce(Store, Arc<TestHost>, Config) -> Workbench,
     trusted: bool,
 ) -> Setup {
-    let root = std::env::temp_dir().join(format!("nexus-workbench-linked-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = tempfile::Builder::new()
+        .prefix(&format!("nexus-workbench-linked-{name}-"))
+        .tempdir()
+        .expect("create fixture folder")
+        .keep();
     let (repo, memory) = (root.join("repo"), root.join("memory"));
     let _ = std::fs::create_dir_all(&repo);
     let _ = std::fs::create_dir_all(&memory);
@@ -351,6 +523,18 @@ pub fn setup_unanswered(name: &str, limits: Limits) -> Setup {
     build(name, limits, true, |config| config, open, false)
 }
 
+/// What a Windows process needs to open a socket: without `SystemRoot`, Winsock fails to load (os error 10106), so a
+/// fake agent cannot reach the app's server. The app's own host passes the person's whole environment, which has it.
+fn windows_base() -> Vec<(String, String)> {
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    ["SystemRoot", "windir"]
+        .into_iter()
+        .filter_map(|name| Some((name.to_string(), std::env::var(name).ok()?)))
+        .collect()
+}
+
 fn open(store: Store, host: Arc<TestHost>, config: Config) -> Workbench {
     Workbench::new(store, host, config).unwrap_or_else(|e| panic!("{e}"))
 }
@@ -370,13 +554,14 @@ pub fn new_root(project: &str, text: &str) -> NewThread {
         worktree: None,
         parent: None,
         orchestration: true,
+        fast: false,
     }
 }
 
 /// A root with orchestration on whose first turn has ended.
 pub async fn root(s: &Setup, new: NewThread) -> ThreadSummary {
     let created = s.workbench.create_thread(new).await.unwrap_or_else(|e| panic!("{e}"));
-    wait_for(&s.workbench, &created.id, |e| turn_ends(e).len() == 1).await;
+    s.wait_for_event(&created.id, |e| turn_ends(e).len() == 1).await;
     thread(&s.workbench, &created.id)
 }
 
@@ -401,7 +586,7 @@ pub async fn finished_child(s: &Setup, parent: &str, start: StartChild) -> Threa
         .start_child(parent, start)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
-    wait_for(&s.workbench, &started.id, |e| turn_ends(e).len() == 1).await;
+    s.wait_for_event(&started.id, |e| turn_ends(e).len() == 1).await;
     thread(&s.workbench, &started.id)
 }
 
@@ -420,15 +605,21 @@ pub fn thread(workbench: &Workbench, id: &str) -> ThreadSummary {
         .unwrap_or_else(|| panic!("no thread {id}"))
 }
 
+/// How long a helper waits for a condition before it fails the test. A wait returns as soon as its condition holds, so
+/// this only bounds a failure. A full parallel run on a busy machine starts agent processes many seconds late, and a
+/// shorter budget failed tests whose condition did come true (#3571).
+pub const WAIT: Duration = Duration::from_secs(60);
+
 pub async fn wait_for(workbench: &Workbench, id: &str, done: impl Fn(&[StoredEvent]) -> bool) -> Vec<StoredEvent> {
-    for _ in 0..400 {
+    let deadline = Instant::now() + WAIT;
+    loop {
         let events = workbench.events(id, 0).unwrap_or_default();
         if done(&events) {
             return events;
         }
+        assert!(Instant::now() < deadline, "timed out; events: {events:#?}");
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    panic!("timed out; events: {:#?}", workbench.events(id, 0).unwrap_or_default());
 }
 
 /// The worktrees in `dir`, sorted.
@@ -440,9 +631,9 @@ pub fn worktrees_in(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// Waits until `dir` holds exactly the worktrees `expected` (sorted), for up to 20 s.
+/// Waits until `dir` holds exactly the worktrees `expected` (sorted), for up to [`WAIT`].
 pub async fn until_worktrees(dir: &Path, expected: &[PathBuf]) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + WAIT;
     while worktrees_in(dir) != expected {
         assert!(
             Instant::now() < deadline,
@@ -454,13 +645,11 @@ pub async fn until_worktrees(dir: &Path, expected: &[PathBuf]) {
 }
 
 pub async fn until_stopped(workbench: &Workbench, id: &str) {
-    for _ in 0..400 {
-        if !workbench.is_live(id) {
-            return;
-        }
+    let deadline = Instant::now() + WAIT;
+    while workbench.is_live(id) {
+        assert!(Instant::now() < deadline, "the agent of {id} is still running");
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    panic!("the agent of {id} is still running");
 }
 
 pub fn turn_ends(events: &[StoredEvent]) -> Vec<TurnStatus> {
@@ -564,9 +753,9 @@ pub async fn start(s: &Setup, parent: &str, agent: SessionAgent, title: &str, pr
         .unwrap_or_else(|e| panic!("{e}"))
 }
 
-/// Polls `done` until it holds, for up to 20 s.
+/// Polls `done` until it holds, for up to [`WAIT`].
 pub async fn until(what: &str, done: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + WAIT;
     while !done() {
         assert!(Instant::now() < deadline, "timed out waiting until {what}");
         tokio::time::sleep(Duration::from_millis(25)).await;

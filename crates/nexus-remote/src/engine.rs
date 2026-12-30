@@ -1,11 +1,12 @@
-//! Where a desktop app's Code commands go: the app's own workbench while it holds the store's lock, or the background
-//! service that holds it ("Keep agents running when Nexus quits", [`crate::local`]). Nexus GPUI's runner sends all its
+//! Where the desktop app's Code commands go: the app's own workbench while it holds the store's lock, or the background
+//! service that holds it ("Keep agents running when Nexus quits", [`crate::local`]). The desktop app's runner sends all its
 //! commands through it, and its outside access runs its tools through it.
 //!
 //! Each method has the name and the answer of the `nexus_workbench::api::Api` method the app called before, so the
 //! commands read the same either way. Over the service, a method is the shared `wb_*` command, with the same arguments
 //! (`nexus_workbench::api::Api::call`).
 
+use nexus_task::SpawnBoxed;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -15,6 +16,7 @@ use nexus_workbench::api::{AgentInfo, Api, CreateArgs, UpdateArgs};
 use nexus_workbench::attachments::{Chunk, FileInput, Progress};
 use nexus_workbench::cleanup::{Report, Rules};
 use nexus_workbench::event::{Decision, Image, Project, StoredEvent, ThreadSummary};
+use nexus_workbench::files_back::FilesBack;
 use nexus_workbench::harness::RunFacts;
 use nexus_workbench::project_defaults::ProjectDefaults;
 use nexus_workbench::schedules::{ScheduleInput, ScheduleView, WebhookSecret};
@@ -23,12 +25,33 @@ use nexus_workbench::{GitState, Workbench, draft};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
+mod link_refusal;
+pub use link_refusal::LinkRefusal;
+
 /// How long a command waits for the service to start or come back before it fails.
 const CONNECT_WAIT: Duration = Duration::from_secs(20);
 
+/// How often a project links write that went to the service checks that its window is still there
+/// ([`Engine::revoke_on_leave`]).
+const LEAVE_POLL: Duration = Duration::from_millis(50);
+
+/// A token for one project links write sent to the service: unique for this app's run, and unlikely to repeat
+/// another app's ([`nexus_workbench::link_revokes`]).
+fn link_token() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |now| now.as_nanos());
+    let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{}-{now}-{next}", std::process::id())
+}
+
+/// How long a revoke may hold back the answer of the write it calls back ([`Engine::revoke_on_leave`]).
+const REVOKE_WAIT: Duration = Duration::from_secs(2);
+
 /// A store read or write off the async threads, as `nexus_workbench::api` runs its own.
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
-    tokio::task::spawn_blocking(work)
+    nexus_task::spawn_blocking(work)
         .await
         .map_err(|error| error.to_string())?
 }
@@ -134,17 +157,22 @@ impl Engine {
         thread_id: String,
         request_id: String,
         action: nexus_workbench::session_sync::control::Action,
+        computer_id: Option<String>,
     ) -> Result<serde_json::Value, String> {
         match &self.service {
             Some(remote) => {
-                Self::relay(
-                    remote,
-                    "wb_synced_command",
-                    json!({"threadId":thread_id,"requestId":request_id,"action":action}),
-                )
-                .await
+                let mut args = json!({"threadId":thread_id,"requestId":request_id,"action":action});
+                // Only when known: a service from before the device link reads no `computerId`.
+                if let Some(computer_id) = computer_id {
+                    args["computerId"] = json!(computer_id);
+                }
+                Self::relay(remote, "wb_synced_command", args).await
             }
-            None => self.api.synced_command(thread_id, request_id, action).await,
+            None => {
+                self.api
+                    .synced_command(thread_id, request_id, action, computer_id)
+                    .await
+            }
         }
     }
     pub async fn synced_command_get(&self, thread_id: String, request_id: String) -> Result<serde_json::Value, String> {
@@ -262,6 +290,60 @@ impl Engine {
         }
     }
 
+    pub async fn set_same_network(&self, on: bool) -> Result<nexus_workbench::session_sync::control::Settings, String> {
+        match &self.service {
+            Some(remote) => Self::relay(remote, "wb_same_network_set", json!({"on":on})).await,
+            None => self.api.set_same_network(on).await,
+        }
+    }
+
+    pub async fn answer_remote_control(
+        &self,
+        accept: bool,
+    ) -> Result<nexus_workbench::session_sync::control::Settings, String> {
+        match &self.service {
+            Some(remote) => {
+                let args = json!({"accept": accept});
+                Self::relay(remote, "wb_remote_control_answer", args).await
+            }
+            None => self.api.answer_remote_control(accept).await,
+        }
+    }
+
+    /// The person's answer about a device that controls, or asks to control, this computer.
+    pub async fn answer_controller(
+        &self,
+        device_id: String,
+        answer: nexus_workbench::session_sync::control_ask::ControllerAnswer,
+    ) -> Result<nexus_workbench::session_sync::control::Settings, String> {
+        match &self.service {
+            Some(remote) => {
+                let args = json!({"deviceId": device_id, "answer": answer});
+                Self::relay(remote, "wb_controller_answer", args).await
+            }
+            None => self.api.answer_controller(device_id, answer).await,
+        }
+    }
+
+    /// "Not now" on a phone's ask to turn Remote control on.
+    pub async fn dismiss_turn_on_ask(
+        &self,
+        device_id: String,
+    ) -> Result<nexus_workbench::session_sync::control::Settings, String> {
+        match &self.service {
+            Some(remote) => Self::relay(remote, "wb_remote_control_ask_dismiss", json!({"deviceId": device_id})).await,
+            None => self.api.dismiss_turn_on_ask(device_id).await,
+        }
+    }
+
+    /// Before sign-out: Gateway forgets this computer's Remote control yes, and the next sign-in asks again.
+    pub async fn remote_control_sign_out(&self) -> Result<(), String> {
+        match &self.service {
+            Some(remote) => Self::relay(remote, "wb_remote_control_sign_out", json!({})).await,
+            None => self.api.remote_control_sign_out().await,
+        }
+    }
+
     /// The commands on the app's own workbench.
     pub fn here(api: Arc<Api>) -> Engine {
         Engine {
@@ -286,6 +368,11 @@ impl Engine {
         self.service.as_ref()
     }
 
+    /// The app's own commands, while the app holds the store. None: the service does.
+    pub fn own(&self) -> Option<&Arc<Api>> {
+        self.service.is_none().then_some(&self.api)
+    }
+
     /// The app's workbench: the store's when the app holds it, else one in memory.
     pub fn workbench(&self) -> &Workbench {
         self.api.workbench()
@@ -303,11 +390,25 @@ impl Engine {
         args: Value,
         valid: Option<&(dyn Fn() -> bool + Send + Sync)>,
     ) -> Result<T, String> {
+        let answer = Self::relay_answer(remote, call, args, valid)
+            .await
+            .map_err(|error| error.message().replace("this machine", "the background service"))?;
+        serde_json::from_value(answer).map_err(|error| format!("The background service's answer to {call}: {error}"))
+    }
+
+    /// [`Engine::relay_guarded`]'s call, its error as the connection gave it.
+    async fn relay_answer(
+        remote: &Remote,
+        call: &str,
+        args: Value,
+        valid: Option<&(dyn Fn() -> bool + Send + Sync)>,
+    ) -> Result<Value, crate::CallError> {
         let revoked = || valid.is_some_and(|valid| !valid());
+        let expired = || crate::CallError::NotSent(link_refusal::EXPIRED.into());
         let waited = std::time::Instant::now();
         while !matches!(remote.status(), Status::Connected { .. }) && waited.elapsed() < CONNECT_WAIT {
             if revoked() {
-                return Err("This command's original source authority expired.".into());
+                return Err(expired());
             }
             if matches!(remote.status(), Status::NeedsUpdate { .. } | Status::Closed) {
                 break;
@@ -315,13 +416,40 @@ impl Engine {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         if revoked() {
-            return Err("This command's original source authority expired.".into());
+            return Err(expired());
         }
-        let answer = remote
-            .call_if_current(call, args, || !revoked())
-            .await
-            .map_err(|error| error.replace("this machine", "the background service"))?;
-        serde_json::from_value(answer).map_err(|error| format!("The background service's answer to {call}: {error}"))
+        remote.call_if_current(call, args, || !revoked()).await
+    }
+
+    /// Waits for the service's answer to a project links `write`. If `valid` ends first, it revokes `token`, so the
+    /// write, still waiting for the service's store, writes nothing (#2427). An older service refuses the revoke; its
+    /// write then runs as before.
+    async fn revoke_on_leave<T, E>(
+        remote: &Remote,
+        write: impl std::future::Future<Output = Result<T, E>>,
+        valid: &(dyn Fn() -> bool + Send + Sync),
+        token: String,
+    ) -> Result<T, E> {
+        tokio::pin!(write);
+        loop {
+            tokio::select! {
+                answer = &mut write => return answer,
+                () = tokio::time::sleep(LEAVE_POLL) => {
+                    if !valid() {
+                        // A write still waiting for the connection refuses itself; one already sent needs the revoke,
+                        // and a revoke that can't go out at once holds the window's answer no longer than REVOKE_WAIT.
+                        let revoke = async {
+                            if matches!(remote.status(), Status::Connected { .. }) {
+                                let call = json!({ "token": token });
+                                let revoke = Self::relay::<Value>(remote, "wb_project_links_revoke", call);
+                                let _ = tokio::time::timeout(REVOKE_WAIT, revoke).await;
+                            }
+                        };
+                        return tokio::join!(revoke, write).1;
+                    }
+                }
+            }
+        }
     }
 
     /// Arguments as JSON. The workbench's argument types all serialize.
@@ -373,11 +501,19 @@ impl Engine {
 
     /// `nexus sessions send` run by session `from`'s agent, with its run's grant `token`: the message goes to
     /// `thread_id`'s inbox as that session's (`Api::send_as_session`). Its `messageId` and `status`. A service too old
-    /// to know the call refuses it: the message never falls back to the person's path.
-    pub async fn send_as_session(&self, from: &str, token: &str, thread_id: &str, text: &str) -> Result<Value, String> {
+    /// to know the call refuses it: the message never falls back to the person's path. A retry with the same `key`
+    /// sends nothing again.
+    pub async fn send_as_session(
+        &self,
+        from: &str,
+        token: &str,
+        thread_id: &str,
+        text: &str,
+        key: Option<&str>,
+    ) -> Result<Value, String> {
         match &self.service {
             Some(remote) => {
-                let args = json!({ "from": from, "token": token, "threadId": thread_id, "text": text });
+                let args = json!({ "from": from, "token": token, "threadId": thread_id, "text": text, "key": key });
                 Self::relay(remote, "wb_send_as_session", args).await
             }
             None => {
@@ -387,9 +523,29 @@ impl Engine {
                         token: token.into(),
                         thread_id: thread_id.into(),
                         text: text.into(),
+                        key: key.map(str::to_string),
                     })
                     .await
             }
+        }
+    }
+
+    /// Whether `nexus sessions send` from session `from`'s agent, with its run's send `token`, would reach each of
+    /// `thread_ids`: each id with `ok` or the refusal (`Api::session_reach`). A service too old to know the call
+    /// refuses it.
+    pub async fn session_reach(&self, from: &str, token: &str, thread_ids: &[String]) -> Result<Value, String> {
+        match &self.service {
+            Some(remote) => {
+                let args = json!({ "from": from, "token": token, "threadIds": thread_ids });
+                Self::relay(remote, "wb_session_reach", args).await
+            }
+            None => Ok(Value::Object(self.api.session_reach(
+                nexus_workbench::api::SessionReachArgs {
+                    from: from.into(),
+                    token: token.into(),
+                    thread_ids: thread_ids.to_vec(),
+                },
+            ))),
         }
     }
 
@@ -414,20 +570,34 @@ impl Engine {
         }
     }
 
+    /// `files`: only these. An older service would take every change ([`Engine::picks_files`]).
     pub async fn commit(
         &self,
         thread_id: &str,
         repo: Option<&str>,
         message: &str,
         push: bool,
+        files: Option<Vec<String>>,
     ) -> Result<GitState, String> {
         match &self.service {
             Some(remote) => {
-                let args = json!({ "threadId": thread_id, "repo": repo, "message": message, "push": push });
+                let args =
+                    json!({ "threadId": thread_id, "repo": repo, "message": message, "push": push, "files": files });
                 Self::relay(remote, "wb_commit", args).await
             }
-            None => self.api.commit(thread_id, repo, message, push).await,
+            None => {
+                let wb = self.api.workbench();
+                wb.commit_files(thread_id, repo, message, push, files).await
+            }
         }
+    }
+
+    /// Whether a commit and its drafted message take only some files.
+    pub fn picks_files(&self) -> bool {
+        self.service.as_ref().is_none_or(|remote| {
+            matches!(remote.status(), Status::Connected { host, .. }
+                if host.features.iter().any(|named| named == nexus_workbench::commit_files::FEATURE))
+        })
     }
 
     /// What "Write it" drafts from: the change in the session's folder (or `repo` inside it), read where it is.
@@ -436,13 +606,17 @@ impl Engine {
         thread_id: &str,
         repo: Option<&str>,
         kind: draft::Kind,
+        files: Option<Vec<String>>,
     ) -> Result<draft::Context, String> {
         match &self.service {
             Some(remote) => {
-                let args = json!({ "threadId": thread_id, "repo": repo, "kind": kind });
+                let args = json!({ "threadId": thread_id, "repo": repo, "kind": kind, "files": files });
                 Self::relay(remote, "wb_draft_context", args).await
             }
-            None => self.api.draft_context(thread_id, repo, kind).await,
+            None => {
+                let wb = self.api.workbench();
+                wb.draft_context_of(thread_id, repo, kind, files).await
+            }
         }
     }
 
@@ -500,20 +674,23 @@ impl Engine {
         }
     }
 
-    /// Opens a pull request from the session's branch with `title` and `body`.
+    /// Opens a pull request from the session's branch with `title` and `body`. `files`: commits only these
+    /// ([`Engine::picks_files`]).
     pub async fn pull_request(
         &self,
         thread_id: &str,
         title: &str,
         body: &str,
         footer: Option<&nexus_workbench::attribution::PrFooter>,
+        files: Option<Vec<String>>,
     ) -> Result<ThreadSummary, String> {
         match &self.service {
             Some(remote) => {
-                let args = json!({ "threadId": thread_id, "title": title, "body": body, "footer": footer });
+                let args =
+                    json!({ "threadId": thread_id, "title": title, "body": body, "footer": footer, "files": files });
                 Self::relay(remote, "wb_pull_request", args).await
             }
-            None => self.api.pull_request(thread_id, title, body, footer).await,
+            None => self.api.pull_request(thread_id, title, body, footer, files).await,
         }
     }
 
@@ -654,10 +831,27 @@ impl Engine {
     pub async fn queue_edit(&self, thread_id: String, seq: i64, text: String) -> Result<(), String> {
         match &self.service {
             Some(remote) => {
-                let args = json!({ "threadId": thread_id, "seq": seq, "text": text });
+                let args = json!({"threadId": thread_id, "seq": seq, "text": text});
                 Self::relay::<Value>(remote, "wb_queue_edit", args).await.map(drop)
             }
             None => self.api.queue_edit(thread_id, seq, text).await,
+        }
+    }
+
+    pub async fn queue_edit_attached(
+        &self,
+        thread_id: String,
+        seq: i64,
+        text: String,
+        images: Vec<Image>,
+        files: Vec<nexus_workbench::attachments::FileInput>,
+    ) -> Result<(), String> {
+        match &self.service {
+            Some(remote) => {
+                let args = json!({"threadId": thread_id, "seq": seq, "text": text, "images": images, "files": files});
+                Self::relay::<Value>(remote, "wb_queue_edit", args).await.map(drop)
+            }
+            None => self.api.queue_edit_attached(thread_id, seq, text, images, files).await,
         }
     }
 
@@ -725,6 +919,36 @@ impl Engine {
         }
     }
 
+    /// Removes a worktree's build output, unless its agent runs. The bytes freed.
+    pub async fn worktree_clear_output(&self, path: &str) -> Result<u64, String> {
+        match &self.service {
+            Some(remote) => Self::relay(remote, "wb_worktree_clear_output", json!({ "path": path })).await,
+            None => self.api.worktree_clear_output(path).await,
+        }
+    }
+
+    /// Stops one command of a session and what it started, never the session's agent.
+    pub async fn process_stop(&self, thread_id: &str, pid: u32) -> Result<(), String> {
+        match &self.service {
+            Some(remote) => {
+                Self::relay::<Value>(remote, "wb_process_stop", json!({ "threadId": thread_id, "pid": pid }))
+                    .await
+                    .map(drop)
+            }
+            None => self.api.process_stop(thread_id, pid).await,
+        }
+    }
+
+    /// Why each live session stays loaded, and when the idle stop ends it.
+    pub async fn idle_holds(
+        &self,
+    ) -> Result<std::collections::HashMap<String, nexus_workbench::idle_hold::Hold>, String> {
+        match &self.service {
+            Some(remote) => Self::relay(remote, "wb_idle_holds", json!({})).await,
+            None => self.api.idle_holds().await,
+        }
+    }
+
     /// The worktree sweep by `rules`. Over the service, it sweeps its own sessions, as a server's host does.
     pub async fn worktree_cleanup(&self, rules: &Rules) -> Result<Report, String> {
         match &self.service {
@@ -778,31 +1002,31 @@ impl Engine {
     }
 
     /// How many files going back to the turn ending at event `turn` would change (`wb_revert_preview`).
-    pub async fn revert_preview(&self, thread_id: &str, turn: i64) -> Result<u32, String> {
+    /// A service says only the number, and names no file.
+    pub async fn revert_preview(&self, thread_id: &str, turn: i64) -> Result<FilesBack, String> {
         match &self.service {
-            Some(remote) => {
-                Self::relay(
-                    remote,
-                    "wb_revert_preview",
-                    json!({ "threadId": thread_id, "turn": turn }),
-                )
-                .await
-            }
+            Some(remote) => Self::relay(
+                remote,
+                "wb_revert_preview",
+                json!({ "threadId": thread_id, "turn": turn }),
+            )
+            .await
+            .map(counted),
             None => self.api.revert_preview(thread_id, turn).await,
         }
     }
 
     /// Puts the session's files back as they were when the turn ending at event `turn` ended (`wb_revert_to_turn`).
-    pub async fn revert_to_turn(&self, thread_id: &str, turn: i64) -> Result<u32, String> {
+    /// A service says only how many files changed.
+    pub async fn revert_to_turn(&self, thread_id: &str, turn: i64) -> Result<FilesBack, String> {
         match &self.service {
-            Some(remote) => {
-                Self::relay(
-                    remote,
-                    "wb_revert_to_turn",
-                    json!({ "threadId": thread_id, "turn": turn }),
-                )
-                .await
-            }
+            Some(remote) => Self::relay(
+                remote,
+                "wb_revert_to_turn",
+                json!({ "threadId": thread_id, "turn": turn }),
+            )
+            .await
+            .map(counted),
             None => self.api.revert_to_turn(thread_id, turn).await,
         }
     }
@@ -821,13 +1045,16 @@ impl Engine {
         }
     }
 
+    /// Adds the folder at `path` for an agent's tool: the project keeps the trust question.
     pub async fn project_add(&self, path: String) -> Result<Project, String> {
-        self.project_add_guarded(path, None).await
+        self.project_add_guarded(path, false, None).await
     }
 
+    /// Adds the folder at `path`; `own` when the person picked it in the app, which trusts a project never answered.
     pub async fn project_add_guarded(
         &self,
         path: String,
+        own: bool,
         valid: Option<&(dyn Fn() -> bool + Send + Sync)>,
     ) -> Result<Project, String> {
         if valid.is_some_and(|valid| !valid()) {
@@ -836,8 +1063,10 @@ impl Engine {
             );
         }
         match &self.service {
-            Some(remote) => Self::relay_guarded(remote, "wb_project_add", json!({ "path": path }), valid).await,
-            None => self.api.project_add(path).await,
+            Some(remote) => {
+                Self::relay_guarded(remote, "wb_project_add", json!({ "path": path, "own": own }), valid).await
+            }
+            None => self.api.project_add(path, own).await,
         }
     }
 
@@ -873,7 +1102,7 @@ impl Engine {
     pub fn clone_progress(&self, request_id: &str, runtime: &tokio::runtime::Handle) -> Option<(String, Option<u8>)> {
         if let Some(remote) = self.service.clone() {
             let (clones, id) = (self.clones.clone(), request_id.to_string());
-            runtime.spawn(async move {
+            runtime.spawn_boxed(async move {
                 let asked = remote
                     .call("wb_project_clone_progress", json!({ "requestId": id }))
                     .await;
@@ -896,11 +1125,12 @@ impl Engine {
 
     /// The organization's sessions and the projects, for outside access, with the store owner's run facts: the
     /// workbench that runs the sessions knows what their agents run with. None from a service too old to say. Over the
-    /// service, its `wb_overview`.
+    /// service, its `wb_overview` with the sessions only: the whole one waits for every agent's models and for Gateway.
     pub async fn sessions(&self) -> Result<(Vec<ThreadSummary>, Vec<Project>, Option<RunFacts>), String> {
         match &self.service {
             Some(remote) => {
-                let overview: Value = Self::relay(remote, "wb_overview", Value::Null).await?;
+                let args = json!(nexus_workbench::api::OverviewArgs { sessions_only: true });
+                let overview: Value = Self::relay(remote, "wb_overview", args).await?;
                 fn read<T: DeserializeOwned>(overview: &Value, key: &str) -> Result<T, String> {
                     serde_json::from_value(overview.get(key).cloned().unwrap_or_default())
                         .map_err(|error| format!("The background service's {key}: {error}"))
@@ -920,6 +1150,22 @@ impl Engine {
     pub async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
         match &self.service {
             Some(remote) => Self::relay(remote, name, args).await,
+            None => self.api.call(name, args).await,
+        }
+    }
+
+    /// Read a result on the original store, while the caller's source is current.
+    pub async fn result_snapshot(
+        &self,
+        args: Value,
+        valid: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<Value, String> {
+        let name = nexus_workbench::session_results::snapshot::CALL;
+        if !valid() {
+            return Err("The result's original source is unavailable.".into());
+        }
+        match &self.service {
+            Some(remote) => Self::relay_guarded(remote, name, args, Some(valid)).await,
             None => self.api.call(name, args).await,
         }
     }
@@ -963,20 +1209,36 @@ impl Engine {
         }
     }
 
-    /// Replace `gateway`'s automatic links to its projects (`nexus_workbench::project_links`).
+    /// Replace `gateway`'s automatic links to its projects (`nexus_workbench::project_links`), while `valid` holds: it
+    /// is read again through any wait for the background service, and a write it no longer allows is not sent.
     pub async fn project_links_set(
         &self,
         gateway: String,
         links: Vec<nexus_workbench::project_links::ProjectLink>,
-    ) -> Result<(), String> {
+        drops: Vec<nexus_workbench::project_links::LinkDrop>,
+        valid: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<(), LinkRefusal> {
+        let expired = || LinkRefusal::Lasting(link_refusal::EXPIRED.into());
         match &self.service {
+            // The service asks for the token under its store's lock; it is revoked if the window leaves meanwhile.
             Some(remote) => {
-                let args = json!({ "gateway": gateway, "links": links });
-                Self::relay::<Value>(remote, "wb_project_links_set", args)
-                    .await
-                    .map(drop)
+                let token = link_token();
+                let args = json!({ "gateway": gateway, "links": links, "drops": drops, "token": token });
+                let write = Self::relay_answer(remote, "wb_project_links_set", args, Some(&*valid));
+                match Self::revoke_on_leave(remote, write, &*valid, token).await {
+                    Ok(_) => Ok(()),
+                    Err(_) if !valid() => Err(expired()),
+                    Err(error) => Err(LinkRefusal::of_relay(error, &remote.status())),
+                }
             }
-            None => self.api.project_links_set(gateway, links).await,
+            None if !valid() => Err(expired()),
+            // Asked again on the database worker: the window may leave the account while the write waits for one. An
+            // authority that ended there reads as lasting.
+            None => self
+                .api
+                .project_links_set_while(gateway, links, drops, valid)
+                .await
+                .map_err(LinkRefusal::of_store),
         }
     }
 
@@ -1130,6 +1392,14 @@ impl Engine {
         }
     }
 
+    /// Turns the schedule off, whatever its project's state: never on.
+    pub async fn schedule_pause(&self, schedule_id: String) -> Result<ScheduleView, String> {
+        match &self.service {
+            Some(remote) => Self::relay(remote, "wb_schedule_pause", json!({ "scheduleId": schedule_id })).await,
+            None => self.api.schedule_pause(schedule_id).await,
+        }
+    }
+
     pub async fn schedule_run(&self, schedule_id: &str) -> Result<ThreadSummary, String> {
         match &self.service {
             Some(remote) => Self::relay(remote, "wb_schedule_run", json!({ "scheduleId": schedule_id })).await,
@@ -1148,5 +1418,17 @@ impl Engine {
     }
 }
 
+fn counted(files: u32) -> FilesBack {
+    FilesBack {
+        files,
+        stayed: vec![],
+        edited: vec![],
+    }
+}
+
 #[cfg(test)]
 mod interrupt_tests;
+#[cfg(test)]
+mod project_links_relay_tests;
+#[cfg(test)]
+mod project_links_tests;

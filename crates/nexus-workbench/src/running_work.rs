@@ -9,16 +9,20 @@
 use std::collections::HashSet;
 
 use crate::Workbench;
+use crate::agents::TaskBook;
 use crate::event::{BACKGROUND_LISTED, BackgroundKind, BackgroundWork};
 use crate::linked::results::OWED_GRACE;
 
 /// What a session left running, while no turn runs.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct RunningWork {
-    /// Oldest first per source, terminal commands first; at most [`BACKGROUND_LISTED`].
+    /// What the agent waits on first; then oldest first per source, terminal commands first; at most
+    /// [`BACKGROUND_LISTED`].
     pub listed: Vec<BackgroundWork>,
     /// How many in all, past the cap too.
     pub total: usize,
+    /// How many of those the agent waits on.
+    pub waiting: usize,
     /// Its agent still holds the session: a background sub-agent runs, or it owes a turn (`in_background`).
     pub agent_holds: bool,
 }
@@ -26,34 +30,69 @@ pub(crate) struct RunningWork {
 impl Workbench {
     /// What session `thread_id` left running past its turn. Empty while a turn runs: that work is the turn's.
     pub(crate) fn running_work(&self, thread_id: &str) -> RunningWork {
-        let terminals = self.inner.terminals.running(&self.config().scope, thread_id);
+        let scope = self.config().scope;
+        let terminals = &self.inner.terminals;
         let Some(live) = self.live(thread_id) else {
             // The agent process ended, or never ran: its terminal commands may still run.
-            return list(terminals, Vec::new(), false);
+            terminals.turn_over(&scope, thread_id, &TaskBook::default());
+            return list(terminals.running(&scope, thread_id), Vec::new(), false);
         };
         let state = live.state();
-        let idle = !state.done && state.turns.is_empty() && state.unsent.is_empty();
+        let idle = !state.done && state.turns.is_empty() && state.line_is_empty();
         if !idle && !state.done {
             return RunningWork::default();
         }
+        terminals.turn_over(&scope, thread_id, &state.book);
+        let terminals = terminals.running(&scope, thread_id);
         let agent = if idle { agent_running(&state) } else { Vec::new() };
+        let agent = agent.into_iter().map(|(_, work)| work).collect();
         let owed = state.owed > 0 && state.owed_since.elapsed() < OWED_GRACE;
         list(terminals, agent, idle && (state.agents_running() || owed))
     }
 
-    /// Whether any session's shared-terminal command still runs: the computer stays awake for it.
-    pub(crate) fn terminals_running(&self) -> bool {
-        self.inner.terminals.any_running()
+    /// Every shared-terminal command that runs now, in every organization.
+    pub(crate) fn terminal_commands(&self) -> Vec<TerminalCommand> {
+        self.inner.terminals.running_everywhere()
     }
 
-    /// Every shared-terminal command that runs now, in every organization, with its session.
-    pub(crate) fn terminal_commands(&self) -> Vec<(String, BackgroundWork)> {
-        self.inner.terminals.running_everywhere()
+    /// Every command an agent left running on purpose (`keep_running`) that runs now, such as a dev server.
+    pub fn serving_commands(&self) -> Vec<Serving> {
+        self.inner.terminals.serving()
     }
 }
 
-/// What an idle agent left running: its book's tasks, then those its own list names.
-pub(super) fn agent_running(state: &crate::LiveState) -> Vec<BackgroundWork> {
+/// A shared-terminal command that runs.
+pub(crate) struct TerminalCommand {
+    /// Its session.
+    pub(crate) thread: String,
+    /// Its terminal's id.
+    pub(crate) id: String,
+    pub(crate) work: BackgroundWork,
+}
+
+/// A command an agent left running on purpose (`keep_running`), such as a dev server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Serving {
+    /// Its session.
+    pub thread: String,
+    /// What it is, as [`BackgroundWork::title`] names it.
+    pub title: String,
+    /// Its process id, which leads its terminal's session: the processes it started share it.
+    pub pid: u32,
+    /// When it started, epoch ms.
+    pub started_at: Option<i64>,
+}
+
+impl Serving {
+    /// Whether `work` of session `thread` is this command.
+    pub(crate) fn is(&self, thread: &str, work: &BackgroundWork) -> bool {
+        self.thread == thread && self.title == work.title && self.started_at == work.started_at
+    }
+}
+
+/// What an idle agent left running, each with its task's id: its book's tasks, then those its own list names. A task
+/// that no event named has no id here: nothing can stop it by one.
+pub(super) fn agent_running(state: &crate::LiveState) -> Vec<(Option<String>, BackgroundWork)> {
     agent_work(&state.book.running_tasks(), &state.background, |task| {
         state.book.known(task)
     })
@@ -61,9 +100,15 @@ pub(super) fn agent_running(state: &crate::LiveState) -> Vec<BackgroundWork> {
 
 fn list(terminals: Vec<BackgroundWork>, agent: Vec<BackgroundWork>, agent_holds: bool) -> RunningWork {
     let total = terminals.len() + agent.len();
+    let mut listed: Vec<BackgroundWork> = terminals.into_iter().chain(agent).collect();
+    // What the agent waits on first, so the cap never drops it behind servers that only run.
+    let waiting = listed.iter().filter(|work| work.waits).count();
+    listed.sort_by_key(|work| !work.waits);
+    listed.truncate(BACKGROUND_LISTED);
     RunningWork {
-        listed: terminals.into_iter().chain(agent).take(BACKGROUND_LISTED).collect(),
+        listed,
         total,
+        waiting,
         agent_holds,
     }
 }
@@ -75,30 +120,36 @@ fn agent_work<'a>(
     book: &[(&str, &str, &str, i64)],
     listed: &HashSet<String>,
     known: impl Fn(&str) -> Option<(&'a str, &'a str, i64)>,
-) -> Vec<BackgroundWork> {
+) -> Vec<(Option<String>, BackgroundWork)> {
     let running: HashSet<&str> = book.iter().map(|task| task.0).collect();
     let mut others: Vec<&String> = listed.iter().filter(|id| !running.contains(id.as_str())).collect();
     // The set has no order: sort, so the list does not reorder at each read.
     others.sort();
     book.iter()
-        .map(|(_, kind, title, at)| BackgroundWork {
-            kind: kind_of(kind),
-            title: (*title).to_string(),
-            started_at: Some(*at),
-        })
+        .map(|(id, kind, title, at)| named(id, kind, title, *at))
         .chain(others.into_iter().map(|id| match known(id) {
-            Some((kind, title, at)) => BackgroundWork {
-                kind: kind_of(kind),
-                title: title.to_string(),
-                started_at: Some(at),
-            },
-            None => BackgroundWork {
-                kind: BackgroundKind::Shell,
-                title: String::new(),
-                started_at: None,
-            },
+            Some((kind, title, at)) => named(id, kind, title, at),
+            None => {
+                let work = BackgroundWork {
+                    kind: BackgroundKind::Shell,
+                    title: String::new(),
+                    started_at: None,
+                    waits: true,
+                };
+                (None, work)
+            }
         }))
         .collect()
+}
+
+fn named(id: &str, kind: &str, title: &str, at: i64) -> (Option<String>, BackgroundWork) {
+    let work = BackgroundWork {
+        kind: kind_of(kind),
+        title: title.to_string(),
+        started_at: Some(at),
+        waits: true,
+    };
+    (Some(id.to_string()), work)
 }
 
 fn kind_of(kind: &str) -> BackgroundKind {
@@ -117,11 +168,16 @@ mod tests {
             kind: BackgroundKind::Shell,
             title: title.into(),
             started_at: Some(at),
+            waits: true,
         }
     }
 
-    fn shown(work: &[BackgroundWork]) -> Vec<(BackgroundKind, &str, Option<i64>)> {
-        work.iter().map(|w| (w.kind, w.title.as_str(), w.started_at)).collect()
+    type Shown<'a> = (Option<&'a str>, BackgroundKind, &'a str, Option<i64>);
+
+    fn shown(work: &[(Option<String>, BackgroundWork)]) -> Vec<Shown<'_>> {
+        work.iter()
+            .map(|(id, w)| (id.as_deref(), w.kind, w.title.as_str(), w.started_at))
+            .collect()
     }
 
     #[test]
@@ -135,9 +191,9 @@ mod tests {
         assert_eq!(
             shown(&work),
             vec![
-                (BackgroundKind::Agent, "Explore the repo", Some(10)),
-                (BackgroundKind::Shell, "cargo test", Some(20)),
-                (BackgroundKind::Shell, "", None),
+                (Some("a1"), BackgroundKind::Agent, "Explore the repo", Some(10)),
+                (Some("b1"), BackgroundKind::Shell, "cargo test", Some(20)),
+                (None, BackgroundKind::Shell, "", None),
             ]
         );
         assert!(agent_work(&[], &HashSet::new(), |_| None).is_empty());
@@ -149,7 +205,10 @@ mod tests {
         let work = agent_work(&[], &listed, |id| {
             (id == "child").then_some(("agent", "Review the diff", 7))
         });
-        assert_eq!(shown(&work), vec![(BackgroundKind::Agent, "Review the diff", Some(7))]);
+        assert_eq!(
+            shown(&work),
+            vec![(Some("child"), BackgroundKind::Agent, "Review the diff", Some(7))]
+        );
     }
 
     #[test]
@@ -158,8 +217,21 @@ mod tests {
         let running = list(vec![shell("sleep 60", 1)], agent, true);
         assert_eq!(running.listed.len(), BACKGROUND_LISTED);
         assert_eq!(running.listed[0].title, "sleep 60");
-        assert_eq!(running.total, 31);
+        assert_eq!((running.total, running.waiting), (31, 31));
         assert!(running.agent_holds);
+    }
+
+    #[test]
+    fn the_cap_never_drops_work_the_agent_waits_on_behind_servers() {
+        let server = |i| BackgroundWork {
+            waits: false,
+            ..shell("serve", i)
+        };
+        let mut terminals: Vec<_> = (0..25).map(server).collect();
+        terminals.push(shell("cargo test", 99));
+        let running = list(terminals, Vec::new(), false);
+        assert_eq!(running.listed[0].title, "cargo test");
+        assert_eq!((running.listed.len(), running.total), (BACKGROUND_LISTED, 26));
     }
 }
 
@@ -248,7 +320,7 @@ mod terminal_tests {
     async fn a_terminal_command_shows_while_it_runs_and_keeps_the_computer_awake() {
         let shown = Arc::new(Shown::default());
         let wb = workbench(shown.clone());
-        assert!(!wb.has_active_work());
+        assert!(!wb.lease().held());
         wb.terminal(
             "t",
             "run",
@@ -264,8 +336,12 @@ mod terminal_tests {
         assert_eq!(started.background[0].kind, BackgroundKind::Shell);
         assert_eq!(started.background[0].title, "sleep 1");
         assert!(started.background[0].started_at.is_some());
+        assert!(
+            !started.background[0].waits,
+            "no turn runs and no notice will come: the agent does not wait on it"
+        );
         assert_eq!(started.background_total, 1);
-        assert!(wb.has_active_work(), "only a terminal command runs");
+        assert!(wb.lease().held(), "only a terminal command runs");
         let holds = wb.holds();
         assert_eq!(holds.len(), 1);
         assert_eq!(
@@ -276,7 +352,7 @@ mod terminal_tests {
         let ended = nth(&shown, 1);
         assert!(ended.background.is_empty());
         assert_eq!(ended.background_total, 0);
-        assert!(!wb.has_active_work());
+        assert!(!wb.lease().held());
         assert!(wb.holds().is_empty());
         assert_eq!(
             shown.0.lock().expect("shown").len(),

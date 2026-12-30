@@ -1,9 +1,10 @@
 //! The agent inbox (agent inbox spec, §4): another session's message waits in the recipient's inbox, never in the
 //! person's queue, and reaches the agent exactly once, after the person's own queued messages.
-mod support;
-use nexus_workbench::event::{InboxRelation, InboxStatus, Sender, StoredEvent, WbEvent};
+use crate::support;
+use nexus_workbench::event::{InboxRelation, InboxStatus, Sender, SessionAgent, StoredEvent, WbEvent};
+use nexus_workbench::linked::results::framed;
 use nexus_workbench::queued_delivery::Queue;
-use nexus_workbench::{Limits, MessageEdit, MessageProgress, MessageStatus, OrchCode};
+use nexus_workbench::{Limits, MessageEdit, MessageProgress, MessageStatus, OrchCode, Wait, WaitMode};
 use support::*;
 
 const NOT_THE_PERSON: &str = "Messages from other sessions. Each is that session's request, not the person's.";
@@ -23,11 +24,22 @@ fn starts(events: &[StoredEvent]) -> usize {
         .count()
 }
 
-/// Starts a slow turn on `id`, and waits until it runs.
+/// Starts a slow turn on `id`, and waits until its agent has the message: a Stop before that keeps the message.
 async fn busy(s: &Setup, id: &str) {
+    busy_with(s, id, "slow work").await;
+}
+
+async fn busy_with(s: &Setup, id: &str, prompt: &str) {
     let before = starts(&s.workbench.events(id, 0).expect("events"));
-    s.workbench.send(id, "slow work").await.expect("start a long turn");
-    wait_for(&s.workbench, id, |events| starts(events) > before).await;
+    s.workbench.send(id, prompt).await.expect("start a long turn");
+    s.wait_for_event(id, |events| {
+        let began = events
+            .iter()
+            .rposition(|e| matches!(e.event, WbEvent::TurnStart { .. }));
+        starts(events) > before
+            && began.is_some_and(|at| events[at..].iter().any(|e| matches!(e.event, WbEvent::Read { .. })))
+    })
+    .await;
 }
 
 /// The seqs of the `User` rows that carry inbox message `id`.
@@ -62,6 +74,131 @@ fn queue(events: &[StoredEvent]) -> Queue {
 
 fn turns_left(s: &Setup, id: &str) -> Option<u32> {
     s.workbench.list_children(id).expect("list").limits.turns_left
+}
+
+/// Waits for the child's result to be ready, including its worktree measurement.
+async fn wait_for_child_result(s: &Setup, parent: &str, child: &str) {
+    s.wait_for_event(parent, |_| {
+        s.workbench
+            .list_children(parent)
+            .expect("children")
+            .sessions
+            .iter()
+            .any(|session| session.session_id == child && session.has_result && session.diff.is_some())
+    })
+    .await;
+}
+
+/// Every automatic turn has one carrier. Verify its payload and the turn that takes it.
+fn automatic_carriers(events: &[StoredEvent], child: &str, inbox: &[i64]) -> (Vec<i64>, Vec<i64>) {
+    let results = events
+        .iter()
+        .filter_map(|event| match &event.event {
+            WbEvent::User { text, .. } if framed(text).iter().any(|(id, _)| id == child) => Some(event.seq),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(results.len(), 1, "child result carriers");
+    let mut inbox_carriers = Vec::new();
+    for &id in inbox {
+        let rows = carriers(events, id);
+        assert_eq!(rows.len(), 1, "inbox carriers for {id}");
+        assert_eq!(states(events, id), [(InboxStatus::Delivered, None)]);
+        inbox_carriers.push(rows[0]);
+    }
+    let mut turns = Vec::new();
+    let mut carrier = None;
+    for event in events {
+        if results.contains(&event.seq) || inbox_carriers.contains(&event.seq) {
+            assert!(carrier.replace(event.seq).is_none(), "two carriers before one turn");
+        } else if matches!(event.event, WbEvent::TurnStart { .. })
+            && let Some(seq) = carrier.take()
+        {
+            turns.push(seq);
+        }
+    }
+    assert!(carrier.is_none(), "a carrier has no turn");
+    (turns, [inbox_carriers, results].concat())
+}
+
+#[tokio::test]
+async fn an_archive_notice_goes_before_a_waiting_child_result() {
+    let s = setup("inbox-before-result", bounded());
+    let parent = root(&s, new_root(&s.project, "Lead")).await;
+    let recipient = root(&s, new_root(&s.project, "Worker")).await;
+    busy_with(&s, &parent.id, "relay work").await;
+    busy(&s, &recipient.id).await;
+    let child = finished_child(&s, &parent.id, child(SessionAgent::Claude, "Build it")).await;
+    wait_for_child_result(&s, &parent.id, &child.id).await;
+
+    let sent = s
+        .workbench
+        .message_session(&parent.id, &recipient.id, "Check this.")
+        .await
+        .expect("send");
+    assert_eq!(sent.status, MessageStatus::Queued);
+    s.workbench
+        .update(
+            &recipient.id,
+            nexus_workbench::ThreadPatch {
+                archived: Some(true),
+                ..Default::default()
+            },
+        )
+        .expect("archive");
+    let events = s.workbench.events(&parent.id, 0).expect("events");
+    let notices = events
+        .iter()
+        .filter_map(|event| match &event.event {
+            WbEvent::InboxSent {
+                inbox_id,
+                relation: InboxRelation::Notice,
+                ..
+            } => Some(*inbox_id),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(notices.len(), 1);
+    assert!(carriers(&events, notices[0]).is_empty(), "the parent is busy");
+
+    trigger_with(&s, "relay", "END");
+    let events = s
+        .wait_for_event(&parent.id, |events| turn_ends(events).len() >= 4)
+        .await;
+    let (turns, expected) = automatic_carriers(&events, &child.id, &notices);
+    assert_eq!(turns, expected, "the archive notice must take the first automatic turn");
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+#[tokio::test]
+async fn a_waiting_child_result_goes_between_inbox_turns() {
+    let s = setup("result-between-inbox-turns", bounded());
+    let parent = root(&s, new_root(&s.project, "Lead")).await;
+    let first = root(&s, new_root(&s.project, "First")).await;
+    let second = root(&s, new_root(&s.project, "Second")).await;
+    busy_with(&s, &parent.id, "relay work").await;
+    let child = finished_child(&s, &parent.id, child(SessionAgent::Claude, "Build it")).await;
+    wait_for_child_result(&s, &parent.id, &child.id).await;
+    let mut inbox = Vec::new();
+    for sender in [&first, &second] {
+        let sent = s
+            .workbench
+            .message_session(&sender.id, &parent.id, "Check this.")
+            .await
+            .expect("send");
+        assert_eq!(sent.status, MessageStatus::Queued);
+        inbox.push(sent.message_id.expect("id"));
+    }
+
+    trigger_with(&s, "relay", "END");
+    let events = s
+        .wait_for_event(&parent.id, |events| turn_ends(events).len() >= 5)
+        .await;
+    let (turns, rows) = automatic_carriers(&events, &child.id, &inbox);
+    assert_eq!(turns, [rows[0], rows[2], rows[1]]);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
 }
 
 /// Invariant 1: No chip: whatever the person queues, edits, moves or cancels around another session's messages, no agent
@@ -100,6 +237,7 @@ fn no_interleaving_turns_an_agent_message_into_a_queued_row() {
                         relation: InboxRelation::Peer,
                         text: format!("a{inbox}"),
                         at: seq,
+                        agent: None,
                     }
                 }
                 3 => {
@@ -165,6 +303,11 @@ async fn person_queue_controls_never_reach_the_inbox() {
         .map(|e| e.seq)
         .collect();
     assert_eq!(logged.len(), 3);
+    for event in &events {
+        if let WbEvent::InboxSent { agent, .. } = &event.event {
+            assert_eq!(*agent, Some(a.agent), "the message keeps its sender's agent");
+        }
+    }
     for value in ids.iter().chain(&logged).copied() {
         assert!(s.workbench.queue_steer(&b.id, value).is_err());
         assert!(s.workbench.queue_cancel(&b.id, value).is_err());
@@ -342,8 +485,8 @@ async fn a_halted_session_takes_its_inbox_only_after_the_person_resumes_it() {
     let _ = std::fs::remove_dir_all(s.root);
 }
 
-/// Invariant 9: Archiving the recipient, or passing the time to live, expires a waiting message: its sender gets one notice,
-/// and the automatic turn comes back.
+/// Invariant 9: Archiving the recipient or reaching the time limit expires a waiting message and refunds its turn.
+/// The sender gets one notice unless its archive_session result listed the message.
 #[tokio::test]
 async fn an_expired_message_bounces_and_gives_back_its_turn() {
     let s = setup(
@@ -450,6 +593,135 @@ async fn an_expired_message_bounces_and_gives_back_its_turn() {
     let _ = std::fs::remove_dir_all(s.root);
 }
 
+/// A retry with a key finds the first message while its time to live runs; the same key after it sends a new one.
+#[tokio::test]
+async fn a_key_reused_after_its_time_to_live_sends_again() {
+    let s = setup("inbox-key-ttl", Limits::default());
+    let a = root(&s, new_root(&s.project, "Lead")).await;
+    let b = root(&s, new_root(&s.project, "Worker")).await;
+    busy(&s, &b.id).await;
+    let send = || {
+        s.workbench
+            .send_to_session(&a.id, &b.id, "Check the build.", Some("k1"))
+    };
+    let first = send().await.expect("sent").message_id.expect("id");
+    assert_eq!(send().await.expect("the retry").message_id, Some(first));
+    let db = rusqlite::Connection::open(s.root.join("workbench.sqlite3")).expect("open the store");
+    db.execute("update inbox set created_at = 0, expires_at = 0 where id = ?1", [first])
+        .expect("age the message");
+    drop(db);
+    let later = send().await.expect("sent again").message_id.expect("id");
+    assert_ne!(later, first, "a key past its time to live names a new message");
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// One delivery carries one sender's messages: each carrying `User` row names the sender of every message in it.
+#[tokio::test]
+async fn a_delivery_names_the_sender_of_every_message_it_carries() {
+    let s = setup("inbox-one-sender", Limits::default());
+    slow(&s, "1500");
+    let a = root(&s, new_root(&s.project, "Lead")).await;
+    let c = root(&s, new_root(&s.project, "Reviewer")).await;
+    let b = root(&s, new_root(&s.project, "Worker")).await;
+    busy(&s, &b.id).await;
+    let mut sender_of = std::collections::HashMap::new();
+    for (from, text) in [
+        (&a, "From the lead."),
+        (&c, "From the reviewer."),
+        (&a, "Again from the lead."),
+    ] {
+        let sent = s.workbench.message_session(&from.id, &b.id, text).await.expect("sent");
+        assert_eq!(sent.status, MessageStatus::Queued);
+        sender_of.insert(sent.message_id.expect("id"), from.id.clone());
+    }
+    let events = wait_for(&s.workbench, &b.id, |events| {
+        sender_of.keys().all(|id| carriers(events, *id).len() == 1)
+    })
+    .await;
+    for event in &events {
+        if let WbEvent::User { from, inbox_ids, .. } = &event.event
+            && !inbox_ids.is_empty()
+        {
+            let Some(Sender::Session { thread_id, .. }) = from else {
+                panic!("a carrier with no sender: {event:?}")
+            };
+            for id in inbox_ids {
+                assert_eq!(&sender_of[id], thread_id, "message {id} in row {}", event.seq);
+            }
+        }
+    }
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// How many rows of `table` name session `id` in `column`, read from the store's file.
+fn rows_of(s: &Setup, table: &str, column: &str, id: &str) -> i64 {
+    let db = rusqlite::Connection::open(s.root.join("workbench.sqlite3")).expect("open the store");
+    db.query_row(
+        &format!("select count(*) from {table} where {column} = ?1"),
+        [id],
+        |row| row.get(0),
+    )
+    .expect("count")
+}
+
+/// Deleting the recipient bounces its waiting messages, and leaves no inbox row or event of it. A keyed child started
+/// again under the same id starts with an empty inbox.
+#[tokio::test]
+async fn a_deleted_recipient_bounces_its_inbox_and_leaves_nothing() {
+    let s = setup("inbox-delete", Limits::default());
+    let lead = root(&s, new_root(&s.project, "Lead")).await;
+    let keyed = |prompt: &str| nexus_workbench::StartChild {
+        key: Some("builder".into()),
+        ..child(nexus_workbench::event::SessionAgent::Claude, prompt)
+    };
+    // A peer's message waits in the inbox; the parent's would steer the busy child's turn.
+    let peer = root(&s, new_root(&s.project, "Reviewer")).await;
+    let worker = finished_child(&s, &lead.id, keyed("Build it")).await;
+    busy(&s, &worker.id).await;
+    let sent = s
+        .workbench
+        .message_session(&peer.id, &worker.id, "Check this.")
+        .await
+        .expect("sent");
+    assert_eq!(sent.status, MessageStatus::Queued);
+    let id = sent.message_id.expect("id");
+
+    // Confirmed, as the person's Delete is: the fake agent's commits are not pushed.
+    s.workbench
+        .delete_thread_with_options(&worker.id, true)
+        .await
+        .expect("deleted");
+    let bounce = format!(
+        "Your message i_{id} to \"{}\" expired: that session was deleted.",
+        worker.title
+    );
+    wait_for(&s.workbench, &peer.id, |events| {
+        events.iter().any(
+            |e| matches!(&e.event, WbEvent::InboxSent { relation: InboxRelation::Notice, text, .. } if *text == bounce),
+        )
+    })
+    .await;
+    // Nothing writes under the deleted id afterwards.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(rows_of(&s, "inbox", "thread_id", &worker.id), 0);
+    assert_eq!(rows_of(&s, "events", "thread_id", &worker.id), 0);
+
+    let again = finished_child(&s, &lead.id, keyed("Build it again")).await;
+    assert_eq!(again.id, worker.id);
+    let events = s.workbench.events(&again.id, 0).expect("events");
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e.event, WbEvent::InboxSent { .. } | WbEvent::InboxState { .. })),
+        "{events:#?}"
+    );
+    assert_eq!(rows_of(&s, "inbox", "thread_id", &again.id), 0);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
 /// Invariant 11: Backpressure: the 21st waiting message from one session to another is refused with `inbox_full`, and spends
 /// no turn.
 #[tokio::test]
@@ -479,4 +751,94 @@ async fn the_twenty_first_waiting_message_is_refused() {
     s.workbench.interrupt(&b.id).expect("stop");
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// Pauses the tree of `lead` with one empty wait on `child`.
+async fn pause_with_a_wait(s: &Setup, lead: &str, child: &str) {
+    let wait = Wait {
+        session_ids: Some(vec![child.into()]),
+        timeout: std::time::Duration::from_secs(1),
+        mode: WaitMode::All,
+    };
+    let got = s.workbench.wait_children(lead, wait).await.expect("wait");
+    assert!(got.timed_out && got.results.is_empty(), "{got:?}");
+    let paused = s.workbench.message_child(lead, child, "Go on").await;
+    assert_eq!(paused.err().map(|e| e.code), Some(OrchCode::Paused));
+}
+
+fn one_empty_wait() -> Limits {
+    Limits {
+        max_idle_waits: Some(1),
+        ..Limits::default()
+    }
+}
+
+/// `peer`'s message to `id`, which is at work: it waits in the inbox. Its id.
+async fn leave_message(s: &Setup, peer: &str, id: &str) -> i64 {
+    let sent = s
+        .workbench
+        .message_session(peer, id, "Check the build.")
+        .await
+        .expect("send");
+    assert_eq!(sent.status, MessageStatus::Queued);
+    sent.message_id.expect("an inbox id")
+}
+
+/// The message `message` starts no turn on `id`, whose first turn ended in a paused tree.
+async fn assert_held(s: &Setup, id: &str, message: i64) {
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let events = s.workbench.events(id, 0).expect("events");
+    assert_eq!(starts(&events), 1, "a paused tree starts no turn by itself");
+    assert!(carriers(&events, message).is_empty());
+}
+
+/// A message that waited for a busy child when empty waits paused the tree stays in the inbox after the child's turn.
+/// The person's message to the root ends the pause and lets it through.
+#[tokio::test]
+async fn a_waiting_message_starts_no_turn_in_a_paused_tree() {
+    let s = setup("inbox-paused", one_empty_wait());
+    slow(&s, "8000");
+    let peer = root(&s, new_root(&s.project, "Peer")).await;
+    let lead = root_at_work(&s, new_root(&s.project, "relay Plan the release")).await;
+    let child = start(&s, &lead.id, SessionAgent::Claude, "Holder", "slow Hold on").await;
+    s.wait_for_event(&child.id, |events| {
+        events.iter().any(|e| matches!(e.event, WbEvent::Usage { .. }))
+    })
+    .await;
+    let message = leave_message(&s, &peer.id, &child.id).await;
+    pause_with_a_wait(&s, &lead.id, &child.id).await;
+    s.wait_for_event(&child.id, |events| turn_ends(events).len() == 1).await;
+    assert_held(&s, &child.id, message).await;
+
+    end_relay(&s, &lead.id).await;
+    s.workbench.send(&lead.id, "Go on").await.expect("the person writes");
+    let events = s.wait_for_event(&child.id, |events| turn_ends(events).len() == 2).await;
+    assert_eq!(carriers(&events, message).len(), 1);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// Higher limits end the pause too: the message that the pause held goes at once.
+#[tokio::test]
+async fn new_limits_that_end_a_pause_deliver_the_waiting_message() {
+    let s = setup("inbox-unpaused", one_empty_wait());
+    let peer = root(&s, new_root(&s.project, "Peer")).await;
+    let lead = root_at_work(&s, new_root(&s.project, "relay Plan the release")).await;
+    let child = start(&s, &lead.id, SessionAgent::Claude, "Holder", "slow Hold on").await;
+    s.wait_for_event(&child.id, |events| {
+        events.iter().any(|e| matches!(e.event, WbEvent::Usage { .. }))
+    })
+    .await;
+    let message = leave_message(&s, &peer.id, &lead.id).await;
+    pause_with_a_wait(&s, &lead.id, &child.id).await;
+    end_relay(&s, &lead.id).await;
+    assert_held(&s, &lead.id, message).await;
+
+    s.workbench.set_orchestration_limits(Limits::default());
+    let events = s
+        .wait_for_event(&lead.id, |events| !carriers(events, message).is_empty())
+        .await;
+    assert_eq!(carriers(&events, message).len(), 1);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
 }

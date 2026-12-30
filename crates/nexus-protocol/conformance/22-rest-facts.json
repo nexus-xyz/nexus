@@ -1,0 +1,28 @@
+{
+  "name": "rest-facts",
+  "about": "The row says why a session rests: its plan's usage limit, work in the background or a wake-up. A person's message ends the limit, and so does a settle. A new turn ends the background work. The session it was handed over from stays.",
+  "covers": ["rows"],
+  "needs": ["engine"],
+  "setup": {"sessions": [
+    {"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-20T06:30:00Z", "updatedAt": "2026-12-20T06:59:00Z", "limited": {"resetsAt": "2026-12-21T09:00:00Z", "scheduled": true}, "background": {"waits": true, "waiting": 2, "running": 1, "work": [{"kind": "agent", "title": "Check the tests", "startedAt": "2026-12-20T06:57:00Z", "waits": true}, {"kind": "shell", "title": "npm run dev", "waits": false}], "sessions": ["cs_b"]}, "wake": {"at": "2026-12-21T07:30:00Z", "setAt": "2026-12-20T06:59:00Z", "reason": "Check the deploy"}, "handoffFrom": {"session": "cs_0", "title": "Plan the login", "agent": "codex"}}, "events": []},
+    {"row": {"id": "cs_b", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-20T06:30:00Z", "updatedAt": "2026-12-20T06:59:00Z", "limited": {"scheduled": false}, "listing": {"pinned": false, "settled": false}}, "events": []}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2, "now": "$save:now"}}},
+    {"send": {"id": 1, "call": "getSession", "args": {"session": "cs_a"}}},
+    {"expect": {"id": 1, "ok": {"row": {"limited": {"resetsAt": "2026-12-21T09:00:00Z", "scheduled": true}, "background": {"waits": true, "waiting": 2, "running": 1, "work": [{"kind": "agent", "title": "Check the tests", "startedAt": "2026-12-20T06:57:00Z", "waits": true}, {"kind": "shell", "title": "npm run dev", "waits": false}], "sessions": ["cs_b"]}, "wake": {"at": "2026-12-21T07:30:00Z", "setAt": "2026-12-20T06:59:00Z", "reason": "Check the deploy"}, "handoffFrom": {"session": "cs_0", "title": "Plan the login", "agent": "codex"}}}}},
+    {"send": {"id": 2, "call": "sendSessionMessage", "args": {"session": "cs_a", "text": "Go on with my own key", "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 2, "ok": {"turn": "$save:turn"}}},
+    {"send": {"id": 3, "call": "getSession", "args": {"session": "cs_a"}}},
+    {"expect": {"id": 3, "ok": {"row": {"busy": true, "limited": "$absent", "background": "$absent", "handoffFrom": {"session": "cs_0", "title": "Plan the login", "agent": "codex"}}}}},
+    {"emit": {"session": "cs_a", "turn": "$var:turn", "event": {"kind": "turnEnd", "turnId": "$var:turn", "status": "completed", "costUsd": 0.01, "durationMs": 1000, "error": null}}},
+    {"send": {"id": 4, "call": "getSession", "args": {"session": "cs_a"}}},
+    {"expect": {"id": 4, "ok": {"row": {"busy": false, "limited": "$absent", "background": "$absent", "handoffFrom": {"session": "cs_0", "title": "Plan the login", "agent": "codex"}}}}},
+    {"send": {"id": 5, "call": "getSession", "args": {"session": "cs_b"}}},
+    {"expect": {"id": 5, "ok": {"row": {"limited": {"resetsAt": "$absent", "scheduled": false}}}}},
+    {"send": {"id": 6, "call": "updateSession", "args": {"session": "cs_b", "pinned": true, "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 6, "ok": {"row": {"limited": {"scheduled": false}}}}},
+    {"send": {"id": 7, "call": "updateSession", "args": {"session": "cs_b", "settled": true, "idempotencyKey": "k-3"}}},
+    {"expect": {"id": 7, "ok": {"row": {"limited": "$absent"}}}}
+  ]
+}

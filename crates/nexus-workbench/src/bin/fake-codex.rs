@@ -10,6 +10,9 @@
 //! - `queue-probe`: completes tools until interrupted and reads steering input at the next tool boundary.
 //! - `crash`: exits with code 3 at once.
 //! - `model`: says the model it runs (`-c model=…`).
+//! - `signedout`: the turn fails as Codex's does when its sign-in is refused (`codexErrorInfo: unauthorized`).
+//! - `failturn`: the turn fails for another reason (`codexErrorInfo: badRequest`).
+//! - `whichlogin`: says the login it started on (`FAKE_LOGIN`).
 //! - `subagent`: spawns a sub-agent as Codex 0.164.0 reports one (`subAgentActivity`); its own thread answers. After
 //!   the turn's last call it reports a call's tokens of its own and ends, before the turn does.
 //!
@@ -20,11 +23,12 @@
 //!
 //! - `sleeper`: spawns a sub-agent that works on after the turn with no approval: it writes once the turn ended, and
 //!   its turn completes `FAKE_CODEX_CHILD_MS` later (default 600). A `turn/interrupt` on its thread before then ends its
-//!   turn `interrupted`. With `FAKE_CODEX_CHILD_NO_TURN`, the child's turn is never named (no `turn/started`).
+//!   turn `interrupted`. With `FAKE_CODEX_CHILD_NO_TURN`, the child's turn ID is absent until completion.
 //!
 //! - `relay`: the turn runs until told to end, as a lead waiting on the app's tools does. Each time a file `relay`
 //!   appears in `$FAKE_CODEX_DIR`, it is taken, and its text comes back as a `nexus_app` `wait_sessions` call's
 //!   result (a failed call when it starts with `ERROR `); `END` ends the turn. An interrupt ends it too.
+//!   `OPEN <tool> <arguments>` starts a `nexus_app` call of `tool` with those JSON arguments and leaves it open.
 //!
 //! - `orchestrate`: as a lead given the app's `nexus_app` server (its `-c mcp_servers.nexus_app` override and
 //!   `NEXUS_APP_MCP_TOKEN`), calls it over HTTP within the turn: `initialize`, `tools/list`, `start_session` (a `codex`
@@ -33,6 +37,7 @@
 //! - `handoff` or `hand off`: as `orchestrate`, but calls `handoff_session` to the other agent the message names
 //!   (`claude` by default).
 //!
+//! `FAKE_CODEX_CARRY_STEER`: accept a queue-probe steer and echo its tag in the next turn.
 //! `FAKE_CODEX_REJECT_STEER`: a `turn/steer` ends the `queue-probe` turn and is refused ("no active turn to steer").
 //! With `crash`, it then exits with code 3; with `late`, the refusal waits for `reject-steer` in `$FAKE_CODEX_DIR`.
 //!
@@ -45,16 +50,20 @@
 //! `thread/fork` starts `<thread id>-forked`, which goes on from where that thread was.
 //! `thread/revert` drops a turn and every later one, so the next turn is numbered after the ones kept.
 //!
+//! `FAKE_CODEX_THREAD_GATE`: the thread opens once this file is there.
+//!
 //! `FAKE_CODEX_LATE_TURN`: `turn/start` answers before the turn has an id, and `turn/started` names it a moment later,
 //! as older Codex releases do. It remembers how many turns each thread had in `$FAKE_CODEX_DIR/<thread id>`, so
 //! `thread/resume` can be checked.
 
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+#[path = "fake/input.rs"]
+mod input;
 #[path = "fake/mcp.rs"]
 mod mcp;
 
@@ -77,10 +86,35 @@ fn record_steer(message: &Value, thread: &str, turn: &str) {
     );
 }
 
-fn queue_probe(rx: &mpsc::Receiver<Value>, thread: &str, turn: &str) -> bool {
+fn record_carried_steer(message: Value, thread: &str, turn: &str) {
+    out(
+        json!({"method":"item/started","params":{"threadId":thread,"turnId":turn,
+        "item":{"type":"agentMessage","id":"successor-draft","text":""}}}),
+    );
+    out(
+        json!({"method":"item/agentMessage/delta","params":{"threadId":thread,"turnId":turn,
+        "itemId":"successor-draft","delta":"The successor keeps writing."}}),
+    );
+    let receipt = json!({"method":"item/completed","params":{"threadId":thread,"turnId":turn,
+        "item":{"type":"userMessage","id":"carried-input","content":message["params"]["input"],
+        "clientId":message["params"]["clientUserMessageId"]}}});
+    out(receipt.clone());
+    out(receipt);
+    out(
+        json!({"method":"item/completed","params":{"threadId":thread,"turnId":turn,
+        "item":{"type":"agentMessage","id":"successor-draft","text":"The successor keeps writing."}}}),
+    );
+}
+
+fn queue_probe(rx: &mpsc::Receiver<Value>, thread: &str, turn: &str, carried: &mut Option<Value>) -> bool {
     let mut waiting = Vec::new();
     let mut step = 0;
-    let deadline = Instant::now() + Duration::from_secs(10);
+    // `FAKE_CODEX_PROBE_MS`: how long the probe works on when nothing interrupts it (10 s unless set).
+    let probe_ms = std::env::var("FAKE_CODEX_PROBE_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .unwrap_or(10_000);
+    let deadline = Instant::now() + Duration::from_millis(probe_ms);
     let mut boundary = Instant::now();
     while Instant::now() < deadline {
         if Instant::now() >= boundary {
@@ -135,6 +169,11 @@ fn queue_probe(rx: &mpsc::Receiver<Value>, thread: &str, turn: &str) -> bool {
                 }
                 assert_eq!(message["params"]["expectedTurnId"], turn);
                 out(json!({"id":id,"result":{"turnId":turn}}));
+                if std::env::var_os("FAKE_CODEX_CARRY_STEER").is_some() {
+                    assert!(message["params"]["clientUserMessageId"].is_string());
+                    *carried = Some(message);
+                    return false;
+                }
                 waiting.push((id, message["params"]["input"].clone()));
             }
             Ok(message) if method(&message) == "turn/interrupt" => {
@@ -179,8 +218,41 @@ fn record_launch(args: &[String]) {
     }
 }
 
+/// The call that names a session: an ephemeral thread on a cheap model. `FAKE_CODEX_TITLE` is its answer; without it
+/// the call fails. It fails too when an MCP server of the person's config stays on.
+fn name_session() {
+    let Ok(title) = std::env::var("FAKE_CODEX_TITLE") else {
+        std::process::exit(1);
+    };
+    let rx = input::lines();
+    while let Ok(message) = rx.recv() {
+        let params = &message["params"];
+        let result = match message["method"].as_str() {
+            Some("initialize") => json!({}),
+            Some("model/list") => json!({"data": [{"id": "gpt-fake-1"}, {"id": "gpt-6-luna"}]}),
+            Some("config/read") => json!({"config": {"mcp_servers": {"notes": {"command": "notes"}}}}),
+            Some("thread/start") => {
+                assert_eq!(params["ephemeral"], true);
+                assert_eq!(params["model"], "gpt-6-luna");
+                assert_eq!(params["config"]["mcp_servers.notes.enabled"], false);
+                json!({"thread": {"id": "title"}})
+            }
+            Some("turn/start") => json!({"turn": {"id": "turn"}}),
+            _ => continue,
+        };
+        out(json!({"id": message["id"], "result": result}));
+        if message["method"] == "turn/start" {
+            out(json!({"method": "item/completed", "params": {"item": {"type": "agentMessage", "text": title}}}));
+            out(json!({"method": "turn/completed", "params": {"turn": {"id": "turn", "status": "completed"}}}));
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|arg| arg == "include_environment_context=false") {
+        return name_session();
+    }
     record_launch(&args);
     let mut model = args
         .iter()
@@ -190,20 +262,11 @@ fn main() {
     let late = std::env::var_os("FAKE_CODEX_LATE_TURN").is_some();
     let memory = std::env::var("FAKE_CODEX_DIR").ok().map(std::path::PathBuf::from);
 
-    let (tx, rx) = mpsc::channel::<Value>();
-    std::thread::spawn(move || {
-        for line in std::io::stdin().lock().lines() {
-            let Ok(line) = line else { break };
-            if let Ok(value) = serde_json::from_str::<Value>(&line)
-                && tx.send(value).is_err()
-            {
-                break;
-            }
-        }
-    });
+    let rx = input::lines();
 
     let mut thread = String::new();
     let mut count: u64 = 0;
+    let mut carried_steer = None;
     let mut account_reads = 0_u64;
     let mut mcp_reads = 0_u64;
     let mut skills_reads = 0_u64;
@@ -244,6 +307,12 @@ fn main() {
         match method(&message) {
             "initialize" => out(json!({"id": id, "result": {"userAgent": "fake-codex/0.164.0 (fake)"}})),
             "account/read" => {
+                if let Ok(reply) = std::env::var("FAKE_CODEX_ACCOUNT_REPLY") {
+                    let mut reply: Value = serde_json::from_str(&reply).expect("Codex account reply fixture");
+                    reply["id"] = id.clone();
+                    out(reply);
+                    continue;
+                }
                 account_reads += 1;
                 let mode = std::env::var("FAKE_CODEX_CONNECTION").unwrap_or_default();
                 if account_reads > 1 && ["expires", "timeout"].contains(&mode.as_str()) {
@@ -268,6 +337,9 @@ fn main() {
                     );
                 }
             }
+            "account/rateLimits/read" => out(json!({"id":id,"result":{"rateLimits":{
+                "primary":{"usedPercent":9,"windowDurationMins":300},"planType":"free"
+            }}})),
             "mcpServerStatus/list" => {
                 mcp_reads += 1;
                 let mode = std::env::var("FAKE_CODEX_CONNECTION").unwrap_or_default();
@@ -365,6 +437,12 @@ fn main() {
                         .as_str()
                         .expect("developer instructions");
                     std::fs::write(capture, text).expect("capture prompt");
+                }
+                if let Some(gate) = std::env::var_os("FAKE_CODEX_THREAD_GATE").map(std::path::PathBuf::from) {
+                    let deadline = Instant::now() + Duration::from_secs(60);
+                    while !gate.exists() && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
                 }
                 if let Some(ms) = std::env::var("FAKE_CODEX_THREAD_MS")
                     .ok()
@@ -492,9 +570,16 @@ fn main() {
                 if text.contains("model") {
                     reply.push_str(&format!(" Running {model}."));
                 }
+                if text.contains("whichlogin") {
+                    let login = std::env::var("FAKE_LOGIN").unwrap_or_default();
+                    reply.push_str(&format!(" Signed in as {login}."));
+                }
                 let mut interrupted = false;
+                if let Some(steer) = carried_steer.take() {
+                    record_carried_steer(steer, &thread, &turn);
+                }
                 if text.contains("queue-probe") {
-                    interrupted = queue_probe(&rx, &thread, &turn);
+                    interrupted = queue_probe(&rx, &thread, &turn, &mut carried_steer);
                 }
                 if text.contains("question") {
                     requests += 1;
@@ -636,7 +721,8 @@ fn main() {
                 }
                 if text.contains("relay") && !interrupted {
                     let relay = memory.as_ref().map(|dir| dir.join("relay"));
-                    let deadline = Instant::now() + Duration::from_secs(30);
+                    // Only a safety net for a test that never ends its lead (see fake-claude's `relay`, #3571).
+                    let deadline = Instant::now() + Duration::from_secs(600);
                     let mut calls = 0;
                     while Instant::now() < deadline {
                         match rx.recv_timeout(Duration::from_millis(20)) {
@@ -655,6 +741,18 @@ fn main() {
                         let _ = std::fs::remove_file(relay);
                         if body == "END" {
                             break;
+                        }
+                        // `OPEN <tool> <arguments>`: a `nexus_app` call that starts and stays open.
+                        if let Some(open) = body.strip_prefix("OPEN ") {
+                            let (tool, arguments) = open.split_once(' ').unwrap_or((open, "{}"));
+                            calls += 1;
+                            let arguments: Value = serde_json::from_str(arguments).unwrap_or_else(|_| json!({}));
+                            let item = json!({"type": "mcpToolCall", "id": format!("mcp-{count}-{calls}"),
+                                "server": "nexus_app", "tool": tool, "arguments": arguments, "status": "inProgress"});
+                            out(
+                                json!({"method": "item/started", "params": {"item": item, "threadId": thread, "turnId": turn}}),
+                            );
+                            continue;
                         }
                         if body == "USAGE" {
                             out(json!({"method": "thread/tokenUsage/updated", "params": {
@@ -703,13 +801,14 @@ fn main() {
                 }
                 let sleeper = text.contains("sleeper") && !interrupted;
                 let sleeper_child = format!("{thread}-sleeper-{count}");
+                let sleeper_named = std::env::var_os("FAKE_CODEX_CHILD_NO_TURN").is_none();
                 if sleeper {
                     let spawn = json!({"type": "subAgentActivity", "id": format!("call-{count}-sleeper"), "kind": "started",
                         "model": "gpt-child", "reasoningEffort": "low", "agentThreadId": sleeper_child, "agentPath": "/root/sleeper"});
                     for event in ["item/started", "item/completed"] {
                         out(json!({"method": event, "params": {"item": spawn, "threadId": thread, "turnId": turn}}));
                     }
-                    if std::env::var_os("FAKE_CODEX_CHILD_NO_TURN").is_none() {
+                    if sleeper_named {
                         out(
                             json!({"method": "turn/started", "params": {"threadId": sleeper_child, "turn": {"id": "sleeper-turn", "rootTurnId": turn, "status": "inProgress"}}}),
                         );
@@ -737,14 +836,24 @@ fn main() {
                     );
                     late_child = Some((child, child_turn, call));
                 }
-                let status = if interrupted { "interrupted" } else { "completed" };
+                // "signedout": the turn fails as Codex's does when its sign-in is refused.
+                let signed_out = text.contains("signedout") && !interrupted;
+                let other_failure = text.contains("failturn") && !interrupted;
+                let status = if interrupted {
+                    "interrupted"
+                } else if signed_out || other_failure {
+                    "failed"
+                } else {
+                    "completed"
+                };
+                let error = if signed_out {
+                    Some(json!({"message": "unexpected status 401 Unauthorized", "codexErrorInfo": "unauthorized"}))
+                } else if other_failure {
+                    Some(json!({"message": "bad request", "codexErrorInfo": "badRequest"}))
+                } else {
+                    None
+                };
                 if !interrupted {
-                    if let Ok(title) = std::env::var("FAKE_CODEX_TITLE")
-                        && let Some(prefix) = text.lines().find(|line| line.starts_with("[nexus-title:"))
-                        && let Some((prefix, _)) = prefix.split_once("] ")
-                    {
-                        reply = format!("{prefix}] {title}\n\n{reply}");
-                    }
                     let message_id = format!("msg_{count}");
                     out(
                         json!({"method": "item/started", "params": {"item": {"type": "agentMessage", "id": message_id, "text": ""}, "threadId": thread, "turnId": turn}}),
@@ -775,7 +884,7 @@ fn main() {
                     );
                 }
                 out(
-                    json!({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": turn, "status": status, "error": null,
+                    json!({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": turn, "status": status, "error": error,
                     "durationMs": started.elapsed().as_millis() as u64}}}),
                 );
                 if text.contains("autoturn") {
@@ -840,10 +949,12 @@ fn main() {
                 }
                 // `sleeper`: the child writes after the turn, then ends on its own.
                 if sleeper {
-                    out(
-                        json!({"method": "item/completed", "params": {"threadId": sleeper_child, "turnId": "sleeper-turn", "item": {
-                        "type": "agentMessage", "id": format!("msg_{count}_sleeper"), "text": "Sleeping", "phase": "commentary"}}}),
-                    );
+                    let mut params = json!({"threadId": sleeper_child, "item": {
+                        "type": "agentMessage", "id": format!("msg_{count}_sleeper"), "text": "Sleeping", "phase": "commentary"}});
+                    if sleeper_named {
+                        params["turnId"] = json!("sleeper-turn");
+                    }
+                    out(json!({"method": "item/completed", "params": params}));
                     let ms = std::env::var("FAKE_CODEX_CHILD_MS")
                         .ok()
                         .and_then(|ms| ms.parse().ok())
@@ -858,6 +969,7 @@ fn main() {
                                 if method(&stop) == "turn/interrupt"
                                     && stop.pointer("/params/threadId") == Some(&json!(sleeper_child)) =>
                             {
+                                assert_eq!(stop["params"]["turnId"], "sleeper-turn");
                                 out(json!({"id": stop.get("id"), "result": {}}));
                                 status = "interrupted";
                                 break;

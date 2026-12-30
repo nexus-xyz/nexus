@@ -1,6 +1,6 @@
 //! The plan allowance by a Code composer: who pays for the session (Nexus Gateway or the person's Claude or ChatGPT
 //! plan), how much of that plan's tightest shared limit is left, and when that is low enough to warn. The Nexus app's
-//! `plan-allowance-model.ts`, `plan-allowance.tsx` and `plan-usage.ts` hold the same rules; Nexus GPUI reads them here.
+//! `plan-allowance-model.ts`, `plan-allowance.tsx` and `plan-usage.ts` hold the same rules; the desktop app reads them here.
 
 use chrono::TimeZone;
 
@@ -33,6 +33,9 @@ impl Source {
 /// Who pays, from the session's requested route and, once its agent runs, the route it reported. None: nothing to
 /// show, as for an API key, which has no plan allowance.
 pub fn source(agent: SessionAgent, via: Via, connection: Option<&SessionConnection>) -> Option<Source> {
+    if agent == SessionAgent::Acp {
+        return None;
+    }
     if connection.and_then(|connection| connection.via).unwrap_or(via) == Via::Nexus {
         return Some(Source::Nexus);
     }
@@ -321,6 +324,7 @@ mod tests {
             ],
             resets: None,
             error: None,
+            no_reading: None,
             google_cloud: false,
             unavailable: false,
             source: crate::plans::PlanSource::Live,

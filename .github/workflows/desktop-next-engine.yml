@@ -1,0 +1,213 @@
+# The engine of apps/desktop-next (nexus-host) and the made-up server of the core protocol for each system, from the commit that the copied
+# client names. Built once for each commit, then kept in two places:
+#   the cache       for our own workflows
+#   an artifact     `desktop-next-parts-<system>-<commit>`, for people: `npm run get` fetches it, so nobody needs Rust
+# An artifact lives 90 days. The weekly run uploads the same files again in its last 30, and builds nothing.
+name: desktop-next-engine
+
+on:
+  workflow_call:
+    inputs:
+      commit:
+        description: An engine of another commit of main, such as one that people still have. It is kept as an artifact only
+        type: string
+        default: ''
+      systems:
+        description: Only these systems, with a space between. Empty, all
+        type: string
+        default: ''
+    outputs:
+      commit:
+        description: The commit that the engine is built from
+        value: ${{ jobs.commit.outputs.commit }}
+      built:
+        description: The systems that had to be compiled, as the matrix of `build`. `[]` when all was kept
+        value: ${{ jobs.commit.outputs.build }}
+  schedule:
+    - cron: '41 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read # what is kept from before: the caches and artifacts of earlier runs
+
+jobs:
+  commit:
+    name: what is missing?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.read.outputs.commit }}
+      build: ${{ steps.look.outputs.build }}
+      keep: ${{ steps.look.outputs.keep }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - id: read
+        uses: ./.github/actions/desktop-next-engine-commit
+        with:
+          commit: ${{ inputs.commit }}
+      # Here, on a cheap computer: most pushes need no Mac and no Windows for this.
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ steps.read.outputs.commit }}
+          ASKED: ${{ inputs.commit }}
+          SYSTEMS: ${{ inputs.systems }}
+          # A pull request's ref is its merge, and its runs are found by the branch.
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          # The computers of the release (desktop-next-release.yml), because it can take what is built here. The Mac for
+          # Intel is built on an Apple chip. The Linux is an old one: what is built there also runs on older systems.
+          all='[
+            {"system":"mac-arm64","runner":"macos-26"},
+            {"system":"mac-x64","runner":"macos-15","target":"x86_64-apple-darwin"},
+            {"system":"windows-x64","runner":"windows-2022"},
+            {"system":"linux-x64","runner":"ubuntu-22.04"}
+          ]'
+          soon=$(date -u -d '+30 days' +%FT%TZ)
+          build='[]' keep='[]'
+          for system in ${SYSTEMS:-$(jq -r '.[].system' <<< "$all")}; do
+            kept=$(gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=desktop-next-engine-$system-$COMMIT" \
+              --jq "[.actions_caches[] | select(.key == \"desktop-next-engine-$system-$COMMIT\" and (.ref == \"refs/heads/main\" or .ref == \"$GITHUB_REF\"))] | length")
+            fetched=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=desktop-next-parts-$system-$COMMIT&per_page=100" \
+              --jq "[.artifacts[] | select(.expired | not) | select(.workflow_run.head_repository_id == .workflow_run.repository_id) | select(.workflow_run.head_branch == \"main\" or .workflow_run.head_branch == env.BRANCH)] | sort_by(.expires_at) | last // {}")
+            # The cache is small and shared: an older engine has no place in it.
+            [ -z "$ASKED" ] || kept=1
+            run=$(jq -r '.workflow_run.id // ""' <<< "$fetched")
+            fresh=$(jq -r --arg soon "$soon" '(.expires_at // "") > $soon' <<< "$fetched")
+            echo "$system: cache $kept, artifact ${run:-none}, good for 30 days: $fresh"
+            this=$(jq -c --arg system "$system" --arg run "$run" '.[] | select(.system == $system) + {run: $run}' <<< "$all")
+            if [ "$fresh" = false ]; then build=$(jq -c --argjson this "$this" '. + [$this]' <<< "$build"); this=$(jq -c '.run = ""' <<< "$this"); fi
+            if [ "$kept" = 0 ]; then keep=$(jq -c --argjson this "$this" '. + [$this]' <<< "$keep"); fi
+          done
+          { echo "build=$build"; echo "keep=$keep"; } >> "$GITHUB_OUTPUT"
+
+  # It runs the engine's own code, so it writes no cache: `keep` does.
+  build:
+    needs: commit
+    if: needs.commit.outputs.build != '[]'
+    name: engine (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.commit.outputs.build) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      KEY: desktop-next-engine-${{ matrix.system }}-${{ needs.commit.outputs.commit }}
+      PARTS: desktop-next-parts-${{ matrix.system }}-${{ needs.commit.outputs.commit }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - id: kept
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: apps/desktop-next/resources/bin
+          key: ${{ env.KEY }}
+      - name: What was built before
+        if: matrix.run != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download '${{ matrix.run }}' --repo "$GITHUB_REPOSITORY" --name "$PARTS" --dir parts
+          (cd parts && { command -v sha256sum > /dev/null && sha256sum -c SHA256SUMS || shasum -a 256 -c SHA256SUMS; })
+      - name: What is still to build?
+        id: todo
+        shell: bash
+        run: |
+          mkdir -p parts apps/desktop-next/resources/bin
+          [ -n "$(ls parts/nexus-host* 2> /dev/null)" ] || cp apps/desktop-next/resources/bin/nexus-host* parts/ 2> /dev/null || echo "engine=yes" >> "$GITHUB_OUTPUT"
+          [ -n "$(ls parts/serve* 2> /dev/null)" ] || echo "fake=yes" >> "$GITHUB_OUTPUT"
+          ls -l parts
+      - uses: ./.github/actions/desktop-next-engine-source
+        if: steps.todo.outputs.engine || steps.todo.outputs.fake
+        with:
+          commit: ${{ needs.commit.outputs.commit }}
+      - name: Rust, as the engine's own repository names it
+        if: steps.todo.outputs.engine || steps.todo.outputs.fake
+        shell: bash
+        working-directory: engine
+        env:
+          CARGO_BUILD_TARGET: ${{ matrix.target }}
+        run: |
+          rustup toolchain install --no-self-update && rustc --version
+          if [ -n "$CARGO_BUILD_TARGET" ]; then rustup target add "$CARGO_BUILD_TARGET"; fi
+      - name: Build the engine
+        if: steps.todo.outputs.engine
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          (cd engine && cargo build --locked --profile host -p nexus-host --bin nexus-host ${TARGET:+--target "$TARGET"})
+          cp engine/target/${TARGET:+$TARGET/}host/nexus-host* parts/
+          rm -f parts/*.d parts/*.pdb
+          parts/nexus-host* --version
+      - name: Build the made-up server
+        if: steps.todo.outputs.fake
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          CARGO_PROFILE_DEV_DEBUG: 0
+        run: |
+          (cd engine && cargo build --locked -p nexus-protocol-fake --example serve ${TARGET:+--target "$TARGET"})
+          from=engine/target/${TARGET:+$TARGET/}debug/examples
+          if [ "$RUNNER_OS" = Windows ]; then cp "$from/serve.exe" parts/; else cp "$from/serve" parts/; fi
+      - name: What `npm run get` checks after the download
+        shell: bash
+        run: |
+          cd parts && rm -f SHA256SUMS
+          files=$(ls)
+          if command -v sha256sum > /dev/null; then sha256sum $files; else shasum -a 256 $files; fi | tee ../SHA256SUMS
+          mv ../SHA256SUMS .
+      # Only an engine that this run compiled, never one from a cache or an earlier run: desktop-next-build.yml signs
+      # these on main, and a release takes a signed one instead of compiling.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.todo.outputs.engine
+        with:
+          name: desktop-next-built-${{ matrix.system }}-${{ needs.commit.outputs.commit }}
+          path: parts/nexus-host*
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.PARTS }}
+          path: parts/
+          if-no-files-found: error
+          retention-days: 90
+
+  # What our own workflows run on. The files come from the artifact, after its hashes, and nothing of them runs here. On
+  # each system's own computer: a cache that Linux writes is another one than that of Windows.
+  keep:
+    needs: [commit, build]
+    if: ${{ !cancelled() && needs.commit.result == 'success' && needs.commit.outputs.keep != '[]' }}
+    name: keep (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.commit.outputs.keep) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/desktop-next-keep
+        with:
+          artifact: desktop-next-parts-${{ matrix.system }}-${{ needs.commit.outputs.commit }}
+          run: ${{ matrix.run }}
+          files: nexus-host*
+          path: apps/desktop-next/resources/bin
+          key: desktop-next-engine-${{ matrix.system }}-${{ needs.commit.outputs.commit }}
+      # The Linux one is also what the checks of a pull request run on (desktop-next.yml).
+      - uses: ./.github/actions/desktop-next-keep
+        if: matrix.system == 'linux-x64'
+        with:
+          artifact: desktop-next-parts-${{ matrix.system }}-${{ needs.commit.outputs.commit }}
+          run: ${{ matrix.run }}
+          files: serve
+          path: apps/desktop-next/.fake
+          key: desktop-next-fake-${{ needs.commit.outputs.commit }}

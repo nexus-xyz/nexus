@@ -1,0 +1,11 @@
+{
+  "name": "token-refused",
+  "about": "A hello with a token the server does not accept gets invalid_token, then close 1008.",
+  "covers": ["hello", "errors", "closeCodes"],
+  "setup": {"token": "good-token"},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "not-a-token"}}},
+    {"expect": {"error": {"type": "authentication_error", "code": "invalid_token"}}},
+    {"expectClose": 1008}
+  ]
+}

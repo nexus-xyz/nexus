@@ -1,0 +1,40 @@
+{
+  "name": "computer-waiting-message",
+  "about": "A message to an offline computer waits. It has its turn at once, and a resend adds no second one. When the computer is back, the messages go in the order the person sent them, with the turns they already have. Each change of what waits is told to the app that watches. An app never names a turn itself.",
+  "covers": ["computer", "turns", "idempotency"],
+  "needs": ["computer", "engine"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "local", "machine": "cp_1", "name": "Studio", "online": false}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"}, "events": [
+      {"kind": "user", "text": "Run the tests"}
+    ]}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "watchSession", "args": {"session": "cs_a", "after": 1}}},
+    {"expect": {"id": 1, "ok": {"sub": "$save:sub", "head": 1}}},
+    {"expect": {"event": "sessionLive", "sub": "$var:sub"}},
+    {"send": {"id": 2, "call": "sendSessionMessage", "args": {"session": "cs_a", "text": "First", "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 2, "ok": {"turn": "$save:first", "queued": true, "position": 1}}},
+    {"expect": {"event": "sessionQueue", "sub": "$var:sub", "payload": {"session": "cs_a", "queue": [{"turn": "$var:first", "text": "First", "held": false}]}}},
+    {"send": {"id": 3, "call": "sendSessionMessage", "args": {"session": "cs_a", "text": "Second", "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 3, "ok": {"turn": "$save:second", "queued": true, "position": 2}}},
+    {"expect": {"event": "sessionQueue", "sub": "$var:sub", "payload": {"session": "cs_a", "queue": [{"turn": "$var:first", "text": "First", "held": false}, {"turn": "$var:second", "text": "Second", "held": false}]}}},
+    {"send": {"id": 4, "call": "sendSessionMessage", "args": {"session": "cs_a", "text": "First", "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 4, "ok": {"turn": "$var:first", "queued": true, "position": 1}}},
+    {"send": {"id": 5, "call": "sendSessionMessage", "args": {"session": "cs_a", "text": "Mine", "turn": "tu_mine", "idempotencyKey": "k-3"}}},
+    {"expect": {"id": 5, "error": {"code": "invalid_request", "param": "turn"}}},
+    {"send": {"id": 6, "call": "getTurn", "args": {"session": "cs_a", "turn": "$var:first"}}},
+    {"expect": {"id": 6, "ok": {"id": "$var:first", "state": "queued"}}},
+    {"send": {"id": 7, "call": "getSession", "args": {"session": "cs_a"}}},
+    {"expect": {"id": 7, "ok": {"row": {"queued": 2, "busy": false}}}},
+    {"expectQuiet": null},
+    {"emit": {"computer": {"machine": "cp_1", "online": true}}},
+    {"expect": {"event": "sessionEvents", "sub": "$var:sub", "payload": {"events": [{"seq": 2, "event": {"kind": "user", "text": "First"}}]}}},
+    {"expect": {"event": "sessionEvents", "sub": "$var:sub", "payload": {"events": [{"seq": 3, "turn": "$var:first", "event": {"kind": "turnStart", "turnId": "$var:first"}}]}}},
+    {"expect": {"event": "sessionQueue", "sub": "$var:sub", "payload": {"session": "cs_a", "queue": [{"turn": "$var:second", "text": "Second", "held": false}]}}},
+    {"send": {"id": 8, "call": "getTurn", "args": {"session": "cs_a", "turn": "$var:second"}}},
+    {"expect": {"id": 8, "ok": {"state": "queued"}}},
+    {"send": {"id": 9, "call": "getSession", "args": {"session": "cs_a"}}},
+    {"expect": {"id": 9, "ok": {"row": {"queued": 1, "busy": true}}}},
+    {"expectQuiet": null}
+  ]
+}

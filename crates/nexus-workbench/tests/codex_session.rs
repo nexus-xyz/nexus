@@ -15,6 +15,9 @@ use nexus_workbench::process::{self, Spawn};
 use nexus_workbench::store::Store;
 use nexus_workbench::{Config, Emit, Host, Launch, LaunchRequest, NewThread, ProcessEnd, Workbench};
 
+mod early_stop;
+mod late_answer;
+
 #[derive(Default)]
 struct TestHost {
     recovery_identity: Mutex<String>,
@@ -28,6 +31,10 @@ struct TestHost {
 }
 
 impl Host for TestHost {
+    /// `OWN_SANDBOX`: what trying the agent's own sandbox finds here.
+    fn own_sandbox_starts(&self, _inside: bool) -> Option<bool> {
+        self.extra.get("OWN_SANDBOX").map(|found| found == "starts")
+    }
     fn update_recovery_identity(&self) -> Option<String> {
         Some(self.recovery_identity.lock().expect("recovery identity lock").clone())
     }
@@ -59,6 +66,7 @@ impl Host for TestHost {
                     cwd: request.cwd,
                 },
                 nexus_session: Some(format!("ns_{n}")),
+                subscription_usage: None,
                 local_run: None,
                 local_provider: None,
                 model: None,
@@ -93,6 +101,10 @@ struct Setup {
 }
 
 fn setup(name: &str, extra: &[(&str, &str)]) -> Setup {
+    setup_with_interrupt_grace(name, extra, Config::default().interrupt_grace)
+}
+
+fn setup_with_interrupt_grace(name: &str, extra: &[(&str, &str)], interrupt_grace: Duration) -> Setup {
     let root = std::env::temp_dir().join(format!("nexus-workbench-codex-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let repo = root.join("repo");
@@ -110,6 +122,7 @@ fn setup(name: &str, extra: &[(&str, &str)]) -> Setup {
         scope: "gw|org".into(),
         worktrees: Some(root.join("worktrees")),
         shell: nexus_workbench::process::Shell::sh(),
+        interrupt_grace,
         ..Config::default()
     };
     let workbench = Workbench::new(store, host.clone(), config).unwrap_or_else(|e| panic!("{e}"));
@@ -120,6 +133,33 @@ fn setup(name: &str, extra: &[(&str, &str)]) -> Setup {
         project,
         root,
     }
+}
+
+/// What a host that resumes cut turns says on the session, when its machine's shutdown cut the turn.
+const RESUMING: &str = "The machine restarted; resuming your turn.";
+
+/// [`create`] on a workbench taken out of its [`Setup`].
+async fn create_on(workbench: &Workbench, project: &str, text: &str) -> String {
+    workbench
+        .create_thread(NewThread {
+            name: None,
+            project_id: project.into(),
+            agent: SessionAgent::Codex,
+            model: None,
+            permission_mode: PermissionMode::Default,
+            effort: None,
+            via: Via::Nexus,
+            provider: None,
+            text: text.into(),
+            images: vec![],
+            worktree: None,
+            parent: None,
+            orchestration: false,
+            fast: false,
+        })
+        .await
+        .map(|t| t.id)
+        .unwrap_or_else(|e| panic!("{e}"))
 }
 
 async fn create(s: &Setup, text: &str, model: Option<&str>) -> String {
@@ -138,6 +178,7 @@ async fn create(s: &Setup, text: &str, model: Option<&str>) -> String {
             worktree: None,
             parent: None,
             orchestration: false,
+            fast: false,
         })
         .await
         .map(|t| t.id)
@@ -153,16 +194,9 @@ fn thread(workbench: &Workbench, id: &str) -> ThreadSummary {
         .unwrap_or_else(|| panic!("no thread {id}"))
 }
 
-/// Waits (up to ten seconds) until the session's stored events satisfy `done`.
+/// Waits (up to [`crate::support::WAIT`]) until the session's stored events satisfy `done`.
 async fn wait_for(workbench: &Workbench, id: &str, done: impl Fn(&[StoredEvent]) -> bool) -> Vec<StoredEvent> {
-    for _ in 0..400 {
-        let events = workbench.events(id, 0).unwrap_or_default();
-        if done(&events) {
-            return events;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    panic!("timed out; events: {:#?}", workbench.events(id, 0).unwrap_or_default());
+    crate::support::wait_for(workbench, id, done).await
 }
 
 fn turn_ends(events: &[StoredEvent]) -> Vec<TurnStatus> {
@@ -194,7 +228,302 @@ fn approvals(events: &[StoredEvent]) -> Vec<&WbEvent> {
 }
 
 #[tokio::test]
-async fn another_build_cannot_recover_a_running_owners_session() {
+async fn a_host_that_resumes_cut_turns_continues_one_its_stop_cut_once() {
+    let Setup {
+        host,
+        workbench,
+        project,
+        root,
+    } = setup("restart-resume", &[]);
+    let id = create_on(&workbench, &project, "slow subagent").await;
+    until_at_work(&workbench, &id).await;
+    // The machine stops cleanly mid-turn, and the session says the machine stopped, not Nexus.
+    workbench.shutdown_machine().await;
+    drop(workbench);
+    let reopen = |resume_cut_turns| {
+        let store = Store::open(&root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
+        let config = Config {
+            scope: "gw|org".into(),
+            worktrees: Some(root.join("worktrees")),
+            shell: nexus_workbench::process::Shell::sh(),
+            resume_cut_turns,
+            ..Config::default()
+        };
+        Workbench::new(store, host.clone(), config).unwrap_or_else(|e| panic!("{e}"))
+    };
+    // A resume on its way holds the machine's lease before its turn starts.
+    let starting = |wb: &Workbench| {
+        wb.lease()
+            .holds("", |work| work == nexus_workbench::lease::Work::Starting)
+    };
+    let resumed = |events: &[StoredEvent]| {
+        events
+            .iter()
+            .filter(|e| matches!(&e.event, WbEvent::Notice { text, .. } if text == RESUMING))
+            .count()
+    };
+    // The app's own service leaves the turn to the person's Continue.
+    let off = reopen(false);
+    assert!(!starting(&off), "nothing resumes, so nothing is on its way");
+    let cut = off.events(&id, 0).expect("events");
+    assert_eq!(resumed(&cut), 0);
+    assert!(
+        cut.iter().any(
+            |e| matches!(&e.event, WbEvent::Notice { text, .. } if text == "Stopped when this machine shut down.")
+        ),
+        "{cut:#?}"
+    );
+    off.shutdown().await;
+    drop(off);
+    // A cloud machine's host resumes it once.
+    let on = reopen(true);
+    // The resume counts as work at once, before its turn starts: a cloud machine's first heartbeat says busy.
+    assert!(starting(&on), "the resume counts as work at once");
+    let events = wait_for(&on, &id, |events| turn_ends(events).len() == 2).await;
+    assert!(!starting(&on), "the resume let go once its turn ran");
+    assert_eq!(resumed(&events), 1);
+    // The agent read Continue and finished; no row says the person wrote it.
+    let continues = events
+        .iter()
+        .filter(|e| matches!(&e.event, WbEvent::User { text, .. } if text == nexus_workbench::CONTINUE))
+        .count();
+    assert_eq!(continues, 0);
+    assert_eq!(turn_ends(&events), [TurnStatus::Interrupted, TurnStatus::Completed]);
+    on.shutdown().await;
+    drop(on);
+    // The resumed turn finished: the next start has nothing to resume.
+    let again = reopen(true);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(resumed(&again.events(&id, 0).expect("events")), 1);
+    again.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The person presses Stop as Nexus prepares the agent that goes on with the cut turn. Nothing runs, and that is no
+/// error. The message behind the turn waits for the person.
+#[tokio::test]
+async fn a_stop_after_a_restart_holds_the_turn_that_would_go_on() {
+    let Setup {
+        host,
+        workbench,
+        project,
+        root,
+    } = setup("restart-stop", &[]);
+    let id = create_on(&workbench, &project, "slow subagent").await;
+    until_at_work(&workbench, &id).await;
+    workbench.queue(&id, "behind").await.expect("queue");
+    workbench.shutdown_machine().await;
+    drop(workbench);
+    let config = Config {
+        scope: "gw|org".into(),
+        worktrees: Some(root.join("worktrees")),
+        shell: nexus_workbench::process::Shell::sh(),
+        resume_cut_turns: true,
+        ..Config::default()
+    };
+    let store = Store::open(&root.join("workbench.sqlite3")).expect("store");
+    let on = Workbench::new(store, host.clone(), config).expect("Nexus again");
+    let starting = || {
+        on.lease()
+            .holds("", |work| work == nexus_workbench::lease::Work::Starting)
+    };
+    assert!(starting(), "the turn is about to go on");
+    on.interrupt(&id).expect("stop");
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while starting() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Nexus lets go of the turn");
+    let events = on.events(&id, 0).expect("events");
+    let count = |of: fn(&WbEvent) -> bool| events.iter().filter(|stored| of(&stored.event)).count();
+    assert_eq!(
+        count(|event| matches!(event, WbEvent::TurnStart { .. })),
+        1,
+        "{events:#?}"
+    );
+    assert_eq!(count(|event| matches!(event, WbEvent::Error { .. })), 0, "{events:#?}");
+    let rows: Vec<_> = events.iter().map(|e| (e.seq, e.at, e.event.clone())).collect();
+    let waiting = nexus_workbench::queued_delivery::Queue::of(&rows).waiting;
+    assert_eq!(
+        waiting.into_iter().map(|(_, text)| text).collect::<Vec<_>>(),
+        ["behind"]
+    );
+    on.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A host that does not know yet whose sessions it may work in finds the cut turns, and resumes them when it knows. A
+/// session the person worked in meanwhile stays as they left it.
+#[tokio::test]
+async fn a_held_cut_turn_resumes_later_unless_the_person_worked_in_its_session() {
+    for person_works in [false, true] {
+        let Setup {
+            host,
+            workbench,
+            project,
+            root,
+        } = setup(&format!("held-resume-{person_works}"), &[]);
+        let id = create_on(&workbench, &project, "slow subagent").await;
+        until_at_work(&workbench, &id).await;
+        workbench.shutdown_machine().await;
+        drop(workbench);
+
+        let store = Store::open(&root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
+        let config = Config {
+            scope: "|".into(),
+            worktrees: Some(root.join("worktrees")),
+            shell: nexus_workbench::process::Shell::sh(),
+            resume_cut_turns: true,
+            ..Config::default()
+        };
+        let again = Workbench::new(store, host.clone(), config).unwrap_or_else(|e| panic!("{e}"));
+        again.set_scope("gw|org");
+        again.hold_cut_turns();
+        let resumed = |events: &[StoredEvent]| {
+            let notices = events
+                .iter()
+                .filter(|e| matches!(&e.event, WbEvent::Notice { text, .. } if text == RESUMING));
+            notices.count()
+        };
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(resumed(&again.events(&id, 0).expect("events")), 0, "it waits");
+        if person_works {
+            again.send(&id, "go on").await.expect("send");
+            wait_for(&again, &id, |events| turn_ends(events).len() == 2).await;
+        }
+
+        again.resume_cut_turns();
+        // A second call finds nothing more.
+        again.resume_cut_turns();
+        let events = wait_for(&again, &id, |events| turn_ends(events).len() == 2).await;
+        assert_eq!(resumed(&events), usize::from(!person_works));
+        assert_eq!(turn_ends(&events), [TurnStatus::Interrupted, TurnStatus::Completed]);
+        again.shutdown().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+/// Until the agent did something in its turn: a stop from here on leaves no doubt that it took the message.
+async fn until_at_work(workbench: &Workbench, id: &str) {
+    wait_for(workbench, id, |events| {
+        let work = |event: &WbEvent| matches!(event, WbEvent::Tool { .. } | WbEvent::Task { .. });
+        events.iter().any(|stored| work(&stored.event))
+    })
+    .await;
+}
+
+/// A workbench on `root`'s store again, as a host that starts after a stop.
+fn open(host: &Arc<TestHost>, root: &std::path::Path, resume_cut_turns: bool) -> Workbench {
+    let store = Store::open(&root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
+    let config = Config {
+        scope: "gw|org".into(),
+        worktrees: Some(root.join("worktrees")),
+        shell: nexus_workbench::process::Shell::sh(),
+        resume_cut_turns,
+        ..Config::default()
+    };
+    Workbench::new(store, host.clone(), config).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// A message that waited behind a turn when the host stopped follows the resumed turn after the restart, once. With a
+/// host that does not resume cut turns it waits for the person.
+#[tokio::test]
+async fn a_message_queued_at_a_restart_follows_the_resumed_turn_once() {
+    for resume in [true, false] {
+        let Setup {
+            host,
+            workbench,
+            project,
+            root,
+        } = setup(&format!("queued-restart-{resume}"), &[]);
+        workbench.shutdown().await;
+        drop(workbench);
+        let workbench = open(&host, &root, resume);
+        let id = create_on(&workbench, &project, "slow subagent").await;
+        until_at_work(&workbench, &id).await;
+        // Queued, as the app's queue sends it: it waits for the turn to end instead of joining it.
+        workbench
+            .queue_message(&id, "after the restart", vec![])
+            .await
+            .expect("send");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let events = workbench.events(&id, 0).expect("events");
+        let seq = events
+            .iter()
+            .find_map(|e| {
+                matches!(&e.event, WbEvent::User { text, .. } if text == "after the restart").then_some(e.seq)
+            })
+            .expect("queued message");
+        let read = move |events: &[StoredEvent]| {
+            events
+                .iter()
+                .any(|e| matches!(e.event, WbEvent::Read { seq: read } if read == seq))
+        };
+        assert!(!read(&events), "the message waits behind the slow turn");
+        workbench.shutdown().await;
+        drop(workbench);
+
+        let next = open(&host, &root, resume);
+        let dropped = move |events: &[StoredEvent]| {
+            events
+                .iter()
+                .any(|e| matches!(e.event, WbEvent::QueueDropped { seq: dropped } if dropped == seq))
+        };
+        if resume {
+            let events = wait_for(&next, &id, |events| read(events) && turn_ends(events).len() == 3).await;
+            assert_eq!(
+                turn_ends(&events),
+                [TurnStatus::Interrupted, TurnStatus::Completed, TurnStatus::Completed]
+            );
+            let logged = events
+                .iter()
+                .filter(|e| matches!(&e.event, WbEvent::User { text, .. } if text == "after the restart"))
+                .count();
+            assert_eq!(logged, 1, "sent again from its row, not logged again");
+            assert!(!dropped(&events));
+        } else {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let events = next.events(&id, 0).expect("events");
+            assert!(!read(&events) && !dropped(&events));
+            let rows: Vec<_> = events.iter().map(|e| (e.seq, e.at, e.event.clone())).collect();
+            let waiting = nexus_workbench::queued_delivery::Queue::of(&rows).waiting;
+            assert_eq!(waiting, [(seq, "after the restart".to_string())]);
+        }
+        let before = next.events(&id, 0).expect("events").len();
+        next.shutdown().await;
+        drop(next);
+        // Settled: another restart sends it no more.
+        let again = open(&host, &root, resume);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let after = again.events(&id, 0).expect("events");
+        assert!(
+            after[before..]
+                .iter()
+                .all(|e| !matches!(e.event, WbEvent::Read { .. } | WbEvent::QueueDropped { .. })),
+            "{:#?}",
+            &after[before..]
+        );
+        again.shutdown().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+/// The fixture goes once the runtime does: the workbench's tasks hold its store open until then, and Windows deletes no
+/// open file (os error 32).
+#[test]
+fn another_build_cannot_recover_a_running_owners_session() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let root = runtime.block_on(running_owner_holds_its_session());
+    drop(runtime);
+    std::fs::remove_dir_all(&root).expect("remove fixture");
+}
+
+async fn running_owner_holds_its_session() -> PathBuf {
     let s = setup("second-build", &[]);
     let owner = nexus_workbench::owner::StoreOwner::take(&s.root).expect("first build owns its store");
     let id = create(&s, "slow", None).await;
@@ -215,7 +544,7 @@ async fn another_build_cannot_recover_a_running_owners_session() {
     drop(owner);
     let next = nexus_workbench::owner::StoreOwner::take(&s.root).expect("next build may recover after exit");
     drop(next);
-    std::fs::remove_dir_all(&s.root).expect("remove fixture");
+    s.root.clone()
 }
 
 #[tokio::test]
@@ -286,6 +615,7 @@ async fn auto_and_full_access_show_codexs_ask_to_the_person() {
                     worktree: None,
                     parent: None,
                     orchestration: false,
+                    fast: false,
                 })
                 .await
                 .map(|t| t.id)
@@ -379,8 +709,51 @@ async fn followups_reach_codex_at_a_tool_boundary_without_send_now() {
 }
 
 #[tokio::test]
+async fn an_accepted_codex_steer_confirms_after_an_identical_successor_prompt() {
+    let s = setup("carried-steer", &[("FAKE_CODEX_CARRY_STEER", "1")]);
+    let id = create(&s, "queue-probe", None).await;
+    wait_for(&s.workbench, &id, |events| {
+        events.iter().any(|event| matches!(event.event, WbEvent::Tool { .. }))
+    })
+    .await;
+    s.workbench.send(&id, "Carry this input").await.expect("steer");
+    let first = wait_for(&s.workbench, &id, |events| !turn_ends(events).is_empty()).await;
+    let input_seqs = |events: &[StoredEvent]| {
+        events
+            .iter()
+            .filter_map(|event| match &event.event {
+                WbEvent::User { text, .. } if text == "Carry this input" => Some(event.seq),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let [carried] = input_seqs(&first).try_into().expect("one matching input");
+    assert!(
+        !first
+            .iter()
+            .any(|event| matches!(event.event, WbEvent::Read { seq } if seq == carried))
+    );
+
+    s.workbench.send(&id, "Carry this input").await.expect("successor");
+    let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 2).await;
+    let [first_input, successor] = input_seqs(&events).try_into().expect("two matching inputs");
+    assert_eq!(first_input, carried);
+    let reads: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event.event {
+            WbEvent::Read { seq } if seq == successor || seq == carried => Some(seq),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reads, [successor, carried]);
+    assert!(texts(&events).iter().any(|text| text == "The successor keeps writing."));
+    s.workbench.shutdown().await;
+}
+
+#[tokio::test]
 async fn burst_followups_keep_order_images_and_one_read_receipt_each() {
-    let s = setup("steer-burst", &[]);
+    // The probe works on until the interrupt below: 20 sends can take longer than its usual 10 s on a busy machine.
+    let s = setup("steer-burst", &[("FAKE_CODEX_PROBE_MS", "600000")]);
     let id = create(&s, "queue-probe", None).await;
     wait_for(&s.workbench, &id, |events| {
         events.iter().any(|event| matches!(event.event, WbEvent::Tool { .. }))
@@ -538,8 +911,10 @@ async fn a_refused_automatic_steer_runs_next_once_and_the_session_stays_usable()
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// The process crashes while it refuses the person's steer: the turn resumes by itself and the message follows it,
+/// once, so nobody is asked to send it again. A message that crashes the resumed run too ends on the error.
 #[tokio::test]
-async fn a_refused_steer_counts_one_unread_message_when_the_process_crashes() {
+async fn a_refused_steer_follows_the_resumed_turn_when_the_process_crashes() {
     for (name, rejection, prompt) in [
         ("fallback", "1", "crash fallback"),
         ("active", "crash", "fallback message"),
@@ -554,36 +929,46 @@ async fn a_refused_steer_counts_one_unread_message_when_the_process_crashes() {
         })
         .await;
         s.workbench.send(&id, prompt).await.expect("send fallback");
+        let seq_of = |events: &[StoredEvent]| {
+            events.iter().find_map(|event| match &event.event {
+                WbEvent::User { text, .. } if text == prompt => Some(event.seq),
+                _ => None,
+            })
+        };
         let events = wait_for(&s.workbench, &id, |events| {
+            let sent = seq_of(events);
             events.iter().any(|event| match &event.event {
-                WbEvent::Notice { text } => text.starts_with("The agent stopped before it read"),
+                WbEvent::Read { seq } => Some(*seq) == sent,
+                WbEvent::Error { .. } => true,
                 _ => false,
             })
         })
         .await;
-        let notices: Vec<_> = events
-            .iter()
-            .filter_map(|event| match &event.event {
-                WbEvent::Notice { text } if text.starts_with("The agent stopped before it read") => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            notices,
-            ["The agent stopped before it read your last message. Send it again to continue."]
-        );
-        let sent = events
-            .iter()
-            .find_map(|event| match &event.event {
-                WbEvent::User { text, .. } if text == prompt => Some(event.seq),
-                _ => None,
-            })
-            .expect("follow-up message");
         assert!(
-            !events
+            events
                 .iter()
-                .any(|event| matches!(event.event, WbEvent::Read { seq } if seq == sent))
+                .any(|e| matches!(&e.event, WbEvent::Notice { text, .. } if text.ends_with("Resuming your turn."))),
+            "{name}"
         );
+        assert!(
+            !events.iter().any(|e| matches!(&e.event,
+                WbEvent::Notice { text, .. } if text.starts_with("The agent stopped before it read"))),
+            "{name}"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(&e.event, WbEvent::User { text, .. } if text == prompt))
+                .count(),
+            1
+        );
+        let sent = seq_of(&events).expect("follow-up message");
+        if prompt.contains("crash") {
+            // It crashed the resumed run too, soon after: the error shows, with no resume on top.
+            assert!(events.iter().any(|e| matches!(e.event, WbEvent::Error { .. })));
+        } else {
+            assert!(events.iter().any(|e| e.event == WbEvent::Read { seq: sent }));
+        }
         s.workbench.shutdown().await;
         let _ = std::fs::remove_dir_all(&s.root);
     }
@@ -642,7 +1027,7 @@ const NOTICE: &str = "Your command finished.";
 fn notice_rows(events: &[StoredEvent]) -> usize {
     events
         .iter()
-        .filter(|event| matches!(&event.event, WbEvent::Notice { text } if text == NOTICE))
+        .filter(|event| matches!(&event.event, WbEvent::Notice { text, .. } if text == NOTICE))
         .count()
 }
 
@@ -682,6 +1067,25 @@ async fn a_nexus_notice_steers_codexs_turn_under_way() {
     assert_eq!(user_rows(&events), 0);
     assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Running);
     s.workbench.interrupt(&id).expect("interrupt");
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// The person stops the turn before Codex read Nexus's notice. Codex starts no turn for it, so the person's next message
+/// goes at once: it does not wait for a turn that never comes.
+#[tokio::test]
+async fn a_message_after_a_stop_does_not_wait_for_an_unread_notice() {
+    let s = setup("notice-then-stop", &[]);
+    let id = create(&s, "queue-probe", None).await;
+    wait_for(&s.workbench, &id, |events| {
+        events.iter().any(|event| matches!(event.event, WbEvent::Tool { .. }))
+    })
+    .await;
+    s.workbench.steer_notice(&id, NOTICE).expect("notice");
+    s.workbench.interrupt(&id).expect("interrupt");
+    s.workbench.send(&id, "Go on").await.expect("send");
+    let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 2).await;
+    assert_eq!(turn_ends(&events), [TurnStatus::Interrupted, TurnStatus::Completed]);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -800,6 +1204,12 @@ async fn generates_a_codex_title_and_keeps_read_receipts_and_responses_clean() {
     )
     .await;
     let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 1).await;
+    for _ in 0..400 {
+        if thread(&s.workbench, &id).title == "Preserve unsent prompt drafts" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     assert_eq!(thread(&s.workbench, &id).title, "Preserve unsent prompt drafts");
     assert!(events.iter().any(|event| matches!(event.event, WbEvent::Read { .. })));
     let replies: Vec<_> = events
@@ -1239,13 +1649,7 @@ async fn a_child_after_the_turn_keeps_its_work_and_bills_no_turn() {
 }
 
 async fn until_stopped(workbench: &Workbench, id: &str) {
-    for _ in 0..400 {
-        if !workbench.is_live(id) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    panic!("the agent of {id} is still running");
+    crate::support::until_stopped(workbench, id).await;
 }
 
 /// The task rows the core wrote when the agent's process ended, by task id.
@@ -1292,7 +1696,7 @@ async fn stop_logs_a_stopped_row_for_a_running_codex_child() {
         )
     });
     let notice = events.iter().position(|e| {
-        matches!(&e.event, WbEvent::Notice { text } if text == "What the agent left running in the background stopped with it.")
+        matches!(&e.event, WbEvent::Notice { text, .. } if text == "What the agent left running in the background stopped with it.")
     });
     assert!(
         matches!((end, notice), (Some(end), Some(notice)) if end < notice),
@@ -1383,7 +1787,7 @@ async fn stops_a_child_by_its_turn() {
     wait_for(&s.workbench, &id, stopped).await;
     assert!(started.elapsed() < Duration::from_secs(10), "stopped by its own end");
     let again = s.workbench.task_stop(&id, &child).await;
-    assert_eq!(again, Err("That task is not running.".into()));
+    assert_eq!(again, Ok(()), "a stopped task has nothing left to stop");
     s.workbench.stop(&id).unwrap_or_else(|e| panic!("{e}"));
     until_stopped(&s.workbench, &id).await;
     let _ = std::fs::remove_dir_all(&s.root);
@@ -1503,11 +1907,10 @@ async fn relays_codex_approvals() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// The person queues two messages during a Codex turn and presses Stop: only the turn under way stops, and the first
-/// queued message runs as the next turn. Stop again stops that turn too, and the last queued message then runs to its
-/// end.
+/// The person queues two messages during a Codex turn and presses Stop: both wait. Send now on the first lets it go, a
+/// second Stop ends its turn, and the last one waits still, until a new message goes ahead of it.
 #[tokio::test]
-async fn codex_stop_ends_only_the_turn_under_way_and_the_queued_messages_run_next() {
+async fn codex_stop_keeps_the_queued_messages_until_the_person_goes_on() {
     let s = setup("stop-keeps-queued", &[]);
     let id = create(&s, "slow work", None).await;
     let read = |events: &[StoredEvent], seq: i64| events.iter().any(|event| event.event == WbEvent::Read { seq });
@@ -1525,16 +1928,23 @@ async fn codex_stop_ends_only_the_turn_under_way_and_the_queued_messages_run_nex
     };
     let (second, last) = (seq("slow second"), seq("last one"));
     s.workbench.interrupt(&id).unwrap_or_else(|e| panic!("{e}"));
-    let events = wait_for(&s.workbench, &id, |events| read(events, second)).await;
-    assert_eq!(turn_ends(&events), [TurnStatus::Interrupted]);
+    wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let events = s.workbench.events(&id, 0).unwrap_or_default();
+    assert!(!read(&events, second) && !read(&events, last), "nothing goes by itself");
+    s.workbench.queue_steer(&id, second).unwrap_or_else(|e| panic!("{e}"));
+    wait_for(&s.workbench, &id, |events| read(events, second)).await;
     s.workbench.interrupt(&id).unwrap_or_else(|e| panic!("{e}"));
-    let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 3).await;
-    assert_eq!(
-        turn_ends(&events),
-        [TurnStatus::Interrupted, TurnStatus::Interrupted, TurnStatus::Completed]
-    );
-    assert!(read(&events, last));
-    assert!(texts(&events).iter().any(|text| text == "Message 3 of this thread."));
+    let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 2).await;
+    assert_eq!(turn_ends(&events), [TurnStatus::Interrupted; 2]);
+    s.workbench.send(&id, "go on").await.unwrap_or_else(|e| panic!("{e}"));
+    let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 4).await;
+    assert_eq!(turn_ends(&events)[2..], [TurnStatus::Completed; 2]);
+    let at = |seq: i64| events.iter().position(|event| event.event == WbEvent::Read { seq });
+    let new = events
+        .iter()
+        .find(|e| matches!(&e.event, WbEvent::User { text, .. } if text == "go on"));
+    assert!(at(new.expect("the new message").seq) < at(last));
     assert_eq!(s.workbench.halt(&id).unwrap_or_else(|e| panic!("{e}")), None);
     assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Idle);
     assert!(s.workbench.is_live(&id), "neither Stop ends the agent");
@@ -1575,22 +1985,15 @@ async fn resumes_the_codex_thread_after_a_crash() {
         .send(&id, "crash now")
         .await
         .unwrap_or_else(|e| panic!("{e}"));
-    let events = wait_for(&s.workbench, &id, |e| {
-        e.iter()
-            .any(|e| matches!(&e.event, WbEvent::Error { text, .. } if text.starts_with("Codex stopped")))
-    })
-    .await;
-    assert_eq!(turn_ends(&events), [TurnStatus::Completed, TurnStatus::Error]);
-    for _ in 0..200 {
-        if !s.workbench.is_live(&id) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-
-    // The next message starts Codex again on the same thread (`thread/resume`), which remembers the first turn.
-    s.workbench.resume(&id).await.unwrap_or_else(|e| panic!("{e}"));
+    // Codex starts again by itself on the same thread (`thread/resume`), which remembers the first turn.
     let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 3).await;
+    assert_eq!(
+        turn_ends(&events),
+        [TurnStatus::Completed, TurnStatus::Interrupted, TurnStatus::Completed]
+    );
+    assert!(events.iter().any(|e| matches!(&e.event,
+        WbEvent::Notice { text, .. } if text.starts_with("Codex stopped unexpectedly") && text.ends_with("Resuming your turn."))));
+    assert!(!events.iter().any(|e| matches!(e.event, WbEvent::Error { .. })));
     assert_eq!(
         texts(&events).last().map(String::as_str),
         Some("Message 2 of this thread.")
@@ -1609,7 +2012,7 @@ fn errors(events: &[StoredEvent]) -> Vec<(&str, Option<&str>)> {
     events
         .iter()
         .filter_map(|e| match &e.event {
-            WbEvent::Error { text, detail } => Some((text.as_str(), detail.as_deref())),
+            WbEvent::Error { text, detail, .. } => Some((text.as_str(), detail.as_deref())),
             _ => None,
         })
         .collect()
@@ -1626,13 +2029,16 @@ async fn a_thread_another_codex_holds_says_so_once() {
         .send(&id, "crash now")
         .await
         .unwrap_or_else(|e| panic!("{e}"));
-    let crashed = wait_for(&s.workbench, &id, |e| errors(e).len() == 1).await.len();
+    // The crash resumes by itself; the person then stops the session, so the next message launches Codex again.
+    wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 3).await;
+    s.workbench.stop(&id).unwrap_or_else(|e| panic!("{e}"));
     for _ in 0..200 {
         if !s.workbench.is_live(&id) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+    let crashed = s.workbench.events(&id, 0).unwrap_or_default().len();
 
     std::fs::write(s.host.memory.join("writer-held"), "").unwrap_or_else(|e| panic!("{e}"));
     s.workbench.send(&id, "again").await.unwrap_or_else(|e| panic!("{e}"));
@@ -1770,7 +2176,7 @@ async fn a_revert_drops_the_later_turns_from_the_codex_thread() {
     assert!(
         !events
             .iter()
-            .any(|e| matches!(&e.event, WbEvent::Notice { text } if text.contains("could not forget")))
+            .any(|e| matches!(&e.event, WbEvent::Notice { text, .. } if text.contains("could not forget")))
     );
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
@@ -1820,7 +2226,7 @@ async fn update_restart_protects_agents_across_scopes_and_blocks_new_turns() {
     wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 2).await;
     assert_eq!(s.host.launches.lock().expect("launches lock").len(), 1);
     s.workbench.reserve_update_restart().expect("reserve restart again");
-    s.workbench.shutdown().await;
+    s.workbench.shutdown_for_update().await;
     assert!(!s.workbench.is_live(&id), "idle process stops before installation");
     assert_eq!(thread(&s.workbench, &id).status, ThreadStatus::Idle);
     s.workbench.cancel_update_restart();
@@ -1911,7 +2317,7 @@ async fn update_recovery_continues_the_saved_conversation_once_and_checks_scope(
     .await;
     let saved = s.workbench.update_restart_sessions().expect("snapshot");
     s.workbench.reserve_confirmed_update_restart(&saved).expect("reserve");
-    s.workbench.shutdown().await;
+    s.workbench.shutdown_for_update().await;
     s.workbench.cancel_update_restart();
     *s.host.recovery_identity.lock().expect("recovery identity lock") = "another-person".into();
     assert!(
@@ -1948,6 +2354,55 @@ async fn update_recovery_continues_the_saved_conversation_once_and_checks_scope(
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// The person confirmed "Stop agents & restart": the next start resumes the cut turn by itself, and the app's own
+/// continuation of the same session finds it resumed and sends no second Continue.
+#[tokio::test]
+async fn an_update_restart_resumes_the_cut_turn_at_the_next_start_once() {
+    let Setup {
+        host,
+        workbench,
+        project,
+        root,
+    } = setup("update-resume", &[]);
+    let id = create_on(&workbench, &project, "slow subagent").await;
+    until_at_work(&workbench, &id).await;
+    let saved = workbench.update_restart_sessions().expect("snapshot");
+    workbench.reserve_confirmed_update_restart(&saved).expect("reserve");
+    workbench.shutdown_for_update().await;
+    drop(workbench);
+    let store = Store::open(&root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
+    let config = Config {
+        scope: "gw|org".into(),
+        worktrees: Some(root.join("worktrees")),
+        shell: nexus_workbench::process::Shell::sh(),
+        resume_cut_turns: true,
+        ..Config::default()
+    };
+    let workbench = Workbench::new(store, host.clone(), config).unwrap_or_else(|e| panic!("{e}"));
+    // The app's continuation can come before the resumed turn's Continue is logged, or after.
+    workbench
+        .resume_after_update(&saved[0])
+        .await
+        .expect("the resumed session needs nothing more");
+    let events = wait_for(&workbench, &id, |events| turn_ends(events).len() == 2).await;
+    workbench
+        .resume_after_update(&saved[0])
+        .await
+        .expect("a later continuation is harmless too");
+    assert_eq!(turn_ends(&events), [TurnStatus::Interrupted, TurnStatus::Completed]);
+    let continues = workbench
+        .events(&id, 0)
+        .expect("events")
+        .into_iter()
+        .filter(|event| matches!(&event.event, WbEvent::User { text, .. } if text == nexus_workbench::CONTINUE))
+        .count();
+    // The start resumed it in Nexus's name, and the app sent nothing more: one resumed run, no row in the person's name.
+    assert_eq!(continues, 0);
+    assert_eq!(host.launches.lock().expect("launches lock").len(), 2);
+    workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[tokio::test]
 async fn update_recovery_retries_a_failed_launch_without_replaying_a_success() {
     let s = setup("update-recovery-retry", &[]);
@@ -1958,7 +2413,7 @@ async fn update_recovery_retries_a_failed_launch_without_replaying_a_success() {
     .await;
     let saved = s.workbench.update_restart_sessions().expect("snapshot");
     s.workbench.reserve_confirmed_update_restart(&saved).expect("reserve");
-    s.workbench.shutdown().await;
+    s.workbench.shutdown_for_update().await;
     s.workbench.cancel_update_restart();
     s.host.fail_next_launch.store(true, std::sync::atomic::Ordering::SeqCst);
     assert!(s.workbench.resume_after_update(&saved[0]).await.is_err());
@@ -2010,6 +2465,7 @@ async fn repeated_creation_requests_share_one_session_and_first_prompt() {
         worktree: None,
         parent: None,
         orchestration: false,
+        fast: false,
     };
     let (first, second) = tokio::join!(
         s.workbench.create_thread_once(new(), &request_id),
@@ -2065,7 +2521,7 @@ async fn manual_compaction_targets_one_quiet_process_without_a_prompt() {
     assert!(
         events
             .iter()
-            .any(|event| matches!(&event.event, WbEvent::Notice { text } if text.contains("compacted")))
+            .any(|event| matches!(&event.event, WbEvent::Notice { text, .. } if text.contains("compacted")))
     );
     s.workbench.restart(&id).unwrap_or_else(|e| panic!("{e}"));
     assert!(s.workbench.compact(&id, None).await.is_err());
@@ -2318,6 +2774,7 @@ async fn a_codex_session_on_the_plan_starts_on_the_active_account_and_keeps_it()
         parent: None,
         orchestration: false,
         name: None,
+        fast: false,
     };
     let last_account_dir = || {
         s.host
@@ -2360,5 +2817,68 @@ async fn a_codex_session_on_the_plan_starts_on_the_active_account_and_keeps_it()
     assert_eq!(last_account_dir(), None);
 
     workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// How often the session said that Codex's own sandbox did not start.
+fn sandbox_notices(events: &[StoredEvent]) -> usize {
+    events
+        .iter()
+        .filter(|row| matches!(&row.event, WbEvent::Notice { text, .. } if text.starts_with("Codex's own sandbox")))
+        .count()
+}
+
+#[tokio::test]
+async fn a_session_says_when_codexs_own_sandbox_cannot_start() {
+    let s = setup("own-sandbox-blocked", &[("OWN_SANDBOX", "blocked")]);
+    let start = async |permission_mode| {
+        let new = NewThread {
+            name: None,
+            project_id: s.project.clone(),
+            agent: SessionAgent::Codex,
+            model: None,
+            permission_mode,
+            effort: None,
+            via: Via::Nexus,
+            provider: None,
+            text: "hello".into(),
+            images: vec![],
+            worktree: None,
+            parent: None,
+            orchestration: false,
+            fast: false,
+        };
+        s.workbench.create_thread(new).await.expect("start Codex").id
+    };
+    let id = start(PermissionMode::Auto).await;
+    wait_for(&s.workbench, &id, |e| {
+        turn_ends(e).len() == 1 && sandbox_notices(e) == 1
+    })
+    .await;
+    s.workbench.send(&id, "again").await.expect("a second turn");
+    let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 2).await;
+    assert_eq!(sandbox_notices(&events), 1, "once per start, not per turn");
+
+    // Without a sandbox by the person's own choice there is nothing to say, until they choose another mode.
+    let id = start(PermissionMode::BypassPermissions).await;
+    let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
+    assert_eq!(sandbox_notices(&events), 0);
+    let patch = nexus_workbench::ThreadPatch {
+        permission_mode: Some(PermissionMode::Auto),
+        ..Default::default()
+    };
+    s.workbench.update(&id, patch).expect("change the mode");
+    wait_for(&s.workbench, &id, |e| sandbox_notices(e) == 1).await;
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn a_session_says_nothing_when_codexs_own_sandbox_starts() {
+    let s = setup("own-sandbox-starts", &[("OWN_SANDBOX", "starts")]);
+    let id = create(&s, "hello", None).await;
+    let events = wait_for(&s.workbench, &id, |e| turn_ends(e).len() == 1).await;
+    assert_eq!(sandbox_notices(&events), 0);
+    s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

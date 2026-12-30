@@ -1,8 +1,7 @@
 //! Antigravity app tools through the Workbench's ACP launch and authenticated MCP server.
 
-mod support;
+use crate::support;
 
-use std::path::Path;
 use std::sync::atomic::Ordering;
 
 use nexus_workbench::NewThread;
@@ -16,13 +15,7 @@ fn setup_agy(name: &str, version: &str, connect: bool) -> Setup {
         config.subsession_agents = nexus_workbench::SubsessionAgents::all();
         config
     });
-    // Each stand-in build needs its own path because the initialize result is cached by binary.
-    let binary = Path::new(env!("CARGO_BIN_EXE_fake-agy"));
-    let fake = s.root.join(binary.file_name().expect("fixture executable name"));
-    std::fs::hard_link(binary, &fake)
-        .or_else(|_| std::fs::copy(binary, &fake).map(|_| ()))
-        .expect("separate fixture executable");
-    *s.host.antigravity_program.lock().expect("fixture program") = Some(fake);
+    *s.host.antigravity_program.lock().expect("fixture program") = Some(fake_acp_install(&s.root));
     {
         let mut env = s.host.extra.lock().expect("fixture environment");
         env.insert("FAKE_AGY_VERSION".into(), version.into());
@@ -126,7 +119,7 @@ async fn antigravity_lists_its_toolsets_and_keeps_its_native_shell() {
         assert!(
             !events
                 .iter()
-                .any(|event| matches!(&event.event, WbEvent::Notice { text } if
+                .any(|event| matches!(&event.event, WbEvent::Notice { text, .. } if
                     text.contains("has not connected") || text.starts_with(nexus_workbench::terminal::BYPASS_NOTICE)
                 ))
         );
@@ -152,13 +145,11 @@ async fn antigravity_notices_distinguish_an_old_build_from_a_missing_connection(
         assert!(
             events
                 .iter()
-                .any(|event| matches!(&event.event, WbEvent::Notice { text } if text.contains(expected)))
+                .any(|event| matches!(&event.event, WbEvent::Notice { text, .. } if text.contains(expected)))
         );
-        assert!(
-            !events.iter().any(
-                |event| matches!(&event.event, WbEvent::Notice { text } if text.contains("disabled for this run"))
-            )
-        );
+        assert!(!events.iter().any(
+            |event| matches!(&event.event, WbEvent::Notice { text, .. } if text.contains("disabled for this run"))
+        ));
         s.workbench.shutdown().await;
         let _ = std::fs::remove_dir_all(s.root);
     }
@@ -354,7 +345,7 @@ async fn missing_live_version_drops_the_app_grant() {
     assert!(
         events
             .iter()
-            .any(|event| matches!(&event.event, WbEvent::Notice { text } if text.contains("Update Antigravity")))
+            .any(|event| matches!(&event.event, WbEvent::Notice { text, .. } if text.contains("Update Antigravity")))
     );
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);

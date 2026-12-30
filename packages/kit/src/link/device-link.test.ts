@@ -109,6 +109,16 @@ describe("openDeviceLink", () => {
     expect(link.open).toBe(false);
   });
 
+  it("says what kind of controller it is in auth only when told", async () => {
+    const phone = computer();
+    (await open(phone)).close();
+    expect(phone.received[0]).not.toHaveProperty("client");
+    const browser = computer();
+    const sign = async (message: Uint8Array) => ed25519.sign(message, phoneKey.secretKey);
+    (await open(browser, { phone: { deviceId: "phone-1", sign, client: "browser" } })).close();
+    expect(browser.received[0]).toMatchObject({ type: "auth", device: "phone-1", client: "browser" });
+  });
+
   it("asks to resume in auth, hears the computer's bye, and answers a probe", async () => {
     const peer = computer({ onMessage: (message, self) => { if (message.type === "ping") self.send({ type: "pong", t: message.t }); } });
     const link = await openLinkTransport({
@@ -144,6 +154,25 @@ describe("openDeviceLink", () => {
       await new Promise((resolve) => setTimeout(resolve, 5));
       expect(peer.received.some((message) => message.type === "error" && message.code === "auth_failed")).toBe(true);
     }
+  });
+
+  it("accepts a device the runner vouches for as on the same machine, with that device's own key", async () => {
+    const cliKey = ed25519.keygen();
+    const asked: string[] = [];
+    const sameMachine = async (deviceId: string) => {
+      asked.push(deviceId);
+      return deviceId === "cli-1" ? cliKey.publicKey : undefined;
+    };
+    const computerPeer = { runnerDeviceId: "runner-1", signingKey: computerKey.publicKey, sameMachine };
+    const link = await open(computer({ device: "cli-1", key: cliKey.secretKey }), { computer: computerPeer });
+    expect(link.open).toBe(true);
+    link.close();
+    // A device not vouched for, and a vouched device that signs with another key, are refused.
+    await expect(open(computer({ device: "cli-2", key: cliKey.secretKey }), { computer: computerPeer })).rejects.toMatchObject({ kind: "auth" });
+    await expect(open(computer({ device: "cli-1" }), { computer: computerPeer })).rejects.toMatchObject({ kind: "auth" });
+    // The runner itself needs no vouch.
+    (await open(computer(), { computer: computerPeer })).close();
+    expect(asked).toEqual(["cli-1", "cli-2", "cli-1"]);
   });
 
   it("accepts nothing but auth first", async () => {
@@ -326,6 +355,13 @@ describe("protocol", () => {
       expect(fromBase64(text)).toEqual(bytes);
     }
     expect(fromBase64("not base64!")).toBeUndefined();
+    expect(fromBase64("QQ===")).toBeUndefined();
+  });
+
+  it("refuses a long run of `=` without slowing down", () => {
+    // A regex pad strip takes quadratic time on this text: 200 000 `=` and a letter, from a Gateway row.
+    expect(fromBase64(`${"=".repeat(200_000)}A`)).toBeUndefined();
+    expect(fromBase64(`QQ${"=".repeat(200_000)}`)).toBeUndefined();
   });
 
   it("keeps only private direct addresses", () => {

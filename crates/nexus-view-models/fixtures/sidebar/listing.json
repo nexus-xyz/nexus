@@ -1,0 +1,97 @@
+{
+  "cases": [
+    {
+      "name": "a pin, a snooze and a settle on the session's own row count",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "now": 1796085000000,
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "listing": {"pinned": true, "settled": false}},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "listing": {"pinned": false, "settled": false}},
+        {"id": "c", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z", "listing": {"pinned": false, "settled": false, "snoozedUntil": "2026-12-01T00:50:00Z"}},
+        {"id": "d", "createdAt": "2026-12-01T00:04:00Z", "updatedAt": "2026-12-01T00:04:00Z", "listing": {"pinned": false, "settled": true}}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "a", "pinned": true, "keepsListing": true}, {"id": "b", "keepsListing": true}]}
+        ],
+        "snoozed": [{"id": "c", "keepsListing": true}],
+        "settled": [{"id": "d", "keepsListing": true}]
+      }
+    },
+    {
+      "name": "an older server's session keeps what this device says, and offers no change",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"pinnedSessions": ["a"], "aside": {"c": {"settled": true}}},
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z"},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "listing": {"pinned": true, "settled": false}},
+        {"id": "c", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "b", "pinned": true, "keepsListing": true}, {"id": "a", "pinned": true}]}
+        ],
+        "settled": [{"id": "c"}]
+      }
+    },
+    {
+      "name": "what this device says counts until it moved to the session",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"pinnedSessions": ["a"], "aside": {"b": {"settled": true}}},
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "listing": {"pinned": false, "settled": false}},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "listing": {"pinned": false, "settled": false}},
+        {"id": "c", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z", "listing": {"pinned": false, "settled": false}}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "a", "pinned": true, "keepsListing": true}, {"id": "c", "keepsListing": true}]}
+        ],
+        "settled": [{"id": "b", "keepsListing": true}]
+      }
+    },
+    {
+      "name": "the session's own snooze or settle wins over this device's",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"aside": {"a": {"snoozedUntil": 1796086800000}, "b": {"snoozedUntil": 1796086800000}}},
+      "now": 1796085000000,
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "listing": {"pinned": false, "settled": true}},
+        {"id": "b", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "listing": {"pinned": false, "settled": false, "snoozedUntil": "2026-12-01T00:10:00Z"}}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "b", "keepsListing": true}]}
+        ],
+        "settled": [{"id": "a", "keepsListing": true}]
+      }
+    },
+    {
+      "name": "a session settled while its turn ends stays settled: its server brings it back",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "busy": true, "listing": {"pinned": false, "settled": true}}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": []}
+        ],
+        "settled": [{"id": "a", "mark": "running", "state": "Working", "keepsListing": true}]
+      }
+    },
+    {
+      "name": "an open snoozed session keeps its place, whoever keeps the snooze",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "open": "a",
+      "now": 1796085000000,
+      "sessions": [
+        {"id": "a", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z", "listing": {"pinned": false, "settled": false, "snoozedUntil": "2026-12-01T00:50:00Z"}}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "a", "open": true, "keepsListing": true}]}
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "name": "workspace-order",
+  "about": "A session's file writes and git actions run in the order sent, also when the app does not wait for each answer. A read sees every change that answered before it.",
+  "covers": ["workspace", "order"],
+  "needs": ["workspace"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "running", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"},
+    "workspace": {"files": {
+      "a.txt": {"text": "one\n"}
+    }}}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "writeSessionFile", "args": {"session": "cs_a", "path": "a.txt", "content": "two\n", "encoding": "utf8", "baseSha256": "2c8b08da5ce60398e1f19af0e5dccc744df274b826abe585eaba68c525434806", "idempotencyKey": "k-1"}}},
+    {"send": {"id": 2, "call": "writeSessionFile", "args": {"session": "cs_a", "path": "a.txt", "content": "three\n", "encoding": "utf8", "baseSha256": "27dd8ed44a83ff94d557f9fd0412ed5a8cbca69ea04922d88c01184a07300a5a", "idempotencyKey": "k-2"}}},
+    {"send": {"id": 3, "call": "runSessionGit", "args": {"session": "cs_a", "action": {"kind": "commit", "message": "Three"}, "idempotencyKey": "k-9"}}},
+    {"expect": {"id": 1, "ok": {"sha256": "27dd8ed44a83ff94d557f9fd0412ed5a8cbca69ea04922d88c01184a07300a5a"}}},
+    {"expect": {"id": 2, "ok": {"sha256": "f6936912184481f5edd4c304ce27c5a1a827804fc7f329f43d273b8621870776"}}},
+    {"expect": {"id": 3, "ok": {"uncommitted": {"files": 0}}}},
+    {"send": {"id": 4, "call": "readSessionFile", "args": {"session": "cs_a", "path": "a.txt"}}},
+    {"expect": {"id": 4, "ok": {"content": "three\n"}}},
+    {"expectQuiet": null}
+  ]
+}

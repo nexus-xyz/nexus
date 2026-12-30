@@ -10,20 +10,33 @@ use std::pin::Pin;
 
 use serde_json::Value;
 
+use crate::LaunchRequest;
 use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, SessionAgent, Via};
 use crate::mcp_servers::{McpServer, Values};
 use crate::plans::PlanUsage;
+use crate::titler::Titler;
 
-mod acp_http;
+pub(crate) mod acp_http;
 pub(crate) mod antigravity;
 pub(crate) mod claude;
 pub(crate) mod codex;
+#[cfg(feature = "copilot")]
+pub(crate) mod copilot;
 pub(crate) mod grok;
+mod launch;
+pub(crate) mod local_acp;
+#[cfg(feature = "muse")]
+pub(crate) mod muse;
 pub(crate) mod nexus;
 pub(crate) mod opencode;
+#[cfg(feature = "opencode")]
 mod opencode_launch;
 mod opencode_mcp;
+#[cfg(feature = "opencode")]
+pub(crate) mod opencode_skills;
+#[cfg(feature = "vibe")]
+pub(crate) mod vibe;
 
 #[cfg(feature = "opencode")]
 pub use opencode_mcp::opencode_read_actions;
@@ -32,20 +45,11 @@ pub use opencode_mcp::opencode_read_actions;
 mod mcp_delivery_tests;
 
 pub use antigravity::args as legacy_acp_args;
+pub use launch::{LaunchSteps, Launching, PayerCheck, SpawnFacts, StderrFilter};
+pub(crate) use launch::{Sweep, end_launch_leftovers};
 pub use nexus::Nexus;
-
-pub(crate) fn mode_restart_notice(agent: &str) -> String {
-    format!("{agent} takes this permission mode only as it starts. Stop the session, then pick it.")
-}
-
-/// Every Nexus mode, in the default picker order.
-pub const EVERY_MODE: [PermissionMode; 5] = [
-    PermissionMode::Default,
-    PermissionMode::AcceptEdits,
-    PermissionMode::Plan,
-    PermissionMode::Auto,
-    PermissionMode::BypassPermissions,
-];
+pub(crate) use nexus_session_types::agent_facts::mode_restart_notice;
+pub use nexus_session_types::agent_facts::{EVERY_MODE, SkillProbe};
 
 /// A Nexus mode as the agent's own settings, by the agent's own names: `("--permission-mode", "auto")`,
 /// `("approvalPolicy", "on-request")`. A setting the mode has no value for is not listed. The driver sends the typed
@@ -88,6 +92,8 @@ pub enum PlanDepth {
     Limits,
     /// Use the agent's cached reading if it normally starts an on-demand check.
     CachedOnly,
+    /// Read limits for a standalone report, with no tier update.
+    Report,
     /// The plan tier, as the CLI sends it on a session open.
     TierOnly,
 }
@@ -131,6 +137,7 @@ pub enum AppTools {
     },
     CodexOverride,
     AcpHttp(&'static crate::acp::AppHttp),
+    SessionHttp,
     NotOffered,
 }
 
@@ -204,6 +211,8 @@ pub struct AccountFolders {
     pub auto_rotate_by_default: bool,
     /// Whether an existing conversation can move to another account.
     pub moves_running_session: bool,
+    /// How Nexus signs one of them in and out.
+    pub sign_in: crate::agent_login::Way,
 }
 
 #[derive(Clone, Copy)]
@@ -223,9 +232,17 @@ pub struct SessionFeatures {
     pub compact_instructions_refusal: Option<&'static str>,
     pub live_rename: bool,
     pub reads_account: bool,
-    pub discovers_skills: bool,
+    pub skill_probe: Option<SkillProbe>,
+    /// Whether Desktop runs its built-in install and sign-in checks before launch.
+    pub uses_desktop_launch_setup: bool,
+    /// Whether the composer offers a worktree or pull request checkout.
+    pub offers_workspace_choice: bool,
+    /// Whether this harness takes only allow-once or deny without a message.
+    pub uses_simple_approvals: bool,
     /// Whether the composer offers reasoning effort.
     pub effort_selection: bool,
+    /// Whether this agent accepts Persistent when the selected model advertises it.
+    pub persistent_effort: bool,
     /// A cursor can mark an agent-started turn.
     pub cursor_starts_turn: bool,
     /// Its sessions never run on a remote server: only on this computer, in the app or its background service.
@@ -236,6 +253,13 @@ pub struct SessionFeatures {
     /// The driver can take a message mid-turn. Only these agents get `terminal_run`'s `watch` option,
     /// since its exit notice must reach the turn under way.
     pub steers_mid_turn: bool,
+}
+
+impl SessionFeatures {
+    /// Whether the harness accepts a level advertised by a model. An unlisted level is never implied.
+    pub fn accepts_advertised_effort(self, effort: Effort) -> bool {
+        effort != Effort::Persistent || self.persistent_effort
+    }
 }
 
 /// How a process reports its native command inventory.
@@ -254,17 +278,6 @@ impl NativeCommands {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct TaskControlHints {
-    pub update_to_stop: &'static str,
-    pub cannot_background: &'static str,
-}
-
-// Existing UI copy for agents that used the shared fallback.
-const LEGACY_TASK_CONTROL_HINTS: TaskControlHints = TaskControlHints {
-    update_to_stop: "Update Claude Code to 2.1.292 or later to stop one sub-agent.",
-    cannot_background: "Only a command can move to the background.",
-};
 const LEGACY_COMPACTION_INSTRUCTIONS_REFUSAL: &str = "Codex compaction accepts no instructions.";
 
 #[derive(Clone, Copy)]
@@ -275,13 +288,29 @@ pub struct LinkedPolicy {
     pub children_ready_to_count: bool,
 }
 
-/// The trait every session agent implements, in `src/harness/<agent>.rs`. No method has a default body: a new agent
-/// does not build until its file says each one, and a capability it lacks is a stated value.
+/// The trait every session agent implements, in `src/harness/<agent>.rs`. Only the optional launch hooks and the
+/// restart policy have defaults. Agents must implement every other method and state which capabilities they lack.
 pub trait Harness: Sync {
     /// The agent's own arguments for one run.
     fn args(&self, start: &Start, run: &RunFacts) -> Vec<String>;
     /// The protocol for one run of its process.
     fn protocol(&self, start: &Start) -> Box<dyn Protocol>;
+    /// How a new session gets its title.
+    fn titler(&self) -> Titler;
+    /// Refuse a request before preparing the launch.
+    fn refuse_request(&self, _request: &LaunchRequest) -> Result<(), String> {
+        Ok(())
+    }
+    fn payer_check(&self) -> PayerCheck {
+        PayerCheck::Shared
+    }
+    /// Text for a permission mode outside this agent's offered modes.
+    fn mode_refusal(&self, _mode: PermissionMode, _offered: &[PermissionMode]) -> Option<String> {
+        None
+    }
+    fn launch(&self, start: &Start) -> Launching {
+        Launching::without_steps(self.protocol(start))
+    }
     /// What a running agent of this version accepts. None: no task control, for an older or unknown version or an
     /// agent with none.
     fn capabilities(&self, version: Option<&str>) -> Option<AgentCapabilities>;
@@ -289,8 +318,6 @@ pub trait Harness: Sync {
     fn live_capabilities(&self, version: Option<&str>, reported_commands: Option<&[String]>) -> AgentCapabilities;
     /// Which typed operations and observations this protocol supports.
     fn session_features(&self) -> SessionFeatures;
-    /// What the controls say when a task operation is unavailable.
-    fn task_control_hints(&self) -> TaskControlHints;
     /// How native tasks affect linked-session progress and spend control.
     fn linked_policy(&self) -> LinkedPolicy;
     /// Clamp the requested effort using this agent's supported levels.
@@ -305,6 +332,10 @@ pub trait Harness: Sync {
     fn fault_component(&self) -> &'static str;
     /// A policy id (`openai/gpt-6.1-terra`) as the agent names the model (`gpt-6.1-terra`).
     fn native_model(&self, id: &str) -> String;
+    /// Whether the machine supplies installed model information for this harness.
+    fn reads_model_catalog(&self) -> bool;
+    /// Whether Gateway's model policy can handle choices for this harness.
+    fn uses_gateway_model_policy(&self) -> bool;
     /// Whether the workbench may answer this agent's permission asks, in a mode that runs tools unasked
     /// ([`crate::driver::answers_ask`]). A coding agent maps each mode to its own setting, so an ask that still comes
     /// is the person's.
@@ -350,6 +381,9 @@ pub trait Harness: Sync {
     fn observed_plan(&self, observation: &Value) -> PlanSeen;
     /// Whether a fork may select this agent's subscription.
     fn allows_subscription_fork(&self) -> bool;
+    /// Whether the agent starts a stdio MCP server with only the variables its config names (Codex's `env_vars`),
+    /// not with the agent's whole environment.
+    fn passes_only_named_env(&self) -> bool;
     /// The configured MCP servers and secrets to send at launch.
     fn mcp_servers(&self, servers: &[McpServer], values: &Values) -> McpDelivery;
     /// The configured MCP servers when each local one starts through Nexus's launcher (`program --mcp-launch=<name>`,
@@ -364,6 +398,8 @@ pub trait Harness: Sync {
     fn instructions(&self) -> Instructions;
     /// Extra subscription accounts and how they rotate.
     fn accounts(&self) -> Option<AccountFolders>;
+    /// Whether account creation may make a directory, including an empty one for built-in agents without sharing.
+    fn creates_account_dirs(&self) -> bool;
     /// The plan payer name shown in the composer.
     fn plan_payer(&self) -> Option<&'static str>;
     /// The cursor this agent can use to rewind its native conversation.
@@ -377,6 +413,8 @@ pub trait Harness: Sync {
 /// never a higher one.
 pub(crate) fn effort_under(effort: Option<Effort>, ceiling: Option<Effort>) -> Option<Effort> {
     match (effort, ceiling) {
+        // Persistent requires an explicit choice on a capable model. Never turn it on for a child by default.
+        (None, Some(Effort::Persistent)) => None,
         (Some(effort), Some(ceiling)) => Some(effort.min(ceiling)),
         (None, ceiling) => ceiling,
         (Some(effort), None) => (effort <= Effort::Medium).then_some(effort),
@@ -393,7 +431,14 @@ pub fn harness(agent: SessionAgent) -> &'static dyn Harness {
         SessionAgent::Opencode => &nexus_agents::Opencode,
         #[cfg(feature = "grok")]
         SessionAgent::Grok => &nexus_agents::Grok,
+        #[cfg(feature = "copilot")]
+        SessionAgent::Copilot => &nexus_agents::Copilot,
+        #[cfg(feature = "vibe")]
+        SessionAgent::Vibe => &nexus_agents::Vibe,
+        #[cfg(feature = "muse")]
+        SessionAgent::Muse => &nexus_agents::Muse,
         SessionAgent::Nexus => &Nexus,
+        SessionAgent::Acp => &crate::local_acp::Acp,
     }
 }
 
@@ -429,14 +474,15 @@ mod tests {
         for agent in [SessionAgent::Antigravity, SessionAgent::Nexus] {
             let caps = harness(agent).live_capabilities(Some("1.0.0"), Some(&compact));
             assert!(!caps.compact);
-            assert_eq!(caps.commands, None);
+            let expected = (agent == SessionAgent::Antigravity).then(|| compact.clone());
+            assert_eq!(caps.commands, expected);
             assert_eq!(caps.version.as_deref(), Some("1.0.0"));
         }
     }
 
-    /// Require an explicit implementation except for the optional restart rule.
+    /// Require explicit behavior except at the optional launch hooks and restart policy.
     #[test]
-    fn harness_requires_explicit_behavior_except_for_restart_policy() {
+    fn harness_defaults_are_limited_to_optional_hooks() {
         let source = include_str!("mod.rs");
         let start = source
             .find("pub trait Harness: Sync {")
@@ -444,9 +490,16 @@ mod tests {
         let body = &source[start..];
         let end = body.find("\n}\n").unwrap_or_else(|| panic!("the trait does not close"));
         let body = &body[body.find('{').map_or(0, |at| at + 1)..end];
+        let may_default = [
+            "fn mode_change_requires_restart(",
+            "fn refuse_request(",
+            "fn payer_check(",
+            "fn mode_refusal(",
+            "fn launch(",
+        ];
         for line in body.lines().map(str::trim).filter(|line| !line.starts_with("//")) {
             assert!(
-                !line.contains('{') || line.starts_with("fn mode_change_requires_restart("),
+                !line.contains('{') || may_default.iter().any(|&method| line.starts_with(method)),
                 "a Harness method has a default body: {line}"
             );
         }
@@ -465,6 +518,7 @@ mod tests {
                 "claude-fable-5-1",
             ),
             SessionAgent::Codex => ("Codex", "Codex", "openai/gpt-6.1-terra", "gpt-6.1-terra"),
+            SessionAgent::Acp => ("Custom ACP", "Custom ACP session", "configured", "configured"),
             SessionAgent::Nexus => (
                 "Nexus",
                 "Nexus agent",
@@ -474,10 +528,25 @@ mod tests {
             SessionAgent::Antigravity => ("Antigravity", "Antigravity", "gemini-3.8-flash", "gemini-3.8-flash"),
             #[cfg(feature = "grok")]
             SessionAgent::Grok => ("Grok", "Grok", "default", "default"),
+            #[cfg(feature = "copilot")]
+            SessionAgent::Copilot => {
+                let name = nexus_agents::Agent::Copilot.entry().identity.name;
+                (name, name, "fixture/model", "fixture/model")
+            }
+            #[cfg(feature = "vibe")]
+            SessionAgent::Vibe => {
+                let name = nexus_agents::Agent::Vibe.entry().identity.name;
+                (name, name, "fixture/model", "fixture/model")
+            }
+            #[cfg(feature = "muse")]
+            SessionAgent::Muse => {
+                let name = nexus_agents::Agent::Muse.entry().identity.name;
+                (name, name, "fixture/model", "fixture/model")
+            }
             #[cfg(feature = "opencode")]
             SessionAgent::Opencode => ("OpenCode", "OpenCode", "fake/model", "fake/model"),
         };
-        for agent in SessionAgent::ALL {
+        for agent in SessionAgent::ALL.into_iter().chain([SessionAgent::Acp]) {
             let (label, title, policy_id, native) = expected(agent);
             let harness = harness(agent);
             assert_eq!(harness.label(), label, "{agent:?}");
@@ -491,6 +560,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_codex_accepts_an_advertised_persistent_level() {
+        for agent in SessionAgent::ALL {
+            let features = harness(agent).session_features();
+            assert_eq!(
+                features.accepts_advertised_effort(Effort::Persistent),
+                agent == SessionAgent::Codex,
+                "{agent:?}"
+            );
+            assert!(features.accepts_advertised_effort(Effort::High), "{agent:?}");
+            assert!(!harness(agent).usual_efforts().contains(&Effort::Persistent));
+        }
+    }
+
     /// The levels each agent's composers offer when the model's own list is unknown.
     #[test]
     fn usual_efforts_per_agent() {
@@ -500,9 +583,15 @@ mod tests {
                 SessionAgent::Claude => &[Low, Medium, High, Xhigh, Max],
                 SessionAgent::Codex => &[Low, Medium, High, Xhigh, Max, Ultra],
                 SessionAgent::Antigravity => &[Low, Medium, High],
-                SessionAgent::Nexus => &[],
+                SessionAgent::Nexus | SessionAgent::Acp => &[],
                 #[cfg(feature = "grok")]
                 SessionAgent::Grok => &[Low, Medium, High],
+                #[cfg(feature = "copilot")]
+                SessionAgent::Copilot => &[],
+                #[cfg(feature = "vibe")]
+                SessionAgent::Vibe => &[],
+                #[cfg(feature = "muse")]
+                SessionAgent::Muse => &[Effort::Disabled, Effort::Minimal, Low, Medium, High, Xhigh, Max, Ultra],
                 #[cfg(feature = "opencode")]
                 SessionAgent::Opencode => &[],
             };
@@ -516,9 +605,15 @@ mod tests {
             let (limits, tier, fork) = match agent {
                 SessionAgent::Claude | SessionAgent::Codex => (true, true, true),
                 SessionAgent::Antigravity => (true, false, true),
-                SessionAgent::Nexus => (false, false, false),
+                SessionAgent::Nexus | SessionAgent::Acp => (false, false, false),
                 #[cfg(feature = "grok")]
                 SessionAgent::Grok => (true, false, false),
+                #[cfg(feature = "copilot")]
+                SessionAgent::Copilot => (false, false, false),
+                #[cfg(feature = "vibe")]
+                SessionAgent::Vibe => (false, false, false),
+                #[cfg(feature = "muse")]
+                SessionAgent::Muse => (false, false, false),
                 #[cfg(feature = "opencode")]
                 SessionAgent::Opencode => (false, false, false),
             };
@@ -577,7 +672,13 @@ mod tests {
                 SessionAgent::Opencode => true,
                 #[cfg(feature = "grok")]
                 SessionAgent::Grok => false,
-                SessionAgent::Antigravity | SessionAgent::Nexus => false,
+                #[cfg(feature = "copilot")]
+                SessionAgent::Copilot => true,
+                #[cfg(feature = "vibe")]
+                SessionAgent::Vibe => false,
+                #[cfg(feature = "muse")]
+                SessionAgent::Muse => true,
+                SessionAgent::Antigravity | SessionAgent::Nexus | SessionAgent::Acp => false,
             };
             assert_eq!(harness(agent).session_features().steers_mid_turn, expected, "{agent:?}");
         }

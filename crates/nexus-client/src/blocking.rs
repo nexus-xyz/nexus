@@ -7,9 +7,11 @@ use reqwest::blocking::{Client as Http, Response};
 use reqwest::{Method, StatusCode};
 use serde_json::Value;
 
-use crate::client::{ClientOptions, attempts, is_read, retry_answer, retry_delay, retry_transport};
+use crate::client::{
+    ClientOptions, attempts, call_timeout, is_connector_run, is_read, retry_answer, retry_delay, retry_transport,
+};
 use crate::error::{Error, Result, Transport, failed_answer, failed_answer_after, parse_answer, transport};
-use crate::etag::{Etags, needs_if_match, read_path};
+use crate::etag::{Etags, needs_if_match, read_path, reads_first};
 use crate::rate_limit::{Hold, LIMITED_RETRIES};
 use crate::sse::{ChatOutcome, ChatStream, Decoder};
 
@@ -83,7 +85,8 @@ impl Client {
 
     /// The `If-Match` an edit of an editable resource carries (`etag.rs`): the version last read, or read now.
     fn if_match(&self, method: &Method, path: &str) -> Option<String> {
-        if !needs_if_match(method, path) {
+        // A path its caller reads elsewhere (`etag::CALLER_READS`) gets only the caller's own `If-Match`.
+        if !needs_if_match(method, path) || !reads_first(path) {
             return None;
         }
         if self.etags.get(path).is_none() {
@@ -107,7 +110,7 @@ impl Client {
         let mut request = self
             .http
             .request(method.clone(), format!("{}{path}", self.base))
-            .timeout(self.options.timeout);
+            .timeout(call_timeout(method, path, self.options.timeout));
         for (name, value) in &self.options.headers {
             request = request.header(name, value);
         }
@@ -190,7 +193,9 @@ impl Client {
                         limited += 1;
                         continue;
                     }
-                    if attempt + 1 < attempts && retry_answer(read, status.as_u16(), &text) {
+                    if attempt + 1 < attempts
+                        && retry_answer(read, is_connector_run(&method, path), status.as_u16(), &text)
+                    {
                         std::thread::sleep(retry_delay(attempt, read, retry_after.as_deref()));
                         attempt += 1;
                         continue;

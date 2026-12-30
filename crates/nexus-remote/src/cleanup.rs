@@ -1,5 +1,5 @@
 //! The worktree sweep on a server: its host sweeps the sessions it owns by the app's rules
-//! (`wb_worktree_cleanup`), and the app gathers each machine's report into one [`LastCleanup`]. Nexus GPUI's runner
+//! (`wb_worktree_cleanup`), and the app gathers each machine's report into one [`LastCleanup`]. The desktop app's runner
 //! (`code_run.rs`) uses it.
 
 use std::time::Duration;
@@ -74,7 +74,8 @@ pub fn report_of(name: &str, answer: Option<Result<Value, String>>) -> Result<Re
 /// Asks machine `name`'s host, over `remote`, to sweep its sessions by `rules`, within [`REMOTE_LIMIT`].
 pub async fn sweep(name: &str, remote: &Remote, rules: &Rules) -> Result<Report, String> {
     let call = remote.call("wb_worktree_cleanup", json!({ "rules": rules }));
-    report_of(name, tokio::time::timeout(REMOTE_LIMIT, call).await.ok())
+    let answer = tokio::time::timeout(REMOTE_LIMIT, call).await.ok();
+    report_of(name, answer.map(|answer| answer.map_err(String::from)))
 }
 
 #[cfg(test)]

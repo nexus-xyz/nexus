@@ -4,7 +4,16 @@
 //! restarts on a bigger size after the system ran out of memory:
 //!
 //! `POST /v1/cloud/machines/{machineId}/activity` with
-//! `{ "busy", "agentIdleSince", "interactedAt", "oomKills" }` (times in RFC 3339, null when there is none).
+//! `{ "busy", "agentIdleSince", "interactedAt", "oomKills", "nextRunAt" }` (times in RFC 3339, null when there is none).
+//! `nextRunAt` is when the machine's next scheduled run is due, or a session set to continue at its limit's reset goes
+//! on: Gateway wakes a sleeping machine for it, and the host's once-a-minute tick starts the work (nexus-workbench
+//! `schedules`). An older Gateway ignores the field.
+//!
+//! The body also has `heldUntil` (a keep-awake hold's end) and `running`: at most 50 items of what keeps the machine
+//! awake, each `{ "kind", "label", "counted", "why" }` (nexus-workbench `machine_awake::running`). Gateway answers
+//! the machine's view, with the person's keep-awake settings as `keepAwake` (nexus-workbench `machine_awake::cloud`).
+//! The host saves them and applies them from the next heartbeat. An older Gateway's answer has none: every kind of
+//! work counts, with no limit, and the machine's own answer wait applies.
 //!
 //! On a person's own server there is no `cloud.json`, and the host sends nothing.
 //!
@@ -16,18 +25,28 @@
 //! `POST /v1/cloud/machines/{machineId}/setup-token` with `{ "grant" }` and the machine's own Nexus token, answered
 //! `{ "repo", "token" }`: a GitHub App token that may only read that repository, for an hour at most.
 //!
+//! When the app that started the session brings its own host (a developer build), Gateway writes the setup as
+//! `"heldSetup": { "forHost": "<version>", "setup": { ... } }` instead ([`HeldSetup`]): only that exact host runs it,
+//! once the app installed it, so the image's older host clones nothing.
+//!
 //! A machine made for a project names all its repositories, primary first, each with its own grant:
 //! `"setup": { "repo", "grant", "repos": [{ "repo", "grant" }, ...] }`. `repo` and `grant` are the primary's, as an
 //! older host reads them. The host clones the others beside the primary, each with its own token.
 //!
 //! A machine made for a session that started from a project also names the project and its saved setup script:
-//! `"project": { "projectId", "version", "script" }`. The script runs in the project's folder once every repository
-//! is cloned, as a setup check's does. `script` is null when the project has no saved script: the Nexus default runs.
-//! A repository's own `.agents/setup` never runs.
+//! `"project": { "projectId", "version", "script", "folder" }`. The script runs in the project's folder once every
+//! repository is cloned, as a setup check's does. `script` is null when the project has no saved script: the Nexus
+//! default runs. A repository's own `.agents/setup` never runs. `folder` names the project's folder under the home
+//! folder: every repository is cloned into it, and the session starts there, as in the desktop's own copy of a
+//! project. Missing (an older Gateway), the repositories go side by side in the home folder.
 //!
 //! Start timing. The host also tells Gateway when the clone is done (`POST /v1/cloud/machines/{machineId}/clone-done`,
-//! not for a saved copy) and when an agent first acts on a thread (`POST .../first-action`), each with no body and
-//! the machine's own Nexus token. Gateway only measures with them. An older Gateway answers 404, which is ignored.
+//! not for a saved copy), when the setup script ended (`POST .../setup-ended`, which may be long after `setup-done`:
+//! that one says the code is ready) and when an agent first acts on a thread (`POST .../first-action`), each with the
+//! machine's own Nexus token. The last has the time that each part of the start took: `{ "stepsMs": { "asked",
+//! "prepared", "signIn", "agentReady", "firstAction" } }`. `signIn` is how long the start waited for the person to sign
+//! the agent in, and no other part counts that time. Gateway only measures with them. An older Gateway answers 404, which is
+//! ignored.
 //!
 //! The grant is no credential by itself: Gateway sealed it for this machine, and it works only with the machine's
 //! own Nexus token. The token is kept in memory only, and never written or printed.
@@ -38,11 +57,12 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 use nexus_client::Client;
 use nexus_workbench::cloud_setup::{Checkout, Sibling, TokenError, TokenSource};
+use nexus_workbench::first_action::StartTimes;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -51,6 +71,17 @@ use crate::server::{Heartbeat, Server};
 
 /// How often the host sends its heartbeat.
 pub const HEARTBEAT: Duration = Duration::from_secs(60);
+/// The first wait after a heartbeat that did not reach Gateway ([`next_beat`]).
+const LOST_BEAT: Duration = Duration::from_secs(5);
+
+/// How long the host waits before its next heartbeat, after `lost` in a row that did not reach Gateway. Gateway sleeps
+/// a machine by the last report it got, so the first lost one goes again soon. Each wait is twice the one before.
+pub fn next_beat(lost: u32) -> Duration {
+    match lost {
+        0 => HEARTBEAT,
+        lost => LOST_BEAT.saturating_mul(1 << (lost - 1).min(8)).min(HEARTBEAT),
+    }
+}
 
 /// The cgroup v2 memory events of the host's own group, and the kernel's counters for the whole system.
 pub const MEMORY_EVENTS: &str = "/sys/fs/cgroup/memory.events";
@@ -64,9 +95,13 @@ pub struct CloudFile {
     /// The Gateway to tell. When it is missing, the one the host signed in to.
     #[serde(default)]
     pub gateway_url: Option<String>,
-    /// The machine's own setup at boot, when Gateway asked for one.
+    /// The machine's own setup at boot, when Gateway asked for one. [`CloudFile::load`] also puts a [`HeldSetup`] for
+    /// this host here.
     #[serde(default)]
     pub setup: Option<SetupFile>,
+    /// A setup that waits for one exact host version ([`HeldSetup`]).
+    #[serde(default)]
+    pub held_setup: Option<HeldSetup>,
     /// A setup check's project, version and script, when Gateway made the machine for one ([`crate::setup_check`]).
     #[serde(default)]
     pub check: Option<crate::setup_check::CheckFile>,
@@ -77,6 +112,32 @@ pub struct CloudFile {
     /// The machine's git push at boot, when Gateway made it for a session that may push ([`PushFile`]).
     #[serde(default)]
     pub push: Option<PushFile>,
+    /// The machine's session runs on its person's stored plan login ([`crate::plan_login`]), from its start on. Only
+    /// then does the host ask for one: everywhere else a plan session starts as if there were no stored logins.
+    #[serde(default, deserialize_with = "null_is_no")]
+    pub plan_login: bool,
+    /// The one session that `plan_login` is for. None: a Nexus that did not name it.
+    #[serde(default)]
+    pub plan_login_session: Option<String>,
+}
+
+/// `null` as `false`: it must not make the whole file unreadable.
+fn null_is_no<'de, D: serde::Deserializer<'de>>(value: D) -> Result<bool, D::Error> {
+    Option::<bool>::deserialize(value).map(Option::unwrap_or_default)
+}
+
+/// What a session on a stored plan login says of a repository's `.agents/resume`.
+pub const NO_RESUME: &str = ".agents/resume did not run: a session on your own Claude or ChatGPT plan does not run it.";
+
+/// `cloud.json`'s `heldSetup`: `{ "forHost", "setup" }`. Gateway writes it instead of `setup` when the app that
+/// started the session brings its own host (`holdSetup`). The host baked into the machine's image knows no such key, so
+/// it clones nothing. The app's host, once the app installed it, reads it as its setup: only a host whose version is
+/// exactly `forHost` does. So a change to the boot setup runs on a fresh machine before any image has it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeldSetup {
+    pub for_host: String,
+    pub setup: SetupFile,
 }
 
 /// `cloud.json`'s `project`: the project a session started from, and the project's saved setup script and its version.
@@ -89,6 +150,10 @@ pub struct ProjectFile {
     pub version: Option<i32>,
     #[serde(default)]
     pub script: Option<String>,
+    /// The project's folder under the home folder, named for the project: every repository is cloned into it, and the
+    /// session starts there. Missing or null (an older Gateway): the repositories go in the home folder.
+    #[serde(default)]
+    pub folder: Option<String>,
 }
 
 /// `cloud.json`'s `push`: Gateway's sealed grant for the session's repositories. It is no credential: it opens only
@@ -107,6 +172,7 @@ impl std::fmt::Debug for PushFile {
 /// `cloud.json`'s `setup`: the primary repository, its grant and its base branch (null or missing: the default
 /// branch), and a project's repositories in order.
 #[derive(Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SetupFile {
     pub repo: String,
     pub grant: String,
@@ -114,6 +180,9 @@ pub struct SetupFile {
     pub branch: Option<String>,
     #[serde(default)]
     pub repos: Vec<SetupRepo>,
+    /// Whether the agent may start while the setup script runs. Missing (an older Gateway): it waits.
+    #[serde(default)]
+    pub start_early: bool,
 }
 
 /// GitHub's `owner/name`, Gateway's grant for the repository's token, its base branch (null or missing: the default
@@ -187,12 +256,31 @@ impl SetupFile {
 }
 
 impl CloudFile {
-    /// None on a machine that is not a cloud machine, or with a file that cannot be read.
+    /// None on a machine that is not a cloud machine, or with a file that cannot be read. A setup held for this host
+    /// ([`HeldSetup`]) is its setup.
     pub fn load(path: &Path) -> Option<CloudFile> {
         let text = std::fs::read_to_string(path).ok()?;
         serde_json::from_str::<CloudFile>(&text)
             .ok()
             .filter(|file| !file.machine_id.trim().is_empty())
+            .map(|file| file.for_host(crate::VERSION))
+    }
+
+    /// The file as host `version` reads it: a setup held for exactly that version becomes the setup.
+    fn for_host(mut self, version: &str) -> CloudFile {
+        if self.setup.is_none()
+            && let Some(held) = self.held_setup.take_if(|held| held.for_host == version)
+        {
+            self.setup = Some(held.setup);
+        }
+        self
+    }
+
+    /// Whether the machine may clone only the project's first repository at boot: the agent can fetch the others with
+    /// the push grant's credential, and no script of the project's own, which might reach into any of them, runs. A
+    /// setup check clones them all.
+    pub fn fetches_later(&self) -> bool {
+        self.push.is_some() && self.check.is_none() && self.setup_script().is_none()
     }
 
     /// The project's saved setup script, if any. A setup check runs the script it checks. Else a project session runs
@@ -250,12 +338,28 @@ fn rfc3339(ms: Option<i64>) -> Value {
 
 /// The heartbeat's body.
 pub fn body(beat: &Heartbeat, oom_kills: u64) -> Value {
+    let running = nexus_workbench::machine_awake::running::reported(&beat.running);
     json!({
         "busy": beat.busy,
         "agentIdleSince": rfc3339(beat.agent_idle_since),
         "interactedAt": rfc3339(beat.interacted_at),
         "oomKills": oom_kills,
+        "nextRunAt": rfc3339(beat.next_run_at),
+        "heldUntil": rfc3339(beat.held_until),
+        "running": running,
     })
+}
+
+/// Whether Gateway refused a heartbeat for its `running`: a 400 whose code or message names it (`invalid_running`).
+fn refuses_running(error: &nexus_client::Error) -> bool {
+    match error {
+        nexus_client::Error::Core(error) => {
+            error.status == 400
+                && (error.code.as_deref().is_some_and(|code| code.contains("running"))
+                    || error.message.contains("running"))
+        }
+        nexus_client::Error::Transport(_) => false,
+    }
 }
 
 /// Where the heartbeat reads from.
@@ -268,14 +372,15 @@ pub struct Sources {
 }
 
 /// Sends one heartbeat, if this is a cloud machine with a Nexus key. The files are read each time: Gateway may write
-/// them after the host started. An error is only logged: the next minute tries again.
-pub async fn beat(server: &Server, sources: &Sources) {
+/// them after the host started. An error is only logged. False when Gateway was not reached or failed: the next one goes
+/// sooner ([`next_beat`]).
+pub async fn beat(server: &Server, sources: &Sources) -> bool {
     let Some(file) = CloudFile::load(&sources.cloud) else {
-        return;
+        return true;
     };
     let Some(credentials) = Credentials::load(&sources.credentials) else {
         eprintln!("nexus-host: a cloud machine without its Nexus key; no heartbeat");
-        return;
+        return true;
     };
     let gateway = file
         .gateway_url
@@ -286,20 +391,42 @@ pub async fn beat(server: &Server, sources: &Sources) {
         Ok(beat) => beat,
         Err(error) => {
             eprintln!("nexus-host: heartbeat: {error}");
-            return;
+            return true;
         }
     };
     let client = Client::new(crate::gateway::client_options(
         &gateway,
         Some(credentials.token.clone()),
     ));
-    let body = body(&beat, oom_kills(&sources.memory_events, &sources.vmstat));
+    let mut body = body(&beat, oom_kills(&sources.memory_events, &sources.vmstat));
     // Inline, so scripts/api-requirement.mjs reads the operation (`POST /v1/cloud/machines/{}/activity`).
-    if let Err(error) = client
-        .post(&format!("/v1/cloud/machines/{}/activity", file.machine_id), body)
-        .await
+    let mut answer = client
+        .post(
+            &format!("/v1/cloud/machines/{}/activity", file.machine_id),
+            body.clone(),
+        )
+        .await;
+    // Gateway refuses the whole heartbeat for a `running` it cannot read: the machine would then count as silent and
+    // sleep. The same heartbeat goes again at once without it.
+    if answer.as_ref().err().is_some_and(refuses_running)
+        && let Some(fields) = body.as_object_mut()
     {
-        eprintln!("nexus-host: heartbeat: {error}");
+        eprintln!("nexus-host: heartbeat: Gateway refused `running`; sent again without it");
+        fields.remove("running");
+        answer = client
+            .post(&format!("/v1/cloud/machines/{}/activity", file.machine_id), body)
+            .await;
+    }
+    match answer {
+        // The answer carries the person's keep-awake settings; an older Gateway's has none.
+        Ok(answer) => {
+            server.apply_heartbeat_answer(&answer);
+            true
+        }
+        Err(error) => {
+            eprintln!("nexus-host: heartbeat: {error}");
+            !is_outage(&error)
+        }
     }
 }
 
@@ -307,20 +434,63 @@ pub async fn beat(server: &Server, sources: &Sources) {
 /// host started.
 pub(crate) const SETUP_LOOK: Duration = Duration::from_secs(2);
 
+/// Marks this process as not dumpable, on a machine that holds a plan login: no core dump holds it.
+pub(crate) fn keep_memory_private() {
+    #[cfg(target_os = "linux")]
+    if let Err(error) = nexus_process_tree::not_dumpable() {
+        eprintln!("nexus-host: could not mark this process as not dumpable: {error}");
+    }
+}
+
 /// Starts the machine's own setup once `cloud.json` is there and names one ([`SetupFile`]); returns at once when it
 /// names none. It also gives the repository's `.agents/resume` its environment ([`HeadlessHost::resume_env`]). The state is saved in `state` (`~/.nexus/host/setup.json`).
-pub async fn begin_setup(
+///
+/// With `cloud.json` there, the saved state is read before this returns, and not when its answer is first awaited: a host
+/// that starts again knows its setup from its first answer on.
+pub fn begin_setup(
     server: Arc<Server>,
     host: Arc<crate::gateway::HeadlessHost>,
     sources: Sources,
     state: PathBuf,
-) {
-    let file = loop {
-        if let Some(file) = CloudFile::load(&sources.cloud) {
-            break file;
+) -> impl Future<Output = ()> + Send + 'static {
+    let cloud = sources.cloud.clone();
+    let begin = move |file| set_up(server, host, sources, state, file);
+    let waits = match CloudFile::load(&cloud) {
+        Some(file) => {
+            begin(file);
+            None
         }
-        tokio::time::sleep(SETUP_LOOK).await;
+        None => Some(begin),
     };
+    async move {
+        if let Some(begin) = waits {
+            let file = loop {
+                tokio::time::sleep(SETUP_LOOK).await;
+                if let Some(file) = CloudFile::load(&cloud) {
+                    break file;
+                }
+            };
+            begin(file);
+        }
+        // A setup does this itself before its script starts. This is for a machine that runs none now.
+        #[cfg(target_os = "linux")]
+        if let Ok(Err(why)) = nexus_task::spawn_blocking(nexus_workbench::setup_user::without_services).await {
+            eprintln!("nexus-host: the setup's user may still have services of its own: {why}");
+        }
+    }
+}
+
+/// [`begin_setup`] for the machine that `file` tells of.
+fn set_up(
+    server: Arc<Server>,
+    host: Arc<crate::gateway::HeadlessHost>,
+    sources: Sources,
+    state: PathBuf,
+    file: CloudFile,
+) {
+    if file.plan_login {
+        keep_memory_private();
+    }
     let Some(mut repos) = file.setup.as_ref().and_then(SetupFile::repositories) else {
         return;
     };
@@ -345,6 +515,10 @@ pub async fn begin_setup(
         })
         .collect();
     server.api.set_cloud_setup_checkout(primary.checkout());
+    server.api.set_cloud_setup_fetch_later(file.fetches_later());
+    if file.plan_login {
+        server.api.never_resume_cloud(NO_RESUME);
+    }
     // `.agents/resume` waits until `agent.env` contains an allowed pair.
     let report_secrets = host.upload_secrets();
     server.api.set_cloud_resume_env(Arc::new(move || host.resume_env()));
@@ -354,10 +528,18 @@ pub async fn begin_setup(
         .set_cloud_project_env(Arc::new(crate::project_secrets::FromNexus {
             cloud: sources.cloud.clone(),
             credentials: sources.credentials.clone(),
+            known: history_secrets.clone(),
         }));
     // A setup check, or a session started from a project, runs the project's saved script when it has one, else the
     // Nexus default. A check also reports how it went.
     server.api.set_cloud_setup_script(file.setup_script());
+    // A check reports how the script went, so it waits for it.
+    let early = file.setup.as_ref().is_some_and(|setup| setup.start_early) && file.check.is_none();
+    server.api.set_cloud_setup_early(early);
+    // A session started from a project clones every repository into the project's folder, and starts there.
+    server
+        .api
+        .set_cloud_project_folder(file.project.as_ref().and_then(|project| project.folder.clone()));
     let repo = primary.repo.clone();
     server
         .api
@@ -365,7 +547,7 @@ pub async fn begin_setup(
     if file.check.is_some()
         && let Some(secrets) = report_secrets
     {
-        tokio::spawn(crate::setup_check::watch(server, sources, file, repo, secrets));
+        nexus_task::spawn(crate::setup_check::watch(server, sources, file, repo, secrets));
     }
 }
 
@@ -423,7 +605,12 @@ impl TokenSource for GatewayToken {
 
     fn clone_done(&self) -> BoxFuture<'static, ()> {
         let sources = self.sources.clone();
-        Box::pin(async move { report_step(&sources, Step::Clone).await })
+        Box::pin(async move { report_step(&sources, Step::Clone, json!({})).await })
+    }
+
+    fn setup_ended(&self) -> BoxFuture<'static, ()> {
+        let sources = self.sources.clone();
+        Box::pin(async move { report_step(&sources, Step::SetupEnded, json!({})).await })
     }
 
     fn token(&self) -> BoxFuture<'static, Result<String, TokenError>> {
@@ -444,13 +631,16 @@ impl TokenSource for GatewayToken {
                 Some(credentials.token.clone()),
             ));
             // Inline, so scripts/api-requirement.mjs reads the operation (`POST /v1/cloud/machines/{}/setup-token`).
-            let answer = client
-                .post(
-                    &format!("/v1/cloud/machines/{}/setup-token", file.machine_id),
-                    json!({ "grant": grant }),
-                )
-                .await
-                .map_err(token_error)?;
+            let answer = through_an_outage(|| async {
+                client
+                    .post(
+                        &format!("/v1/cloud/machines/{}/setup-token", file.machine_id),
+                        json!({ "grant": grant }),
+                    )
+                    .await
+            })
+            .await
+            .map_err(token_error)?;
             let token = answer
                 .get("token")
                 .and_then(Value::as_str)
@@ -464,10 +654,10 @@ impl TokenSource for GatewayToken {
     }
 }
 
-/// Tells Gateway a step of this machine's start (`clone-done`, `first-action`), to time it. Best effort: a machine
+/// Tells Gateway a step of this machine's start (`clone-done`, `setup-ended`, `first-action`), to time it. Best effort: a machine
 /// with no `cloud.json` or Nexus key says nothing, an older Gateway answers 404 and that is no error, and any other
 /// failure is only logged. The calls hold no grant and no credential beyond the machine's own Nexus token.
-async fn report_step(sources: &Sources, step: Step) {
+async fn report_step(sources: &Sources, step: Step, body: Value) {
     let Some(file) = CloudFile::load(&sources.cloud) else {
         return;
     };
@@ -484,19 +674,22 @@ async fn report_step(sources: &Sources, step: Step) {
         Some(credentials.token.clone()),
     ));
     // Inline, so scripts/api-requirement.mjs reads the operations
-    // (`POST /v1/cloud/machines/{}/clone-done`, `POST /v1/cloud/machines/{}/first-action`).
+    // (`POST /v1/cloud/machines/{}/clone-done`, `POST /v1/cloud/machines/{}/setup-ended`,
+    // `POST /v1/cloud/machines/{}/first-action`).
     let sent = match step {
         Step::Clone => {
             client
-                .post(&format!("/v1/cloud/machines/{}/clone-done", file.machine_id), json!({}))
+                .post(&format!("/v1/cloud/machines/{}/clone-done", file.machine_id), body)
+                .await
+        }
+        Step::SetupEnded => {
+            client
+                .post(&format!("/v1/cloud/machines/{}/setup-ended", file.machine_id), body)
                 .await
         }
         Step::FirstAction => {
             client
-                .post(
-                    &format!("/v1/cloud/machines/{}/first-action", file.machine_id),
-                    json!({}),
-                )
+                .post(&format!("/v1/cloud/machines/{}/first-action", file.machine_id), body)
                 .await
         }
     };
@@ -510,6 +703,7 @@ async fn report_step(sources: &Sources, step: Step) {
 #[derive(Clone, Copy)]
 enum Step {
     Clone,
+    SetupEnded,
     FirstAction,
 }
 
@@ -517,14 +711,71 @@ impl Step {
     fn name(self) -> &'static str {
         match self {
             Step::Clone => "clone",
+            Step::SetupEnded => "setup's end",
             Step::FirstAction => "first action",
         }
     }
 }
 
-/// Tells Gateway an agent did its first action on a thread of this machine ([`report_step`]).
-pub async fn first_action(sources: Sources) {
-    report_step(&sources, Step::FirstAction).await;
+/// Tells Gateway an agent did its first action on a thread of this machine ([`report_step`]). `up` is when this host
+/// began.
+pub async fn first_action(sources: Sources, up: Instant, times: Option<StartTimes>) {
+    let body = times.map_or_else(|| json!({}), |times| start_body(up, times));
+    report_step(&sources, Step::FirstAction, body).await;
+}
+
+/// The parts of a start on this machine, in milliseconds, each from the end of the one before it. The first counts from
+/// this host's own start. Only times: nothing of the session.
+fn start_body(up: Instant, times: StartTimes) -> Value {
+    let ms = |took: Duration| u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
+    let mut steps = json!({
+        "asked": ms(times.asked.saturating_duration_since(up)),
+        "prepared": ms(times.prepared),
+        "firstAction": ms(times.first_action),
+    });
+    if let Some(person) = times.sign_in {
+        steps["signIn"] = json!(ms(person));
+    }
+    if let Some(ready) = times.agent_ready {
+        steps["agentReady"] = json!(ms(ready));
+    }
+    json!({ "stepsMs": steps })
+}
+
+/// How long a setup asks for its token again while Gateway can't be reached or can't answer. Nothing starts a failed
+/// setup again on its own, so a short outage at boot must not end it.
+const OUTAGE: Duration = Duration::from_secs(120);
+/// The first wait before it asks again, and the longest: each is twice the one before.
+const OUTAGE_WAITS: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(20));
+
+/// Asks until Gateway answers, for at most about [`OUTAGE`]: a refusal is an answer, and comes back at once. Else the
+/// last failure. Each try gets a new token, so asking twice does no harm.
+async fn through_an_outage<F>(mut ask: impl FnMut() -> F) -> nexus_client::Result<Value>
+where
+    F: Future<Output = nexus_client::Result<Value>>,
+{
+    let began = tokio::time::Instant::now();
+    let mut wait = OUTAGE_WAITS.0;
+    loop {
+        let error = match ask().await {
+            Err(error) if is_outage(&error) => error,
+            answer => return answer,
+        };
+        if began.elapsed() + wait > OUTAGE {
+            return Err(error);
+        }
+        eprintln!("nexus-host: Gateway gave no token for the repository, and is asked again: {error}");
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(OUTAGE_WAITS.1);
+    }
+}
+
+/// Gateway was not reached, or it or a proxy failed: the same request can succeed later.
+pub(crate) fn is_outage(error: &nexus_client::Error) -> bool {
+    match error {
+        nexus_client::Error::Core(core) => core.status == 429 || core.status >= 500,
+        nexus_client::Error::Transport(_) => true,
+    }
 }
 
 /// Gateway's refusal: a 403 or 404 means the grant is not good any more, so the app clones instead; anything else is
@@ -542,6 +793,38 @@ fn token_error(error: nexus_client::Error) -> TokenError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_starts_report_has_each_part_in_milliseconds() {
+        let up = Instant::now();
+        let times = StartTimes {
+            asked: up + Duration::from_millis(1500),
+            prepared: Duration::from_millis(700),
+            sign_in: None,
+            agent_ready: Some(Duration::from_secs(30)),
+            first_action: Duration::from_millis(1300),
+        };
+        assert_eq!(
+            start_body(up, times),
+            json!({"stepsMs": {"asked": 1500, "prepared": 700, "agentReady": 30000, "firstAction": 1300}})
+        );
+        let silent = StartTimes {
+            agent_ready: None,
+            ..times
+        };
+        assert_eq!(
+            start_body(up, silent),
+            json!({"stepsMs": {"asked": 1500, "prepared": 700, "firstAction": 1300}})
+        );
+        let signed_in = StartTimes {
+            sign_in: Some(Duration::from_secs(31)),
+            ..silent
+        };
+        assert_eq!(
+            start_body(up, signed_in),
+            json!({"stepsMs": {"asked": 1500, "prepared": 700, "signIn": 31000, "firstAction": 1300}})
+        );
+    }
 
     #[test]
     fn reads_the_oom_kill_count_from_either_file() {
@@ -573,6 +856,9 @@ mod tests {
             busy: false,
             agent_idle_since: Some(1_700_000_000_000),
             interacted_at: None,
+            next_run_at: None,
+            held_until: None,
+            running: Vec::new(),
         };
         assert_eq!(
             body(&beat, 2),
@@ -581,7 +867,71 @@ mod tests {
                 "agentIdleSince": "2023-11-14T22:13:20.000Z",
                 "interactedAt": null,
                 "oomKills": 2,
+                "nextRunAt": null,
+                "heldUntil": null,
+                "running": [],
             })
+        );
+        let scheduled = Heartbeat {
+            next_run_at: Some(1_700_000_060_000),
+            held_until: Some(1_700_003_600_000),
+            ..beat
+        };
+        assert_eq!(body(&scheduled, 0)["nextRunAt"], "2023-11-14T22:14:20.000Z");
+        assert_eq!(body(&scheduled, 0)["heldUntil"], "2023-11-14T23:13:20.000Z");
+    }
+
+    /// Only Gateway's 400 that names `running` sends the heartbeat again without it.
+    #[test]
+    fn only_a_refused_running_sends_the_heartbeat_again() {
+        let refused = |status: u16, code: Option<&str>, message: &str| {
+            nexus_client::Error::from(nexus_client::CoreError {
+                status,
+                message: message.into(),
+                code: code.map(str::to_owned),
+                interval: None,
+                details: None,
+            })
+        };
+        assert!(refuses_running(&refused(400, Some("invalid_running"), "Bad request")));
+        assert!(refuses_running(&refused(400, None, "running[3].kind is not a kind")));
+        assert!(!refuses_running(&refused(
+            400,
+            Some("invalid_body"),
+            "busy must be a boolean"
+        )));
+        assert!(!refuses_running(&refused(500, Some("invalid_running"), "running")));
+        assert!(!refuses_running(&nexus_client::Error::from(
+            nexus_client::Transport::Timeout
+        )));
+    }
+
+    #[test]
+    fn running_reports_kind_label_and_why_only() {
+        use nexus_workbench::machine_awake::running::{Kind, Running, Why};
+        let item = |label: &str, counted: bool| Running {
+            kind: Kind::Command,
+            label: label.into(),
+            counted,
+            why: (!counted).then_some(Why::Off),
+            since: Some(1),
+            session: "s1".into(),
+            turn: false,
+        };
+        let beat = Heartbeat {
+            busy: true,
+            agent_idle_since: None,
+            interacted_at: None,
+            next_run_at: None,
+            held_until: None,
+            running: vec![item("npm run dev", false), item("pnpm e2e", true)],
+        };
+        assert_eq!(
+            body(&beat, 0)["running"],
+            json!([
+                { "kind": "command", "label": "pnpm e2e", "counted": true, "why": null },
+                { "kind": "command", "label": "npm run dev", "counted": false, "why": "off" },
+            ])
         );
     }
 
@@ -603,17 +953,60 @@ mod tests {
         }
     }
 
+    fn refused(status: u16) -> nexus_client::Error {
+        nexus_client::Error::Core(Box::new(nexus_client::CoreError {
+            status,
+            message: "no".into(),
+            code: None,
+            interval: None,
+            details: None,
+        }))
+    }
+
+    /// What a setup gets from a Gateway that answers `statuses` in turn, then gives a token, and how often it asked.
+    async fn asked(statuses: &[u16]) -> (Result<Value, u16>, usize) {
+        let mut tries = 0;
+        let answer = through_an_outage(|| {
+            let status = statuses.get(tries).copied();
+            tries += 1;
+            async move { status.map_or_else(|| Ok(json!({ "token": "t" })), |status| Err(refused(status))) }
+        })
+        .await;
+        let answer = answer.map_err(|error| match error {
+            nexus_client::Error::Core(core) => core.status,
+            nexus_client::Error::Transport(_) => 0,
+        });
+        (answer, tries)
+    }
+
+    #[test]
+    fn a_lost_heartbeat_goes_again_soon_and_a_long_outage_slows_down() {
+        let waits: Vec<u64> = (0..=6).map(|lost| next_beat(lost).as_secs()).collect();
+        assert_eq!(waits, [60, 5, 10, 20, 40, 60, 60]);
+        assert_eq!(next_beat(u32::MAX), HEARTBEAT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_setup_gets_its_token_after_a_short_outage() {
+        let token = json!({ "token": "t" });
+        assert_eq!(asked(&[]).await, (Ok(token.clone()), 1));
+        assert_eq!(asked(&[502, 503, 500, 429]).await, (Ok(token), 5));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refusal_is_not_asked_again_and_a_long_outage_ends() {
+        for status in [400, 403, 404, 409] {
+            assert_eq!(asked(&[status]).await, (Err(status), 1));
+        }
+        let began = tokio::time::Instant::now();
+        let (answer, tries) = asked(&[502; 100]).await;
+        assert_eq!(answer, Err(502));
+        assert!((5..20).contains(&tries), "{tries} tries");
+        assert!(began.elapsed() <= OUTAGE, "{:?}", began.elapsed());
+    }
+
     #[test]
     fn a_refused_grant_leaves_the_clone_to_the_app() {
-        let refused = |status: u16| {
-            nexus_client::Error::Core(Box::new(nexus_client::CoreError {
-                status,
-                message: "no".into(),
-                code: None,
-                interval: None,
-                details: None,
-            }))
-        };
         assert_eq!(token_error(refused(403)), TokenError::Withdrawn("no".into()));
         assert_eq!(token_error(refused(404)), TokenError::Withdrawn("no".into()));
         assert_eq!(token_error(refused(502)), TokenError::Failed("no".into()));
@@ -623,11 +1016,61 @@ mod tests {
         serde_json::from_str(text).unwrap_or_else(|e| panic!("{e}"))
     }
 
+    /// A setup held for a host is that host's setup alone: the image's older host clones nothing, and the app's host
+    /// sets the machine up once the app installed it.
+    #[test]
+    fn a_held_setup_is_only_its_hosts() {
+        let text = r#"{"machineId":"m1",
+            "heldSetup":{"forHost":"0.15.2+hst-1","setup":{"repo":"acme/web","grant":"g","branch":"develop"}},
+            "project":{"projectId":"prj_abcdefghijkl","folder":"Web app"}}"#;
+        let mine = cloud_file(text).for_host("0.15.2+hst-1");
+        let setup = mine.setup.as_ref().unwrap_or_else(|| panic!("no setup"));
+        assert_eq!(setup.repo, "acme/web");
+        assert_eq!(setup.branch.as_deref(), Some("develop"));
+        assert_eq!(mine.held_setup, None);
+        assert_eq!(
+            mine.project.and_then(|project| project.folder).as_deref(),
+            Some("Web app")
+        );
+
+        for other in ["0.15.2-internal.541", "0.15.2+hst-2", "0.15.2"] {
+            let theirs = cloud_file(text).for_host(other);
+            assert!(theirs.setup.is_none(), "{other} would set the machine up");
+        }
+
+        // A plain setup stays the setup, whatever else the file holds.
+        let both = cloud_file(
+            r#"{"machineId":"m1","setup":{"repo":"acme/app","grant":"g"},
+                "heldSetup":{"forHost":"0.15.2+hst-1","setup":{"repo":"acme/web","grant":"g"}}}"#,
+        )
+        .for_host("0.15.2+hst-1");
+        assert_eq!(both.setup.map(|setup| setup.repo).as_deref(), Some("acme/app"));
+    }
+
+    /// The host reads its own version when it loads the file.
+    #[test]
+    fn load_reads_a_setup_held_for_this_host() {
+        let dir = std::env::temp_dir().join(format!("nh-heldsetup-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("cloud.json");
+        let held = |version: &str| {
+            format!(
+                r#"{{"machineId":"m1","heldSetup":{{"forHost":"{version}","setup":{{"repo":"acme/web","grant":"g"}}}}}}"#
+            )
+        };
+        std::fs::write(&path, held(crate::VERSION)).unwrap_or_else(|e| panic!("{e}"));
+        let setup = CloudFile::load(&path).and_then(|file| file.setup);
+        assert_eq!(setup.map(|setup| setup.repo).as_deref(), Some("acme/web"));
+        std::fs::write(&path, held("0.0.1-other")).unwrap_or_else(|e| panic!("{e}"));
+        assert!(CloudFile::load(&path).is_some_and(|file| file.setup.is_none()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_project_session_runs_its_project_saved_script() {
         let file = cloud_file(
             r#"{"machineId":"m1","setup":{"repo":"acme/web","grant":"g"},
-                "project":{"projectId":"prj_abcdefghijkl","version":4,"script":"make deps"}}"#,
+                "project":{"projectId":"prj_abcdefghijkl","version":4,"script":"make deps","folder":"Web app"}}"#,
         );
         assert_eq!(
             file.project,
@@ -635,8 +1078,12 @@ mod tests {
                 project_id: "prj_abcdefghijkl".into(),
                 version: Some(4),
                 script: Some("make deps".into()),
+                folder: Some("Web app".into()),
             })
         );
+        // An older Gateway names no folder: the repositories go in the home folder.
+        let older = cloud_file(r#"{"machineId":"m1","project":{"projectId":"prj_abcdefghijkl"}}"#);
+        assert_eq!(older.project.and_then(|project| project.folder), None);
         assert_eq!(file.setup_script(), Some("make deps".into()));
         // No saved script, or a blank one: the Nexus default runs.
         for project in [
@@ -676,11 +1123,16 @@ mod tests {
                 machine_id: "m1".into(),
                 gateway_url: Some("https://gw".into()),
                 setup: None,
+                held_setup: None,
                 check: None,
                 project: None,
                 push: None,
+                plan_login: false,
+                plan_login_session: None,
             })
         );
+        std::fs::write(&path, r#"{"machineId":"m1","planLogin":true}"#).unwrap_or_else(|e| panic!("{e}"));
+        assert!(CloudFile::load(&path).is_some_and(|file| file.plan_login));
         // A setup check's machine also names the project, the version and its script.
         std::fs::write(
             &path,
@@ -725,6 +1177,25 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
         let setup = file.setup.unwrap_or_else(|| panic!("no setup"));
         assert_eq!(names(&setup), Some(vec![("acme/web".into(), "g-web".into())]));
+    }
+
+    #[test]
+    fn only_a_machine_that_can_fetch_and_runs_no_script_of_the_projects_fetches_later() {
+        let fetches = |more: &str| {
+            let text = format!(r#"{{"machineId":"m1"{more}}}"#);
+            serde_json::from_str::<CloudFile>(&text)
+                .unwrap_or_else(|e| panic!("{e}"))
+                .fetches_later()
+        };
+        let push = r#","push":{"grant":"sealed"}"#;
+        let project = |script: &str| format!(r#","project":{{"projectId":"prj_1","script":{script}}}"#);
+        assert!(fetches(push));
+        assert!(fetches(&format!("{push}{}", project("null"))));
+        assert!(fetches(&format!("{push}{}", project(r#"" ""#))));
+        assert!(!fetches(&project("null")), "nothing to fetch with");
+        assert!(!fetches(&format!("{push}{}", project(r#""cd api && make""#))));
+        let check = r#","check":{"projectId":"prj_1","version":1}"#;
+        assert!(!fetches(&format!("{push}{check}")), "a check clones them all");
     }
 
     #[test]

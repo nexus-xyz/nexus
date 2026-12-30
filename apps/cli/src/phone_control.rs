@@ -13,12 +13,16 @@ use crate::Context;
 use crate::cli::Cmd;
 use crate::client::Client;
 use crate::error::{CliError, Result, usage};
+use crate::remote_control;
 use crate::this_computer::{self, Trust};
 
 /// What a run with Phone control on lets the phone do.
 pub const WHAT: &str = "Your phone can send a message to a `nexus claude` or `nexus codex` session, stop its turn and answer its approvals and questions.";
 
 pub fn control_command(args: &[String], cmd: &Cmd) -> Result<i32> {
+    if args.get(1).map(String::as_str) == Some(SAME_NETWORK) {
+        return same_network_command(args.get(2).map(String::as_str), cmd);
+    }
     let wanted = match args.get(1).map(String::as_str) {
         None | Some("status") => None,
         Some("on") => Some(true),
@@ -33,25 +37,40 @@ pub fn control_command(args: &[String], cmd: &Cmd) -> Result<i32> {
     let identity = identity(&cmd.core, &cmd.config.url)?;
     let trust = this_computer::read(&cmd.core, cmd.ctx, &cmd.config.url, &identity.user);
     let store = Store::open(&crate::session_log::log_path(cmd.ctx)).map_err(CliError::new)?;
+    let style = cmd.style;
     if let Some(enabled) = wanted {
         set_cli_control(&store, &identity, enabled).map_err(CliError::new)?;
+        // On asks "Enable Remote control on this computer?" (`--yes` answers it); off takes a yes back, as on the
+        // desktop.
+        let how = remote_control::How::of(cmd.ctx, cmd.json, cmd.has(remote_control::YES_FLAG));
+        let note = |line: &str| cmd.ctx.io.err(&style.dim(line));
+        // The switch is set: a question Gateway could not settle is said, and does not fail the command.
+        if let Err(error) = remote_control::switched(cmd.ctx, cmd.config, enabled, how, &note) {
+            note(&error);
+        }
     }
     let enabled = cli_control_in(&store, &identity, trust.followed).map_err(CliError::new)?;
+    let consent = remote_control::kept(&crate::session_log::log_path(cmd.ctx), &identity);
     let serve = crate::devices_serve::Status::of(cmd.ctx);
     if cmd.json {
         return Ok(cmd.print(&json!({
             "enabled": enabled,
+            "remoteControlConsent": consent,
             "trust": this_computer::trust_name(trust.followed),
             "serve": serve.json(),
         })));
     }
-    let style = cmd.style;
     if enabled {
         cmd.out(format!(
             "{} Phone control is on for this computer's terminal sessions.",
             style.ok
         ));
         cmd.out(style.dim(WHAT));
+        if consent == Some(true) {
+            cmd.out(style.dim(
+                "You agreed that Nexus servers hold this computer's sessions. `nexus devices control off` takes it back.",
+            ));
+        }
     } else {
         cmd.out(format!(
             "{} Phone control is off for this computer's terminal sessions.",
@@ -63,6 +82,49 @@ pub fn control_command(args: &[String], cmd: &Cmd) -> Result<i32> {
         cmd.out(style.dim(&line));
     }
     cmd.lines(serve.lines(style));
+    Ok(0)
+}
+
+const SAME_NETWORK: &str = "same-network";
+
+/// `nexus devices control same-network [on|off]`: whether phones on this computer's network reach it straight, without
+/// the relay. Off by default. It is kept in the session log; `nexus devices serve` and the runs that host the link
+/// follow it, as the desktop app's Devices page switch is the app's.
+fn same_network_command(wanted: Option<&str>, cmd: &Cmd) -> Result<i32> {
+    let wanted = match wanted {
+        None | Some("status") => None,
+        Some("on") => Some(true),
+        Some("off") => Some(false),
+        Some(other) => {
+            return usage(
+                format!("Unknown same-network setting: {other}."),
+                Some("Run `nexus devices control same-network on`, `… off` or `nexus devices control same-network`."),
+            );
+        }
+    };
+    let store = Store::open(&crate::session_log::log_path(cmd.ctx)).map_err(CliError::new)?;
+    if let Some(on) = wanted {
+        nexus_workbench::device_link::set_same_network_in(&store, on).map_err(CliError::new)?;
+    }
+    let on = nexus_workbench::device_link::same_network_in(&store);
+    if cmd.json {
+        return Ok(cmd.print(&json!({ "sameNetwork": on })));
+    }
+    let style = cmd.style;
+    if on {
+        cmd.out(format!(
+            "{} Phones on this computer's network connect to it directly while Remote control is on.",
+            style.ok
+        ));
+    } else {
+        cmd.out(format!(
+            "{} Phones connect to this computer through the encrypted relay.",
+            style.info
+        ));
+        cmd.out(
+            style.dim("Run `nexus devices control same-network on` to let phones on this network connect directly."),
+        );
+    }
     Ok(0)
 }
 

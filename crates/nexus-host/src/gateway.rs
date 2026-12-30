@@ -10,27 +10,34 @@ use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures::future::BoxFuture;
-use nexus_client::agent_setup::subscriptions_allowed;
 use nexus_client::agents;
 use nexus_client::commit_trailer::{self, Surface};
+use nexus_client::local_agents::remove_env_var;
 use nexus_client::{Client, ClientOptions};
+use nexus_workbench::acp_profile::LocalScope;
 use nexus_workbench::agent_launch::gateway::{HostSetup, Placement, Start};
 use nexus_workbench::agent_launch::{
-    AutoContext, Catalog, LocalLaunch, SessionKeyPolicy, admit_local_launch, agent_tools_key_for, load_catalog,
-    model_key,
+    AutoContext, Catalog, LocalLaunch, SessionKeyPolicy, ToolsKey, admit_local_launch, agent_tools_key_for,
+    agent_tools_key_within, offline, reach, refresh_catalog, session_end,
 };
 use nexus_workbench::api::{AgentInfo, Machine};
+use nexus_workbench::app_actions::acp_setup;
 use nexus_workbench::driver::label;
 use nexus_workbench::event::{SessionAgent, Usage, Via};
+use nexus_workbench::local_acp::LOCAL_ONLY;
 use nexus_workbench::nexus_runtime;
 use nexus_workbench::process::{self, Shell};
+use nexus_workbench::project_env::Secrets;
+use nexus_workbench::project_links::CloudInstructions;
 use nexus_workbench::provider::LocalProvidersOptIn;
 use nexus_workbench::session_scope::SessionScope;
-use nexus_workbench::{Emit, Host, Launch, LaunchRequest, ProcessEnd, accounts, agent_cli_config};
-use serde_json::{Value, json};
+use nexus_workbench::sign_in_wait::until_signed_in;
+use nexus_workbench::{Emit, Host, Launch, LaunchRequest, ProcessEnd, accounts, agent_cli_config, plan_rule};
+use serde_json::Value;
 
 use crate::agent_files::AgentFiles;
 use crate::child_gateway::{CloudChildren, LocalChildren};
+use crate::custom_agents::service::ServiceAgents;
 use crate::secrets::{HistorySecrets, UNAVAILABLE, UploadSecrets};
 use crate::server::Hub;
 
@@ -44,12 +51,23 @@ pub fn client_options(gateway: &str, token: Option<String>) -> ClientOptions {
     }
 }
 
+/// How long a plan launch on a cloud machine waits for the person's sign-in before it is refused. Over SSH the app
+/// asks every 5 seconds whether the machine's setup is over, then writes `agent.env`. It is under the minute
+/// `nexus-host stop` waits for a host to end.
+const PLAN_SIGN_IN_WAIT: Duration = Duration::from_secs(45);
+
+/// How long a session whose plan is used up waits to hear of the organization's own key. Then it waits for the reset.
+const OWN_KEY_WAIT: Duration = Duration::from_secs(20);
+
+/// How often a waiting plan launch reads `agent.env` again.
+const PLAN_SIGN_IN_POLL: Duration = Duration::from_millis(250);
+
 /// How long a local plan probe stays fresh for Auto routing before re-probing.
 const PLANS_CACHE_TTL: Duration = Duration::from_secs(120);
 
 type PlansCache = Option<(Instant, Vec<nexus_workbench::plans::PlanUsage>)>;
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
@@ -144,25 +162,39 @@ pub(crate) async fn refused_wait(wait: Duration, changed: impl Fn() -> bool) {
     }
 }
 
-/// On a cloud machine, adds the project's secrets for the run to an agent's environment ([`crate::project_secrets`]):
-/// names it has already win. When Nexus cannot give them, the agent does not start, and the reason holds no value.
-/// Elsewhere (no `cloud.json` in `dir`), nothing is asked.
-async fn project_secrets_into(dir: &Path, agent: &str, env: &mut HashMap<String, String>) -> Result<(), String> {
-    let secrets = crate::project_secrets::FromNexus::in_dir(dir)
-        .fetch(nexus_workbench::project_env::Phase::Run)
+/// On a cloud machine, the project's secrets for an agent's run ([`crate::project_secrets`]). When Nexus cannot give them,
+/// the agent does not start, and the reason holds no value. Elsewhere (no `cloud.json` in `dir`), nothing is asked.
+async fn project_secrets_for(dir: &Path, agent: &str, known: Option<&HistorySecrets>) -> Result<Secrets, String> {
+    crate::project_secrets::FromNexus::in_dir(dir, known.cloned())
+        .for_agent()
         .await
-        .map_err(|why| format!("{agent} can't start: Nexus did not give this project's secrets ({why}). Try again."))?;
-    let added = crate::project_secrets::add_to(env, &secrets);
+        .map_err(|why| format!("{agent} can't start: Nexus did not give this project's secrets ({why}). Try again."))
+}
+
+/// The plan sign-in of the token account that the start names, which the app sent to this machine with the pick. None
+/// when it names none. An error when it is not on the machine: never on another account, never signed out.
+fn account_sign_in(files: &AgentFiles, request: &LaunchRequest) -> Result<Option<(&'static str, String)>, String> {
+    let Some(dir) = request.account_dir.as_deref().filter(|dir| accounts::is_token_dir(dir)) else {
+        return Ok(None);
+    };
+    files
+        .plan_account_token(request.agent, dir)
+        .map(Some)
+        .ok_or_else(|| AgentFiles::no_plan_sign_in(request.agent))
+}
+
+/// Adds the project's secrets to an agent's environment: names it has already win.
+fn add_project_secrets(secrets: &Secrets, agent: &str, env: &mut HashMap<String, String>) {
+    let added = crate::project_secrets::add_to(env, secrets);
     if added > 0 {
         eprintln!("nexus-host: {agent} starts with {added} of the project's secrets");
     }
-    Ok(())
 }
 
 /// The environment agents start with: the host's, with a `PATH` that also has where agents are usually installed
 /// (`~/.local/bin`, npm's global folder). Provisioned machines use the GitHub CLI wrapper for a credential per call.
 /// Other machines use the session's GitHub token when the host holds one. The login shell's `PATH` is asked once.
-fn agent_env(shell: &Shell) -> HashMap<String, String> {
+pub(crate) fn agent_env(shell: &Shell) -> HashMap<String, String> {
     static PATH: OnceLock<String> = OnceLock::new();
     let mut env: HashMap<String, String> = std::env::vars().collect();
     let home = env.get("HOME").map(PathBuf::from);
@@ -191,10 +223,22 @@ fn agent_env(shell: &Shell) -> HashMap<String, String> {
     env
 }
 
-fn find(agent: SessionAgent, shell: &Shell) -> Option<PathBuf> {
+pub(crate) fn find(agent: SessionAgent, shell: &Shell) -> Option<PathBuf> {
     let env = agent_env(shell);
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
     nexus_workbench::agent_launch::find(agent, &env, &cwd)
+}
+
+/// [`agent_env`] for a session on the person's own plan: nothing in it bills elsewhere.
+pub(crate) fn plan_env(agent: SessionAgent, shell: &Shell) -> HashMap<String, String> {
+    let mut env = agent_env(shell);
+    for name in agent
+        .coding()
+        .map_or(&[][..], |coding| coding.entry().billing.plan_overrides)
+    {
+        remove_env_var(&mut env, name);
+    }
+    env
 }
 
 /// A server's own plan readings: each installed agent's own login and its limits, as the agent reports them, with
@@ -207,16 +251,11 @@ pub fn host_plans(shell: Shell) -> crate::local::PlanProbe {
         };
         let probes: Vec<_> = SessionAgent::ALL
             .into_iter()
+            .filter(|agent| crate::server_agents::offers(true, *agent))
             .filter(|agent| nexus_workbench::harness::harness(*agent).plan_payer().is_some())
             .filter_map(|agent| {
                 let program = find(agent, &shell)?;
-                let mut env = agent_env(&shell);
-                for name in agent
-                    .coding()
-                    .map_or(&[][..], |coding| coding.entry().billing.plan_overrides)
-                {
-                    env.remove(*name);
-                }
+                let env = plan_env(agent, &shell);
                 nexus_workbench::harness::harness(agent).read_plan(
                     nexus_workbench::harness::PlanProbe {
                         program,
@@ -237,44 +276,6 @@ pub fn host_plans(shell: Shell) -> crate::local::PlanProbe {
     })
 }
 
-/// `<path> --version`, once per path, giving up after five seconds.
-fn version(path: &Path, shell: &Shell) -> Option<String> {
-    static VERSIONS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Option<String>>>> = OnceLock::new();
-    let versions = VERSIONS.get_or_init(Default::default);
-    if let Some(known) = versions.lock().ok().and_then(|v| v.get(path).cloned()) {
-        return known;
-    }
-    let found = version_of(path, shell);
-    if let Ok(mut versions) = versions.lock() {
-        versions.insert(path.to_path_buf(), found.clone());
-    }
-    found
-}
-
-fn version_of(path: &Path, shell: &Shell) -> Option<String> {
-    let mut version = process::command(path);
-    version
-        .arg("--version")
-        .env("PATH", agent_env(shell).get("PATH").cloned().unwrap_or_default());
-    let (status, stdout) = process::stdout_within(version, Duration::from_secs(5))?;
-    // Only the first line: a leftover process may print into the output after the command exited.
-    let line = stdout.lines().map(str::trim).find(|line| !line.is_empty())?;
-    status.success().then(|| line.to_string())
-}
-
-/// Gateway refused an end for good (an unknown session, say); anything else is worth asking again.
-fn end_refused(error: &nexus_client::Error) -> bool {
-    matches!(error, nexus_client::Error::Core(core)
-        if (400..500).contains(&core.status) && !matches!(core.status, 401 | 403 | 408 | 429))
-}
-
-/// One call at these prices per million tokens, cache reads at a tenth of input and writes at 1.25 times.
-fn list_price(input: f64, output: f64, usage: &Usage) -> f64 {
-    let input_tokens =
-        usage.input_tokens as f64 + usage.cache_read_tokens as f64 * 0.1 + usage.cache_write_tokens as f64 * 1.25;
-    (input_tokens * input + usage.output_tokens as f64 * output) / 1_000_000.0
-}
-
 /// Starts agents through Gateway with the host's own token, and pushes what the workbench shows to the [`Hub`].
 pub struct HeadlessHost {
     /// The sign-in agents start on. A server's comes from `nexus-host login`; the desktop app's own service is handed
@@ -285,6 +286,13 @@ pub struct HeadlessHost {
     credentials: RwLock<Option<PathBuf>>,
     /// The desktop app's service only: session sync with the app's device key ([`crate::local_sync`]).
     local_sync: crate::local_sync::LocalSync,
+    own_account: crate::own_account::OwnAccount,
+    /// The desktop app's service only: the agents of the person's own ([`crate::custom_agents::service`]).
+    custom_agents: OnceLock<Arc<ServiceAgents>>,
+    pull_watch: OnceLock<Arc<crate::pull_watch::PullRequests>>,
+    settings: OnceLock<crate::engine_settings::EngineSettings>,
+    own_servers: OnceLock<Arc<crate::own_mcp::OwnServers>>,
+    cloud_instructions: Arc<crate::cloud_projects::Instructions>,
     /// Where Codex's catalog is written.
     data: PathBuf,
     hub: Hub,
@@ -296,11 +304,13 @@ pub struct HeadlessHost {
     /// Session sync's backend while this server is a trusted device ([`crate::session_sync`]); none, the default,
     /// syncs nothing.
     sync: Arc<crate::session_sync::HostSync>,
-    /// The desktop app's service only: the built-in Nexus server its agents get ([`crate::app_relay`]).
+    /// The built-in Nexus server and the app's socket its agents get ([`crate::app_relay`]).
     app_tools: OnceLock<Arc<crate::app_relay::AppTools>>,
     /// A cloud machine only: this binary, which serves its agents the built-in Nexus server, and the notes' read-only
     /// copy ([`crate::cloud_tools`]).
     cloud_tools: OnceLock<crate::cloud_tools::Source>,
+    /// A cloud machine only: the owner key its cloud subsessions use ([`crate::owner_key`]).
+    owner_keys: Arc<crate::owner_key::OwnerKeys>,
     /// The shell the agents' `PATH` is asked of: the login shell, or `/bin/sh` in tests ([`Shell`]).
     shell: Shell,
     /// A server only: the native sessions it runs, and its hold on each ([`crate::session_runner`]).
@@ -310,10 +320,23 @@ pub struct HeadlessHost {
     on_server: bool,
     local_providers_opt_in: LocalProvidersOptIn,
     program_override: OnceLock<PathBuf>,
-    /// The agents' own empty CLI config, in `data`: on a server with [`agent_cli_config::HOST_FLAG`] on, on the app's
-    /// service with the app's [`agent_cli_config::FLAG`]. Never on a cloud machine, whose agents' `NEXUS_CONFIG`
-    /// already names a config of the session's own ([`AgentFiles::nexus_cli`]).
+    /// A server uses [`agent_cli_config::HOST_FLAG`]. The Desktop service uses [`agent_cli_config::FLAG`].
+    /// A cloud machine keeps the session's own config ([`AgentFiles::nexus_cli`]).
     empty_cli_config: bool,
+    /// How long a plan launch on a cloud machine waits for the person's sign-in ([`PLAN_SIGN_IN_WAIT`]); shorter in
+    /// tests.
+    plan_sign_in_wait: Duration,
+    /// The plan logins Nexus gave this machine's sessions, by version ([`crate::plan_login`]).
+    plan_logins: Arc<crate::plan_login::Given>,
+    /// The Claude login the person's own app gave this run of the host.
+    plan_from_app: Arc<crate::plan_from_app::FromApp>,
+    /// Whether Nexus marked this machine for a plan login, once its `cloud.json` is there: the mark never changes.
+    marked: Arc<OnceLock<bool>>,
+    /// How long a plan launch on a cloud machine waits for the agent's own sign-in there, made with its device code
+    /// ([`nexus_workbench::cloud_agent::DEVICE_SIGN_IN_WAIT`]); shorter in tests.
+    device_sign_in_wait: Duration,
+    /// Where a plan launch looks for the machine's own sign-in: the agents' environment, or a test's.
+    plan_sign_in_env: Option<HashMap<String, String>>,
 }
 
 /// One Gateway sign-in.
@@ -326,6 +349,9 @@ struct SignIn {
     /// The organization it is for, as sessions are scoped (`<gateway>|<org>`): a launch for another is refused, so a
     /// session never runs on this token in an organization it doesn't belong to.
     scope: SessionScope,
+    /// Who the sessions' own tools belong to ([`Host::session_choice_identity`]): the identity of the token this
+    /// sign-in began with. A wake's fresh token keeps it, because the agents that ran before the sleep still run.
+    identity: Option<String>,
     local_account_pending: bool,
 }
 
@@ -368,6 +394,7 @@ impl SignIn {
                 .as_ref()
                 .map(|token| Client::new(client_options(gateway, Some(token.clone())))),
             gateway: gateway.to_string(),
+            identity: token.as_deref().map(nexus_workbench::session_choice::sign_in_identity),
             token,
             scope,
             local_account_pending: false,
@@ -376,6 +403,27 @@ impl SignIn {
 }
 
 impl HeadlessHost {
+    /// `host_plan_key` ([`crate::plan_from_app`]).
+    pub(crate) fn plan_key(&self) -> Result<serde_json::Value, String> {
+        self.plan_from_app.key(&self.data)
+    }
+
+    /// `host_plan_login` ([`crate::plan_from_app`]).
+    pub(crate) fn take_plan_login(&self, args: &serde_json::Value) -> Result<(), String> {
+        self.plan_from_app.take(&self.data, args)
+    }
+
+    /// The shell that its agents' `PATH` comes from.
+    pub(crate) fn shell(&self) -> &Shell {
+        &self.shell
+    }
+
+    /// Whether sessions of `agent` can run here. A server refuses an agent that runs on the person's computer only.
+    pub(crate) fn runs(&self, agent: SessionAgent) -> bool {
+        let local_only = nexus_workbench::harness::harness(agent).session_features().local_only;
+        crate::server_agents::offers(self.on_server, agent) && !(self.on_server && local_only)
+    }
+
     /// Gives `.agents/resume` the host environment and GitHub credentials from `agent.env`.
     /// Returns `None` until `agent.env` contains an allowed pair.
     /// The filter keeps plan sign-ins out of the hook environment and provides no OS-level isolation.
@@ -409,6 +457,12 @@ impl HeadlessHost {
             ))),
             credentials: RwLock::new(None),
             local_sync: Default::default(),
+            own_account: Default::default(),
+            custom_agents: OnceLock::new(),
+            pull_watch: OnceLock::new(),
+            settings: OnceLock::new(),
+            own_servers: OnceLock::new(),
+            cloud_instructions: Default::default(),
             files: Arc::new(
                 AgentFiles::new(data.clone())
                     .with_history_secrets(history_secrets.clone())
@@ -424,6 +478,7 @@ impl HeadlessHost {
             sync: Default::default(),
             app_tools: OnceLock::new(),
             cloud_tools: OnceLock::new(),
+            owner_keys: Arc::default(),
             shell,
             runners: OnceLock::new(),
             on_server,
@@ -434,11 +489,42 @@ impl HeadlessHost {
             } else {
                 agent_cli_config::enabled()
             },
+            plan_sign_in_wait: PLAN_SIGN_IN_WAIT,
+            plan_logins: Arc::default(),
+            plan_from_app: Arc::default(),
+            marked: Arc::default(),
+            device_sign_in_wait: nexus_workbench::cloud_agent::DEVICE_SIGN_IN_WAIT,
+            plan_sign_in_env: None,
         }
     }
 
+    fn is_cloud_machine(&self) -> bool {
+        self.cloud_tools.get().is_some() || self.runners.get().is_some_and(|runners| runners.is_cloud_machine())
+    }
+
+    fn uses_desktop_nexus_state(&self) -> bool {
+        self.empty_cli_config && !self.on_server && !self.is_cloud_machine()
+    }
+
+    async fn prepare_desktop_nexus_state(
+        &self,
+        spawn: &mut process::Spawn,
+        home: PathBuf,
+        sandbox: bool,
+    ) -> Result<Option<agent_cli_config::desktop::ContextReset>, String> {
+        if !self.uses_desktop_nexus_state() {
+            return Ok(None);
+        }
+        agent_cli_config::desktop::prepare_launch(spawn, home, self.data.clone(), sandbox).await
+    }
+
+    /// The environment a launch reads the machine's own sign-ins in: a test's, else the agents'.
+    fn sign_in_env(&self) -> HashMap<String, String> {
+        self.plan_sign_in_env.clone().unwrap_or_else(|| agent_env(&self.shell))
+    }
+
     /// Gives the agents their own empty CLI config, or not, whatever the switches say.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn with_empty_cli_config(mut self, on: bool) -> HeadlessHost {
         self.empty_cli_config = on;
         self
@@ -460,7 +546,7 @@ impl HeadlessHost {
     pub(crate) async fn redact_mcp_body(&self, mut body: Value) -> Result<Value, String> {
         let secrets = self.upload_secrets().ok_or(UNAVAILABLE)?;
         let redactor = secrets.snapshot().await.map_err(|_| UNAVAILABLE)?;
-        tokio::task::spawn_blocking(move || {
+        nexus_task::spawn_blocking(move || {
             redactor.json_content(&mut body).map_err(|_| UNAVAILABLE)?;
             Ok(body)
         })
@@ -474,9 +560,10 @@ impl HeadlessHost {
         let _ = self.runners.set(runners);
     }
 
-    /// Gives the agents started from now on the built-in Nexus server. The desktop app's service only.
+    /// Gives the agents started from now on the built-in Nexus server and the app's socket.
     pub fn set_app_tools(&self, tools: crate::app_relay::AppTools) {
         let redaction_dir = self.history_secrets().map(|_| self.data.clone());
+        let tools = tools.with_known_secrets(self.history_secrets().cloned());
         let _ = self.app_tools.set(Arc::new(tools.with_redaction_dir(redaction_dir)));
     }
 
@@ -515,6 +602,89 @@ impl HeadlessHost {
     /// Session sync in the desktop app's service, with the device key of the app's sign-in.
     pub fn local_sync(&self) -> &crate::local_sync::LocalSync {
         &self.local_sync
+    }
+
+    /// Who signed the desktop app's service in: an app, or the service itself ([`crate::own_account`]).
+    pub(crate) fn own_account(&self) -> &crate::own_account::OwnAccount {
+        &self.own_account
+    }
+
+    /// Watches this computer's pull requests while no app is connected ([`crate::pull_watch`]).
+    pub(crate) fn set_pull_watch(&self, watch: Arc<crate::pull_watch::PullRequests>) {
+        let _ = self.pull_watch.set(watch);
+    }
+
+    pub(crate) fn pull_watch(&self) -> Option<&Arc<crate::pull_watch::PullRequests>> {
+        self.pull_watch.get()
+    }
+
+    pub(crate) fn set_custom_agents(&self, agents: Arc<ServiceAgents>) {
+        let _ = self.custom_agents.set(agents);
+    }
+
+    pub(crate) fn custom_agents(&self) -> Option<&Arc<ServiceAgents>> {
+        self.custom_agents.get()
+    }
+
+    /// Takes `next` as the sign-in. The person's own agents of the one before it end.
+    fn switch_sign_in(&self, next: SignIn) {
+        let agents = self.custom_agents();
+        let switches = agents.map(|agents| agents.switches());
+        *self.sign_in.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = next;
+        drop(switches);
+        if let Some(agents) = agents {
+            agents.signed_in();
+        }
+    }
+
+    /// The settings that this service shares with the person's apps.
+    pub(crate) fn set_own_servers(&self, servers: crate::own_mcp::OwnServers) {
+        let _ = self.own_servers.set(Arc::new(servers));
+    }
+
+    /// Where the newest versions of the agents are kept ([`crate::agent_releases`]).
+    pub(crate) fn agent_releases(&self) -> PathBuf {
+        self.data.join("agent-releases")
+    }
+
+    pub(crate) fn own_servers(&self) -> Option<&Arc<crate::own_mcp::OwnServers>> {
+        // Called as OnceLock::get: the desktop API inventory reads a method named get as a Gateway call.
+        OnceLock::get(&self.own_servers)
+    }
+
+    /// Whether this service says which folder is a copy of an organization's project. The Nexus app says it itself, and
+    /// keeps its settings itself too ([`crate::own_mcp`]).
+    pub(crate) fn links_projects(&self) -> bool {
+        self.own_servers().is_some()
+    }
+
+    /// The sign-in now. None: nobody is signed in to an organization.
+    pub(crate) fn signed(&self) -> Option<crate::cloud_projects::Signed> {
+        self.reload_credentials();
+        let SignIn {
+            client,
+            scope,
+            identity,
+            ..
+        } = self.current();
+        Some(crate::cloud_projects::Signed {
+            client: client?,
+            scope: scope.into_text(),
+            identity,
+        })
+    }
+
+    pub(crate) fn set_settings(&self, settings: crate::engine_settings::EngineSettings) {
+        let _ = self.settings.set(settings);
+    }
+
+    pub(crate) fn settings(&self) -> Option<&crate::engine_settings::EngineSettings> {
+        self.settings.get()
+    }
+
+    /// Ends the sign-in, back to the local workspace: agents started from now on have none.
+    pub(crate) fn sign_out(&self) {
+        self.switch_sign_in(SignIn::new("", None, SessionScope::Local));
     }
 
     /// Session sync's slot, which `serve` fills once this server's device is trusted.
@@ -561,10 +731,7 @@ impl HeadlessHost {
     /// app's service only: a server signs in with its own device token (a private plan doc, section 4).
     pub fn sign_in(&self, gateway: &str, token: &str, scope: &str) {
         let gateway = gateway.trim_end_matches('/');
-        let next = SignIn::new(gateway, Some(token.to_string()), SessionScope::from(scope));
-        if let Ok(mut current) = self.sign_in.write() {
-            *current = next;
-        }
+        self.switch_sign_in(SignIn::new(gateway, Some(token.to_string()), SessionScope::from(scope)));
     }
 
     /// Follows `path` for this host's own sign-in from now on ([`HeadlessHost::reload_credentials`]).
@@ -574,20 +741,24 @@ impl HeadlessHost {
         }
     }
 
+    /// The credentials file this host follows: only a server does.
+    fn followed_credentials(&self) -> Option<PathBuf> {
+        let path = self.credentials.read().ok().and_then(|path| path.clone());
+        path.filter(|_| self.on_server)
+    }
+
     /// Signs in again when the credentials file holds another token, and returns true when it did. Gateway rewrites
     /// that file with a fresh token when a cloud machine wakes, and this process keeps its memory (and its first
     /// sign-in) across a wake. Only a server follows the file (never the app's own service). A file that is gone or
     /// unchanged leaves the sign-in as it is.
     ///
-    /// A fresh token replaces the token alone: the Gateway and the organization's scope stay as they were, because a
-    /// wake changes the token and never the organization. A host that started with no token has no scope to keep, so
-    /// it takes the file's Gateway and organization too.
+    /// A fresh token replaces the token alone: the Gateway, the organization's scope and the sessions' identity stay as
+    /// they were, because a wake changes the token and never the person or the organization. A host that started with no
+    /// token has nothing to keep, so it takes the file's Gateway and organization too.
     pub fn reload_credentials(&self) -> bool {
-        if !self.on_server {
+        let Some(path) = self.followed_credentials() else {
             return false;
-        }
-        let path = self.credentials.read().ok().and_then(|path| path.clone());
-        let Some(path) = path else { return false };
+        };
         let current = self.current();
         let token = current.token.as_deref().unwrap_or_default();
         let Some(fresh) = crate::files::changed_credentials(&path, token) else {
@@ -613,21 +784,70 @@ impl HeadlessHost {
             return false;
         };
         *sign_in = next;
+        drop(sign_in);
+        if let Some(tools) = self.app_tools()
+            && let Some(relay) = &tools.relay
+        {
+            relay.credentials_changed();
+        }
         true
     }
 }
 
+/// [`crate::plan_from_app::is_marked`], read until the machine's `cloud.json` is there.
+fn is_marked(data: &Path, marked: &OnceLock<bool>) -> bool {
+    if let Some(marked) = marked.get() {
+        return *marked;
+    }
+    if crate::cloud::CloudFile::load(&data.join("cloud.json")).is_none() {
+        return false;
+    }
+    *marked.get_or_init(|| crate::plan_from_app::is_marked(data))
+}
+
 impl Host for HeadlessHost {
-    /// The app's service hands it to the connected app's windows ([`crate::app_relay::AppRelay::window`]). A server
-    /// reaches no window: its app is a client of another computer.
+    fn own_sandbox_starts(&self, inside: bool) -> Option<bool> {
+        crate::agent_sandbox::own_sandbox_starts(inside)
+    }
+
+    fn with_local_acp_owner(&self, action: &mut dyn FnMut(&str, LocalScope)) -> Result<(), String> {
+        self.custom_agents().ok_or(LOCAL_ONLY)?.with_owner(action)
+    }
+
+    fn with_local_acp_publication(&self, publish: &mut dyn FnMut(&str, LocalScope)) -> Result<(), String> {
+        self.custom_agents().ok_or(LOCAL_ONLY)?.with_publication(publish)
+    }
+
+    fn acp_setup(&self) -> acp_setup::Found {
+        let shown = self.custom_agents().and_then(|agents| agents.proposals());
+        shown.unwrap_or_else(|| Err(acp_setup::no_desktop_review()))
+    }
+
+    fn local_acp_profiles(&self) -> Result<Value, String> {
+        self.custom_agents().ok_or(LOCAL_ONLY)?.profiles()
+    }
+
+    fn custom_agent_request(&self, session: &str) -> Option<String> {
+        self.custom_agents()?.request_of(session)
+    }
+
+    fn skill_environment(&self) -> HashMap<String, String> {
+        agent_env(&self.shell)
+    }
+
+    /// Hands it to the connected app's windows ([`crate::app_relay::AppRelay::window`]). On a server or a cloud
+    /// machine, the app runs it for the sessions and projects it knows there (`machines/window_ids.rs` in the
+    /// desktop), and refuses any other. A server with no app connected says so.
     fn window(
         &self,
         call: nexus_workbench::app_actions::WindowCall,
     ) -> Result<Value, nexus_workbench::linked::OrchError> {
+        use nexus_workbench::app_actions::window;
         let relay = self.app_tools().and_then(|tools| tools.relay.clone());
         match relay {
-            Some(relay) if !self.on_server => relay.window(call, &self.scope()),
-            _ => Err(nexus_workbench::app_actions::window::unavailable()),
+            Some(relay) if !self.on_server || relay.app_connected() => relay.window(call, &self.scope()),
+            _ if self.on_server => Err(window::app_away()),
+            _ => Err(window::unavailable()),
         }
     }
 
@@ -639,12 +859,27 @@ impl Host for HeadlessHost {
         &self.local_providers_opt_in
     }
 
+    fn refuses_new_sessions(&self) -> Option<&'static str> {
+        if self.on_server {
+            return None;
+        }
+        crate::keeps_nothing::refusal()
+    }
+
+    fn moved(&self, moved: nexus_workbench::session_feed::Moved) {
+        self.hub.moved(moved);
+    }
+
     fn shows_account_free_sessions(&self) -> bool {
         !self.on_server && self.local_providers_opt_in.enabled()
     }
 
     fn saved_server_models(&self, provider: &nexus_workbench::provider::InstanceId) -> Result<Vec<String>, String> {
         nexus_desktop_core::provider_settings::saved_server_models(provider)
+    }
+
+    fn saved_providers(&self) -> Result<nexus_workbench::provider::ProviderSettings, String> {
+        nexus_desktop_core::provider_settings::read_saved_providers()
     }
 
     fn while_saved_provider_allowed(&self, action: &mut dyn FnMut()) -> Result<(), String> {
@@ -675,7 +910,7 @@ impl Host for HeadlessHost {
         let shell = self.shell.clone();
         Box::pin(async move {
             let env = agent_env(&shell);
-            let infos = tokio::task::spawn_blocking({
+            let infos = nexus_task::spawn_blocking({
                 let env = env.clone();
                 move || {
                     agents
@@ -709,21 +944,25 @@ impl Host for HeadlessHost {
         })
     }
     fn session_choice_identity(&self) -> Option<String> {
-        self.current()
-            .token
-            .as_deref()
-            .map(nexus_workbench::session_choice::sign_in_identity)
+        self.current().identity
+    }
+    fn signs_in_a_person(&self) -> bool {
+        !self.on_server && !self.is_cloud_machine()
     }
     /// The app's own probe ([`crate::local::set_plans`]), off the async threads: it starts each agent to ask. None set
     /// (a server): no readings.
     fn plans(&self) -> BoxFuture<'static, Vec<nexus_workbench::plans::PlanUsage>> {
+        // The engine's own reading goes to the workbench when it is there: a start does not wait for it.
+        if crate::own_plans::read_behind() {
+            return Box::pin(async { Vec::new() });
+        }
         let probe = crate::local::plans();
         let cache = self.plans_cache.clone();
         Box::pin(async move {
             let Some(probe) = probe else {
                 return Vec::new();
             };
-            let readings = tokio::task::spawn_blocking(move || probe()).await.unwrap_or_default();
+            let readings = nexus_task::spawn_blocking(move || probe()).await.unwrap_or_default();
             if !readings.is_empty()
                 && let Ok(mut held) = cache.write()
             {
@@ -737,7 +976,7 @@ impl Host for HeadlessHost {
         let signed_in = self.client().is_some();
         Box::pin(async move {
             signed_in
-                && tokio::task::spawn_blocking(commit_trailer::enabled)
+                && nexus_task::spawn_blocking(commit_trailer::enabled)
                     .await
                     .unwrap_or(false)
         })
@@ -746,12 +985,27 @@ impl Host for HeadlessHost {
     fn bots_gateway(&self) -> Option<nexus_client::Client> {
         self.client()
     }
-    /// Gateway's session routes with this host's sign-in, read at each call: none while signed out.
+    fn on_cloud_machine(&self) -> bool {
+        self.is_cloud_machine()
+    }
+    /// Gateway's session routes with this host's sign-in, read at each call: none while signed out. On a cloud
+    /// machine, the owner key of its session, never the machine's token ([`crate::owner_key`]).
     fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
-        let sessions = nexus_workbench::linked::cloud::GatewaySessions::new(self.client()?);
+        use nexus_workbench::linked::cloud::{CloudSessions, GatewaySessions};
+        let machine = self.client()?;
+        let sessions: Arc<dyn CloudSessions> = match self.runners.get().filter(|runners| runners.is_cloud_machine()) {
+            Some(runners) => Arc::new(crate::owner_key::OwnerSessions {
+                keys: self.owner_keys.clone(),
+                machine,
+                gateway: self.current().gateway,
+                runners: runners.clone(),
+                secrets: self.history_secrets.clone(),
+            }),
+            None => Arc::new(GatewaySessions::new(machine)),
+        };
         Some(match self.upload_secrets() {
-            Some(secrets) => Arc::new(CloudChildren(Arc::new(sessions), secrets)),
-            None => Arc::new(sessions),
+            Some(secrets) => Arc::new(CloudChildren(sessions, secrets)),
+            None => sessions,
         })
     }
     /// Gateway's routes for the local children this computer runs, with the same sign-in: none while signed out.
@@ -786,13 +1040,43 @@ impl Host for HeadlessHost {
     fn ensure_prices(&self) -> BoxFuture<'static, ()> {
         let (client, known) = (self.client(), self.prices.clone());
         Box::pin(async move {
-            let Some(client) = client else { return };
-            let catalog = load_catalog(&client).await;
-            if !catalog.is_empty()
-                && let Ok(mut held) = known.write()
-            {
-                *held = catalog;
+            if let Some(client) = client {
+                refresh_catalog(&client, &known).await;
             }
+        })
+    }
+
+    /// On a person's own computer only: a cloud machine's session has its payer in Gateway too.
+    fn own_key_pays(&self, agent: SessionAgent) -> BoxFuture<'static, bool> {
+        let client = self.client().filter(|_| !self.is_cloud_machine());
+        Box::pin(async move {
+            let (Some(client), Some(agent)) = (client, agent.coding()) else {
+                return false;
+            };
+            let access = client.get(nexus_client::agent_routes::ACCESS);
+            match tokio::time::timeout(OWN_KEY_WAIT, access).await {
+                Ok(Ok(access)) => nexus_client::agent_setup::own_key_pays(&access, agent),
+                _ => false,
+            }
+        })
+    }
+
+    /// On a person's own computer only, as [`Self::own_key_pays`].
+    fn nexus_goes_on(&self, model: Option<String>) -> BoxFuture<'static, Result<Option<String>, String>> {
+        let (client, known) = (self.client(), self.prices.clone());
+        let cloud = self.is_cloud_machine();
+        Box::pin(async move {
+            if cloud {
+                return Err("A cloud session keeps the agent and the payer it started with.".into());
+            }
+            let client = client.ok_or("Sign in to Nexus first.")?;
+            let empty = known.read().map_or(true, |known| known.is_empty());
+            if empty {
+                refresh_catalog(&client, &known).await;
+            }
+            // The same model where Nexus has it.
+            let id = model.and_then(|model| known.read().ok()?.id(&model));
+            Ok(id.map(|id| id.as_str().to_string()))
         })
     }
 
@@ -807,10 +1091,28 @@ impl Host for HeadlessHost {
         })
     }
 
+    fn cloud_instructions(&self, scope: &str, project: &str) -> BoxFuture<'static, CloudInstructions> {
+        // A session of another organization gets nothing with this sign-in.
+        let signed = self
+            .signed()
+            .filter(|signed| signed.scope == scope && self.links_projects());
+        let (kept, project) = (self.cloud_instructions.clone(), project.to_owned());
+        Box::pin(async move {
+            match signed {
+                Some(signed) => kept.of(signed, &project).await,
+                None => CloudInstructions::default(),
+            }
+        })
+    }
+
     fn launch(&self, request: LaunchRequest) -> BoxFuture<'static, Result<Launch, String>> {
+        if let Err(reason) = nexus_workbench::local_acp::require_builtin(request.agent) {
+            return Box::pin(async move { Err(reason) });
+        }
         // A wake writes a fresh token: this launch uses it at once, not on the next heartbeat.
         self.reload_credentials();
         let sign_in = self.current();
+        let credentials = self.followed_credentials();
         let data = self.data.clone();
         let known_prices = self.prices.clone();
         let plans_cache = self.plans_cache.clone();
@@ -824,9 +1126,16 @@ impl Host for HeadlessHost {
         let program_override = self.program_override.get().cloned();
         let owner_sign_in = self.sign_in.clone();
         let local_providers_opt_in = self.local_providers_opt_in.clone();
-        let cloud_machine = cloud_tools.is_some() || runners.as_ref().is_some_and(|runners| runners.is_cloud_machine());
-        let empty_cli_config = (self.empty_cli_config && !cloud_machine).then(|| self.data.join(agent_cli_config::DIR));
+        let cloud_machine = self.is_cloud_machine();
         let agent_kind = request.agent;
+        let desktop_nexus = agent_kind == SessionAgent::Nexus && self.uses_desktop_nexus_state();
+        let empty_cli_config =
+            (self.empty_cli_config && !cloud_machine && !desktop_nexus).then(|| self.data.join(agent_cli_config::DIR));
+        let plan_sign_in_wait = self.plan_sign_in_wait;
+        let plan_logins = self.plan_logins.clone();
+        let plan_from_app = self.plan_from_app.clone();
+        let device_sign_in_wait = self.device_sign_in_wait;
+        let plan_sign_in_env = self.plan_sign_in_env.clone();
         let launched = async move {
             let local = sign_in.local_launch(&request, on_server, &local_providers_opt_in);
             let SignIn {
@@ -834,6 +1143,7 @@ impl Host for HeadlessHost {
                 gateway,
                 token,
                 scope,
+                identity: _,
                 local_account_pending,
             } = sign_in;
             let agent = label(request.agent);
@@ -844,7 +1154,7 @@ impl Host for HeadlessHost {
             }
             let behavior = nexus_workbench::harness::harness(request.agent);
             let local_only = behavior.session_features().local_only;
-            if local_only && on_server {
+            if on_server && (local_only || !crate::server_agents::offers(on_server, request.agent)) {
                 return Err(format!(
                     "{agent} sessions must start on this computer in Nexus Desktop."
                 ));
@@ -906,9 +1216,6 @@ impl Host for HeadlessHost {
                     host_binary()
                 ));
             };
-            if let Some(secrets) = &history_secrets {
-                secrets.remember([token.as_str()]);
-            }
             if request.scope != scope {
                 return Err(format!(
                     "This session belongs to another organization than the one this machine is signed in to, so \
@@ -918,6 +1225,90 @@ impl Host for HeadlessHost {
             if let Some(refused) = files.launch_refusal(request.agent, request.via) {
                 return Err(refused);
             }
+            // A token account's sign-in is on the machine already (the app sends it with the pick), or the launch is
+            // refused: never on another account, never signed out. The machine knows that without Nexus.
+            // It is read again right before its use.
+            account_sign_in(&files, &request)?;
+            // On a cloud machine, the first question to Nexus, before all others of this start: after a wake it waits until
+            // Nexus is reached and takes the machine's key. A key that a wake wrote meanwhile is the one the others use.
+            // Its answer is not kept: a sign-in may take minutes from here, so the secrets are read right before their use.
+            drop(project_secrets_for(&data, agent, history_secrets.as_ref()).await?);
+            let renewed = credentials
+                .as_deref()
+                .and_then(|path| crate::files::changed_credentials(path, &token));
+            let (client, token) = match renewed {
+                Some(fresh) => (
+                    Client::new(client_options(&gateway, Some(fresh.token.clone()))),
+                    fresh.token,
+                ),
+                None => (client, token),
+            };
+            if let Some(secrets) = &history_secrets {
+                secrets.remember([token.as_str()]);
+            }
+            // The ChatGPT login the person connected to Nexus, when the session names one: asked at each start, so a login
+            // that was disconnected or renewed since counts now. A refusal stops the start: no other login, no other payer.
+            let on_own_plan = request.via == Via::Subscription && request.account_dir.is_none();
+            let plan_login = if on_own_plan {
+                crate::plan_login::FromNexus::in_dir(&data)
+                    .fetch(request.agent, None)
+                    .await?
+            } else {
+                None
+            };
+            // A Claude login comes from the person's own app, which seals it for this host. No sign-in that is on the machine
+            // takes its place.
+            let from_app =
+                if on_own_plan && request.agent == SessionAgent::Claude && crate::plan_from_app::is_marked(&data) {
+                    // Nexus first: a person who stopped the session, or turned plan logins off, waits for nothing.
+                    crate::plan_login::FromNexus::in_dir(&data).allows_claude().await?;
+                    Some(plan_from_app.wait(plan_sign_in_wait).await?)
+                } else {
+                    None
+                };
+            let version = match (&plan_login, &from_app) {
+                (Some(login), _) => Some(login.version.clone()),
+                (None, Some(token)) => Some(crate::plan_from_app::version(token)),
+                (None, None) => None,
+            };
+            plan_logins.started(&request.thread_id, request.agent, version);
+            if let Some(secrets) = &history_secrets {
+                let given = plan_login.iter().map(|login| login.token.as_str());
+                for token in given.chain(from_app.iter().map(|token| token.as_str())) {
+                    secrets.remember_plan_login(token);
+                }
+            }
+            // Codex gets it from the process in front of it, which asks for it again itself.
+            let codex_login = plan_login.is_some() && request.agent == SessionAgent::Codex;
+            // A plan launch on a cloud machine never starts signed out: it waits for the app's `agent.env`, then is
+            // refused with what to do. Runs paid by Nexus do not wait.
+            if on_own_plan && plan_login.is_none() && from_app.is_none() {
+                let own = plan_sign_in_env.unwrap_or_else(|| agent_env(&shell));
+                let lacks = || files.lacks_plan_sign_in(request.agent, request.via, true, &own);
+                let came = async {
+                    while lacks() {
+                        tokio::time::sleep(PLAN_SIGN_IN_POLL).await;
+                    }
+                };
+                until_signed_in(request.agent, plan_sign_in_wait, came)
+                    .await
+                    .ok_or_else(|| AgentFiles::no_plan_sign_in(request.agent))?;
+                // Codex on the plan signs in on the machine itself, with the code the app shows: it waits for that.
+                let came = async {
+                    while files.lacks_device_sign_in(request.agent, request.via, &own) {
+                        tokio::time::sleep(PLAN_SIGN_IN_POLL).await;
+                    }
+                };
+                until_signed_in(request.agent, device_sign_in_wait, came)
+                    .await
+                    .ok_or_else(|| AgentFiles::no_device_sign_in(request.agent))?;
+            }
+            let app_token = from_app.map(|token| {
+                (
+                    nexus_credentials::plan_sign_in::ANTHROPIC_TOKEN_ENV,
+                    token.as_str().to_string(),
+                )
+            });
             // Inside a native session, the agent starts only while this machine holds the session, with its fence in the
             // environment for the Nexus MCP server's connector changes.
             let fence = match &runners {
@@ -949,15 +1340,13 @@ impl Host for HeadlessHost {
                 // Every signed-in person's commits name Nexus as a co-author, unless they turned it off. The switch
                 // is a `git config` run: read on a blocking thread, as `marks_commits` does.
                 let probe = env.clone();
-                if tokio::task::spawn_blocking(move || commit_trailer::enabled_in(&probe))
+                if nexus_task::spawn_blocking(move || commit_trailer::enabled_in(&probe))
                     .await
                     .unwrap_or(false)
                 {
                     commit_trailer::add(&mut env, Surface::Desktop);
                 }
                 env.extend(fence_env.iter().cloned());
-                // On a cloud machine, the project's secrets for the run, asked of Nexus now: none elsewhere.
-                project_secrets_into(&data, agent, &mut env).await?;
                 // The agent's tools key where Gateway offers one; the host's own key otherwise. On a cloud machine
                 // the agent never runs on the machine's key: no tools key, no launch.
                 let policy = if cloud {
@@ -965,17 +1354,22 @@ impl Host for HeadlessHost {
                 } else {
                     SessionKeyPolicy::Local
                 };
-                let tools = agent_tools_key_for(&client, request.agent, cloud_session.as_deref(), policy).await?;
+                let (tools, project_secrets) = tokio::join!(
+                    agent_tools_key_for(&client, request.agent, cloud_session.as_deref(), policy),
+                    project_secrets_for(&data, agent, history_secrets.as_ref()),
+                );
+                let tools = tools?;
+                add_project_secrets(&project_secrets?, agent, &mut env);
                 let tools_token = tools.as_deref().unwrap_or(&token);
                 if let Some(secrets) = &history_secrets {
                     secrets.remember(tools.as_deref());
                 }
                 // The `nexus` its own shell commands run, signed in as the agent is.
-                files.nexus_cli(&gateway, tools_token, &mut env);
+                files.nexus_cli(&gateway, Some(tools_token), &mut env);
                 if let Some(secrets) = &history_secrets {
                     secrets.remember_agent_env(&env);
                 }
-                let runtime = tokio::task::spawn_blocking({
+                let runtime = nexus_task::spawn_blocking({
                     let env = env.clone();
                     move || nexus_runtime::select(&env)
                 })
@@ -1014,7 +1408,7 @@ impl Host for HeadlessHost {
                             Some(readings) => readings,
                             None => match crate::local::plans() {
                                 Some(probe) => {
-                                    let fresh = tokio::task::spawn_blocking(move || probe()).await.unwrap_or_default();
+                                    let fresh = nexus_task::spawn_blocking(move || probe()).await.unwrap_or_default();
                                     if !fresh.is_empty()
                                         && let Ok(mut held) = plans_cache.write()
                                     {
@@ -1046,6 +1440,50 @@ impl Host for HeadlessHost {
                 } else {
                     None
                 };
+            // On the person's own computer and plan, the agent starts without Nexus when Nexus cannot be reached.
+            let here = !on_server && !cloud;
+            let limit = reach::wait_for(request.via, here && offline::can_start_offline(&request));
+            let offline = here.then(|| offline::OfflineStart {
+                client: &client,
+                data: &data,
+                request: &request,
+                program: program.clone(),
+                env: agent_env(&shell),
+                configure: {
+                    let (tools, request) = (app_tools.clone(), request.clone());
+                    let sign_in = nexus_workbench::session_choice::sign_in_identity(&token);
+                    move |launch: &mut Launch| {
+                        if let Some(tools) = tools {
+                            tools.configure_without_nexus(launch, &request, &sign_in);
+                        }
+                    }
+                },
+            });
+            // On a cloud machine, the agent's `nexus` CLI and the built-in tools run on the agent's tools key where Gateway
+            // offers one: the machine's own key otherwise. After a refusal they get no key, and the tools that need Nexus
+            // are off. The built-in server still makes the session's connector link
+            // with the machine's key, which it reads from the host's credentials (`nexus_client::machine_key`). With the
+            // app's tools (the app's service, a person's own server), the built-in server runs on it too, and the tools
+            // key makes its own connector link.
+            let app_builtin = offers_tools && app_tools.as_ref().is_some_and(|tools| tools.relay.is_some());
+            let tools = if cloud_tools.is_some() || app_builtin {
+                let key = agent_tools_key_within(
+                    &client,
+                    request.agent,
+                    cloud_session.as_deref(),
+                    SessionKeyPolicy::Local,
+                    limit,
+                );
+                match key.await {
+                    Ok(key) => key,
+                    Err(error) => return offline::after(offline, error).await,
+                }
+            } else {
+                ToolsKey::SignIn
+            };
+            if let Some(secrets) = &history_secrets {
+                secrets.remember(tools.minted());
+            }
             let start = Start {
                 client: &client,
                 gateway: &gateway,
@@ -1057,28 +1495,10 @@ impl Host for HeadlessHost {
                 launch_home: launch_home.as_deref(),
                 auto,
                 prices: &known_prices,
+                limit,
+                tools: &tools,
             };
-            // On a cloud machine, the agent's `nexus` CLI and the built-in tools run on the agent's tools key where Gateway
-            // offers one: the machine's own key otherwise. The built-in server still makes the session's connector link
-            // with the machine's key, which it reads from the host's credentials (`nexus_client::machine_key`). With the
-            // app's tools (the app's service, a person's own server), the built-in server runs on it too, and the tools
-            // key makes its own connector link.
-            let app_builtin = offers_tools && app_tools.as_ref().is_some_and(|tools| tools.relay.is_some());
-            let tools = if (cloud_tools.is_some() && app_tools.is_none()) || app_builtin {
-                agent_tools_key_for(
-                    &client,
-                    request.agent,
-                    cloud_session.as_deref(),
-                    SessionKeyPolicy::Local,
-                )
-                .await?
-            } else {
-                None
-            };
-            if let Some(secrets) = &history_secrets {
-                secrets.remember(tools.as_deref());
-            }
-            let (tools_key, tools_token) = (tools.as_deref(), tools.as_deref().unwrap_or(&token));
+            let (tools_key, tools_token) = (tools.minted(), tools.key(&token));
             let machine_client = &client;
             let (request, gateway, token, data, history_secrets) = (
                 &request,
@@ -1088,16 +1508,23 @@ impl Host for HeadlessHost {
                 history_secrets.as_ref(),
             );
             let configure = move |session_id: String, mut args: Vec<String>| async move {
+                // The project's secrets first, before what is read from this machine: they may take a while.
+                let (project_secrets, ()) = tokio::join!(project_secrets_for(data, agent, history_secrets), async {
+                    // The skills this machine wrote for the session, recorded against its agent session.
+                    if cloud {
+                        crate::agent_context::record_loads(machine_client, data, request.agent.as_str(), &session_id)
+                            .await;
+                    }
+                });
+                let project_secrets = project_secrets?;
                 let mut env = agent_env(&shell);
                 // A memory server the person configured themselves inherits the session's mode too.
                 env.insert(
                     nexus_agent_memory::tools::SHARING_ENV.into(),
                     request.memory_sharing.as_str().into(),
                 );
-                if let Some(dir) = &request.account_dir
-                    && let Some(variable) = accounts::account_variable(request.agent)
-                {
-                    env.insert(variable.into(), dir.to_string_lossy().into_owned());
+                if let Some(dir) = accounts::config_dir(request.account_dir.as_deref()) {
+                    accounts::set_account_dir_env(&mut env, request.agent, dir);
                 }
                 // Agents that inherit the fence need it before the files so Codex can pass it to its MCP servers.
                 if !nexus_workbench::mcp_servers::launcher_strips_fence(request.agent) {
@@ -1105,6 +1532,7 @@ impl Host for HeadlessHost {
                 }
                 // The person's tokens and tools for this machine, read now: a token replaced since the last session applies.
                 // An extra Claude account signs in with its own folder, so it gets no token ([`AgentFiles::apply`]).
+                // A token account gets its own.
                 files.apply(
                     request.agent,
                     request.via,
@@ -1112,28 +1540,33 @@ impl Host for HeadlessHost {
                     &mut args,
                     &mut env,
                 );
-                // On a cloud machine, the project's secrets for the run, after the person's own files: theirs win.
-                project_secrets_into(data, agent, &mut env).await?;
-                files.nexus_cli(gateway, tools_token, &mut env);
-                // The skills this machine wrote for the session, recorded against its agent session.
-                if cloud {
-                    crate::agent_context::record_loads(machine_client, data, request.agent.as_str(), &session_id).await;
+                if let Some((variable, token)) = account_sign_in(&files, request)?.or(app_token) {
+                    env.insert(variable.into(), token);
                 }
+                // After the person's own files: theirs win.
+                add_project_secrets(&project_secrets, agent, &mut env);
+                files.nexus_cli(gateway, tools_token, &mut env);
                 // The desktop app's service: the built-in Nexus server and Settings' servers, as the app's own agents get them.
                 let mut app_names = Vec::new();
                 let mut session_mcp = nexus_workbench::mcp_servers::SessionMcp::default();
                 if let Some(tools) = app_tools.as_ref().filter(|_| offers_tools) {
-                    let launched = tools.launch(
-                        request.agent,
-                        &request.thread_id,
-                        request.scope.as_str(),
-                        &session_id,
-                        gateway,
-                        token,
-                        tools_key,
-                        request.memory_sharing,
-                        &fence_env,
-                    );
+                    let (thread, scope) = (request.thread_id.as_str(), request.scope.as_str());
+                    let memory = request.memory_sharing;
+                    let launched = if tools_token.is_none() {
+                        tools.launch_without_key(request.agent, thread, scope, &session_id, token, memory, &fence_env)
+                    } else {
+                        tools.launch(
+                            request.agent,
+                            thread,
+                            scope,
+                            &session_id,
+                            gateway,
+                            token,
+                            tools_key,
+                            memory,
+                            &fence_env,
+                        )
+                    };
                     args.splice(0..0, launched.args);
                     nexus_workbench::mcp_servers::install_run_env(&mut env, launched.env);
                     app_names = launched.names;
@@ -1196,21 +1629,29 @@ impl Host for HeadlessHost {
             } else {
                 Placement::Headless { configure }
             };
-            start
-                .run(placement, |agent_token, env| {
-                    if let Some(secrets) = history_secrets {
-                        secrets.remember(agent_token.session());
-                        secrets.remember_agent_env(env);
+            let started = start.run(placement, |agent_token, env| {
+                if let Some(secrets) = history_secrets {
+                    secrets.remember(agent_token.session());
+                    secrets.remember_agent_env(env);
+                }
+            });
+            match started.await {
+                Ok(mut launch) => {
+                    if codex_login {
+                        let host = std::env::current_exe().map_err(|error| error.to_string())?;
+                        crate::codex_login::wrap(&mut launch.spawn, &host, data);
                     }
-                })
-                .await
+                    Ok(launch)
+                }
+                Err(error) => offline::after(offline, error).await,
+            }
         };
         Box::pin(async move {
             let mut launch = launched.await?;
             // With the switch on, an agent's `nexus` does not use a sign-in saved on this computer; Nexus's own agent
             // takes its conversation along, a file copy, so off the async workers.
             if let Some(dir) = empty_cli_config {
-                launch = tokio::task::spawn_blocking(move || {
+                launch = nexus_task::spawn_blocking(move || {
                     let spawn = &mut launch.spawn;
                     agent_cli_config::apply(&mut spawn.env, &spawn.args, agent_kind, Some(&dir));
                     launch
@@ -1220,6 +1661,55 @@ impl Host for HeadlessHost {
             }
             Ok(launch)
         })
+    }
+
+    fn prepare_nexus_agent<'a>(
+        &'a self,
+        spawn: &'a mut process::Spawn,
+    ) -> BoxFuture<'a, Result<Option<nexus_workbench::agent_cli_config::desktop::ContextReset>, String>> {
+        Box::pin(async move {
+            let home = std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(PathBuf::from)
+                .unwrap_or_default();
+            self.prepare_desktop_nexus_state(spawn, home, nexus_desktop_core::agent_sandbox::enabled())
+                .await
+        })
+    }
+
+    fn signs_in(&self, spawn: &process::Spawn) -> bool {
+        crate::codex_login::wraps(spawn)
+    }
+
+    /// On a machine marked for a plan login, no row of the history keeps a login's token.
+    fn row_cleaner(&self) -> Option<nexus_workbench::store::RowCleaner> {
+        let secrets = self.history_secrets.clone()?;
+        let (data, marked) = (self.data.clone(), self.marked.clone());
+        Some(Arc::new(move |row| {
+            if !is_marked(&data, &marked) {
+                return Ok(None);
+            }
+            secrets
+                .row(row)
+                .map_err(|_| "This row could not be checked for a plan login, so it was not kept.".into())
+        }))
+    }
+
+    fn takes_plan_login(&self) -> bool {
+        is_marked(&self.data, &self.marked)
+    }
+
+    fn plan_login_gone(&self) {
+        self.plan_from_app.gone();
+        if let Some(secrets) = &self.history_secrets {
+            secrets.forget_plan_logins();
+        }
+    }
+
+    fn plan_login_refused(&self, thread_id: &str, error: &str) -> Option<String> {
+        let (agent, version) = self.plan_logins.refused(thread_id, error)?;
+        self.plan_from_app.forget(&version);
+        Some(crate::plan_login::ended(agent))
     }
 
     fn end_local_run(&self, run: &str) {
@@ -1241,48 +1731,37 @@ impl Host for HeadlessHost {
             let Some(client) = client else {
                 return true;
             };
-            let path = format!("/v1/agents/sessions/{}/end", nexus_client::url::enc(&nexus_session));
-            let exit_code = if (0..=255).contains(&end.exit_code) {
-                end.exit_code
-            } else {
-                1
-            };
-            let body = json!({ "exitCode": exit_code, "durationMs": end.duration_ms, "signal": end.signal });
-            match client.post(&path, body).await {
-                Ok(_) => true,
+            match session_end::end(&client, &nexus_session, &end).await {
+                Ok(()) => true,
                 Err(error) => {
                     eprintln!("nexus-host: could not end agent session {nexus_session}: {error}");
-                    end_refused(&error)
+                    session_end::refused_for_good(&error)
                 }
             }
         })
     }
 
     fn price(&self, model: &str, usage: &Usage) -> Option<f64> {
-        let catalog = self.prices.read().ok()?;
-        let prices = &catalog.prices;
-        let key = model_key(model);
-        let (input, output) = prices.get(&key).copied().or_else(|| {
-            prices
-                .iter()
-                .filter(|(id, _)| key.starts_with(id.as_str()))
-                .max_by_key(|(id, _)| id.len())
-                .map(|(_, price)| *price)
-        })?;
-        Some(list_price(input, output, usage))
+        self.prices.read().ok()?.price(model, usage)
     }
 
     fn top_price(&self, usage: &Usage) -> Option<f64> {
-        let catalog = self.prices.read().ok()?;
-        let prices = &catalog.prices;
-        // The highest input and the highest output price, each of any model: never below what the call cost.
-        let input = prices.values().map(|(input, _)| *input).reduce(f64::max)?;
-        let output = prices.values().map(|(_, output)| *output).reduce(f64::max)?;
-        Some(list_price(input, output, usage))
+        self.prices.read().ok()?.top_price(usage)
     }
 
     fn emit(&self, emit: Emit) {
         self.hub.publish(&emit);
+        if let Some(watch) = self.pull_watch.get() {
+            watch.heard(&emit);
+        }
+    }
+
+    fn wants_raw_deltas(&self) -> bool {
+        self.hub.wants_raw_deltas()
+    }
+
+    fn emit_raw_delta(&self, delta: nexus_workbench::event::Delta) {
+        self.hub.publish_raw_delta(delta);
     }
 }
 
@@ -1303,35 +1782,30 @@ impl Machine for HeadlessMachine {
     }
 
     fn agent(&self, agent: SessionAgent) -> AgentInfo {
-        if agent == SessionAgent::Nexus {
-            return nexus_runtime::info(&nexus_runtime::select(&agent_env(&self.host.shell)));
-        }
-        let path = find(agent, &self.host.shell);
-        let version = path.as_deref().and_then(|path| version(path, &self.host.shell));
-        AgentInfo {
-            agent,
-            path: path.map(|p| p.to_string_lossy().to_string()),
-            version,
-            models: None,
-            problem: None,
-        }
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+        nexus_workbench::agent_launch::agent_info(agent, &agent_env(&self.host.shell), &cwd)
+    }
+
+    fn has_agent(&self, agent: SessionAgent) -> bool {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+        nexus_workbench::agent_launch::find(agent, &agent_env(&self.host.shell), &cwd).is_some()
+    }
+
+    fn offers(&self, agent: SessionAgent) -> bool {
+        crate::server_agents::offers(self.host.on_server, agent)
     }
 
     fn subscriptions_allowed(&self) -> BoxFuture<'static, bool> {
-        let client = self.host.client();
-        Box::pin(async move {
-            match client {
-                Some(client) => subscriptions_allowed(&client).await.unwrap_or(false),
-                None => false,
-            }
-        })
+        let check = self.subscriptions_check();
+        Box::pin(async move { check.await.unwrap_or(false) })
     }
 
     fn subscriptions_check(&self) -> BoxFuture<'static, Result<bool, String>> {
-        let client = self.host.client();
+        let (sign_in, data) = (self.host.current(), self.host.data.clone());
         Box::pin(async move {
-            match client {
-                Some(client) => subscription_answer(client.get(nexus_client::team::ORG_SETTINGS).await),
+            match sign_in.client {
+                // While Nexus cannot be reached, its last answer stands.
+                Some(client) => subscription_answer(plan_rule::settings(&client, &data, sign_in.scope.as_str()).await),
                 None => Err(format!(
                     "This machine is not signed in to Nexus, so it can't check whether your organization allows \
                      subscription plans. Sign it in from Remote servers in the Nexus app's settings, or run `{} \
@@ -1340,6 +1814,14 @@ impl Machine for HeadlessMachine {
                 )),
             }
         })
+    }
+
+    fn switch_refusal(&self, target: &nexus_workbench::agent_switch::AgentSwitch) -> Option<String> {
+        // Nexus gave this machine a login for that agent: the launch asks for it again, and says when it is gone.
+        if target.via == Via::Subscription && target.account.is_none() && self.host.plan_logins.has(target.agent) {
+            return None;
+        }
+        self.host.files.switch_refusal(target, &self.host.sign_in_env())
     }
 }
 
@@ -1396,13 +1878,24 @@ fn host_binary() -> String {
 #[path = "gateway_tools_key_tests.rs"]
 mod tools_key_tests;
 
-#[cfg(test)]
+// These start a fake agent: a shell script (`write_fake_script`), Unix only.
+#[cfg(all(test, unix))]
+#[path = "gateway_plan_sign_in_tests.rs"]
+mod plan_sign_in_tests;
+
+#[cfg(all(test, unix))]
+#[path = "gateway_plan_login_tests.rs"]
+mod plan_login_tests;
+
+#[cfg(all(test, unix))]
 #[path = "gateway_cli_config_tests.rs"]
 mod cli_config_tests;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nexus_workbench::agent_launch::model_key;
+    use serde_json::json;
 
     fn refused(status: u16, interval: Option<f64>) -> Result<serde_json::Value, nexus_client::Error> {
         Err(nexus_client::CoreError {
@@ -1483,6 +1976,7 @@ mod tests {
         assert_eq!(answer(true), Ok(true));
     }
 
+    #[cfg(unix)]
     #[test]
     fn resume_hook_runs_with_a_plan_only_file_without_its_sign_in() {
         let dir = tempfile::tempdir().expect("create resume test directory");
@@ -1658,7 +2152,7 @@ mod tests {
         if let Some(grok) = SessionAgent::parse("grok") {
             assert!(local_only.contains(&grok));
         }
-        for agent in local_only {
+        for agent in local_only.into_iter().chain([SessionAgent::Acp]) {
             for on_server in [true, false] {
                 let host = HeadlessHost::new(
                     None,
@@ -1688,6 +2182,10 @@ mod tests {
                     .ok()
                     .flatten()
                     .unwrap_or_default();
+                if agent == SessionAgent::Acp {
+                    assert_eq!(error, nexus_workbench::local_acp::LOCAL_ONLY);
+                    continue;
+                }
                 assert_eq!(
                     error.contains("must start on this computer"),
                     on_server,
@@ -1779,7 +2277,7 @@ mod tests {
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
-        let server = tokio::spawn(async move {
+        let server = nexus_task::spawn(async move {
             let (mut stream, _) = listener.accept().await.expect("accept");
             let mut request = Vec::new();
             let mut chunk = [0u8; 4096];
@@ -1824,7 +2322,7 @@ mod tests {
                 title: "Fix".into(),
                 idempotency_key: "k1".into(),
                 started_by: StartedBy::session("sess_1"),
-                permission_mode: nexus_workbench::event::PermissionMode::Auto,
+                permission_mode: nexus_workbench::event::PermissionMode::Default,
             })
             .await
             .expect("started");
@@ -1860,6 +2358,9 @@ mod tests {
         host.follow_credentials(path.clone());
         assert!(!host.reload_credentials(), "nothing changed");
         assert_eq!(host.current().token.as_deref(), Some(OLD));
+        let person = host.session_choice_identity();
+        assert!(person.is_some());
+        let credential = host.signed_in().1;
 
         // A wake writes the token, and no organization: the scope must not change with it.
         saved(FRESH, None).save(&path).expect("credentials");
@@ -1870,6 +2371,14 @@ mod tests {
         assert!(
             host.history_secrets().expect("secrets").hides(FRESH),
             "the fresh token is redacted like the first one"
+        );
+        // The agents that ran before the sleep still run: their terminal and app tools answer only the identity their
+        // run started with.
+        assert_eq!(host.session_choice_identity(), person, "a wake is not another sign-in");
+        assert_ne!(
+            host.signed_in().1,
+            credential,
+            "the secrets handed out before the sleep still go"
         );
         assert!(!host.reload_credentials(), "the same token again");
     }
@@ -1933,7 +2442,7 @@ mod tests {
         saved(OLD).save(&path).expect("credentials");
         let auths = Arc::new(StdMutex::new(Vec::new()));
         let recorded = auths.clone();
-        let server = tokio::spawn(async move {
+        let server = nexus_task::spawn(async move {
             loop {
                 let Ok((mut stream, _)) = listener.accept().await else {
                     return;
@@ -2050,6 +2559,56 @@ mod tests {
         assert!(launch.args.join(" ").contains(crate::mcp::REDACTION_DIR_ENV));
     }
 
+    /// A server that holds what an app gives it: Settings' MCP servers in its file, and the answer to an agent's request.
+    #[tokio::test]
+    async fn a_server_knows_the_values_an_app_gave_it() {
+        use crate::app_relay::{AppRelay, AppTools, FileLocation};
+        use nexus_workbench::secret_files::VALUE_FIELD;
+
+        let dir = tempfile::tempdir().expect("host data");
+        let hub = Hub::new();
+        let relay = AppRelay::bind(hub.clone(), Arc::new(|| ("gw|acme".into(), "me".into()))).expect("relay");
+        relay.write_secrets_in(FileLocation::Server(dir.path().join("files")));
+        let host = HeadlessHost::new(
+            None,
+            dir.path().into(),
+            hub,
+            Shell::sh(),
+            true,
+            LocalProvidersOptIn::Disabled,
+        );
+        let tools = AppTools::new("nexus-host".into(), relay.clone())
+            .with_saved_servers(Some(dir.path().join(crate::saved_mcp::FILE)));
+        host.set_app_tools(tools);
+        let shown = async |text: &str| {
+            let clean = host.redact_mcp_body(json!({ "content": text })).await;
+            clean.expect("an answer")["content"].as_str().expect("text").to_owned()
+        };
+
+        let answer = json!({"id": 1, VALUE_FIELD: {"name": "key", "value": "synthetic-asked-value\n"}});
+        assert_eq!(relay.deliver("thr", "run", answer)["result"]["isError"], false);
+        let asked = shown("a synthetic-asked-value b").await;
+
+        let handed = json!({
+            "servers": [
+                {"name": "db", "command": "db-mcp", "secrets": ["PLAIN_NAME"]},
+                {"name": "web", "url": "https://mcp.invalid/?api_key=synthetic-query-value", "secrets": ["Authorization"]},
+            ],
+            "values": {
+                "db": {"PLAIN_NAME": "synthetic-env-value"},
+                "web": {"Authorization": "Bearer synthetic-header-value"},
+            },
+        });
+        host.app_tools()
+            .expect("tools")
+            .set_servers(serde_json::from_value(handed).expect("a list"));
+        let servers = shown("a synthetic-env-value b synthetic-header-value c synthetic-query-value").await;
+        assert_eq!(
+            (asked.as_str(), servers.as_str()),
+            ("a [redacted] b", "a [redacted] b [redacted] c [redacted]")
+        );
+    }
+
     #[tokio::test]
     async fn child_session_requests_redact_their_content() {
         use nexus_workbench::linked::cloud::{CloudStart, StartedBy};
@@ -2086,7 +2645,7 @@ mod tests {
             title: format!("Title with {OLD}"),
             idempotency_key: "k1".into(),
             started_by: StartedBy::session("sess_1"),
-            permission_mode: nexus_workbench::event::PermissionMode::Auto,
+            permission_mode: nexus_workbench::event::PermissionMode::Default,
         };
         sessions.start(start.clone()).await.expect("child started");
         assert_eq!(start.prompt, format!("Start with {OLD}"));
@@ -2187,19 +2746,148 @@ mod tests {
         );
     }
 
-    /// Codex on a ChatGPT plan never starts on a cloud machine: refused before Gateway is asked, with the way out.
+    /// Switching to a cloud destination checks the same files a launch does: unsupported plans and a missing
+    /// provisioned plan sign-in are refused before the old agent stops. A local or self-hosted machine is unchanged.
     #[test]
-    fn a_cloud_machine_refuses_codex_on_a_chatgpt_plan() {
+    fn cloud_switch_preflight_refuses_unsupported_plans_and_missing_plan_credentials() {
+        let cloud = tempfile::tempdir().expect("cloud fixture");
+        std::fs::write(cloud.path().join("cloud.json"), r#"{"machineId":"bx_1"}"#).expect("cloud file");
+        let mut host = HeadlessHost::new(
+            None,
+            cloud.path().to_path_buf(),
+            Hub::new(),
+            Shell::sh(),
+            true,
+            LocalProvidersOptIn::Disabled,
+        );
+        // The machine's home, not this computer's: Codex's own sign-in is looked for there.
+        let home = cloud.path().join("home");
+        host.plan_sign_in_env = Some(HashMap::from([("HOME".into(), home.display().to_string())]));
+        let cloud_machine = HeadlessMachine {
+            home: cloud.path().to_path_buf(),
+            host: Arc::new(host),
+        };
+        let choice = |agent, via| nexus_workbench::agent_switch::AgentSwitch {
+            expected_agent: if agent == SessionAgent::Codex {
+                SessionAgent::Claude
+            } else {
+                SessionAgent::Codex
+            },
+            agent,
+            via,
+            model: None,
+            effort: None,
+            account: None,
+            fast: false,
+        };
+        // Codex's plan needs the machine's own sign-in first: a switch shows no code.
+        let refused = cloud_machine
+            .switch_refusal(&choice(SessionAgent::Codex, Via::Subscription))
+            .expect("Codex is not signed in on this cloud machine");
+        assert!(refused.contains("Codex") && refused.contains("Team API"), "{refused}");
+        std::fs::create_dir_all(home.join(".codex")).expect("Codex's folder");
+        std::fs::write(home.join(".codex/auth.json"), "{}").expect("the machine's own sign-in");
+        assert_eq!(
+            cloud_machine.switch_refusal(&choice(SessionAgent::Codex, Via::Subscription)),
+            None
+        );
+        assert_eq!(
+            cloud_machine.switch_refusal(&choice(SessionAgent::Codex, Via::Nexus)),
+            None
+        );
+
+        let refused = cloud_machine
+            .switch_refusal(&choice(SessionAgent::Claude, Via::Subscription))
+            .expect("Claude has no plan sign-in on this cloud machine");
+        assert!(
+            refused.contains("Claude") && refused.contains("plan sign-in"),
+            "{refused}"
+        );
+        assert_eq!(
+            cloud_machine.switch_refusal(&choice(SessionAgent::Claude, Via::Nexus)),
+            None
+        );
+
+        // A file with only another key still lacks the plan sign-in.
+        nexus_client::config::write_private(&cloud.path().join("agent.env"), b"GH_TOKEN=ghp_fixture\n")
+            .expect("github credential");
+        assert!(
+            cloud_machine
+                .switch_refusal(&choice(SessionAgent::Claude, Via::Subscription))
+                .is_some()
+        );
+        // The provisioned plan sign-in lets the choice through.
+        nexus_client::config::write_private(&cloud.path().join("agent.env"), b"CLAUDE_CODE_OAUTH_TOKEN=fake-plan\n")
+            .expect("plan credential");
+        assert_eq!(
+            cloud_machine.switch_refusal(&choice(SessionAgent::Claude, Via::Subscription)),
+            None
+        );
+
+        // A local or self-hosted host keeps its own sign-ins: no cloud file, no cloud plan admission.
+        let local = tempfile::tempdir().expect("local fixture");
+        let local_machine = HeadlessMachine {
+            home: local.path().to_path_buf(),
+            host: Arc::new(HeadlessHost::new(
+                None,
+                local.path().to_path_buf(),
+                Hub::new(),
+                Shell::sh(),
+                true,
+                LocalProvidersOptIn::Disabled,
+            )),
+        };
+        assert_eq!(
+            local_machine.switch_refusal(&choice(SessionAgent::Claude, Via::Subscription)),
+            None
+        );
+        assert_eq!(
+            local_machine.switch_refusal(&choice(SessionAgent::Codex, Via::Subscription)),
+            None
+        );
+    }
+
+    /// A Gateway that answers 404 to everything.
+    fn gateway_with_nothing() -> String {
+        use std::io::{BufRead as _, Write as _};
+        nexus_client::install_tls();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("address"));
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let _ = std::io::BufReader::new(&stream).read_line(&mut String::new());
+                let _ = stream.write_all(
+                    b"HTTP/1.1 404 X\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+                );
+                // The rest of the request, so that closing does not cut the answer off.
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+                let _ = std::io::copy(&mut stream, &mut std::io::sink());
+            }
+        });
+        url
+    }
+
+    /// Codex on a ChatGPT plan was refused on a cloud machine until 2026-12-16. Now it waits for the machine's own
+    /// sign-in, and with none it is refused after the wait with the way out, before Gateway opens a session. Team API never
+    /// waits.
+    #[test]
+    fn a_cloud_machine_refuses_codex_on_a_chatgpt_plan_only_without_its_sign_in() {
         let dir = std::env::temp_dir().join(format!("nh-cloud-plan-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(dir.join("cloud.json"), r#"{"machineId":"bx_1"}"#);
+        let gateway = gateway_with_nothing();
         let credentials = crate::files::Credentials {
-            gateway: "https://gateway.invalid".into(),
+            gateway: gateway.clone(),
             token: "nx_test".into(),
             org: Some("acme".into()),
             label: "test".into(),
         };
-        let host = HeadlessHost::new(
+        // A cloud machine has its own key, and asks for the project's secrets with it: this one has no project.
+        credentials
+            .save(&dir.join(nexus_credentials::machine_key::CREDENTIALS_FILE))
+            .expect("the machine's key");
+        let mut host = HeadlessHost::new(
             Some(&credentials),
             dir.clone(),
             Hub::new(),
@@ -2207,6 +2895,8 @@ mod tests {
             true,
             LocalProvidersOptIn::Disabled,
         );
+        host.device_sign_in_wait = Duration::from_millis(300);
+        host.plan_sign_in_env = Some(HashMap::from([("HOME".into(), dir.join("home").display().to_string())]));
         let request = |via| LaunchRequest {
             thread_id: "t".into(),
             agent: SessionAgent::Codex,
@@ -2217,7 +2907,7 @@ mod tests {
             provider: None,
             account_dir: None,
             args: Vec::new(),
-            scope: "https://gateway.invalid|acme".into(),
+            scope: format!("{gateway}|acme").into(),
             prompt_counts: None,
             memory_sharing: Default::default(),
         };
@@ -2230,10 +2920,12 @@ mod tests {
         };
         let refused = launch(Via::Subscription);
         assert!(
-            refused.as_deref().is_some_and(|e| e.contains("Team API")),
+            refused
+                .as_deref()
+                .is_some_and(|e| e.contains("not signed in on this cloud machine") && e.contains("Team API")),
             "{refused:?}"
         );
-        // Through Nexus it goes on (and fails later here, at the unreachable Gateway or a missing Codex, not on the plan).
+        // Through Nexus it goes on (and fails later here, at the Gateway or a missing Codex, not on the plan).
         let other = launch(Via::Nexus);
         assert!(other.as_deref().is_none_or(|e| !e.contains("Team API")), "{other:?}");
         let _ = std::fs::remove_dir_all(dir);
@@ -2277,10 +2969,10 @@ mod tests {
             let addr = listener.local_addr().expect("addr");
             let routed = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let routed_flag = routed.clone();
-            let server = tokio::spawn(async move {
+            let server = nexus_task::spawn(async move {
                 while let Ok((mut stream, _)) = listener.accept().await {
                     let routed_flag = routed_flag.clone();
-                    tokio::spawn(async move {
+                    nexus_task::spawn(async move {
                         let mut buf = Vec::new();
                         let mut chunk = [0u8; 4096];
                         let mut header_end = None;

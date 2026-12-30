@@ -144,6 +144,7 @@ fn claude_code_through_gateway() {
                 "x-nexus-session: ags_01 x\nx-nexus-team: web"
             ),
             ("CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK", "1"),
+            ("ENABLE_PROMPT_CACHING_1H", "1"),
             ("CLAUDE_CODE_ENABLE_TELEMETRY", "0"),
             ("OPENAI_API_KEY", "sk-own"),
             ("NEXUS_API_KEY", "nx_stale"),
@@ -183,6 +184,7 @@ fn claude_code_on_its_plan() {
             ("NEXUS_CODEX_AUTH", "gateway"),
             ("NEXUS_ANTIGRAVITY_AUTH", "subscription"),
             ("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-own"),
+            ("CLAUDE_CODE_ARTIFACT", "1"),
             ("CLAUDE_CODE_ENABLE_TELEMETRY", "1"),
             ("OPENAI_API_KEY", "sk-own"),
             ("NEXUS_API_KEY", "nx_stale"),
@@ -358,6 +360,7 @@ fn least_input_on_each_route() {
                 ("ANTHROPIC_BASE_URL", "https://core.example/v1/anthropic"),
                 ("ANTHROPIC_CUSTOM_HEADERS", "x-nexus-session: s"),
                 ("CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK", "1"),
+                ("ENABLE_PROMPT_CACHING_1H", "1"),
             ])
         )
     );
@@ -366,6 +369,7 @@ fn least_input_on_each_route() {
         (
             Vec::new(),
             vars(&[
+                ("CLAUDE_CODE_ARTIFACT", "1"),
                 ("CLAUDE_CODE_ENABLE_TELEMETRY", "1"),
                 ("OTEL_LOGS_EXPORTER", "otlp"),
                 ("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", "http/json"),
@@ -646,4 +650,51 @@ fn grok_plan_removes_billing_overrides_and_pins_api_key_auth_off() {
         env,
         vars(&[("GROK_DISABLE_API_KEY_AUTH", "true"), ("GROK_HOME", "/person/grok")])
     );
+}
+
+#[test]
+fn catalog_only_plan_launches_remove_billing_overrides() {
+    let kept = [("GH_TOKEN", "for-gh"), ("GITHUB_TOKEN", "for-git"), ("PATH", "/bin")];
+    for (agent, overrides) in [
+        (
+            Agent::Copilot,
+            &[
+                "COPILOT_PROVIDER_BASE_URL",
+                "COPILOT_PROVIDER_API_KEY",
+                "COPILOT_PROVIDER_API_KEY_COMMAND",
+                "COPILOT_PROVIDER_BEARER_TOKEN",
+                "COPILOT_PROVIDERS_CONFIG",
+                "COPILOT_OFFLINE",
+                "COPILOT_GITHUB_TOKEN",
+            ][..],
+        ),
+        (Agent::Muse, &["META_API_KEY"][..]),
+    ] {
+        let inputs: Vec<_> = kept
+            .into_iter()
+            .chain(overrides.iter().map(|&name| (name, "override")))
+            .collect();
+        assert_eq!(
+            least(agent, Route::Subscription, &inputs),
+            (Vec::new(), vars(&kept)),
+            "{agent}"
+        );
+    }
+}
+
+#[test]
+fn vibe_subscription_clears_auth_overrides_and_keeps_its_environment() {
+    let (args, env) = least(
+        Agent::Vibe,
+        Route::Subscription,
+        &[
+            ("MISTRAL_API_KEY", "fixture"),
+            ("VIBE_AUTH_MECHANISM", "fixture"),
+            ("vibe_auth_mechanism", "fixture"),
+            ("VIBE_HOME", "/person/vibe"),
+            ("PATH", "/bin"),
+        ],
+    );
+    assert!(args.is_empty());
+    assert_eq!(env, vars(&[("VIBE_HOME", "/person/vibe"), ("PATH", "/bin")]));
 }

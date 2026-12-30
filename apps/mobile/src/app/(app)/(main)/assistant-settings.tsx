@@ -51,7 +51,7 @@ export default function AssistantSettings() {
         )}
       </Section>
       {problem ? <Footnote tone="danger">{problem}</Footnote> : null}
-      <Section title="Chat" footer="A quiet sound when you send and when Nexus answers, kept on this phone. The ring switch silences them too.">
+      <Section title="In a session" footer="A quiet sound when you send and when Nexus answers, kept on this phone. The ring switch silences them too.">
         <Row
           label="Sounds"
           accessory={

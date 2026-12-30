@@ -1,3 +1,5 @@
+// Most of these tests run on Unix only: their helpers and imports are unused on Windows.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 use super::*;
 use crate::agent_launch::SessionKeyPolicy;
 use crate::agent_launch::{Catalog, model_key, plan_of};
@@ -426,6 +428,7 @@ mod launch {
                 session: SessionFacts {
                     usage_data: true,
                     session_key_policy: SessionKeyPolicy::Local,
+                    limit: None,
                 },
                 auto: None,
             }),
@@ -509,6 +512,35 @@ mod launch {
                 nexus_client::agents::subscription_launch(agent, credential, None, Vec::new(), HashMap::new()).1
             })
             .collect()
+    }
+
+    #[test]
+    fn claude_enables_artifacts_only_for_its_own_sign_in() {
+        const ARTIFACT: &str = "CLAUDE_CODE_ARTIFACT";
+        let launch = |route, env| {
+            let credential = credential(route, "https://gateway.invalid", "nx_test", "sess_1", None);
+            nexus_client::agents::subscription_launch(
+                nexus_agents::Agent::Claude,
+                credential,
+                None,
+                vec!["-p".into()],
+                env,
+            )
+            .1
+        };
+        let subscription = launch(Route::Subscription, HashMap::new());
+        assert_eq!(subscription.get(ARTIFACT).map(String::as_str), Some("1"));
+
+        let gateway = launch(Route::Gateway, HashMap::new());
+        assert!(!gateway.contains_key(ARTIFACT));
+
+        let override_env = HashMap::from([(ARTIFACT.into(), "0".into())]);
+        for route in [Route::Subscription, Route::Gateway] {
+            assert_eq!(
+                launch(route, override_env.clone()).get(ARTIFACT),
+                override_env.get(ARTIFACT)
+            );
+        }
     }
 
     /// Every harness that takes a Nexus key runs on its session key, Codex as Claude Code: the sign-in's key is
@@ -705,10 +737,12 @@ mod launch {
             let Err(ProviderError::Refused(message)) = prepared else {
                 panic!("HTTP {} must stop the launch", answer.0);
             };
-            assert!(
-                message.contains("session key"),
-                "the error does not name the session key"
-            );
+            let expected = if answer.0 >= 500 {
+                "Nexus can't be reached"
+            } else {
+                "session key"
+            };
+            assert!(message.contains(expected), "HTTP {}: {message}", answer.0);
             assert!(!message.contains("nx_test"), "the error names the sign-in's key");
         }
     }
@@ -717,9 +751,10 @@ mod launch {
     #[tokio::test]
     async fn an_unreachable_gateway_stops_the_launch() {
         nexus_client::install_tls();
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let url = format!("http://{}/", listener.local_addr().expect("addr"));
-        drop(listener);
+        // Bound but not listening for the whole test: the connection is refused, and no other test's server gets the port.
+        let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+        socket.bind("127.0.0.1:0".parse().expect("addr")).expect("bind");
+        let url = format!("http://{}/", socket.local_addr().expect("addr"));
         let mut options = nexus_client::ClientOptions::new(&url);
         options.api_key = Some("nx_test".into());
         options.retry = false;
@@ -727,6 +762,7 @@ mod launch {
         let launch =
             crate::agent_launch::agent_session_key(&client, &request(Via::Nexus), "sess_1", SessionKeyPolicy::Local)
                 .await;
+        drop(socket);
         assert!(launch.is_err(), "the launch went on");
     }
 

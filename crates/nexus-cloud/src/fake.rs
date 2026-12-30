@@ -191,7 +191,7 @@ impl Saved {
             "sizeBytes": if ready { json!(1024) } else { Value::Null },
             "sourceSandboxId": self.source,
             "type": self.size,
-            "createdAt": format!("2026-11-04T00:00:{:02}Z", self.seq % 60),
+            "createdAt": format!("2026-11-04T{:02}:{:02}:{:02}Z", self.seq / 3600 % 24, self.seq / 60 % 60, self.seq % 60),
             "seq": self.seq,
         })
     }
@@ -294,13 +294,13 @@ impl FakeBoat {
             next: AtomicU64::new(1),
         });
         let serving = shared.clone();
-        let task = tokio::spawn(async move {
+        let task = nexus_task::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
                     continue;
                 };
                 let shared = serving.clone();
-                tokio::spawn(async move {
+                nexus_task::spawn(async move {
                     let service = service_fn(move |request| {
                         let shared = shared.clone();
                         async move { Ok::<_, Infallible>(handle(&shared, request).await) }

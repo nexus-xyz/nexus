@@ -13,37 +13,36 @@ pub const FAST_TIER: &str = "priority";
 
 /// None on older binaries, invalid output or a timeout: callers retain the Gateway policy as their fallback.
 pub async fn discover(program: &Path, path: &str) -> Option<Vec<Model>> {
-    discover_with_env(program, path, None).await
+    discover_with_env(program, path, None).await.ok().flatten()
 }
 pub(crate) async fn discover_with_env(
     program: &Path,
     path: &str,
     env: Option<&std::collections::HashMap<String, String>>,
-) -> Option<Vec<Model>> {
+) -> std::io::Result<Option<Vec<Model>>> {
     // Refresh first so new models appear without a desktop release. Offline clients use Codex's bundled catalog.
-    for (args, deadline) in [
+    for (args, limit) in [
         (vec!["debug", "models"], Duration::from_secs(3)),
         (vec!["debug", "models", "--bundled"], Duration::from_secs(2)),
     ] {
-        let mut command = output::async_command(program);
+        let mut command = std::process::Command::new(program);
         if let Some(env) = env {
             command.env_clear().envs(env);
         }
-        let output = command
-            .args(args)
-            .env("PATH", path)
+        command.args(args).env("PATH", path);
+        let deadline = std::time::Instant::now() + limit;
+        let mut command = output::async_probe(crate::Agent::Codex, command, env.is_none(), deadline).await?;
+        command
             .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .output();
-        if let Ok(Ok(output)) = tokio::time::timeout(deadline, output).await
+            .stderr(std::process::Stdio::null());
+        if let Ok(output) = crate::probe::output(&mut command, false, deadline).await
             && output.status.success()
             && let Some(models) = parse(&String::from_utf8_lossy(&output.stdout))
         {
-            return Some(models);
+            return Ok(Some(models));
         }
     }
-    None
+    Ok(None)
 }
 
 fn parse(text: &str) -> Option<Vec<Model>> {
@@ -90,6 +89,23 @@ fn parse(text: &str) -> Option<Vec<Model>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_persistent_only_on_models_that_advertise_it() {
+        let models = parse(
+            r#"{"models":[
+              {"slug":"astra","visibility":"list",
+               "supported_reasoning_levels":[{"effort":"ultra"},{"effort":"persistent"},{"effort":"unknown"}]},
+              {"slug":"sol","visibility":"list","supported_reasoning_levels":[{"effort":"ultra"}]}
+            ]}"#,
+        )
+        .expect("catalog");
+        assert_eq!(
+            serde_json::json!(models[0].efforts),
+            serde_json::json!(["ultra", "persistent"])
+        );
+        assert_eq!(models[1].efforts, [Effort::Ultra]);
+    }
 
     #[test]
     fn reads_visible_models_in_priority_order_with_their_own_efforts() {

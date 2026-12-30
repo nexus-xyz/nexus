@@ -39,6 +39,7 @@ impl Host for TestHost {
                     cwd: request.cwd,
                 },
                 nexus_session: Some("ns_1".into()),
+                subscription_usage: None,
                 local_run: None,
                 local_provider: None,
                 model: None,
@@ -64,11 +65,14 @@ struct TestMachine {
     calls: std::sync::atomic::AtomicUsize,
     discoveries: std::sync::atomic::AtomicUsize,
     list_models: bool,
+    /// The `PATH` of git, when a test stands in for GitHub.
+    path: Mutex<Option<String>>,
 }
 
 impl Machine for TestMachine {
     fn tool_path(&self) -> String {
-        std::env::var("PATH").unwrap_or_default()
+        let path = self.path.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        path.unwrap_or_else(|| std::env::var("PATH").unwrap_or_default())
     }
 
     fn home(&self) -> Result<PathBuf, String> {
@@ -94,10 +98,10 @@ impl Machine for TestMachine {
         &self,
         agent: &AgentInfo,
         _: &str,
-    ) -> BoxFuture<'static, Option<Vec<nexus_workbench::agent_models::Model>>> {
+    ) -> BoxFuture<'static, Result<Option<Vec<nexus_workbench::agent_models::Model>>, String>> {
         self.discoveries.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let models = self.list_models.then(|| one_model(agent.agent.as_str()));
-        Box::pin(async move { models })
+        Box::pin(async move { Ok(models) })
     }
 }
 
@@ -107,6 +111,19 @@ struct Setup {
     machine: Arc<TestMachine>,
     repo: PathBuf,
     root: PathBuf,
+}
+
+pub(super) fn api_for(workbench: Workbench, home: PathBuf) -> Api {
+    Api::new(
+        workbench,
+        Arc::new(TestMachine {
+            home,
+            calls: Default::default(),
+            discoveries: Default::default(),
+            list_models: false,
+            path: Default::default(),
+        }),
+    )
 }
 
 fn setup(name: &str) -> Setup {
@@ -136,6 +153,7 @@ fn setup_with_models(name: &str, list_models: bool) -> Setup {
         calls: Default::default(),
         discoveries: Default::default(),
         list_models,
+        path: Default::default(),
     });
     Setup {
         host,
@@ -153,14 +171,18 @@ async fn concurrent_catalog_refreshes_share_discovery_and_leave_sessions_alone()
     assert_eq!(a.expect("first catalog"), b.expect("shared catalog"));
     let overview = s.api.overview().await.expect("overview");
     assert!(overview.projects.is_empty() && overview.threads.is_empty());
-    // All three reads refresh agent status and share the successful model discovery.
+    // All three reads refresh status for agents with discovery and share the successful model reads.
+    let readable = SessionAgent::ALL
+        .into_iter()
+        .filter(|agent| nexus_workbench::harness::harness(*agent).reads_model_catalog())
+        .collect::<Vec<_>>();
     assert_eq!(
         s.machine.calls.load(std::sync::atomic::Ordering::SeqCst),
-        3 * SessionAgent::ALL.len()
+        3 * readable.len()
     );
     assert_eq!(
         s.machine.discoveries.load(std::sync::atomic::Ordering::SeqCst),
-        SessionAgent::ALL.len() - 1
+        readable.into_iter().filter(|agent| agent.coding().is_some()).count()
     );
 }
 
@@ -207,10 +229,10 @@ impl Machine for SlowDiscovery {
         &self,
         agent: &AgentInfo,
         _path: &str,
-    ) -> BoxFuture<'static, Option<Vec<nexus_workbench::agent_models::Model>>> {
+    ) -> BoxFuture<'static, Result<Option<Vec<nexus_workbench::agent_models::Model>>, String>> {
         let (agent, gate) = (agent.agent, self.gate.clone());
         Box::pin(async move {
-            match agent {
+            Ok(match agent {
                 SessionAgent::Codex => Some(one_model("gpt-9")),
                 SessionAgent::Antigravity => {
                     gate.notified().await;
@@ -220,9 +242,15 @@ impl Machine for SlowDiscovery {
                 SessionAgent::Opencode => Some(one_model("opencode-model")),
                 #[cfg(feature = "grok")]
                 SessionAgent::Grok => Some(one_model("grok-model")),
+                #[cfg(feature = "copilot")]
+                SessionAgent::Copilot => Some(one_model("copilot-model")),
+                #[cfg(feature = "vibe")]
+                SessionAgent::Vibe => Some(one_model("vibe-model")),
+                #[cfg(feature = "muse")]
+                SessionAgent::Muse => panic!("unavailable agent reached model discovery"),
                 SessionAgent::Claude => Some(one_model("claude-model")),
-                SessionAgent::Nexus => None,
-            }
+                SessionAgent::Nexus | SessionAgent::Acp => None,
+            })
         })
     }
 }
@@ -271,6 +299,21 @@ async fn slow_discovery_does_not_hold_back_fast_agents_models() {
         Some(vec!["gemini-9-pro".to_string()])
     );
     assert_eq!(models_of(&all, SessionAgent::Codex), Some(vec!["gpt-9".to_string()]));
+    #[cfg(feature = "copilot")]
+    assert_eq!(
+        models_of(&all, SessionAgent::Copilot),
+        Some(vec!["copilot-model".to_string()])
+    );
+    for agent in SessionAgent::ALL.into_iter().filter(|agent| agent.as_str() == "muse") {
+        let row = all
+            .iter()
+            .find(|info| info.agent == agent)
+            .expect("unavailable agent row");
+        assert!(
+            row.path.is_none() && row.models.is_none() && row.problem.is_none(),
+            "{row:?}"
+        );
+    }
     // The cache answers the next read with one list, and `agent_models` with the same catalog.
     let mut cached = 0;
     let again = api.agent_models_each(|_| cached += 1).await.expect("cached");
@@ -480,6 +523,20 @@ async fn a_sessions_files_are_read_and_searched_inside_its_folder_only() {
             .is_err()
     );
 
+    std::fs::write(s.root.join("deck.pptx"), [0u8, 1, 2]).unwrap_or_else(|e| panic!("{e}"));
+    let deck = json!({ "threadId": id, "path": "../deck.pptx", "offset": 0 });
+    assert_eq!(
+        call(&s.api, "wb_file_preview", deck.clone()).await["status"],
+        "unsupported"
+    );
+    let mut copy = deck;
+    copy["copy"] = json!(true);
+    let copy = call(&s.api, "wb_file_preview", copy).await;
+    assert_eq!(
+        (&copy["status"], &copy["data"], &copy["offset"]),
+        (&json!("ready"), &json!("AAEC"), &json!(0))
+    );
+
     let found = call(&s.api, "wb_file_search", json!({ "threadId": id, "query": "hello" })).await;
     assert_eq!(
         found,
@@ -501,19 +558,21 @@ async fn a_sessions_files_are_read_and_searched_inside_its_folder_only() {
 async fn a_session_that_never_starts_leaves_no_attachments_folder() {
     let s = setup("files-failed");
     let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
-    // Files are saved before the arguments are checked: an unknown agent fails after them.
-    let created = s
-        .api
-        .call(
-            "wb_thread_create_files",
-            json!({
-                "projectId": project["id"], "agent": "nope", "model": null, "permissionMode": "default",
-                "effort": null, "via": "nexus", "text": "Read this", "images": [], "worktree": null,
-                "files": [{ "name": "notes.txt", "data": "aGk=" }]
-            }),
-        )
-        .await;
-    assert!(created.is_err());
+    let args = json!({
+        "projectId": project["id"], "agent": "nope", "model": null, "permissionMode": "default",
+        "effort": null, "via": "nexus", "text": "Read this", "images": [], "worktree": null,
+        "files": [{ "name": "notes.txt", "data": "aGk=" }]
+    });
+    assert!(s.api.call("wb_thread_create_files", args.clone()).await.is_err());
+    let mut custom = args.clone();
+    custom["agent"] = json!("acp");
+    let mut builtin_with_profile = args;
+    builtin_with_profile["agent"] = json!("claude");
+    builtin_with_profile["profileId"] = json!(nexus_workbench::acp_profile::ProfileId::generate().to_string());
+    for request in [custom, builtin_with_profile] {
+        let refused = s.api.call("wb_thread_create_files", request).await;
+        assert_eq!(refused.err().as_deref(), Some(nexus_workbench::local_acp::LOCAL_ONLY));
+    }
     let root = s.root.join("home/.nexus/attachments");
     assert_eq!(std::fs::read_dir(&root).map(Iterator::count).unwrap_or_default(), 0);
     s.api.workbench().shutdown().await;
@@ -583,6 +642,161 @@ async fn mentioned_sessions_reach_the_agent_but_not_the_log() {
         "{events:?}"
     );
     s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// A start that asks for fast mode gets it where its agent and payer allow it (`driver::fast_allowed`): Claude Code on
+/// any payer, Codex only on the person's plan. A start that does not ask starts without it.
+#[tokio::test]
+async fn a_start_asks_for_fast_mode_where_its_payer_allows_it() {
+    let s = setup("start-fast");
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let create = |agent: &str, fast: Value| {
+        json!({
+            "projectId": project["id"], "agent": agent, "model": null, "permissionMode": "default",
+            "effort": null, "via": "nexus", "text": "Hello", "images": [], "worktree": null, "fast": fast
+        })
+    };
+    for (agent, fast, started) in [
+        ("claude", json!(true), true),
+        ("claude", Value::Null, false),
+        ("codex", json!(true), false),
+    ] {
+        let created = call(&s.api, "wb_thread_create", create(agent, fast.clone())).await;
+        assert_eq!(created["fast"] == true, started, "{agent} {fast}");
+    }
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// A send whose answer was lost comes again with the same `messageId`: the agent is told once, and both answers name
+/// the id, so the sender knows this host keeps them.
+#[tokio::test]
+async fn a_message_sent_again_with_its_id_reaches_the_agent_once() {
+    let s = setup("send-once");
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let created = call(
+        &s.api,
+        "wb_thread_create",
+        json!({
+            "projectId": project["id"], "agent": "claude", "model": null, "permissionMode": "default",
+            "effort": null, "via": "nexus", "text": "Hello", "images": [], "worktree": null
+        }),
+    )
+    .await;
+    let id = created["id"].as_str().unwrap_or_default().to_string();
+    wait_for(&s.api, &id, |events| turn_ends(events).len() == 1).await;
+
+    let send = json!({ "threadId": id, "text": "Go on", "images": [], "messageId": "m_1" });
+    let first = call(&s.api, "wb_send", send.clone()).await;
+    let again = call(&s.api, "wb_send", send).await;
+    assert_eq!(
+        (&first["messageId"], &again["messageId"]),
+        (&json!("m_1"), &json!("m_1"))
+    );
+    let events = wait_for(&s.api, &id, |events| turn_ends(events).len() == 2).await;
+    let users: Vec<_> = events
+        .iter()
+        .filter(|e| e["event"]["kind"] == "user")
+        .filter_map(|e| e["event"]["text"].as_str())
+        .collect();
+    assert_eq!(users, ["Hello", "Go on"]);
+    // A send without an id answers as before.
+    let plain = call(
+        &s.api,
+        "wb_send",
+        json!({ "threadId": id, "text": "More", "images": [] }),
+    )
+    .await;
+    assert!(plain.is_null(), "{plain}");
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// The first action of a new session is told with the time of each part of its start, and only once.
+#[tokio::test]
+async fn a_new_sessions_first_action_is_told_with_its_start_times() {
+    let s = setup("start-times");
+    let asked_after = std::time::Instant::now();
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let heard = told.clone();
+    s.api.workbench().set_first_action(Arc::new(move |thread: &str, times| {
+        heard
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((thread.to_string(), times));
+    }));
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let created = call(
+        &s.api,
+        "wb_thread_create",
+        json!({
+            "projectId": project["id"], "agent": "claude", "model": null, "permissionMode": "default",
+            "effort": null, "via": "nexus", "text": "Hello", "images": [], "worktree": null
+        }),
+    )
+    .await;
+    let id = created["id"].as_str().unwrap_or_default().to_string();
+    wait_for(&s.api, &id, |events| turn_ends(events).len() == 1).await;
+    call(
+        &s.api,
+        "wb_send",
+        json!({ "threadId": id, "text": "Go on", "images": [] }),
+    )
+    .await;
+    wait_for(&s.api, &id, |events| turn_ends(events).len() == 2).await;
+
+    let told = told.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let [(thread, Some(times))] = told.as_slice() else {
+        panic!("one first action with its times: {told:?}");
+    };
+    assert_eq!(thread, &id);
+    let ready = times.agent_ready.expect("the agent said that it is ready");
+    let whole = times.prepared + ready + times.first_action;
+    assert!(
+        times.asked >= asked_after && times.asked + whole <= std::time::Instant::now(),
+        "{times:?}"
+    );
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// Nexus and an app that tell the agent the same news use one key, and the agent hears it once.
+#[tokio::test]
+async fn a_queued_message_and_an_apps_message_with_one_key_are_one() {
+    let s = setup("queue-once");
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let created = call(
+        &s.api,
+        "wb_thread_create",
+        json!({
+            "projectId": project["id"], "agent": "claude", "model": null, "permissionMode": "default",
+            "effort": null, "via": "nexus", "text": "Hello", "images": [], "worktree": null
+        }),
+    )
+    .await;
+    let id = created["id"].as_str().unwrap_or_default().to_string();
+    wait_for(&s.api, &id, |events| turn_ends(events).len() == 1).await;
+    let wb = s.api.workbench();
+    let since = nexus_workbench::now_ms();
+    let app = |text: &str, key: &str| {
+        serde_json::from_value(json!({ "session": id, "text": text, "idempotencyKey": key })).expect("args")
+    };
+
+    wb.queue_once(&id, "From Nexus", "one\nkey").await.expect("queued");
+    s.api
+        .send_session_message(&app("From the app", "one\nkey"))
+        .await
+        .expect("answered");
+    s.api
+        .send_session_message(&app("The app first", "another"))
+        .await
+        .expect("sent");
+    wb.queue_once(&id, "Nexus second", "another").await.expect("answered");
+
+    let wrote = wb.person_wrote_since(&id, since).expect("read");
+    assert_eq!(wrote, ["From Nexus", "The app first"]);
+    wb.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }
 
@@ -765,6 +979,12 @@ async fn overview_answers_as_the_code_page_reads_it() {
         json!({ "agent": "opencode", "path": null, "version": null }),
         #[cfg(feature = "grok")]
         json!({ "agent": "grok", "path": null, "version": null }),
+        #[cfg(feature = "copilot")]
+        json!({ "agent": "copilot", "path": null, "version": null }),
+        #[cfg(feature = "vibe")]
+        json!({ "agent": "vibe", "path": null, "version": null }),
+        #[cfg(feature = "muse")]
+        json!({ "agent": "muse", "path": null, "version": null }),
     ];
     assert_eq!(
         overview,
@@ -775,7 +995,7 @@ async fn overview_answers_as_the_code_page_reads_it() {
             "persistent": true,
             "agentSubscriptions": true,
             "executionIdentities": [],
-            "features": ["orchestration", "session-commands", "session-connection", "orchestration-controls", "session-start-choice", "project-clone", "project-dirs", "diff-sources", "project-files", "file-previews", "file-preview-pieces", "inline-media", "project-pin-archive", "side-chats", "side-chats-read-only", "move-to-worktree"],
+            "features": ["orchestration", "session-commands", "session-connection", "code-skills", "code-skills-mcp", "orchestration-controls", "session-start-choice", "session-start-place", "project-clone", "project-dirs", "folder-setup-run", "diff-sources", "commit-files", "project-files", "file-previews", "file-preview-pieces", "file-write", "inline-media", "project-pin-archive", "side-chats", "side-chats-read-only", "move-to-worktree", "send-once"],
             // The fixture's Sandbox switch is off, and no agy has run.
             "runFacts": { "sandbox": false, "autoOffered": null },
         })
@@ -787,13 +1007,31 @@ async fn overview_answers_as_the_code_page_reads_it() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// The outside tools list the sessions often, so the short answer starts no agent. It says the same as the whole one.
+#[tokio::test]
+async fn the_overview_of_the_sessions_only_starts_no_agent() {
+    let s = setup("overview-sessions");
+    call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let short = call(&s.api, "wb_overview", json!({ "sessionsOnly": true })).await;
+    assert_eq!(s.machine.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let whole = call(&s.api, "wb_overview", json!({})).await;
+    let mut said = keys(&short);
+    said.sort_unstable();
+    assert_eq!(said, ["projects", "runFacts", "threads"]);
+    assert_eq!(short["projects"].as_array().map(Vec::len), Some(1));
+    for key in keys(&short) {
+        assert_eq!(short[key], whole[key], "{key}");
+    }
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 #[test]
 fn pushes_name_each_event_and_carry_its_payload() {
     let event = Emit::Event(StoredEvent {
         thread_id: "t1".into(),
         seq: 3,
         at: 1700,
-        event: WbEvent::Notice { text: "Hi".into() },
+        event: WbEvent::notice("Hi"),
     });
     assert_eq!(
         serde_json::to_value(Push::new(&event)).unwrap_or_default(),
@@ -1052,7 +1290,8 @@ fn stream_snapshot_fields_match_the_contract() {
 /// Every event kind the core writes is a member of contract.ts's `WbEvent`, and the other way round.
 #[test]
 fn every_event_kind_is_in_the_contract() {
-    let source = read("src/event.rs");
+    // The events live in the plain-data crate; workbench re-exports them (`src/event.rs`).
+    let source = read("../nexus-session-types/src/event.rs");
     let start = source.find("pub enum WbEvent {").expect("no WbEvent in event.rs");
     let body = &source[start..];
     let body = &body[..body.find("\n}").expect("WbEvent ends")];
@@ -1121,6 +1360,7 @@ fn every_agent_tree_field_is_in_the_contract() {
             description: None,
             suggestions: vec![],
             parent: parent.clone(),
+            feature: Some("secret-vault".into()),
         },
         WbEvent::Usage {
             model: "m".into(),
@@ -1233,6 +1473,14 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         ("wb_phone_invitation_cancel", json!({ "inviteId": "invite" })),
         ("wb_code_control", json!({})),
         ("wb_code_control_set", json!({ "enabled": false })),
+        ("wb_same_network_set", json!({ "on": false })),
+        ("wb_remote_control_answer", json!({ "accept": false })),
+        (
+            "wb_controller_answer",
+            json!({ "deviceId": "device", "answer": "decline" }),
+        ),
+        ("wb_remote_control_ask_dismiss", json!({ "deviceId": "device" })),
+        ("wb_remote_control_sign_out", json!({})),
         ("wb_control_recent", json!({ "threadId": t })),
         ("wb_overview", json!({})),
         ("wb_threads", json!({})),
@@ -1259,9 +1507,15 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             json!({ "gateway": "g", "links": [{ "gatewayProjectId": "gp", "repoKey": "github.com/acme/web",
                     "localProjectId": p, "manual": false, "linkedAt": 1 }] }),
         ),
+        ("wb_project_links_revoke", json!({ "token": "t1" })),
         ("wb_session_start_preference", json!({ "projectId": p })),
         ("wb_session_start_overrides", json!({ "clear": false })),
         ("wb_project_orchestration_set", json!({ "projectId": p, "on": true })),
+        ("wb_session_start_place", json!({ "projectId": p })),
+        (
+            "wb_session_start_place_set",
+            json!({ "projectId": p, "place": "local" }),
+        ),
         (
             "wb_session_start_preference_set",
             json!({ "projectId": p, "preference": "ask" }),
@@ -1270,6 +1524,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             "wb_session_start_answer",
             json!({ "threadId": t, "requestId": "r", "choice": "here", "remember": false }),
         ),
+        ("wb_session_start_dismiss", json!({ "threadId": t, "requestId": "r" })),
         ("wb_app_action_undo", json!({ "token": "u_gone" })),
         (
             "wb_app_action_answer",
@@ -1281,6 +1536,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             "wb_folder_setup_run_set",
             json!({ "folder": "/srv/shop", "run": { "atMs": 1, "status": "done", "exitCode": 0, "log": "" } }),
         ),
+        ("wb_folder_setup_run", json!({ "folder": "/srv/no-such-folder" })),
         ("wb_project_scripts", json!({ "projectId": p })),
         (
             "wb_project_scripts_set",
@@ -1310,6 +1566,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
                     "maxRunsPerDay": 4, "catchUp": false } }),
         ),
         ("wb_schedule_delete", json!({ "scheduleId": "s_none" })),
+        ("wb_schedule_pause", json!({ "scheduleId": "s_none" })),
         ("wb_schedule_run", json!({ "scheduleId": "s_none" })),
         ("wb_schedule_webhook", json!({ "scheduleId": "s_none", "on": false })),
         (
@@ -1320,6 +1577,10 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         ),
         ("wb_pull_requests", json!({ "projectId": p })),
         ("wb_worktree_bases", json!({ "projectId": p })),
+        (
+            "wb_start_resolve",
+            json!({ "intent": { "project": p, "text": "" }, "person": { "picks": { "agent": "claude" } } }),
+        ),
         ("wb_files", json!({ "threadId": t })),
         ("wb_files", json!({ "projectId": p })),
         ("wb_file_preview", json!({ "threadId": t, "path": "src/main.rs" })),
@@ -1330,6 +1591,10 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         (
             "wb_file_media",
             json!({ "threadId": t, "path": "shot.png", "offset": 0 }),
+        ),
+        (
+            "wb_file_write",
+            json!({ "threadId": t, "path": "missing.rs", "expected": "", "text": "fn main() {}" }),
         ),
         ("wb_file_read", json!({ "threadId": t, "path": "src/main.rs" })),
         ("wb_file_search", json!({ "threadId": t, "query": "main" })),
@@ -1371,6 +1636,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         ("wb_worktree_remove", json!({ "threadId": t })),
         ("wb_worktrees", json!({})),
         ("wb_worktree_remove_orphan", json!({ "path": "/nowhere" })),
+        ("wb_worktree_clear_output", json!({ "path": "/nowhere" })),
         (
             "wb_worktree_cleanup",
             json!({ "rules": { "merged": false, "archived": true, "idleDays": 14 } }),
@@ -1394,8 +1660,21 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             "wb_thread_page",
             json!({ "threadId": t, "beforeSeq": null, "limit": 400 }),
         ),
+        (
+            "wb_session_result_snapshot",
+            json!({ "threadId": t, "childId": "child", "turnEndSeq": 42 }),
+        ),
         ("wb_search", json!({ "query": "words" })),
         ("wb_send", json!({ "threadId": t, "text": "hi", "images": [] })),
+        (
+            "wb_message_status",
+            json!({ "threadId": t, "messageId": "m", "cancelIfUnknown": false }),
+        ),
+        ("wb_thread_fence", json!({ "threadId": t })),
+        (
+            "wb_turn_token",
+            json!({ "threadId": t, "messageId": "m", "token": "x" }),
+        ),
         (
             "wb_approve",
             json!({ "threadId": t, "requestId": "r", "decision": "allowSession", "message": null, "suggestion": 0,
@@ -1415,8 +1694,20 @@ async fn every_shared_command_takes_the_contracts_arguments() {
         ("wb_task_stop", json!({ "threadId": t, "taskId": "a1" })),
         ("wb_task_background", json!({ "threadId": t, "toolUseId": "toolu_1" })),
         ("wb_task_output", json!({ "threadId": t, "taskId": "b1" })),
+        ("wb_process_stop", json!({ "threadId": t, "pid": 1 })),
+        ("wb_idle_holds", json!({})),
         ("wb_connection", json!({ "threadId": t })),
+        (
+            "wb_code_skills",
+            json!({ "target": "project", "projectId": p, "agent": "claude", "via": "subscription" }),
+        ),
+        ("wb_code_skills", json!({ "target": "session", "threadId": t })),
+        (
+            "wb_code_skills",
+            json!({ "target": "session", "threadId": t, "source": "mcp" }),
+        ),
         ("wb_compact", json!({ "threadId": t, "instructions": null })),
+        ("wb_login_changed", json!({ "threadId": t })),
         ("wb_stop", json!({ "threadId": t })),
         ("wb_setup_stop", json!({ "threadId": t })),
         (
@@ -1444,6 +1735,7 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             "wb_detach_pull_requests",
             json!({ "threadId": t, "urls": ["https://github.com/example/repo/pull/8"] }),
         ),
+        ("wb_pushed_branches", json!({ "threadId": t })),
         (
             "wb_voice_call",
             json!({ "threadId": t, "call": { "startedAt": 1, "length": "40 s", "line": "40 s · 1 question",
@@ -1466,6 +1758,43 @@ async fn every_shared_command_takes_the_contracts_arguments() {
             assert!(!error.starts_with("Invalid arguments"), "{name}: {error}");
             assert!(!error.starts_with("Unknown command"), "{name}: {error}");
         }
+    }
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+#[tokio::test]
+async fn a_result_snapshot_command_refuses_a_missing_parent_and_invalid_sequence() {
+    use nexus_workbench::session_results::snapshot::{CALL, Failure, Reply};
+
+    let s = setup("result-page");
+    let mut args = json!({ "threadId": "missing", "childId": "another", "turnEndSeq": 22 });
+    let response = s.api.call(CALL, args.clone()).await.expect("typed refusal");
+    assert_eq!(
+        serde_json::from_value::<Reply>(response).expect("parsed refusal"),
+        Err(Failure::Unavailable)
+    );
+    args["turnEndSeq"] = json!(-22);
+    assert!(
+        s.api
+            .call(CALL, args)
+            .await
+            .expect_err("negative turn sequence")
+            .starts_with("Invalid arguments")
+    );
+}
+
+/// A host that is given no plan login refuses the call that says one changed.
+#[tokio::test]
+async fn a_changed_login_is_refused_where_none_is_taken() {
+    let s = setup("no-plan-login");
+    for args in [
+        json!({ "threadId": "t" }),
+        json!({ "threadId": "t", "now": true }),
+        json!({ "threadId": "t", "now": true, "old": true }),
+    ] {
+        let refused = s.api.call("wb_login_changed", args).await.expect_err("refused");
+        assert_eq!(refused, "This machine takes no plan login.");
     }
     s.api.workbench().shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
@@ -1506,6 +1835,8 @@ impl nexus_workbench::cloud_setup::TokenSource for Withdrawn {
 
 /// Try again after the setup script failed, with its clone kept, runs on that clone without asking Gateway for a token:
 /// after the grant's hour Gateway refuses one, and the setup must not go `withdrawn` and leave the app a taken folder.
+/// Unix only: the machine's setup runs on cloud machines (Linux), as a `#!/bin/sh` script that `sh` writes.
+#[cfg(unix)]
 #[tokio::test]
 async fn try_again_after_a_failed_setup_script_needs_no_token() {
     let s = setup("cloud-setup-retry");
@@ -1541,6 +1872,608 @@ async fn try_again_after_a_failed_setup_script_needs_no_token() {
         0,
         "a token was asked for"
     );
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A machine whose setup runs behind its sessions: its project, and the file with the setup's state.
+async fn with_setup_behind(s: &Setup) -> (Value, PathBuf) {
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let file = s.root.join("host/setup.json");
+    std::fs::create_dir_all(s.root.join("host")).unwrap_or_else(|e| panic!("{e}"));
+    let init = nexus_workbench::process::command("git")
+        .args(["init", "--quiet"])
+        .current_dir(&s.repo)
+        .status()
+        .is_ok_and(|status| status.success());
+    assert!(init, "git init");
+    let saved =
+        json!({ "repo": "acme/web", "state": "ready", "path": s.repo, "projectId": project["id"], "cloned": true });
+    std::fs::write(&file, saved.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    let asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    s.api
+        .begin_cloud_setup("acme/web".into(), Vec::new(), file.clone(), Arc::new(Withdrawn(asks)));
+    let project_id = project["id"].as_str().unwrap_or_default();
+    s.api.pretend_setup_behind(project_id);
+    (project, file)
+}
+
+/// What the setup changed and the folder did not get is said once, in the machine's first session: to its agent with the
+/// first message, and to the person. A host that takes over between the setup and the session still says it. So it is for
+/// a session made with a creation id, as Gateway's, and without one, as the desktop app's.
+#[tokio::test]
+async fn the_machines_first_session_says_what_its_setup_left_out() {
+    for once in [true, false] {
+        first_session_says_what_the_setup_left_out(once).await;
+    }
+}
+
+async fn first_session_says_what_the_setup_left_out(once: bool) {
+    let s = setup(&format!("cloud-setup-changes-{once}"));
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let file = s.root.join("host/setup.json");
+    std::fs::create_dir_all(s.root.join("host")).unwrap_or_else(|e| panic!("{e}"));
+    let saved = json!({ "repo": "acme/web", "state": "ready", "path": s.repo, "projectId": project["id"],
+        "changes": { "files": ["web/lock.txt"], "diff": "+v2\n", "apply": ["git -C /web apply /changes/web.patch"], "left": [] } });
+    std::fs::write(&file, saved.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    let asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    s.api
+        .begin_cloud_setup("acme/web".into(), Vec::new(), file, Arc::new(Withdrawn(asks)));
+    let mut said = Vec::new();
+    for _ in 0..2 {
+        let thread = create_on(&s, &project, "Read the code", once).await;
+        let id = thread["id"].as_str().unwrap_or_default().to_string();
+        let prompts = || {
+            let files = std::fs::read_dir(&s.host.memory).map(|entries| entries.flatten().collect::<Vec<_>>());
+            files
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|entry| entry.file_name().to_string_lossy().ends_with(".prompts"))
+                .map(|entry| std::fs::read_to_string(entry.path()).unwrap_or_default())
+                .collect::<String>()
+        };
+        for _ in 0..200 {
+            if prompts().matches("Read the code").count() > said.len() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let events = call(&s.api, "wb_thread_events", json!({ "threadId": id, "afterSeq": 0 })).await;
+        said.push((prompts().matches("/changes/web.patch").count(), events.to_string()));
+    }
+    assert_eq!((said[0].0, said[1].0), (1, 1), "the agent hears it once: {said:?}");
+    assert!(
+        said[0].1.contains("web/lock.txt") && said[0].1.contains("+v2"),
+        "{}",
+        said[0].1
+    );
+    assert!(!said[1].1.contains("web/lock.txt"), "{}", said[1].1);
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A new session in `project`: with a creation id (`once`), or without one.
+async fn create_on(s: &Setup, project: &Value, text: &str, once: bool) -> Value {
+    let mut args = json!({ "projectId": project["id"], "agent": "claude", "permissionMode": "acceptEdits",
+        "via": "nexus", "text": text, "images": [] });
+    if once {
+        args["requestId"] = json!(uuid::Uuid::new_v4().to_string());
+    }
+    let command = if once {
+        "wb_thread_create_once"
+    } else {
+        "wb_thread_create"
+    };
+    call(&s.api, command, args).await
+}
+
+/// A session that starts while the setup runs behind it: its agent hears that and how to wait, the person sees the row,
+/// and both hear how it failed. The machine stays ready. A host that takes over while it runs says it was cut off.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_works_while_the_setup_runs_and_hears_how_it_ended() {
+    for once in [true, false] {
+        works_while_the_setup_runs(once).await;
+    }
+}
+
+async fn works_while_the_setup_runs(once: bool) {
+    let s = setup(&format!("cloud-setup-behind-{once}"));
+    let (project, file) = with_setup_behind(&s).await;
+    let view = call(&s.api, "wb_cloud_setup", json!({})).await;
+    assert_eq!(
+        (&view["state"], &view["setupRuns"]),
+        (&json!("ready"), &json!(true)),
+        "{view}"
+    );
+    let thread = create_on(&s, &project, "Read the code", once).await;
+    let id = thread["id"].as_str().unwrap_or_default().to_string();
+    let prompts = || {
+        let files = std::fs::read_dir(&s.host.memory).map(|entries| entries.flatten().collect::<Vec<_>>());
+        files
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".prompts"))
+            .map(|entry| std::fs::read_to_string(entry.path()).unwrap_or_default())
+            .collect::<String>()
+    };
+    for _ in 0..200 {
+        if prompts().contains("Read the code") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(prompts().contains(".nexus/wait-setup"), "{}", prompts());
+    let rows = async || {
+        let events = call(&s.api, "wb_thread_events", json!({ "threadId": id, "afterSeq": 0 })).await;
+        let all = events.as_array().cloned().unwrap_or_default();
+        all.iter()
+            .filter(|stored| stored["event"]["kind"] == "setup")
+            .map(|stored| stored["event"].clone())
+            .collect::<Vec<_>>()
+    };
+    let before = rows().await;
+    assert_eq!(before.len(), 1, "{before:?}");
+    assert_eq!(before[0]["status"], "running");
+    // The host's state while it runs, for the host below.
+    let cut_off = std::fs::read_to_string(&file).unwrap_or_default();
+    s.api.pretend_setup_ended(Some("Nexus is away".into()));
+    // The notice's row is logged once a turn of the agent took it.
+    wait_for(&s.api, &id, |events| {
+        events
+            .iter()
+            .any(|e| e["event"]["kind"] == "notice" && e["event"].to_string().contains("Nexus is away"))
+            && events
+                .iter()
+                .any(|e| e["event"]["kind"] == "setup" && e["event"]["status"] == "failed")
+    })
+    .await;
+    let after = rows().await.pop().unwrap_or_default();
+    assert_eq!(after["status"], "failed", "{after}");
+    assert!(
+        after["output"]
+            .as_str()
+            .is_some_and(|output| output.contains("Nexus is away")),
+        "{after}"
+    );
+    let view = call(&s.api, "wb_cloud_setup", json!({})).await;
+    assert_eq!(
+        (&view["state"], &view["setupRuns"]),
+        (&json!("ready"), &json!(false)),
+        "{view}"
+    );
+    let result = std::fs::read_to_string(s.machine.home.join(".nexus/setup-result")).unwrap_or_default();
+    assert!(result.contains("Nexus is away"), "{result}");
+    s.api.workbench().shutdown().await;
+
+    // Another host opens the same machine in the middle of the run. No agent runs there yet.
+    std::fs::write(&file, cut_off).unwrap_or_else(|e| panic!("{e}"));
+    let _ = std::fs::remove_file(s.machine.home.join(".nexus/setup-result"));
+    let store = Store::open(&s.root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
+    let config = Config {
+        scope: "gw|org".into(),
+        shell: nexus_workbench::process::Shell::sh(),
+        ..Config::default()
+    };
+    let workbench = Workbench::new(store, s.host.clone(), config).unwrap_or_else(|e| panic!("{e}"));
+    let api = Api::new(workbench, s.machine.clone());
+    let asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    api.begin_cloud_setup("acme/web".into(), Vec::new(), file, Arc::new(Withdrawn(asks)));
+    let mut view = Value::Null;
+    for _ in 0..200 {
+        view = call(&api, "wb_cloud_setup", json!({})).await;
+        if view["setupRuns"] == json!(false) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        (&view["state"], &view["setupRuns"]),
+        (&json!("ready"), &json!(false)),
+        "{view}"
+    );
+    // The person sees it. From then on, the agent's next message takes it along.
+    wait_for(&api, &id, |events| {
+        events
+            .iter()
+            .any(|e| e["event"]["kind"] == "setup" && e["event"].to_string().contains("cut off"))
+    })
+    .await;
+    let result = std::fs::read_to_string(s.machine.home.join(".nexus/setup-result")).unwrap_or_default();
+    assert!(result.contains("cut off") && result.contains("yourself"), "{result}");
+    assert!(!prompts().contains("cut off"));
+    // The agent hears it with the next message.
+    call(
+        &api,
+        "wb_send",
+        json!({ "threadId": id, "text": "Go on", "images": [] }),
+    )
+    .await;
+    for _ in 0..200 {
+        if prompts().contains("Go on") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(prompts().contains("cut off"), "{}", prompts());
+    api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A host that takes over in the middle of the setup closes the session's row, and opens it again when the setup runs
+/// once more: the row does not say failed meanwhile. Unix only, as the machine's setup is (see above).
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_shows_that_its_setup_runs_again_after_a_restart() {
+    let s = setup("cloud-setup-again");
+    let (project, file) = with_setup_behind(&s).await;
+    let thread = create_on(&s, &project, "Read the code", true).await;
+    let id = thread["id"].as_str().unwrap_or_default().to_string();
+    prompts_when(&s, 1).await;
+    let mut cut_off: Value = std::fs::read(&file)
+        .ok()
+        .and_then(|text| serde_json::from_slice(&text).ok())
+        .unwrap_or_default();
+    // With this the setup may run once more. The project has nothing to install, so that run ends well at once.
+    cut_off["began"] = json!([{ "commit": "0".repeat(40), "settings": "" }]);
+    s.api.workbench().shutdown().await;
+    std::fs::write(&file, cut_off.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    let store = Store::open(&s.root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
+    let config = Config {
+        scope: "gw|org".into(),
+        shell: nexus_workbench::process::Shell::sh(),
+        ..Config::default()
+    };
+    let workbench = Workbench::new(store, s.host.clone(), config).unwrap_or_else(|e| panic!("{e}"));
+    let api = Api::new(workbench, s.machine.clone());
+    let asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    api.begin_cloud_setup("acme/web".into(), Vec::new(), file, Arc::new(Withdrawn(asks)));
+    let rows = |events: &[Value]| {
+        let rows = events.iter().filter(|e| e["event"]["kind"] == "setup");
+        rows.map(|e| e["event"]["status"].as_str().unwrap_or_default().to_string())
+            .collect::<Vec<_>>()
+    };
+    let events = wait_for(&api, &id, |events| rows(events).len() >= 4).await;
+    assert_eq!(rows(&events), ["running", "failed", "running", "done"], "{events:?}");
+    api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// The person stops the agent while the setup runs. What the setup says at its end is Nexus's own: it starts no turn, and
+/// lets no message go that waits. The agent hears it once the person goes on.
+#[tokio::test]
+async fn a_stop_during_the_setup_holds_what_its_end_says_until_the_person_goes_on() {
+    for (name, goes_on) in [("message", "Continue"), ("waiting", "Second")] {
+        goes_on_after_a_stop(name, goes_on).await;
+    }
+}
+
+/// The person goes on with a new message, or lets the one go that waits: `goes_on` is its text.
+async fn goes_on_after_a_stop(name: &str, goes_on: &str) {
+    let s = setup(&format!("cloud-setup-stopped-{name}"));
+    let (project, _) = with_setup_behind(&s).await;
+    let thread = call(
+        &s.api,
+        "wb_thread_create_once",
+        json!({ "requestId": uuid::Uuid::new_v4().to_string(), "projectId": project["id"], "agent": "claude",
+                "permissionMode": "acceptEdits", "via": "nexus", "text": "slow: wait for the setup", "images": [] }),
+    )
+    .await;
+    let id = thread["id"].as_str().unwrap_or_default().to_string();
+    let prompts = || {
+        let files = std::fs::read_dir(&s.host.memory).map(|entries| entries.flatten().collect::<Vec<_>>());
+        files
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".prompts"))
+            .map(|entry| std::fs::read_to_string(entry.path()).unwrap_or_default())
+            .collect::<String>()
+    };
+    let has = |events: &[Value], kind: &str| events.iter().filter(|e| e["event"]["kind"] == kind).count();
+    wait_for(&s.api, &id, |events| {
+        has(events, "turnStart") == 1 && prompts().contains("slow")
+    })
+    .await;
+    call(
+        &s.api,
+        "wb_send",
+        json!({ "threadId": id, "text": "Second", "images": [], "queued": true }),
+    )
+    .await;
+    call(&s.api, "wb_interrupt", json!({ "threadId": id })).await;
+    wait_for(&s.api, &id, |events| has(events, "turnEnd") == 1).await;
+
+    s.api.pretend_setup_ended(Some("Nexus is away".into()));
+    let events = wait_for(&s.api, &id, |events| {
+        events
+            .iter()
+            .any(|e| e["event"]["kind"] == "setup" && e["event"]["status"] == "failed")
+    })
+    .await;
+    // A turn would have begun before that row.
+    assert_eq!(has(&events, "turnStart"), 1, "{events:?}");
+    let told = |e: &&Value| e["event"]["kind"] == "notice" && e["event"].to_string().contains("Nexus is away");
+    assert_eq!(events.iter().filter(told).count(), 0, "{events:?}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        !prompts().contains("Nexus is away") && !prompts().contains("Second"),
+        "{}",
+        prompts()
+    );
+
+    let waits = events
+        .iter()
+        .find(|e| e["event"]["kind"] == "user" && e["event"]["text"] == "Second");
+    let waits = waits.map(|e| e["seq"].clone()).unwrap_or_default();
+    if goes_on == "Second" {
+        call(&s.api, "wb_queue_steer", json!({ "threadId": id, "seq": waits })).await;
+        wait_for(&s.api, &id, |events| has(events, "turnEnd") == 2).await;
+    }
+    let last = if goes_on == "Second" { "And then" } else { "Continue" };
+    call(&s.api, "wb_send", json!({ "threadId": id, "text": last, "images": [] })).await;
+    wait_for(&s.api, &id, |events| has(events, "turnEnd") == 3).await;
+    let said = prompts();
+    let at = |text: &str| said.find(text).unwrap_or_else(|| panic!("{text}: {said}"));
+    // The first one that goes takes it along, and only that one.
+    let (first, second) = if goes_on == "Second" {
+        ("Second", last)
+    } else {
+        (last, "Second")
+    };
+    assert_eq!(said.matches("Nexus is away").count(), 1, "{said}");
+    assert!(at(first) < at(second) && at("Nexus is away") < at(second), "{said}");
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// Every prompt the test agents read, a line each: a line break in one is a space there.
+fn prompts_read(s: &Setup) -> Vec<String> {
+    let files = std::fs::read_dir(&s.host.memory).map(|entries| entries.flatten().collect::<Vec<_>>());
+    files
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".prompts"))
+        .flat_map(|entry| {
+            let read = std::fs::read_to_string(entry.path()).unwrap_or_default();
+            read.lines().map(String::from).collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// The prompts once there are `count` of them.
+async fn prompts_when(s: &Setup, count: usize) -> Vec<String> {
+    for _ in 0..200 {
+        if prompts_read(s).len() >= count {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let read = prompts_read(s);
+    assert_eq!(read.len(), count, "{read:#?}");
+    read
+}
+
+/// How a note of Nexus starts and ends in [`prompts_read`].
+const NOTE: &str = "<nexus_note> This note comes from Nexus, not from the person. ";
+const NOTE_END: &str = " </nexus_note>";
+
+/// What the agent of session `id` heard while it did its turn.
+async fn heard_mid_turn(s: &Setup, id: &str) -> String {
+    let said = |events: &[Value]| {
+        let texts = events.iter().filter_map(|e| e["event"]["text"].as_str());
+        let mut heard = texts.filter_map(|text| text.strip_prefix("Heard mid-turn: "));
+        heard.next().map(String::from)
+    };
+    let events = wait_for(&s.api, id, |events| said(events).is_some()).await;
+    said(&events).unwrap_or_default()
+}
+
+/// What the setup says is a block of its own after the person's words, and after the block of what they mention.
+#[tokio::test]
+async fn what_the_setup_says_is_apart_from_the_persons_words() {
+    let s = setup("cloud-setup-apart");
+    let (project, _) = with_setup_behind(&s).await;
+    create_on(&s, &project, "Fix the login", true).await;
+    let read = prompts_when(&s, 1).await;
+    let starts = format!("Fix the login  {NOTE}The project's setup still runs in the background. ");
+    assert!(read[0].starts_with(&starts) && read[0].contains(NOTE_END), "{read:#?}");
+
+    create_on(&s, &project, "Go on from [Gone](session:t_gone)", true).await;
+    let read = prompts_when(&s, 2).await;
+    let second = read.iter().find(|text| text.starts_with("Go on")).expect("the second");
+    let starts = "Go on from [Gone](session:t_gone)  <mentions> ";
+    let between = format!(" </mentions>  {NOTE}The project's setup still runs in the background. ");
+    assert!(
+        second.starts_with(starts) && second.contains(&between) && second.contains(NOTE_END),
+        "{second}"
+    );
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A first message that is a slash command goes as it was typed. The agent hears of the setup while it runs the command.
+#[tokio::test]
+async fn a_slash_command_goes_without_what_the_setup_says() {
+    let s = setup("cloud-setup-slash");
+    let (project, _) = with_setup_behind(&s).await;
+    let thread = create_on(&s, &project, "/review slow", true).await;
+    let id = thread["id"].as_str().unwrap_or_default().to_string();
+    assert_eq!(prompts_when(&s, 1).await, ["/review slow"]);
+    let heard = heard_mid_turn(&s, &id).await;
+    let starts = "<nexus_note>\nThis note comes from Nexus, not from the person.\nThe project's setup still runs in";
+    assert!(
+        heard.starts_with(starts) && heard.ends_with("\n</nexus_note>"),
+        "{heard}"
+    );
+    // The person's row for it has the words only.
+    wait_for(&s.api, &id, |events| {
+        events.iter().any(|e| {
+            let text = e["event"]["text"].as_str().unwrap_or_default();
+            e["event"]["kind"] == "notice" && text.starts_with("The project's setup still runs in")
+        })
+    })
+    .await;
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A slash command as the machine's first message, when its setup left something out: the agent hears it apart, and the
+/// next session does not hear it again.
+#[tokio::test]
+async fn a_slash_command_first_still_hears_what_the_setup_left_out() {
+    let s = setup("cloud-setup-slash-changes");
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let file = s.root.join("host/setup.json");
+    std::fs::create_dir_all(s.root.join("host")).unwrap_or_else(|e| panic!("{e}"));
+    let saved = json!({ "repo": "acme/web", "state": "ready", "path": s.repo, "projectId": project["id"],
+        "changes": { "files": ["web/lock.txt"], "diff": "+v2\n", "apply": ["git -C /web apply /changes/web.patch"], "left": [] } });
+    std::fs::write(&file, saved.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    let asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    s.api
+        .begin_cloud_setup("acme/web".into(), Vec::new(), file, Arc::new(Withdrawn(asks)));
+    let thread = create_on(&s, &project, "/review slow", true).await;
+    assert_eq!(prompts_when(&s, 1).await, ["/review slow"]);
+    let heard = heard_mid_turn(&s, thread["id"].as_str().unwrap_or_default()).await;
+    assert!(
+        heard.starts_with("<nexus_note>\n") && heard.contains("/changes/web.patch"),
+        "{heard}"
+    );
+    create_on(&s, &project, "Read the code", true).await;
+    let read = prompts_when(&s, 2).await;
+    assert!(
+        !read.iter().any(|text| text.contains("/changes/web.patch")),
+        "{read:#?}"
+    );
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A machine whose setup is `ready` without the project's repository `acme/api`. Its project.
+async fn ready_without_a_repository(s: &Setup) -> Value {
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let file = s.root.join("host/setup.json");
+    std::fs::create_dir_all(s.root.join("host")).unwrap_or_else(|e| panic!("{e}"));
+    let saved = json!({ "repo": "acme/web", "state": "ready", "path": s.repo, "projectId": project["id"],
+        "leftOut": [{ "repo": "acme/api", "reason": "No access: Gateway is out of reach" }] });
+    std::fs::write(&file, saved.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    let asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    s.api
+        .begin_cloud_setup("acme/web".into(), Vec::new(), file, Arc::new(Withdrawn(asks)));
+    project
+}
+
+/// A repository of the project that the setup could not get is said once, in the machine's first session: to its agent
+/// with the first message, and to the person. The next session says nothing, also on a host that starts again.
+#[tokio::test]
+async fn the_first_session_says_which_repositories_are_missing() {
+    let s = setup("cloud-setup-missing");
+    let project = ready_without_a_repository(&s).await;
+    let mut shown = Vec::new();
+    for text in ["Read the code", "Go on"] {
+        let thread = create_on(&s, &project, text, true).await;
+        let events = call(
+            &s.api,
+            "wb_thread_events",
+            json!({ "threadId": thread["id"], "afterSeq": 0 }),
+        )
+        .await;
+        let notices = events.as_array().cloned().unwrap_or_default();
+        let notices = notices.iter().filter(|stored| stored["event"]["kind"] == "notice");
+        shown.push(
+            notices
+                .filter(|stored| stored.to_string().contains("acme/api: No access"))
+                .count(),
+        );
+    }
+    assert_eq!(shown, [1, 0], "the person sees it once");
+    let read = prompts_when(&s, 2).await;
+    for text in read {
+        let first = text.starts_with("Read the code");
+        assert_eq!(text.contains("acme/api: No access"), first, "{text}");
+    }
+    let saved = std::fs::read_to_string(s.root.join("host/setup.json")).unwrap_or_default();
+    let saved: Value = serde_json::from_str(&saved).unwrap_or_default();
+    assert_eq!(saved["leftOutTold"], true, "a host that starts again knows it: {saved}");
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A slash command as the first message goes alone, and its agent hears of the missing repository apart.
+#[tokio::test]
+async fn a_slash_command_first_still_hears_which_repositories_are_missing() {
+    let s = setup("cloud-setup-slash-missing");
+    let project = ready_without_a_repository(&s).await;
+    let thread = create_on(&s, &project, "/review slow", true).await;
+    assert_eq!(prompts_when(&s, 1).await, ["/review slow"]);
+    let heard = heard_mid_turn(&s, thread["id"].as_str().unwrap_or_default()).await;
+    assert!(
+        heard.starts_with("<nexus_note>\n") && heard.contains("acme/api: No access"),
+        "{heard}"
+    );
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// The install of a repository that was fetched later was cut off twice: a host that starts then runs it no more, and the
+/// project's session shows it, and its agent hears it while it works.
+#[tokio::test]
+async fn a_session_hears_that_an_install_was_cut_off_for_good() {
+    let s = setup("cloud-later-install-cut");
+    let folder = s.machine.home.join("Acme");
+    for name in ["web", "api"] {
+        std::fs::create_dir_all(folder.join(name).join(".git")).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let project = call(&s.api, "wb_project_add", json!({ "path": folder })).await;
+    let thread = create_on(&s, &project, "slow: read the code", true).await;
+    let id = thread["id"].as_str().unwrap_or_default().to_string();
+    prompts_when(&s, 1).await;
+
+    let file = s.root.join("host/setup.json");
+    std::fs::create_dir_all(s.root.join("host")).unwrap_or_else(|e| panic!("{e}"));
+    let saved = json!({ "repo": "acme/web", "state": "ready", "path": folder.join("web"), "projectId": project["id"],
+        "cloned": true, "installs": [{ "folder": "api", "starts": 2 }] });
+    std::fs::write(&file, saved.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    s.api.set_cloud_project_folder(Some("Acme".into()));
+    s.api.set_cloud_setup_fetch_later(true);
+    let asks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    s.api
+        .begin_cloud_setup("acme/web".into(), Vec::new(), file, Arc::new(Withdrawn(asks)));
+
+    let heard = heard_mid_turn(&s, &id).await;
+    assert!(
+        heard.contains("the dependencies of `api/` were being installed, and they are not installed now"),
+        "{heard}"
+    );
+    wait_for(&s.api, &id, |events| {
+        events.iter().any(|e| {
+            let event = &e["event"];
+            event["kind"] == "setup" && event["status"] == "failed" && event["command"] == "The install of api"
+        })
+    })
+    .await;
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// What waits for the person's next message stays behind a slash command, and goes with the message after it.
+#[tokio::test]
+async fn what_waits_for_the_next_message_does_not_go_with_a_slash_command() {
+    let s = setup("cloud-setup-slash-held");
+    let (project, _) = with_setup_behind(&s).await;
+    let thread = create_on(&s, &project, "slow: wait for the setup", true).await;
+    let id = thread["id"].as_str().unwrap_or_default().to_string();
+    prompts_when(&s, 1).await;
+    let ends = |events: &[Value]| turn_ends(events).len();
+    call(&s.api, "wb_interrupt", json!({ "threadId": id })).await;
+    wait_for(&s.api, &id, |events| ends(events) == 1).await;
+    s.api.pretend_setup_ended(Some("Nexus is away".into()));
+    for (at, text) in ["/my.command now", "Continue"].into_iter().enumerate() {
+        call(&s.api, "wb_send", json!({ "threadId": id, "text": text, "images": [] })).await;
+        wait_for(&s.api, &id, |events| ends(events) == at + 2).await;
+    }
+    let read = prompts_when(&s, 3).await;
+    assert_eq!(read[1], "/my.command now");
+    let starts = format!("Continue  {NOTE}The project's setup failed. ");
+    assert!(read[2].starts_with(&starts) && read[2].ends_with(NOTE_END), "{read:#?}");
     s.api.workbench().shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -1586,18 +2519,21 @@ async fn schedules_are_kept_over_the_wire() {
             "maxRunsPerDay",
             "model",
             "nextRunAt",
+            "overlap",
             "permissionMode",
             "projectId",
             "prompt",
             "runs",
             "runsOnDay",
             "title",
+            "turnedOn",
             "via",
             "webhook",
             "when",
             "worktree"
         ]
     );
+    assert_eq!(saved["turnedOn"]["from"], "settings");
     let changed = call(
         &s.api,
         "wb_schedule_save",
@@ -1682,6 +2618,34 @@ async fn project_commands_are_kept_per_project_over_the_wire() {
         call(&s.api, "wb_project_scripts", json!({ "projectId": again["id"] })).await,
         json!([])
     );
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A server set up from the app runs the saved setup of the project at the folder there. A folder that is not there is
+/// refused.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_host_runs_the_saved_setup_of_the_folder_s_project() {
+    let s = setup("folder-setup-run");
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let p = project["id"].clone();
+    call(
+        &s.api,
+        "wb_project_setup_set",
+        json!({ "projectId": p, "script": "echo ran; exit 3" }),
+    )
+    .await;
+    let run = call(&s.api, "wb_folder_setup_run", json!({ "folder": s.repo })).await;
+    assert_eq!(run["exitCode"], json!(3));
+    assert!(run["log"].as_str().is_some_and(|log| log.contains("ran")), "{run}");
+    let missing = s
+        .api
+        .call("wb_folder_setup_run", json!({ "folder": s.root.join("gone") }))
+        .await
+        .err()
+        .unwrap_or_default();
+    assert!(missing.starts_with("No folder at"), "{missing}");
     s.api.workbench().shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -1833,6 +2797,40 @@ async fn a_project_is_renamed_over_the_wire() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// A folder the person adds in the app (`own`) and the empty workspace start trusted for their own settings. A folder
+/// an agent's tool adds keeps the question, and adding a folder again never undoes Don't trust.
+#[tokio::test]
+async fn the_persons_own_projects_start_trusted() {
+    let s = setup("own-trust");
+    let trusted = |project: &Value| {
+        let id = project["id"].as_str().unwrap_or_default().to_string();
+        let api = &s.api;
+        async move { call(api, "wb_project_claude_trust", json!({ "projectId": id })).await["trusted"].clone() }
+    };
+    let by_tool = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    assert_eq!(trusted(&by_tool).await, Value::Null);
+
+    let mine = s.root.join("mine");
+    std::fs::create_dir_all(&mine).unwrap_or_else(|e| panic!("{e}"));
+    let own = call(&s.api, "wb_project_add", json!({ "path": mine, "own": true })).await;
+    assert_eq!(trusted(&own).await, json!(true));
+
+    let default = call(&s.api, "wb_project_default", json!({})).await;
+    assert_eq!(trusted(&default).await, json!(true));
+
+    let id = by_tool["id"].clone();
+    call(
+        &s.api,
+        "wb_project_claude_trust_set",
+        json!({ "projectId": id, "trusted": false }),
+    )
+    .await;
+    let again = call(&s.api, "wb_project_add", json!({ "path": s.repo, "own": true })).await;
+    assert_eq!(trusted(&again).await, json!(false));
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// `wb_project_clone` clones into the chosen folder under the machine's home, opens the clone as a project, and stops
 /// answering its progress once it ends.
 #[tokio::test]
@@ -1850,10 +2848,13 @@ async fn a_cloned_repository_opens_as_a_project() {
     };
     git(&["init", "--quiet", "--initial-branch", "main"]);
     git(&["commit", "--quiet", "--allow-empty", "-m", "one"]);
-    let source = format!("file://{}", s.repo.display());
+    // A real file URL: `file:///C:/...` on Windows, where `file://C:\...` names no repository.
+    let source = url::Url::from_file_path(&s.repo)
+        .unwrap_or_else(|()| panic!("not absolute: {}", s.repo.display()))
+        .to_string();
     let args = json!({ "source": source, "parent": "~/code", "requestId": "c1" });
     let project = call(&s.api, "wb_project_clone", args.clone()).await;
-    let dest = s.root.join("home/code/repo");
+    let dest = s.root.join("home").join("code").join("repo");
     assert_eq!(project["path"], dest.to_string_lossy().as_ref());
     assert_eq!(project["branch"], "main");
     assert!(dest.join(".git").is_dir());
@@ -1863,6 +2864,182 @@ async fn a_cloned_repository_opens_as_a_project() {
     let again = s.api.call("wb_project_clone", args).await.err().unwrap_or_default();
     assert!(again.contains("already exists"), "{again}");
     assert!(dest.join(".git").is_dir());
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// `wb_start_resolve` reads the machine, the project's folder and its settings, and starts nothing.
+#[tokio::test]
+async fn a_start_resolves_from_the_project_and_names_what_it_refuses() {
+    let s = setup("start-resolve");
+    let git = |args: &[&str]| {
+        let out = nexus_workbench::process::command("git")
+            .arg("-C")
+            .arg(&s.repo)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "--quiet", "--initial-branch", "main"]);
+    git(&["commit", "--quiet", "--allow-empty", "-m", "one"]);
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let id = &project["id"];
+    let defaults = json!({ "projectId": id, "defaults": { "mode": "plan" } });
+    call(&s.api, "wb_project_defaults_set", defaults).await;
+
+    let args = json!({
+        "intent": { "project": id, "text": "hi", "worktree": true },
+        "person": { "picks": { "mode": "acceptEdits", "models": { "claude": { "model": "opus" } } } },
+    });
+    let start = call(&s.api, "wb_start_resolve", args).await["start"].take();
+    assert_eq!(
+        start["where"],
+        json!({ "value": { "kind": "local" }, "from": "default" })
+    );
+    assert_eq!(start["mode"], json!({ "value": "plan", "from": "project" }));
+    assert_eq!(start["model"], json!({ "value": "opus", "from": "person" }));
+    assert_eq!(start["worktree"], json!({ "value": true, "from": "asked" }));
+    assert_eq!(start["base"]["value"], "main");
+
+    // This machine has no Codex.
+    let args = json!({ "intent": { "project": id, "text": "hi", "agent": "codex" } });
+    let refused = call(&s.api, "wb_start_resolve", args).await["refused"].take();
+    assert_eq!(refused["code"], "start_refused");
+    assert_eq!(refused["param"], "agent");
+    assert!(s.api.workbench().threads().expect("sessions").is_empty());
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A session with no project works in a folder that the engine makes, and no app sees that folder as a project. A
+/// person's own repository with the folder's name is left alone.
+#[tokio::test]
+async fn a_session_starts_with_no_project() {
+    use nexus_protocol::args::WatchSessionsArgs;
+    use nexus_protocol::start::{CreateSessionArgs, StartIntent};
+    use nexus_workbench::start_resolver::NotStarted;
+
+    let s = setup("start-no-project");
+    let intent = |asks: Value| {
+        let mut intent = json!({ "text": "Plan the trip" });
+        for (name, ask) in asks.as_object().expect("fields") {
+            intent[name] = ask.clone();
+        }
+        intent
+    };
+    let resolve = async |asks: Value| {
+        let intent: StartIntent = serde_json::from_value(intent(asks)).expect("an intent");
+        s.api.resolve_session_start(&intent).await
+    };
+    let shown = resolve(json!({})).await.expect("resolved");
+    assert_eq!((shown.start.worktree.value, shown.choices.base.len()), (false, 0));
+    assert!(!s.root.join("home/nexus").exists(), "a preview makes nothing");
+    let refused = resolve(json!({ "worktree": true })).await.expect_err("no repository");
+    let NotStarted::Refused(refused) = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(refused.param.as_deref(), Some("worktree"));
+
+    let create = async |key: &str| {
+        let args = intent(json!({ "idempotencyKey": key }));
+        let args: CreateSessionArgs = serde_json::from_value(args).expect("arguments");
+        s.api.create_session(args).await.expect("started").session
+    };
+    let first = create("k-1").await;
+    assert!(s.root.join("home/nexus").is_dir());
+    let place = serde_json::from_value(json!({ "kind": "local" })).expect("a place");
+    let project_of = |session: &str| {
+        let row = s
+            .api
+            .workbench()
+            .session_now(session, &place)
+            .expect("read")
+            .expect("a session")
+            .row;
+        row.project
+    };
+    assert_eq!(project_of(&first), None);
+    let rows = s
+        .api
+        .workbench()
+        .every_session_row(&WatchSessionsArgs::default(), &place, Vec::new())
+        .expect("rows");
+    assert_eq!(rows.iter().map(|row| &row.project).collect::<Vec<_>>(), [&None]);
+    assert!(s.api.workbench().listed_projects().expect("projects").is_empty());
+
+    // The person's own repository is there now.
+    let config = s.root.join("home/nexus/.git/config");
+    std::fs::create_dir_all(config.parent().expect("a folder")).expect("a folder");
+    std::fs::write(config.with_file_name("HEAD"), "ref: refs/heads/main\n").expect("a file");
+    std::fs::write(config, "[remote \"origin\"]\n\turl = git@github.com:acme/nexus.git\n").expect("a file");
+    let listed = s.api.workbench().listed_projects().expect("projects");
+    assert_eq!(listed[0].repositories, ["github.com/acme/nexus"]);
+    let second = create("k-2").await;
+    assert_eq!(project_of(&second), None);
+    assert!(s.root.join("home/nexus-sessions").is_dir());
+    assert_eq!(project_of(&first).as_ref(), Some(&listed[0].id));
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// The protocol's `createSession` starts what `resolveSessionStart` shows, with a file sent before the session existed.
+#[tokio::test]
+async fn a_session_starts_as_its_preview_says_and_once_for_its_key() {
+    use nexus_protocol::args::UploadAttachmentArgs;
+    use nexus_protocol::start::{CreateSessionArgs, StartIntent};
+    use nexus_workbench::start_resolver::NotStarted;
+
+    let s = setup("start-create");
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let upload: UploadAttachmentArgs = serde_json::from_value(json!({
+        "upload": "u-1", "name": "notes.txt", "mediaType": "text/plain", "data": "bm90ZXM=", "done": true,
+        "idempotencyKey": "u-1-1",
+    }))
+    .expect("an upload");
+    let notes = s.api.upload_attachment(upload).await.expect("sent").expect("its id");
+    let intent = json!({ "project": project["id"], "text": "Read it", "mode": "plan", "attachments": [notes] });
+    let shown: StartIntent = serde_json::from_value(intent.clone()).expect("an intent");
+    let preview = s.api.resolve_session_start(&shown).await.expect("resolved");
+    let (shown, account) = (preview.start, preview.account.expect("an account"));
+
+    // The person saw the start of one organization, and another one is signed in when they send.
+    s.api.workbench().set_scope("gw|other");
+    let mut args = intent.clone();
+    args["account"] = account.clone().into();
+    args["idempotencyKey"] = "k-0".into();
+    let args: CreateSessionArgs = serde_json::from_value(args).expect("arguments");
+    let refused = s.api.create_session(args).await.expect_err("another account");
+    let NotStarted::Refused(refused) = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(refused.param.as_deref(), Some("account"));
+    s.api.workbench().set_scope("gw|org");
+    assert!(s.api.workbench().threads().expect("sessions").is_empty());
+
+    let create = async || {
+        let mut args = intent.clone();
+        args["account"] = account.clone().into();
+        args["idempotencyKey"] = "k-1".into();
+        let args: CreateSessionArgs = serde_json::from_value(args).expect("arguments");
+        s.api.create_session(args).await.expect("started")
+    };
+    let started = create().await;
+    assert_eq!(started.start, shown);
+    let events = wait_for(&s.api, &started.session, |events| {
+        events.iter().any(|event| event["event"]["kind"] == "user")
+    })
+    .await;
+    let user = events
+        .iter()
+        .find(|event| event["event"]["kind"] == "user")
+        .expect("the message");
+    let text = user["event"]["text"].as_str().expect("a text");
+    assert!(text.starts_with("Read it") && text.contains("notes.txt"), "{text}");
+    let again = create().await;
+    assert_eq!((again.session, again.turn), (started.session, started.turn));
+    assert_eq!(s.api.workbench().threads().expect("sessions").len(), 1);
     s.api.workbench().shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -1973,5 +3150,184 @@ async fn a_voice_calls_card_is_kept_in_the_sessions_log() {
         .collect();
     assert_eq!(calls, [&card], "one card, as written");
     api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A read by an id this host does not have answered an empty session, so the app showed "Nothing in this session
+/// yet" for a session it had asked for by the wrong id. It says the session is not here.
+#[tokio::test]
+async fn a_read_of_a_session_this_host_does_not_have_says_so() {
+    let s = setup("unknown-read");
+    for (name, args) in [
+        ("wb_thread_page", json!({ "threadId": "cs_1", "limit": 10 })),
+        ("wb_thread_events", json!({ "threadId": "cs_1", "afterSeq": 0 })),
+    ] {
+        let error = s.api.call(name, args).await.expect_err(name).to_string();
+        assert!(error.contains("No such session: cs_1."), "{name}: {error}");
+    }
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A host that stopped before its clones' history arrived fetches it at the next start: of the primary in a project
+/// folder, and of the other repository. The project is the folder, so neither is a project of its own.
+#[tokio::test]
+async fn a_restarted_machine_fetches_the_history_of_each_repository_of_its_project() {
+    let s = setup("history-again");
+    let git = |folder: &Path, args: &[&str]| {
+        let out = nexus_workbench::process::command("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .current_dir(folder)
+            .output()
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let origin = s.root.join("origin");
+    std::fs::create_dir_all(&origin).unwrap_or_else(|e| panic!("{e}"));
+    git(&origin, &["init", "-q", "-b", "main"]);
+    for message in ["first", "second"] {
+        git(&origin, &["commit", "-q", "--allow-empty", "-m", message]);
+    }
+    let folder = s.machine.home.join("Acme");
+    std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{e}"));
+    let url = format!("file://{}", origin.display());
+    let clones = ["web", "api"].map(|name| {
+        git(&folder, &["clone", "-q", "--depth=1", &url, name]);
+        folder.join(name)
+    });
+    let shallow = |clone: &Path| git(clone, &["rev-parse", "--is-shallow-repository"]) == "true";
+    assert!(clones.iter().all(|clone| shallow(clone)));
+
+    let project = call(&s.api, "wb_project_add", json!({ "path": folder })).await;
+    let file = s.root.join("host/setup.json");
+    std::fs::create_dir_all(s.root.join("host")).unwrap_or_else(|e| panic!("{e}"));
+    let saved = json!({ "repo": "acme/web", "state": "ready", "path": clones[0], "siblings": [clones[1]],
+        "projectId": project["id"], "cloned": true });
+    std::fs::write(&file, saved.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    s.api.set_cloud_project_folder(Some("Acme".into()));
+    let token = Arc::new(Withdrawn(Default::default()));
+    s.api.begin_cloud_setup("acme/web".into(), Vec::new(), file, token);
+
+    for _ in 0..200 {
+        if !clones.iter().any(|clone| shallow(clone)) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let left: Vec<_> = clones.iter().filter(|clone| shallow(clone)).collect();
+    assert!(left.is_empty(), "their history did not arrive: {left:?}");
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A git that reads every GitHub repository from `github`.
+#[cfg(unix)]
+fn stand_in_git(github: &Path) -> String {
+    let bin = github.join("bin");
+    std::fs::create_dir_all(&bin).unwrap_or_else(|e| panic!("{e}"));
+    let real = std::env::var_os("PATH")
+        .and_then(|path| {
+            std::env::split_paths(&path)
+                .map(|dir| dir.join("git"))
+                .find(|git| git.is_file())
+        })
+        .unwrap_or_else(|| panic!("no git"));
+    let script = format!(
+        "#!/bin/sh\nexec '{}' -c 'url.file://{}/.insteadOf=https://github.com/' \"$@\"\n",
+        real.display(),
+        github.display()
+    );
+    // Written by another process, so no handle of this one is open when it runs.
+    let written = nexus_workbench::process::command("sh")
+        .args(["-c", "printf '%s' \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh", &script])
+        .arg(bin.join("git"))
+        .status()
+        .is_ok_and(|status| status.success());
+    assert!(written);
+    format!("{}:/usr/bin:/bin", bin.display())
+}
+
+/// A machine that fetches its project's other repositories later fetches the one that a new session's first message
+/// names with "@", without a call from the agent, and tells the agent so. One that is not named stays away.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_new_sessions_first_message_fetches_the_repository_it_names() {
+    let s = setup("named-repository");
+    let github = s.root.join("github");
+    let origin = github.join("acme/api.git");
+    let git = |args: &[&str]| {
+        let done = nexus_workbench::process::command("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .arg(&origin)
+            .status()
+            .is_ok_and(|status| status.success());
+        assert!(done, "git {args:?}");
+    };
+    std::fs::create_dir_all(&origin).unwrap_or_else(|e| panic!("{e}"));
+    git(&["init", "-q", "--bare", "-b", "main"]);
+    let seed = s.root.join("seed");
+    let in_seed = |args: &[&str]| {
+        let done = nexus_workbench::process::command("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .current_dir(&seed)
+            .status()
+            .is_ok_and(|status| status.success());
+        assert!(done, "git {args:?}");
+    };
+    std::fs::create_dir_all(&seed).unwrap_or_else(|e| panic!("{e}"));
+    in_seed(&["init", "-q", "-b", "main"]);
+    in_seed(&["commit", "-q", "--allow-empty", "-m", "first"]);
+    in_seed(&["push", "-q", origin.to_str().unwrap_or_default(), "main"]);
+    *s.machine.path.lock().unwrap_or_else(|p| p.into_inner()) = Some(stand_in_git(&github));
+
+    let folder = s.machine.home.join("Acme");
+    std::fs::create_dir_all(folder.join("web/.git")).unwrap_or_else(|e| panic!("{e}"));
+    let project = call(&s.api, "wb_project_add", json!({ "path": folder })).await;
+    let file = s.root.join("host/setup.json");
+    std::fs::create_dir_all(s.root.join("host")).unwrap_or_else(|e| panic!("{e}"));
+    let saved = json!({ "repo": "acme/web", "state": "ready", "path": folder, "projectId": project["id"],
+        "cloned": true });
+    std::fs::write(&file, saved.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    let token = Arc::new(Withdrawn(Default::default()));
+    let siblings = ["api", "docs"]
+        .map(|name| nexus_workbench::cloud_setup::Sibling {
+            repo: format!("acme/{name}"),
+            token: token.clone(),
+            checkout: nexus_workbench::cloud_setup::Checkout {
+                folder: Some(name.into()),
+                branch: None,
+            },
+        })
+        .into();
+    s.api.set_cloud_project_folder(Some("Acme".into()));
+    s.api.set_cloud_setup_fetch_later(true);
+    s.api.begin_cloud_setup("acme/web".into(), siblings, file, token);
+
+    let thread = create_on(&s, &project, "Fix the route in @api/src", false).await;
+    let id = thread["id"].as_str().unwrap_or_default().to_string();
+    wait_for(&s.api, &id, |events| turn_ends(events).len() == 1).await;
+    for _ in 0..200 {
+        if folder.join("api/.git").is_dir() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(folder.join("api/.git").is_dir(), "the named repository did not arrive");
+    assert!(!folder.join("docs").exists(), "one that is not named stays away");
+    let prompts: String = std::fs::read_dir(&s.host.memory)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".prompts"))
+        .map(|entry| std::fs::read_to_string(entry.path()).unwrap_or_default())
+        .collect();
+    assert!(
+        prompts.contains("Nexus fetches `api/` now"),
+        "the agent is told: {prompts}"
+    );
+    s.api.workbench().shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

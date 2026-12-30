@@ -6,6 +6,8 @@
 //! page read the raw JSON: a field that is missing or has the wrong type reads as absent ([`read`]). The full
 //! `GET /v1/billing` answer and its receipts keep their shapes with the app, which reads them into what the page shows.
 
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, Deserializer};
 use serde_json::Value;
@@ -43,7 +45,8 @@ pub const TRIAL_CHOICE: &str = "/v1/billing/trial/choice";
 pub const ADDITIONAL_PAYMENT_METHOD: &str = "/v1/billing/payment-method/additional";
 /// `POST`: the additional payment method becomes the primary, and the primary the additional. Owners.
 pub const PROMOTE_ADDITIONAL: &str = "/v1/billing/payment-method/additional/promote";
-/// `GET`: the organization's seats: the limit, how many are given out, and each member with their seat ([`Seats`]).
+/// `GET`: the organization's seats: the limit, how many are given out, the pending invitations, the most the owner can
+/// buy, and each member with their seat ([`Seats`]).
 /// Any member reads it.
 pub const ORG_SEATS: &str = "/v1/orgs/seats";
 
@@ -62,6 +65,47 @@ pub fn org_seat(user_id: &str) -> String {
 /// Read an answer into its shape. An answer that is not an object reads as the empty shape.
 pub fn read<T: DeserializeOwned + Default>(answer: &Value) -> T {
     crate::lenient::read(answer)
+}
+
+/// `GET`, with no sign-in: the price list Gateway sells, and the names of the plans it renamed ([`legacy_names`]).
+pub const PLANS_CATALOG: &str = "/v1/plans/catalog";
+
+/// [`PLANS_CATALOG`]'s `legacy_names`: an earlier plan key's name under the price list Gateway sells now, such as
+/// `plus` read as "Lite". Gateway sends none until it sells a new list, so names change only when Gateway switches.
+/// An answer this cannot read, or none, renames nothing.
+pub fn legacy_names(answer: &Value) -> BTreeMap<String, String> {
+    answer["legacy_names"]
+        .as_object()
+        .map(|names| {
+            names
+                .iter()
+                .filter_map(|(key, name)| {
+                    Some((key.clone(), name.as_str().filter(|name| !name.is_empty())?.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A plan key as people read it: its name in `legacy_names` ([`legacy_names`]), else the key's words without the
+/// price list's `v4` (`teams_pro` is "Teams Pro", `v4_teams_max` "Teams Max").
+pub fn plan_name(plan: &str, legacy_names: &BTreeMap<String, String>) -> String {
+    if let Some(name) = legacy_names.get(plan) {
+        return name.clone();
+    }
+    let name = plan
+        .split('_')
+        .filter(|word| !word.is_empty() && *word != "v4")
+        .map(|word| {
+            let mut chars = word.chars();
+            chars
+                .next()
+                .map(|first| first.to_uppercase().chain(chars).collect::<String>())
+                .unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    if name.is_empty() { plan.to_string() } else { name }
 }
 
 /// A Stripe page to open in the browser: [`PAYMENT_METHOD`], [`PORTAL`] or a [`receipt`].
@@ -180,6 +224,16 @@ pub struct Seats {
     pub assigned: u32,
     #[serde(default, deserialize_with = "lenient")]
     pub free: Option<u32>,
+    /// Live invitations and pending team memberships: each holds a seat until it is accepted or expires.
+    #[serde(default, deserialize_with = "lenient")]
+    pub pending: Option<u32>,
+    /// The most seats the owner can buy now (the members and the pending invitations); `None` when they cannot buy,
+    /// or from a Gateway that does not send it.
+    #[serde(default, deserialize_with = "lenient")]
+    pub max: Option<u32>,
+    /// The seats come from a Stripe plan that is not ending, and no contract sets them. `None` from an older Gateway.
+    #[serde(default, rename = "canBuy", deserialize_with = "lenient")]
+    pub can_buy: Option<bool>,
     #[serde(default, deserialize_with = "objects")]
     pub members: Vec<SeatMember>,
 }
@@ -201,7 +255,7 @@ pub struct SeatMember {
 // ------------------------------------------------------------------ Billing-only reads
 
 /// Money as Gateway sends it: a decimal string, or a number from an older Gateway. Anything else reads as absent.
-fn money<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+pub(crate) fn money<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
     Ok(match Value::deserialize(deserializer)? {
         Value::String(text) => Some(text),
         Value::Number(number) => Some(number.to_string()),

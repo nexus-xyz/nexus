@@ -1,0 +1,17 @@
+{
+  "name": "hello",
+  "about": "The server answers a version 2 hello with its own: its kind, its connection id, its limits and its clock. Then a call works.",
+  "covers": ["hello"],
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}, "features": ["window"]}}},
+    {"expect": {"hello": {
+      "protocol": 2,
+      "server": {"kind": "$string", "version": "$string", "connection": "$string"},
+      "features": "$any",
+      "limits": {"frameBytes": "$number", "pingIntervalMs": "$number", "quietTimeoutMs": "$number", "reconnectBaseMs": "$number", "reconnectMaxMs": "$number", "callsPerMinute": "$number", "subscriptions": "$number"},
+      "now": "$time"
+    }}},
+    {"send": {"id": 1, "call": "ping"}},
+    {"expect": {"id": 1, "ok": {"now": "$time"}}}
+  ]
+}

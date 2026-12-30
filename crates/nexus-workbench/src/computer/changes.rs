@@ -15,23 +15,17 @@ impl Api {
     ) -> Result<Outcome> {
         let local = self.owned_session_target(backend, thread_id)?;
         let workbench = self.workbench();
-        let guard = crate::CreationGuard {
-            identity: backend.identity().clone(),
-            expires_at: request.expires_at,
-            generation: request.generation,
-            sender: request.sender.clone(),
-            selection: None,
-        };
+        let guard = crate::CreationGuard::of_request(backend.identity(), request, None);
         workbench.check_creation_admission(Some(&guard)).await?;
         workbench.checkpoint_written(&local.local).await;
         let record = workbench.record(&local.local)?;
-        if record.scope != backend.identity().scope {
+        if record.scope.scope() != backend.identity().scope {
             return Err("Account changed.".into());
         }
         let dir = workbench.workdir(&record).ok_or("This session’s folder is gone.")?;
         let base = record.summary.worktree.map(|worktree| worktree.base);
         let local_id = local.local.clone();
-        let (files, patch, truncated) = tokio::task::spawn_blocking(move || {
+        let (files, patch, truncated) = nexus_task::spawn_blocking(move || {
             let refs = git::refs(&dir, &changes_source::checkpoint_prefix(&local_id))?;
             if refs.is_empty() {
                 return Ok::<_, String>((Vec::new(), String::new(), false));

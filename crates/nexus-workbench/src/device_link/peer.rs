@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nexus_link::channel::Accepted;
-use nexus_link::message::{Bye, CommandState, Message};
+use nexus_link::message::{Bye, CommandState, Message, TURN_ON};
 use nexus_link::session::{App, Outbox};
 use tokio::task::AbortHandle;
 
@@ -39,12 +39,25 @@ impl Host {
             return accepted.link.close(Bye::SignedOut).await;
         };
         if !state.enabled {
-            let reason = if state.switch {
+            let reason = if state.switch || !state.allows {
                 Bye::Policy
             } else {
                 Bye::RemoteControlOff
             };
+            // The ask path (LINK.md 10.10): a phone of the person's that asks to turn Remote control on is answered with
+            // a `bye` alone. Nothing it sends is read, and it hears no `hello`.
+            if reason == Bye::RemoteControlOff && state.asks && accepted.auth.ask.as_deref() == Some(TURN_ON) {
+                let asked = self
+                    .computer
+                    .workbench()
+                    .turn_on_asked(state.backend.as_ref(), &accepted.device);
+                return accepted.link.close_asked(asked).await;
+            }
             return accepted.link.close(reason).await;
+        }
+        let client = accepted.auth.client.clone();
+        if let Some(refused) = self.admits(&state, &accepted.device, client.as_deref()).await {
+            return accepted.link.close(refused).await;
         }
         let hello = self.hello(&state);
         let Some(App {
@@ -89,9 +102,13 @@ impl Host {
                     if looks.is_multiple_of(RECHECK_LOOKS) {
                         seen(&wb);
                         if self.phone_key(&device, None).await.is_none() {
-                            // Revoked, no longer granted, or the directory could not be read for too long: the link
-                            // ends.
+                            // Revoked, or the directory could not be read for too long: the link ends.
                             outbox.close(Bye::Revoked);
+                            break;
+                        }
+                        // Removed here, a lapsed browser grant, or browsers turned off for the organization.
+                        if let Some(refused) = self.admits(&state, &device, client.as_deref()).await {
+                            outbox.close(refused);
                             break;
                         }
                     }
@@ -136,7 +153,7 @@ impl Host {
         match message {
             Message::Request { id, request } => {
                 let (host, outbox, device) = (self.clone(), outbox.clone(), device.to_string());
-                tokio::spawn(async move {
+                nexus_task::spawn(async move {
                     let reply = host.computer.request(&device, request).await;
                     outbox.send(Message::Reply { id, reply }).await;
                 });
@@ -166,7 +183,7 @@ impl Host {
                     let session = session.clone();
                     async move { session.send(message).await }
                 });
-                tokio::spawn(async move {
+                nexus_task::spawn(async move {
                     let id = command.id.clone();
                     let send = move |state: &str, reason: Option<&str>| {
                         let _ = states.send(Message::CommandState(CommandState {
@@ -192,7 +209,7 @@ impl Host {
                     }
                     return;
                 };
-                let task = tokio::spawn(super::watch::watch(
+                let task = nexus_task::spawn(super::watch::watch(
                     wb.clone(),
                     state.backend.clone(),
                     device.to_string(),

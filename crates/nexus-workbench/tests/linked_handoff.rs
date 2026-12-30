@@ -3,11 +3,11 @@
 //! worktree, place, children and name, starts empty with the handoff from the old session, and a chain of handoffs
 //! stops at the start limit and at a halt.
 
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 
-use nexus_workbench::event::{HandoffFrom, Sender, SessionAgent, TurnStatus, Via};
+use nexus_workbench::event::{Effort, HandoffFrom, Sender, SessionAgent, TurnStatus, Via};
 use nexus_workbench::{HandOff, Limits, NewThread, NewWorktree, OrchCode, ThreadPatch};
 use support::*;
 
@@ -28,6 +28,7 @@ async fn a_claude_session_hands_off_to_codex_which_takes_its_worktree_place_and_
         &s,
         NewThread {
             name: Some("fixer".into()),
+            effort: Some(Effort::Medium),
             via: Via::Subscription,
             worktree: Some(NewWorktree::default()),
             ..new_root(&s.project, "Fix the login loop")
@@ -39,11 +40,15 @@ async fn a_claude_session_hands_off_to_codex_which_takes_its_worktree_place_and_
         .workbench
         .hand_off(
             &old.id,
-            hand_off(SessionAgent::Codex, "Continue the login fix: the test still fails."),
+            HandOff {
+                effort: Some(Effort::High),
+                ..hand_off(SessionAgent::Codex, "Continue the login fix: the test still fails.")
+            },
         )
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!((next.agent, next.via), (SessionAgent::Codex, Via::Subscription));
+    assert_eq!(next.effort, Some(Effort::High));
     assert_eq!(next.account, None, "never the old session's Claude account");
     assert_eq!(next.title, old.title);
     assert_eq!(next.name.as_deref(), Some("fixer"), "the name moves with the work");
@@ -104,6 +109,46 @@ async fn codex_hands_back_to_claude() {
     let events = wait_for(&s.workbench, &next.id, |e| turn_ends(e).len() == 1).await;
     assert_eq!(turn_ends(&events), [TurnStatus::Completed]);
     assert!(thread(&s.workbench, &old.id).archived);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A session in its project's folder hands its pull requests, and the ones it created, to its successor, which then
+/// owns them. A worktree session's go with the worktree. The archived folder session keeps its copy as history.
+#[tokio::test]
+async fn a_handoff_moves_the_pull_requests_and_their_ownership_to_the_successor() {
+    const CREATED: &str = "https://github.com/acme/app/pull/1";
+    const ATTACHED: &str = "https://github.com/acme/app/pull/2";
+    let s = setup("handoff-pulls", Limits::default());
+    let folder = root(&s, new_root(&s.project, "Ship the fix")).await;
+    let worktree = root(
+        &s,
+        NewThread {
+            worktree: Some(NewWorktree::default()),
+            ..new_root(&s.project, "Ship the other fix")
+        },
+    )
+    .await;
+    for old in [&folder, &worktree] {
+        s.workbench
+            .link_created_pull_request(&old.id, CREATED)
+            .unwrap_or_else(|e| panic!("{e}"));
+        s.workbench
+            .attach_pull_requests(&old.id, &[ATTACHED.to_string()])
+            .unwrap_or_else(|e| panic!("{e}"));
+        let next = s
+            .workbench
+            .hand_off(&old.id, hand_off(SessionAgent::Claude, "Go on with the fix."))
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        let next = thread(&s.workbench, &next.id);
+        assert_eq!(next.pulls(), [CREATED, ATTACHED], "{}", old.title);
+        assert_eq!(next.created_pulls(), [CREATED], "{}", old.title);
+    }
+    let archived = thread(&s.workbench, &folder.id);
+    assert!(archived.archived);
+    assert_eq!(archived.pulls(), [CREATED, ATTACHED], "the old row keeps its history");
+    assert_eq!(archived.created_pulls(), [CREATED]);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

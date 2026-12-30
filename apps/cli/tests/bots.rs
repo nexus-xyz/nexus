@@ -94,6 +94,14 @@ fn route(gateway: Gateway, method: &str, path: &str, query: Option<&str>, body: 
     }
     match (method, path) {
         ("GET", "/v1/bots") => answer(200, json!({ "bots": [bot(NEXUS, false), bot(ID, true)] })),
+        // A plan pays for no Codex bot in the cloud: such a bot needs a payer the person named.
+        ("POST", "/v1/bots") if sent["agent"] == "codex" && matches!(sent["pays"].as_str(), None | Some("plan")) => {
+            answer(
+                422,
+                json!({ "error": { "message": "Your plan can't pay for a codex bot in the cloud",
+                                   "code": "plan_agent_unsupported" } }),
+            )
+        }
         ("POST", "/v1/bots") => {
             let mut created = bot(ID, false);
             created["name"] = sent["name"].clone();
@@ -469,6 +477,49 @@ fn create_asks_first_and_sends_nothing_until_confirmed() {
         let refused = run(argv);
         assert_eq!(refused.code, 2, "{argv:?}");
         assert!(refused.seen.is_empty(), "{argv:?}");
+    }
+}
+
+#[test]
+fn a_bot_the_plan_cannot_pay_for_is_made_once_the_person_names_the_payer() {
+    const CODEX: [&str; 8] = ["bots", "create", "--name", "x", "--job", "y", "--agent", "codex"];
+    let refused = run(&[&CODEX[..], &["--yes"]].concat());
+    assert_eq!(refused.code, 1);
+    assert!(refused.err.contains("Your plan can't pay"), "{}", refused.err);
+    assert!(refused.err.contains("--pays credits"), "{}", refused.err);
+    assert!(refused.err.contains("--pays api_key"), "{}", refused.err);
+    assert_eq!(refused.seen.len(), 1, "it never picks a payer and tries again");
+
+    for (payer, words) in [
+        ("credits", "on Nexus credits"),
+        ("api_key", "on your organization's API key"),
+    ] {
+        let asked = run(&[&CODEX[..], &["--pays", payer]].concat());
+        assert_eq!(asked.code, 2);
+        assert!(asked.err.contains(words), "{}", asked.err);
+        assert!(asked.seen.is_empty());
+
+        let created = run(&[&CODEX[..], &["--pays", payer, "--yes"]].concat());
+        assert_eq!(created.code, 0, "{}", created.err);
+        assert_eq!(created.seen[0].body["pays"], payer);
+
+        let edited = run(&["bots", "edit", ID, "--pays", payer]);
+        assert_eq!(edited.code, 0, "{}", edited.err);
+        assert_eq!(edited.seen[0].body, json!({ "pays": payer }));
+    }
+
+    for argv in [
+        &["bots", "edit", ID, "--pays", "nexus"][..],
+        &[&CODEX[..], &["--pays", "card", "--yes"]].concat(),
+    ] {
+        let unknown = run(argv);
+        assert_eq!(unknown.code, 2, "{argv:?}");
+        assert!(
+            unknown.err.contains("--pays is one of plan, credits, api_key"),
+            "{}",
+            unknown.err
+        );
+        assert!(unknown.seen.is_empty(), "{argv:?}");
     }
 }
 

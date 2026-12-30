@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Result, Workbench};
 
+#[cfg(test)]
+pub(crate) mod test_backend;
+
 pub const INTERVAL: Duration = Duration::from_millis(250);
 /// The phone control loop's poll of this computer's inbox; a live command wakes it sooner.
 const CONTROL_INTERVAL: Duration = Duration::from_secs(2);
@@ -29,6 +32,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// A thread that keeps failing waits at most this long between attempts. 32 s let ten stuck threads poll the Gateway
 /// every few seconds for days.
 const MAX_RETRY: Duration = Duration::from_secs(300);
+/// The wait of a thread that Gateway no longer has ([`FailureKind::GoneOnServer`]). New events do not shorten it.
+const GONE_RETRY: Duration = Duration::from_secs(60 * 60);
 /// While this device waits for its person to confirm its approver, the whole pass waits this long between tries:
 /// every thread fails the same way, so one directory read stands for all of them.
 const APPROVER_WAIT: Duration = Duration::from_secs(60);
@@ -45,18 +50,26 @@ pub(crate) const UPLOAD_GAP: Duration = Duration::from_secs(10);
 const KEY_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 pub(crate) const MAX_IDLE_THREADS: usize = 2;
 
+mod approval;
+pub use approval::ApprovalKeys;
 pub mod approver;
 pub(crate) mod archive;
 mod contract;
 pub use contract::*;
 pub mod control;
+pub mod control_ask;
 pub mod control_loop;
 pub mod control_records;
+pub mod device_setup;
 mod explain;
+mod forwarding;
+pub(crate) use forwarding::Forwarding;
+pub use forwarding::forwarding_by_env;
 mod gateway;
 mod keystore;
 pub mod org_key;
 pub mod slot;
+pub(crate) mod too_large;
 mod trust;
 pub use explain::explain;
 pub use gateway::GatewayBackend;
@@ -73,6 +86,7 @@ pub enum FailureKind {
     InvalidEpoch,
     TooLarge,
     InvalidMetadata,
+    AcpAgentUnsupported,
     /// Gateway refused events sealed with an older key ([`KEY_ROTATED`]); the next pass seals them again.
     KeyRotated,
     /// The person's synced threads are full ([`STORE_FULL`]).
@@ -82,6 +96,9 @@ pub enum FailureKind {
     ApproverUnconfirmed,
     /// Gateway no longer has the thread ([`THREAD_GONE`]): its lease is not published again.
     ThreadGone,
+    /// Events of this thread were stored in Gateway, and it answers 404 `thread_not_found` for it now. Nothing is
+    /// deleted or uploaded again: the newer events stay on this computer.
+    GoneOnServer,
 }
 
 #[derive(Debug, Default)]
@@ -94,6 +111,8 @@ pub struct Report {
 #[derive(Default)]
 pub(crate) struct Coordinator {
     retry: HashMap<String, (u32, Instant)>,
+    /// Bindings the current Gateway refuses. A fresh launch can try again after an upgrade.
+    unsupported_agents: HashSet<String>,
     next_keys: Option<Instant>,
     /// Set when a pass met [`FailureKind::ApproverUnconfirmed`]: no pass runs before it, and any success clears it.
     approver_wait: Option<Instant>,
@@ -104,6 +123,10 @@ pub(crate) struct Coordinator {
     /// The synced side chats this process made private in Gateway. One uploaded before side chats turned private
     /// first turns private once here (`sync_archives_once`).
     made_private: HashSet<String>,
+    /// The synced ids Gateway has listed, until it has answered about one that left its list (`archive`).
+    listed: HashSet<String>,
+    /// When Gateway last answered that it has no thread of an unlisted session (`archive`).
+    missing: HashMap<String, Instant>,
     /// When each thread last uploaded events, for [`UPLOAD_GAP`].
     uploaded: HashMap<String, Instant>,
 }
@@ -158,6 +181,7 @@ async fn remote<T>(call: BoxFuture<'_, Result<T>>) -> SyncResult<T> {
         .await
         .map_err(|_| FailureKind::Unavailable)?
         .map_err(|error| match error.as_str() {
+            ACP_AGENT_UNSUPPORTED => FailureKind::AcpAgentUnsupported,
             KEY_ROTATED => FailureKind::KeyRotated,
             STORE_FULL => FailureKind::StoreFull,
             THREAD_GONE => FailureKind::ThreadGone,
@@ -181,6 +205,18 @@ impl Workbench {
         let backend = self.inner.host.session_sync()?;
         (self.persistent() && backend.identity().scope == scope && self.sync_current(backend.as_ref()))
             .then(|| backend.identity().clone())
+    }
+
+    /// Whether session `id` syncs for the account session sync is signed in to. None when sync says nothing about it:
+    /// the session is not bound to an account, or sync is off or signed out here.
+    pub(crate) fn synced_for_me(&self, id: &str) -> Result<Option<bool>> {
+        // Its own statement: `session_sync_identity` takes the store again, and std's Mutex does not re-enter.
+        let Some(target) = self.store().sync_target(id)? else {
+            return Ok(None);
+        };
+        Ok(self
+            .session_sync_identity(&target.identity.scope)
+            .map(|me| me == target.identity))
     }
 
     pub(crate) fn inherited_sync_identity(&self, source: &crate::store::ThreadRecord) -> Option<Identity> {
@@ -245,6 +281,23 @@ impl Workbench {
         Ok(policy)
     }
 
+    /// The content policy of one thread's uploads. In an organization that is not end-to-end, the session server holds
+    /// the person's sessions: only a team session keeps sealed content, and any other thread uploads usage only
+    /// ([`ContentPolicy::NeverLeaves`]), which Gateway still counts against budgets. An organization not known to be
+    /// one or the other keeps its policy, as an end-to-end organization does.
+    async fn sealed_policy(&self, backend: &dyn Backend, target: &Target) -> SyncResult<ContentPolicy> {
+        let policy = self.sync_policy(backend).await?;
+        if policy == ContentPolicy::NeverLeaves || self.end_to_end_org(backend.identity()) != Some(false) {
+            return Ok(policy);
+        }
+        // A side chat is only its opener's, so never a team session.
+        let side_chat = local(self.record(&target.local))?.summary.side_chat;
+        if !side_chat && remote(backend.team_session(&target.sync_id)).await? {
+            return Ok(policy);
+        }
+        Ok(ContentPolicy::NeverLeaves)
+    }
+
     /// Whether session sync waits for the person to confirm this device's approver, so the host can say
     /// why nothing syncs. It stays true until a thread uploads again.
     pub async fn session_sync_waits_for_approver(&self) -> bool {
@@ -270,6 +323,8 @@ impl Workbench {
         if !self.sync_current(backend.as_ref()) {
             return report;
         }
+        // Before the targets are read: a session given back to sealed sync may bind again under a new id.
+        let held = self.held_sessions(backend.as_ref());
         let mut coordinator = self.inner.session_sync.lock().await;
         let mut targets = match self.store().sync_targets(backend.identity()) {
             Ok(targets) => targets,
@@ -283,8 +338,14 @@ impl Workbench {
             report.failures.push((String::new(), FailureKind::ApproverUnconfirmed));
             return report;
         }
+        // In an organization that is not end-to-end, no personal thread has a key. A team session reaches a new device
+        // through the team key's handover, so neither the backfill nor the key wave runs.
+        let keys_move = self.end_to_end_org(backend.identity()) != Some(false);
+        if !keys_move {
+            coordinator.backfill.clear();
+        }
         let gained = Some((backend.identity().clone(), backend.holders_gained()));
-        if gained != coordinator.holders_seen {
+        if keys_move && gained != coordinator.holders_seen {
             // A trusted device joined: it gets every synced thread's keys now, not a few idle threads at a time.
             coordinator.holders_seen = gained;
             match self.store().sync_keyed_targets(backend.identity()) {
@@ -307,12 +368,13 @@ impl Workbench {
             if let Ok(Some(target)) = self.store().sync_target(&local)
                 && target.identity == *backend.identity()
                 && target.epoch.is_some()
+                && !held.contains(&target.sync_id)
                 && !targets.iter().any(|queued| queued.sync_id == target.sync_id)
             {
                 targets.push(target);
             }
         }
-        if targets.len() < MAX_THREADS && coordinator.next_keys.is_none_or(|due| due <= now) {
+        if keys_move && targets.len() < MAX_THREADS && coordinator.next_keys.is_none_or(|due| due <= now) {
             // Uploads and deletions keep priority. Idle history advances in a bounded, oldest-attempt-first wave.
             match self.store().sync_idle_targets(backend.identity()) {
                 Ok(idle) => {
@@ -328,6 +390,11 @@ impl Workbench {
             }
             coordinator.next_keys = Some(now + KEY_REFRESH_INTERVAL);
         }
+        // A session the session server holds uploads there; its deletion still removes any sealed copy.
+        targets.retain(|target| {
+            target.deleted
+                || !(coordinator.unsupported_agents.contains(&target.sync_id) || held.contains(&target.sync_id))
+        });
         {
             let active: HashSet<_> = targets.iter().map(|target| target.sync_id.as_str()).collect();
             coordinator.retry.retain(|sync_id, _| active.contains(sync_id.as_str()));
@@ -377,6 +444,12 @@ impl Workbench {
                     report.deleted_threads += usize::from(target.deleted);
                 }
                 Err(kind) => {
+                    if kind == FailureKind::AcpAgentUnsupported && !target.deleted {
+                        coordinator.unsupported_agents.insert(target.sync_id.clone());
+                        coordinator.retry.remove(&target.sync_id);
+                        report.failures.push((target.local, kind));
+                        continue;
+                    }
                     if kind == FailureKind::ApproverUnconfirmed {
                         // The pass-wide wait is the only throttle: no per-thread backoff builds up behind it, so the
                         // first pass after the person confirms syncs every thread.
@@ -386,7 +459,10 @@ impl Workbench {
                         continue;
                     }
                     let failures = coordinator.retry.get(&target.sync_id).map_or(0, |(count, _)| *count);
-                    let delay = INTERVAL.saturating_mul(1 << failures.min(20)).min(MAX_RETRY);
+                    let delay = match kind {
+                        FailureKind::GoneOnServer => GONE_RETRY,
+                        _ => INTERVAL.saturating_mul(1 << failures.min(20)).min(MAX_RETRY),
+                    };
                     coordinator.retry.insert(
                         target.sync_id.clone(),
                         (failures.saturating_add(1), Instant::now() + delay),
@@ -404,8 +480,8 @@ impl Workbench {
         self.run_sync(stop, true).await;
     }
 
-    /// Uploads only. A host that answers phone commands for its own thread only, as a CLI run does, runs
-    /// `run_thread_control` itself: this computer's other threads belong to other runs.
+    /// Uploads only. A host that answers phone commands for its own thread only, as a CLI run does, answers them over
+    /// its device link (`run_thread_link`): this computer's other threads belong to other runs.
     pub async fn run_session_uploads(&self, stop: tokio::sync::watch::Receiver<bool>) {
         self.run_sync(stop, false).await;
     }
@@ -432,31 +508,6 @@ impl Workbench {
             }
         };
         let wakes = Wakes::default();
-        let wake = wakes.commands.clone();
-        let controls = async {
-            if !control {
-                return std::future::pending::<()>().await;
-            }
-            let mut ticks = tokio::time::interval(CONTROL_INTERVAL);
-            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            let mut last = tokio::time::Instant::now();
-            loop {
-                // A command queued for this computer wakes the loop at once. The tick stays the backstop, slower while
-                // the live stream is open.
-                let ticked = tokio::select! {
-                    _ = ticks.tick() => true,
-                    () = wake.notified() => false,
-                };
-                if ticked && self.command_backstop_waits(last) {
-                    continue;
-                }
-                last = tokio::time::Instant::now();
-                // Without the mailbox, the device link's host reads the inbox only at start, on wake and on connect.
-                if self.legacy_mailbox() {
-                    self.control_desktop_commands_once().await;
-                }
-            }
-        };
         // Local children Gateway queued for this computer ([`crate::linked::local_child`]): read on each `session` event of
         // the live stream, and on a poll. The poll waits longer while the stream is open.
         let sessions = wakes.sessions.clone();
@@ -474,24 +525,17 @@ impl Workbench {
                 let live = self.inner.control_streams.load(std::sync::atomic::Ordering::SeqCst) > 0;
                 tokio::select! {
                     () = tokio::time::sleep(pass.wait(live)) => {},
-                    () = sessions.notified(), if pass == crate::linked::local_child::Pass::Offered => {},
+                    () = sessions.notified(), if pass != crate::linked::local_child::Pass::NotOffered => {},
                 }
             }
         };
-        // Leases renew on their own: a phone command can run for minutes (a Send waits for the worktree's setup).
-        let leases = async {
+        // Actions Gateway's relay queued for this computer's sessions ([`crate::action_relay::inbox`]): read only while
+        // Gateway serves the relay (`features.actionRelay`).
+        let action_inbox = async {
             if !control {
                 return std::future::pending::<()>().await;
             }
-            let mut ticks = tokio::time::interval(CONTROL_INTERVAL);
-            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                ticks.tick().await;
-                // The link's `control` messages replace leases.
-                if self.legacy_mailbox() {
-                    self.control_leases_once().await;
-                }
-            }
+            crate::action_relay::inbox::run(self).await
         };
         // One archive on every device: the desktop app only, as it shows the person's sessions (`archive`).
         let archives = async {
@@ -505,24 +549,36 @@ impl Workbench {
                 self.sync_archives_once().await;
             }
         };
+        // Forwarding runs beside the uploads, never inside their pass (`forwarding.rs`).
+        let forwards = async {
+            if !control {
+                return std::future::pending::<()>().await;
+            }
+            let mut ticks = tokio::time::interval(forwarding::TICK);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticks.tick().await;
+                self.forward_keys_once().await;
+            }
+        };
         // Each worker keeps progressing when another's Gateway request is slow. Dropping the futures on
         // shutdown cancels in-flight requests; durable outboxes and command receipts survive the next launch.
         tokio::select! {
             biased;
             _ = stop.changed() => {},
             _ = uploads => {},
-            _ = leases => {},
             _ = archives => {},
-            _ = controls => {},
+            _ = forwards => {},
             _ = local_children => {},
-            () = self.watch_control(wakes.clone()) => {},
+            _ = action_inbox => {},
+            () = self.watch_control(wakes.clone()), if control => {},
         }
     }
 
-    /// Phone control's wake-up: while this computer takes phone commands, follow the person's live command
-    /// states and wake the control loop when one is queued here. The stream is reopened after it ends, with a growing
-    /// wait while it fails; a Gateway without it leaves the loop on its poll. The account or the local opt-in changing
-    /// closes it within [`CONTROL_INTERVAL`].
+    /// The live stream (`GET /v1/computers/stream`): while this computer takes phone commands, follow the person's live
+    /// events and wake the local children's read when a local session has an input here. The stream is reopened after
+    /// it ends, with a growing wait while it fails; a Gateway without it leaves that read on its poll. The account or
+    /// the local opt-in changing closes it within [`CONTROL_INTERVAL`].
     async fn watch_control(&self, wakes: Wakes) {
         let mut failures: u32 = 0;
         loop {
@@ -549,6 +605,8 @@ impl Workbench {
             let live = async {
                 tokio::time::sleep(STREAM_SETTLED).await;
                 let _live = LiveStream::open(&self.inner.control_streams);
+                // A computer Gateway did not list is read every 5 minutes until now.
+                wakes.sessions.notify_one();
                 std::future::pending::<()>().await
             };
             // A stream that ran a while was healthy, even when it ended on the client's own time limit.
@@ -562,16 +620,10 @@ impl Workbench {
         }
     }
 
-    /// Whether a command pass's tick can be skipped: a live command stream is open here, and the last pass ran within
-    /// [`LIVE_BACKSTOP`]. A pass the stream wakes always runs.
-    pub(crate) fn command_backstop_waits(&self, last: tokio::time::Instant) -> bool {
-        self.inner.control_streams.load(std::sync::atomic::Ordering::SeqCst) > 0 && last.elapsed() < LIVE_BACKSTOP
-    }
-
-    /// Whether `backend` is the current account's and this computer takes phone commands, as the control loop checks.
+    /// Whether `backend` is the current account's and this computer takes phone commands: the live stream, which wakes
+    /// the local-children pass, is followed only then.
     fn control_watched(&self, backend: &dyn Backend) -> bool {
-        self.legacy_mailbox()
-            && self.persistent()
+        self.persistent()
             && backend.supports_control()
             && self.sync_current(backend)
             && self
@@ -595,6 +647,10 @@ impl Workbench {
             if current.as_ref().is_none_or(|current| current.sync_id != target.sync_id) {
                 return Ok(0);
             }
+            // The session server took the session while it was queued: its sealed copy is gone for good.
+            if self.sealed_copy_gone(backend.identity(), &target.sync_id) {
+                return Ok(0);
+            }
         }
         local(self.store().sync_touch(target))?;
         if target.deleted {
@@ -605,15 +661,34 @@ impl Workbench {
             local(self.store().sync_forget(target))?;
             return Ok(0);
         }
-        let mut policy = self.sync_policy(backend).await?;
+        let mut policy = self.sealed_policy(backend, target).await?;
         // Resolve an uncertain commit before using a new key. A lost response must not change a retried payload.
         let head = remote(backend.head(&target.sync_id)).await?;
+        if head.is_none()
+            && target.confirmed > 0
+            && matches!(
+                remote(backend.thread_presence(&target.sync_id)).await,
+                Ok(Presence::Missing)
+            )
+        {
+            return Err(FailureKind::GoneOnServer);
+        }
         if !self.sync_current(backend) {
             return Err(FailureKind::IdentityChanged);
         }
         let confirmed = self.store().sync_reconcile(target, head)?;
         let target = local(self.store().sync_target(&target.local))?.ok_or(FailureKind::LocalStore)?;
-        let pending = local(self.store().sync_pending(&target.local))?;
+        let mut pending = local(self.store().sync_pending(&target.local))?;
+        if pending
+            .as_ref()
+            .is_some_and(|batch| batch.policy != policy && policy == ContentPolicy::NeverLeaves)
+            && self.end_to_end_org(backend.identity()) == Some(false)
+        {
+            // Sealed rows staged before the session server took this thread. The head just read says none of them is
+            // stored, and Gateway refuses them now (409 `sealed_sync_off`): stage them again as usage only.
+            local(self.store().sync_unstage(&target))?;
+            pending = None;
+        }
         let batch = match pending {
             Some(batch) => {
                 if batch.policy != policy {
@@ -624,12 +699,13 @@ impl Workbench {
             }
             None => {
                 let (header, agent, rows) = self.store().sync_raw(&target)?;
+                let rows: Vec<RawEvent> = rows.into_iter().map(|row| sealable(&header, row)).collect();
                 if rows.is_empty() {
                     if target.epoch.is_some() && policy != ContentPolicy::NeverLeaves {
                         // Pairing can happen after the final event. Reuse the verified key path without an append.
                         let key = remote(backend.key(&target.sync_id, target.epoch, policy)).await?;
                         validate_epoch(&target, key.epoch())?;
-                        if self.sync_policy(backend).await? != policy {
+                        if self.sealed_policy(backend, &target).await? != policy {
                             return Err(FailureKind::PolicyChanged);
                         }
                         self.store().sync_epoch(&target, key.epoch())?;
@@ -656,7 +732,7 @@ impl Workbench {
             }
         };
         // Policy and identity may change during key preparation or a long offline recovery.
-        policy = self.sync_policy(backend).await?;
+        policy = self.sealed_policy(backend, &target).await?;
         if policy != batch.policy {
             return Err(FailureKind::PolicyChanged);
         }
@@ -667,6 +743,11 @@ impl Workbench {
             remote(backend.set_private(&target.sync_id)).await?;
         }
         let through = match remote(backend.append(batch.clone())).await {
+            Err(FailureKind::AcpAgentUnsupported) => {
+                // Gateway rejected the body before append. Keep the binding and local events for the next launch.
+                local(self.store().sync_unstage(&target))?;
+                return Err(FailureKind::AcpAgentUnsupported);
+            }
             Err(FailureKind::KeyRotated) => {
                 // Gateway refuses a whole upload and stores none of it, so its new events are certainly not stored.
                 // Only this definite refusal replaces staged ciphertext; an uncertain failure still retries it unchanged.
@@ -756,6 +837,17 @@ fn seal_batch(
         batch.events.push(event);
     }
     Ok(batch)
+}
+
+/// `row`, or its placeholder when its plaintext is too large to seal ([`too_large`]): the thread goes on past it.
+pub(crate) fn sealable(header: &PrivateThread, row: RawEvent) -> RawEvent {
+    match plaintext(header, &row) {
+        Err(FailureKind::TooLarge) => {
+            let body = too_large::placeholder_of(&row.body);
+            RawEvent { body, ..row }
+        }
+        _ => row,
+    }
 }
 
 fn plaintext(header: &PrivateThread, row: &RawEvent) -> SyncResult<Vec<u8>> {

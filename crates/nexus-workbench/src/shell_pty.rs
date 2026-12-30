@@ -14,11 +14,22 @@
 //!   while the bytes are kept ([`Limits::buffer`]); `truncated` says when older ones were dropped.
 //! - `wb_shell_close { id }`: hangs the shell up and ends its process group.
 //!
-//! A shell nobody read, typed into or resized for [`Limits::orphan`] is closed ([`Shells::reap`]), and a host keeps at
-//! most [`Limits::shells`].
+//! On version 2 of the core protocol the same shells are a session's terminals ([`session`]).
+//!
+//! A shell nobody read, typed into or resized for [`Limits::orphan`] is closed ([`Shells::reap`]) when nothing runs
+//! in it: a dev server outlives a laptop that sleeps. A host keeps at most [`Limits::shells`].
+//!
+//! The desktop app's service hands its shells to the one that replaces it in an update ([`Shells::keep`],
+//! [`Shells::come_back`]).
 
+mod kept;
+mod old_text;
 mod output;
+#[cfg(feature = "core-test-support")]
+mod played;
 mod pty;
+pub mod session;
+pub(crate) use pty::runs_program;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -31,6 +42,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::Result;
+use crate::lease::{Claim, Work};
 use crate::process::Shell;
 use pty::{Pty, Start};
 
@@ -59,11 +71,11 @@ const MAX_INPUT: usize = 64 * 1024;
 /// How much a host keeps.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
-    /// Shells open at once.
+    /// Shells open at once. Each holds a pseudo-terminal, which the system bounds (511 on macOS).
     pub shells: usize,
     /// Output bytes kept per shell.
     pub buffer: usize,
-    /// How long a shell may go unused before it is closed.
+    /// How long a shell with nothing running may go unused before it is closed.
     pub orphan: Duration,
     /// The most bytes one read returns.
     pub read_max: usize,
@@ -72,7 +84,7 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Limits {
         Limits {
-            shells: 16,
+            shells: 256,
             buffer: 1024 * 1024,
             orphan: Duration::from_secs(10 * 60),
             read_max: 256 * 1024,
@@ -125,6 +137,9 @@ pub struct Shells {
     /// The agents' `PATH`, asked at each open.
     path: Arc<dyn Fn() -> String + Send + Sync>,
     limits: Limits,
+    /// What an update closed ([`Shells::take_over`]).
+    waiting: Arc<Mutex<kept::Waiting>>,
+    start: fn(Start<'_>) -> Result<Arc<Pty>>,
 }
 
 fn closed() -> String {
@@ -153,7 +168,7 @@ fn size_of(args: &Value) -> Result<(u16, u16)> {
 }
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
-    tokio::task::spawn_blocking(work)
+    nexus_task::spawn_blocking(work)
         .await
         .map_err(|e| format!("The shell's work stopped: {e}"))?
 }
@@ -166,6 +181,8 @@ impl Shells {
             shell,
             path,
             limits,
+            waiting: Arc::default(),
+            start: Pty::start,
         }
     }
 
@@ -191,8 +208,43 @@ impl Shells {
         self.len() == 0
     }
 
+    /// Whether something runs in any open shell: a command, a build or a server in the foreground, or a job in the
+    /// background ([`Pty::busy`]). A shell at its prompt is not busy. A cloud machine stays up while one is.
+    pub fn any_busy(&self) -> bool {
+        let open: Vec<Arc<Pty>> = match self.open.lock() {
+            Ok(open) => open.values().cloned().collect(),
+            Err(_) => return false,
+        };
+        open.iter().any(|pty| pty.busy())
+    }
+
+    /// Makes each shell with a job in it a `shell` claim in `workbench`'s lease, so it holds the machine
+    /// ([`crate::lease`]). A host that opens shells calls this once.
+    pub fn claim_in(&self, workbench: &crate::Workbench) {
+        let shells = self.clone();
+        workbench.add_lease_claims(Box::new(move || shells.claims()));
+    }
+
+    fn claims(&self) -> Vec<Claim> {
+        let open: Vec<(String, Arc<Pty>)> = match self.open.lock() {
+            Ok(open) => open.iter().map(|(id, pty)| (id.clone(), pty.clone())).collect(),
+            Err(_) => return Vec::new(),
+        };
+        let mut busy: Vec<_> = open.into_iter().filter(|(_, pty)| pty.busy()).collect();
+        busy.sort_by_key(|(_, pty)| pty.created_at);
+        let claim = |(id, pty): (String, Arc<Pty>)| {
+            let command = pty.command.clone().unwrap_or_default();
+            Claim::titled(pty.session.as_deref().unwrap_or_default(), Work::Shell, &command).in_terminal(&id)
+        };
+        busy.into_iter().map(claim).collect()
+    }
+
     /// Opens a shell in `folder`; its id.
     pub fn open(&self, folder: PathBuf, args: &OpenArgs) -> Result<String> {
+        self.opened(folder, args).map(|(id, _)| id)
+    }
+
+    fn opened(&self, folder: PathBuf, args: &OpenArgs) -> Result<(String, Arc<Pty>)> {
         self.reap();
         if self.len() >= self.limits.shells {
             return Err(format!(
@@ -200,7 +252,7 @@ impl Shells {
                 self.limits.shells
             ));
         }
-        let pty = Pty::start(Start {
+        let pty = (self.start)(Start {
             folder: &folder,
             cols: args.cols,
             rows: args.rows,
@@ -208,10 +260,12 @@ impl Shells {
             shell: &self.shell,
             path: (self.path)(),
             buffer: self.limits.buffer,
+            session: args.thread_id.clone(),
+            kept: None,
         })?;
         let id = format!("sh_{}", uuid::Uuid::new_v4().simple());
-        self.open.lock().map_err(|_| closed())?.insert(id.clone(), pty);
-        Ok(id)
+        self.open.lock().map_err(|_| closed())?.insert(id.clone(), pty.clone());
+        Ok((id, pty))
     }
 
     /// Types `bytes` into shell `id`. It may wait while the shell reads nothing: call it off the async threads.
@@ -256,17 +310,19 @@ impl Shells {
     /// Closes shell `id`: hangs it up and ends its process group. Waits a moment: call it off the async threads.
     pub fn close(&self, id: &str) -> Result<()> {
         let pty = self.take(id).ok_or_else(closed)?;
-        pty.stop();
+        pty.close();
         Ok(())
     }
 
-    /// Closes the shells nobody used for [`Limits::orphan`]: an app that went away without closing them.
+    /// Closes the shells nobody used for [`Limits::orphan`] and with nothing running in them: an app that went away
+    /// without closing them. A shell whose command or job still runs stays, as the person left it.
     pub fn reap(&self) {
+        self.forget_waiting();
         let orphans: Vec<Arc<Pty>> = match self.open.lock() {
             Ok(mut open) => {
                 let ids: Vec<String> = open
                     .iter()
-                    .filter(|(_, pty)| pty.state().used.elapsed() >= self.limits.orphan)
+                    .filter(|(_, pty)| pty.state().used.elapsed() >= self.limits.orphan && !pty.busy())
                     .map(|(id, _)| id.clone())
                     .collect();
                 ids.iter().filter_map(|id| open.remove(id)).collect()
@@ -337,3 +393,6 @@ impl Shells {
 #[cfg(all(test, unix))]
 #[path = "shell_pty_tests.rs"]
 mod tests;
+#[cfg(all(test, windows))]
+#[path = "shell_pty_windows_tests.rs"]
+mod windows_tests;

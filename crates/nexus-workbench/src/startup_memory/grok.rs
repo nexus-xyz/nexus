@@ -4,9 +4,19 @@ pub(super) fn keeps_startup_rules(agent: SessionAgent) -> bool {
     match agent {
         #[cfg(feature = "grok")]
         SessionAgent::Grok => true,
+        #[cfg(feature = "copilot")]
+        SessionAgent::Copilot => false,
+        #[cfg(feature = "vibe")]
+        SessionAgent::Vibe => false,
+        #[cfg(feature = "muse")]
+        SessionAgent::Muse => false,
         #[cfg(feature = "opencode")]
         SessionAgent::Opencode => false,
-        SessionAgent::Claude | SessionAgent::Codex | SessionAgent::Nexus | SessionAgent::Antigravity => false,
+        SessionAgent::Claude
+        | SessionAgent::Codex
+        | SessionAgent::Nexus
+        | SessionAgent::Antigravity
+        | SessionAgent::Acp => false,
     }
 }
 

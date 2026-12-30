@@ -11,10 +11,12 @@ pub mod account;
 pub mod after_the_fact;
 pub mod agent_capabilities;
 pub mod agent_chat;
+pub mod agent_pty;
 pub mod agent_routes;
 pub mod agent_share;
 pub mod agent_trust;
 pub mod agents;
+pub mod antigravity_remote;
 pub mod antigravity_usage;
 pub mod app_actions;
 pub mod apps;
@@ -23,26 +25,27 @@ pub mod artifacts;
 pub mod audit;
 pub mod billing;
 pub mod bots;
+pub mod browser_sign_in;
 pub mod budgets;
 pub mod byo;
 pub mod catalog;
 pub mod chat;
-#[cfg(unix)]
 pub mod claude_remote;
 pub mod claude_transcript;
 pub mod cli;
 pub mod client;
 pub mod client_notices;
-#[cfg(unix)]
 pub mod codex_remote;
 pub mod completion;
 pub mod connections;
 pub mod design_systems;
 pub mod device_key;
 pub mod devices;
+pub mod devices_reset;
 pub mod devices_serve;
 pub mod error;
 pub mod exports;
+pub mod grok_remote;
 pub mod host_redaction;
 pub mod images;
 pub mod instructions;
@@ -57,6 +60,7 @@ pub mod module_status;
 pub mod notice;
 pub mod notices;
 pub mod notifications;
+pub mod opencode_remote;
 pub mod org;
 pub mod pages;
 pub mod phone_control;
@@ -65,11 +69,15 @@ pub mod picker;
 pub mod plans;
 pub mod promotion_verbs;
 pub mod provider_keys;
+pub mod publish;
 pub mod recipes;
 pub mod recordings;
+pub mod remote_control;
 pub mod routines;
 pub mod runner;
 pub mod safe_text;
+pub mod schedules;
+mod schedules_view;
 pub mod search;
 pub mod service_accounts;
 pub mod session_log;
@@ -90,7 +98,9 @@ pub mod tokens;
 mod tui;
 pub mod unanswered;
 pub mod update;
+mod usage;
 pub mod usage_signals;
+pub mod usage_tabs;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -259,24 +269,21 @@ impl Io for Terminal {
         if !self.can_open || !openable(url) {
             return false;
         }
-        // Detached and silent: a failure only means the printed link is the way in.
+        // Detached and silent: the link is printed either way. A run that could not start the opener (no `xdg-open`)
+        // says so, so the person is not told a browser opened.
         match link_opener(std::env::consts::OS, url) {
-            LinkOpener::Program(program, link) => {
-                let _ = std::process::Command::new(program)
-                    .arg(link)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .spawn();
-            }
+            LinkOpener::Program(program, link) => std::process::Command::new(program)
+                .arg(link)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .is_ok(),
             #[cfg(windows)]
-            LinkOpener::ShellExecute(link) => {
-                let _ = opener::open(link);
-            }
+            LinkOpener::ShellExecute(link) => opener::open(link).is_ok(),
             #[cfg(not(windows))]
-            LinkOpener::ShellExecute(_) => {}
+            LinkOpener::ShellExecute(_) => false,
         }
-        true
     }
     fn edit(&self, command: &[String], path: &std::path::Path) -> std::io::Result<i32> {
         let Some((program, args)) = command.split_first() else {

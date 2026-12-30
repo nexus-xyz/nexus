@@ -7,16 +7,19 @@ import { Alert, AppState, Keyboard, Platform, Pressable, ScrollView, StyleSheet,
 import Reanimated, { FadeIn, FadeOut, useReducedMotion, withTiming } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AssistantNavRow } from "@/assistant-nav-row";
+import { BotsDrawer, botChatHref } from "@/bots-drawer";
+import { useBots } from "@/use-bots";
 import { GlassButton } from "@/glass";
 import { useArtifacts, useAuth, useCore, useStored } from "@/auth";
 import { CONFIRM_HREF } from "@/code-sessions";
 import { sessionHref, useSessionHistory } from "@/session-history";
 import { cloudHref } from "@/cloud-sessions";
-import { useCloud } from "@/cloud-store";
+import { useCloudList } from "@/use-cloud-list";
 import { ChatMenu } from "@/chat-menu";
 import { keepProjectStart } from "@/connection-intent";
 import { assistantPlace, drawerPlaces, mobilePlaceVisibility, opensInDrawer, type DrawerPlace } from "@/drawer-places";
 import { DrawerMenuRow } from "@/drawer-shell-menu";
+import { activeSession } from "@/drawer-groups";
 import { DrawerSessions } from "@/drawer-sessions";
 import { initials } from "@/greeting";
 import { haptic } from "@/haptics";
@@ -41,7 +44,7 @@ import { EdgeFade } from "@/top-bar";
 import { useHiddenMobilePlaces } from "@/use-hidden-mobile-places";
 import { useSwitchOrg } from "@/use-switch-org";
 
-/** The sessions the drawer loads, to group under Projects and Recent (`drawer-sessions.tsx`). */
+/** The sessions the drawer loads, to group under Projects and Recent (`drawer-sessions.tsx`), and every running one past them. */
 const DRAWER_SESSIONS = 30;
 const DRAWER_REFRESH_MS = 10_000;
 
@@ -100,8 +103,9 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
     );
     return () => { active = false; };
   }, [opened, artifacts, unreadCache]);
-  const history = useSessionHistory(core, DRAWER_SESSIONS);
-  const cloud = useCloud(core, opened);
+  const history = useSessionHistory(core, DRAWER_SESSIONS, false, activeSession);
+  // Cloud sessions the session server does not serve; the ones it serves are in `history`.
+  const cloud = useCloudList(core, opened);
   const [menu, setMenu] = useState<{ chat: ChatSessionSummary; start: "rename" | "delete" } | null>(null);
   // The head and foot float over the list; it scrolls under them.
   const [head, setHead] = useState(0);
@@ -112,10 +116,10 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
   const refreshCloud = cloud.refresh;
   useEffect(() => {
     if (!opened) return;
-    const tick = () => { if (AppState.currentState === "active") { refresh(); refreshCloud(); } };
-    tick();
-    const timer = setInterval(tick, DRAWER_REFRESH_MS);
-    const foreground = AppState.addEventListener("change", tick);
+    const tick = (readAhead = false) => { if (AppState.currentState === "active") { refresh(readAhead); refreshCloud(); } };
+    tick(true);
+    const timer = setInterval(() => tick(), DRAWER_REFRESH_MS);
+    const foreground = AppState.addEventListener("change", () => tick());
     return () => { clearInterval(timer); foreground.remove(); };
   }, [opened, refresh, refreshCloud]);
 
@@ -185,6 +189,9 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
   const hiddenPlaces = useHiddenMobilePlaces(opened);
   const assistant = assistantPlace(agent);
   const assistantVisibility = mobilePlaceVisibility("assistant", hiddenPlaces, role);
+  // With bots on, Nexus is the first bot: its row and the person's bots take the Assistant's place (`bots-drawer.tsx`).
+  const bots = useBots(opened);
+  const botOnScreen = /^\/bot\/([^/]+)$/.exec(pathname)?.[1];
   // The places, one short strip of tiles under New and Search, so the sessions start right after them: Inbox (with its
   // unread count), then the drawer's places (`drawer-places.ts`). More opens Archived and help.
   const strip: StripPlace[] = [
@@ -217,8 +224,21 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
         contentContainerStyle={{ paddingTop: head + HEAD_FADE, paddingBottom: foot + 8 }}
         scrollIndicatorInsets={{ top: head, bottom: foot }}
       >
+        {bots.shown ? (
+          <BotsDrawer
+            nexus={bots.nexus}
+            nexusPlace={assistantVisibility}
+            others={bots.others}
+            runs={bots.runs}
+            now={Date.now()}
+            current={botOnScreen}
+            onOpen={(id) => go(botChatHref(id), true)}
+            onAll={() => go("/bots")}
+            onNew={() => go({ pathname: "/bots", params: { new: "1" } })}
+          />
+        ) : null}
         {/* The Assistant's row with its states (A21·c): unread, thinking, needs you (`assistant-nav-row.tsx`). */}
-        {assistant && agent && assistantVisibility !== "hidden" ? (
+        {!bots.shown && assistant && agent && assistantVisibility !== "hidden" ? (
           <AssistantNavRow
             agent={agent}
             opened={opened}
@@ -259,12 +279,13 @@ export function Sidebar({ navigation }: { navigation: DrawerContentComponentProp
           error={history.error}
           unconfirmed={history.approver ? history.approver.name : undefined}
           onConfirm={() => go(CONFIRM_HREF)}
-          loading={history.loading}
+          loading={history.loading || history.opening}
           more={history.more}
           onRefresh={history.refresh}
           current={(session) => pathname === `/session/${session.id}`}
           onOpen={(session) => go(sessionHref(session), true)}
           onSeeAll={() => go("/chats")}
+          onLocked={() => go({ pathname: "/chats", params: { locked: "1" } })}
           onSyncedDeleted={(id, title) => {
             history.remove({ source: "synced", id });
             if (pathname === `/session/${id}`) newSession();

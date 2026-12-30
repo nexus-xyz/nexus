@@ -20,7 +20,7 @@ use crate::computer::{self as c, Transport};
 mod crypto;
 mod join;
 mod sender;
-use crypto::{open_pairing, open_request};
+use crypto::open_pairing;
 use sha2::{Digest, Sha256};
 const INVALID: &str = "Computer request could not be verified.";
 /// Every capability a runner signs into its presence. A sender accepts a presence only when it lists a subset of these.
@@ -55,56 +55,6 @@ fn val(v: &Value, key: &str) -> Result<String> {
         .and_then(Value::as_str)
         .map(String::from)
         .ok_or(INVALID.into())
-}
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Envelope {
-    version: u8,
-    scope: c::Scope,
-    computer_id: String,
-    id: String,
-    sender_device_id: String,
-    runner_device_id: String,
-    generation: i64,
-    issued_at: i64,
-    expires_at: i64,
-    locked_key: String,
-    sealed: String,
-    signature: String,
-}
-impl Envelope {
-    fn message(&self) -> String {
-        message(
-            "nexus-computer-request-v1",
-            &self.scope,
-            &[
-                self.computer_id.clone(),
-                self.id.clone(),
-                self.sender_device_id.clone(),
-                self.runner_device_id.clone(),
-                self.generation.to_string(),
-                self.issued_at.to_string(),
-                self.expires_at.to_string(),
-                self.locked_key.clone(),
-                self.sealed.clone(),
-            ],
-        )
-    }
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Payload {
-    version: u8,
-    kind: String,
-    scope: c::Scope,
-    computer_id: String,
-    id: String,
-    sender_device_id: String,
-    runner_device_id: String,
-    generation: i64,
-    issued_at: i64,
-    expires_at: i64,
-    operation: c::Operation,
 }
 #[derive(PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -197,7 +147,14 @@ impl GatewayBackend {
         ))
     }
 
-    fn pairing_approval(&self, recipient: &Holder, trusted: &Trusted) -> Result<Value> {
+    /// The approval of `recipient`, with the keys of `order`'s threads ([`GatewayBackend::seal_approval`]), and the
+    /// versions of this device's own threads among them.
+    pub(super) async fn pairing_approval(
+        &self,
+        recipient: &Holder,
+        trusted: &Trusted,
+        order: &[String],
+    ) -> Result<(Value, Vec<(String, u64)>)> {
         let encryption = &recipient.keys.encryption;
         let signing = &recipient.keys.signing.ok_or(INVALID)?;
         let message = e2e::approval_message(&recipient.id, encryption, signing).map_err(|_| INVALID)?;
@@ -205,7 +162,18 @@ impl GatewayBackend {
         if revoked.contains(&recipient.id) {
             return Err(INVALID.into());
         }
-        let mut body = json!({"approverDeviceId":trusted.me.id,"signature":e2e::b64u(&self.device.sign(&message))});
+        // Keys that cannot be sealed now go through the backfill once the approval stands (`approval_stood`).
+        let sealed = match self.seal_approval(recipient, trusted, order).await {
+            Ok(sealed) => sealed,
+            Err(error) => {
+                eprintln!(
+                    "nexus-workbench: the approval of {} goes without keys, they could not be sealed ({error}); the backfill sends them",
+                    recipient.id
+                );
+                crate::session_sync::SealedApproval::default()
+            }
+        };
+        let mut body = json!({"approverDeviceId":trusted.me.id,"signature":e2e::b64u(&self.device.sign(&message)),"keys":sealed.keys});
         // A handover that exceeds the size limit just leaves the recipient with its approver and descendants.
         if let Ok(handover) = self.device.seal_handover(
             &recipient.id,
@@ -215,7 +183,7 @@ impl GatewayBackend {
         ) {
             body["handover"] = json!(e2e::b64u(&handover));
         }
-        Ok(body)
+        Ok((body, sealed.sent))
     }
 }
 impl Transport for GatewayBackend {
@@ -311,119 +279,6 @@ impl Transport for GatewayBackend {
             })
         })
     }
-    fn requests<'a>(&'a self, computer: &'a str) -> BoxFuture<'a, Result<Vec<c::Request>>> {
-        Box::pin(async move {
-            thread_path(computer)?;
-            let trusted = self.directory().await?;
-            let page = self
-                .client
-                .get(&format!("/v1/computers/{computer}/requests/inbox"))
-                .await
-                .map_err(|e| refusal(&e))?;
-            let mut result = Vec::new();
-            for row in page["requests"].as_array().ok_or(INVALID)?.iter().take(20) {
-                if row["state"] != "queued" {
-                    continue;
-                }
-                let Ok(e) = serde_json::from_value::<Envelope>(row["envelope"].clone()) else {
-                    continue;
-                };
-                let Some(expected_hash) = row["requestHash"].as_str() else {
-                    continue;
-                };
-                if let Ok(request) = open_request(
-                    e,
-                    expected_hash,
-                    &self.computer_scope,
-                    computer,
-                    &trusted,
-                    &self.device,
-                    crate::now_ms(),
-                ) {
-                    result.push(request);
-                }
-            }
-            Ok(result)
-        })
-    }
-    fn claim(&self, r: c::RequestTarget) -> BoxFuture<'_, Result<bool>> {
-        Box::pin(async move {
-            let trusted = self.directory().await?;
-            let m = message(
-                "nexus-computer-claim-v1",
-                &self.computer_scope,
-                &[r.computer_id.clone(), r.id.clone(), r.hash, trusted.me.id.clone()],
-            );
-            let answer = self
-                .client
-                .post(
-                    &format!("/v1/computers/{}/requests/{}/claim", r.computer_id, r.id),
-                    json!({"runnerDeviceId":trusted.me.id,"signature":e2e::b64u(&self.device.sign(&m))}),
-                )
-                .await
-                .map_err(|e| refusal(&e))?;
-            answer["claimed"].as_bool().ok_or(INVALID.into())
-        })
-    }
-    fn seal_reply(&self, r: c::RequestTarget, outcome: c::Outcome) -> BoxFuture<'_, Result<c::Reply>> {
-        Box::pin(async move {
-            let trusted = self.directory().await?;
-            let recipient = trusted
-                .holders
-                .iter()
-                .find(|d| d.id == r.sender && d.keys.signing.is_some())
-                .ok_or(INVALID)?;
-            let payload = json!({"version":1,"kind":"computerReply","scope":self.computer_scope,"computerId":r.computer_id,"requestId":r.id,"requestHash":r.hash,"runnerDeviceId":trusted.me.id,"recipientDeviceId":r.sender,"result":outcome});
-            let (locked, sealed) = self.seal_for(&r.id, recipient, &payload)?;
-            let m = message(
-                "nexus-computer-reply-v1",
-                &self.computer_scope,
-                &[
-                    r.computer_id.clone(),
-                    r.id.clone(),
-                    r.hash.clone(),
-                    trusted.me.id.clone(),
-                    r.sender.clone(),
-                    locked.clone(),
-                    sealed.clone(),
-                ],
-            );
-            Ok(c::Reply {
-                computer_id: r.computer_id.clone(),
-                request_id: r.id.clone(),
-                body: json!({"version":1,"scope":self.computer_scope,"computerId":r.computer_id,"requestId":r.id,"requestHash":r.hash,"runnerDeviceId":trusted.me.id,"recipientDeviceId":r.sender,"lockedKey":locked,"sealed":sealed,"signature":e2e::b64u(&self.device.sign(&m))}),
-            })
-        })
-    }
-    fn deliver(&self, r: c::Reply) -> BoxFuture<'_, Result<()>> {
-        Box::pin(async move {
-            let trusted = self.directory().await?;
-            let recipient = val(&r.body, "recipientDeviceId")?;
-            if !trusted
-                .holders
-                .iter()
-                .any(|h| h.id == recipient && h.keys.signing.is_some())
-            {
-                return Err(INVALID.into());
-            }
-            match self
-                .client
-                .post(
-                    &format!("/v1/computers/{}/requests/{}/reply", r.computer_id, r.request_id),
-                    r.body,
-                )
-                .await
-            {
-                Ok(_) => Ok(()),
-                Err(ClientError::Core(error))
-                    if error.status == 404 && error.code.as_deref() == Some("computer_request_not_found") =>
-                {
-                    Ok(())
-                }
-                Err(error) => Err(refusal(&error)),
-            }
-        })
-    }
     fn invitation(&self, info: c::Info, signed_decisions: bool) -> BoxFuture<'_, Result<c::Invitation>> {
         Box::pin(async move {
             let encryption = e2e::b64u(&self.device.encryption_key());
@@ -491,6 +346,7 @@ impl Transport for GatewayBackend {
                 && approver.keys.signing.map(|key| e2e::b64u(&key)).as_deref() == Some(p.signing_key.as_str())
             {
                 self.keys.confirm_approver(&self.owner, &mine.id, &approver)?;
+                self.trust_changed();
             }
             let trusted = self.directory_now().await?;
             if !admission.current() {
@@ -526,7 +382,8 @@ impl Transport for GatewayBackend {
                     signing: Some(signing),
                 },
             };
-            let body = self.pairing_approval(&recipient, &trusted)?;
+            let order = admission.workbench.approval_order(&admission.identity);
+            let (body, sent) = self.pairing_approval(&recipient, &trusted, &order).await?;
             if !admission.current() {
                 return Err("The connection invitation was cancelled or expired.".into());
             }
@@ -534,7 +391,7 @@ impl Transport for GatewayBackend {
                 .post(&format!("/v1/devices/{}/approve", p.sender), body)
                 .await
                 .map_err(|e| refusal(&e))?;
-            self.directory_changed();
+            self.approval_stood(&p.sender, &sent);
             Ok(())
         })
     }

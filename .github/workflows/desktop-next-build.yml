@@ -1,0 +1,206 @@
+# The Electron app (apps/desktop-next) to install, for each system: once a night from main, and after a push to main that
+# changed how the app is packed. For trying it: it is not signed, it is no release, and nothing is published. The files
+# are on the run's page for a week. For one of right now, start it by hand.
+#
+# The slow part is the engine (nexus-host, in Rust). It is built from the commit that
+# src/shared/nexus-kit was copied from, once for each commit and system, and kept: every other build only packs the app.
+name: desktop-next-build
+
+on:
+  # Before desktop-next-engine.yml (Mondays, 03:41) and desktop-next-daily.yml (04:17). Those compile a missing engine
+  # too, and only this workflow signs one, when it compiled it itself.
+  schedule:
+    - cron: '23 2 * * *'
+  # What this workflow packs with. packaging/ and electron-builder.release.cjs are not here: only a release reads them.
+  push:
+    branches: [main]
+    paths:
+      - apps/desktop-next/electron-builder.yml
+      - apps/desktop-next/electron-builder.unsigned.cjs
+      - apps/desktop-next/electron.vite.config.ts
+      - apps/desktop-next/vite.notices.ts
+      - apps/desktop-next/vite.renderer.ts
+      - apps/desktop-next/package.json
+      - apps/desktop-next/package-lock.json
+      - apps/desktop-next/NOTICE
+      - apps/desktop-next/build/**
+      - apps/desktop-next/scripts/after-pack.cjs
+      - apps/desktop-next/scripts/sign-mac.cjs
+      - apps/desktop-next/scripts/opens.mjs
+      - apps/desktop-next/scripts/packed.mjs
+      - apps/desktop-next/dev/steps*.mjs
+      # It names the commit of the engine. Pull requests, `npm run get` and a release wait for that engine.
+      - apps/desktop-next/src/shared/nexus-kit/README.md
+      - .github/workflows/desktop-next-build.yml
+      - .github/workflows/desktop-next-engine.yml
+      - .github/actions/desktop-next-set-up/**
+      - .github/actions/desktop-next-keep/**
+      - .github/actions/desktop-next-engine-*/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+# One at a time: it finishes, and of the pushes meanwhile only the newest is built. The nightly run has a group of its own:
+# a push would take its place in the queue, and then nobody hears of a failure.
+concurrency:
+  group: desktop-next-build-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    working-directory: apps/desktop-next
+
+jobs:
+  engine:
+    uses: ./.github/workflows/desktop-next-engine.yml
+
+  # GitHub's signed statement that main compiled this engine from this commit, so that a release can take the file instead
+  # of compiling it again. A job of its own: the one that compiles runs the engine's code and its crates', and may not
+  # sign. This one runs none of it.
+  sign-engine:
+    needs: engine
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.engine.outputs.built && needs.engine.outputs.built != '[]' }}
+    name: sign engine (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.engine.outputs.built) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          # A pattern, because a system can be on the list and have no such file: its engine came from the cache, and
+          # only the made-up server was missing. Then there is nothing to sign.
+          pattern: desktop-next-built-${{ matrix.system }}-${{ needs.engine.outputs.commit }}
+          merge-multiple: true
+          path: built
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        if: hashFiles('built/nexus-host*') != ''
+        with:
+          subject-path: built/nexus-host*
+          predicate-type: https://nexus.inc/attestations/desktop-next-engine/v1
+          predicate: '{"commit":"${{ needs.engine.outputs.commit }}","system":"${{ matrix.system }}"}'
+
+  app:
+    needs: engine
+    # Also when nothing was missing, and the engine's own build was left out.
+    if: ${{ !cancelled() && needs.engine.result == 'success' }}
+    name: app (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: mac-arm64, runner: macos-latest, pack: '--mac dmg --arm64', program: 'mac-arm64/Nexus (Electron).app/Contents/MacOS/Nexus (Electron)' }
+          # On an Intel Mac: npm then brings the parts for that chip, and the app opens on it.
+          - { system: mac-x64, runner: macos-15-intel, pack: '--mac dmg --x64', program: 'mac/Nexus (Electron).app/Contents/MacOS/Nexus (Electron)' }
+          - { system: windows-x64, runner: windows-latest, pack: '--win nsis --x64', program: 'win-unpacked/Nexus (Electron).exe' }
+          - { system: linux-x64, runner: ubuntu-latest, pack: '--linux AppImage deb --x64', program: linux-unpacked/nexus-desktop-electron }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: apps/desktop-next/resources/bin
+          key: desktop-next-engine-${{ matrix.system }}-${{ needs.engine.outputs.commit }}
+          fail-on-cache-miss: true
+      - uses: ./.github/actions/desktop-next-set-up
+      - run: npm run build
+      - name: Pack
+        run: npx electron-builder --config electron-builder.unsigned.cjs --publish never ${{ matrix.pack }}
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      # Without it the app opens, and then cannot keep a sign-in.
+      - name: Is the keychain part for this chip in it?
+        if: runner.os == 'macOS'
+        run: find dist -name 'keyring.${{ matrix.system == 'mac-x64' && 'darwin-x64' || 'darwin-arm64' }}.node' | grep .
+      # Without an account, on the engine that is packed in it, with a stand-in for the agent.
+      - name: Does it open, and run a session?
+        timeout-minutes: 3
+        shell: bash
+        env:
+          PROGRAM: dist/${{ matrix.program }}
+        run: |
+          case "$RUNNER_OS" in
+            Linux) xvfb-run -a node scripts/opens.mjs "$PROGRAM" opened.png --no-sandbox ;;
+            # A home so long that the engine's socket does not fit in it: a Mac takes 103 bytes. The Intel one has a usual home.
+            macOS)
+              if [ "$RUNNER_ARCH" = ARM64 ]; then export HOME="$RUNNER_TEMP/a home with a long name of many words"; mkdir -p "$HOME"; fi
+              node scripts/opens.mjs "$PROGRAM" opened.png ;;
+            *) node scripts/opens.mjs "$PROGRAM" opened.png ;;
+          esac
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: desktop-next-opened-${{ matrix.system }}
+          path: apps/desktop-next/opened.png
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'macOS'
+        with:
+          name: nexus-next-${{ matrix.system }}
+          path: apps/desktop-next/dist/*.dmg
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Windows'
+        with:
+          name: nexus-next-${{ matrix.system }}
+          path: apps/desktop-next/dist/*.exe
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux'
+        with:
+          name: nexus-next-${{ matrix.system }}-appimage
+          path: apps/desktop-next/dist/*.AppImage
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux'
+        with:
+          name: nexus-next-${{ matrix.system }}-deb
+          path: apps/desktop-next/dist/*.deb
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  # GitHub mails a failed nightly run only to whoever last changed the cron line. An issue reaches the app's owner. While
+  # one is open, the next failure is a comment on it.
+  tell:
+    needs: [engine, sign-engine, app]
+    if: ${{ !cancelled() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    name: tell the desktop team
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OWNER: goerll
+          TITLE: The nightly build of the Electron app is broken
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          body="desktop-next-build failed on main at $GITHUB_SHA: $RUN"
+          open=$(gh issue list --state open --app github-actions --limit 100 --json number,title --jq '[.[] | select(.title == env.TITLE)][0].number // empty')
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "@$OWNER $body"
+          else
+            gh issue create --title "$TITLE" --assignee "$OWNER" --body "$body"
+          fi

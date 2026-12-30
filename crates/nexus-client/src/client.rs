@@ -20,13 +20,15 @@ use bytes::Bytes;
 use futures::{Stream, StreamExt};
 use serde_json::Value;
 
+pub use nexus_client_core::Exchange;
 pub use reqwest::{Method, StatusCode};
 
-use crate::error::{Error, Result, failed_answer, failed_answer_after, parse_answer, retryable, transport};
-use crate::etag::{Etags, etag_of, has_if_match, needs_if_match, read_path};
+use crate::error::{Error, Result, failed_answer_after, parse_answer, retryable, transport};
+use crate::etag::{Etags, etag_of, has_if_match, needs_if_match, read_path, reads_first};
 use crate::rate_limit::{Hold, LIMITED_RETRIES};
 use crate::shared_read::SharedReads;
-use crate::sse::{ChatOutcome, ChatStream, Decoder};
+use crate::sse::ChatOutcome;
+pub(crate) use nexus_client_core::http::retry_after;
 
 /// Waits before the first and second retry of a write or a read.
 pub(crate) const RETRY_DELAYS_MS: [u64; 2] = [250, 1_000];
@@ -65,24 +67,38 @@ pub(crate) fn retry_transport(read: bool, error: &reqwest::Error) -> bool {
 /// change them.
 const NOT_RETRIED: [&str; 2] = ["not_configured", "cli_bundle_unavailable"];
 
+/// How long a connector run may take. Gateway gives `POST /v1/connectors/{name}/{operation}`, and its `…/read` twin,
+/// at least 125 s, so a client waits a little longer and reads Gateway's own answer.
+pub const CONNECTOR_RUN_TIMEOUT: Duration = Duration::from_secs(130);
+
+/// Whether a call runs a connector operation: a change, or its read twin.
+pub fn is_connector_run(method: &Method, path: &str) -> bool {
+    let path = path.split('?').next().unwrap_or(path);
+    crate::fence::is_connector_write(method, path)
+        || path
+            .strip_suffix("/read")
+            .is_some_and(|change| crate::fence::is_connector_write(method, change))
+}
+
+/// A call's limit: `timeout`, and at least [`CONNECTOR_RUN_TIMEOUT`] for a connector run.
+pub(crate) fn call_timeout(method: &Method, path: &str, timeout: Duration) -> Duration {
+    if is_connector_run(method, path) {
+        timeout.max(CONNECTOR_RUN_TIMEOUT)
+    } else {
+        timeout
+    }
+}
+
 /// Whether an answer may be sent again: [`retryable`], but for a read not a 503 whose `error.code` is in
-/// [`NOT_RETRIED`].
-pub(crate) fn retry_answer(read: bool, status: u16, text: &str) -> bool {
-    if !retryable(status, text) {
+/// [`NOT_RETRIED`], and for a connector run not a 504: Gateway gave the operation its whole deadline already.
+pub(crate) fn retry_answer(read: bool, connector_run: bool, status: u16, text: &str) -> bool {
+    if !retryable(status, text) || (connector_run && status == 504) {
         return false;
     }
     let code = serde_json::from_str::<Value>(text)
         .ok()
         .and_then(|body| body.pointer("/error/code").and_then(Value::as_str).map(String::from));
     !(read && code.is_some_and(|code| NOT_RETRIED.contains(&code.as_str())))
-}
-
-/// An answer's `Retry-After`, whatever the case of the header's name.
-pub(crate) fn retry_after(headers: &[(String, String)]) -> Option<&str> {
-    headers
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))
-        .map(|(_, value)| value.as_str())
 }
 
 /// The wait before retry `attempt`: for a read, the answer's `Retry-After` in seconds (an HTTP date is ignored) (at most
@@ -135,14 +151,6 @@ impl ClientOptions {
             user_agent: None,
         }
     }
-}
-
-/// A raw answer, for a caller that reads Gateway's answer itself (its status, headers and bytes) instead of as JSON.
-#[derive(Debug, Clone)]
-pub struct Exchange {
-    pub status: u16,
-    pub headers: Vec<(String, String)>,
-    pub body: Bytes,
 }
 
 /// One answer as a client gets it, before it is read as a result: its status, its headers, and its body when it was read
@@ -285,6 +293,19 @@ impl Client {
         }
     }
 
+    /// This client with header `name: value` on every call, in place of any it had: a bot tool call's turn token
+    /// ([`crate::bot_turn::HEADER`]). Its reads are its own, never shared with an unstamped client's.
+    pub fn with_header(&self, name: &str, value: &str) -> Client {
+        let mut options = self.options.clone();
+        options.headers.retain(|(header, _)| !header.eq_ignore_ascii_case(name));
+        options.headers.push((name.to_string(), value.to_string()));
+        Client {
+            shared: SharedReads::of(&self.base, options.api_key.as_deref(), &options.headers),
+            options,
+            ..self.clone()
+        }
+    }
+
     pub fn base(&self) -> &str {
         &self.base
     }
@@ -313,7 +334,7 @@ impl Client {
         let mut request = self
             .http
             .request(method.clone(), format!("{}{path}", self.base))
-            .timeout(self.options.timeout);
+            .timeout(call_timeout(method, path, self.options.timeout));
         for (name, value) in self.options.headers.iter().chain(extra) {
             request = request.header(name, value);
         }
@@ -322,6 +343,9 @@ impl Client {
         }
         if let Some(client) = &self.options.client {
             request = request.header(crate::CLIENT_HEADER, client);
+        }
+        if method == Method::GET && crate::profile::is_catalog_install(path) {
+            request = request.header("cache-control", "no-store");
         }
         if path == "/v1/agents/access" {
             request = request.header(
@@ -361,7 +385,8 @@ impl Client {
             return Ok(answer);
         }
         let mut headers = extra.to_vec();
-        if needs_if_match(&method, path) && !has_if_match(extra) {
+        // A path its caller reads elsewhere (`etag::CALLER_READS`) gets only the caller's own `If-Match`.
+        if needs_if_match(&method, path) && !has_if_match(extra) && reads_first(path) {
             if self.etags.get(path).is_none()
                 && let Ok(read) = self.send(Method::GET, read_path(path), &[], None).await
             {
@@ -406,6 +431,8 @@ impl Client {
         };
         let mut attempt = 0;
         let mut limited = 0;
+        let (began, mut starting) = (Instant::now(), 0);
+        let stamped: Vec<(String, String)> = self.options.headers.iter().chain(extra).cloned().collect();
         loop {
             self.hold.wait().await;
             let result = async {
@@ -431,8 +458,22 @@ impl Client {
                         limited += 1;
                         continue;
                     }
+                    // A bot's tool call whose turn Gateway has not started yet: the same call again, token and key
+                    // unchanged, for a short while (`bot_turn`).
+                    if let Some(wait) =
+                        crate::bot_turn::retry(&stamped, exchange.status, &exchange.body, starting, began.elapsed())
+                    {
+                        tokio::time::sleep(wait).await;
+                        starting += 1;
+                        continue;
+                    }
                     if attempt + 1 < attempts
-                        && retry_answer(read, exchange.status, &String::from_utf8_lossy(&exchange.body))
+                        && retry_answer(
+                            read,
+                            is_connector_run(&method, path),
+                            exchange.status,
+                            &String::from_utf8_lossy(&exchange.body),
+                        )
                     {
                         let wait = retry_delay(attempt, read, retry_after(&exchange.headers));
                         tokio::time::sleep(wait).await;
@@ -472,13 +513,33 @@ impl Client {
         body: Option<Value>,
     ) -> Result<Value> {
         let body = body.map(|body| Bytes::from(serde_json::to_vec(&body).unwrap_or_default()));
+        let install = crate::profile::is_catalog_install(path).then(|| method.clone());
         let exchange = self.exchange(method, path, extra, body).await?;
+        self.json_answer(&exchange, extra, install)
+    }
+
+    fn json_answer(&self, exchange: &Exchange, extra: &[(String, String)], install: Option<Method>) -> Result<Value> {
         let text = String::from_utf8_lossy(&exchange.body);
         if !(200..300).contains(&exchange.status) {
             return Err(failed_answer_after(exchange.status, &text, retry_after(&exchange.headers)).into());
         }
         let headers: Vec<(String, String)> = self.options.headers.iter().chain(extra).cloned().collect();
-        parse_answer(exchange.status, &text, &headers)
+        let answer = parse_answer(exchange.status, &text, &headers)?;
+        if let Some(method) = install
+            && !crate::profile::install_status(&method, exchange.status, &answer)
+        {
+            return Err(crate::Transport::Other("Unexpected catalog install response.".into()).into());
+        }
+        Ok(answer)
+    }
+
+    /// Read the JSON and its exact response tag together. A later read can change the client's cached tag.
+    pub async fn get_with_etag(&self, path: &str) -> Result<(Value, Option<String>)> {
+        let exchange = self.exchange(Method::GET, path, &[], None).await?;
+        let install = crate::profile::is_catalog_install(path).then_some(Method::GET);
+        let answer = self.json_answer(&exchange, &[], install)?;
+        let tag = etag_of(&exchange.headers).map(str::to_owned);
+        Ok((answer, tag))
     }
 
     pub async fn get(&self, path: &str) -> Result<Value> {
@@ -559,44 +620,9 @@ impl Client {
         id: &str,
         body: Value,
         key: Option<&str>,
-        mut on_chunk: impl FnMut(&Value),
+        on_chunk: impl FnMut(&Value),
     ) -> Result<ChatOutcome> {
-        let mut body = body;
-        if let Value::Object(map) = &mut body {
-            map.insert("stream".into(), Value::Bool(true));
-        }
-        let path = crate::chat::messages(id);
-        let bytes = Bytes::from(serde_json::to_vec(&body).unwrap_or_default());
-        let mut extra = vec![("accept".to_string(), "text/event-stream".to_string())];
-        if let Some(key) = key {
-            extra.push(("idempotency-key".to_string(), key.to_string()));
-        }
-        let (status, headers, mut stream) = self.stream(Method::POST, &path, &extra, Some(bytes)).await?;
-        let event_stream = headers
-            .iter()
-            .any(|(name, value)| name == "content-type" && value.contains("text/event-stream"));
-        if !(200..300).contains(&status) || !event_stream {
-            let mut text = Vec::new();
-            while let Some(chunk) = stream.next().await {
-                text.extend_from_slice(&chunk?);
-            }
-            let mut error = failed_answer(status, &String::from_utf8_lossy(&text));
-            error.interval = matches!(status, 429 | 529)
-                .then(|| retry_after(&headers)?.trim().parse::<u64>().ok())
-                .flatten()
-                .map(|seconds| seconds as f64);
-            return Err(error.into());
-        }
-        let mut decoder = Decoder::new();
-        let mut outcome = ChatStream::new();
-        while let Some(chunk) = stream.next().await {
-            for event in decoder.push(&chunk?) {
-                let event = event?;
-                outcome.observe(&event);
-                on_chunk(&event);
-            }
-        }
-        outcome.finish()
+        crate::chat::send_message(self, id, body, key, on_chunk).await
     }
 
     /// Open a connection to Gateway ahead of the first real call (`GET /healthz`); answers how long it took.
@@ -621,9 +647,34 @@ fn header_pairs(headers: &reqwest::header::HeaderMap) -> Vec<(String, String)> {
         .collect()
 }
 
-impl From<reqwest::Error> for Error {
-    fn from(error: reqwest::Error) -> Error {
-        transport(&error)
+/// The portable core's calls ([`crate::chat`]) on this client: its retries, rate-limit hold, `If-Match` and observer
+/// included.
+impl nexus_client_core::Http for Client {
+    type Body = std::pin::Pin<Box<dyn Stream<Item = Result<Bytes>> + Send>>;
+
+    async fn exchange(
+        &self,
+        method: Method,
+        path: &str,
+        extra: &[(String, String)],
+        body: Option<Bytes>,
+    ) -> Result<Exchange> {
+        Client::exchange(self, method, path, extra, body).await
+    }
+
+    async fn stream(
+        &self,
+        method: Method,
+        path: &str,
+        extra: &[(String, String)],
+        body: Option<Bytes>,
+    ) -> Result<nexus_client_core::Streamed<Self::Body>> {
+        let (status, headers, body) = Client::stream(self, method, path, extra, body).await?;
+        Ok(nexus_client_core::Streamed {
+            status,
+            headers,
+            body: Box::pin(body),
+        })
     }
 }
 
@@ -643,6 +694,19 @@ mod tests {
         let (key, rest) = take_key(&[("idempotency-key".into(), " ".into())]);
         assert_eq!(key, None, "an empty key is no key");
         assert!(rest.is_empty());
+    }
+
+    #[test]
+    fn catalog_install_preview_uses_the_account_without_caching() {
+        let mut options = ClientOptions::new("https://gateway.example.test");
+        options.api_key = Some("fixture".into());
+        let path = crate::profile::catalog_install("maya", "kit");
+        let request = Client::new(options)
+            .request(&Method::GET, &path, &[], None, None)
+            .build()
+            .expect("build install preview");
+        assert_eq!(request.headers()["authorization"], "Bearer fixture");
+        assert_eq!(request.headers()["cache-control"], "no-store");
     }
 
     /// The header names every agent this client sets up, OpenCode included: Gateway answers only the rows it names.
@@ -695,18 +759,43 @@ mod tests {
     #[test]
     fn a_read_is_not_retried_when_gateway_lacks_the_feature() {
         let off = r#"{"error":{"message":"billing is off","code":"not_configured"}}"#;
-        assert!(!retry_answer(true, 503, off));
-        assert!(retry_answer(true, 503, r#"{"error":{"code":"draining"}}"#));
-        assert!(retry_answer(true, 502, "<html>"));
-        assert!(!retry_answer(true, 500, ""));
+        assert!(!retry_answer(true, false, 503, off));
+        assert!(retry_answer(true, false, 503, r#"{"error":{"code":"draining"}}"#));
+        assert!(retry_answer(true, false, 502, "<html>"));
+        assert!(!retry_answer(true, false, 500, ""));
         let no_bundle = r#"{"error":{"message":"no bundle","code":"cli_bundle_unavailable"}}"#;
-        assert!(!retry_answer(true, 503, no_bundle));
+        assert!(!retry_answer(true, false, 503, no_bundle));
         // Only the code counts, not the words in a message.
         assert!(retry_answer(
             true,
+            false,
             503,
             r#"{"error":{"message":"not_configured?","code":"draining"}}"#
         ));
+    }
+
+    #[test]
+    fn a_connector_run_waits_past_gateways_deadline_and_others_keep_theirs() {
+        let two_minutes = Duration::from_secs(120);
+        let limit = |method: Method, path| call_timeout(&method, path, two_minutes).as_secs();
+        assert_eq!(limit(Method::POST, "/v1/connectors/linear/issues/read"), 130);
+        assert_eq!(limit(Method::POST, "/v1/connectors/linear/comment_create?dry=1"), 130);
+        assert_eq!(limit(Method::GET, "/v1/connectors/linear"), 120);
+        assert_eq!(limit(Method::POST, "/v1/connectors/linear/issues/other"), 120);
+        assert_eq!(limit(Method::POST, "/v1/bots"), 120);
+        // A caller that waits longer still does.
+        let hour = Duration::from_secs(3600);
+        assert_eq!(
+            call_timeout(&Method::POST, "/v1/connectors/linear/issues/read", hour),
+            hour
+        );
+    }
+
+    #[test]
+    fn a_connector_runs_504_is_not_sent_again() {
+        assert!(!retry_answer(false, true, 504, ""));
+        assert!(retry_answer(false, true, 502, ""));
+        assert!(retry_answer(false, false, 504, ""));
     }
 
     #[test]

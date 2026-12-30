@@ -1,4 +1,4 @@
-import { createAgentClient, createArtifactsClient, createCoreClient, type AgentClient } from "@nexus/kit";
+import { CoreError, createAgentClient, createArtifactsClient, createCoreClient, type AgentClient } from "@nexus/kit";
 import * as Crypto from "expo-crypto";
 import * as SecureStore from "expo-secure-store";
 import * as WebBrowser from "expo-web-browser";
@@ -21,14 +21,21 @@ import {
 } from "./app-sign-in";
 import { forgetAssistantNames } from "./assistant-name";
 import { BUILD_HOSTS } from "./build-hosts";
+import { updateConnectorCatalog } from "./connector-catalog";
 import { forgetImages } from "./chat-images";
+import { forgetAccountTheme } from "./colour-theme-store";
 import { forgetDeviceKey } from "./device-key";
 import { DEVELOPMENT_GATEWAY, DEVELOPMENT_NAMESPACE } from "./development";
 import { DEFAULT_GATEWAY, movedSignIn, uiOrigin, uiPage } from "./links";
 import { useManagedConfig } from "./managed";
 import { needsManagedSwitch } from "./managed-config";
 import { revokePushDevice } from "./push-device";
+import { consentAccount } from "./remote-control-consent";
+import { remoteControlConsent } from "./remote-control-consent-store";
+import { withdrawConsent } from "./server-consent";
 import { accountKey, shareInbox } from "./share-inbox-native";
+import { endMemorySession } from "./project-memory-scope";
+import type { MemoryAccount } from "./project-memory-store";
 import { forgetAll, forgetCaches, load, remove, save } from "./store";
 import { tokenWatch } from "./token-watch";
 import { setDeviceTrustOwner } from "./trust-pin";
@@ -36,9 +43,9 @@ import { setHiddenOwner } from "./use-hidden-authors";
 import { setSignedInUi } from "./web-links";
 
 const uiOf = (saved: Saved) => saved.ui ?? saved.gateway;
-const CLIENT = "mobile/0.1.4";
+export const CLIENT = "mobile/0.1.6";
 /**
- * The Assistant's `x-nexus-client`, with the phone's OS as build metadata (`mobile/0.1.4+ios`), the form Gateway
+ * The Assistant's `x-nexus-client`, with the phone's OS as build metadata (`mobile/0.1.6+ios`), the form Gateway
  * already reads (`cli/0.5.0+abc1234`). The agent API can then answer an iPhone with no way to buy (App Review 3.1.1).
  */
 const AGENT_CLIENT = `${CLIENT}+${Platform.OS}`;
@@ -65,10 +72,12 @@ type SignInStatus = { kind: "idle" } | { kind: "browser" | "finishing"; provider
  * `name` from Gateway. `name` is the person's, for a new chat's greeting: "" when the account has none. `user` is the
  * person's id, which binds what they share to Nexus to them (`share-inbox.ts`): "" when Gateway did not say.
  */
-export type Saved = { gateway: string; token: string; ui?: string; org?: string; orgName?: string; name?: string; user?: string; expiresAt?: string };
+export type Saved = { gateway: string; token: string; ui?: string; org?: string; orgName?: string; name?: string; user?: string; expiresAt?: string;
+  /** The organization's id, which Remote control's consent is kept by (`consentAccount`). */
+  tenant?: string };
 
 /** Whose the sign-in is, from Gateway's `me()`. */
-const personOf = (me: Parameters<typeof accountOf>[0]) => ({ ...accountOf(me), user: me.user?.id ?? "" });
+const personOf = (me: Parameters<typeof accountOf>[0]) => ({ ...accountOf(me), tenant: me.tenant.id, user: me.user?.id ?? "" });
 
 /** A fetch that reports a 401 on the token (expired, revoked), for every client of one sign-in. */
 const watching = (onUnauthorized?: () => void): typeof fetch | undefined =>
@@ -92,6 +101,7 @@ interface Auth {
   connectDevelopment: (deviceCode: string) => Promise<void>;
   /** `undefined` while the Keychain is read, `null` when signed out. */
   core: Core | null | undefined;
+  readConnectorCatalog: Core["connectors"];
   /** Sharing, artifacts and exports (the kit's artifacts client), on the same sign-in. */
   artifacts: Artifacts | null | undefined;
   /**
@@ -116,6 +126,8 @@ interface Auth {
   notice: string | null;
   /** The key the Share extension records with an import (`accountKey`), once the person's id is known. */
   shareAccount?: string;
+  /** Whose project memory copies this sign-in reads (`project-memory-store.ts`), once the person and organization are known. */
+  memoryAccount?: MemoryAccount;
   signInStatus: SignInStatus;
   /**
    * Debug builds only: keeps a sign-in the API-key route checked (`dev/key-sign-in`, for automated tests). A release
@@ -151,17 +163,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     SecureStore.getItemAsync(KEY, STORE)
       .then((raw) => {
         const stored = raw ? (JSON.parse(raw) as Saved) : null;
-        const moved = stored && movedSignIn(stored, BUILD_HOSTS);
+        const moved = stored && movedSignIn(stored, BUILD_HOSTS, DEVELOPMENT_GATEWAY);
         if (moved) keep(moved).catch(() => setSaved(moved));
         else setSaved(stored);
       })
       .catch(() => setSaved(null));
   }, [keep]);
   const forget = useCallback(async (why: string | null) => {
+    // Project memory work still running for this sign-in never stores what it reads from now on.
+    endMemorySession();
     await SecureStore.deleteItemAsync(KEY, STORE);
     // What the app kept (caches, drafts, reading places, images read, what was shared to Nexus) is the person's: it
     // goes with the sign-in.
     forgetAll();
+    forgetAccountTheme();
     forgetImages();
     forgetAssistantNames();
     await shareInbox.setAccount(null);
@@ -189,7 +204,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       let signedIn = next;
       if (answer) {
         const { org, orgName } = accountOf(answer);
-        signedIn = { ...next, token: answer.token, org, orgName, expiresAt: answer.expiresAt };
+        signedIn = { ...next, token: answer.token, org, orgName, tenant: answer.tenant.id, expiresAt: answer.expiresAt };
       }
       const me = await withDeadline(connect(signedIn.gateway, signedIn.token).me(), SIGN_IN_PROFILE_MS, NO_ANSWER).catch(() => null);
       // Without `me()` (Gateway did not answer), the effect below asks again once the sign-in is kept.
@@ -203,7 +218,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // A sign-in from before `org`, `name` or `user` was saved, or one without the organization's name (the device grant's
   // tenant doesn't say which is Personal): ask Gateway once which organization the token is for, and whose it is.
   useEffect(() => {
-    if (!saved || (saved.org && saved.orgName !== undefined && saved.name !== undefined && saved.user !== undefined)) return;
+    if (!saved || (saved.org && saved.orgName !== undefined && saved.name !== undefined && saved.user !== undefined && saved.tenant !== undefined)) return;
     let current = true;
     connect(saved.gateway, saved.token, () => {
       if (current) watch.unauthorized(saved.token);
@@ -245,12 +260,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Each devices list this phone reads follows this person's trust pin on this Gateway (`device-trust.ts`). Set here,
   // before any screen reads a list with the new sign-in.
   setDeviceTrustOwner(signedGateway, saved?.user);
+  // Remote control's consent is this organization's: another organization asks again, before anything uses its client.
+  remoteControlConsent.setAccount(consentAccount(saved));
   // The hidden list is this person's (`use-hidden-authors.ts`): it outlives a sign-out, and another account has its own.
   setHiddenOwner(saved?.user);
   const core = useMemo(
     () => (!loaded ? undefined : signedGateway && signedToken ? connect(signedGateway, signedToken, () => watch.unauthorized(signedToken)) : null),
     [loaded, signedGateway, signedToken, watch],
   );
+
   const artifacts = useMemo(
     () =>
       !loaded
@@ -275,6 +293,40 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const [signInStatus, setSignInStatus] = useState<SignInStatus>({ kind: "idle" });
   const signingIn = useRef(false);
+  /** The system sign-in sheet and the code exchange on `gateway`; `undefined` when the person closed the sheet. */
+  const authorize = useCallback(async (gateway: string, provider: Provider) => {
+    const verifier = bytesToBase64Url(Crypto.getRandomBytes(32));
+    const challenge = base64Url(
+      await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, verifier, { encoding: Crypto.CryptoEncoding.BASE64 }),
+    );
+    const state = bytesToBase64Url(Crypto.getRandomBytes(16));
+    const redirect = appRedirect(Platform.OS, Platform.Version);
+    // The sheet shares the system browser's session (Safari's cookies on iOS, as Android's Custom Tab shares the
+    // browser's), so the person picks an account they are already signed in to. iOS asks first whether Nexus may use
+    // nexus.inc to sign in. To switch accounts, the person taps "Use another account" on Nexus UI's Continue page.
+    const result = await WebBrowser.openAuthSessionAsync(
+      authorizeUrl(gateway, { client: LABEL, redirect, challenge, state, provider }),
+      redirect,
+      { preferEphemeralSession: false, preferUniversalLinks: redirect !== APP_REDIRECT },
+    ).catch(() => {
+      throw new Error("Couldn't open sign-in. Try again.");
+    });
+    if (result.type === "cancel" || result.type === "dismiss") return undefined;
+    if (result.type !== "success") throw new Error("Couldn't open sign-in. Try again.");
+    const code = readCallback(result.url, state, redirect);
+    setSignInStatus({ kind: "finishing", provider });
+    return await withDeadline(
+      connect(gateway).exchangeAppCode(code, verifier, redirect).catch((error: unknown) => {
+        // Gateway answered and refused the code (expired, used once already, or another sign-in's): the connection is fine.
+        if (error instanceof CoreError && error.status >= 400 && error.status < 500) {
+          throw new Error("Nexus refused this sign-in. Sign in again.");
+        }
+        throw new Error("Couldn't complete sign-in. Check your connection and try again.");
+      }),
+      SIGN_IN_STEP_MS,
+      NO_ANSWER,
+    );
+  }, []);
   const signIn = useCallback(async (provider: Provider) => {
     if (signingIn.current) return;
     signingIn.current = true;
@@ -282,36 +334,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setSignInStatus({ kind: "browser", provider });
     try {
       const gateway = DEFAULT_GATEWAY;
-      const verifier = bytesToBase64Url(Crypto.getRandomBytes(32));
-      const challenge = base64Url(
-        await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, verifier, { encoding: Crypto.CryptoEncoding.BASE64 }),
-      );
-      const state = bytesToBase64Url(Crypto.getRandomBytes(16));
-      const redirect = appRedirect(Platform.OS, Platform.Version);
-      const result = await WebBrowser.openAuthSessionAsync(
-        authorizeUrl(gateway, { client: LABEL, redirect, challenge, state, provider }),
-        redirect,
-        { preferEphemeralSession: true, preferUniversalLinks: redirect !== APP_REDIRECT },
-      ).catch(() => {
-        throw new Error("Couldn't open sign-in. Try again.");
-      });
-      if (result.type === "cancel" || result.type === "dismiss") return;
-      if (result.type !== "success") throw new Error("Couldn't open sign-in. Try again.");
-      const code = readCallback(result.url, state, redirect);
-      setSignInStatus({ kind: "finishing", provider });
-      const granted = await withDeadline(
-        connect(gateway).exchangeAppCode(code, verifier, redirect).catch(() => {
-          throw new Error("Couldn't complete sign-in. Check your connection and try again.");
-        }),
-        SIGN_IN_STEP_MS,
-        NO_ANSWER,
-      );
+      const granted = await authorize(gateway, provider);
+      if (!granted) return;
       await keepSignIn(
         {
           gateway,
           token: granted.access_token,
           ui: uiOrigin(gateway, granted.ui_url),
           org: granted.tenant.slug || granted.tenant.id,
+          tenant: granted.tenant.id,
           // Optional at runtime: `me()` fills it in when the exchange leaves it out.
           user: granted.user?.id,
           expiresAt: granted.expires_at,
@@ -322,12 +353,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signingIn.current = false;
       setSignInStatus({ kind: "idle" });
     }
-  }, [keepSignIn]);
-
+  }, [authorize, keepSignIn]);
   // The current sign-in, for an action a screen kept from an earlier render: the switch toast's Undo runs after the
   // switch it undoes, and its `switchOrg` must not ask with the token that switch revoked.
   const latest = useRef({ saved, core, artifacts });
   latest.current = { saved, core, artifacts };
+
+  const readConnectorCatalog = useCallback<Core["connectors"]>(async (...args) => {
+    if (!core) throw new Error("Sign in to read connectors.");
+    const catalog = await core.connectors(...args);
+    if (latest.current.core === core && Array.isArray(catalog.connectors)) {
+      updateConnectorCatalog(catalog.connectors);
+    }
+    return catalog;
+  }, [core]);
+  useEffect(() => {
+    updateConnectorCatalog([]);
+    if (core) void readConnectorCatalog().catch(() => undefined);
+  }, [core, readConnectorCatalog]);
   // Every web link, Markdown's too, counts this sign-in's Nexus UI as Nexus's own: its purchase pages never open.
   setSignedInUi(saved ? uiOf(saved) : undefined);
 
@@ -335,6 +378,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () => ({
       connectDevelopment,
       core,
+      readConnectorCatalog,
       artifacts,
       agent,
       gateway: saved?.gateway,
@@ -346,6 +390,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       uiLink: saved?.org ? (path) => uiPage(uiOf(saved), saved.org!, path) : undefined,
       notice,
       shareAccount,
+      memoryAccount: saved?.user && saved.tenant ? { gateway: saved.gateway, user: saved.user, tenant: saved.tenant } : undefined,
       signInStatus,
       signIn,
       // `typeof` first: the unit tests run without React Native's `__DEV__` global.
@@ -357,15 +402,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (saved) watch.retire(saved.token);
         // This phone takes no more push for this sign-in, while its token still works.
         await revokePushDevice(artifacts);
+        // Signing out withdraws Remote control on this phone, on Gateway too, while the token and the key still work.
+        if (saved && remoteControlConsent.given()) {
+          await withdrawConsent(connect(saved.gateway, saved.token), saved.gateway).catch(() => undefined);
+        }
         await (saved && connect(saved.gateway, saved.token).logout().catch(() => undefined));
         // The device key for synced sessions goes too: the next person to sign in here pairs the phone afresh.
         await forgetDeviceKey().catch(() => undefined);
+        // So does Remote control's consent: the next person to sign in here is asked. Only this sign-out clears it, never
+        // a Gateway answer (an expired token keeps it, as it keeps the device key).
+        await remoteControlConsent.forget().catch(() => undefined);
         await forget(null);
       },
       async switchOrg(key) {
         const { saved, core, artifacts } = latest.current;
         if (!saved || !core) return;
         const answer = await core.switchOrg(key);
+        // Project memory work of the organization it leaves (a project list, a sync, an open editor's save) keeps
+        // nothing from now on.
+        endMemorySession();
         forgetCaches();
         forgetImages();
         await keep({
@@ -373,6 +428,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           token: answer.token,
           // The new organization's, so every `useStored` key moves to its namespace with the switch.
           org: answer.tenant.slug || answer.tenant.id,
+          tenant: answer.tenant.id,
           orgName: answer.tenant.kind === "personal" ? "Personal" : answer.tenant.name,
           expiresAt: answer.expiresAt,
         });
@@ -385,7 +441,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await connect(saved.gateway, saved.token).logout().catch(() => undefined);
       },
     }),
-    [core, artifacts, agent, saved, notice, shareAccount, signInStatus, signIn, keep, forget, connectDevelopment, watch],
+    [core, readConnectorCatalog, artifacts, agent, saved, notice, shareAccount, signInStatus, signIn, keep, forget, connectDevelopment, watch],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

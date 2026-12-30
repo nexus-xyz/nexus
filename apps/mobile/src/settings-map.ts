@@ -1,5 +1,5 @@
 /**
- * Settings' map, organized as the desktop's (GPUI `settings_registry.rs` `layout`, designer E's revamp): You (your
+ * Settings' map, organized as the desktop's: You (your
  * account, preferences and privacy), then the organization by its name (or Personal), then the app. Pages that belong
  * together sit under one row that opens a list of them: People holds Members and Teams, Model access holds Policy and
  * Providers, Usage holds Budgets, General holds Data. So the list stays short, and every page is still one tap from
@@ -54,7 +54,7 @@ export type SettingsPage = {
   company?: boolean;
   /**
    * The permissions it needs, all of them (`GET /v1/tenants/me`): without them the row is not shown, as the desktop
-   * hides it (GPUI `settings_registry.rs` `Visibility`). Pages a member can read stay, with their changes locked.
+   * hides it. Pages a member can read stay, with their changes locked.
    */
   needs?: string[];
   /** Pages opened from inside this one (Privacy › Hidden people and content): not rows, but search finds them. */
@@ -93,13 +93,14 @@ export const SETTINGS: SettingsPart[] = [
       { label: "API keys", icon: "keys", href: "/keys", words: ["keys", "tokens"] },
       hub("connections", "Connections", "connector", "Computers and integrations", [
         { label: "Computers", icon: "agents", href: "/computers", about: "Connect a computer to follow and control its coding sessions.", words: ["pair", "qr", "scan", "desktop", "devices", "phone control"] },
+        { label: "Recover device access", icon: "keys", href: "/recover-device", about: "Use a one-time reset code on this device.", words: ["lost device", "reset"] },
         { label: "Integrations", icon: "connector", href: "/integrations", about: "Your connected accounts, tools and MCP servers.", words: ["connectors", "mcp", "accounts"] },
       ]),
       {
         label: "Privacy",
         icon: "shield",
         href: "/privacy",
-        words: ["ai providers", "consent", "crash", "error reports"],
+        words: ["ai providers", "consent", "crash", "error reports", "remote control"],
         inside: [
           { label: "Hidden people and content", icon: "shield", href: "/hidden-content", words: ["hide", "hidden", "unhide", "block", "blocked", "authors", "report"] },
         ],
@@ -132,6 +133,8 @@ export const SETTINGS: SettingsPart[] = [
       ]),
       { label: "Billing", icon: "billing", href: "/billing", words: ["plan", "payment", "card", "invoice", "credits"], needs: ["org.billing"] },
       { label: "Repositories", icon: "repositories", href: "/repositories", words: ["github", "code"] },
+      // Project memory, behind its build switch: `settings.tsx` hides the row when it is off.
+      { label: "Projects", icon: "data", href: "/projects", words: ["memory", "notes", "project memory"] },
       { label: "Skills", icon: "skill", href: "/skills" },
       { label: "Audit log", icon: "audit", href: "/audit", words: ["log", "events", "changes"] },
     ],

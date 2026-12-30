@@ -343,7 +343,7 @@ fn route(method: &str, path: &str, body: &Value, setup: &Setup) -> Response {
             if let Some(limit) = setup.skills.as_ref().and_then(|skills| skills.limit.as_ref()) {
                 let refused = limit
                     .refusals
-                    .fetch_update(
+                    .try_update(
                         std::sync::atomic::Ordering::SeqCst,
                         std::sync::atomic::Ordering::SeqCst,
                         |left| left.checked_sub(1),
@@ -2193,6 +2193,7 @@ fn nexus_agents_lists_antigravity_with_its_gateway_route_unavailable() {
             "claude",
             "codex",
             "antigravity",
+            "opencode",
             #[cfg(feature = "grok")]
             "grok"
         ]
@@ -4177,6 +4178,7 @@ fn golden_claude_code_through_gateway() {
                 ("ANTHROPIC_AUTH_TOKEN", KEY.into()),
                 ("ANTHROPIC_CUSTOM_HEADERS", "x-nexus-session: ags_claude_nexus".into()),
                 ("CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK", "1".into()),
+                ("ENABLE_PROMPT_CACHING_1H", "1".into()),
                 ("ANTHROPIC_MODEL", "claude-sonnet-5-5".into()),
                 ("CLAUDE_CODE_DISABLE_ARTIFACT", "1".into()),
             ]

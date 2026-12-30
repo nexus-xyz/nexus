@@ -29,7 +29,7 @@ use nexus_remote::install::{Fetch, Installer, Source, parse};
 use nexus_remote::machine::{Link, Opened, SshLink};
 use nexus_remote::ssh::{Target, ssh_error, write_known_hosts};
 use nexus_workbench::cloud_agent::{FirstRun, InstructionsFile, first_run_files, instructions_files};
-use nexus_workbench::provision::{Github, HostProvision};
+use nexus_workbench::provision::{Github, HostProvision, PlanAccount};
 use serde::Serialize;
 
 use crate::keys::KeyPair;
@@ -39,6 +39,8 @@ use crate::{Error, Machine, Provider, Result, State, wait_ready, wait_stopped};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Progress {
+    /// The machine is going to sleep: a wake waits for that to end.
+    Stopping,
     /// Asked the provider to wake the machine.
     Waking,
     /// The machine is booting.
@@ -50,6 +52,7 @@ pub enum Progress {
 impl Progress {
     pub fn label(&self) -> &'static str {
         match self {
+            Progress::Stopping => "Going to sleep",
             Progress::Waking => "Waking",
             Progress::Starting => "Starting",
             Progress::Preparing => "Preparing",
@@ -87,6 +90,12 @@ pub struct Provision {
     /// `$CODEX_HOME`), [`CLAUDE_MD_BEGIN`] to [`CLAUDE_MD_END`], which each agent reads in every session. The rest of
     /// each file is the person's and stays as it is. None removes the block from each.
     pub claude_md: Option<String>,
+    /// The person's own instructions and skills from this computer (`nexus_workbench::personal_files`), for a machine
+    /// reached through Gateway only: the SSH setup does not carry them. None leaves the machine's copy as it is.
+    pub personal: Option<nexus_workbench::personal_files::PersonalFiles>,
+    /// The extra plan accounts picked for sessions on the machine, or removed since. They go only through the host
+    /// ([`Provision::host_provision`]): the SSH script writes none.
+    pub plan_accounts: Vec<PlanAccount>,
 }
 
 impl Provision {
@@ -110,6 +119,8 @@ impl Provision {
             mcp: self.mcp_json.clone(),
             instructions: self.claude_md.clone(),
             git_credential: self.git_credential,
+            personal: self.personal.clone(),
+            plan_accounts: self.plan_accounts.clone(),
         }
     }
 }
@@ -217,13 +228,11 @@ impl CloudLink {
     }
 
     fn ssh_link(&self, target: Target) -> SshLink {
-        SshLink {
-            installer: Installer {
-                target,
-                source: self.source.clone(),
-                fetch: self.fetch.clone(),
-            },
-        }
+        SshLink::new(Installer {
+            target,
+            source: self.source.clone(),
+            fetch: self.fetch.clone(),
+        })
     }
 }
 
@@ -242,6 +251,10 @@ impl Link for CloudLink {
             self.ssh_link(target).update().await
         })
     }
+
+    fn own_host(&self) -> bool {
+        self.source.is_own_host()
+    }
 }
 
 /// Wakes machine `id` when it sleeps (or waits while it goes to sleep, then wakes it) and waits until it runs, saying
@@ -255,7 +268,7 @@ pub async fn wake_up(
 ) -> Result<Machine> {
     let mut machine = provider.get(id).await?;
     if machine.state == State::Stopping {
-        progress(Progress::Waking);
+        progress(Progress::Stopping);
         machine = wait_stopped(provider, id, deadline).await?;
     }
     let mut said_starting = false;
@@ -274,7 +287,7 @@ pub async fn wake_up(
             wait_ready(provider, id, deadline, &mut starting).await
         }
         State::Creating | State::Starting => wait_ready(provider, id, deadline, &mut starting).await,
-        State::Stopping => Err(Error::Other("The cloud machine is still going to sleep.".into())),
+        State::Stopping => Err(Error::StillStopping(deadline.as_secs())),
         State::Failed { message } => Err(Error::Other(format!("The cloud machine failed: {message}"))),
         State::Gone => Err(Error::NotFound),
     }
@@ -366,12 +379,15 @@ IFS= read -r md64 || md64=-
 github="$(unpack "$github64")" || github=""
 # While the machine sets its repository up itself, the project's setup script runs as its own user. Nothing
 # secret is written until that setup is ready, failed or withdrawn (`provisioned=wait`: the app asks again). A machine
-# whose host never saved a state (an older host) holds it only while `cloud.json` is new.
+# whose host never saved a state (an older host) holds it only while `cloud.json` is new. A saved state that cannot
+# be read holds it too.
 if [ -f "$root/cloud.json" ] && grep -q '"setup"' "$root/cloud.json" 2>/dev/null; then
   st="$(tr -d ' \n' < "$root/setup.json" 2>/dev/null | sed -n 's/.*"state":"\([a-z]*\)".*/\1/p')"
   case "$st" in
     ready|failed|withdrawn) ;;
-    "") if [ -n "$(find "$root/cloud.json" -mmin -5 2>/dev/null)" ]; then echo "provisioned=wait"; exit 0; fi ;;
+    "") if [ -e "$root/setup.json" ] || [ -n "$(find "$root/cloud.json" -mmin -5 2>/dev/null)" ]; then
+        echo "provisioned=wait"; exit 0
+      fi ;;
     *) echo "provisioned=wait"; exit 0 ;;
   esac
 fi
@@ -685,7 +701,7 @@ pub async fn provision(target: &Target, provision: &Provision) -> Result<HashMap
             // The machine's own setup runs repository code: nothing secret is on it yet. Ask again until it ends.
             let target = target.clone();
             let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-            tokio::spawn(provision_after_setup(target, args, input));
+            nexus_task::spawn(provision_after_setup(target, args, input));
             return Ok(fields);
         }
         if tries >= PREPARE_TRIES {
@@ -699,7 +715,84 @@ pub async fn provision(target: &Target, provision: &Provision) -> Result<HashMap
     }
 }
 
+/// What a bot's sign-in wrote on its machine ([`write_bot_agent_env`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BotEnv {
+    /// The machine's own setup still runs: nothing was written. Ask again.
+    Wait,
+    /// `agent.env` holds the text now: the SHA-256 of what the machine read back, lowercase hex.
+    Written { sha256: String },
+}
+
+/// `bot_env`: a bot's machine takes its owner's plan sign-in, and nothing else of theirs. Standard input is
+/// `agent.env`'s content, base64, on one line: it replaces the file whatever was there. Prints `provisioned=wait`
+/// while the machine sets itself up (the same hold as [`prepare`]), else `agentEnvSha256=<hex>` of the file read back
+/// and `provisioned=yes`, or `failed=agent.env`.
+const BOT_ENV: &str = r##"set -u
+umask 077
+root="${NEXUS_HOST_DIR:-$HOME/.nexus/host}"
+mkdir -p "$root" && chmod 700 "$root" 2>/dev/null
+IFS= read -r env64 || env64=""
+if [ -f "$root/cloud.json" ] && grep -q '"setup"' "$root/cloud.json" 2>/dev/null; then
+  st="$(tr -d ' \n' < "$root/setup.json" 2>/dev/null | sed -n 's/.*"state":"\([a-z]*\)".*/\1/p')"
+  case "$st" in
+    ready|failed|withdrawn) ;;
+    "") if [ -e "$root/setup.json" ] || [ -n "$(find "$root/cloud.json" -mmin -5 2>/dev/null)" ]; then
+        echo "provisioned=wait"; exit 0
+      fi ;;
+    *) echo "provisioned=wait"; exit 0 ;;
+  esac
+fi
+if [ -n "$env64" ] && printf '%s' "$env64" | base64 -d > "$root/agent.env.part" && chmod 600 "$root/agent.env.part" \
+  && mv -f "$root/agent.env.part" "$root/agent.env"; then
+  echo "agentEnvSha256=$(sha256sum "$root/agent.env" | cut -d ' ' -f 1)"
+  echo "provisioned=yes"
+else
+  rm -f "$root/agent.env.part"; echo "failed=agent.env"
+fi
+"##;
+
+/// Writes `agent_env` as the `agent.env` of the bot's machine at `target`, over SSH, replacing any older file: a bot's
+/// one-time sign-in. The text travels on standard input only. Nothing else of the person's goes: no GitHub token, MCP
+/// servers or instructions. Fails when the machine cannot be reached or the file cannot be written.
+pub async fn write_bot_agent_env(target: &Target, agent_env: &str) -> Result<BotEnv> {
+    let input = format!(
+        "{}\n",
+        base64::engine::general_purpose::STANDARD.encode(agent_env.as_bytes())
+    )
+    .into_bytes();
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let output = target
+            .run(BOT_ENV, &[], Some(input.clone()), Duration::from_secs(60))
+            .await
+            .map_err(Error::Other)?;
+        let fields = parse(&output.stdout);
+        if fields.contains_key("failed") {
+            return Err(Error::Other(format!("Could not write agent.env on {}.", target.name())));
+        }
+        match fields.get("provisioned").map(String::as_str) {
+            Some("wait") => return Ok(BotEnv::Wait),
+            Some("yes") => {
+                let sha256 = fields.get("agentEnvSha256").cloned().unwrap_or_default();
+                return Ok(BotEnv::Written { sha256 });
+            }
+            _ if tries >= PREPARE_TRIES => {
+                let reason = ssh_error(&output.stderr).unwrap_or_else(|| "it closed the connection".into());
+                return Err(Error::Other(format!(
+                    "Could not connect to {}: {reason}",
+                    target.name()
+                )));
+            }
+            _ => tokio::time::sleep(Duration::from_secs(2)).await,
+        }
+    }
+}
+
 /// How long the app holds the person's secrets back while the machine's own setup runs ([`prepare`] says `wait`).
+/// Meanwhile a desktop app hands them to the machine's running host through Gateway, when that host is online
+/// (`desktop::Inner::hand_over`), so a session Gateway starts at the end of the setup is signed in.
 const SETUP_HOLD: Duration = Duration::from_secs(20 * 60);
 
 /// Runs [`prepare`] again every few seconds until it writes (the setup is ready, failed or withdrawn), or [`SETUP_HOLD`]
@@ -748,6 +841,12 @@ mod tests {
             github_token: Some("gho_1".into()),
             git_credential: false,
             claude_md: Some("# Hi".into()),
+            personal: None,
+            plan_accounts: vec![PlanAccount {
+                agent: nexus_workbench::event::SessionAgent::Claude,
+                id: "c_1".into(),
+                token: None,
+            }],
         }
         .host_provision();
         assert_eq!(
@@ -757,6 +856,7 @@ mod tests {
                 "agentEnv": "A=1\n",
                 "mcp": "{}",
                 "instructions": "# Hi",
+                "planAccounts": [{ "agent": "claude", "id": "c_1", "token": null }],
             })
         );
         let helper = Provision {
@@ -765,6 +865,64 @@ mod tests {
         }
         .host_provision();
         assert!(helper.git_credential, "the switch reaches the host");
+        let personal = Provision {
+            personal: Some(nexus_workbench::personal_files::PersonalFiles::none()),
+            ..Provision::default()
+        }
+        .host_provision();
+        assert_eq!(
+            personal.personal,
+            Some(nexus_workbench::personal_files::PersonalFiles::none()),
+            "the person's files reach the host"
+        );
+    }
+
+    /// Each field's name, `github.token` for a field inside an object. A list is one field.
+    fn field_names(prefix: &str, value: &serde_json::Value, out: &mut Vec<String>) {
+        for (key, inner) in value.as_object().into_iter().flatten() {
+            let name = if prefix.is_empty() {
+                key.clone()
+            } else {
+                format!("{prefix}.{key}")
+            };
+            if inner.is_object() {
+                field_names(&name, inner, out);
+            } else {
+                out.push(name);
+            }
+        }
+    }
+
+    /// PRIVACY.md lists what `host_provision` carries: a new field fails here until the page names it.
+    #[test]
+    fn privacy_md_names_every_host_provision_field() {
+        let privacy = include_str!("../../../PRIVACY.md");
+        let full = HostProvision {
+            github: Some(Github {
+                token: Some("t".into()),
+                name: Some("n".into()),
+                email: Some("e".into()),
+            }),
+            agent_env: Some("a".into()),
+            mcp: Some("m".into()),
+            instructions: Some("i".into()),
+            git_credential: true,
+            personal: Some(nexus_workbench::personal_files::PersonalFiles::default()),
+            plan_accounts: vec![PlanAccount {
+                agent: nexus_workbench::event::SessionAgent::Claude,
+                id: "c_7".into(),
+                token: Some("t".into()),
+            }],
+        };
+        let mut names = Vec::new();
+        field_names("", &serde_json::to_value(full).unwrap_or_default(), &mut names);
+        assert!(names.len() >= 9, "{names:?}");
+        for name in names {
+            assert!(
+                privacy.contains(&format!("`{name}`")),
+                "PRIVACY.md does not name `{name}`"
+            );
+        }
     }
 
     #[test]

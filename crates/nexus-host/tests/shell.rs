@@ -2,6 +2,9 @@
 //! feature, a shell opens in the project's folder with the size asked, a command ends with its exit code, a client
 //! that drops reads on from its cursor without loss, and a closed shell is gone.
 
+// Over the host's Unix socket.
+#![cfg(unix)]
+
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -104,6 +107,60 @@ async fn a_shell_in_the_projects_folder_survives_its_client_dropping() {
     call(&mut second, "wb_shell_close", json!({ "id": id })).await;
     let gone = second.call("wb_shell_read", json!({ "id": id, "after": 0 })).await.0;
     assert!(gone.is_err_and(|e| e.starts_with(CLOSED)));
+    let _ = host.stop.send(true);
+}
+
+/// A build in the person's own shell keeps a cloud machine busy, whatever its idle time, and the machine's idle time
+/// starts when the build ends: the person's typing alone does not keep it up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_in_the_persons_shell_keeps_the_machine_busy_until_it_ends() {
+    let host = start("shell-busy");
+    let mut connection = open(&host.socket).await;
+    let project = call(&mut connection, "wb_project_add", json!({ "path": host.repo })).await;
+    let opened = call(
+        &mut connection,
+        "wb_shell_open",
+        json!({ "projectId": project["id"], "cols": 80, "rows": 24 }),
+    )
+    .await;
+    let id = opened["id"].as_str().unwrap_or_default().to_string();
+    let beat = || host.server.heartbeat().unwrap_or_else(|e| panic!("{e}"));
+    assert!(!beat().busy, "a shell at its prompt");
+    // The shell gives the build the terminal before the build's program starts, and a Ctrl+C in between can be lost. So
+    // the build says when it runs. Quoted apart: only the output, not the echo of the typed line, holds the marker.
+    type_in(
+        &mut connection,
+        &id,
+        "sh -c 'echo \"build\"\"-runs\"; exec sleep 300'\n",
+    )
+    .await;
+    read_until(&mut connection, &id, 0, |text, _| text.contains("build-runs\r\n")).await;
+    let started = Instant::now();
+    while !beat().busy {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the build never made the machine busy"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(beat().agent_idle_since, None);
+    // Ctrl-C each time round: the shell's child is already the foreground job before it becomes `sleep`, and one sent
+    // in that moment is lost.
+    let started = Instant::now();
+    while beat().busy {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the machine stayed busy after the build ended"
+        );
+        type_in(&mut connection, &id, "\u{3}").await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let ended = beat().agent_idle_since.unwrap_or_default();
+    assert!(
+        ended >= nexus_workbench::now_ms() - 5_000,
+        "the idle time starts when the build ends"
+    );
+    call(&mut connection, "wb_shell_close", json!({ "id": id })).await;
     let _ = host.stop.send(true);
 }
 

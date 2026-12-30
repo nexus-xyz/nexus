@@ -1,21 +1,17 @@
-//! Phone control of one CLI run. The run takes only its own thread's commands from this computer's device
-//! inbox (`run_thread_control`), so two runs never take each other's. Its thread's lease is enabled only while the
-//! agent can apply commands and the person turned Phone control on here (`nexus devices control on`). When the run
-//! ends, its lease ends too, so the phone reads the closed terminal as offline.
+//! Phone control of one CLI run, over the device link. The run takes only its own thread's commands, so two runs never
+//! take each other's. It applies them only while the agent can and the person turned Phone control on here (`nexus
+//! devices control on`).
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use nexus_workbench::Workbench;
 use nexus_workbench::session_sync::control::Action;
-use nexus_workbench::session_sync::control_loop::{Performer, ThreadControl};
+use nexus_workbench::session_sync::control_loop::Performer;
 use tokio::sync::watch;
 
 /// How often the Codex client tries again to attach.
-#[cfg(unix)]
 const PASS: Duration = Duration::from_secs(2);
-/// How long a closing run waits for Gateway to take the lease's end. Otherwise the lease lapses in 45 seconds.
-const END: Duration = Duration::from_secs(3);
 
 /// What [`Performer::perform`] returns.
 pub type Performed<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>;
@@ -32,47 +28,65 @@ impl Performer for ReadOnly {
     }
 }
 
-/// A `nexus claude` run's phone control (`claude_remote`). None elsewhere than on Unix.
-#[cfg(unix)]
-pub type Claude = crate::claude_remote::control::Control;
-#[cfg(not(unix))]
-pub type Claude = std::convert::Infallible;
-
-/// The run's performer. With a Codex app-server socket, the CLI's client of that server (`codex_remote::client`): it
+/// The run's performer. With a Codex app-server, the CLI's client of that server (`codex_remote::client`): it
 /// attaches to the conversation once the log knows it, and its live events go to the run's thread. With Claude Code's
 /// phone control, that control (`claude_remote::control`), whose approvals go to the run's thread. Otherwise, or when
-/// the server is not reachable, the run is read-only from the phone.
+/// the server is not reachable, the run is read-only from the phone. With OpenCode's server, the CLI's control of it
+/// (`opencode_remote::control`), which follows the conversation once the log knows it. With Grok's leader, the CLI's
+/// ACP client of it (`grok_remote::control`), which joins the conversation once the log knows it. With Antigravity's
+/// terminal, the CLI's control of it (`antigravity_remote::control`), which reads the conversation once the log knows
+/// it.
+#[allow(clippy::too_many_arguments)]
 pub async fn performer(
-    socket: Option<&std::path::Path>,
-    claude: Option<Claude>,
+    codex: Option<&crate::codex_remote::Endpoint>,
+    claude: Option<crate::claude_remote::control::Control>,
+    grok: Option<crate::grok_remote::Client>,
+    agy: Option<crate::antigravity_remote::control::Control>,
+    opencode: Option<crate::opencode_remote::Api>,
     workbench: &Workbench,
     thread: watch::Receiver<Option<String>>,
     conversation: watch::Receiver<Option<String>>,
     stop: watch::Receiver<bool>,
 ) -> Arc<dyn Performer> {
-    #[cfg(unix)]
+    if let Some(api) = opencode {
+        let (events, live) = tokio::sync::mpsc::unbounded_channel();
+        let control = crate::opencode_remote::control::Control::new(api, events);
+        tokio::spawn(log_live(workbench.clone(), thread, live));
+        tokio::spawn(control.clone().run(conversation, stop));
+        return control;
+    }
     if let Some(claude) = claude {
         let (events, live) = tokio::sync::mpsc::unbounded_channel();
         claude.attach_events(events);
         tokio::spawn(log_live(workbench.clone(), thread, live));
         return Arc::new(claude);
     }
-    #[cfg(unix)]
-    if let Some(socket) = socket {
+    if let Some(grok) = grok {
         let (events, live) = tokio::sync::mpsc::unbounded_channel();
-        if let Ok(client) = crate::codex_remote::client::Client::connect(socket, events).await {
+        let control = crate::grok_remote::control::Control::new(grok.cwd(), events);
+        tokio::spawn(log_live(workbench.clone(), thread, live));
+        tokio::spawn(control.clone().run(move || grok.connect(), conversation, stop));
+        return control;
+    }
+    if let Some(agy) = agy {
+        let (events, live) = tokio::sync::mpsc::unbounded_channel();
+        agy.attach_events(events);
+        tokio::spawn(log_live(workbench.clone(), thread, live));
+        tokio::spawn(agy.clone().run(conversation, stop));
+        return Arc::new(agy);
+    }
+    if let Some(endpoint) = codex {
+        let (events, live) = tokio::sync::mpsc::unbounded_channel();
+        if let Ok(client) = crate::codex_remote::client::Client::connect(endpoint, events).await {
             tokio::spawn(log_live(workbench.clone(), thread, live));
             tokio::spawn(attach(client.clone(), conversation, stop));
             return client;
         }
     }
-    #[cfg(not(unix))]
-    let _ = (socket, claude, workbench, thread, conversation, stop);
     Arc::new(ReadOnly)
 }
 
 /// Logs the performer's live events on the run's thread, once the log knows it.
-#[cfg(unix)]
 async fn log_live(
     workbench: Workbench,
     thread: watch::Receiver<Option<String>>,
@@ -88,7 +102,6 @@ async fn log_live(
 
 /// Attaches the client to the conversation once the log knows it. Codex refuses until the conversation's first turn
 /// wrote its rollout, so it tries again at each pass until the run ends.
-#[cfg(unix)]
 async fn attach(
     client: Arc<crate::codex_remote::client::Client>,
     mut conversation: watch::Receiver<Option<String>>,
@@ -116,10 +129,17 @@ async fn attach(
 pub struct Link {
     pub dir: std::path::PathBuf,
     pub computer: std::path::PathBuf,
+    /// The desktop app's link folder.
+    pub desktop: Option<std::path::PathBuf>,
 }
 
-/// Runs phone control until `stop`, once the run's thread is known, then ends the thread's lease. The device link
-/// (`run_thread_link`) runs beside the mailbox: the run attaches to its computer's link host, or hosts it.
+/// How long a stopped run waits for its link to end: the host says goodbye to its phones, and the run ends its lease.
+const LINK_END: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Runs phone control over the device link (`run_thread_link`) until `stop`, once the run's thread is known: the run
+/// attaches to its computer's link host, or hosts it. On `stop` (the agent exited, also after Ctrl+C or SIGTERM), the
+/// link ends the run's lease, so the phone reads the session offline at once. A command dropped at the run's end is
+/// safe: a command is reserved before it runs, and is never run twice.
 pub async fn run(
     workbench: Workbench,
     mut thread: watch::Receiver<Option<String>>,
@@ -127,22 +147,20 @@ pub async fn run(
     link: Link,
     mut stop: watch::Receiver<bool>,
 ) {
-    let control = tokio::select! {
+    let local = tokio::select! {
         biased;
         _ = stop.wait_for(|stopped| *stopped) => return,
         known = thread.wait_for(Option::is_some) => match known {
-            Ok(local) => ThreadControl::new(local.clone().unwrap_or_default()),
+            Ok(local) => local.clone().unwrap_or_default(),
             Err(_) => return,
         },
     };
-    // Its lease renews beside its commands (`run_thread_control`), so a long command leaves the terminal online. A
-    // pass dropped at the run's end is safe: a command is reserved before it runs, and is never run twice.
-    let local = control.local().to_string();
-    let linked = workbench.run_thread_link(local, performer.clone(), link.dir, link.computer, stop.clone());
+    let linked = workbench.run_thread_link(local, performer, link.dir, link.computer, link.desktop, stop.clone());
+    tokio::pin!(linked);
     tokio::select! {
         biased;
         _ = stop.wait_for(|stopped| *stopped) => {}
-        () = async { tokio::join!(workbench.run_thread_control(&control, performer.as_ref()), linked); } => {}
+        () = &mut linked => return,
     }
-    let _ = tokio::time::timeout(END, workbench.control_thread_end(&control)).await;
+    let _ = tokio::time::timeout(LINK_END, linked).await;
 }

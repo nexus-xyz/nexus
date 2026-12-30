@@ -7,6 +7,10 @@ mod agent_share;
 mod agent_trust;
 mod agents;
 mod analytics;
+mod analytics_agents_adoption;
+mod analytics_cloud_artifacts;
+mod analytics_cloud_web;
+mod analytics_coding_agents_web;
 mod artifacts;
 mod billing;
 mod bots;
@@ -36,6 +40,7 @@ mod policy_controls;
 mod provider_keys;
 mod provider_names;
 mod proxy_errors;
+mod publish;
 mod recipes;
 mod review_status;
 mod routines;
@@ -46,9 +51,15 @@ mod session_sync_e2e;
 #[cfg(unix)]
 mod sessions;
 mod sessions_cloud;
+mod sessions_cloud_core;
+#[cfg(unix)]
+mod sessions_engine;
 mod shared_memory;
 mod sign_in;
 mod skill_promotions;
 mod skills;
 mod slack;
 mod tokens;
+
+#[cfg(unix)]
+mod usage;

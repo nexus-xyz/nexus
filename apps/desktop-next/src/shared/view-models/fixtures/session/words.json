@@ -1,0 +1,20 @@
+{
+  "status": [
+    {"name": "at rest", "expect": null},
+    {"name": "a turn that runs", "turn": {"state": "running"}, "expect": {"label": "Working"}},
+    {"name": "a prompt outranks the turn", "prompts": 1, "turn": {"state": "running"}, "expect": {"label": "Needs you"}},
+    {"name": "a failed turn says why", "turn": {"state": "failed", "error": "Out of credit"}, "expect": {"label": "Failed", "detail": "Out of credit"}},
+    {"name": "a failed turn with no reason", "turn": {"state": "failed"}, "expect": {"label": "Failed"}},
+    {"name": "a turn the person stopped", "turn": {"state": "interrupted"}, "expect": {"label": "Stopped"}},
+    {"name": "a finished turn is at rest", "turn": {"state": "done"}, "expect": null},
+    {"name": "a state this build does not know is at rest", "turn": {"state": "paused"}, "expect": null},
+    {"name": "an ended subscription outranks all", "prompts": 1, "turn": {"state": "running"}, "ended": "You no longer have access", "expect": {"label": "Disconnected", "detail": "You no longer have access"}}
+  ],
+  "events": [
+    {"name": "a known event shows as itself", "event": {"kind": "notice", "text": "Compacted"}, "note": null},
+    {"name": "an event the server left out keeps its place", "event": {"kind": "omitted", "bytes": 3145728, "reason": "It is too large to send."}, "note": "Nexus left out this step (3 MB). It is too large to send."},
+    {"name": "a small one gives its size in bytes", "event": {"kind": "omitted", "bytes": 900, "reason": "It could not be read."}, "note": "Nexus left out this step (900 B). It could not be read."},
+    {"name": "a reason that is empty adds nothing", "event": {"kind": "omitted", "bytes": 2048, "reason": ""}, "note": "Nexus left out this step (2 KB)."},
+    {"name": "a kind this version does not read", "event": {"kind": "hologram", "text": "?"}, "note": "This version of Nexus cannot show this step."}
+  ]
+}

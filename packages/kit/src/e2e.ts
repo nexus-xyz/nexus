@@ -584,6 +584,12 @@ export function revocationMessage(deviceId: string): string {
   return `nexus-device-revoke:v1:${deviceId}`;
 }
 
+/** What a trusted device signs to cancel a device reset: `nexus-device-reset-cancel:v1:{resetId}`. */
+export function resetCancelMessage(resetId: string): string {
+  checkHolderId(resetId);
+  return `nexus-device-reset-cancel:v1:${resetId}`;
+}
+
 /** Gateway's `keyVersion` for `epoch`: Gateway counts from 1, the epoch from 0. */
 export function keyVersion(epoch: number): number {
   u64(epoch);

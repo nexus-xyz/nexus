@@ -8,8 +8,7 @@
 //! [`crate::secret_request::TOOLS`], or none for the browser), and one MCP JSON-RPC message. The reply is the
 //! message's JSON-RPC answer.
 //!
-//! - [`serve`] and [`read_request`]: the server's loop and its read of one request. Nexus GPUI (src/app_socket.rs)
-//!   serves with them.
+//! - [`serve`] and [`read_request`]: the server's loop and its read of one request. The desktop app serves with them.
 //! - [`Grants`]: the credentials, one per agent run, scoped to the session, the organization and the sign-in.
 //! - [`relay`]: the client side, which the built-in server uses (`mcp::relay_to_app`).
 //! - [`Relayed`]: a call the background service (nexus-host's `app_relay`) passes to the app over its connection.
@@ -17,42 +16,86 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
-/// The largest request line.
-pub const LIMIT: u64 = 128 * 1024;
-/// Connections answered at once. More wait in the system's queue until one ends.
-const MAX_CONNECTIONS: usize = 8;
+/// The largest request line: room for a message of [`crate::linked::MAX_PROMPT`] characters, escaped as JSON.
+pub const LIMIT: u64 = 8 * 1024 * 1024;
+/// Connections answered at once. A browser call or a secret request holds its connection for minutes, and an agent
+/// sends several calls at once, so the cap is high. Its job is to bound the threads, not to refuse calls.
+const MAX_CONNECTIONS: usize = 64;
 
 /// Accepts connections on `listener` until `stop` is set, and answers each on its own thread, at most
-/// [`MAX_CONNECTIONS`] at once. A connection over the limit is closed unanswered.
+/// [`MAX_CONNECTIONS`] at once. At the cap the loop stops accepting until a connection ends: a new connection waits in
+/// the system's queue, and is answered then. None is closed unanswered.
 pub fn serve<F>(listener: TcpListener, stop: Arc<AtomicBool>, answer: F)
 where
     F: Fn(TcpStream) + Clone + Send + 'static,
 {
-    let active = Arc::new(AtomicUsize::new(0));
-    for connection in listener.incoming() {
+    let slots = Arc::new(Slots::default());
+    loop {
+        if !slots.take(&stop) {
+            return;
+        }
+        let connection = listener.accept();
         if stop.load(Ordering::SeqCst) {
             return;
         }
-        let Ok(stream) = connection else {
+        let Ok((stream, _)) = connection else {
+            slots.give_back();
             // Out of file descriptors, say: accept fails at once again, so wait instead of spinning a core.
             std::thread::sleep(Duration::from_millis(50));
             continue;
         };
-        if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
-            active.fetch_sub(1, Ordering::SeqCst);
-            continue;
-        }
-        let (answer, active) = (answer.clone(), active.clone());
+        let (answer, slots) = (answer.clone(), slots.clone());
         std::thread::spawn(move || {
+            let _slot = Slot(&slots);
             answer(stream);
-            active.fetch_sub(1, Ordering::SeqCst);
         });
+    }
+}
+
+/// The connections being answered, and a wake-up for the accept loop when one ends.
+#[derive(Default)]
+struct Slots {
+    active: Mutex<usize>,
+    freed: Condvar,
+}
+
+impl Slots {
+    /// Waits until fewer than [`MAX_CONNECTIONS`] are answered, then takes a place. False when `stop` is set first.
+    fn take(&self, stop: &AtomicBool) -> bool {
+        let mut active = self.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        while *active >= MAX_CONNECTIONS {
+            if stop.load(Ordering::SeqCst) {
+                return false;
+            }
+            active = self
+                .freed
+                .wait_timeout(active, Duration::from_millis(200))
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
+        }
+        *active += 1;
+        true
+    }
+
+    fn give_back(&self) {
+        let mut active = self.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *active = active.saturating_sub(1);
+        self.freed.notify_one();
+    }
+}
+
+/// A connection's place, given back when its answer ends, even one that panics.
+struct Slot<'a>(&'a Slots);
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.0.give_back();
     }
 }
 
@@ -77,12 +120,20 @@ pub fn read_request(stream: &TcpStream) -> Result<Value, String> {
 
 /// Sends one request to the app's socket, and returns the reply's line, waiting at most `wait` for it.
 pub fn relay(address: &SocketAddr, request: &Value, wait: Duration) -> Result<String, String> {
+    read_reply(&send_request(address, request, wait)?)
+}
+
+pub(crate) fn send_request(address: &SocketAddr, request: &Value, wait: Duration) -> Result<TcpStream, String> {
     let mut stream = TcpStream::connect_timeout(address, Duration::from_secs(3)).map_err(|error| error.to_string())?;
     stream.set_read_timeout(Some(wait)).map_err(|error| error.to_string())?;
     stream
         .set_write_timeout(Some(Duration::from_secs(3)))
         .map_err(|error| error.to_string())?;
     writeln!(stream, "{request}").map_err(|error| error.to_string())?;
+    Ok(stream)
+}
+
+pub(crate) fn read_reply(stream: &TcpStream) -> Result<String, String> {
     let mut reply = String::new();
     let read = BufReader::new(stream.take(20 * 1024 * 1024))
         .read_line(&mut reply)
@@ -109,13 +160,14 @@ pub struct Grant {
 #[derive(Debug)]
 enum Holder {
     SignedIn(Grant),
+    Video(Grant),
     Local { run: String },
 }
 
 impl Holder {
     fn run(&self) -> &str {
         match self {
-            Self::SignedIn(grant) => &grant.run,
+            Self::SignedIn(grant) | Self::Video(grant) => &grant.run,
             Self::Local { run } => run,
         }
     }
@@ -137,7 +189,20 @@ impl Grants {
         token
     }
 
-    /// A new credential for `grant` that starts `servers` through the launcher (`nexus-desktop-mcp`'s `launch`), and
+    /// Video credentials cannot call other servers, and other servers cannot call Video.
+    pub fn add_video(&mut self, grant: Grant) -> String {
+        let token = uuid::Uuid::new_v4().to_string();
+        self.grants.insert(token.clone(), Holder::Video(grant));
+        token
+    }
+
+    pub fn has_video(&self, session: &str) -> bool {
+        self.grants
+            .values()
+            .any(|holder| matches!(holder, Holder::Video(grant) if grant.thread == session))
+    }
+
+    /// A new credential for `grant` that starts `servers` through the launcher, and
     /// does nothing else.
     pub fn add_launch(&mut self, grant: Grant, servers: Launchables) -> String {
         let token = self.add(grant);
@@ -175,7 +240,16 @@ impl Grants {
             return Checked::Answered(self.launch(token, message));
         }
         match signed_in {
-            Some(grant) if !launching && !may_launch => Checked::Call(grant),
+            _ if input["tools"] == crate::video_routing::FEATURE
+                && let Some(Holder::Video(grant)) = self.grants.get(token)
+                && grant.scope == scope
+                && grant.sign_in == sign_in =>
+            {
+                Checked::Call(grant.clone())
+            }
+            Some(grant) if !launching && !may_launch && input["tools"] != crate::video_routing::FEATURE => {
+                Checked::Call(grant)
+            }
             _ => Checked::Answered(json!({"jsonrpc": "2.0", "id": message["id"],
                 "error": {"code": -32001, "message": INVALID}})),
         }
@@ -210,7 +284,7 @@ impl Grants {
             .grants
             .drain()
             .filter_map(|(_, holder)| match holder {
-                Holder::SignedIn(grant) => Some(grant.run),
+                Holder::SignedIn(grant) | Holder::Video(grant) => Some(grant.run),
                 Holder::Local { .. } => None,
             })
             .collect();
@@ -383,6 +457,80 @@ mod tests {
         assert_eq!(reply, "{\"echo\":7}\n");
         stop.store(true, Ordering::SeqCst);
         // The loop sees the flag at its next connection.
+        let _ = TcpStream::connect(address);
+        server.join().expect("server");
+    }
+
+    /// Every slot is held by a call that waits, as long browser calls do. One more connection waits for a slot and is
+    /// answered once one ends, never closed unanswered, and no more than the cap are answered at once.
+    #[test]
+    fn a_connection_over_the_cap_waits_and_is_answered() {
+        #[derive(Default)]
+        struct Counts {
+            running: usize,
+            most: usize,
+            started: usize,
+            release: bool,
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address");
+        let stop = Arc::new(AtomicBool::new(false));
+        let state = Arc::new((Mutex::new(Counts::default()), Condvar::new()));
+        let (stopped, seen) = (stop.clone(), state.clone());
+        let server = std::thread::spawn(move || {
+            serve(listener, stopped, move |stream| {
+                let request = read_request(&stream);
+                let (lock, changed) = &*seen;
+                let mut counts = lock.lock().expect("counts");
+                counts.running += 1;
+                counts.most = counts.most.max(counts.running);
+                counts.started += 1;
+                changed.notify_all();
+                let (mut counts, _) = changed
+                    .wait_timeout_while(counts, Duration::from_secs(20), |counts| !counts.release)
+                    .expect("counts");
+                counts.running -= 1;
+                drop(counts);
+                let reply = match request {
+                    Ok(request) => json!({"echo": request["message"]}),
+                    Err(error) => json!({"error": error}),
+                };
+                let _ = writeln!(&stream, "{reply}");
+            })
+        });
+        let call =
+            |n: usize| std::thread::spawn(move || relay(&address, &json!({"message": n}), Duration::from_secs(30)));
+        let mut calls: Vec<_> = (0..MAX_CONNECTIONS).map(call).collect();
+        let (lock, changed) = &*state;
+        let counts = lock.lock().expect("counts");
+        let (counts, _) = changed
+            .wait_timeout_while(counts, Duration::from_secs(20), |counts| {
+                counts.started < MAX_CONNECTIONS
+            })
+            .expect("counts");
+        assert_eq!(counts.started, MAX_CONNECTIONS, "every slot taken");
+        drop(counts);
+        // One more, while every slot is taken: it waits, unanswered and open.
+        calls.push(call(MAX_CONNECTIONS));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            !calls[MAX_CONNECTIONS].is_finished(),
+            "the call over the cap was closed"
+        );
+        assert_eq!(lock.lock().expect("counts").started, MAX_CONNECTIONS);
+        lock.lock().expect("counts").release = true;
+        changed.notify_all();
+        for (n, call) in calls.into_iter().enumerate() {
+            let reply = call
+                .join()
+                .expect("call")
+                .unwrap_or_else(|error| panic!("call {n}: {error}"));
+            assert_eq!(reply, format!("{}\n", json!({"echo": n})));
+        }
+        let counts = lock.lock().expect("counts");
+        assert_eq!((counts.most, counts.started), (MAX_CONNECTIONS, MAX_CONNECTIONS + 1));
+        drop(counts);
+        stop.store(true, Ordering::SeqCst);
         let _ = TcpStream::connect(address);
         server.join().expect("server");
     }

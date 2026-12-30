@@ -19,6 +19,8 @@ struct Quiet {
     notices: std::sync::Mutex<Vec<crate::app_actions::Notice>>,
     window_open: std::sync::atomic::AtomicBool,
     windows: std::sync::Mutex<Vec<crate::app_actions::WindowCall>>,
+    /// The answer the next command gets instead, once.
+    next_answer: std::sync::Mutex<Option<Value>>,
 }
 
 impl Host for Quiet {
@@ -27,6 +29,9 @@ impl Host for Quiet {
             return Err(crate::app_actions::window::unavailable());
         }
         self.windows.lock().expect("windows").push(call.clone());
+        if let Some(answer) = self.next_answer.lock().expect("the next answer").take() {
+            return Ok(answer);
+        }
         // A fold changes every project it names; the side pane always moves.
         Ok(match &call.command {
             crate::app_actions::WindowCommand::FoldProjects { project_ids, folded } => {
@@ -35,6 +40,11 @@ impl Host for Quiet {
             crate::app_actions::WindowCommand::SidePane { open } => {
                 json!({"open": open.unwrap_or(true), "changed": true})
             }
+            crate::app_actions::WindowCommand::ThemeLayout { on } => json!({"on": on, "changed": true}),
+            crate::app_actions::WindowCommand::ProposeInterface { .. } => {
+                json!({"shown": true, "refusals": [], "change_id": "c1"})
+            }
+            crate::app_actions::WindowCommand::UndoInterface { .. } => json!({"changed": true}),
             // As a managed policy that holds Open at login; every other setting was "system" before.
             crate::app_actions::WindowCommand::SetSetting { key, .. } if key == "open-at-login" => {
                 return Err(crate::linked::OrchError::new(
@@ -45,6 +55,17 @@ impl Host for Quiet {
             crate::app_actions::WindowCommand::SetSetting { key, value } => {
                 json!({"key": key, "value": value, "was": "system", "changed": true})
             }
+            // Every folder was in prj_1 before.
+            crate::app_actions::WindowCommand::UnlinkFolder { project_id, .. } => {
+                json!({"project_id": project_id, "was": "prj_1", "changed": true, "scope": SCOPE})
+            }
+            // Every folder was in no project before; the window lists each one's repository.
+            crate::app_actions::WindowCommand::LinkFolder {
+                project_id,
+                gateway_project_id,
+                ..
+            } => json!({"project_id": project_id, "gateway_project_id": gateway_project_id, "was": null,
+                "changed": true, "scope": SCOPE, "repo_key": "github.com/acme/web"}),
             _ => json!({ "ran": call.command, "for": call.caller }),
         })
     }
@@ -133,7 +154,7 @@ fn bench() -> Bench {
 impl Bench {
     async fn call(&self, caller: &str, name: &str, args: Value) -> (bool, Value) {
         let args: Map<String, Value> = args.as_object().cloned().unwrap_or_default();
-        let answer = call(&self.workbench, caller, name, &args)
+        let answer = call(&self.workbench, caller, None, name, &args)
             .await
             .expect("one of the tools");
         let text = answer["content"][0]["text"].as_str().expect("text");
@@ -189,6 +210,13 @@ async fn a_change_returns_an_undo_token_the_agent_may_use_once() {
         json!({"id": "session.restore", "result": {"restored": ["other"]}})
     );
     assert!(!bench.archived("other"));
+    // The agent's undo leaves one row, which names the change it took back.
+    let rows = bench.action_rows("lead");
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(
+        (rows[1].action.as_str(), rows[1].undoes.as_deref()),
+        ("app.undo", Some(token.as_str()))
+    );
     // Once only.
     let (failed, again) = bench
         .call("lead", DO, json!({"id": "app.undo", "args": {"token": token}}))
@@ -225,7 +253,24 @@ async fn the_person_sees_a_notice_naming_the_session_and_undoes_it() {
         ["App action session.pin: pinned 2 sessions (other, plan)."]
     );
     assert!(bench.notices("other").is_empty());
-    let undone = bench.workbench.undo_app_action(&token, None).expect("undone");
+    // The person's row is drawn from the record's kind: the titles of what it touched, and its undo.
+    let rows = bench.action_rows("lead");
+    let [pinned] = rows.as_slice() else {
+        panic!("one row: {rows:?}")
+    };
+    let targets: Vec<_> = pinned
+        .targets
+        .iter()
+        .map(|target| (target.id.as_str(), target.title.as_str()))
+        .collect();
+    assert_eq!(targets, [("other", "other"), ("plan", "plan")]);
+    assert_eq!(
+        (pinned.done.as_str(), pinned.undo.as_deref()),
+        ("pinned 2 sessions", Some(token.as_str()))
+    );
+    // `undoSessionAction` names the session that made the change. Another one's name undoes nothing.
+    assert!(bench.workbench.undo_session_action("other", &token).is_err());
+    let undone = bench.workbench.undo_session_action("lead", &token).expect("undone");
     assert_eq!(undone["undone"][0]["id"], "session.pin");
     assert!(!bench.workbench.record("other").expect("a session").summary.pinned);
     assert!(bench.workbench.undo_app_action(&token, None).is_err());
@@ -235,7 +280,7 @@ impl Bench {
     /// The person's answer to `request` of `caller`, on a blocking thread as the app's command runs it.
     async fn answer(&self, caller: &str, request: &str, approve: bool) -> crate::Result<Value> {
         let (workbench, caller, request) = (self.workbench.clone(), caller.to_string(), request.to_string());
-        tokio::task::spawn_blocking(move || workbench.answer_app_action(&caller, &request, approve))
+        nexus_task::spawn_blocking(move || workbench.answer_app_action(&caller, &request, approve))
             .await
             .expect("answered")
     }
@@ -245,6 +290,20 @@ impl Bench {
     }
 
     /// The notice rows in session `id`'s log.
+    /// The app action records in session `id`'s transcript, oldest first.
+    fn action_rows(&self, id: &str) -> Vec<crate::event::AppActionNotice> {
+        self.workbench
+            .store()
+            .events_after(id, 0)
+            .expect("events")
+            .into_iter()
+            .filter_map(|row| match row.event.notice_kind() {
+                Some(crate::event::NoticeKind::AppAction(notice)) => Some(notice),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn notices(&self, id: &str) -> Vec<String> {
         self.workbench
             .store()
@@ -252,7 +311,7 @@ impl Bench {
             .expect("events")
             .into_iter()
             .filter_map(|row| match row.event {
-                crate::event::WbEvent::Notice { text } => Some(text),
+                crate::event::WbEvent::Notice { text, .. } => Some(text),
                 _ => None,
             })
             .collect()
@@ -295,8 +354,9 @@ async fn a_delete_waits_for_the_person_and_approve_deletes_it() {
     let notices = bench.host.notices.lock().expect("notices").clone();
     assert_eq!(notices.last().map(|n| n.text.as_str()), Some("“lead” deleted “other”."));
     assert!(notices.last().is_some_and(|n| n.undo.is_none()));
-    // Answered once only.
-    assert!(bench.answer("lead", &request, true).await.is_err());
+    // Answered once only, with the words that `answerSessionRequest` knows a closed request by.
+    let again = bench.answer("lead", &request, true).await;
+    assert_eq!(again, Err(crate::app_actions::NOT_WAITING.into()));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -465,7 +525,15 @@ async fn find_lists_matches_and_do_refuses_an_unknown_id() {
     let first = &found["actions"][0];
     assert_eq!(first["id"], "session.archive");
     assert_eq!(first["tier"], "reversible");
+    assert_eq!(first["class"], "state");
     assert_eq!(first["args"]["type"], "object");
+    let (_, found) = bench.call("lead", FIND, json!({"query": "open session window"})).await;
+    let open = found["actions"]
+        .as_array()
+        .expect("actions")
+        .iter()
+        .find(|action| action["id"] == "session.open");
+    assert_eq!(open.expect("listed")["class"], "window");
     let (failed, answer) = bench.call("lead", DO, json!({"id": "session.delete_everything"})).await;
     assert!(failed);
     assert_eq!(answer["code"], "unknown_action");
@@ -473,7 +541,7 @@ async fn find_lists_matches_and_do_refuses_an_unknown_id() {
     assert!(failed);
     assert_eq!(answer["code"], "bad_input");
     assert!(
-        call(&bench.workbench, "lead", "start_session", &Map::new())
+        call(&bench.workbench, "lead", None, "start_session", &Map::new())
             .await
             .is_none()
     );
@@ -485,6 +553,17 @@ async fn a_window_action_with_no_window_open_answers_ui_unavailable() {
     let (failed, answer) = bench.call("lead", DO, json!({"id": "window.read"})).await;
     assert!(failed);
     assert_eq!(answer["code"], "ui_unavailable");
+    // Structured: why it can't work here, and what would.
+    assert!(
+        answer["why"]
+            .as_str()
+            .is_some_and(|why| why.contains("No Nexus window")),
+        "{answer}"
+    );
+    assert!(
+        answer["fix"].as_str().is_some_and(|fix| fix.contains("notification")),
+        "{answer}"
+    );
     assert!(bench.host.windows.lock().expect("windows").is_empty());
     assert!(bench.host.notices.lock().expect("notices").is_empty());
 }
@@ -516,6 +595,212 @@ async fn a_window_action_goes_to_the_host_with_its_caller_and_runs_in_plan_mode_
     assert!(failed);
     assert_eq!(answer["code"], "bad_input");
     assert_eq!(bench.host.windows.lock().expect("windows").len(), 2);
+}
+
+/// Taking a folder out of its Gateway project ends its pick in the store too, so it is no longer that project's copy
+/// here; the undo puts it back in the project it was in, through the window.
+#[tokio::test]
+async fn an_unlinked_folder_stops_being_its_projects_copy_and_the_undo_links_it_back() {
+    let bench = bench();
+    bench.host.window_open.store(true, std::sync::atomic::Ordering::SeqCst);
+    let project = bench.workbench.record("other").expect("a session").summary.project_id;
+    let pick = crate::project_links::ProjectLink {
+        gateway_project_id: "prj_1".into(),
+        repo_key: "github.com/acme/web".into(),
+        local_project_id: project.clone(),
+        manual: true,
+        linked_at: 1,
+        rev: 0,
+    };
+    bench
+        .workbench
+        .store()
+        .set_project_links(SCOPE, std::slice::from_ref(&pick), &[])
+        .expect("linked");
+    let (failed, answer) = bench
+        .call(
+            "lead",
+            DO,
+            json!({"id": "project.unlink_folder", "args": {"project": project}}),
+        )
+        .await;
+    assert!(!failed, "{answer}");
+    let links = || bench.workbench.store().project_links(SCOPE).expect("the links read");
+    assert!(links().is_empty(), "{:?}", links());
+    // The window's links sent before the unlink arrive late: the pick stays out.
+    bench
+        .workbench
+        .store()
+        .set_project_links(SCOPE, std::slice::from_ref(&pick), &[])
+        .expect("written");
+    assert!(links().is_empty(), "{:?}", links());
+    let token = answer["undo"].as_str().expect("an undo token").to_string();
+    bench.workbench.undo_app_action(&token, Some("lead")).expect("undone");
+    let last = bench
+        .host
+        .windows
+        .lock()
+        .expect("windows")
+        .last()
+        .cloned()
+        .expect("a call");
+    assert_eq!(
+        last.command,
+        crate::app_actions::WindowCommand::LinkFolder {
+            project_id: project.clone(),
+            gateway_project_id: "prj_1".into(),
+            restore: true,
+            if_rev: None,
+        }
+    );
+    // The undo's link is in the store before it answers.
+    let back = links();
+    assert_eq!(
+        back.iter()
+            .map(|link| (
+                link.gateway_project_id.as_str(),
+                link.local_project_id.as_str(),
+                link.manual
+            ))
+            .collect::<Vec<_>>(),
+        [("prj_1", project.as_str(), true)]
+    );
+}
+
+/// #2089: a folder's undo lasts as long as the undo that carries it. Many other link changes made before its undo is
+/// used, whose undo steps are made in another order than they are kept, don't take it away: it still puts the folder
+/// back, checked against the revision the unlink left it at.
+#[tokio::test]
+async fn a_folder_undo_still_runs_after_many_later_link_changes() {
+    let bench = bench();
+    bench.host.window_open.store(true, std::sync::atomic::Ordering::SeqCst);
+    let project = bench.workbench.record("other").expect("a session").summary.project_id;
+    *bench.host.next_answer.lock().expect("the next answer") =
+        Some(json!({"project_id": project, "was": "prj_1", "changed": true, "scope": SCOPE, "rev": 5}));
+    let unlink = json!({"project": project});
+    let (failed, answer) = bench
+        .call("lead", DO, json!({"id": "project.unlink_folder", "args": unlink}))
+        .await;
+    assert!(!failed, "{answer}");
+    let token = answer["undo"].as_str().expect("an undo token").to_string();
+    // More link changes than the undo keeps finish meanwhile; none of their undos is kept yet.
+    let Some(crate::app_actions::Action {
+        runs: crate::app_actions::Runs::Window(run),
+        ..
+    }) = crate::app_actions::action("project.unlink_folder")
+    else {
+        panic!("a window action");
+    };
+    let args = unlink.as_object().cloned().expect("an object");
+    for _ in 0..150 {
+        let targets = crate::app_actions::Owned::new(&bench.workbench);
+        crate::app_actions::window::run_window(&bench.workbench, &targets, "lead", *run, &args).expect("unlinked");
+    }
+    bench.workbench.undo_app_action(&token, Some("lead")).expect("undone");
+    let last = bench
+        .host
+        .windows
+        .lock()
+        .expect("windows")
+        .last()
+        .cloned()
+        .expect("a call");
+    assert_eq!(
+        last.command,
+        crate::app_actions::WindowCommand::LinkFolder {
+            project_id: project,
+            gateway_project_id: "prj_1".into(),
+            restore: true,
+            if_rev: Some(5),
+        }
+    );
+}
+
+/// The window's answer carries the revision its groups file gave the folder's pick or drop. An unlink sent again after
+/// the store write failed changes nothing in the window, but its revision still drops the store's older pick. An
+/// answer older than the store's pick changes nothing there.
+#[tokio::test]
+async fn a_link_write_carries_its_revision_so_a_retry_repairs_the_store_and_an_older_one_changes_nothing() {
+    let bench = bench();
+    bench.host.window_open.store(true, std::sync::atomic::Ordering::SeqCst);
+    let project = bench.workbench.record("other").expect("a session").summary.project_id;
+    let links = || bench.workbench.store().project_links(SCOPE).expect("the links read");
+    let pick = crate::project_links::ProjectLink {
+        gateway_project_id: "prj_1".into(),
+        repo_key: "github.com/acme/web".into(),
+        local_project_id: project.clone(),
+        manual: true,
+        linked_at: 1,
+        rev: 2,
+    };
+    bench
+        .workbench
+        .store()
+        .set_project_links(SCOPE, std::slice::from_ref(&pick), &[])
+        .expect("linked");
+    let answer = |value: Value| *bench.host.next_answer.lock().expect("the next answer") = Some(value);
+    let unlink = json!({"id": "project.unlink_folder", "args": {"project": project}});
+    // The window took the folder out before, at revision 3, but the store didn't hear: the retry tells it.
+    answer(json!({"project_id": project, "was": null, "changed": false, "scope": SCOPE, "rev": 3}));
+    let (failed, out) = bench.call("lead", DO, unlink.clone()).await;
+    assert!(!failed, "{out}");
+    assert!(links().is_empty(), "{:?}", links());
+    // A link the window answered at revision 2, landing after the unlink, stays out.
+    answer(
+        json!({"project_id": project, "gateway_project_id": "prj_1", "was": null, "changed": true,
+        "scope": SCOPE, "repo_key": "github.com/acme/web", "rev": 2}),
+    );
+    let link = json!({"id": "project.link_folder", "args": {"project": project, "gateway_project": "prj_1"}});
+    let (failed, out) = bench.call("lead", DO, link.clone()).await;
+    assert!(!failed, "{out}");
+    assert!(links().is_empty(), "{:?}", links());
+    // A later link goes in; an answer from an app before revisions that changed nothing writes nothing.
+    answer(
+        json!({"project_id": project, "gateway_project_id": "prj_1", "was": null, "changed": true,
+        "scope": SCOPE, "repo_key": "github.com/acme/web", "rev": 4}),
+    );
+    let (failed, out) = bench.call("lead", DO, link).await;
+    assert!(!failed, "{out}");
+    answer(json!({"project_id": project, "was": "prj_1", "changed": false, "scope": SCOPE}));
+    let (failed, out) = bench.call("lead", DO, unlink).await;
+    assert!(!failed, "{out}");
+    assert_eq!(
+        links().iter().map(|link| (link.rev, link.manual)).collect::<Vec<_>>(),
+        [(4, true)]
+    );
+}
+
+/// An undo that finds no window changes nothing, so it stays: it is still listed, and works once a window is open. Then
+/// it is used.
+#[tokio::test]
+async fn an_undo_that_found_no_window_works_when_one_opens() {
+    let bench = bench();
+    let open = |open| bench.host.window_open.store(open, std::sync::atomic::Ordering::SeqCst);
+    open(true);
+    let project = bench.workbench.record("other").expect("a session").summary.project_id;
+    let fold = json!({"id": "project.fold", "args": {"project_ids": [project]}});
+    let (failed, answer) = bench.call("lead", DO, fold).await;
+    assert!(!failed, "{answer}");
+    let token = answer["undo"].as_str().expect("an undo token").to_string();
+    let undo = || bench.workbench.undo_app_action(&token, Some("lead"));
+
+    open(false);
+    for _ in 0..2 {
+        assert_eq!(
+            undo().expect_err("no window is open").code,
+            crate::linked::OrchCode::UiUnavailable
+        );
+    }
+    let listed = bench.workbench.undoable_actions("lead");
+    assert_eq!(
+        listed.iter().map(|undo| undo.run.as_str()).collect::<Vec<_>>(),
+        [&token]
+    );
+
+    open(true);
+    assert_eq!(undo().expect("undone")["undone"][0]["id"], "project.fold");
+    assert!(undo().is_err(), "an undo runs once");
+    assert!(bench.workbench.undoable_actions("lead").is_empty());
 }
 
 /// A fold and the side pane are changes: the person gets an Undo notice, and the undo goes back to the window. Opening
@@ -583,6 +868,24 @@ async fn window_changes_undo_through_the_window_and_views_have_no_undo() {
         crate::app_actions::WindowCommand::SidePane { open: Some(false) }
     );
 
+    // The palette's Reset layout to default runs with no arguments, and its undo puts the theme's layout back.
+    let (_, answer) = bench.call("lead", DO, json!({"id": "layout.theme"})).await;
+    assert_eq!(answer["result"], json!({"on": false, "changed": true}));
+    let token = answer["undo"].as_str().expect("an undo token").to_string();
+    bench.workbench.undo_app_action(&token, Some("lead")).expect("undone");
+    let last = bench
+        .host
+        .windows
+        .lock()
+        .expect("windows")
+        .last()
+        .cloned()
+        .expect("a call");
+    assert_eq!(
+        last.command,
+        crate::app_actions::WindowCommand::ThemeLayout { on: true }
+    );
+
     let notices = bench.host.notices.lock().expect("notices").len();
     for (id, args) in [
         ("session.open", json!({"session_id": "other"})),
@@ -630,6 +933,100 @@ async fn window_changes_undo_through_the_window_and_views_have_no_undo() {
         assert_eq!(answer["code"], code, "{id} {args}: {answer}");
     }
     assert_eq!(bench.host.windows.lock().expect("windows").len(), asked);
+}
+
+/// `interface.propose` goes to the window as a preview, with no card: the person keeps or discards it there. Its undo
+/// names the change the window gave, which the window takes back only while it still wears it. `interface.read` reads
+/// the window in Plan mode, and `interface.undo` runs only as an undo step.
+#[tokio::test]
+async fn an_interface_proposal_shows_in_the_window_and_undoes_by_its_change_id() {
+    let bench = bench();
+    let change = json!({"dark": {"main": "#101010"}});
+    let propose = json!({"id": "interface.propose", "args": {"change": change, "why": "Calmer at night."}});
+    // With no window open: ui_unavailable, and no card.
+    let (failed, answer) = bench.call("lead", DO, propose.clone()).await;
+    assert!(failed);
+    assert_eq!(answer["code"], "ui_unavailable");
+    assert!(bench.requests("lead").is_empty());
+
+    bench.host.window_open.store(true, std::sync::atomic::Ordering::SeqCst);
+    // A window that gives no change_id leaves no undo.
+    *bench.host.next_answer.lock().expect("the next answer") = Some(json!({"shown": true, "refusals": []}));
+    let (failed, answer) = bench.call("lead", DO, propose.clone()).await;
+    assert!(!failed, "{answer}");
+    assert!(answer.get("undo").is_none(), "{answer}");
+
+    let (failed, done) = bench.call("lead", DO, propose.clone()).await;
+    assert!(!failed, "{done}");
+    assert_eq!(done["status"], "done");
+    assert_eq!(
+        done["result"],
+        json!({"shown": true, "refusals": [], "change_id": "c1"})
+    );
+    let token = done["undo"].as_str().expect("an undo token").to_string();
+    let last = |bench: &Bench| {
+        bench
+            .host
+            .windows
+            .lock()
+            .expect("windows")
+            .last()
+            .cloned()
+            .expect("a call")
+    };
+    assert_eq!(last(&bench).caller, "lead");
+    assert_eq!(
+        last(&bench).command,
+        crate::app_actions::WindowCommand::ProposeInterface {
+            change,
+            why: "Calmer at night.".into()
+        }
+    );
+    let notices = bench.host.notices.lock().expect("notices").clone();
+    assert_eq!(
+        notices
+            .last()
+            .map(|notice| (notice.text.as_str(), notice.undo.as_deref())),
+        Some(("“lead” proposed an interface change.", Some(token.as_str())))
+    );
+    bench.workbench.undo_app_action(&token, Some("lead")).expect("undone");
+    assert_eq!(
+        last(&bench).command,
+        crate::app_actions::WindowCommand::UndoInterface { change_id: "c1".into() }
+    );
+
+    let (failed, answer) = bench.call("plan", DO, json!({"id": "interface.read"})).await;
+    assert!(!failed, "{answer}");
+    assert_eq!(answer["result"]["ran"], json!({"command": "read_interface"}));
+    // Refused before any card or window.
+    let asked = bench.host.windows.lock().expect("windows").len();
+    for (caller, id, args, code) in [
+        (
+            "plan",
+            "interface.propose",
+            json!({"change": {}, "why": "x"}),
+            "plan_mode",
+        ),
+        (
+            "lead",
+            "interface.propose",
+            json!({"change": "dark", "why": "x"}),
+            "bad_input",
+        ),
+        (
+            "lead",
+            "interface.propose",
+            json!({"change": {}, "why": "x".repeat(501)}),
+            "bad_input",
+        ),
+        ("lead", "interface.undo", json!({}), "bad_input"),
+    ] {
+        let (failed, answer) = bench.call(caller, DO, json!({"id": id, "args": args})).await;
+        assert!(failed, "{id}");
+        assert_eq!(answer["code"], code, "{id}: {answer}");
+    }
+    assert_eq!(bench.host.windows.lock().expect("windows").len(), asked);
+    assert!(bench.requests("lead").is_empty());
 }
 
 /// Settings run in the window: a read runs in Plan mode, a change shows an Undo notice and its undo sets the value the

@@ -5,6 +5,7 @@ use serde_json::json;
 #[test]
 fn work_paths_sit_under_their_bot() {
     assert_eq!(start_run("bot_1"), "/v1/bots/bot_1/runs");
+    assert_eq!(cancel_run("bot_1", "brun_1"), "/v1/bots/bot_1/runs/brun_1/cancel");
     assert_eq!(workers("bot_1", false), "/v1/bots/bot_1/workers");
     assert_eq!(workers("bot_1", true), "/v1/bots/bot_1/workers?state=all");
     assert_eq!(messages("bot 1"), "/v1/bots/bot%201/messages");
@@ -72,6 +73,17 @@ fn requests_send_only_what_is_set_and_an_update_can_clear_a_field() {
     assert_eq!(
         serde_json::to_value(&update).expect("serializes"),
         json!({"name": "CI Doctor", "model": null, "trust": "replies"})
+    );
+    let pick = UpdateBotRequest {
+        model: Some(Some("gpt-5.5".into())),
+        effort: Some(None),
+        fast: Some(true),
+        agent: Some("codex".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        serde_json::to_value(&pick).expect("serializes"),
+        json!({"model": "gpt-5.5", "effort": null, "fast": true, "agent": "codex"})
     );
     let worker = StartBotWorkerRequest {
         project: "gateway".into(),

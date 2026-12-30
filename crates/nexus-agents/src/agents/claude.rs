@@ -21,8 +21,6 @@ static CLAUDE_CODE: AgentEntry = AgentEntry {
     install: Install {
         // Anthropic's native installer, which puts `claude` in `~/.local/bin`.
         command: "curl -fsSL https://claude.ai/install.sh | bash",
-        // Claude Code's own updater follows how it was installed: npm or its native installer.
-        update: "claude update",
         dirs: &[".claude/local"],
     },
     sign_in: SignIn {
@@ -39,6 +37,7 @@ static CLAUDE_CODE: AgentEntry = AgentEntry {
         configured_provider: None,
         gateway: Some(GatewayBinding { provider: "anthropic" }),
         accepts_subscription_usage: true,
+        estimates_call_cost: true,
         plan_overrides: &[
             "ANTHROPIC_API_KEY",
             "ANTHROPIC_AUTH_TOKEN",

@@ -54,6 +54,18 @@ pub(crate) trait Computer: Send + Sync + 'static {
     fn started(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})
     }
+    /// Whether this computer's device is its runner device, which vouches for the devices of the runs it carries
+    /// (`machine.rs`): a computer that answers requests is.
+    fn vouches(&self) -> bool {
+        false
+    }
+    /// Gateway refused this device the computer's host route (`nexus_link::gateway::Host::refused`).
+    fn refused(&self) {}
+    /// Whether this computer's store lists the old session copies of the computer it hosts: false for a CLI run that
+    /// hosts the desktop app's computer (`serve::delete_old_copies`).
+    fn keeps_old_copies(&self) -> bool {
+        true
+    }
 }
 
 /// Who the computer is now.
@@ -67,8 +79,77 @@ pub(super) struct State {
     pub switch: bool,
     /// Remote control is on and the content policy allows it.
     pub enabled: bool,
+    /// The content policy allows Remote control, as last read. It is read only while the switch is on or `asks` holds;
+    /// true otherwise.
+    pub allows: bool,
+    /// Remote control is off, and the link stays open only for a phone of the person's that asks to turn it on
+    /// (`turn_on.rs`, LINK.md 10.10): nothing else is served.
+    pub asks: bool,
     /// The directory refused this computer: it is not one of the person's trusted devices now.
     pub untrusted: bool,
+}
+
+impl State {
+    /// Whether a phone may finish the handshake: to control this computer, or only to ask to turn Remote control on.
+    pub(super) fn takes_phones(&self) -> bool {
+        self.enabled || self.asks
+    }
+}
+
+/// Why the host does not know who the computer is now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Absent {
+    /// No account, sync off here, or no link access: the person must sign in.
+    SignedOut,
+    /// Gateway did not answer the check of this computer's device in time, or failed it: a network problem, not a
+    /// sign-out. The host tries again on its next refresh.
+    Unreachable,
+}
+
+impl Absent {
+    /// The link state's reason (`state.rs`).
+    fn reason(self) -> &'static str {
+        match self {
+            Absent::SignedOut => "signed_out",
+            Absent::Unreachable => "network",
+        }
+    }
+}
+
+/// How long the host waits for Gateway's check of this computer's device.
+const DEVICE_WAIT: Duration = Duration::from_secs(10);
+
+/// This computer's device id from `check`, or [`Absent::Unreachable`] when it fails or takes longer than `wait`.
+pub(super) async fn device_or_unreachable<E>(
+    check: impl std::future::Future<Output = Result<String, E>>,
+    wait: Duration,
+) -> Result<String, Absent> {
+    match tokio::time::timeout(wait, check).await {
+        Ok(Ok(device)) => Ok(device),
+        Ok(Err(_)) | Err(_) => Err(Absent::Unreachable),
+    }
+}
+
+/// The `bye` linked phones get when who the computer is changes from `before` to `after`. None: they stay linked.
+pub(super) fn ended(before: Option<&State>, after: Result<&State, Absent>) -> Option<Bye> {
+    match (before, after) {
+        (Some(before), Ok(after)) if before.backend.identity() != after.backend.identity() => Some(Bye::SignedOut),
+        (Some(before), Ok(after)) if !before.untrusted && after.untrusted => Some(Bye::Revoked),
+        (Some(before), Ok(after)) if before.enabled && !after.enabled => Some(if after.switch {
+            Bye::Policy
+        } else {
+            Bye::RemoteControlOff
+        }),
+        (Some(_), Err(Absent::SignedOut)) => Some(Bye::SignedOut),
+        // Not a sign-out: the phones show the computer offline and dial again, and link once Gateway answers.
+        (Some(_), Err(Absent::Unreachable)) => Some(Bye::ShuttingDown),
+        _ => None,
+    }
+}
+
+/// Whether the direct listener runs: the computer takes phones now, and the person turned on the same-network path.
+pub(super) fn listens(state: Option<&State>, same_network: bool) -> bool {
+    same_network && state.is_some_and(|state| state.enabled)
 }
 
 pub(crate) struct Host {
@@ -77,7 +158,7 @@ pub(crate) struct Host {
     pub(super) peers: Mutex<HashMap<u64, Outbox>>,
     pub(super) sessions: Arc<Sessions>,
     next: AtomicU64,
-    state: Mutex<Option<State>>,
+    state: Mutex<Result<State, Absent>>,
     pub(super) urls: watch::Receiver<Vec<String>>,
     urls_sender: watch::Sender<Vec<String>>,
     /// The pin of the direct listener's certificate, once it serves TLS (LINK.md 10.9).
@@ -88,8 +169,8 @@ pub(crate) struct Host {
     /// The state last written for the panel, `nexus devices serve` and the runs' footer.
     shown: Mutex<Option<super::state::LinkState>>,
     dir: Mutex<Option<PathBuf>>,
-    /// Whether the computer takes phones now: the direct listener runs only while it does.
-    enabled: watch::Sender<bool>,
+    /// Whether the direct listener runs now ([`listens`]).
+    listening: watch::Sender<bool>,
 }
 
 /// How a host's run ended.
@@ -110,7 +191,7 @@ impl Host {
             peers: Mutex::new(HashMap::new()),
             sessions: Arc::new(Sessions::default()),
             next: AtomicU64::new(0),
-            state: Mutex::new(None),
+            state: Mutex::new(Err(Absent::SignedOut)),
             urls,
             urls_sender,
             tls_pin: Mutex::new(None),
@@ -118,12 +199,18 @@ impl Host {
             relay: Mutex::new(Relay::Idle),
             shown: Mutex::new(None),
             dir: Mutex::new(None),
-            enabled: watch::channel(false).0,
+            listening: watch::channel(false).0,
         })
     }
 
     pub(super) fn state(&self) -> Option<State> {
-        self.state.lock().unwrap_or_else(|p| p.into_inner()).clone()
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).clone().ok()
+    }
+
+    /// Sets who the computer is, for a test of the link state.
+    #[cfg(all(test, unix))]
+    pub(super) fn set_state(&self, state: Result<State, Absent>) {
+        *self.state.lock().unwrap_or_else(|p| p.into_inner()) = state;
     }
 
     pub(super) fn next_peer(&self) -> u64 {
@@ -131,36 +218,36 @@ impl Host {
     }
 
     /// Who the computer is now, from local reads and the cached directory.
-    async fn read_state(&self) -> Option<State> {
+    async fn read_state(&self) -> Result<State, Absent> {
         let wb = self.computer.workbench();
-        let backend = wb.inner.host.session_sync()?;
+        let backend = wb.inner.host.session_sync().ok_or(Absent::SignedOut)?;
         if !wb.persistent() || !backend.supports_control() || !wb.sync_current(backend.as_ref()) {
-            return None;
+            return Err(Absent::SignedOut);
         }
-        let access = backend.link_access()?;
-        let device = tokio::time::timeout(Duration::from_secs(10), backend.link_device())
-            .await
-            .ok()?
-            .ok()?;
-        let info = self.computer.info().await?;
+        let access = backend.link_access().ok_or(Absent::SignedOut)?;
+        let device = device_or_unreachable(backend.link_device(), DEVICE_WAIT).await?;
+        let info = self.computer.info().await.ok_or(Absent::SignedOut)?;
         let (identity, trust) = (backend.identity(), backend.device_trust());
         let switch = wb.store().control_enabled_in(identity, trust).unwrap_or(false);
-        let enabled = switch && wb.control_policy_allows(backend.as_ref()).await;
         let untrusted = backend.control_hindrance().is_some();
-        Some(State {
+        let asks = !switch && !untrusted && wb.takes_turn_on_asks();
+        let allows = !(switch || asks) || wb.control_policy_allows(backend.as_ref()).await;
+        Ok(State {
             backend,
             access,
             device,
             info,
             switch,
-            enabled,
+            enabled: switch && allows,
+            allows,
+            asks,
             untrusted,
         })
     }
 
     /// The identity the link offers a phone now. None while this computer takes no phone.
     pub(super) fn responder(&self) -> Option<Responder> {
-        let state = self.state().filter(|state| state.enabled)?;
+        let state = self.state().filter(State::takes_phones)?;
         let backend = state.backend.clone();
         let sign: Signer = Arc::new(move |message: &[u8]| backend.link_sign(message).unwrap_or([0; 64]));
         Some(Responder {
@@ -190,10 +277,12 @@ impl Host {
     }
 
     /// The link host's state now, from who the computer is, the relay and the direct listener.
-    fn link_state(&self) -> super::state::LinkState {
+    pub(super) fn link_state(&self) -> super::state::LinkState {
         use super::state::LinkState;
-        let Some(state) = self.state() else {
-            return LinkState::error("signed_out");
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let state = match state {
+            Ok(state) => state,
+            Err(absent) => return LinkState::error(absent.reason()),
         };
         if state.untrusted {
             return LinkState::error("revoked");
@@ -237,12 +326,31 @@ impl Host {
         *self.dir.lock().unwrap_or_else(|p| p.into_inner()) = Some(dir.clone());
         self.state_once().await;
         self.show();
+        // The desktop app's consent goes to its link folder at once when it changes, not at the next refresh: a phone
+        // must not reach `nexus devices serve` with a consent the person took back here a moment before quitting.
+        let consent_changed = Arc::new(Notify::new());
+        if self.computer.vouches() {
+            let wake = consent_changed.clone();
+            let watched = self
+                .computer
+                .workbench()
+                .store()
+                .watch_consent(Some(Box::new(move || wake.notify_one())));
+            if let Err(error) = watched {
+                eprintln!("nexus-workbench: device link: this computer's consent is not watched: {error}");
+            }
+        }
+        self.keep_consent(&dir);
         self.computer.started().await;
         let refresh = async {
             loop {
-                tokio::time::sleep(REFRESH).await;
+                tokio::select! {
+                    () = tokio::time::sleep(REFRESH) => {}
+                    () = consent_changed.notified() => {}
+                }
                 self.state_once().await;
                 self.show();
+                self.keep_consent(&dir);
             }
         };
         let sleeping = async {
@@ -258,6 +366,21 @@ impl Host {
             stop.clone(),
             nexus_link::gateway::Waits::default(),
         );
+        // The session server's socket (`serve.rs`): it dials only after the person's yes here. Beside it, Gateway's
+        // record of this device's answer, read for each account for the question (`serve::ask_gateway`), and the deletion of
+        // old session copies there (`serve::delete_old_copies`).
+        let serve = async {
+            let socket = nexus_link::serve::run(
+                Arc::new(super::serve::ServeLeg::new(self.clone())),
+                stop.clone(),
+                nexus_link::gateway::Waits::default(),
+            );
+            futures::join!(
+                socket,
+                super::serve::ask_gateway(self.clone()),
+                super::serve::delete_old_copies(self.clone())
+            );
+        };
         let direct = self.clone().direct(stop.clone());
         let hub = self.clone().serve_hub(dir.clone(), stop.clone());
         let drains = async {
@@ -265,9 +388,7 @@ impl Host {
             self.drain.notify_one();
             loop {
                 self.drain.notified().await;
-                if !self.computer.workbench().legacy_mailbox() {
-                    self.computer.drain().await;
-                }
+                self.computer.drain().await;
             }
         };
         let wakes = async {
@@ -287,6 +408,7 @@ impl Host {
             () = nexus_link::stopped(&stop) => Ended::Stopped,
             () = refresh => Ended::Stopped,
             () = gateway => Ended::Stopped,
+            () = serve => Ended::Stopped,
             () = direct => Ended::Stopped,
             () = hub => Ended::Stopped,
             () = drains => Ended::Stopped,
@@ -294,6 +416,11 @@ impl Host {
             () = sleeping => Ended::Stopped,
             () = wanted => Ended::Yielded,
         };
+        if self.computer.vouches() {
+            let _ = self.computer.workbench().store().watch_consent(None);
+            // The consent as it is when this host stops: what `nexus devices serve` reads until the desktop app is back.
+            self.keep_consent(&dir);
+        }
         let linked = !self.peers.lock().unwrap_or_else(|p| p.into_inner()).is_empty();
         // Stopping, or handing the link to a process that answers requests: the phones dial again and reach it.
         self.close_all(Bye::ShuttingDown);
@@ -305,41 +432,37 @@ impl Host {
         ended
     }
 
+    /// A computer that vouches (the desktop app's) writes its consent to its link folder `dir`, for `nexus devices
+    /// serve` to read while it hosts this computer (`consent_snapshot.rs`).
+    fn keep_consent(&self, dir: &std::path::Path) {
+        if let Some(state) = self.state().filter(|_| self.computer.vouches()) {
+            super::consent_snapshot::keep(self.computer.workbench(), dir, &state);
+        }
+    }
+
     async fn state_once(&self) {
         let next = self.read_state().await;
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let ended = match (state.as_ref(), next.as_ref()) {
-            (Some(before), Some(after)) if before.backend.identity() != after.backend.identity() => {
-                Some(Bye::SignedOut)
-            }
-            (Some(before), Some(after)) if !before.untrusted && after.untrusted => Some(Bye::Revoked),
-            (Some(before), Some(after)) if before.enabled && !after.enabled => Some(if after.switch {
-                Bye::Policy
-            } else {
-                Bye::RemoteControlOff
-            }),
-            (Some(_), None) => Some(Bye::SignedOut),
-            _ => None,
-        };
-        let enabled = next.as_ref().is_some_and(|state| state.enabled);
+        let ended = ended(state.as_ref().ok(), next.as_ref().map_err(|absent| *absent));
+        let listening = listens(next.as_ref().ok(), self.computer.workbench().same_network());
         *state = next;
         drop(state);
-        self.enabled
-            .send_if_modified(|now| std::mem::replace(now, enabled) != enabled);
+        self.listening
+            .send_if_modified(|now| std::mem::replace(now, listening) != listening);
         if let Some(reason) = ended {
             // Another account, Remote control turned off, or a policy that keeps content here: no phone stays linked.
             self.close_all(reason);
         }
     }
 
-    /// Runs the direct listener while the computer takes phones (Remote control on and allowed), and stops it when it
-    /// does not: a computer with Remote control off opens no port.
+    /// Runs the direct listener while [`listens`] says so, and stops it when it does not: a computer with Remote control
+    /// or the same-network path off opens no port, and phones reach it through the relay.
     async fn direct(self: Arc<Self>, stop: watch::Receiver<bool>) {
-        // Whether `enabled` came to `want`; false once the host is gone. No guard outlives it.
-        async fn until(enabled: &mut watch::Receiver<bool>, want: bool) -> bool {
-            enabled.wait_for(|on| *on == want).await.is_ok()
+        // Whether `listening` came to `want`; false once the host is gone. No guard outlives it.
+        async fn until(listening: &mut watch::Receiver<bool>, want: bool) -> bool {
+            listening.wait_for(|on| *on == want).await.is_ok()
         }
-        let mut enabled = self.enabled.subscribe();
+        let mut enabled = self.listening.subscribe();
         loop {
             tokio::select! {
                 on = until(&mut enabled, true) => if !on { return },
@@ -402,7 +525,7 @@ impl Host {
     /// be read or made: the listener then speaks plain WebSocket only, and `hello` names no `directTls`.
     async fn direct_tls(&self) -> Option<nexus_link::direct_tls::Tls> {
         let dir = self.dir.lock().unwrap_or_else(|p| p.into_inner()).clone()?;
-        let made = tokio::task::spawn_blocking(move || nexus_link::direct_tls::Tls::load_or_create(&dir)).await;
+        let made = nexus_task::spawn_blocking(move || nexus_link::direct_tls::Tls::load_or_create(&dir)).await;
         match made {
             Ok(Ok(tls)) => Some(tls),
             Ok(Err(error)) => {
@@ -429,7 +552,7 @@ impl Host {
     }
 
     /// Sets what the direct listener would serve, for a test of the `hello`.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn serving(&self, urls: Vec<String>, pin: Option<String>) {
         self.urls_sender.send_replace(urls);
         *self.tls_pin.lock().unwrap_or_else(|p| p.into_inner()) = pin;
@@ -485,8 +608,9 @@ async fn slept_through(every: Duration) -> bool {
     walled.saturating_sub(monotonic.elapsed()) >= SLEPT
 }
 
-/// Whether a phone may link: one of the person's verified holders that this computer lets control it. The source (an
-/// address, or a relay stream) limits how often an unknown device makes the directory be read.
+/// Whether a phone may finish the identity step: one of the person's verified holders. Whether it may control this
+/// computer is the link's next check ([`Host::admits`]), so a holder without a grant here hears `not_allowed` inside
+/// the link. The source (an address, or a relay stream) limits how often an unknown device makes the directory be read.
 struct PhoneCheck(Arc<Host>, String);
 
 impl Verifier for PhoneCheck {
@@ -496,19 +620,32 @@ impl Verifier for PhoneCheck {
 }
 
 impl Host {
-    /// The phone's signing key when it may control this computer now. `source` is where a new link came from; a linked
-    /// phone's recheck has none.
+    /// The phone's signing key when it is one of the person's verified holders now. `source` is where a new link came
+    /// from; a linked phone's recheck has none.
     pub(super) async fn phone_key(&self, device: &str, source: Option<&str>) -> Option<[u8; 32]> {
-        let state = self.state().filter(|state| state.enabled)?;
-        let key = state.backend.link_phone(device, source).await?;
+        let state = self.state().filter(State::takes_phones)?;
+        state.backend.link_phone(device, source).await
+    }
+
+    /// Why a verified holder may not control this computer now, or None when it may: no grant given here
+    /// ([`Bye::NotAllowed`], and the computer asks the person), or a browser while the organization keeps sessions out
+    /// of browsers ([`Bye::Policy`]). `client`: what the device said it is in its `auth`.
+    pub(super) async fn admits(&self, state: &State, device: &str, client: Option<&str>) -> Option<Bye> {
+        let wb = self.computer.workbench();
         let (identity, trust) = (state.backend.identity(), state.backend.device_trust());
-        let allowed = self
-            .computer
-            .workbench()
-            .store()
-            .control_allows_in(identity, trust, device)
-            .unwrap_or(false);
-        allowed.then_some(key)
+        if client.is_some() {
+            // Kept so a browser stays one here, even if it stops saying so.
+            let _ = wb.store().control_note_client(identity, device, client);
+        }
+        let granted = wb.store().control_allows_in(identity, trust, device).unwrap_or(false);
+        if !granted {
+            wb.control_asked(state.backend.as_ref(), device, client);
+            return Some(Bye::NotAllowed);
+        }
+        if !wb.controller_kind_allowed(state.backend.as_ref(), device, client).await {
+            return Some(Bye::Policy);
+        }
+        None
     }
 }
 
@@ -516,8 +653,9 @@ impl Host {
 struct GatewayLeg(Arc<Host>);
 
 impl nexus_link::gateway::Host for GatewayLeg {
+    /// Held while Remote control is on, and while it is off on a computer that takes phones' asks to turn it on.
     fn target(&self) -> Option<nexus_link::gateway::Target> {
-        let state = self.0.state().filter(|state| state.enabled)?;
+        let state = self.0.state().filter(State::takes_phones)?;
         Some(nexus_link::gateway::Target {
             gateway: state.access.gateway,
             computer_id: state.info.computer_id,
@@ -552,7 +690,11 @@ impl nexus_link::gateway::Host for GatewayLeg {
     fn stream(&self, socket: nexus_link::dial::Socket, device: Option<String>) {
         // Gateway names the device each relay stream is for: its own source.
         let source = format!("relay:{}", device.unwrap_or_default());
-        tokio::spawn(self.0.clone().accept(socket, source));
+        nexus_task::spawn(self.0.clone().accept(socket, source));
+    }
+
+    fn refused(&self) {
+        self.0.computer.refused();
     }
 }
 
@@ -569,7 +711,7 @@ impl nexus_link::direct::Direct for DirectLeg {
     }
 
     fn linked(&self, accepted: Accepted, _from: std::net::SocketAddr) {
-        tokio::spawn(self.0.clone().serve_peer(accepted));
+        nexus_task::spawn(self.0.clone().serve_peer(accepted));
     }
 }
 

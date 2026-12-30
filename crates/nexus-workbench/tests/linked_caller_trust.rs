@@ -1,7 +1,7 @@
 //! Caller trust checks for subsessions and schedules. A review session starts local subsessions on its own pull
 //! request and nothing else. A trusted project's worktree with different settings can still start and schedule sessions.
 
-mod support;
+use crate::support;
 
 use nexus_workbench::event::{PermissionMode, SessionAgent, ThreadSummary};
 use nexus_workbench::linked::cloud::ChildTransport;
@@ -21,6 +21,9 @@ fn schedule() -> AgentSchedule {
         permission_mode: None,
         max_runs_per_day: None,
         catch_up: None,
+        overlap: None,
+        timeout_minutes: None,
+        repo: None,
     }
 }
 
@@ -159,7 +162,8 @@ async fn a_session_in_a_worktree_whose_settings_differ_still_starts_and_schedule
     git(&repo, &["switch", "--quiet", "-c", "with-skill"]);
     let skill = ".claude/skills/build/SKILL.md";
     std::fs::create_dir_all(repo.join(".claude/skills/build")).expect("skill folder");
-    std::fs::write(repo.join(skill), "Build the app.").expect("skill file");
+    // It runs a command as it loads: a skill that is only text makes no difference.
+    std::fs::write(repo.join(skill), "Build the app: !`make`").expect("skill file");
     git(&repo, &["add", "--force", skill]);
     git(&repo, &["commit", "--quiet", "-m", "Add build skill"]);
     git(&repo, &["switch", "--quiet", "main"]);

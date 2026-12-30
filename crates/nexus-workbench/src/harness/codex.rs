@@ -9,8 +9,9 @@ use serde_json::{Value, json};
 use super::{
     AccountFolders, AppTools, EVERY_MODE, Harness, Instructions, LEGACY_COMPACTION_INSTRUCTIONS_REFUSAL, LinkedPolicy,
     McpDelivery, McpStatus, ModeSettings, PlanDepth, PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts,
-    SessionFeatures, TaskControlHints, effort_under,
+    SessionFeatures, effort_under,
 };
+use crate::agent_login::{Mode, Way};
 use crate::driver::{Protocol, Start, semver};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
 use crate::mcp_servers::{self, McpServer, Values};
@@ -65,6 +66,10 @@ impl Harness for Codex {
         crate::codex::args(start.model, start.effort)
     }
 
+    fn titler(&self) -> crate::titler::Titler {
+        crate::titler::Titler::CodexAppServer
+    }
+
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
         Box::new(crate::codex::Driver::new(start))
     }
@@ -95,19 +100,16 @@ impl Harness for Codex {
             compact_instructions_refusal: Some(LEGACY_COMPACTION_INSTRUCTIONS_REFUSAL),
             live_rename: false,
             reads_account: true,
-            discovers_skills: true,
+            skill_probe: Some(super::SkillProbe::Codex),
+            uses_desktop_launch_setup: true,
+            offers_workspace_choice: true,
+            uses_simple_approvals: false,
             effort_selection: true,
+            persistent_effort: true,
             cursor_starts_turn: true,
             local_only: false,
             deny_reason_as_message: false,
             steers_mid_turn: true,
-        }
-    }
-
-    fn task_control_hints(&self) -> TaskControlHints {
-        TaskControlHints {
-            update_to_stop: "Update Codex to 0.164.0 or later to stop one sub-agent.",
-            cannot_background: "Codex sub-agents always run beside the session.",
         }
     }
 
@@ -122,7 +124,7 @@ impl Harness for Codex {
         effort_under(effort, ceiling)
     }
 
-    /// Offered when the model's own list is unknown: every level from Low to Ultra.
+    /// Without a model list, offer Low through Ultra. Only offer Persistent when Codex lists it.
     fn usual_efforts(&self) -> &'static [Effort] {
         &[
             Effort::Low,
@@ -148,6 +150,14 @@ impl Harness for Codex {
 
     fn native_model(&self, id: &str) -> String {
         self.provider_model_id(id)
+    }
+
+    fn reads_model_catalog(&self) -> bool {
+        true
+    }
+
+    fn uses_gateway_model_policy(&self) -> bool {
+        true
     }
 
     fn answers_asks(&self) -> bool {
@@ -216,12 +226,17 @@ impl Harness for Codex {
         true
     }
 
-    fn read_plan(&self, probe: PlanProbe, _depth: PlanDepth) -> Option<PlanFuture> {
-        Some(Box::pin(plans::codex(
+    fn read_plan(&self, probe: PlanProbe, depth: PlanDepth) -> Option<PlanFuture> {
+        let tier = match depth {
+            PlanDepth::Report => plans::TierUpdate::Skip,
+            _ => plans::TierUpdate::Remember,
+        };
+        Some(Box::pin(plans::codex_with_tier(
             probe.program,
             probe.env,
             probe.account,
             probe.dir,
+            tier,
         )))
     }
 
@@ -252,6 +267,10 @@ impl Harness for Codex {
     }
 
     fn allows_subscription_fork(&self) -> bool {
+        true
+    }
+
+    fn passes_only_named_env(&self) -> bool {
         true
     }
 
@@ -334,7 +353,23 @@ impl Harness for Codex {
             own_login: "Codex's own login",
             auto_rotate_by_default: false,
             moves_running_session: false,
+            sign_in: Way {
+                args: |_, mode| match mode {
+                    Mode::Browser => vec!["login".into()],
+                    Mode::DeviceCode => vec!["login".into(), "--device-auth".into()],
+                },
+                sign_out: &["logout"],
+                device_code: true,
+                pastes_code: false,
+                // Codex reads a ChatGPT login with no plan tier as signed in.
+                needs_tier: true,
+                banks_resets: true,
+            },
         })
+    }
+
+    fn creates_account_dirs(&self) -> bool {
+        true
     }
 
     fn plan_payer(&self) -> Option<&'static str> {

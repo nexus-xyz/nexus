@@ -1,0 +1,58 @@
+# Moves the website's production address, by hand. desktop-next.yml builds the files on each push to main and moves dev.
+name: desktop-next-web
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Release the build on dev or restore the previous production build.
+        type: choice
+        options: [release, back]
+        required: true
+      sha:
+        description: All 40 characters of the commit on dev. Leave empty for back.
+        type: string
+
+permissions: {}
+defaults:
+  run:
+    working-directory: apps/desktop-next
+    shell: bash
+
+jobs:
+  move:
+    if: github.repository == 'nexus-xyz/nexus' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    environment: desktop-next-web-production
+    concurrency:
+      group: desktop-next-web-addresses
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Check the exact main commit and both test runs
+        if: inputs.action == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASKED_SHA: ${{ inputs.sha }}
+          DRY_RUN: 'false'
+        run: |
+          [[ "$ASKED_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo 'Enter the full commit on dev.'; exit 1; }
+          GITHUB_STEP_SUMMARY=/dev/null GITHUB_OUTPUT=/dev/null timeout 120 node scripts/release/plan.mjs
+      - name: Move the address and check every file
+        env:
+          WEB_DEV_HOST: ${{ vars.WEB_DEV_HOST }}
+          WEB_LIVE_HOST: ${{ vars.WEB_LIVE_HOST }}
+          WEB_PREVIOUS_HOST: ${{ vars.WEB_PREVIOUS_HOST }}
+          VERCEL_TOKEN: ${{ secrets.DESKTOP_NEXT_WEB_TOKEN }}
+          ACTION: ${{ inputs.action }}
+          COMMIT: ${{ inputs.sha || github.sha }}
+        run: node scripts/web/release.mjs

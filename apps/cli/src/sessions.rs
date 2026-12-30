@@ -4,7 +4,8 @@
 //! approves it there; the token is kept beside the CLI's config (`desktop-access.json`, 0600).
 //!
 //! `list`, `show`, `start`, `send`, `stop` and `name` call the app's MCP tools; `mcp` relays an outside agent's MCP
-//! messages. `start --cloud` is the one exception: it starts a headless cloud session through Gateway, signed in.
+//! messages. Cloud sessions are the exception: `start --cloud` starts one through Gateway, signed in, and `show`,
+//! `wait`, `send`, `stop` and `list --cloud` reach them there (`sessions_cloud.rs`).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -18,21 +19,33 @@ use crate::cli::cli_client;
 use crate::config::Config;
 use crate::error::{CliError, Error, Result, usage};
 use crate::json::pretty;
+use crate::safe_text::safe_text;
 use crate::sessions_wait;
 use crate::style::{Style, pad_end};
 
 #[path = "sessions_desktop.rs"]
 mod desktop;
 pub use desktop::{Desktop, exchange};
+#[path = "sessions_cloud.rs"]
+mod cloud;
+pub(crate) use cloud::{Cloud, cloud_command};
+#[path = "sessions_engine.rs"]
+mod engine;
+pub use engine::serve as serve_engine;
+pub(crate) use engine::{engine_command, sign_out as sign_out_of_engine};
 
 pub const SESSIONS_COMMANDS: &[(&str, &str)] = &[
     (
-        "list [--project P] [--archived] [--limit N] [--json]",
-        "Code sessions in Nexus for desktop, newest first: id, status, name, title and project",
+        "list [--project P] [--archived] [--limit N] [--pr <url|owner/repo#N>] [--json]",
+        "Code sessions in Nexus for desktop, newest first: id, status, name, branch, pull requests (* marks one the session created), title and project. --pr lists only the sessions that hold that pull request, its owner first (the session that created it). Run in a session, --json also says whether that session can reach each one",
     ),
     (
-        "show <id|name|title> [--turns N] [--json]",
-        "A session's status and its latest turns: each prompt, the agent's last answer and how the turn ended. Name a session by its id (a word starting with t_), or by its name or exact title among the newest 200; a name past those goes to the app's own lookup",
+        "list --cloud [--archived] [--limit N] [--json]",
+        "Your cloud sessions through Gateway, signed in, newest first: id, status and title. show, wait, send and stop take their ids (cs_…) too",
+    ),
+    (
+        "show <id|name|title|pr> [--turns N] [--json]",
+        "A session's status and its latest turns: each prompt, the agent's last answer and how the turn ended. Name a session by its id (a word starting with t_), by a pull request it owns (its link or owner/repo#N), or by its name or exact title among the newest 200; a name past those goes to the app's own lookup",
     ),
     (
         sessions_wait::USAGE,
@@ -47,12 +60,16 @@ pub const SESSIONS_COMMANDS: &[(&str, &str)] = &[
         "Start a headless cloud session through Gateway, signed in, instead of in Nexus for desktop: its machine clones --repo and its agent (claude or codex; with no --agent, --model picks it) gets the prompt. Prints the session's id; --wait reads it until it runs, stops or fails",
     ),
     (
-        "send <id|name|title> \"<message>\"",
+        "send <id|name|title> \"<message>\" [--key K]",
         "Message a session; a busy one gets it after its current turn (- reads stdin). Name a session by its id (a word starting with t_), or by its name or exact title among the newest 200; a name past those goes to the app's own lookup",
     ),
     (
         "stop <id|name|title>",
         "Stop a session's current turn. Name a session by its id (a word starting with t_), or by its name or exact title among the newest 200; a name past those goes to the app's own lookup",
+    ),
+    (
+        "answer <id|name|title> <yes|no> [\"<message>\"] [--request ID]",
+        "Answer what a session asks before a tool runs: a cloud session, or one here when no desktop app is installed. show prints the question; --request names one when several wait. In the app, answer it there",
     ),
     (
         "name <id|name|title> [<new-name>] [--clear] [--json]",
@@ -78,7 +95,10 @@ const CLOUD_POLL: Duration = Duration::from_secs(3);
 const CLOUD_TIMEOUT: u64 = 1800;
 
 pub(crate) const CLIENT: &str = "nexus CLI";
+// Only Unix reaches the app's socket (`sessions_desktop::exchange_with`).
+#[cfg(unix)]
 const NOT_RUNNING: &str = "Nexus for desktop is not running, or its outside access is off.";
+#[cfg(unix)]
 const NOT_RUNNING_HINT: &str = "Open Nexus and turn on Settings › MCP servers › Outside access.";
 const REVOKE_HINT: &str = "Revoke it in Nexus too: Settings › MCP servers › Outside access.";
 /// What the app answers a request with no access, or with revoked access.
@@ -160,8 +180,8 @@ fn sender(ctx: &Context, target: &str) -> Result<Option<Value>> {
             ),
             format!(
                 "Nexus gives {SEND_TOKEN_VAR} only to the commands the session's agent writes. An agent: run it with \
-                 terminal_run, or use the inbox_send tool. To send as yourself, run \
-                 `env -u NEXUS_SESSION_ID nexus sessions send {target} …`."
+                 terminal_run, or use the inbox_send tool. To send {target} a message as yourself, run the command \
+                 in your own terminal, outside Nexus."
             ),
         )
         .into()),
@@ -169,13 +189,76 @@ fn sender(ctx: &Context, target: &str) -> Result<Option<Value>> {
     }
 }
 
-/// `send_message`'s arguments, with `as_session` from [`sender`].
-fn send_arguments(id: &str, text: &str, as_session: Option<Value>) -> Value {
+/// Whether this command runs in a Nexus session: the app gives each process of a session `NEXUS_SESSION_ID`, and each
+/// command its agent writes [`SEND_TOKEN_VAR`].
+pub(crate) fn in_session(ctx: &Context) -> bool {
+    ["NEXUS_SESSION_ID", SEND_TOKEN_VAR]
+        .iter()
+        .any(|name| ctx.var(name).is_some_and(|value| !value.is_empty()))
+}
+
+/// The client name a command asks for access with. In a session it is a client of its own, so the command never
+/// reuses the person's saved grant: the person approves this name in Nexus first. Clipped to the app's 64 characters.
+pub(crate) fn client_name(client: &str, in_session: bool) -> String {
+    if !in_session {
+        return client.to_string();
+    }
+    const SUFFIX: &str = " in a session";
+    let kept: String = client.chars().take(64 - SUFFIX.len()).collect();
+    format!("{}{SUFFIX}", kept.trim_end())
+}
+
+/// Refuses `command` in a session before the app is reached: a start and a stop act as the person, and the app refuses
+/// them from a session's processes.
+fn person_only(ctx: &Context, command: &str) -> Result<()> {
+    if !in_session(ctx) {
+        return Ok(());
+    }
+    Err(CliError::hint(
+        format!("Nothing was done. This command runs in a Nexus session, and `nexus sessions {command}` acts as you."),
+        "Run it in your own terminal, outside Nexus. An agent starts a session with the start_session tool.",
+    )
+    .into())
+}
+
+/// `list_sessions`' `as_session`, so each session listed says whether this one can reach it: only when the command
+/// runs in a session with its send token. Without the token the list is the plain one.
+fn lister(ctx: &Context) -> Option<Value> {
+    let var = |name: &str| ctx.var(name).filter(|value| !value.is_empty());
+    Some(json!({"session_id": var("NEXUS_SESSION_ID")?, "token": var(SEND_TOKEN_VAR)?}))
+}
+
+/// Whether `word` names a pull request, not a session: a pull request's link, or `owner/repo#N`. A title has spaces.
+fn names_pull(word: &str) -> bool {
+    !word.contains(char::is_whitespace)
+        && (word.contains("/pull/")
+            || word.contains("/-/merge_requests/")
+            || (word.contains('/') && word.contains('#')))
+}
+
+/// `send_message`'s arguments, with `as_session` from [`sender`]. A session's message carries a key: `key`, else one
+/// from its sender, target and text. An agent that runs the command again after a timeout then reaches the first
+/// message, not a second one.
+fn send_arguments(id: &str, text: &str, as_session: Option<Value>, key: Option<&str>) -> Value {
     let mut arguments = json!({"session_id": id, "text": text});
     if let Some(as_session) = as_session {
+        let from = as_session["session_id"].as_str().unwrap_or_default();
+        arguments["key"] = json!(key.map_or_else(|| send_key(from, id, text), str::to_string));
         arguments["as_session"] = as_session;
     }
     arguments
+}
+
+/// The default key of a message from session `from` to `target`: a hash of the three, so the same send gives the same
+/// key.
+fn send_key(from: &str, target: &str, text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for part in [from, target, text] {
+        hash.update(part.as_bytes());
+        hash.update([0]);
+    }
+    hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Where the tokens the app granted are kept: beside the CLI's config.
@@ -254,10 +337,20 @@ fn session_not_found(message: &str, word: &str) -> bool {
 /// case (the app's `lower(name)` index), so at most one matches. When none does but a title matches (exactly, not
 /// trimmed), the app's own lookup (id, then name, among all its sessions) runs first, because a name wins over a
 /// title: its session when it finds one, the title's only on its "No session" answer. When nothing matches, `word`
-/// goes to the app as it is. Several sessions with that title are refused with their ids.
+/// goes to the app as it is. Several sessions with that title are refused with their ids. A pull request's link or
+/// `owner/repo#N` names the session that owns it (`list_sessions` with `pull_request`, owner first).
 pub(crate) fn session_of(desktop: &Desktop, word: &str) -> Result<String> {
     if word.starts_with(ID_PREFIX) {
         return Ok(word.to_string());
+    }
+    if names_pull(word) {
+        let held = desktop.call("list_sessions", json!({"pull_request": word, "limit": 1}))?;
+        return match held["sessions"][0]["id"].as_str() {
+            Some(id) => Ok(id.to_string()),
+            None => Err(desktop
+                .cli_error(format!("No session holds {word}."), SESSION_NOT_FOUND)
+                .into()),
+        };
     }
     let listed = desktop
         .call("list_sessions", json!({"archived": true, "limit": TITLE_LIMIT}))
@@ -342,7 +435,7 @@ fn number(args: &Args, name: &str) -> Result<Option<u64>> {
 pub fn sessions_help(style: &Style) -> Vec<String> {
     let mut lines = vec![
         format!(
-            "{}  nexus sessions [list|show|wait|start|send|stop|name|connect|disconnect|mcp]",
+            "{}  nexus sessions [list|show|wait|start|send|answer|stop|name|connect|disconnect|mcp]",
             style.bold("Usage")
         ),
         String::new(),
@@ -367,16 +460,45 @@ pub fn sessions_help(style: &Style) -> Vec<String> {
     lines
 }
 
-/// One session's line in `list`. `names` is the name column's width: 0 when no listed session has a name, and then
+/// The columns of `list` that only some sessions fill: name, branch and pull requests.
+const COLUMNS: [fn(&Value) -> String; 3] = [
+    |session| session["name"].as_str().unwrap_or_default().to_string(),
+    |session| session["worktree"]["branch"].as_str().unwrap_or_default().to_string(),
+    pulls_of,
+];
+
+/// The pull requests a listed session holds, by number (`#12 #34`), a `*` on each its agent created.
+fn pulls_of(session: &Value) -> String {
+    let created = &session["createdPullRequests"];
+    let created = |url: &str| {
+        created
+            .as_array()
+            .is_some_and(|all| all.iter().any(|known| known == url))
+    };
+    let urls = session["pullRequests"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str);
+    urls.map(|url| {
+        let number = url.trim_end_matches('/').rsplit('/').next().unwrap_or(url);
+        format!("#{number}{}", if created(url) { "*" } else { "" })
+    })
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
+/// One session's line in `list`. `widths` are the [`COLUMNS`]' widths: 0 when no listed session fills one, and then
 /// the line has no such column.
-fn line_of(style: &Style, session: &Value, names: usize) -> String {
+fn line_of(style: &Style, session: &Value, widths: &[usize]) -> String {
     let status = session["status"].as_str().unwrap_or_default();
     let project = session["project"]["name"].as_str().unwrap_or_default();
-    let name = if names == 0 {
-        String::new()
-    } else {
-        pad_end(session["name"].as_str().unwrap_or_default(), names + 2)
-    };
+    let name: String = COLUMNS
+        .iter()
+        .zip(widths)
+        .filter(|(_, width)| **width > 0)
+        .map(|(column, width)| pad_end(&column(session), width + 2))
+        .collect();
     format!(
         "{}  {}{name}{}{}",
         style.cyan(session["id"].as_str().unwrap_or_default()),
@@ -388,6 +510,104 @@ fn line_of(style: &Style, session: &Value, names: usize) -> String {
             style.dim(&format!("  {project}"))
         }
     )
+}
+
+/// `list`'s lines.
+fn print_list(ctx: &Context, style: &Style, sessions: &[Value]) {
+    let widths: Vec<usize> = COLUMNS
+        .iter()
+        .map(|column| {
+            let width = |session: &Value| column(session).chars().count();
+            sessions.iter().map(width).max().unwrap_or(0)
+        })
+        .collect();
+    for session in sessions {
+        ctx.io.out(&line_of(style, session, &widths));
+    }
+}
+
+/// `show`'s lines: the title, the facts, then each turn.
+fn print_shown(ctx: &Context, style: &Style, shown: &Value) {
+    let out = |line: &str| ctx.io.out(line);
+    out(&style.bold(shown["title"].as_str().unwrap_or_default()));
+    let facts = [
+        shown["status"].as_str(),
+        shown["agent"].as_str(),
+        shown["model"].as_str(),
+        shown["permissionMode"].as_str(),
+        shown["name"].as_str(),
+        shown["id"].as_str(),
+    ];
+    out(&style.dim(&facts.into_iter().flatten().collect::<Vec<_>>().join(" · ")));
+    if let Some(path) = shown["worktree"]["path"].as_str().or(shown["project"]["path"].as_str()) {
+        out(&style.dim(path));
+    }
+    for turn in shown["turns"].as_array().into_iter().flatten() {
+        out("");
+        out(&format!(
+            "{} {}",
+            style.cyan("›"),
+            turn["prompt"].as_str().unwrap_or_default()
+        ));
+        if let Some(answer) = turn["answer"].as_str().filter(|answer| !answer.is_empty()) {
+            out(answer);
+        }
+        let status = turn["status"].as_str().unwrap_or_default();
+        match turn["error"].as_str() {
+            Some(error) => out(&style.dim(&format!("{status}: {error}"))),
+            None => out(&style.dim(status)),
+        }
+    }
+    let id = shown["id"].as_str().unwrap_or_default();
+    for asked in shown["asks"].as_array().into_iter().flatten() {
+        out("");
+        let summary = asked["summary"].as_str().unwrap_or_default();
+        out(&format!("Asks: {}", safe_text(summary)));
+        // A summary can be the agent's own words, so what would run is there in full.
+        if let Some(tool) = asked["tool"].as_str() {
+            let input = match asked["input"]["command"].as_str() {
+                Some(command) => command.to_owned(),
+                None => pretty(&asked["input"]),
+            };
+            out(&format!("{}: {}", safe_text(tool), safe_text(&input)));
+        }
+        out(&style.dim(&format!("nexus sessions answer {id} <yes|no>")));
+    }
+}
+
+const START_USAGE: &str =
+    "nexus sessions start \"<prompt>\" [--project P] [--agent A] [--model M] [--mode M] [--name N]";
+
+const NAME_USAGE: &str = "nexus sessions name <id|name|title> (<new-name> | --clear)";
+
+/// The name `name` gives a session. Empty: `--clear` takes its name away.
+fn new_name(rest: &[String], args: &Args) -> Result<String> {
+    match (rest.get(2), args.has("clear")) {
+        (Some(name), false) if !name.is_empty() => Ok(name.clone()),
+        (None, true) => Ok(String::new()),
+        (Some(_), true) => usage("Give a new name or --clear, not both.", Some(NAME_USAGE)),
+        _ => usage("Give the new name, or --clear to remove it.", Some(NAME_USAGE)),
+    }
+}
+
+/// The first message of a start on this computer, once its flags make sense together.
+fn start_prompt(ctx: &Context, rest: &[String], args: &Args) -> Result<String> {
+    let prompt = text_of(ctx, rest.get(1), "first message", START_USAGE)?;
+    person_only(ctx, "start")?;
+    // The cloud start's flags: without --cloud they would be dropped, and the start would not wait or would start in
+    // the wrong place.
+    for flag in ["wait", "timeout", "repo", "idempotency-key", "title"] {
+        if args.flags.contains_key(flag) || args.has(flag) {
+            return usage(
+                format!("--{flag} is for a cloud session; add --cloud, or leave it out."),
+                Some(START_USAGE),
+            );
+        }
+    }
+    if args.has("worktree") && args.has("folder") {
+        return usage("Pick --worktree or --folder, not both.", Some(START_USAGE));
+    }
+    Ok(prompt)
 }
 
 pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool, style: &Style) -> Result<i32> {
@@ -410,7 +630,7 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
         "help" => {
             if json {
                 return print(&json!({
-                    "usage": "nexus sessions [list|show|wait|start|send|stop|name|connect|disconnect|mcp]",
+                    "usage": "nexus sessions [list|show|wait|start|send|answer|stop|name|connect|disconnect|mcp]",
                     "commands": ["list", "show", "wait", "start", "send", "stop", "name", "connect", "disconnect", "mcp"],
                 }));
             }
@@ -430,24 +650,26 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
             if let Some(limit) = number(args, "limit")? {
                 arguments.insert("limit".into(), json!(limit));
             }
+            let pull = args.flag_set("pr");
+            if let Some(pull) = pull {
+                arguments.insert("pull_request".into(), json!(pull));
+            }
+            if let Some(as_session) = lister(ctx) {
+                arguments.insert("as_session".into(), as_session);
+            }
             let listed = Desktop::new(ctx, CLIENT)?.call("list_sessions", Value::Object(arguments))?;
             if json {
                 return print(&listed);
             }
             let sessions = listed["sessions"].as_array().cloned().unwrap_or_default();
             if sessions.is_empty() {
-                out("No Code sessions in Nexus for desktop.");
+                match pull {
+                    Some(pull) => out(&format!("No session holds {pull}.")),
+                    None => out("No Code sessions in Nexus for desktop."),
+                }
                 return Ok(0);
             }
-            let names = sessions
-                .iter()
-                .filter_map(|session| session["name"].as_str())
-                .map(|name| name.chars().count())
-                .max()
-                .unwrap_or(0);
-            for session in &sessions {
-                out(&line_of(style, session, names));
-            }
+            print_list(ctx, style, &sessions);
             Ok(0)
         }
         "show" => {
@@ -462,35 +684,7 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
             if json {
                 return print(&shown);
             }
-            out(&style.bold(shown["title"].as_str().unwrap_or_default()));
-            let facts = [
-                shown["status"].as_str(),
-                shown["agent"].as_str(),
-                shown["model"].as_str(),
-                shown["permissionMode"].as_str(),
-                shown["name"].as_str(),
-                shown["id"].as_str(),
-            ];
-            out(&style.dim(&facts.into_iter().flatten().collect::<Vec<_>>().join(" · ")));
-            if let Some(path) = shown["worktree"]["path"].as_str().or(shown["project"]["path"].as_str()) {
-                out(&style.dim(path));
-            }
-            for turn in shown["turns"].as_array().into_iter().flatten() {
-                out("");
-                out(&format!(
-                    "{} {}",
-                    style.cyan("›"),
-                    turn["prompt"].as_str().unwrap_or_default()
-                ));
-                if let Some(answer) = turn["answer"].as_str().filter(|answer| !answer.is_empty()) {
-                    out(answer);
-                }
-                let status = turn["status"].as_str().unwrap_or_default();
-                match turn["error"].as_str() {
-                    Some(error) => out(&style.dim(&format!("{status}: {error}"))),
-                    None => out(&style.dim(status)),
-                }
-            }
+            print_shown(ctx, style, &shown);
             Ok(0)
         }
         "wait" => {
@@ -498,12 +692,7 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
             sessions_wait::command(ctx, style, word, args)
         }
         "start" => {
-            const USAGE: &str =
-                "nexus sessions start \"<prompt>\" [--project P] [--agent A] [--model M] [--mode M] [--name N]";
-            let prompt = text_of(ctx, rest.get(1), "first message", USAGE)?;
-            if args.has("worktree") && args.has("folder") {
-                return usage("Pick --worktree or --folder, not both.", Some(USAGE));
-            }
+            let prompt = start_prompt(ctx, rest, args)?;
             let project = project_of(ctx, args.flag_set("project").unwrap_or("."));
             let mut arguments = json!({"project": project, "prompt": prompt});
             for (flag, key) in [
@@ -532,13 +721,23 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
             Ok(0)
         }
         "send" => {
-            const USAGE: &str = "nexus sessions send <id|name|title> \"<message>\"";
+            const USAGE: &str = "nexus sessions send <id|name|title> \"<message>\" [--key K]";
             let word = word_of(USAGE)?;
             let text = text_of(ctx, rest.get(2), "message", USAGE)?;
             let as_session = sender(ctx, &word)?;
+            let key = args.flag_set("key").filter(|key| !key.is_empty());
+            if key.is_none() && (args.flags.contains_key("key") || args.has("key")) {
+                return usage("--key needs a value.", Some(USAGE));
+            }
+            if key.is_some() && as_session.is_none() {
+                return usage(
+                    "--key is for a session's message: only a command a session's agent runs sends with one.",
+                    Some(USAGE),
+                );
+            }
             let desktop = Desktop::new(ctx, CLIENT)?;
             let id = session_of(&desktop, &word)?;
-            let sent = desktop.call("send_message", send_arguments(&id, &text, as_session))?;
+            let sent = desktop.call("send_message", send_arguments(&id, &text, as_session, key))?;
             if json {
                 return print(&sent);
             }
@@ -551,8 +750,17 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
             }
             Ok(0)
         }
+        "answer" => {
+            word_of(cloud::ANSWER_USAGE)?;
+            Err(CliError::hint(
+                "Nexus for desktop has this computer's sessions, and answers are given there. Nothing was answered.",
+                "Open the session in Nexus to answer it.",
+            )
+            .into())
+        }
         "stop" => {
             let word = word_of("nexus sessions stop <id|name|title>")?;
+            person_only(ctx, "stop")?;
             let desktop = Desktop::new(ctx, CLIENT)?;
             let id = session_of(&desktop, &word)?;
             let stopped = desktop.call("stop_session", json!({"session_id": id}))?;
@@ -563,14 +771,8 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
             Ok(0)
         }
         "name" => {
-            const USAGE: &str = "nexus sessions name <id|name|title> (<new-name> | --clear)";
-            let word = word_of(USAGE)?;
-            let name = match (rest.get(2), args.has("clear")) {
-                (Some(name), false) if !name.is_empty() => name.clone(),
-                (None, true) => String::new(),
-                (Some(_), true) => return usage("Give a new name or --clear, not both.", Some(USAGE)),
-                _ => return usage("Give the new name, or --clear to remove it.", Some(USAGE)),
-            };
+            let word = word_of(NAME_USAGE)?;
+            let name = new_name(rest, args)?;
             let desktop = Desktop::new(ctx, CLIENT)?;
             let id = session_of(&desktop, &word)?;
             let named = desktop.call("name_session", json!({"session_id": id, "name": name}))?;
@@ -586,20 +788,24 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
         }
         "connect" => {
             let scope = if args.has("read-only") { "read" } else { "act" };
-            let (_, granted) = Desktop::new(ctx, CLIENT)?.connect(scope)?;
+            let desktop = Desktop::new(ctx, CLIENT)?;
+            let (_, granted) = desktop.connect(scope)?;
+            let client = desktop.client();
             if json {
-                return print(&json!({"client": CLIENT, "scope": granted}));
+                return print(&json!({"client": client, "scope": granted}));
             }
             let what = if granted == "act" { "read and act" } else { "read only" };
-            out(&format!("Nexus for desktop granted {CLIENT} {what} access."));
+            out(&format!("Nexus for desktop granted {client} {what} access."));
             Ok(0)
         }
         "disconnect" => {
-            Desktop::new(ctx, CLIENT)?.forget()?;
+            let desktop = Desktop::new(ctx, CLIENT)?;
+            desktop.forget()?;
+            let client = desktop.client();
             if json {
-                return print(&json!({"client": CLIENT, "forgotten": true}));
+                return print(&json!({"client": client, "forgotten": true}));
             }
-            out(&format!("Forgot {CLIENT}'s access on this computer."));
+            out(&format!("Forgot {client}'s access on this computer."));
             out(&style.dim(REVOKE_HINT));
             Ok(0)
         }
@@ -612,7 +818,7 @@ pub fn sessions_command(rest: &[String], ctx: &Context, args: &Args, json: bool,
         }
         other => usage(
             format!("Unknown sessions command: {other}."),
-            Some("nexus sessions [list|show|wait|start|send|stop|name|connect|disconnect|mcp]"),
+            Some("nexus sessions [list|show|wait|start|send|answer|stop|name|connect|disconnect|mcp]"),
         ),
     }
 }
@@ -639,7 +845,10 @@ pub fn start_cloud(
             );
         }
     }
-    let timeout = Duration::from_secs(number(args, "timeout")?.unwrap_or(CLOUD_TIMEOUT));
+    let timeout = match number(args, "timeout")? {
+        Some(0) => return usage("Give --timeout a positive whole number of seconds.", Some(usage_line)),
+        seconds => Duration::from_secs(seconds.unwrap_or(CLOUD_TIMEOUT)),
+    };
     let Some(api_key) = config.api_key.as_deref() else {
         return Err(CliError::hint(
             "You are not logged in.",
@@ -725,7 +934,7 @@ fn cloud_refusal(error: Error, url: &str) -> Error {
 
 /// A project as the app reads it: `.` or a relative folder becomes an absolute path from the current folder; an
 /// absolute path, an id or GitHub `owner/repo` stay as they are.
-fn project_of(ctx: &Context, project: &str) -> String {
+pub(crate) fn project_of(ctx: &Context, project: &str) -> String {
     let looks_like_path = project == "." || project.starts_with("./") || project.starts_with("../");
     if looks_like_path {
         let joined = ctx.cwd.join(project);
@@ -765,7 +974,7 @@ pub fn bridge(desktop: &Desktop, input: impl std::io::BufRead, mut output: impl 
 }
 
 /// An error's text, for the MCP error an agent reads.
-fn message_of(error: &Error) -> String {
+pub(crate) fn message_of(error: &Error) -> String {
     match error {
         Error::Cli(error) => error.message.clone(),
         Error::Core(error) => error.message.clone(),

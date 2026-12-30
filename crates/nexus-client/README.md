@@ -1,7 +1,7 @@
 # nexus-client
 
 `nexus-client` is the Rust client core for Nexus Gateway.
-Native Nexus clients (such as Nexus Desktop and the `nexus` CLI) use it to talk to the Nexus API.
+The `nexus` CLI and the Rust services, including `nexus-host`, use it to talk to the Nexus API.
 
 The crate handles transport, sign-in, configuration, streaming, and end-to-end encryption.
 It performs no terminal I/O and leaves presentation to the caller.
@@ -29,7 +29,7 @@ Default features are empty and enable the async `Client` over `reqwest` and `tok
 | Feature | Purpose |
 | --- | --- |
 | `blocking` | Enables `blocking::Client`, a synchronous mirror of `Client`. |
-| `mcp` | Enables the `mcp` and `mcp_ask` modules for the local Nexus MCP stdio server. |
+| `mcp` | Enables the `mcp`, `mcp_ask` and `mcp_docs` modules for the local Nexus MCP stdio server. |
 
 ## Modules
 
@@ -43,7 +43,7 @@ Default features are empty and enable the async `Client` over `reqwest` and `tok
 - `agent_entries`, `agents`, `agent_setup`, `local_agents`, `local_sessions`, `auto_route`: coding agent catalog, local detection, launch configuration, and local session discovery.
 - `commit_trailer`: the git hook that adds `Co-authored-by: Nexus CLI` or `Co-authored-by: Nexus Desktop` to commits made in a Nexus session, and its on/off switch (see below).
 - `session_share`, `machine_key`, `qr`, `url`, `base`, `error`, `staff`: shared client helpers.
-- `mcp`, `mcp_ask` (`mcp` feature): JSON-RPC stdio MCP server core backed by the bundled API contract in `contract/`.
+- `mcp`, `mcp_ask`, `mcp_docs` (`mcp` feature): JSON-RPC stdio MCP server core backed by the bundled API contract in `contract/`. `mcp_docs` adds two read-only tools that search and read the public docs at nexus.inc.
 
 ## The Nexus co-author line
 
@@ -58,7 +58,7 @@ Every surface reads it: the CLI, Desktop, its terminals and its agents.
 
 - Turn it off: `git config --global hook.nexus-commit-trailer.enabled false`.
 - Turn it on again: `git config --global --unset hook.nexus-commit-trailer.enabled`.
-- In Nexus Desktop, use Settings › This computer › App › Credit Nexus as co-author.
+- In Nexus Desktop, use Settings › This computer › Credit Nexus as co-author.
 - In code, use `commit_trailer::enabled()` and `commit_trailer::set_enabled(on)`.
 
 ## License

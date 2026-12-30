@@ -12,8 +12,9 @@ use nexus_client::sessions;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{MAX_KEY, MAX_PROMPT, MAX_TITLE, OrchCode, OrchError, StartChild, child_mode, refuse};
-use crate::event::{PermissionMode, SessionAgent};
+use super::{MAX_CLOUD_PROMPT, MAX_KEY, MAX_TITLE, OrchCode, OrchError, StartChild, refuse};
+use crate::PermissionMode;
+use crate::event::SessionAgent;
 use crate::project_lookup::github_repo;
 use crate::store::ThreadRecord;
 use crate::{Workbench, now_ms, title_of};
@@ -72,12 +73,20 @@ pub struct CloudStart {
     pub title: String,
     pub idempotency_key: String,
     pub started_by: StartedBy,
-    /// The mode the child runs in: never above its parent's or any ancestor's, and never above [`CLOUD_CEILING`].
+    /// The child's mode: the one it asked for, never above its parent's chain ([`child_mode`]). Gateway checks it
+    /// against the `startedBy` session's.
     pub permission_mode: PermissionMode,
 }
 
-/// The highest mode Gateway starts a session in when another session starts it: Full access needs a person.
-pub(crate) const CLOUD_CEILING: PermissionMode = PermissionMode::Auto;
+impl CloudStart {
+    pub fn check_agent(&self) -> Result<(), CloudRefusal> {
+        crate::local_acp::require_builtin_wire(&self.agent).map_err(|message| CloudRefusal {
+            status: 0,
+            code: None,
+            message,
+        })
+    }
+}
 
 pub use nexus_client::sessions::{Session as CloudSession, StartedBy, State as CloudState};
 
@@ -121,6 +130,28 @@ pub trait CloudSessions: Send + Sync + 'static {
     fn history(&self, machine: String, thread: String) -> BoxFuture<'static, Result<Value, CloudRefusal>>;
 }
 
+/// Why an agent does not archive a cloud session: the archive deletes its machine, and its conversation with it.
+pub(crate) const NO_ARCHIVE: &str = "Only the person can archive a cloud session: that deletes its conversation, and \
+                                     nothing brings it back. If it still runs, stop it with stop_session. The person \
+                                     can archive it from the sidebar when they no longer need the conversation.";
+
+/// The Gateway code of a start that the person's cloud machines leave no place for. Machines that sleep count too.
+const MACHINE_LIMIT: &str = "cloud_machine_limit";
+
+/// The Gateway code of a start whose key already made a session from another body.
+const KEY_REUSED: &str = "idempotency_key_reused";
+
+/// How many of the parent's earlier Nexus sessions a refused start is sent again under.
+const MAX_EARLIER_PARENTS: usize = 8;
+
+/// What an agent reads then. Only the person can make a place, so it says what to tell them, and to try no more.
+pub(crate) const MACHINE_LIMIT_WORDS: &str = "The person has reached their limit of cloud machines, so no cloud \
+                                              subsession can start. Do not try again: only the person can make a \
+                                              place. Tell them this: in the sidebar, archive or delete cloud sessions \
+                                              that you no longer need. Stopped sessions count too, and their \
+                                              conversation goes with them. Until then, do the work here or in a local \
+                                              subsession.";
+
 /// [`CloudSessions`] over Gateway's HTTP client.
 pub struct GatewaySessions {
     client: nexus_client::Client,
@@ -136,6 +167,7 @@ impl CloudSessions for GatewaySessions {
     fn start(&self, start: CloudStart) -> BoxFuture<'static, Result<CloudSession, CloudRefusal>> {
         let client = self.client.clone();
         Box::pin(async move {
+            start.check_agent()?;
             let body = serde_json::to_value(&start).unwrap_or(Value::Null);
             sessions::start(&client, body, &start.idempotency_key, &[])
                 .await
@@ -188,20 +220,72 @@ pub(crate) fn refusal_error(refusal: CloudRefusal) -> OrchError {
     error
 }
 
-/// The body of a cloud child's start: its repository from the project's first GitHub remote, its title, and the
-/// parent's session as `startedBy`, and `mode`, the mode it runs in.
+/// [`refusal_error`] of a cloud child's start. The limit of machines has words for the agent ([`MACHINE_LIMIT_WORDS`]).
+fn start_error(refusal: CloudRefusal) -> OrchError {
+    let mut error = refusal_error(refusal);
+    if error.gateway_code.as_deref() == Some(MACHINE_LIMIT) {
+        error.message = MACHINE_LIMIT_WORDS.into();
+    }
+    error
+}
+
+/// Starts the cloud child, or answers the session that an earlier try with its key already made.
+///
+/// Each launch of the parent has a Nexus session of its own, and Gateway compares `startedBy` when a key comes again.
+/// So a retry after a relaunch is refused as [`KEY_REUSED`], though the first try's answer never got here. It is then
+/// sent again under each of the parent's `earlier` sessions, newest first. That makes no second child: with this code
+/// the key has its session already, and Gateway answers that one or refuses.
+async fn start_or_find(
+    sessions: &dyn CloudSessions,
+    start: &CloudStart,
+    earlier: &[String],
+) -> Result<CloudSession, CloudRefusal> {
+    let reused = match sessions.start(start.clone()).await {
+        Err(refusal) if refusal.code.as_deref() == Some(KEY_REUSED) => refusal,
+        answer => return answer,
+    };
+    let parents: Vec<StartedBy> = earlier
+        .iter()
+        .rev()
+        .map(|id| StartedBy::session(id.as_str()))
+        .filter(|parent| *parent != start.started_by)
+        .take(MAX_EARLIER_PARENTS)
+        .collect();
+    for started_by in parents {
+        let again = CloudStart {
+            started_by,
+            ..start.clone()
+        };
+        match sessions.start(again).await {
+            Err(refusal) if refusal.code.as_deref() == Some(KEY_REUSED) => {}
+            answer => return answer,
+        }
+    }
+    Err(reused)
+}
+
+/// The mode a cloud child runs in: the one it asked for, else its parent's ceiling, and never above that ceiling.
+pub(crate) fn child_mode(asked: Option<PermissionMode>, ceiling: PermissionMode) -> PermissionMode {
+    asked.unwrap_or(ceiling).lower(ceiling)
+}
+
+/// The body of a cloud child's start: its repository from the project's first GitHub remote, its title, the
+/// parent's session as `startedBy`, and its mode under `ceiling`, the parent chain's.
 pub(crate) fn cloud_start(
     child: &StartChild,
     remotes: &[String],
     started_by: StartedBy,
     key: String,
-    mode: PermissionMode,
+    ceiling: PermissionMode,
 ) -> Result<CloudStart, OrchError> {
+    if let Err(reason) = crate::local_acp::require_builtin(child.agent) {
+        return refuse(OrchCode::BadInput, reason);
+    }
     let prompt = child.prompt.trim();
-    if prompt.is_empty() || prompt.chars().count() > MAX_PROMPT {
+    if prompt.is_empty() || prompt.chars().count() > MAX_CLOUD_PROMPT {
         return refuse(
             OrchCode::BadInput,
-            format!("A prompt has 1 to {MAX_PROMPT} characters."),
+            format!("A prompt has 1 to {MAX_CLOUD_PROMPT} characters."),
         );
     }
     if prompt.starts_with(super::results::RESULTS_HEADER) {
@@ -222,7 +306,7 @@ pub(crate) fn cloud_start(
         title: title.map_or_else(|| title_of(prompt), str::to_string),
         idempotency_key: key,
         started_by,
-        permission_mode: mode,
+        permission_mode: child_mode(child.permission_mode, ceiling),
     })
 }
 
@@ -232,9 +316,7 @@ impl Workbench {
     /// computer keeps its row. Its id is Gateway's (`cs_…`).
     ///
     /// A cloud child is refused here for the parent's own checks (`org_mismatch`, `halted`, `off`, `project_not_open`,
-    /// `project_untrusted`, `plan_mode`), the person's Subsessions settings (`agent_not_allowed`) or bad input
-    /// (`bad_input`, a mode the agent does not offer among them). It runs in the mode a local child would, at most
-    /// [`CLOUD_CEILING`].
+    /// `project_untrusted`, `plan_mode`) or bad input (`bad_input`).
     /// It also fails (`failed`) without a cloud host or a Nexus session for the parent. Gateway refuses the tree's limits: its code comes back in the error ([`OrchError::gateway_code`]).
     pub async fn start_child_on(
         &self,
@@ -242,6 +324,9 @@ impl Workbench {
         child: StartChild,
         transport: ChildTransport,
     ) -> Result<ChildStart, OrchError> {
+        if let Err(reason) = crate::local_acp::require_builtin(child.agent) {
+            return refuse(OrchCode::BadInput, reason);
+        }
         match transport {
             ChildTransport::Local => self
                 .start_child(parent_id, child)
@@ -261,11 +346,10 @@ impl Workbench {
         if let Some(refusal) = self.start_refusal(parent_id)? {
             return refuse(OrchCode::Halted, refusal);
         }
-        // As a local start: the agent checks, then the mode under the parent and its ancestors. The child runs in its
-        // parent's project, so no other project's default mode applies.
-        let ceiling = self.cloud_parent_checks(&parent)?;
+        self.allow_nexus(&parent, child.agent)?;
         self.child_agent_allowed(parent.summary.agent, child.agent)?;
-        let mode = child_mode(child.agent, child.permission_mode, ceiling.lower(CLOUD_CEILING))?;
+        super::agent_may_spend(&parent.summary, child.agent)?;
+        let ceiling = self.cloud_parent_checks(&parent)?;
         let key = match &child.key {
             Some(key) if key.is_empty() || key.chars().count() > MAX_KEY => {
                 return refuse(OrchCode::BadInput, format!("A key has 1 to {MAX_KEY} characters."));
@@ -287,8 +371,10 @@ impl Workbench {
         let project = self.project(&parent.summary.project_id)?;
         // Gateway derives the session's id from the person and the key: the parent's id keeps two parents' keys apart.
         let wire_key = super::keyed_id(parent_id, &key);
-        let start = cloud_start(&child, &project.remotes, started_by, wire_key, mode)?;
-        let session = sessions.start(start.clone()).await.map_err(refusal_error)?;
+        let start = cloud_start(&child, &project.remotes, started_by, wire_key, ceiling)?;
+        let session = start_or_find(&*sessions, &start, &parent.summary.nexus_sessions)
+            .await
+            .map_err(start_error)?;
         let row = CloudChild {
             id: session.id,
             parent_id: parent_id.to_string(),
@@ -306,8 +392,8 @@ impl Workbench {
         Ok(row)
     }
 
-    /// Checks the parent's orchestration setting, caller trust and permission mode before a cloud start or message.
-    /// Answers the lowest mode in force on the parent and its ancestors: a child never runs above it.
+    /// Checks the parent's orchestration setting, caller trust and permission mode before a cloud start. Answers the
+    /// highest mode a child may run in: the lowest of the parent's chain.
     fn cloud_parent_checks(&self, parent: &ThreadRecord) -> Result<PermissionMode, OrchError> {
         if !parent.summary.orchestration {
             return refuse(
@@ -317,8 +403,13 @@ impl Workbench {
         }
         self.caller_trusted(parent)?
             .require_free("A review session can't start cloud subsessions.")?;
-        let (_, ceiling) = self.child_ceiling(parent)?;
-        Ok(ceiling)
+        let mut chain = vec![parent.clone()];
+        chain.extend(self.ancestors(parent)?);
+        let mode = self.mode_ceiling(&chain).unwrap_or(parent.summary.permission_mode);
+        if mode == crate::PermissionMode::Plan {
+            return refuse(OrchCode::PlanMode, "A session in Plan only can't start other sessions.");
+        }
+        Ok(mode)
     }
 
     /// The parent as Gateway knows it: the cloud session it runs as, else its latest Nexus session.
@@ -333,6 +424,18 @@ impl Workbench {
     /// The parent's cloud children, oldest first.
     pub fn cloud_children(&self, parent_id: &str) -> crate::Result<Vec<CloudChild>> {
         self.store().cloud_children(parent_id)
+    }
+
+    /// Forgets cloud child `id` when this computer holds it only as its row: no session in the store has that id.
+    /// The app files that row under its parent (`code::cloud_children::adopt`), so it stays there until it goes.
+    /// The app's Delete and Archive reach this through `wb_thread_delete` once the child's machine is gone. False when
+    /// `id` is a session of the store, or no cloud child.
+    pub(crate) fn forget_cloud_child(&self, id: &str) -> crate::Result<bool> {
+        let store = self.store();
+        if store.thread(id)?.is_some() {
+            return Ok(false);
+        }
+        store.delete_cloud_child(id)
     }
 }
 

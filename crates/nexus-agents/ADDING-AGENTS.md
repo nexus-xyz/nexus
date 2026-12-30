@@ -22,7 +22,7 @@ A path is relative to the crate named next to it: `src/lib.rs` in `nexus-agents`
   It reaches the implementation with `of!` or an exhaustive dispatch over `SessionAgent`.
 - **Not offered.** A domain cannot skip an agent.
   When an agent lacks a capability, its implementation returns a named value for that, such as `None`.
-  A trait has no default method bodies.
+  Only the Workbench launch hooks and restart policy have defaults. Every other method needs an implementation.
 - **Nexus's own agent.** The desktop's Nexus agent is a kind of session, not a coding agent.
   It is not in this crate.
 
@@ -31,7 +31,7 @@ A path is relative to the crate named next to it: `src/lib.rs` in `nexus-agents`
 - `nexus-agents` (this crate): the type, the `Agent` variant and the facts.
 - `nexus-local-agents`: what this machine has of the agent: its sign-in check, its launch and its models.
 - `nexus-client` re-exports `Agent`, `AgentEntry`, its parts and `GatewayBinding` in `nexus_client::agent_entries`.
-  The CLI and the desktop read them there.
+  The CLI and `nexus-host` read them there.
 - `nexus-workbench`: the session engine, which runs the agent in a session.
 - `nexus-host` and the desktop app: where the agent runs, and what the desktop shows of it.
 - The server side, maintained by Nexus: the agent's route through Nexus Gateway, the agent ids in the API contract,
@@ -76,18 +76,27 @@ A domain trait that `of!` reaches needs `Sync` as a supertrait, as `AgentT` has.
 
 ### 3. The session engine
 
-In `nexus-workbench`:
-
-1. Add the agent to `SessionAgent` in `src/event.rs`. Update its list, id, parser and catalog conversions.
-   Match their feature gates across builds. See the `grok` gate in `src/event.rs`.
+1. Add the agent to `SessionAgent` in `nexus-session-types/src/event.rs`. Update its list, id, parser and catalog conversions.
+   Match their feature gates across builds. See the `grok` gate in that file.
+   Keep the feature off by default until the agent can start.
    Grok implements `AgentT` in [its catalog entry](src/agents/grok.rs).
    It implements `Harness` in [its harness](../nexus-workbench/src/harness/grok.rs).
-2. Implement `Harness` in `src/harness/<agent>.rs`, and wire it into `src/harness/mod.rs`.
+2. Implement `Harness` in `nexus-workbench/src/harness/<agent>.rs`. Add its dispatch in `src/harness/mod.rs`.
    This controls launch, models, permissions, plans, sync and tools. The dispatch must build with features off.
    Set `Harness::answers_asks` to false for third-party agents. Nexus forwards their permission requests.
-   For an ACP agent, create its own `acp::Profile` and use the shared `acp::Driver`.
+   Use the shared `acp::Driver` for ACP agents. Give the agent a profile when you enable launch.
+   During registration, use `acp::Profile::generic` and refuse both routes in `Harness::launch_refusal`.
 3. Give unsupported capabilities explicit values. Test the agent's offered modes and launch behavior.
+   Use the default launch hooks for agents that take the shared launch path.
+   Override `refuse_request`, `payer_check`, `mode_refusal`, or `launch` when the agent needs its own steps.
+   Return `LaunchSteps` from `launch` for per-run setup, checks, or cleanup.
+   If `payer_check` returns `BeforeSpawn`, supply a `before_spawn` check on those steps.
 4. Leave `Harness::syncs` off until the server side accepts the agent's synced sessions (step 6).
+
+5. For ACP usage on a subscription, report counts from the agent's turn through the workbench.
+   Reuse native call ids when another client reports the same conversation.
+   Exclude preexisting calls from a resumed run's report.
+   Gateway deduplicates calls within each session.
 
 #### Nexus tools
 
@@ -119,21 +128,24 @@ Read `crates/nexus-credentials/ADDING-CREDENTIALS.md` when a sign-in reaches a c
    Return a reason from `CloudAgent::refused` for each unsupported route. Set `SessionFeatures::local_only` when
    neither cloud machines nor remote servers may run the agent. The host enforces routes in
    `nexus-host`'s `src/agent_files.rs` independently of desktop preflight.
-2. Implement `AgentUi` in the desktop app's `src/agents/<agent>.rs`, and add the dispatch in `src/agents/mod.rs`.
-   This gives the desktop the agent's words, account controls, sign-in fields and server setup.
-3. Choose supported platforms in the entry. Run the desktop and check that the agent appears on the machines
-   where it can run. Check both the in-app launch and the desktop's local background service.
+2. Check the agent's install status, plan, accounts and supported actions in `nexus-host/src/v2/agents.rs`.
+   Nexus Desktop reads these through `watchAgents` in `apps/desktop-next/src/renderer/src/models/agents.ts`.
+3. In `apps/desktop-next/src/renderer/src/lib/format.ts`, add the agent's display name to `AGENTS`.
+   Check the account choices in `apps/desktop-next/src/renderer/src/features/model-picker/accounts.ts`.
+4. On each supported platform, check Settings › Agents and plans. Start a session with the agent from the model picker.
 
 ### 5. Fixtures and the other readers
 
 1. Regenerate the CLI's capability fixture, from the root of the CLI's workspace, with
    `AGENT_CAPABILITIES_BLESS=1 cargo test --locked -p nexus-cli --lib agent_capabilities`.
 2. Check the client readers. Older readers must still accept existing ids and stored rows.
-3. Check the desktop icon maker in the desktop app's `src/workspace/new_code.rs` and phone capability filtering in
-   `nexus-workbench`'s `src/computer/settings.rs`. Keep the older readers' fallback for unknown agents.
-   Check `nexus-host`'s `src/agent_files.rs` for the agent's config files.
-4. Update `ALIASES` in `nexus-cli`'s `src/tui/agent/knowledge.rs` and its pinned topic lists.
-   Update the relevant `coding-agents.md` or `plan-agents.md` topic. Give CLI examples only for published launchers.
+3. Check the agent's icon in `apps/desktop-next/src/renderer/src/ui/AgentMark.tsx`.
+   To reuse a provider's icon, map the agent id to that provider in `SAME`.
+   Keep the fallback icon for agents without a mark.
+   Check phone capability filtering in `nexus-workbench/src/computer/settings.rs`.
+   Check `nexus-host/src/agent_files.rs` for the agent's config files.
+4. When you publish a CLI launcher, update `ALIASES` in `nexus-cli`'s `src/tui/agent/knowledge.rs` and its pinned topic lists.
+   Update the agent's own topic or its section in `coding-agents.md` or `plan-agents.md`.
 
 ### 6. The server side, maintained by Nexus
 

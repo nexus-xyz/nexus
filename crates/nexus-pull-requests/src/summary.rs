@@ -1,5 +1,5 @@
 //! What the card beside a hovered session row says about its pull request: where it stands, who reviewed it and
-//! what each asked, how its checks stand, and what else blocks it. Nexus GPUI caches it when the watch changes.
+//! what each asked, how its checks stand, and what else blocks it. The desktop app caches it when the watch changes.
 
 mod excerpt;
 
@@ -187,6 +187,7 @@ mod tests {
         Review {
             id: author.into(),
             author: author.into(),
+            writer: true,
             state: state.into(),
             body: body.into(),
             submitted_at: None,

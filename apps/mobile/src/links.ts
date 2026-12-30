@@ -27,8 +27,12 @@ export type BuildHosts = { legacyUi?: string; legacyGateway?: string; devGateway
  * A sign-in saved on a retired Gateway host (the legacy Gateway, a `*.nexus.xyz` name but the dev Gateway's), moved to
  * production's with its Nexus UI kept; `undefined` when it stays. A regex, not `URL`, as in `uiOrigin`. A sign-in saved
  * on the legacy Gateway before `ui` was kept finds its Nexus UI on the legacy UI host.
+ *
+ * A sign-in on `development`, the Gateway a debug bundle connects to (`development.ts`), always stays. Metro gives the
+ * bundle that address, but `hosts` were fixed in the app when it was built: a CI debug APK names no dev host (#2158).
  */
-export function movedSignIn<T extends { gateway: string; ui?: string }>(saved: T, hosts: BuildHosts): T | undefined {
+export function movedSignIn<T extends { gateway: string; ui?: string }>(saved: T, hosts: BuildHosts, development?: string): T | undefined {
+  if (development && saved.gateway === development) return undefined;
   const { legacyUi, legacyGateway, devGateway } = hosts;
   const host = /^https?:\/\/([^/?#:]+)/i.exec(saved.gateway)?.[1]?.toLowerCase() ?? "";
   const retired = (!!legacyGateway && host === legacyGateway) || (host.endsWith(".nexus.xyz") && host !== devGateway);

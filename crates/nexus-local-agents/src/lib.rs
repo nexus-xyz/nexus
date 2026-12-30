@@ -1,8 +1,5 @@
-//! What this machine has of each coding agent `nexus` launches (Claude Code, Codex, Antigravity): whether it is
-//! installed, its version, and how it is signed in, from the agent's own status command (`claude auth status --json`,
-//! `codex login status`, `agy -p "/usage" --output-format json`). The same checks as the TypeScript CLI's `access.ts`
-//! for Claude Code and Codex; the answer has the shape of `@nexus/kit`'s `LocalAgentStatus`, so Nexus for desktop hands
-//! it to Nexus UI's pages as it is.
+//! Which coding agents this machine has installed, their versions, and how they signed in.
+//! Sign-in checks run the agent's own status command.
 //!
 //! Only the sign-in method and the plan's name go into a [`LocalAgent`]; the account's organization is never read, and
 //! its email only by [`login_with`], for the line `nexus claude` prints before it starts. Each command runs
@@ -22,7 +19,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::Value;
 
-use nexus_agents::{Agent, AgentEntry};
+use nexus_agents::{Agent, AgentEntry, Platform, sets_up_locally};
 
 pub mod agents;
 pub mod antigravity_models;
@@ -30,19 +27,30 @@ pub mod antigravity_permissions;
 pub mod claude_models;
 pub mod codex_models;
 mod codex_rollouts;
+pub use codex_rollouts::rollout;
+mod environment;
 pub mod grok;
 mod grok_models;
+pub mod install;
+pub mod install_method;
 pub mod launch;
 pub mod model_alias;
 pub mod models;
 pub mod native_memory;
 pub mod opencode_models;
 mod output;
-pub use output::stdout_within;
+pub mod probe;
+mod status_group;
+pub use environment::remove_env_var;
+pub use output::{stdout_before, stdout_within};
 mod shell;
+pub mod update;
+#[cfg(feature = "copilot")]
+pub use agents::copilot::{prepare_copilot_probe, prepare_copilot_run};
 pub use agents::{
-    CLAUDE_NO_USAGE_ENV, CODEX_KEY_ENV, LocalAgentT, antigravity_config, antigravity_login, antigravity_settings,
-    claude_plan, read_claude_account, read_claude_status, read_codex_status,
+    CLAUDE_NO_USAGE_ENV, CODEX_KEY_ENV, ClaudeAuth, ClaudeLogin, LocalAgentT, antigravity_config, antigravity_login,
+    antigravity_settings, claude_auth, claude_login_with, claude_plan, read_claude_account, read_claude_status,
+    read_codex_status,
 };
 pub use shell::{MissingBinary, bin_variable, find_agent, profile_dir, profile_under, route_variable};
 
@@ -74,11 +82,21 @@ pub struct LocalAgent {
     pub path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    #[serde(skip)]
+    pub installation: Option<install_method::Installation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub login: Option<Login>,
     /// The plan's name as the agent gives it (`max`, `team`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+impl LocalAgent {
+    pub fn install_description(&self) -> Option<String> {
+        self.installation.as_ref().map(|install| install.method.description())
+    }
 }
 
 /// Where agents are commonly installed, beyond `PATH`: each agent's own installer (Claude Code's), Homebrew, npm's and
@@ -159,7 +177,7 @@ pub fn login_shell_path(env: &dyn Fn(&str) -> Option<String>) -> Option<String> 
     let shell = env("SHELL").filter(|shell| !shell.is_empty())?;
     let mut command = Command::new(shell);
     command.args(["-ilc", &format!("printf '{PATH_MARK}%s{PATH_MARK}' \"$PATH\"")]);
-    let (_, stdout) = stdout_within(command, Duration::from_secs(3))?;
+    let stdout = output::shell_stdout(command, Duration::from_secs(3))?;
     read_marked_path(&stdout)
 }
 
@@ -170,17 +188,19 @@ fn read_marked_path(output: &str) -> Option<String> {
     (!path.trim().is_empty()).then(|| path.trim().to_string())
 }
 
-/// Run a command with nothing on stdin and its output collected, all within the deadline (`None`: it could not start,
-/// did not finish, or something it started kept its output open). At the deadline the command is no longer waited for,
-/// and it is killed [`RETIRE_GRACE`] later if it has not ended ([`retire`]); a reader still waiting on a pipe a
-/// grandchild holds is left to end on its own, never waited for.
-fn run_with_deadline(command: Command, deadline: Duration) -> Option<(Option<i32>, String, String)> {
-    run_until(command, deadline, None)
+/// Runs a probe with both output pipes collected by its deadline.
+fn run_with_deadline(command: Command, deadline: Instant) -> Option<(Option<i32>, String, String)> {
+    run_until(command, deadline, None, probe::End::Immediate)
 }
 
-/// [`run_with_deadline`], and with `stop`: once stdout or stderr holds it, the command is killed at once and what it
-/// printed so far comes back, with no exit code. For a check that, signed out, waits for a sign-in instead of ending.
-fn run_until(mut command: Command, deadline: Duration, stop: Option<&str>) -> Option<(Option<i32>, String, String)> {
+/// For a check that waits for sign-in, a known prompt ends the probe and returns its output.
+fn run_until(
+    mut command: Command,
+    deadline: Instant,
+    stop: Option<&str>,
+    end: probe::End,
+) -> Option<(Option<i32>, String, String)> {
+    probe::remaining(deadline).ok()?;
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -192,8 +212,7 @@ fn run_until(mut command: Command, deadline: Duration, stop: Option<&str>) -> Op
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let started = Instant::now();
-    let mut child = command.spawn().ok()?;
+    let (mut child, mut group) = status_group::spawn(&mut command, true).ok()?;
     // Each pipe's reader sends what it reads as it comes, then `None` at its end.
     let (sender, receiver) = mpsc::channel::<(bool, Option<Vec<u8>>)>();
     let pipes: [(bool, Box<dyn Read + Send>); 2] = [
@@ -226,26 +245,33 @@ fn run_until(mut command: Command, deadline: Duration, stop: Option<&str>) -> Op
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     let holds = |bytes: &[u8], needle: &str| bytes.windows(needle.len().max(1)).any(|w| w == needle.as_bytes());
     loop {
-        match receiver.recv_timeout(Duration::from_millis(15)) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            status_group::finish(child, group, end);
+            return None;
+        }
+        let poll = left.min(Duration::from_millis(15));
+        match receiver.recv_timeout(poll) {
             Ok((true, Some(chunk))) => stdout.extend(chunk),
             Ok((false, Some(chunk))) => stderr.extend(chunk),
             Ok((_, None)) => open -= 1,
             // Both pipes closed and the command still runs: wait without spinning.
-            Err(mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(Duration::from_millis(15)),
+            Err(mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(poll),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         if let Some(stop) = stop.filter(|stop| !stop.is_empty())
             && (holds(&stdout, stop) || holds(&stderr, stop))
         {
-            if status.is_none() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
+            status_group::finish(child, group, end);
             return Some((None, text(&stdout), text(&stderr)));
         }
-        if status.is_none() {
+        // Keep the leader's PID reserved until its pipes close or its group is killed.
+        if open == 0 {
             match child.try_wait() {
-                Ok(Some(ended)) => status = Some(ended),
+                Ok(Some(ended)) => {
+                    group.reaped();
+                    status = Some(ended);
+                }
                 Ok(None) => {}
                 Err(_) => return None,
             }
@@ -253,34 +279,18 @@ fn run_until(mut command: Command, deadline: Duration, stop: Option<&str>) -> Op
         if status.is_some() && open == 0 {
             break;
         }
-        if started.elapsed() >= deadline {
-            if status.is_none() {
-                retire(child);
-            }
-            return None;
-        }
     }
+    group.reaped();
     Some((status.and_then(|status| status.code()), text(&stdout), text(&stderr)))
 }
 
-/// How long a check that missed its deadline may take to end by itself before it is killed. `claude auth status`
-/// renews an expired sign-in and saves the new token only after the vendor answers: a kill between the two leaves a
-/// token the vendor already replaced, and the next renewal blanks the login.
-const RETIRE_GRACE: Duration = Duration::from_secs(30);
-
-/// Stops waiting for `child` but lets it end by itself, on a thread of its own; it is killed after [`RETIRE_GRACE`].
-fn retire(mut child: std::process::Child) {
-    std::thread::spawn(move || {
-        let started = Instant::now();
-        while started.elapsed() < RETIRE_GRACE {
-            match child.try_wait() {
-                Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-                _ => return,
-            }
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-    });
+fn run_status(agent: Agent, command: Command, deadline: Instant) -> Option<StatusOutput> {
+    run_until(
+        command,
+        deadline,
+        agent.entry().sign_in.status_sign_in_prompt,
+        probe::End::login_status(agent),
+    )
 }
 
 /// The agent as a command: a script (the tests' stand-in agents) runs with `node`.
@@ -302,7 +312,7 @@ pub fn command(bin: &Path) -> Command {
 fn agent_command(bin: &Path, args: &[&str], path: &str, env: &dyn Fn(&str) -> Option<String>, agent: Agent) -> Command {
     let mut command = crate::command(bin);
     command.args(args).env("PATH", path);
-    for name in agent.entry().billing.plan_overrides {
+    for name in check_env_removed(agent) {
         command.env_remove(name);
     }
     // HOME decides where the agent keeps its login; pass the caller's.
@@ -310,6 +320,18 @@ fn agent_command(bin: &Path, args: &[&str], path: &str, env: &dyn Fn(&str) -> Op
         command.env("HOME", home);
     }
     command
+}
+
+/// What every version and sign-in check drops: the entry's plan overrides and the agent's own
+/// [`LocalAgentT::check_env_removed`].
+fn check_env_removed(agent: Agent) -> impl Iterator<Item = &'static str> {
+    agent
+        .entry()
+        .billing
+        .plan_overrides
+        .iter()
+        .chain(local(agent).check_env_removed())
+        .copied()
 }
 
 /// The version in `--version`'s output (`2.1.303 (Claude Code)`, `codex-cli 0.163.0`, `v1.2.3`).
@@ -356,19 +378,9 @@ fn settled_login(agent: Agent, home: Option<&str>) -> Option<Login> {
     local(agent).settled_login(home)
 }
 
-/// [`settled_login`] for a caller that knows the environment. Grok reads its sign-in from `GROK_HOME` when that is
-/// set, so its folder comes from the environment, not from `home` alone.
+/// [`settled_login`] for a caller that knows the environment ([`LocalAgentT::settled_login_in`]).
 fn settled_login_in(agent: Agent, home: Option<&str>, env: &dyn Fn(&str) -> Option<String>) -> Option<Login> {
-    if agent != Agent::Grok {
-        return settled_login(agent, home);
-    }
-    let moved = agent.entry().profile.var.and_then(env).filter(|dir| !dir.is_empty());
-    let profile = match (moved, home.filter(|home| !home.is_empty())) {
-        (Some(dir), _) => PathBuf::from(dir),
-        (None, Some(home)) => shell::profile_under(agent, Path::new(home)),
-        (None, None) => return None,
-    };
-    agents::grok_login(&profile)
+    local(agent).settled_login_in(home, env)
 }
 
 /// Models that share a limit on the person's Google AI plan, as `agy`'s `/usage` lists them.
@@ -467,18 +479,20 @@ pub fn quota_group_of<'a>(groups: &'a [QuotaGroup], model: &str) -> Option<&'a Q
 /// (`gemini-3.8-flash`, `claude-opus-4-6-thinking`): the id starts with a name once both are reduced to letters and
 /// digits.
 pub fn names_model(names: &[String], model: &str) -> bool {
-    let reduce = |text: &str| -> String {
-        text.chars()
-            .filter(char::is_ascii_alphanumeric)
-            .map(|c| c.to_ascii_lowercase())
-            .collect()
-    };
-    let model = reduce(model);
+    let model = model_match_name(model);
     !model.is_empty()
         && names.iter().any(|name| {
-            let name = reduce(name);
+            let name = model_match_name(name);
             !name.is_empty() && model.starts_with(&name)
         })
+}
+
+/// Normalize a model name for quota-group prefix matching.
+pub fn model_match_name(text: &str) -> String {
+    text.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
 }
 
 /// The sign-in check's own browser launchers: no-op `xdg-open` and `open`, first on its `PATH`. Signed out, `agy`'s
@@ -486,6 +500,19 @@ pub fn names_model(names: &[String], model: &str) -> bool {
 /// runs whenever a page opens must never do that. In the person's cache folder, not the temporary folder, which a
 /// sandboxed agent may not see. `None` where they can't be put in place: on Windows, or with no home folder.
 fn no_browser_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    const SCRIPT: &str =
+        "#!/bin/sh\n# Nexus's sign-in checks run with this first on PATH, so a check never opens a browser.\nexit 0\n";
+    stand_ins(env, "no-browser", &["xdg-open", "open"], SCRIPT)
+}
+
+/// A folder `folder` of Nexus's own in the person's cache folder, with `script` under each of `names`. `None` where
+/// they can't be put in place: on Windows, or with no home folder.
+pub(crate) fn stand_ins(
+    env: &dyn Fn(&str) -> Option<String>,
+    folder: &str,
+    names: &[&str],
+    script: &str,
+) -> Option<PathBuf> {
     if cfg!(windows) {
         return None;
     }
@@ -497,13 +524,11 @@ fn no_browser_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
                 .filter(|home| !home.is_empty())
                 .map(|home| Path::new(&home).join(".cache"))
         })?;
-    let dir = cache.join("nexus").join("no-browser");
+    let dir = cache.join("nexus").join(folder);
     std::fs::create_dir_all(&dir).ok()?;
-    const SCRIPT: &str =
-        "#!/bin/sh\n# Nexus's sign-in checks run with this first on PATH, so a check never opens a browser.\nexit 0\n";
     let in_place =
-        |launcher: &Path| std::fs::read_to_string(launcher).is_ok_and(|text| text == SCRIPT) && is_executable(launcher);
-    for name in ["xdg-open", "open"] {
+        |launcher: &Path| std::fs::read_to_string(launcher).is_ok_and(|text| text == script) && is_executable(launcher);
+    for name in names {
         let launcher = dir.join(name);
         if in_place(&launcher) {
             continue;
@@ -518,7 +543,7 @@ fn no_browser_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
         };
         #[cfg(not(unix))]
         let executable = |_: &Path| true;
-        let placed = std::fs::write(&staged, SCRIPT).is_ok()
+        let placed = std::fs::write(&staged, script).is_ok()
             && executable(&staged)
             && std::fs::rename(&staged, &launcher).is_ok();
         let _ = std::fs::remove_file(&staged);
@@ -544,27 +569,67 @@ pub fn older_than(version: &str, oldest: (u64, u64, u64)) -> bool {
     version_triple(version).is_none_or(|triple| triple < oldest || (triple == oldest && pre_release))
 }
 
-/// The command for `entry`'s sign-in check, made by `build` from its arguments; `None` when it is not run: the entry
-/// has no check, the agent is older than the check's version (or its version unknown), or the check would open a
-/// browser where its launchers can't be stubbed. `path` is the `PATH` the command gets.
+enum StatusSkip {
+    Sandbox(String),
+    NoCheck,
+    UnknownVersion,
+    OlderBuild,
+    BrowserSetup,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BrowserPolicy {
+    CachedLaunchers,
+    NoLookup,
+}
+
+/// Standalone agy runs with browser lookup disabled, including during version discovery.
+fn block_browser_lookup(bin: &Path, env: &mut HashMap<String, String>) -> Result<(), StatusSkip> {
+    if !cfg!(unix) || !bin.is_absolute() {
+        return Err(StatusSkip::BrowserSetup);
+    }
+    let no_op = ["/usr/bin/false", "/bin/false"]
+        .into_iter()
+        .find(|path| is_executable(Path::new(path)))
+        .ok_or(StatusSkip::BrowserSetup)?;
+    env.insert("PATH".into(), "/dev/null".into());
+    env.insert("BROWSER".into(), no_op.into());
+    for name in [
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XDG_CURRENT_DESKTOP",
+        "DESKTOP_SESSION",
+        "BASH_ENV",
+        "ENV",
+    ] {
+        env.remove(name);
+    }
+    Ok(())
+}
+
+/// Build the sign-in check with its version and browser requirements.
 fn status_command(
     entry: &AgentEntry,
     version: Option<&str>,
     path: &str,
     env: &dyn Fn(&str) -> Option<String>,
+    browser: BrowserPolicy,
     build: impl FnOnce(&[&str]) -> Command,
-) -> Option<Command> {
-    let args = entry.sign_in.status_args?;
-    if let Some(oldest) = entry.sign_in.status_min_version
-        && version.is_none_or(|version| older_than(version, oldest))
-    {
-        return None;
+) -> Result<Command, StatusSkip> {
+    let args = entry.sign_in.status_args.ok_or(StatusSkip::NoCheck)?;
+    if let Some(oldest) = entry.sign_in.status_min_version {
+        let version = version
+            .filter(|version| version_triple(version).is_some())
+            .ok_or(StatusSkip::UnknownVersion)?;
+        if older_than(version, oldest) {
+            return Err(StatusSkip::OlderBuild);
+        }
     }
     let mut command = build(args);
-    if entry.sign_in.status_sign_in_prompt.is_some() {
-        without_browser(&mut command, path, env)?;
+    if entry.sign_in.status_sign_in_prompt.is_some() && browser == BrowserPolicy::CachedLaunchers {
+        without_browser(&mut command, path, env).ok_or(StatusSkip::BrowserSetup)?;
     }
-    Some(command)
+    Ok(command)
 }
 
 /// `command` with [`no_browser_dir`]'s launchers first on its `PATH` (then `path`'s folders, empty ones dropped: an
@@ -590,7 +655,7 @@ fn without_browser(command: &mut Command, path: &str, env: &dyn Fn(&str) -> Opti
 /// What `entry`'s check said, run by [`status_command`]'s command: its sign-in prompt is signed out; a check that did
 /// not finish in time, or output this module does not know, is unknown.
 fn read_check(agent: Agent, output: Option<&(Option<i32>, String, String)>) -> (Login, Option<String>) {
-    let Some((_, stdout, stderr)) = output else {
+    let Some((status, stdout, stderr)) = output else {
         return (Login::Unknown, None);
     };
     if let Some(prompt) = agent.entry().sign_in.status_sign_in_prompt
@@ -598,19 +663,28 @@ fn read_check(agent: Agent, output: Option<&(Option<i32>, String, String)>) -> (
     {
         return (Login::SignedOut, None);
     }
+    if agent == Agent::Opencode && *status != Some(0) {
+        return (Login::Unknown, None);
+    }
     local(agent).read_status(stdout, stderr)
 }
 
 /// What this machine has of `agent`, with the folders to look in (see [`search_path`]).
 pub fn detect_in(agent: Agent, dirs: &[PathBuf], env: &dyn Fn(&str) -> Option<String>) -> LocalAgent {
+    detect_in_mode(agent, dirs, env, false)
+}
+
+fn detect_in_mode(agent: Agent, dirs: &[PathBuf], env: &dyn Fn(&str) -> Option<String>, inspect: bool) -> LocalAgent {
     let Some(bin) = find_in(agent, dirs, env) else {
         return LocalAgent {
             agent: agent.as_str().into(),
             installed: false,
             path: None,
             version: None,
+            installation: None,
             login: None,
             plan: None,
+            problem: None,
         };
     };
     // The agent's own folder first: an npm-installed agent is a Node script next to its `node`.
@@ -619,24 +693,41 @@ pub fn detect_in(agent: Agent, dirs: &[PathBuf], env: &dyn Fn(&str) -> Option<St
     let path = std::env::join_paths(path_dirs)
         .map(|joined| joined.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let version = run_with_deadline(agent_command(&bin, &["--version"], &path, env, agent), STATUS_TIMEOUT)
-        .filter(|(status, _, _)| *status == Some(0))
-        .and_then(|(_, stdout, _)| read_version(&stdout));
+    let mut problem = None;
+    let deadline = Instant::now() + STATUS_TIMEOUT;
+    let version = probe::command(
+        agent,
+        agent_command(&bin, &["--version"], &path, env, agent),
+        true,
+        deadline,
+    )
+    .map_err(|error| problem = Some(error.to_string()))
+    .ok()
+    .and_then(|command| run_with_deadline(command, deadline))
+    .filter(|(status, _, _)| *status == Some(0))
+    .and_then(|(_, stdout, _)| read_version(&stdout));
     // A check that is not run leaves `login` unset, which `LocalAgentStatus` reads as not checked.
     let entry = agent.entry();
     let home = env("HOME").or_else(|| env("USERPROFILE"));
     let (login, plan) = match settled_login_in(agent, home.as_deref(), env) {
         Some(login) => (Some(login), None),
-        None => match status_command(entry, version.as_deref(), &path, env, |args| {
-            agent_command(&bin, args, &path, env, agent)
-        }) {
-            None => (None, None),
-            Some(command) => {
-                let output = run_until(
-                    command,
-                    entry.sign_in.status_timeout,
-                    entry.sign_in.status_sign_in_prompt,
-                );
+        None => match status_command(
+            entry,
+            version.as_deref(),
+            &path,
+            env,
+            BrowserPolicy::CachedLaunchers,
+            |args| agent_command(&bin, args, &path, env, agent),
+        ) {
+            Err(_) => (None, None),
+            Ok(command) => {
+                let deadline = Instant::now() + entry.sign_in.status_timeout;
+                let output = probe::command_with_end(agent, command, true, deadline, probe::End::login_status(agent))
+                    .map_err(|error| {
+                        problem.get_or_insert_with(|| error.to_string());
+                    })
+                    .ok()
+                    .and_then(|command| run_status(agent, command, deadline));
                 let (login, plan) = read_check(agent, output.as_ref());
                 (Some(login), plan)
             }
@@ -647,8 +738,16 @@ pub fn detect_in(agent: Agent, dirs: &[PathBuf], env: &dyn Fn(&str) -> Option<St
         installed: true,
         path: Some(bin.to_string_lossy().into_owned()),
         version,
+        installation: inspect.then(|| {
+            install_method::Installation::detect(
+                agent,
+                &bin,
+                install_method::InstallContext::from_env(env, dirs.to_vec()),
+            )
+        }),
         login,
         plan,
+        problem,
     }
 }
 
@@ -669,52 +768,130 @@ pub fn login_with(
     env: &HashMap<String, String>,
     cwd: &Path,
 ) -> Option<(Login, Option<String>, Option<String>)> {
-    let home = env.get("HOME").or_else(|| env.get("USERPROFILE"));
-    if let Some(login) = settled_login_in(agent, home.map(String::as_str), &|name| env.get(name).cloned()) {
-        return Some((login, None, None));
-    }
-    let output = status_output(agent.entry(), bin, env, cwd)?;
-    let (login, plan) = read_check(agent, output.as_ref());
-    let account = output
-        .as_ref()
-        .filter(|_| login == Login::Plan)
-        .and_then(|(_, stdout, _)| local(agent).read_account(stdout));
-    Some((login, plan, account))
+    try_login_with(agent, bin, env, cwd).ok().flatten()
 }
 
-/// What `entry`'s sign-in check at `bin` printed, run without what would bill elsewhere; the inner `None` when it did
-/// not finish in time. `None` when the check is not run ([`status_command`]).
-fn status_output(
-    entry: &AgentEntry,
+/// Reads the sign-in and returns sandbox preparation failures.
+pub fn try_login_with(
+    agent: Agent,
     bin: &Path,
     env: &HashMap<String, String>,
     cwd: &Path,
-) -> Option<Option<(Option<i32>, String, String)>> {
-    entry.sign_in.status_args?;
-    let mut clean = env.clone();
-    for name in entry.billing.plan_overrides {
-        clean.remove(*name);
+) -> Result<Option<LoginReading>, String> {
+    let home = env.get("HOME").or_else(|| env.get("USERPROFILE"));
+    if let Some(login) = settled_login_in(agent, home.map(String::as_str), &|name| env.get(name).cloned()) {
+        return Ok(Some((login, None, None)));
     }
+    Ok(status_output_checked(agent, bin, env, cwd)?.map(|output| checked_login(agent, output.as_ref())))
+}
+
+type LoginReading = (Login, Option<String>, Option<String>);
+
+/// What a sign-in check gave: the agent's answer, or no answer at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginCheck {
+    /// The agent answered, or its settings said (an answer this module cannot read is [`Login::Unknown`]).
+    Read(Login),
+    /// The check did not end within its deadline, or could not start.
+    NoAnswer,
+}
+
+/// [`login_with`]'s sign-in alone, with a check that gave no answer told apart from an answer that says nothing
+/// known. `None` when the check is not run ([`status_command`]).
+pub fn check_login(
+    agent: Agent,
+    bin: &Path,
+    env: &HashMap<String, String>,
+    cwd: &Path,
+) -> Result<Option<LoginCheck>, String> {
+    let home = env.get("HOME").or_else(|| env.get("USERPROFILE"));
+    if let Some(login) = settled_login_in(agent, home.map(String::as_str), &|name| env.get(name).cloned()) {
+        return Ok(Some(LoginCheck::Read(login)));
+    }
+    Ok(status_output_checked(agent, bin, env, cwd)?.map(|output| match output {
+        Some(output) => LoginCheck::Read(read_check(agent, Some(&output)).0),
+        None => LoginCheck::NoAnswer,
+    }))
+}
+
+fn checked_login(agent: Agent, output: Option<&StatusOutput>) -> (Login, Option<String>, Option<String>) {
+    let (login, plan) = read_check(agent, output);
+    let account = output
+        .filter(|_| login == Login::Plan)
+        .and_then(|(_, stdout, _)| local(agent).read_account(stdout));
+    (login, plan, account)
+}
+
+type StatusOutput = (Option<i32>, String, String);
+
+#[cfg(all(test, unix))]
+fn status_output(agent: Agent, bin: &Path, env: &HashMap<String, String>, cwd: &Path) -> Option<Option<StatusOutput>> {
+    status_output_checked(agent, bin, env, cwd).ok().flatten()
+}
+
+fn status_output_checked(
+    agent: Agent,
+    bin: &Path,
+    env: &HashMap<String, String>,
+    cwd: &Path,
+) -> Result<Option<Option<StatusOutput>>, String> {
+    match status_output_with_skip(agent, bin, env, cwd, BrowserPolicy::CachedLaunchers) {
+        Ok(output) => Ok(Some(output)),
+        Err(StatusSkip::Sandbox(error)) => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
+/// What `entry`'s sign-in check at `bin` printed, run without what would bill elsewhere; the inner `None` when it did
+/// not finish in time.
+fn status_output_with_skip(
+    agent: Agent,
+    bin: &Path,
+    env: &HashMap<String, String>,
+    cwd: &Path,
+    browser: BrowserPolicy,
+) -> Result<Option<StatusOutput>, StatusSkip> {
+    let entry = agent.entry();
+    entry.sign_in.status_args.ok_or(StatusSkip::NoCheck)?;
+    let mut clean = env.clone();
+    for name in check_env_removed(agent) {
+        remove_env_var(&mut clean, name);
+    }
+    if browser == BrowserPolicy::NoLookup {
+        block_browser_lookup(bin, &mut clean)?;
+    }
+    let protect = |command, deadline, end| {
+        probe::command_with_end(agent, command, false, deadline, end)
+            .map_err(|error| StatusSkip::Sandbox(error.to_string()))
+    };
     // Asked only when the check needs a version.
-    let version = entry
-        .sign_in
-        .status_min_version
-        .and_then(|_| run_with_deadline(command_with(bin, &["--version"], &clean, cwd), STATUS_TIMEOUT))
-        .filter(|(status, _, _)| *status == Some(0))
-        .and_then(|(_, stdout, _)| read_version(&stdout));
+    let version = if entry.sign_in.status_min_version.is_some() {
+        let deadline = Instant::now() + STATUS_TIMEOUT;
+        let command = protect(
+            command_with(bin, &["--version"], &clean, cwd),
+            deadline,
+            probe::End::Immediate,
+        )?;
+        run_with_deadline(command, deadline)
+    } else {
+        None
+    }
+    .filter(|(status, _, _)| *status == Some(0))
+    .and_then(|(_, stdout, _)| read_version(&stdout));
     let path = clean
         .get("PATH")
         .or_else(|| clean.get("Path"))
         .cloned()
         .unwrap_or_default();
     let lookup = |name: &str| clean.get(name).cloned();
-    let command = status_command(entry, version.as_deref(), &path, &lookup, |args| {
+    let command = status_command(entry, version.as_deref(), &path, &lookup, browser, |args| {
         command_with(bin, args, &clean, cwd)
     })?;
-    Some(run_until(
-        command,
-        entry.sign_in.status_timeout,
-        entry.sign_in.status_sign_in_prompt,
+    let deadline = Instant::now() + entry.sign_in.status_timeout;
+    Ok(run_status(
+        agent,
+        protect(command, deadline, probe::End::login_status(agent))?,
+        deadline,
     ))
 }
 
@@ -722,18 +899,56 @@ fn status_output(
 /// sign-in check is (no browser, nothing that bills elsewhere): one run for both. An API-key setting answers without a
 /// run. `None` when the check is not run (an agy older than 1.1.11, Windows).
 pub fn antigravity_usage(bin: &Path, env: &HashMap<String, String>, cwd: &Path) -> Option<(Login, Vec<QuotaGroup>)> {
+    antigravity_usage_with_skip(bin, env, cwd).ok()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AntigravityUsageSkip {
+    Sandbox(String),
+    OlderBuild,
+    Failed,
+}
+
+/// Read agy's quota and distinguish a build that predates the check from a check that could not start.
+pub fn antigravity_usage_with_skip(
+    bin: &Path,
+    env: &HashMap<String, String>,
+    cwd: &Path,
+) -> Result<(Login, Vec<QuotaGroup>), AntigravityUsageSkip> {
+    antigravity_usage_with_policy(bin, env, cwd, BrowserPolicy::CachedLaunchers)
+}
+
+/// Read quota with browser lookup disabled and no launcher files. Wrappers that require PATH can fail.
+pub fn antigravity_usage_without_lookup(
+    bin: &Path,
+    env: &HashMap<String, String>,
+    cwd: &Path,
+) -> Result<(Login, Vec<QuotaGroup>), AntigravityUsageSkip> {
+    antigravity_usage_with_policy(bin, env, cwd, BrowserPolicy::NoLookup)
+}
+
+fn antigravity_usage_with_policy(
+    bin: &Path,
+    env: &HashMap<String, String>,
+    cwd: &Path,
+    browser: BrowserPolicy,
+) -> Result<(Login, Vec<QuotaGroup>), AntigravityUsageSkip> {
     let home = env.get("HOME").or_else(|| env.get("USERPROFILE"));
     if let Some(login) = settled_login(Agent::Antigravity, home.map(String::as_str)) {
-        return Some((login, Vec::new()));
+        return Ok((login, Vec::new()));
     }
-    let output = status_output(Agent::Antigravity.entry(), bin, env, cwd)?;
+    let output = status_output_with_skip(Agent::Antigravity, bin, env, cwd, browser).map_err(|skip| match skip {
+        StatusSkip::OlderBuild => AntigravityUsageSkip::OlderBuild,
+        StatusSkip::Sandbox(error) => AntigravityUsageSkip::Sandbox(error),
+        StatusSkip::NoCheck | StatusSkip::UnknownVersion | StatusSkip::BrowserSetup => AntigravityUsageSkip::Failed,
+    })?;
     let (login, _) = read_check(Agent::Antigravity, output.as_ref());
     let groups = output
         .as_ref()
         .filter(|_| login == Login::Plan)
         .and_then(|(_, stdout, _)| read_antigravity_usage(stdout))
         .unwrap_or_default();
-    Some((login, groups))
+    Ok((login, groups))
 }
 
 /// How long `agy models` may take. It asks Google: about 2.5 s on 2026-11-16.
@@ -753,21 +968,30 @@ pub fn antigravity_models(
     env: &HashMap<String, String>,
     cwd: &Path,
 ) -> Option<Vec<(String, String)>> {
+    try_antigravity_models(bin, version, env, cwd).ok().flatten()
+}
+
+fn try_antigravity_models(
+    bin: &Path,
+    version: Option<&str>,
+    env: &HashMap<String, String>,
+    cwd: &Path,
+) -> std::io::Result<Option<Vec<(String, String)>>> {
     if version
         .and_then(read_version)
         .is_none_or(|version| older_than(&version, ANTIGRAVITY_MODELS_SINCE))
     {
-        return None;
+        return Ok(None);
     }
     // Set to bill an API key: no session starts, so no models are listed.
     let home = env.get("HOME").or_else(|| env.get("USERPROFILE"));
     if settled_login(Agent::Antigravity, home.map(String::as_str)).is_some() {
-        return None;
+        return Ok(None);
     }
     let entry = Agent::Antigravity.entry();
     let mut clean = env.clone();
     for name in entry.billing.plan_overrides {
-        clean.remove(*name);
+        remove_env_var(&mut clean, name);
     }
     let path = clean
         .get("PATH")
@@ -776,12 +1000,22 @@ pub fn antigravity_models(
         .unwrap_or_default();
     let lookup = |name: &str| clean.get(name).cloned();
     let mut command = command_with(bin, &["models"], &clean, cwd);
-    without_browser(&mut command, &path, &lookup)?;
-    let (status, stdout, _) = run_until(command, ANTIGRAVITY_MODELS_TIMEOUT, entry.sign_in.status_sign_in_prompt)?;
-    if status != Some(0) {
-        return None;
+    if without_browser(&mut command, &path, &lookup).is_none() {
+        return Ok(None);
     }
-    read_antigravity_models(&stdout)
+    let deadline = Instant::now() + ANTIGRAVITY_MODELS_TIMEOUT;
+    let Some((status, stdout, _)) = run_until(
+        probe::command(Agent::Antigravity, command, false, deadline)?,
+        deadline,
+        entry.sign_in.status_sign_in_prompt,
+        probe::End::Immediate,
+    ) else {
+        return Ok(None);
+    };
+    if status != Some(0) {
+        return Ok(None);
+    }
+    Ok(read_antigravity_models(&stdout))
 }
 
 /// `agy models`' lines, `id<TAB>label`; `None` when it lists none.
@@ -810,37 +1044,87 @@ pub fn local_with(agent: Agent, bin: Option<&Path>, env: &HashMap<String, String
             installed: false,
             path: None,
             version: None,
+            installation: None,
             login: None,
             plan: None,
+            problem: None,
         };
     };
-    let version = run_with_deadline(command_with(bin, &["--version"], env, cwd), STATUS_TIMEOUT)
+    let mut problem = None;
+    let deadline = Instant::now() + STATUS_TIMEOUT;
+    let version = probe::command(agent, command_with(bin, &["--version"], env, cwd), false, deadline)
+        .map_err(|error| problem = Some(error.to_string()))
+        .ok()
+        .and_then(|command| run_with_deadline(command, deadline))
         .filter(|(status, _, _)| *status == Some(0))
         .and_then(|(_, stdout, _)| read_version(&stdout));
-    let (login, plan) = match login_with(agent, bin, env, cwd) {
-        None => (None, None),
-        Some((login, plan, _)) => (Some(login), plan),
+    let (login, plan) = match try_login_with(agent, bin, env, cwd) {
+        Ok(Some((login, plan, _))) => (Some(login), plan),
+        Ok(None) => (None, None),
+        Err(error) => {
+            problem.get_or_insert(error);
+            (None, None)
+        }
     };
     LocalAgent {
         agent: agent.as_str().into(),
         installed: true,
         path: Some(bin.to_string_lossy().into_owned()),
         version,
+        installation: None,
         login,
         plan,
+        problem,
     }
 }
 
-/// What this machine has of each agent Nexus can launch. An agent missing from `PATH` and the common folders is looked for once more
-/// on the login shell's `PATH`, for an app that started without one.
+/// Read an installed agent's status and installation for the CLI's agent listing.
+pub fn local_with_installation(
+    agent: Agent,
+    bin: Option<&Path>,
+    env: &HashMap<String, String>,
+    cwd: &Path,
+) -> LocalAgent {
+    let mut local = local_with(agent, bin, env, cwd);
+    if let Some(bin) = bin {
+        let lookup = |key: &str| env.get(key).cloned();
+        local.installation = Some(install_method::Installation::detect(
+            agent,
+            &cwd.join(bin),
+            install_method::InstallContext::from_env(&lookup, search_path(&lookup)),
+        ));
+    }
+    local
+}
+
+/// What this machine has of each CLI launcher, for local session readiness.
 pub fn detect_all(env: &dyn Fn(&str) -> Option<String>) -> Vec<LocalAgent> {
+    detect_agents(env, false, |agent| agent.entry().session.has_cli_launcher())
+}
+
+/// Read status and installation methods for agents that Settings can set up locally.
+pub fn detect_setup_agents(env: &dyn Fn(&str) -> Option<String>) -> Vec<LocalAgent> {
+    detect_agents(env, true, |agent| sets_up_here(*agent))
+}
+
+/// Whether a person can set `agent` up on this computer.
+pub fn sets_up_here(agent: Agent) -> bool {
+    let entry = agent.entry();
+    sets_up_locally(entry) && entry.session.supports_platform(Platform::current())
+}
+
+fn detect_agents(
+    env: &dyn Fn(&str) -> Option<String>,
+    inspect: bool,
+    include: impl FnMut(&Agent) -> bool,
+) -> Vec<LocalAgent> {
     let mut dirs = search_path(env);
-    let launchers: Vec<Agent> = Agent::ALL
+    let mut agents: Vec<_> = Agent::ALL
         .into_iter()
-        .filter(|agent| agent.entry().session.has_cli_launcher())
+        .filter(include)
+        .map(|agent| (agent, detect_in_mode(agent, &dirs, env, inspect)))
         .collect();
-    let mut agents: Vec<LocalAgent> = launchers.iter().map(|&agent| detect_in(agent, &dirs, env)).collect();
-    if agents.iter().any(|agent| !agent.installed)
+    if agents.iter().any(|(_, local)| !local.installed)
         && let Some(shell_path) = login_shell_path(env)
     {
         let before = dirs.len();
@@ -850,17 +1134,87 @@ pub fn detect_all(env: &dyn Fn(&str) -> Option<String>) -> Vec<LocalAgent> {
             }
         }
         if dirs.len() > before {
-            for (local, agent) in agents.iter_mut().zip(launchers).filter(|(local, _)| !local.installed) {
-                *local = detect_in(agent, &dirs, env);
+            for (agent, local) in agents.iter_mut().filter(|(_, local)| !local.installed) {
+                *local = detect_in_mode(*agent, &dirs, env, inspect);
             }
         }
     }
-    agents
+    agents.into_iter().map(|(_, local)| local).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn settings_find_opencode_on_the_login_path_without_delaying_start_readiness() {
+        use std::cell::Cell;
+
+        let root = tempfile::tempdir().expect("test directory");
+        let path = root.path().join("bin");
+        let shell_path = root.path().join("shell-bin");
+        std::fs::create_dir(&path).expect("PATH folder");
+        std::fs::create_dir(&shell_path).expect("login PATH folder");
+        let missing_launchers = [Agent::Claude, Agent::Opencode];
+        let stand_in = "#!/bin/sh\nprintf '2.5.1\\n'\n";
+        for agent in Agent::ALL
+            .into_iter()
+            .filter(|agent| agent.entry().session.has_cli_launcher() && !missing_launchers.contains(agent))
+        {
+            crate::output::write_fake_script(&path.join(agent.command()), stand_in);
+        }
+        for agent in missing_launchers {
+            crate::output::write_fake_script(&shell_path.join(agent.command()), stand_in);
+        }
+        let shell = root.path().join("shell");
+        crate::output::write_fake_script(
+            &shell,
+            &format!(
+                "#!/bin/sh\nprintf '__NEXUS_PATH__{}__NEXUS_PATH__\\n'\n",
+                shell_path.display()
+            ),
+        );
+        let shell_lookups = Cell::new(0);
+        let env = |name: &str| match name {
+            "PATH" => Some(path.display().to_string()),
+            "SHELL" => {
+                shell_lookups.set(shell_lookups.get() + 1);
+                Some(shell.display().to_string())
+            }
+            _ => None,
+        };
+
+        let retried = detect_all(&env);
+        assert_eq!(shell_lookups.get(), 1);
+        for agent in missing_launchers {
+            assert!(
+                retried
+                    .iter()
+                    .any(|local| local.agent == agent.as_str() && local.installed)
+            );
+        }
+
+        for agent in missing_launchers {
+            crate::output::write_fake_script(&path.join(agent.command()), stand_in);
+        }
+        let launchers = detect_all(&env);
+        assert_eq!(shell_lookups.get(), 1);
+        assert!(
+            launchers
+                .iter()
+                .all(|agent| agent.installed && agent.installation.is_none())
+        );
+
+        std::fs::remove_file(path.join(Agent::Opencode.command())).expect("remove OpenCode from PATH");
+        let setup = detect_setup_agents(&env);
+        assert_eq!(shell_lookups.get(), 2);
+        assert!(
+            setup
+                .iter()
+                .any(|agent| agent.agent == "opencode" && agent.installed && agent.installation.is_some())
+        );
+    }
 
     #[cfg(unix)]
     #[test]
@@ -964,7 +1318,7 @@ mod tests {
         // The shell exits at once; the `sleep` it leaves behind holds stdout far longer than the deadline.
         command.args(["-c", "sleep 30 & echo started"]);
         let started = Instant::now();
-        assert_eq!(run_with_deadline(command, Duration::from_millis(300)), None);
+        assert_eq!(run_with_deadline(command, started + Duration::from_millis(300)), None);
         assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
     }
 
@@ -985,7 +1339,12 @@ mod tests {
         };
         let dirs = search_path(&env);
         assert_eq!(dirs[0], empty);
-        assert!(dirs.contains(&bin), "{dirs:?}");
+        if cfg!(windows) {
+            // Windows looks only on `PATH` ([`common_dirs`] are Unix install folders).
+            assert_eq!(dirs, std::slice::from_ref(&empty));
+        } else {
+            assert!(dirs.contains(&bin), "{dirs:?}");
+        }
         // Only this test's folders: the common ones also include /usr/local/bin, which may hold a real agent.
         let dirs: Vec<PathBuf> = dirs.into_iter().filter(|d| d.starts_with(&dir)).collect();
         assert!(!detect_in(Agent::Claude, &dirs, &env).installed);
@@ -1021,20 +1380,49 @@ mod tests {
         let ran = dir.join("ran");
         let bin = dir.join("agy");
         crate::output::write_fake_script(&bin, &format!("#!/bin/sh\ntouch '{}'\n", ran.display()));
-        let claude = Agent::Claude.entry();
-        let unchecked = AgentEntry {
-            sign_in: nexus_agents::SignIn {
-                status_args: None,
-                ..claude.sign_in
-            },
-            ..*claude
-        };
-        assert_eq!(status_output(&unchecked, &bin, &HashMap::new(), &dir), None);
-        assert!(!ran.exists(), "the agent ran for a sign-in check");
+        for agent in [Agent::Grok, Agent::Copilot, Agent::Vibe] {
+            assert_eq!(status_output(agent, &bin, &HashMap::new(), &dir), None, "{agent}");
+            assert!(!ran.exists(), "{agent} ran for a sign-in check");
+        }
         // The same program behind an entry with a check does run.
-        assert!(status_output(Agent::Claude.entry(), &bin, &HashMap::new(), &dir).is_some());
+        assert!(status_output(Agent::Claude, &bin, &HashMap::new(), &dir).is_some());
         assert!(ran.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Copilot's checks drop its approval variables and read its sign-in from `COPILOT_HOME`; other agents keep both.
+    #[cfg(feature = "copilot")]
+    #[test]
+    fn copilot_checks_drop_approval_and_read_its_profile_variable() {
+        const APPROVAL: [&str; 2] = ["COPILOT_ALLOW_ALL", "COPILOT_ASSISTED_APPROVAL"];
+        let removed = |agent: Agent| -> Vec<String> {
+            agent_command(Path::new("agent"), &["--version"], "", &|_| None, agent)
+                .get_envs()
+                .filter(|(_, value)| value.is_none())
+                .map(|(name, _)| name.to_string_lossy().into_owned())
+                .collect()
+        };
+        for name in APPROVAL {
+            assert!(removed(Agent::Copilot).iter().any(|removed| removed == name), "{name}");
+            assert!(!removed(Agent::Claude).iter().any(|removed| removed == name), "{name}");
+        }
+
+        let home = tempfile::tempdir().expect("fixture home");
+        let profile = home.path().join("custom");
+        std::fs::create_dir(&profile).expect("fixture profile");
+        std::fs::write(
+            profile.join("config.json"),
+            r#"{"loggedInUsers":[{"login":"fixture"}]}"#,
+        )
+        .expect("sign-in");
+        let env = |name: &str| (name == "COPILOT_HOME").then(|| profile.to_string_lossy().into_owned());
+        let home = home.path().to_str();
+        assert_eq!(settled_login_in(Agent::Copilot, home, &env), Some(Login::Plan));
+        assert_eq!(settled_login_in(Agent::Copilot, home, &|_| None), None);
+        assert_eq!(
+            settled_login_in(Agent::Claude, home, &env),
+            settled_login(Agent::Claude, home)
+        );
     }
 
     const USAGE: &str = include_str!("../../nexus-client/tests/fixtures/agy-1.5.8-usage.json");
@@ -1301,20 +1689,24 @@ mod tests {
         let home = std::env::temp_dir().join(format!("nexus-agy-path-{}", uuid::Uuid::new_v4()));
         let home_text = home.to_string_lossy().into_owned();
         let mut command = Command::new("agy");
-        assert_eq!(
-            without_browser(&mut command, "", &|name: &str| (name == "HOME")
-                .then(|| home_text.clone())),
-            Some(())
-        );
+        let placed = without_browser(&mut command, "", &|name: &str| {
+            (name == "HOME").then(|| home_text.clone())
+        });
         let path = command
             .get_envs()
             .find(|(name, _)| *name == "PATH")
             .and_then(|(_, value)| value)
             .map(|value| value.to_string_lossy().into_owned());
-        assert_eq!(
-            path,
-            Some(home.join(".cache/nexus/no-browser").to_string_lossy().into_owned())
-        );
+        if cfg!(windows) {
+            // No `xdg-open` or `open` to stand in for ([`stand_ins`]): the command's `PATH` stays as it was.
+            assert_eq!((placed, path), (None, None));
+        } else {
+            assert_eq!(placed, Some(()));
+            assert_eq!(
+                path,
+                Some(home.join(".cache/nexus/no-browser").to_string_lossy().into_owned())
+            );
+        }
         let _ = std::fs::remove_dir_all(&home);
         // A later line that is not the answer does not hide it.
         assert_eq!(

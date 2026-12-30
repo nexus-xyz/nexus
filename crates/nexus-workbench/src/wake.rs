@@ -7,10 +7,13 @@
 //! - A turn the agent begins on its own at or after its time is the wake-up: that clears it.
 //! - It is lost when the run ends first, or when its time passed by its grace ([`Timing::grace`]) with no such turn.
 //!   The log then says so once, as a notice for the person ([`lost_notice`]), and the session shows it no more.
+//! - A host that died wrote none of that: the next Nexus finds the call in the log, and says it then ([`crashed`]).
+//! - An update of Nexus does not lose it: the next Nexus starts the agent at its time ([`kept`]).
 //!
 //! While one is set, the idle reaper leaves the agent running until that grace after its time
 //! (`Workbench::reap_idle`).
 
+use nexus_task::SpawnBoxed;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -19,6 +22,9 @@ use serde_json::Value;
 
 use crate::event::{Wake, WbEvent};
 use crate::{Live, StopReason, Workbench, now_ms};
+
+pub(crate) mod crashed;
+pub(crate) mod kept;
 
 #[cfg(test)]
 #[path = "wake_tests.rs"]
@@ -36,6 +42,8 @@ pub struct Timing {
     pub delays: (Duration, Duration),
     /// How long past its time a wake-up may still come. A turn running then delays it: the agent wakes once free.
     pub grace: Duration,
+    /// How long past its time a wake-up kept over an update still starts the agent ([`kept`]).
+    pub late: Duration,
 }
 
 impl Default for Timing {
@@ -43,6 +51,7 @@ impl Default for Timing {
         Timing {
             delays: (Duration::from_secs(60), Duration::from_secs(3600)),
             grace: Duration::from_secs(180),
+            late: Duration::from_secs(3600),
         }
     }
 }
@@ -109,7 +118,18 @@ pub(crate) enum Lost {
     Missed,
     /// The run ended first, for this reason; None: its process exited by itself.
     Ended(Option<StopReason>),
+    /// Kept over an update, and Nexus came back too long after its time ([`Timing::late`]).
+    Late,
+    /// Kept over an update, and a message came before its time.
+    Written,
+    /// Kept over an update, and the session was archived or settled.
+    Dormant,
+    /// Kept over an update, and its agent could not start.
+    Refused,
 }
+
+/// How each notice for a lost wake-up starts ([`lost_notice`]). [`crashed`] finds the notice in the log by it.
+const LOST: &str = "The wake-up the agent set for ";
 
 /// The log's notice for a lost wake-up due `at`, written for the person. `clock` writes a time of day.
 pub(crate) fn lost_notice(at: i64, lost: Lost, clock: impl Fn(i64) -> String) -> String {
@@ -118,8 +138,21 @@ pub(crate) fn lost_notice(at: i64, lost: Lost, clock: impl Fn(i64) -> String) ->
         Lost::Missed => {
             return format!("The wake-up the agent set for {time} did not come. Send a message to continue.");
         }
+        Lost::Late => {
+            return format!(
+                "The wake-up the agent set for {time} did not come: its time was too long ago. Send a message to continue."
+            );
+        }
+        Lost::Written => {
+            return format!("The wake-up the agent set for {time} will not come: a message came first.");
+        }
+        Lost::Dormant => {
+            return format!("The wake-up the agent set for {time} will not come: the session was archived or settled.");
+        }
+        Lost::Refused => "its agent could not start",
         Lost::Ended(Some(StopReason::Stop | StopReason::Restart)) => "the agent was stopped",
         Lost::Ended(Some(StopReason::Quit)) => "Nexus quit",
+        Lost::Ended(Some(StopReason::SignOut)) => "Nexus signed out",
         Lost::Ended(Some(StopReason::Idle)) => "Nexus stopped the idle agent",
         Lost::Ended(Some(StopReason::Move)) => "the session moved to a new agent process",
         Lost::Ended(None) => "the agent's process ended",
@@ -158,6 +191,7 @@ impl Workbench {
                 Some(Call::Set { delay_ms, reason }) => {
                     let now = now_ms();
                     let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
+                    kept::replace(self, thread_id);
                     live.state().wake = Some(Pending {
                         wake: Wake {
                             at: now + delay_ms,
@@ -170,7 +204,10 @@ impl Workbench {
                     let grace = self.config().wake_timing.grace;
                     self.check_wake_after(thread_id, generation, Duration::from_millis(delay_ms as u64) + grace);
                 }
-                Some(Call::Stop) => live.state().wake = None,
+                Some(Call::Stop) => {
+                    kept::replace(self, thread_id);
+                    live.state().wake = None;
+                }
                 None => {}
             },
             // The call failed: nothing was scheduled.
@@ -201,17 +238,30 @@ impl Workbench {
         }
     }
 
-    /// The run's wake-up, for the session's summary.
+    /// The run's wake-up, or the one kept over an update, for the session's summary.
     pub(crate) fn wake_of(&self, thread_id: &str) -> Option<Wake> {
-        let live = self.live(thread_id)?;
-        let state = live.state();
-        state.wake.as_ref().map(|pending| pending.wake.clone())
+        let set = self
+            .live(thread_id)
+            .and_then(|live| live.state().wake.as_ref().map(|pending| pending.wake.clone()));
+        set.or_else(|| kept::wake_of(self, thread_id))
     }
 
-    /// The run ended with a wake-up set: the log says it will not come. `finish` calls it with the run's last events.
-    pub(crate) fn wake_ended(&self, thread_id: &str, live: &Live, pending: Pending, stop: Option<StopReason>) {
+    /// The run ended with a wake-up set: the log says it will not come, or an update keeps it ([`kept`]). `finish`
+    /// calls it with the run's last events. `cut`: the run ended in the middle of a turn, which goes on by itself.
+    pub(crate) fn wake_ended(
+        &self,
+        thread_id: &str,
+        live: &Live,
+        pending: Pending,
+        stop: Option<StopReason>,
+        cut: bool,
+    ) {
+        if stop == Some(StopReason::Quit) && !cut && kept::keeps(self) {
+            kept::keep(self, thread_id, live, pending);
+            return;
+        }
         let text = lost_notice(pending.wake.at, Lost::Ended(stop), local_clock);
-        if let Err(error) = self.append_from(thread_id, live, WbEvent::Notice { text }) {
+        if let Err(error) = self.append_from(thread_id, live, WbEvent::notice(text)) {
             eprintln!("nexus-workbench: {thread_id}: {error}");
         }
     }
@@ -224,7 +274,7 @@ impl Workbench {
         };
         let inner = Arc::downgrade(&self.inner);
         let thread_id = thread_id.to_string();
-        runtime.spawn(async move {
+        runtime.spawn_boxed(async move {
             tokio::time::sleep(after).await;
             if let Some(inner) = inner.upgrade() {
                 Workbench { inner }.check_wake(&thread_id, generation);
@@ -261,7 +311,7 @@ impl Workbench {
         };
         let text = lost_notice(pending.wake.at, Lost::Missed, local_clock);
         let noted = self
-            .append_from(thread_id, &live, WbEvent::Notice { text })
+            .append_from(thread_id, &live, WbEvent::notice(text))
             // Saved again with a newer time: the session shows without its wake-up, and with a reply to read.
             .and_then(|_| self.change(thread_id, |_| {}));
         if let Err(error) = noted {

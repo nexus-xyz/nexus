@@ -10,7 +10,9 @@ use std::collections::HashMap;
 
 use crate::agent_entries::{Agent, AgentEntry};
 use nexus_local_agents::agents::local;
-pub use nexus_local_agents::launch::{LaunchOptions, Route, SESSION_HEADER, TEAM_HEADER, named_model, replace_model};
+pub use nexus_local_agents::launch::{
+    LaunchOptions, Route, SESSION_HEADER, TEAM_HEADER, named_model, replace_model, without_model,
+};
 pub use nexus_local_agents::{CLAUDE_NO_USAGE_ENV, CODEX_KEY_ENV, MissingBinary, find_agent, route_variable};
 
 /// Variables the installed `nexus` wrapper sets to the Gateway it came from. They are removed from the agent's
@@ -210,13 +212,29 @@ mod tests {
             replace_model(Agent::Codex, &v(&["-c", "model=auto"]), "g"),
             v(&["-c", "model=\"g\""])
         );
+        for (agent, args, rest) in [
+            (Agent::Claude, &["--model", "auto", "-p", "hi"][..], &["-p", "hi"][..]),
+            (
+                Agent::Claude,
+                &["--effort", "high", "--model=auto"],
+                &["--effort", "high"],
+            ),
+            (Agent::Claude, &["--", "--model", "x"], &["--", "--model", "x"]),
+            (
+                Agent::Codex,
+                &["-c", "model=auto", "-c", "model_provider=a", "-m", "auto"],
+                &["-c", "model_provider=a"],
+            ),
+        ] {
+            assert_eq!(without_model(agent, &v(args)), v(rest));
+        }
     }
 
     #[test]
     fn no_agent_inherits_the_gateway_the_wrapper_set() {
         for agent in Agent::ALL {
             for route in [Route::Gateway, Route::Subscription] {
-                let (args, env) = agent_launch(
+                let (_, env) = agent_launch(
                     agent,
                     LaunchOptions {
                         core_url: "https://core.example",
@@ -238,13 +256,7 @@ mod tests {
                 let route = route.as_str();
                 assert!(!env.contains_key("NEXUS_URL"), "{agent} on {route}");
                 assert!(!env.contains_key("NEXUS_UI_URL"), "{agent} on {route}");
-                if agent.entry().session.platforms.is_empty() {
-                    // A catalog-only agent answers the capability probe without starting a session.
-                    assert_eq!(args, ["--help"], "{agent} on {route}");
-                    assert!(env.is_empty(), "{agent} on {route}");
-                } else {
-                    assert_eq!(env["NEXUS_TEAM"], "platform", "{agent} on {route}");
-                }
+                assert_eq!(env["NEXUS_TEAM"], "platform", "{agent} on {route}");
             }
         }
     }
@@ -367,6 +379,7 @@ mod tests {
                 ("ANTHROPIC_AUTH_TOKEN", "nx_key"),
                 ("ANTHROPIC_CUSTOM_HEADERS", "x-nexus-session: sess_1"),
                 ("CLAUDE_CODE_SKIP_FAST_MODE_ORG_CHECK", "1"),
+                ("ENABLE_PROMPT_CACHING_1H", "1"),
                 ("ANTHROPIC_MODEL", "claude-haiku-5-5"),
             ])
         );
@@ -457,7 +470,6 @@ mod tests {
         );
     }
 
-    /// The same environment as `agentLaunch` in interfaces/src/agents.ts on the subscription route.
     #[test]
     fn subscription_keeps_claudes_own_login_and_reports_usage() {
         let (args, env) = agent_launch(
@@ -492,6 +504,7 @@ mod tests {
             map(&[
                 ("PATH", "/bin"),
                 ("ANTHROPIC_MODEL", "claude-opus-5-5"),
+                ("CLAUDE_CODE_ARTIFACT", "1"),
                 ("CLAUDE_CODE_ENABLE_TELEMETRY", "1"),
                 ("OTEL_LOGS_EXPORTER", "otlp"),
                 ("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", "http/json"),
@@ -504,7 +517,7 @@ mod tests {
         );
     }
 
-    /// Same as `agentLaunch` in interfaces/src/agents.ts: the opt-out leaves telemetry off, so Code Mode can run.
+    /// The opt-out leaves telemetry off so Code Mode can run.
     #[test]
     fn subscription_reports_no_usage_when_the_person_opts_out() {
         let (_, env) = agent_launch(
@@ -526,7 +539,14 @@ mod tests {
                 ]),
             },
         );
-        assert_eq!(env, map(&[("PATH", "/bin"), (CLAUDE_NO_USAGE_ENV, "1")]));
+        assert_eq!(
+            env,
+            map(&[
+                ("PATH", "/bin"),
+                (CLAUDE_NO_USAGE_ENV, "1"),
+                ("CLAUDE_CODE_ARTIFACT", "1")
+            ])
+        );
     }
 
     #[test]

@@ -3,9 +3,8 @@
 //! spent, the agent read the exit, the person stopped the session), the result goes at the turn's end. Each test
 //! replays one scenario with the stand-in `claude`: the lead runs a `slow` turn, the child a `relay` turn that ends on
 //! the test's word.
-#![cfg(unix)]
 
-mod support;
+use crate::support;
 
 #[path = "linked_watch_results/continuations.rs"]
 mod continuations;
@@ -14,7 +13,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use nexus_workbench::event::{PermissionMode, SessionAgent, ThreadSummary, WbEvent};
-use nexus_workbench::{Config, NewThread, StartChild, Wait, WaitAnswer, WaitMode, WatchNoticeLimit};
+use nexus_workbench::{Config, NewThread, ResultStatus, StartChild, Wait, WaitAnswer, WaitMode, WatchNoticeLimit};
 use serde_json::json;
 use support::watch::*;
 use support::*;
@@ -111,12 +110,22 @@ async fn staged_watch(s: &Setup) -> (ThreadSummary, ThreadSummary, String) {
     assert_eq!(staged["status"], "awaitingUser", "{staged}");
     let id = staged["id"].as_str().unwrap_or_default().to_string();
     end_relay(s, &child.id).await;
+    // The watch label appears once the child's last checkpoint is ready.
+    s.workbench
+        .changes(&child.id, Some(last_end(s, &child.id)))
+        .await
+        .expect("the child's turn checkpoint");
     (lead, child, id)
 }
 
 /// The child's turn is over and no result went to the lead: it is at work in the background.
 async fn assert_held(s: &Setup, lead: &str, child: &str) {
     assert!(!has_result(&s.workbench, lead, child), "no result is owed yet");
+    // The watch label appears once the child's last checkpoint is ready.
+    s.workbench
+        .changes(child, Some(last_end(s, child)))
+        .await
+        .expect("the child's turn checkpoint");
     let answer = wait_on(s, lead, child, Duration::from_secs(1)).await;
     assert!(answer.timed_out && answer.results.is_empty(), "{answer:?}");
     assert!(
@@ -305,6 +314,30 @@ fn last_end(s: &Setup, id: &str) -> i64 {
         .unwrap_or_else(|| panic!("{id} ended no turn"))
 }
 
+#[tokio::test]
+async fn a_handoff_awaiting_the_person_does_not_hold_the_childs_result() {
+    let s = linked_setup("wake-handoff");
+    let (lead, child) = lead_and_child(&s).await;
+    let staged = s
+        .workbench
+        .terminal(
+            &child.id,
+            "request_user",
+            json!({"command": "exit 0", "request_id": "handoff", "reason": "Run the check"}),
+            false,
+        )
+        .await
+        .expect("stage the handoff");
+    assert_eq!(staged["status"], "awaitingUser", "{staged}");
+    end_relay(&s, &child.id).await;
+
+    let answer = wait_on(&s, &lead.id, &child.id, Duration::from_secs(5)).await;
+    assert_eq!(answer.results.len(), 1, "{answer:?}");
+
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// A command that waits for the person's approval holds the child, by name, until the person answers: a decline
 /// sends no notice, so the result goes at once.
 #[tokio::test]
@@ -317,6 +350,14 @@ async fn declining_a_staged_watched_command_releases_the_child() {
     let name = held.and_then(|r| r.watching.clone()).unwrap_or_default();
     assert!(name.ends_with("(awaiting approval)"), "{answer:?}");
 
+    // A report sent while the command holds the child says more is to come.
+    s.workbench
+        .report_to_parent(&child.id, "The tests wait for approval")
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let answer = wait_on(&s, &lead.id, &child.id, Duration::from_secs(20)).await;
+    assert_eq!(answer.results.len(), 1, "{answer:?}");
+    assert_eq!(answer.results[0].status, ResultStatus::Waiting, "{answer:?}");
+
     let shown_before = summaries_of(&s, &child.id);
     s.workbench
         .terminal(&child.id, "decline", json!({"id": command}), true)
@@ -328,7 +369,20 @@ async fn declining_a_staged_watched_command_releases_the_child() {
     })
     .await;
     let answer = wait_on(&s, &lead.id, &child.id, Duration::from_secs(20)).await;
-    assert_eq!(answer.results.len(), 1, "{answer:?}");
+    // The report again, as no receipt confirmed it, and the turn's result.
+    assert_eq!(answer.results.len(), 2, "{answer:?}");
+    // No notice comes for a declined command: the child will do nothing more, and its parent is told so.
+    let result = answer
+        .results
+        .iter()
+        .find(|result| result.seq > 0)
+        .unwrap_or_else(|| panic!("{answer:?}"));
+    assert_eq!(result.status, ResultStatus::Stalled, "{answer:?}");
+    assert!(
+        result.last_message.contains(&format!("({command}) was declined.")),
+        "{}",
+        result.last_message
+    );
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
@@ -423,8 +477,8 @@ async fn a_kept_running_watched_command_does_not_hold_the_child() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// A subsession never gets the person's message, so its parent's message gives it its wake-ups again. Without it, a
-/// child woken ten times sleeps through every later exit. Over the limit, `terminal_run` says the watch is refused,
+/// With a limit of 10: a subsession never gets the person's message, so its parent's message gives it its wake-ups
+/// again. Without it, a child woken ten times sleeps through every later exit. Over the limit, `terminal_run` says the watch is refused,
 /// and the parent is not told the child waits for a notice.
 #[tokio::test]
 async fn a_parent_message_gives_a_child_its_wake_ups_again() {
@@ -438,6 +492,7 @@ async fn a_parent_message_gives_a_child_its_wake_ups_again() {
         |config| Config {
             terminal: true,
             shell: nexus_workbench::process::Shell::sh(),
+            watch_notice_limit: WatchNoticeLimit::try_from(Some(10)).unwrap_or_else(|e| panic!("{e}")),
             ..config
         },
     );
@@ -491,6 +546,67 @@ async fn a_root_with_a_watched_command_shows_no_background_agent() {
     let summary = thread(&s.workbench, &root.id);
     assert!(!summary.in_background, "{summary:?}");
     open(&gate(&s));
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// In a paused tree, a watched command's exit starts no turn in an idle child. The transcript shows the notice, the
+/// parent gets the child's result, and the agent hears the notice with the session's next message.
+#[tokio::test]
+async fn a_watch_notice_starts_no_turn_in_a_paused_tree() {
+    let limits = nexus_workbench::Limits {
+        max_idle_waits: Some(1),
+        ..bounded()
+    };
+    let s = setup_with("watch-paused", limits, true, |config| Config {
+        terminal: true,
+        shell: nexus_workbench::process::Shell::sh(),
+        ..config
+    });
+    let (lead, child) = lead_and_child(&s).await;
+    let gate = gate(&s);
+    let command = watched_gate(&s, &child.id, "w1", &gate).await;
+    // A wait during which the child logs its last start-up rows is not empty: the next one is.
+    for _ in 0..5 {
+        wait_on(&s, &lead.id, &child.id, Duration::from_secs(1)).await;
+        if shown(&s, &lead.id).is_some_and(|lead| lead.crew_paused) {
+            break;
+        }
+    }
+    assert!(shown(&s, &lead.id).is_some_and(|lead| lead.crew_paused));
+    end_relay(&s, &child.id).await;
+
+    open(&gate);
+    wait_command_ended(&s.workbench, &child.id, &command).await;
+    wait_for(&s.workbench, &child.id, |events| watch_notices(events).len() == 1).await;
+    until("the parent is offered the result", || {
+        has_result(&s.workbench, &lead.id, &child.id)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let events = s.workbench.events(&child.id, 0).expect("events");
+    let starts = |events: &[nexus_workbench::event::StoredEvent]| {
+        events
+            .iter()
+            .filter(|e| matches!(e.event, WbEvent::TurnStart { .. }))
+            .count()
+    };
+    assert_eq!(starts(&events), 1, "a paused tree starts no turn by itself");
+
+    s.workbench.send(&child.id, "Go on").await.expect("the person writes");
+    let events = wait_for(&s.workbench, &child.id, |events| turn_ends(events).len() == 2).await;
+    assert_eq!((starts(&events), watch_notices(&events).len()), (2, 1));
+    let native = nexus_workbench::store::Store::open(&s.root.join("workbench.sqlite3"))
+        .and_then(|store| store.thread(&child.id))
+        .expect("store")
+        .expect("the child")
+        .native_id;
+    let heard = std::fs::read_to_string(s.host.memory.join(format!("{native}.prompts"))).expect("prompts");
+    assert_eq!(
+        heard.matches(&format!("({command}) exited with code 0")).count(),
+        1,
+        "{heard}"
+    );
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

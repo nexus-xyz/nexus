@@ -1,0 +1,37 @@
+[
+  {"name": "an offset past the text hides the item until its next whole delta", "steps": [
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null}}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "One"}}}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "x", "offset": 9}}}, "applied": "changed", "expect": {"partials": []}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "y", "offset": 3}}}, "applied": "unchanged", "expect": {"partials": []}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "z", "offset": 0}}}, "applied": "unchanged", "expect": {"partials": []}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "One more"}}}, "applied": "changed", "expect": {"partials": [["m_1", "One more"]]}}
+  ]},
+  {"name": "an offset inside a surrogate pair hides the item until its final event", "steps": [
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null}}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "a😀b"}}}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "x", "offset": 2}}}, "applied": "changed", "expect": {"partials": []}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "y", "offset": 1}}}, "applied": "unchanged", "expect": {"partials": []}},
+    {"push": {"event": "sessionEvents", "sub": 1, "payload": {"session": "cs_a", "events": [{"seq": 1, "at": "2026-12-21T07:00:01Z", "event": {"kind": "text", "id": "m_1", "text": "a😀bc", "parent": null}}]}}, "applied": "changed", "expect": {"partials": [], "seqs": [1]}}
+  ]},
+  {"name": "a bad offset is bad with empty text too", "steps": [
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null}}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "One"}}}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "", "offset": 4}}}, "applied": "changed", "expect": {"partials": []}}
+  ]},
+  {"name": "an item whose first delta is not whole shows nothing", "steps": [
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null}}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "tail", "offset": 5}}}, "applied": "unchanged", "expect": {"partials": []}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "more", "offset": 9}}}, "applied": "unchanged", "expect": {"partials": []}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "The whole text"}}}, "applied": "changed", "expect": {"partials": [["m_1", "The whole text"]]}}
+  ]},
+  {"name": "other items keep their text, and sessionLive mends the broken one", "steps": [
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [], "prompts": [], "turn": null}}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "One"}}}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_2", "text": "Two"}}}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "x", "offset": 9}}}, "applied": "changed", "expect": {"partials": [["m_2", "Two"]]}},
+    {"watchAgain": null},
+    {"push": {"event": "sessionLive", "sub": 1, "payload": {"session": "cs_a", "head": 0, "partials": [{"id": "m_1", "text": "One, whole"}, {"id": "m_2", "text": "Two"}], "prompts": [], "turn": null}}, "applied": "changed", "expect": {"partials": [["m_1", "One, whole"], ["m_2", "Two"]]}},
+    {"push": {"event": "sessionDelta", "sub": 1, "payload": {"session": "cs_a", "delta": {"id": "m_1", "text": "!", "offset": 10}}}, "applied": "changed", "expect": {"partials": [["m_1", "One, whole!"], ["m_2", "Two"]]}}
+  ]}
+]

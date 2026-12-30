@@ -109,6 +109,9 @@ export default function MainLayout() {
         <Stack.Screen name="agent-sessions" options={{ title: "Agents", ...listTitle }} />
         <Stack.Screen name="agent-session/[id]" options={{ title: "", ...grouped }} />
         <Stack.Screen name="repositories" options={{ title: "Repositories" }} />
+        {/* Project memory, from Settings › Projects: both lists set their large title in their content. */}
+        <Stack.Screen name="projects" options={{ title: "Projects", ...listTitle }} />
+        <Stack.Screen name="project/[id]/memory" options={{ title: "Memory", ...listTitle }} />
         {/* Billing (P40·C): its large title in the list, under Back with the screen it came from (Settings). */}
         <Stack.Screen name="billing" options={{ title: "Billing", headerTitle: "", headerBackButtonDisplayMode: "default", ...grouped }} />
         {/* Every receipt, from Billing's "All receipts". */}
@@ -119,8 +122,14 @@ export default function MainLayout() {
         <Stack.Screen name="members" options={{ title: "Members" }} />
         <Stack.Screen name="models" options={{ title: "Models" }} />
         <Stack.Screen name="keys" options={{ title: "API keys" }} />
+        <Stack.Screen name="recover-history" options={{ title: "Recover history" }} />
+        <Stack.Screen name="recover-device" options={{ title: "Recover device access" }} />
         <Stack.Screen name="audit" options={{ title: "Audit log" }} />
         <Stack.Screen name="teams" options={{ title: "Teams" }} />
+        <Stack.Screen name="bots" options={{ title: "Bots" }} />
+        <Stack.Screen name="bot-overview/[id]" options={{ title: "" }} />
+        <Stack.Screen name="bot-memory/[id]" options={{ title: "Memory" }} />
+        <Stack.Screen name="bot-history/[id]" options={{ title: "History" }} />
         <Stack.Screen name="team/[slug]" options={{ title: "" }} />
         <Stack.Screen name="analytics" options={{ title: "Analytics" }} />
         <Stack.Screen name="gateway" options={{ title: "Nexus Gateway" }} />

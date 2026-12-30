@@ -84,6 +84,8 @@ fi
             launch_home: None,
             auto: None,
             prices: &prices,
+            limit: None,
+            tools: &ToolsKey::SignIn,
         }
         .run(placement, |_, _| {})
         .await
@@ -168,6 +170,8 @@ async fn cloud_launch_omits_plan_telemetry_even_when_the_tier_is_known() {
             launch_home: None,
             auto: None,
             prices: &prices,
+            limit: None,
+            tools: &ToolsKey::SignIn,
         }
         .run(placement, |_, _| {})
         .await
@@ -178,6 +182,82 @@ async fn cloud_launch_omits_plan_telemetry_even_when_the_tier_is_known() {
     assert!(bodies[0].get("plan").is_none());
     assert_eq!(bodies[1]["plan"], "plus");
     crate::plan_tier::forget(SessionAgent::Codex, Some(&account));
+    server.abort();
+    std::fs::remove_dir_all(root).expect("test cleanup");
+}
+
+#[tokio::test]
+async fn each_launch_names_its_thread_as_the_conversation() {
+    nexus_client::install_tls();
+    let root = std::env::temp_dir().join(format!("gateway-conversation-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).expect("test root");
+    let codex = root.join("codex");
+    crate::process::write_fake_script(&codex, "#!/bin/sh\nprintf '%s' '{\"models\":[]}'\n");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let received = seen.clone();
+    let (gateway, server) = fake_gateway(move |path, body| match path {
+        "/v1/agents/sessions" => {
+            let body = serde_json::from_str::<Value>(body).expect("session JSON");
+            received.lock().expect("session requests").push(body);
+            (200, json!({"id": "sess_conversation", "access": "nexus"}))
+        }
+        "/v1/models?status=all" => (200, json!({"data": []})),
+        _ => (404, json!({})),
+    })
+    .await;
+    let client = Client::new(nexus_client::ClientOptions::new(&gateway));
+    let prices = RwLock::new(Catalog::default());
+    let configure = |_, args| async {
+        Ok(HostSetup {
+            args,
+            ..HostSetup::default()
+        })
+    };
+    let long = format!("t_{}", "x".repeat(127));
+    // The same thread twice (a restart opens a new session), another thread, then IDs Gateway would refuse.
+    let threads = ["t_a1", "t_a1", "t_b2", "", "t bad", "t_\u{e9}", long.as_str()];
+    for (index, thread) in threads.iter().enumerate() {
+        let mut request = auto_request(Via::Nexus);
+        request.agent = SessionAgent::Codex;
+        request.cwd = root.clone();
+        request.model = Some("gpt-example".into());
+        request.args = Vec::new();
+        request.thread_id = (*thread).into();
+        let placement = if index % 2 == 0 {
+            Placement::Desktop {
+                usage_data: false,
+                configure,
+            }
+        } else {
+            Placement::Cloud { configure }
+        };
+        Start {
+            client: &client,
+            gateway: &gateway,
+            token: "test-token",
+            data: &root,
+            program: &codex,
+            request: &request,
+            launch_env: HashMap::new(),
+            launch_home: None,
+            auto: None,
+            prices: &prices,
+            limit: None,
+            tools: &ToolsKey::SignIn,
+        }
+        .run(placement, |_, _| {})
+        .await
+        .expect("launch");
+    }
+    let bodies = seen.lock().expect("requests");
+    let conversations: Vec<Option<&str>> = bodies.iter().map(|body| body["conversation"].as_str()).collect();
+    assert_eq!(
+        conversations,
+        [Some("t_a1"), Some("t_a1"), Some("t_b2"), None, None, None, None]
+    );
+    for body in &bodies[3..] {
+        assert!(body.get("conversation").is_none(), "{body}");
+    }
     server.abort();
     std::fs::remove_dir_all(root).expect("test cleanup");
 }
@@ -271,6 +351,8 @@ async fn session_key_mint_controls_launch_and_closes_refused_sessions() {
                 launch_home: None,
                 auto: None,
                 prices: &RwLock::new(Catalog::default()),
+                limit: None,
+                tools: &ToolsKey::SignIn,
             }
             .run(placement, |key, _| {
                 assert!(starts, "{kind} {case} prepared an agent environment");
@@ -293,7 +375,12 @@ async fn session_key_mint_controls_launch_and_closes_refused_sessions() {
                 assert!(started.is_ok(), "{kind} {case} did not start");
             } else {
                 let message = started.expect_err("refused launch");
-                assert!(message.contains("session key"), "{kind} {case}: {message}");
+                let reason = if matches!(case, "unavailable" | "transport error") {
+                    "Nexus can't be reached"
+                } else {
+                    "session key"
+                };
+                assert!(message.contains(reason), "{kind} {case}: {message}");
                 if kind == "cloud" && local_starts {
                     assert!(message.contains("Start a local session"), "{case}: {message}");
                 }
@@ -310,5 +397,83 @@ fn forwards_the_chosen_model_to_opencode_config() {
     for agent in [Agent::Claude, Agent::Codex, Agent::Antigravity] {
         assert_eq!(model_for_launch(agent, Some("m1"), Some("m1")), None);
         assert_eq!(model_for_launch(agent, None, Some("m1")), Some("m1"));
+    }
+}
+
+/// Gateway refused the agent's tools key. On the person's plan, and with a session key, the agent starts without the
+/// tools that need Nexus. The launch never holds the sign-in's key. A model through Nexus with no session key stops.
+#[tokio::test]
+async fn after_a_refused_tools_key_no_agent_runs_on_the_sign_in() {
+    nexus_client::install_tls();
+    let root = tempfile::tempdir().expect("test root");
+    let program = root.path().join("claude");
+    let session = json!({ "token": "nxa_session" });
+    for (via, status, starts) in [
+        (Via::Subscription, 200, true),
+        (Via::Subscription, 403, true),
+        (Via::Subscription, 404, true),
+        (Via::Nexus, 200, true),
+        (Via::Nexus, 403, false),
+        (Via::Nexus, 404, false),
+    ] {
+        let minted = session.clone();
+        let (gateway, server) = fake_gateway(move |path, _| match path {
+            "/v1/orgs/settings" => (200, json!({ "agentSubscriptions": true })),
+            "/v1/agents/sessions" => (200, json!({ "id": "sess_refused" })),
+            "/v1/agents/sessions/sess_refused/token" if status == 200 => (200, minted.clone()),
+            "/v1/agents/sessions/sess_refused/token" => (status, json!({})),
+            _ => (200, json!({})),
+        })
+        .await;
+        let mut request = auto_request(via);
+        request.model = Some("claude-example".into());
+        let mut options = nexus_client::ClientOptions::new(&gateway);
+        options.retry = false;
+        let client = Client::new(options);
+        let started = Start {
+            client: &client,
+            gateway: &gateway,
+            token: "nx_the_sign_ins_own_key",
+            data: root.path(),
+            program: &program,
+            request: &request,
+            launch_env: HashMap::new(),
+            launch_home: None,
+            auto: None,
+            prices: &RwLock::new(Catalog::default()),
+            limit: None,
+            tools: &ToolsKey::Refused,
+        }
+        .run(
+            Placement::Headless {
+                configure: |_, args| async {
+                    Ok(HostSetup {
+                        args,
+                        ..HostSetup::default()
+                    })
+                },
+            },
+            |_, _| {},
+        )
+        .await;
+        server.abort();
+        match started {
+            Ok(launch) => {
+                assert!(starts, "{via:?} {status}");
+                assert_eq!(launch.session_mcp.nexus_off, Some(NexusOff::Refused));
+                let whole = format!("{:?} {:?}", launch.spawn.args, launch.spawn.env);
+                assert!(!whole.contains("nx_the_sign_ins_own_key"), "{via:?} {status}: {whole}");
+                assert_eq!(
+                    whole.contains("nxa_session"),
+                    status == 200,
+                    "{via:?} {status}: {whole}"
+                );
+            }
+            Err(error) => {
+                assert!(!starts, "{via:?} {status}: {error}");
+                assert!(error.contains("did not give this session a key"), "{error}");
+                assert!(!error.contains(&gateway), "{error}");
+            }
+        }
     }
 }

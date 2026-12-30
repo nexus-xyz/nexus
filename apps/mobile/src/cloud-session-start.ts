@@ -1,6 +1,13 @@
-import { agentConfiguredProvider, CoreError, newIdempotencyKey, routeOf, type AgentAccessEntry, type AgentProject, type CreateSession, type ProviderKeySummary, type SessionPayer } from "@nexus/kit";
-import { normalizeRepoInput, type CloudSessionAgent } from "@nexus/kit/cloud-session-helpers";
+import { agentConfiguredProvider, CoreError, newIdempotencyKey, routeOf, type AgentAccessEntry, type AgentProject, type CreateSession, type ModelEntry, type ProviderKeySummary, type SessionPayer } from "@nexus/kit";
+import { cloudAgentForModel, defaultCloudModel, groupCloudModels, normalizeRepoInput, type CloudSessionAgent } from "@nexus/kit/cloud-session-helpers";
 import { agentSetupAvailable } from "./agent-steps";
+
+/** Only an untouched form picks a default. A lost or refused choice waits for the person to choose again. */
+export function cloudStartModels(catalog: readonly ModelEntry[], enabled: readonly string[] | undefined, selection: string | null | undefined) {
+  const groups = groupCloudModels(catalog).filter(({ agent }) => enabled?.includes(agent));
+  const model = selection === undefined ? defaultCloudModel(groups) : groups.flatMap(({ models }) => models).find(({ id }) => id === selection) ?? null;
+  return { groups, model, agent: model && cloudAgentForModel(model) };
+}
 
 /** A session with no repository sends neither `repo` nor `projectId`: its machine starts with an empty workspace. */
 export type CloudStartTarget =
@@ -83,6 +90,17 @@ export function cloudStartAttempt(body: CreateSession, last: CloudStartAttempt |
   return last?.signature === signature ? last : { signature, id: newIdempotencyKey() };
 }
 
+const MAY_HAVE_STARTED = new Set([401, 408, 425, 429]);
+
+/**
+ * What the next start of the same request uses after `error`. Gateway answers a refused start's id with the same refusal
+ * for 24 hours, so a refusal ends the attempt. Any other failure keeps it, because the session may have started.
+ */
+export function attemptAfter(attempt: CloudStartAttempt, error: unknown): CloudStartAttempt | null {
+  if (!(error instanceof CoreError) || error.status < 400 || error.status >= 500) return attempt;
+  return MAY_HAVE_STARTED.has(error.status) || error.code?.startsWith("idempotency_") ? attempt : null;
+}
+
 export type CloudProject = { id: string; name: string };
 
 export function cloudProjectChoices(projects: readonly AgentProject[]): CloudProject[] {
@@ -96,7 +114,7 @@ export function cloudPayers({ agent, entry, subscriptions, personalKey, picked }
   subscriptions: boolean;
   personalKey?: ProviderKeySummary;
   picked?: SessionPayer;
-}): { choices: SessionPayer[]; payer: SessionPayer | undefined } {
+}): { choices: SessionPayer[]; payer: SessionPayer | undefined; unavailable?: SessionPayer } {
   const gateway = entry && routeOf(entry, "gateway");
   const choices: SessionPayer[] = [];
   // OpenCode's configured provider is Nexus on Cloud, even though it has no Gateway route in agent access.
@@ -106,6 +124,17 @@ export function cloudPayers({ agent, entry, subscriptions, personalKey, picked }
   if (personalKey?.scope === "user" && personalKey.provider === gateway?.provider && !personalKey.unused &&
       (personalKey.state === undefined || personalKey.state === "valid")) choices.push("key");
 
+  // The person's own choice: a pick on this form, else a saved plan preference for an agent Cloud can run on a plan.
+  // When it is no longer offered (plan access lost, key disabled), no payer is chosen: the start waits for a new pick
+  // and never moves to another payer, such as Nexus credits, on its own. Only a default route falls back.
+  const chosen = picked ?? (agent === "claude" && entry?.from === "preference" && entry.route === "subscription" ? "plan" : undefined);
+  if (chosen) return choices.includes(chosen) ? { choices, payer: chosen } : { choices, payer: undefined, unavailable: chosen };
   const preferred = entry?.route === "subscription" && choices.includes("plan") ? "plan" : choices[0];
-  return { choices, payer: picked && choices.includes(picked) ? picked : preferred };
+  return { choices, payer: preferred };
+}
+
+/** Why the start waits when the person's payer is no longer offered, and what to do. */
+export function unavailablePayer(payer: SessionPayer, others: boolean): string {
+  const what = payer === "plan" ? "Your Claude plan isn't available right now" : payer === "key" ? "Your API key isn't usable right now" : "Your organization can't pay for this session right now";
+  return others ? `${what}. Choose who pays to start.` : `${what}, and nothing else can pay for this session.`;
 }

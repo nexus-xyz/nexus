@@ -1,6 +1,6 @@
 //! The files one turn of a session changed, with the lines it added and removed, for the row of links at the top of
 //! each answer. They come from the turn's checkpoint, not from the answer's text: git's numstat between the
-//! checkpoint before the turn and the turn's own, as `Workbench::changes` diffs them. Free functions, so the GPUI app
+//! checkpoint before the turn and the turn's own, as `Workbench::changes` diffs them. Free functions, so the desktop app
 //! reads them from git directly, as it reads its Changes tab.
 
 use std::collections::HashMap;
@@ -8,15 +8,7 @@ use std::path::Path;
 
 use crate::{changes_source, git};
 
-/// What a turn did to a file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum FileStatus {
-    Added,
-    Modified,
-    Deleted,
-    Renamed,
-}
+pub use nexus_session_types::turn_files::FileStatus;
 
 /// One file a turn changed. `added` and `removed` are lines; both are 0 for a binary file.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

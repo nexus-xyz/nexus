@@ -9,7 +9,8 @@ import { text, useTheme } from "@/theme";
 /** The QR contains a one-use Gateway device grant, never an API key or a bundled credential. */
 export default function ConnectDevelopment() {
   const { code } = useLocalSearchParams<{ code?: string }>();
-  const { connectDevelopment } = useAuth();
+  // `notice` says why the app signed out on its own (an expired token), as the sign-in screen does.
+  const { connectDevelopment, notice } = useAuth();
   const theme = useTheme();
   const [error, setError] = useState<string>();
   const pending = useRef<{ code: string; task: Promise<void> } | undefined>(undefined);
@@ -28,7 +29,7 @@ export default function ConnectDevelopment() {
     <Page>
       <LargeTitle>Connect to your computer</LargeTitle>
       <Section title="Local development">
-        <Text style={[text.body, { color: theme.foreground }]}>{error ?? (code ? "Connecting to Gateway…" : "Scan the connection QR from your computer.")}</Text>
+        <Text style={[text.body, { color: theme.foreground }]}>{error ?? (code ? "Connecting to Gateway…" : (notice ?? "Scan the connection QR from your computer."))}</Text>
         {code && !error ? <ActivityIndicator color={theme.primary} /> : null}
       </Section>
       <Pressable accessibilityRole="button" onPress={() => router.push("/connect")} style={{ minHeight: 44, justifyContent: "center" }}><Text style={[text.body, { color: theme.foreground }]}>Scan computer QR</Text></Pressable>

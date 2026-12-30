@@ -3,6 +3,7 @@
  * Native, so vitest runs it.
  */
 import type { ComputerPresence, ComputerProblem } from "@nexus/kit/computer-sessions";
+import { DEVICE_APPROVAL_REQUIRED_MESSAGE } from "@nexus/kit/session-server-protocol";
 import type { LinkProblem, LinkState } from "./computer-links";
 
 /**
@@ -36,8 +37,41 @@ export const STATE_WORDS = { online: "Online", offline: "Offline", off: "Remote 
 export const STATE_DETAIL = {
   online: "Open a new coding session in a saved project.",
   offline: "Wake it and keep Nexus open to use it from here.",
-  off: "Remote control is off on this computer.",
+  off: "Remote control is off on this computer. In the Nexus desktop app, open Settings › Devices.",
 } as const;
+
+/**
+ * Why a computer that is awake takes no request: its Remote control switch is off, or its organization does not allow
+ * remote control. The computer names it in a refusal (`remote_control_off`, `policy`) and in its link's `bye`.
+ */
+export type OffReason = "remote_control_off" | "policy";
+
+/** The refusal codes a computer answers with for an {@link OffReason}. Any other code is not one. */
+export function offReason(code: string | undefined): OffReason | undefined {
+  return code === "remote_control_off" || code === "policy" ? code : undefined;
+}
+
+/** Where the person turns Remote control on, in the desktop app (its Settings page and section). */
+export const REMOTE_CONTROL_PLACE = "In the Nexus desktop app, open Settings › Devices.";
+
+/**
+ * What to do about a computer that takes no request for `reason`, naming the computer. `asked`: this phone asked the
+ * computer, and its person sees the question there now.
+ */
+export function offText(name: string, reason: OffReason = "remote_control_off", asked = false): string {
+  if (reason === "policy") return POLICY_OFF_TEXT;
+  return `Turn on Remote control on ${name}. ${asked ? ASKED_THERE : REMOTE_CONTROL_PLACE}`;
+}
+
+/** The phone asked the computer to turn Remote control on, and the computer shows the question. */
+export const ASKED_THERE = "Nexus asked on that computer.";
+
+/** The same, in a few words: a header or a row. */
+export function offWords(reason: OffReason = "remote_control_off"): string {
+  return reason === "policy" ? LINK_PROBLEM_WORDS.policy : STATE_WORDS.off;
+}
+
+const POLICY_OFF_TEXT = "Your organization doesn't allow controlling this computer from a phone. An org admin can change it.";
 
 /** A computer's name as a chip shows it: without the `.local` a Mac's host name carries. */
 export function shortComputerName(name: string): string {
@@ -67,6 +101,8 @@ const LINK_PROBLEM_WORDS: Record<LinkProblem, string> = {
   forbidden: "No access",
   not_found: "Not in your account",
   auth: "Connect again",
+  approval_required: "Needs approval",
+  not_allowed: "Allow on the computer",
 };
 
 /** The sentence for a computer this phone can't use right now, naming what happens next or what fixes it. */
@@ -78,8 +114,8 @@ export function linkStateText(state: LinkState, name: string): string {
     case "offline": return `${name} is offline. Open Nexus on it to use it from here.`;
     case "error": switch (state.reason) {
       case "revoked": return "This phone was removed from the computer. Connect them again to use it from here.";
-      case "remote_control_off": return `Turn on Remote control on ${name}.`;
-      case "policy": return "Your organization doesn't allow controlling this computer from a phone.";
+      case "remote_control_off": return offText(name, "remote_control_off");
+      case "policy": return offText(name, "policy");
       case "computer_signed_out": return `Nexus on ${name} is signed out. Sign in on it to use it from here.`;
       case "taken_over": return "Another Nexus took over this computer. Reconnecting…";
       case "access_ended": return "This phone no longer has access to this computer.";
@@ -87,18 +123,46 @@ export function linkStateText(state: LinkState, name: string): string {
       case "forbidden": return "This phone isn't allowed to reach this computer.";
       case "not_found": return "This computer is no longer in your account.";
       case "auth": return "This computer didn't recognize this phone. Connect them again.";
+      case "approval_required": return DEVICE_APPROVAL_REQUIRED_MESSAGE;
+      case "not_allowed": return `Allow this phone on ${name}: it asks you there now.`;
     }
   }
 }
 
-/** Why a computer cannot be used, in a sentence that names the fix. `organization`: its name, when known. */
-export function issueText(problem: ComputerProblem, organization?: string): string {
+/**
+ * What this phone knows about trust when a computer does not verify. `approval`: the computer's device waits for this
+ * phone's approval. `gatewayWaits`: Gateway offers to trust the person's devices, and this phone has not opted in.
+ */
+export type TrustContext = { approval?: boolean; gatewayWaits?: boolean };
+
+/** What fixes a computer that cannot be used: the step a row's tap takes, or none. */
+export type IssueFix = "switch" | "confirm" | "approve" | "trust" | "connect" | undefined;
+
+/** The next step for an issue, given what this phone knows about trust. */
+export function issueFix(problem: ComputerProblem, context: TrustContext = {}): IssueFix {
   switch (problem.reason) {
-    case "organization": return `This computer is signed in to ${organization ?? "another organization"}. Switch to it to use this computer.`;
-    case "unconfirmed": return "This phone doesn't trust this computer yet. Confirm the device that approved this phone.";
-    case "untrusted": return "This phone doesn't trust this computer yet. Connect them again.";
-    case "invalid": return "Couldn't verify this computer. Update Nexus on it, or connect them again.";
+    case "organization": return "switch";
+    case "unconfirmed": return "confirm";
+    case "untrusted": return context.approval ? "approve" : context.gatewayWaits ? "trust" : "connect";
+    case "invalid": return undefined;
   }
+}
+
+/** Why a computer cannot be used, in a sentence that names the fix. `organization`: its name, when known. */
+export function issueText(problem: ComputerProblem, organization?: string, context: TrustContext = {}): string {
+  switch (issueFix(problem, context)) {
+    case "switch": return `This computer is signed in to ${organization ?? "another organization"}. Switch to it to use this computer.`;
+    case "confirm": return "This phone doesn't trust this computer yet. Confirm the device that approved this phone.";
+    case "approve": return "This computer waits for this phone's approval. Approve it in Computers, under Waiting for approval.";
+    case "trust": return "This phone still uses approvals. Approve this computer on a trusted device, or choose Trust Gateway's list in Computers.";
+    case "connect": return "This phone doesn't trust this computer yet. Connect them again.";
+    case undefined: return "Couldn't verify this computer. Update Nexus on it, or connect them again.";
+  }
+}
+
+/** The trust context of one listed computer: whether its device is among those waiting for this phone's approval. */
+export function trustContext(issue: Pick<ComputerIssue, "runnerDeviceId">, pending: readonly { id: string }[], gatewayWaits: boolean): TrustContext {
+  return { approval: !!issue.runnerDeviceId && pending.some((device) => device.id === issue.runnerDeviceId), gatewayWaits };
 }
 
 /** The two ways to take a computer off Computers. Remove from list keeps its device; the other revokes it. */

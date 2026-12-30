@@ -21,18 +21,20 @@ export function NativeSessionHeader({ title, origin, agent, status, cost, onSide
       <SidebarButton onPress={onSidebar} />
       <Pressable onPress={() => { haptic("tap"); onDetails(); }} style={styles.words} accessibilityRole="button" accessibilityLabel={[title, where, status, cost ? `${cost} so far` : null].filter(Boolean).join(", ")} accessibilityHint="Opens session details and settings">
         <Text style={[styles.title, { color: theme.foreground }]} numberOfLines={1}>{title}</Text>
-        <View style={styles.subtitle}><Text style={[styles.origin, { color: theme.muted }]} numberOfLines={1} ellipsizeMode="middle">{where}</Text>
+        {where || status || cost ? <View style={styles.subtitle}>
+          {where ? <Text style={[styles.origin, { color: theme.muted }]} numberOfLines={1} ellipsizeMode="middle">{where}</Text> : null}
           {status ? <Text style={[styles.status, { color: theme.tertiary }]}>{status}</Text> : null}
           {cost ? <Text style={[styles.cost, { color: theme.tertiary }]}>{cost}</Text> : null}
-        </View>
+        </View> : null}
       </Pressable>
       <GlassButton label="Session details and settings" onPress={onDetails}><Icon name="more" size={19} color={theme.foreground} /></GlassButton>
     </View>
   </View>;
 }
-export function SessionDetails({ title, origin, project, agent }: { title: string; origin: string; project?: string; agent?: string | null }) {
+/** `connection`: how this phone reaches the computer ("Online · same network"), when the screen keeps it off its header. */
+export function SessionDetails({ title, origin, connection, project, agent }: { title: string; origin: string; connection?: string; project?: string; agent?: string | null }) {
   const theme = useTheme();
-  const rows = [{ label: "Session", value: title }, { label: "Runs on", value: origin }, ...(project ? [{ label: "Project", value: project }] : []), ...(agent ? [{ label: "Agent", value: agent }] : [])];
+  const rows = [{ label: "Session", value: title }, { label: "Runs on", value: origin }, ...(connection ? [{ label: "Connection", value: connection }] : []), ...(project ? [{ label: "Project", value: project }] : []), ...(agent ? [{ label: "Agent", value: agent }] : [])];
   return <View style={styles.details}>{rows.map((row) => <View key={row.label} style={styles.detail} accessible accessibilityLabel={`${row.label}, ${row.value}`}>
     <Text style={[styles.detailLabel, { color: theme.muted }]}>{row.label}</Text><Text selectable style={[styles.detailValue, { color: theme.foreground }]}>{row.value}</Text>
   </View>)}</View>;

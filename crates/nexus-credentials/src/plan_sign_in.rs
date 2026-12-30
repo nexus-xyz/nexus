@@ -13,6 +13,8 @@ impl CredentialKind for Anthropic {
     fn deliveries(&self) -> &'static [(Holder, Delivery)] {
         &[
             (Holder::Device, Delivery::Keychain(ANTHROPIC_ACCOUNT)),
+            // Sealed by the person's app for a machine whose session runs on this plan: only that host opens it.
+            (Holder::Host, Delivery::Memory),
             (Holder::Host, Delivery::Provision),
             (
                 Holder::Host,

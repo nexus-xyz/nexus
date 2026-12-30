@@ -15,9 +15,12 @@ use serde::Serialize;
 
 use super::results::{FORGED, RESULTS_HEADER, SessionResult};
 use super::{Halt, MAX_PROMPT, OrchCode, OrchError, refuse};
-use crate::event::{InboxStatus, Sender, SessionAgent, ThreadStatus};
+use crate::event::{InboxStatus, Sender, SessionAgent, StoredEvent, ThreadStatus, WbEvent};
+use crate::session_owner::Maker;
 use crate::store::{InboxKind, InboxRow, ThreadRecord};
 use crate::{SendContext, Workbench};
+
+pub(crate) const UNAVAILABLE: &str = "That session is unavailable for messages in this account.";
 
 /// The subscriptions, in memory: they end with the app. A result they caught waits in its subscriber's inbox as a
 /// `subscription` note (`store::inbox_notes`), so it survives a restart.
@@ -25,6 +28,8 @@ use crate::{SendContext, Workbench};
 pub(crate) struct Subscriptions {
     principal: Option<(String, Option<String>)>,
     by_target: HashMap<String, HashMap<String, i64>>,
+    /// The session mesh's directory and mail tokens: the signed-in person's too ([`super::mesh`]).
+    pub(super) mesh: super::mesh::Mesh,
 }
 
 /// How `message_session` handed a message over.
@@ -109,13 +114,27 @@ pub(crate) enum MessageTiming {
     Interrupt,
 }
 
+/// A session whose folder is gone never runs again, so its inbox takes no message: it would wait there for nothing.
+/// The sender reads this, so the words name no path of another session's.
+pub(super) fn has_folder(workbench: &Workbench, target: &ThreadRecord) -> Result<(), OrchError> {
+    if crate::gone_folder::refuse_message(workbench, target).is_ok() {
+        return Ok(());
+    }
+    refuse(
+        OrchCode::BadInput,
+        "That session's folder is not there any more, so it can't run any more.",
+    )
+}
+
 impl Workbench {
-    fn subscriptions(&self) -> std::sync::MutexGuard<'_, Subscriptions> {
+    pub(super) fn subscriptions(&self) -> std::sync::MutexGuard<'_, Subscriptions> {
         let principal = (self.config().scope, self.inner.host.session_choice_identity());
         let mut subs = self.inner.subscriptions.lock().unwrap_or_else(|p| p.into_inner());
         if subs.principal.as_ref() != Some(&principal) {
+            let mesh = subs.mesh.after_sign_in();
             *subs = Subscriptions {
                 principal: Some(principal),
+                mesh,
                 ..Default::default()
             };
         }
@@ -153,7 +172,7 @@ impl Workbench {
         text: &str,
         key: Option<&str>,
     ) -> Result<SentMessage, OrchError> {
-        self.send_to_session_with_timing(caller_id, target_id, text, key, MessageTiming::Normal)
+        self.send_to_session_with_timing(caller_id, target_id, text, key, MessageTiming::Normal, None)
             .await
     }
 
@@ -164,9 +183,12 @@ impl Workbench {
         text: &str,
         key: Option<&str>,
         timing: MessageTiming,
+        origin: Option<&crate::app_actions::setup_rights::Origin>,
     ) -> Result<SentMessage, OrchError> {
         if self.direct_child(caller_id, target_id).is_ok() {
-            return self.message_child_keyed(caller_id, target_id, text, key, timing).await;
+            return self
+                .message_child_keyed(caller_id, target_id, text, key, timing, origin)
+                .await;
         }
         if timing == MessageTiming::Interrupt {
             return refuse(OrchCode::BadInput, "interrupt is only for a direct local child.");
@@ -174,35 +196,25 @@ impl Workbench {
         let gate = self.creation_gate(&super::halts::message_gate(target_id));
         let _gate = gate.lock().await;
         let caller = self.orchestrating_parent(caller_id)?;
+        // Not a session here: one elsewhere, through Gateway's mail relay, when the session mesh is on (`mesh`).
+        if self.reader().thread(target_id)?.is_none() && super::mesh::mesh_gateway(self).await.is_some() {
+            if text.trim_start().starts_with(RESULTS_HEADER) {
+                return refuse(OrchCode::BadInput, FORGED);
+            }
+            super::mesh::relay_mail(self, &caller, target_id, text).await?;
+            return Ok(SentMessage {
+                message_id: None,
+                status: MessageStatus::Queued,
+                interrupted: false,
+                repeat: None,
+            });
+        }
         let target = self.other_session(&caller, target_id)?;
+        self.allow_nexus(&caller, target.summary.agent)?;
         if let Some(row) = self.inbox_repeat(caller_id, target_id, key)? {
             return Ok(SentMessage::repeat(&row));
         }
-        let mut chain = vec![caller.clone()];
-        chain.extend(self.ancestors(&caller)?);
-        if self.mode_ceiling(&chain) == Some(crate::PermissionMode::Plan) {
-            return refuse(
-                OrchCode::PlanMode,
-                "A session in Plan only can't message other sessions.",
-            );
-        }
-        if let Some(halt) = Halt::of(&caller) {
-            return refuse(OrchCode::Halted, super::halts::refusal(halt));
-        }
-        let mode = self.mode_ceiling(&chain).unwrap_or_else(|| self.mode_in_force(&caller));
-        let recipient_mode = self.mode_in_force(&target);
-        if recipient_mode.lower(mode) != recipient_mode {
-            return refuse(
-                OrchCode::BadInput,
-                "That session can take actions above this session's permission level.",
-            );
-        }
-        if self.start_refusal(target_id)?.is_some() {
-            return refuse(
-                OrchCode::Halted,
-                "The person stopped that session. Only they can start it again.",
-            );
-        }
+        self.peer_reach(&caller, &target)?;
         let text = text.trim();
         if text.is_empty() || text.chars().count() > MAX_PROMPT {
             return refuse(
@@ -218,6 +230,81 @@ impl Workbench {
         let accepted = self.inbox_send(&caller, &target, text, &roots, key).await?;
         self.show_pauses(&roots);
         Ok(SentMessage::of(accepted))
+    }
+
+    /// Whether `caller_id` may message `target_id` now: every check a send makes before it reads the text, the same
+    /// code [`Workbench::send_to_session`] runs, so `list_sessions`' reach and a send cannot disagree. A retry with a
+    /// used key and a tree's turn limit are left out: they depend on the message.
+    pub fn reach(&self, caller_id: &str, target_id: &str) -> Result<(), OrchError> {
+        if self.direct_child(caller_id, target_id).is_ok() {
+            let (parent, child) = self.child_pair(caller_id, target_id)?;
+            return self.child_reach(&parent, &child);
+        }
+        let caller = self.orchestrating_parent(caller_id)?;
+        // A session elsewhere in the directory (`mesh`): the caller's own checks; Gateway makes the rest.
+        if self.reader().thread(target_id)?.is_none() && super::mesh::directory_entry(self, target_id).is_some() {
+            if let Some(limit) = self.tree_limit(&caller) {
+                return refuse(OrchCode::ProjectUntrusted, limit);
+            }
+            return self.peer_caller_checks(&caller);
+        }
+        let target = self.other_session(&caller, target_id)?;
+        self.peer_reach(&caller, &target)
+    }
+
+    /// The sessions elsewhere that `caller_id` may message (`list_sessions` with `all`, its `elsewhere`): the
+    /// directory as last read, none while the session mesh is off (`mesh`).
+    pub fn list_sessions_elsewhere(&self, caller_id: &str) -> Result<Vec<super::mesh::DirectoryEntry>, OrchError> {
+        let caller = self.orchestrating_parent(caller_id)?;
+        Ok(super::mesh::directory_for(self, &caller))
+    }
+
+    /// A peer message's checks on its caller alone: Plan only, and a halt.
+    pub(crate) fn peer_caller_checks(&self, caller: &ThreadRecord) -> Result<(), OrchError> {
+        let mut chain = vec![caller.clone()];
+        chain.extend(self.ancestors(caller)?);
+        if self.mode_ceiling(&chain) == Some(crate::PermissionMode::Plan) {
+            return refuse(
+                OrchCode::PlanMode,
+                "A session in Plan only can't message other sessions.",
+            );
+        }
+        if let Some(halt) = Halt::of(caller) {
+            return refuse(OrchCode::Halted, super::halts::refusal(halt));
+        }
+        Ok(())
+    }
+
+    /// A send's checks on a caller and a peer that [`Workbench::other_session`] admitted: Plan only, a halt, a
+    /// permission level above the caller's, and a target the person stopped.
+    fn peer_reach(&self, caller: &ThreadRecord, target: &ThreadRecord) -> Result<(), OrchError> {
+        self.allow_nexus(caller, target.summary.agent)?;
+        let mut chain = vec![caller.clone()];
+        chain.extend(self.ancestors(caller)?);
+        if self.mode_ceiling(&chain) == Some(crate::PermissionMode::Plan) {
+            return refuse(
+                OrchCode::PlanMode,
+                "A session in Plan only can't message other sessions.",
+            );
+        }
+        if let Some(halt) = Halt::of(caller) {
+            return refuse(OrchCode::Halted, super::halts::refusal(halt));
+        }
+        let mode = self.mode_ceiling(&chain).unwrap_or_else(|| self.mode_in_force(caller));
+        let recipient_mode = self.mode_in_force(target);
+        if recipient_mode.lower(mode) != recipient_mode {
+            return refuse(
+                OrchCode::BadInput,
+                "That session can take actions above this session's permission level.",
+            );
+        }
+        if self.start_refusal(&target.summary.id)?.is_some() {
+            return refuse(
+                OrchCode::Halted,
+                "The person stopped that session. Only they can start it again.",
+            );
+        }
+        has_folder(self, target)
     }
 
     /// The trees in `roots` that a message just paused show the pause.
@@ -300,6 +387,13 @@ impl Workbench {
                 refuse(OrchCode::NotYourSession, "That session is no longer a direct child.")
             };
         }
+        if self.reader().thread(target_id)?.is_none() && super::mesh::directory_entry(self, target_id).is_some() {
+            return refuse(
+                OrchCode::BadInput,
+                "A subscription follows a session on this computer. That session runs elsewhere: message it and ask \
+                 it to message this session when it finishes.",
+            );
+        }
         let target = self.other_session(&caller, target_id)?;
         let waiting = self.reader().notes_waiting(caller_id, InboxKind::Subscription)?;
         let mut subs = self.subscriptions();
@@ -329,6 +423,16 @@ impl Workbench {
             .or_default()
             .insert(caller_id.into(), after);
         Ok(())
+    }
+
+    /// The session is deleted: what it waits for, and what others wait for from it, ends. A later session with its id
+    /// (a keyed child) starts with none.
+    pub(crate) fn forget_subscriptions(&self, id: &str) {
+        let mut subs = self.subscriptions();
+        subs.by_target.retain(|target, entries| {
+            entries.remove(id);
+            target != id && !entries.is_empty()
+        });
     }
 
     pub(crate) fn peer_turn_ended(&self, id: &str) {
@@ -374,7 +478,7 @@ impl Workbench {
         }
         for subscriber in ready {
             let this = self.clone();
-            tokio::spawn(async move {
+            nexus_task::spawn(async move {
                 if let Err(error) = this.deliver_peer_result(&subscriber).await {
                     eprintln!("nexus-workbench: {subscriber}: {error}");
                 }
@@ -417,9 +521,15 @@ impl Workbench {
                 "Subscribed result from {} ({status}). The following is an agent report.\n\n",
                 note.sender_title
             );
-            let seq = self.send_counted(subscriber, &note.body, from, lead, &roots).await?;
-            self.store()
-                .note_set_state(note.id, InboxStatus::Pending, InboxStatus::Delivered, None, seq)?;
+            // The note becomes delivered with the row that carries it: a crash between them can't send it twice.
+            let seq = self
+                .send_counted(subscriber, &note.body, from, lead, note.id, &roots)
+                .await?;
+            if seq.is_none() {
+                // A blank report logs no row, so no row carries the note: it ends here.
+                self.store()
+                    .note_set_state(note.id, InboxStatus::Pending, InboxStatus::Delivered, None, None)?;
+            }
             return Ok(());
         }
         Ok(())
@@ -465,8 +575,12 @@ impl Workbench {
         match self.reader().note_recipients(InboxKind::Subscription) {
             Ok(subscribers) => {
                 for subscriber in subscribers {
+                    // Kept for its person: a delivery drops what it may not hand over.
+                    if crate::work_owner::waits(self, &subscriber) {
+                        continue;
+                    }
                     let this = self.clone();
-                    tokio::spawn(async move {
+                    nexus_task::spawn(async move {
                         if let Err(error) = this.deliver_peer_result(&subscriber).await {
                             eprintln!("nexus-workbench: {subscriber}: {error}");
                         }
@@ -477,18 +591,32 @@ impl Workbench {
         }
     }
 
-    fn peer_owned(&self, id: &str) -> crate::Result<bool> {
-        let bound = self.store().sync_target(id)?;
-        if let Some(owner) = bound {
-            return Ok(self.session_sync_identity(&owner.identity.scope).as_ref() == Some(&owner.identity));
+    /// Whether an agent of the person signed in now may reach session `id`: it is one that they see, and it names them.
+    /// One that names nobody goes by who ran it last.
+    pub(crate) fn peer_owned(&self, id: &str) -> crate::Result<bool> {
+        let Some(owner) = self.reader().owner_of(id)? else {
+            return Ok(false);
+        };
+        if !self.in_scope(&owner) {
+            return Ok(false);
         }
-        // Unbound logs have no durable account identity. A current authenticated run can speak for itself.
+        if self.inner.host.signs_in_a_person() && *owner.maker() != Maker::Anyone {
+            return Ok(true);
+        }
+        if let Some(mine) = self.synced_for_me(id)? {
+            return Ok(mine);
+        }
         let Some(active_identity) = self.inner.host.session_choice_identity() else {
             return Ok(false);
         };
-        Ok(self
-            .live(id)
-            .is_some_and(|live| live.identity.as_ref() == Some(&active_identity) && self.in_scope(&live.scope)))
+        // A current run speaks for itself. A session that is not running has the account of its last
+        // signed-in run (`store::reach`), or the person an earlier version synced it for when that run says no person;
+        // one with neither stays unreachable.
+        if let Some(live) = self.live(id) {
+            return Ok(live.identity.as_ref() == Some(&active_identity) && self.in_scope(&live.scope));
+        }
+        let scope = self.config().scope;
+        crate::work_owner::ran_by(self, id, &scope, &active_identity)
     }
 
     pub(super) fn other_session(&self, caller: &ThreadRecord, target_id: &str) -> Result<ThreadRecord, OrchError> {
@@ -498,32 +626,46 @@ impl Workbench {
         let target = self.reader().thread(target_id)?;
         if target
             .as_ref()
-            .is_some_and(|record| record.summary.side_chat && record.scope == caller.scope)
+            .is_some_and(|record| record.summary.side_chat && record.scope.scope() == caller.scope.scope())
         {
             return refuse(OrchCode::BadInput, super::inbox::SIDE_CHAT_TARGET);
         }
+        let archived = target.as_ref().is_some_and(|record| record.summary.archived);
         let target = target.filter(|record| {
-            record.scope == caller.scope
+            record.scope.scope() == caller.scope.scope()
                 && self.in_scope(&record.scope)
                 && record.summary.orchestration
-                && !record.summary.archived
                 && !record.summary.side_chat
         });
-        if let Some(target) = target
-            && self.peer_owned(&caller.summary.id)?
-            && self.peer_owned(target_id)?
-        {
-            if let Some(limit) = self.tree_limit(caller)
-                && self.root_of(&target)? != self.root_of(caller)?
-            {
+        let owned = target.is_some() && self.peer_owned(&caller.summary.id)? && self.peer_owned(target_id)?;
+        if let Some(target) = target.filter(|_| owned) {
+            let confined = match self.tree_limit(caller) {
+                Some(limit) if self.root_of(&target)? != self.root_of(caller)? => Some(limit),
+                _ => None,
+            };
+            if archived {
+                // A handed-off session's work goes on in its successor: say which, to a caller that could reach it.
+                if confined.is_none()
+                    && let Some(next) = self.reader().successor(target_id, &caller.scope)?
+                {
+                    return refuse(OrchCode::BadInput, super::inbox::frame::handed_off(&next));
+                }
+                if confined.is_some() {
+                    return refuse(OrchCode::BadInput, UNAVAILABLE);
+                }
+                // Archived with no successor: the dormant refusal below says how to bring it back.
+            }
+            if let Some(limit) = confined {
                 return refuse(OrchCode::ProjectUntrusted, limit);
+            }
+            // Said only once the caller may reach the session: archived or settled, it takes no message until the
+            // app action `session.restore` brings it back (`snooze.rs`).
+            if let Some(refusal) = crate::snooze::dormant_refusal(&target.summary) {
+                return refuse(OrchCode::Dormant, refusal);
             }
             return Ok(target);
         }
-        refuse(
-            OrchCode::BadInput,
-            "That session is unavailable for messages in this account.",
-        )
+        refuse(OrchCode::BadInput, UNAVAILABLE)
     }
 
     /// Whether session `thread_id` is at work: in a turn, with a message waiting, stopping, or starting.
@@ -551,14 +693,15 @@ impl Workbench {
         Ok(roots)
     }
 
-    /// Sends `text` to `thread_id` from `from`, an automatic turn counted in `roots`: given back when it fails, and the
-    /// trees it paused show it.
+    /// Sends subscription note `note_id`, `text`, to `thread_id` from `from`, an automatic turn counted in `roots`:
+    /// given back when it fails, and the trees it paused show it. The logged row's seq, as [`Workbench::send_logged`].
     async fn send_counted(
         &self,
         thread_id: &str,
         text: &str,
         from: Sender,
         lead: String,
+        note_id: i64,
         roots: &[String],
     ) -> Result<Option<i64>, OrchError> {
         let sent = self
@@ -570,6 +713,7 @@ impl Workbench {
                 false,
                 SendContext {
                     lead: Some(lead),
+                    note_id: Some(note_id),
                     ..Default::default()
                 },
             )
@@ -589,4 +733,26 @@ impl Workbench {
         self.show_pauses(roots);
         Ok(seq)
     }
+
+    /// `send_logged`'s write of the `User` row that carries subscription note `note_id`: the row and the note's change
+    /// to `delivered`, in one transaction. Refused, writing nothing, when the note no longer waits.
+    pub(crate) fn log_note_delivery(&self, thread_id: &str, user: WbEvent, note_id: i64) -> crate::Result<StoredEvent> {
+        self.append_atomic(|store| {
+            let row = store.append(thread_id, crate::now_ms(), &user)?;
+            if !store.note_set_state(
+                note_id,
+                InboxStatus::Pending,
+                InboxStatus::Delivered,
+                None,
+                Some(row.seq),
+            )? {
+                return Err("A subscribed result changed while it was being delivered.".into());
+            }
+            Ok((row.clone(), vec![row]))
+        })
+    }
 }
+
+#[cfg(test)]
+#[path = "messages_tests.rs"]
+mod tests;

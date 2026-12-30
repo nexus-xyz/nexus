@@ -11,7 +11,11 @@
 
 #[cfg(feature = "grok")]
 pub(crate) mod grok;
+mod no_reading;
+#[cfg(test)]
+mod no_reading_tests;
 pub(crate) mod session_poll;
+pub use no_reading::NoReading;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -22,14 +26,14 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::event::SessionAgent;
-use crate::process::{self, Spawn};
+use crate::process::Spawn;
 
 /// How long a probe may take: the agent's start and one request to its vendor.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Claude Code with only the control protocol: no prompt, none of the person's settings (their hooks would run), no
 /// transcript left behind.
-const CLAUDE_PROBE: [&str; 9] = [
+pub(crate) const CLAUDE_PROBE: [&str; 9] = [
     "-p",
     "--input-format",
     "stream-json",
@@ -40,6 +44,24 @@ const CLAUDE_PROBE: [&str; 9] = [
     "",
     "--no-session-persistence",
 ];
+
+/// A Codex tier as a person says it: `plus` is Plus, `self_serve_business_prolite` is Business.
+pub fn tier_name(tier: &str) -> String {
+    let lower = tier.to_lowercase();
+    if lower.contains("business") {
+        return "Business".into();
+    }
+    lower
+        .split('_')
+        .filter(|word| !word.is_empty() && !matches!(*word, "self" | "serve"))
+        .map(|word| {
+            let mut chars = word.chars();
+            let first = chars.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+            format!("{first}{}", chars.as_str())
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 
 /// One usage limit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -106,6 +128,9 @@ pub struct PlanUsage {
     pub resets: Option<Resets>,
     /// Why the limits could not be read.
     pub error: Option<String>,
+    /// Why this read has no limits, when the reader can tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_reading: Option<NoReading>,
     /// Antigravity signed in through Google Cloud: its quota is the project's, which agy does not report
     /// ([`CLOUD_USAGE_NOTE`]). Known by agy's placeholder answer, not by its settings.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -124,6 +149,13 @@ pub struct PlanUsage {
 }
 
 impl PlanUsage {
+    /// Clear the allowances and banked resets from a superseded probe.
+    pub fn clear_limit_reading(&mut self) {
+        self.limits.clear();
+        self.resets = None;
+        self.fetched_at = None;
+    }
+
     /// When this reading can supersede an earlier report.
     pub fn checked_at(&self) -> Option<i64> {
         match self.source {
@@ -144,6 +176,7 @@ impl PlanUsage {
             limits: vec![],
             resets: None,
             error: None,
+            no_reading: None,
             google_cloud: false,
             unavailable: false,
             source: crate::plans::PlanSource::Live,
@@ -152,23 +185,43 @@ impl PlanUsage {
     }
 
     fn failed(agent: SessionAgent, account: Option<String>, error: String) -> PlanUsage {
-        PlanUsage {
-            error: Some(error),
-            ..PlanUsage::signed_out(agent, account)
-        }
+        PlanUsage::signed_out(agent, account).with_read_error(error)
     }
+
+    pub(crate) fn with_read_error(mut self, error: String) -> Self {
+        self.error = Some(error);
+        self.no_reading = Some(NoReading::Failed);
+        self
+    }
+}
+
+/// Whether a plan probe also updates the tier used on a subsequent session open.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TierUpdate {
+    Remember,
+    Skip,
 }
 
 /// Claude Code's limits for the login in `config_dir` (None: its own login). `env` must hold nothing that bills
 /// elsewhere (an API key, another base URL).
 pub async fn claude(
     program: PathBuf,
-    mut env: HashMap<String, String>,
+    env: HashMap<String, String>,
     account: Option<String>,
     config_dir: Option<PathBuf>,
 ) -> PlanUsage {
+    claude_with_tier(program, env, account, config_dir, TierUpdate::Remember).await
+}
+
+pub(crate) async fn claude_with_tier(
+    program: PathBuf,
+    mut env: HashMap<String, String>,
+    account: Option<String>,
+    config_dir: Option<PathBuf>,
+    tier: TierUpdate,
+) -> PlanUsage {
     if let Some(dir) = &config_dir {
-        env.insert("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned());
+        crate::accounts::set_account_dir_env(&mut env, SessionAgent::Claude, dir);
     }
     let state = claude_state_file(&|name| env.get(name).cloned());
     let spawn = Spawn {
@@ -182,7 +235,7 @@ pub async fn claude(
         json!({"type": "control_request", "request_id": "usage", "request": {"subtype": "get_usage", "skip_behaviors": true}})
             .to_string(),
     ];
-    let mut usage = match ask(&spawn, &lines, &["init", "usage"], claude_answer).await {
+    let mut usage = match ask(SessionAgent::Claude, &spawn, &lines, &["init", "usage"], claude_answer).await {
         Ok(answers) => match answers.get("init") {
             Some(init) => read_claude(account, init, answers.get("usage")),
             None => PlanUsage::failed(SessionAgent::Claude, account, "Claude Code did not answer.".into()),
@@ -195,12 +248,8 @@ pub async fn claude(
     {
         usage.fetched_at = claude_fetched_at(&state, &usage);
     }
-    // The next session on this login sends the plan's tier (`plan_tier`). A read that worked and found no plan forgets
-    // the old tier; a failed read keeps it.
-    if usage.plan.is_some() {
-        crate::plan_tier::remember(SessionAgent::Claude, config_dir.as_deref(), usage.plan.as_deref());
-    } else if usage.error.is_none() {
-        crate::plan_tier::forget(SessionAgent::Claude, config_dir.as_deref());
+    if tier == TierUpdate::Remember {
+        crate::plan_tier::after_read(config_dir.as_deref(), &usage);
     }
     usage
 }
@@ -266,14 +315,14 @@ pub fn claude_fetched_at(state: &Value, plan: &PlanUsage) -> Option<i64> {
 
 /// Codex's app server for the login in `home` (None: its own login, `~/.codex`), and the lines that greet it and then
 /// send `requests`.
-fn codex_server(
+pub(crate) fn codex_server(
     program: PathBuf,
     mut env: HashMap<String, String>,
     home: Option<&Path>,
     requests: &[Value],
 ) -> (Spawn, Vec<String>) {
     if let Some(home) = home {
-        env.insert("CODEX_HOME".into(), home.to_string_lossy().into_owned());
+        crate::accounts::set_account_dir_env(&mut env, SessionAgent::Codex, home);
     }
     let spawn = Spawn {
         program,
@@ -296,6 +345,16 @@ pub async fn codex(
     account: Option<String>,
     home: Option<PathBuf>,
 ) -> PlanUsage {
+    codex_with_tier(program, env, account, home, TierUpdate::Remember).await
+}
+
+pub(crate) async fn codex_with_tier(
+    program: PathBuf,
+    env: HashMap<String, String>,
+    account: Option<String>,
+    home: Option<PathBuf>,
+    tier: TierUpdate,
+) -> PlanUsage {
     let (spawn, lines) = codex_server(
         program,
         env,
@@ -305,38 +364,66 @@ pub async fn codex(
             json!({"id": 3, "method": "account/rateLimits/read"}),
         ],
     );
-    let usage = match ask(&spawn, &lines, &["2", "3"], codex_answer).await {
+    let usage = match ask(SessionAgent::Codex, &spawn, &lines, &["2", "3"], codex_answer).await {
         Ok(answers) => match answers.get("2") {
             Some(answer) => read_codex(account, answer, answers.get("3")),
             None => PlanUsage::failed(SessionAgent::Codex, account, "Codex did not answer.".into()),
         },
         Err(error) => PlanUsage::failed(SessionAgent::Codex, account, error),
     };
-    // Only a ChatGPT login has a plan. A read that worked and found none (an API key, signed out) forgets the old tier;
-    // a failed read keeps it.
-    if usage.signed_in {
-        crate::plan_tier::remember(SessionAgent::Codex, home.as_deref(), usage.plan.as_deref());
-    } else if usage.error.is_none() {
-        crate::plan_tier::forget(SessionAgent::Codex, home.as_deref());
+    if tier == TierUpdate::Remember {
+        crate::plan_tier::after_read(home.as_deref(), &usage);
     }
     usage
 }
 
-/// Uses one of the resets banked on the Codex login in `home`, which clears its limits now. `attempt` names this try:
-/// send the same one to retry it after a failure, so a retry cannot spend a second reset. Answers what happened.
+/// What a reset did ([`codex_reset`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResetOutcome {
+    Reset,
+    NothingToReset,
+    NoneLeft,
+    /// An earlier try with the same name used it.
+    AlreadyUsed,
+}
+
+impl ResetOutcome {
+    /// It, as a sentence.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Reset => "Reset used. This account's Codex limits are clear.",
+            Self::NothingToReset => "Nothing to reset right now.",
+            Self::NoneLeft => "No reset is left on this account.",
+            Self::AlreadyUsed => "That reset was already used.",
+        }
+    }
+}
+
+/// [`codex_reset`], with what happened as a sentence.
 pub async fn use_codex_reset(
     program: PathBuf,
     env: HashMap<String, String>,
     home: Option<PathBuf>,
     attempt: &str,
 ) -> Result<&'static str, String> {
+    codex_reset(program, env, home, attempt).await.map(ResetOutcome::text)
+}
+
+/// Uses one of the resets banked on the Codex login in `home`, which clears its limits now. `attempt` names this try:
+/// send the same one to retry it after a failure, so a retry cannot spend a second reset. Answers what happened.
+pub async fn codex_reset(
+    program: PathBuf,
+    env: HashMap<String, String>,
+    home: Option<PathBuf>,
+    attempt: &str,
+) -> Result<ResetOutcome, String> {
     let (spawn, lines) = codex_server(
         program,
         env,
         home.as_deref(),
         &[json!({"id": 2, "method": "account/rateLimitResetCredit/consume", "params": {"idempotencyKey": attempt}})],
     );
-    let answers = ask(&spawn, &lines, &["2"], codex_answer).await?;
+    let answers = ask(SessionAgent::Codex, &spawn, &lines, &["2"], codex_answer).await?;
     let answer = answers.get("2").ok_or("Codex did not answer.")?;
     if let Some(error) = error_text(answer) {
         return Err(format!("Codex could not use the reset ({error})."));
@@ -344,13 +431,12 @@ pub async fn use_codex_reset(
     reset_outcome(answer.get("outcome").and_then(Value::as_str))
 }
 
-/// Codex's answer to a reset, as a sentence.
-fn reset_outcome(outcome: Option<&str>) -> Result<&'static str, String> {
+fn reset_outcome(outcome: Option<&str>) -> Result<ResetOutcome, String> {
     match outcome {
-        Some("reset") => Ok("Reset used. This account's Codex limits are clear."),
-        Some("nothingToReset") => Ok("Nothing to reset right now."),
-        Some("noCredit") => Ok("No reset is left on this account."),
-        Some("alreadyRedeemed") => Ok("That reset was already used."),
+        Some("reset") => Ok(ResetOutcome::Reset),
+        Some("nothingToReset") => Ok(ResetOutcome::NothingToReset),
+        Some("noCredit") => Ok(ResetOutcome::NoneLeft),
+        Some("alreadyRedeemed") => Ok(ResetOutcome::AlreadyUsed),
         other => Err(format!(
             "Codex answered an unknown outcome ({}).",
             other.unwrap_or("none")
@@ -369,18 +455,27 @@ pub const CLOUD_USAGE_NOTE: &str = "Antigravity doesn't report usage for a Googl
 /// browser opened. `env` must hold nothing that bills elsewhere; it runs in the home folder, which a sandboxed `agy`
 /// sees, unlike the temporary folder.
 pub async fn antigravity(program: PathBuf, env: HashMap<String, String>) -> PlanUsage {
-    use nexus_client::local_agents::{Login, antigravity_cloud_project, antigravity_usage};
-    let home = env
-        .get("HOME")
-        .or_else(|| env.get("USERPROFILE"))
-        .filter(|home| !home.is_empty())
-        .cloned();
-    let cwd = home.as_deref().map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    let read = tokio::task::spawn_blocking(move || {
-        (
-            antigravity_usage(&program, &env, &cwd),
+    antigravity_with_tier(program, env, TierUpdate::Remember).await
+}
+
+pub(crate) async fn antigravity_with_tier(
+    program: PathBuf,
+    env: HashMap<String, String>,
+    tier: TierUpdate,
+) -> PlanUsage {
+    use nexus_client::local_agents::{
+        AntigravityUsageSkip, Login, antigravity_cloud_project, antigravity_usage_with_skip,
+        antigravity_usage_without_lookup,
+    };
+    let folder = crate::plan_tier::agy_home(&env);
+    let home = folder.as_deref().and_then(|path| path.to_str()).map(str::to_owned);
+    let cwd = folder.clone().unwrap_or_else(std::env::temp_dir);
+    let read = nexus_task::spawn_blocking(move || match tier {
+        TierUpdate::Remember => (
+            antigravity_usage_with_skip(&program, &env, &cwd),
             antigravity_cloud_project(home.as_deref()),
-        )
+        ),
+        TierUpdate::Skip => (antigravity_usage_without_lookup(&program, &env, &cwd), None),
     })
     .await;
     let (read, cloud_project) = match read {
@@ -391,7 +486,7 @@ pub async fn antigravity(program: PathBuf, env: HashMap<String, String>) -> Plan
     match read {
         // A Google Cloud sign-in answers placeholders, which are no limits. agy's settings keep the last Google Cloud
         // project after a personal sign-in, so the project only names a sign-in the answer shows to be Google Cloud's.
-        Ok(Some((Login::Plan, groups))) if placeholders(&groups) => {
+        Ok(Ok((Login::Plan, groups))) if placeholders(&groups) => {
             usage.signed_in = true;
             usage.google_cloud = true;
             usage.plan = Some(match cloud_project {
@@ -399,31 +494,41 @@ pub async fn antigravity(program: PathBuf, env: HashMap<String, String>) -> Plan
                 None => "Google Cloud".into(),
             });
         }
-        Ok(Some((Login::Plan, groups))) => {
+        Ok(Ok((Login::Plan, groups))) => {
             usage.signed_in = true;
             usage.plan = Some("Google AI".into());
             usage.limits = antigravity_limits(&groups);
         }
         // Signed out: no plan limits, as for the other agents.
-        Ok(Some((Login::SignedOut, _))) => {}
-        Ok(Some((Login::ApiKey, _))) => {
+        Ok(Ok((Login::SignedOut, _))) => usage.no_reading = Some(NoReading::SignedOut),
+        Ok(Ok((Login::ApiKey, _))) => {
+            usage.no_reading = Some(NoReading::ApiKey);
             usage.error = Some(
                 "Antigravity is set to use an API key. Remove \"modelProvider\" from \
                  ~/.gemini/antigravity-cli/settings.json to use your Google AI plan."
                     .into(),
             )
         }
-        Ok(Some((Login::Unknown, _))) => usage.error = Some("Antigravity did not report its quota.".into()),
+        Ok(Ok((Login::Unknown, _))) => usage = usage.with_read_error("Antigravity did not report its quota.".into()),
+        Ok(Err(AntigravityUsageSkip::Sandbox(error))) => return usage.with_read_error(error),
         // Windows: the check never runs there (`local_agents::no_browser_dir`). The desktop says so; it is no failure.
-        Ok(None) if cfg!(windows) => {}
-        Ok(None) => {
-            usage.error = Some(
+        Ok(Err(_)) if cfg!(windows) => usage.no_reading = Some(NoReading::Unsupported),
+        Ok(Err(AntigravityUsageSkip::Failed)) if tier == TierUpdate::Skip => usage.unavailable = true,
+        Ok(Err(skip)) => {
+            usage = usage.with_read_error(
                 "Nexus could not run agy's quota check. It needs agy 1.1.11 or later, and a home folder it can \
                  write to."
                     .into(),
             );
+            usage.no_reading = Some(match skip {
+                AntigravityUsageSkip::OlderBuild => NoReading::Unsupported,
+                AntigravityUsageSkip::Failed | AntigravityUsageSkip::Sandbox(_) => NoReading::Failed,
+            });
         }
-        Err(_) => usage.error = Some("The quota check stopped before it answered.".into()),
+        Err(_) => usage = usage.with_read_error("The quota check stopped before it answered.".into()),
+    }
+    if tier == TierUpdate::Remember {
+        crate::plan_tier::after_read(folder.as_deref(), &usage);
     }
     usage
 }
@@ -480,17 +585,26 @@ fn group_name(name: &str) -> &str {
 }
 
 /// Starts `spawn`, writes `lines` to it, and reads its output until `answer` has found each of `ids` or the output
-/// ends; then closes its stdin and lets it end by itself ([`process::retire`]): it may be saving a renewed sign-in.
+/// ends; then closes its stdin and lets it end by itself ([`crate::agent_sandbox::ProbeChild::retire`]): it may be saving a renewed sign-in.
 /// Fails when it cannot start or takes longer than [`PROBE_TIMEOUT`].
-async fn ask(
+pub(crate) async fn ask(
+    agent: SessionAgent,
     spawn: &Spawn,
     lines: &[String],
     ids: &[&str],
     answer: fn(&Value) -> Option<(String, Value)>,
 ) -> Result<HashMap<String, Value>, String> {
-    let mut child =
-        process::spawn(spawn).map_err(|error| format!("Could not start {}: {error}", spawn.program.display()))?;
-    let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
+    let deadline = tokio::time::Instant::now() + PROBE_TIMEOUT;
+    let mut child = crate::agent_sandbox::spawn_probe(
+        spawn,
+        agent,
+        deadline.into_std(),
+        crate::agent_sandbox::ProbeEnd::RenewLogin,
+    )
+    .await
+    .map_err(|error| format!("Could not start {}: {error}", spawn.program.display()))?;
+    let (stdin, stdout) = (child.take_stdin(), child.take_stdout());
+    let stderr = child.take_stderr();
     let read = async move {
         let (Some(mut stdin), Some(stdout)) = (stdin, stdout) else {
             return HashMap::new();
@@ -516,10 +630,21 @@ async fn ask(
         drop(stdin);
         found
     };
-    // A timed-out read is dropped with its stdin, so the probe sees its input end either way. It is never killed on
-    // the spot: a kill during a sign-in renewal costs the login.
-    let found = tokio::time::timeout(PROBE_TIMEOUT, read).await;
-    process::retire(child);
+    let drain = async {
+        if let Some(mut stderr) = stderr {
+            let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+        }
+        std::future::pending::<()>().await;
+    };
+    let found = tokio::time::timeout_at(deadline, async {
+        tokio::select! {
+            answer = read => answer,
+            () = drain => unreachable!("the drain stays pending after EOF"),
+        }
+    })
+    .await;
+    // Leave room for the CLI to save a renewed token after either answer or timeout.
+    child.retire();
     found.map_err(|_| {
         format!(
             "{} did not answer within {} seconds.",
@@ -530,7 +655,7 @@ async fn ask(
 }
 
 /// A `control_response` by its `request_id`: the answer, or `{"error": …}`.
-fn claude_answer(line: &Value) -> Option<(String, Value)> {
+pub(crate) fn claude_answer(line: &Value) -> Option<(String, Value)> {
     if line.get("type").and_then(Value::as_str) != Some("control_response") {
         return None;
     }
@@ -543,7 +668,7 @@ fn claude_answer(line: &Value) -> Option<(String, Value)> {
 }
 
 /// A JSON-RPC answer by its `id`: the result, or `{"error": …}`. Notifications and requests have a `method`.
-fn codex_answer(line: &Value) -> Option<(String, Value)> {
+pub(crate) fn codex_answer(line: &Value) -> Option<(String, Value)> {
     if line.get("method").is_some() {
         return None;
     }
@@ -554,7 +679,13 @@ fn codex_answer(line: &Value) -> Option<(String, Value)> {
         .or_else(|| id.as_str().map(String::from))?;
     let body = match line.get("result") {
         Some(result) => result.clone(),
-        None => json!({"error": line.pointer("/error/message")}),
+        None => {
+            let mut answer = json!({"error": line.pointer("/error/message")});
+            if let Some(code) = line.pointer("/error/code") {
+                answer["errorCode"] = code.clone();
+            }
+            answer
+        }
     };
     Some((id, body))
 }
@@ -574,6 +705,8 @@ fn error_text(answer: &Value) -> Option<String> {
 
 /// Claude Code's `initialize` and `get_usage` answers as a plan's limits: the account-wide session (five-hour) and
 /// weekly limits, then each model's own weekly limit (`Weekly · Fable`) from the newer `limits` list.
+/// An initialize answer that leaves the sign-in ambiguous has no reason. Older builds answer `get_usage` with
+/// the exact error "Unknown control request subtype: get_usage".
 pub fn read_claude(account: Option<String>, init: &Value, usage: Option<&Value>) -> PlanUsage {
     let who = init.get("account").unwrap_or(&Value::Null);
     let mut plan = PlanUsage {
@@ -585,16 +718,23 @@ pub fn read_claude(account: Option<String>, init: &Value, usage: Option<&Value>)
     };
     plan.signed_in = plan.plan.is_some();
     if !plan.signed_in {
+        plan.no_reading = if init.get("error").is_some() {
+            Some(NoReading::Failed)
+        } else {
+            nexus_local_agents::claude_auth(who).map(NoReading::from)
+        };
         return plan;
     }
     let Some(usage) = usage else {
-        plan.error = Some("Claude Code did not report its limits.".into());
-        return plan;
+        return plan.with_read_error("Claude Code did not report its limits.".into());
     };
     if let Some(error) = error_text(usage) {
-        plan.error = Some(format!(
+        plan = plan.with_read_error(format!(
             "Claude Code could not report its limits ({error}). Update Claude Code."
         ));
+        if error == "Unknown control request subtype: get_usage" {
+            plan.no_reading = Some(NoReading::Unsupported);
+        }
         return plan;
     }
     if usage.get("rate_limits_available") != Some(&Value::Bool(true)) {
@@ -631,23 +771,34 @@ pub fn read_claude(account: Option<String>, init: &Value, usage: Option<&Value>)
 }
 
 /// Codex's `account/read` and `account/rateLimits/read` results as a plan's limits. Only a ChatGPT login has a plan.
+/// A null account with optional auth leaves the sign-in ambiguous.
 pub fn read_codex(account: Option<String>, answer: &Value, limits: Option<&Value>) -> PlanUsage {
     let who = answer.get("account").unwrap_or(&Value::Null);
+    let kind = who.get("type").and_then(Value::as_str);
     let mut plan = PlanUsage {
         email: text(who.get("email")),
         plan: text(who.get("planType")),
-        signed_in: who.get("type").and_then(Value::as_str) == Some("chatgpt"),
+        signed_in: kind == Some("chatgpt"),
         ..PlanUsage::signed_out(SessionAgent::Codex, account)
     };
     if !plan.signed_in {
+        plan.no_reading = if answer.get("error").is_some() {
+            Some(codex_read_error(answer))
+        } else if kind == Some("apiKey") {
+            Some(NoReading::ApiKey)
+        } else if answer.get("account") == Some(&Value::Null) && answer["requiresOpenaiAuth"] == true {
+            Some(NoReading::SignedOut)
+        } else {
+            None
+        };
         return plan;
     }
     let Some(limits) = limits else {
-        plan.error = Some("Codex did not report its limits.".into());
-        return plan;
+        return plan.with_read_error("Codex did not report its limits.".into());
     };
     if let Some(error) = error_text(limits) {
-        plan.error = Some(format!("Codex could not report its limits ({error})."));
+        plan = plan.with_read_error(format!("Codex could not report its limits ({error})."));
+        plan.no_reading = Some(codex_read_error(limits));
         return plan;
     }
     for key in ["primary", "secondary"] {
@@ -668,6 +819,14 @@ pub fn read_codex(account: Option<String>, answer: &Value, limits: Option<&Value
     }
     plan.resets = limits.get("rateLimitResetCredits").and_then(read_resets);
     plan
+}
+
+fn codex_read_error(answer: &Value) -> NoReading {
+    if answer.get("errorCode").and_then(Value::as_i64) == Some(-32601) {
+        NoReading::Unsupported
+    } else {
+        NoReading::Failed
+    }
 }
 
 /// Codex's `rateLimitResetCredits`: how many, and when the first of the listed available ones expires. The list may be
@@ -700,7 +859,7 @@ fn window_label(minutes: Option<i64>) -> String {
 }
 
 /// Epoch milliseconds of an RFC 3339 time, as Anthropic writes them (`2026-10-21T20:09:59.868119+00:00`, `…Z`).
-fn rfc3339_ms(time: &str) -> Option<i64> {
+pub(crate) fn rfc3339_ms(time: &str) -> Option<i64> {
     let (date, clock) = time.split_once('T')?;
     let (clock, offset_minutes) = match clock.strip_suffix('Z') {
         Some(clock) => (clock, 0),
@@ -729,7 +888,9 @@ fn rfc3339_ms(time: &str) -> Option<i64> {
     Some(seconds * 1000 + millis)
 }
 
+// The agy usage tests run on Unix only: their fixtures are unused on Windows.
 #[cfg(test)]
+#[cfg_attr(not(unix), allow(dead_code, unused_imports))]
 mod tests {
     use super::*;
 
@@ -764,7 +925,13 @@ mod tests {
             .expect("runtime");
         let lines = ["{}".to_string(), "{}".to_string()];
         let answers = runtime
-            .block_on(ask(&spawn, &lines, &["init", "usage"], claude_answer))
+            .block_on(ask(
+                SessionAgent::Claude,
+                &spawn,
+                &lines,
+                &["init", "usage"],
+                claude_answer,
+            ))
             .expect("answers");
         assert_eq!(answers.len(), 2);
         // The answers come back at once; the probe goes on to save, with no runtime left to drive it.
@@ -775,6 +942,24 @@ mod tests {
         }
         assert!(saved.exists(), "the probe was stopped before it saved");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_probe_drains_stderr_before_its_answer() {
+        let spawn = Spawn {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                r#"head -c 1048576 /dev/zero >&2; printf '%s\n' '{"id":1,"result":{"ready":true}}'"#.into(),
+            ],
+            env: std::env::vars().collect(),
+            cwd: std::env::temp_dir(),
+        };
+        let answers = ask(SessionAgent::Codex, &spawn, &[], &["1"], codex_answer)
+            .await
+            .expect("the answer follows the large stderr write");
+        assert_eq!(answers["1"]["ready"], true);
     }
 
     #[test]
@@ -867,6 +1052,7 @@ mod tests {
                 ],
                 resets: None,
                 error: None,
+                no_reading: None,
                 google_cloud: false,
                 unavailable: false,
                 source: crate::plans::PlanSource::Live,
@@ -883,7 +1069,7 @@ mod tests {
 
     /// A home whose `agy` answers `/usage` with `usage`, and whose agy settings are `settings`.
     #[cfg(unix)]
-    fn agy_home(settings: &str, usage: &str) -> (PathBuf, PathBuf, HashMap<String, String>) {
+    pub(super) fn agy_home(settings: &str, usage: &str) -> (PathBuf, PathBuf, HashMap<String, String>) {
         let home = std::env::temp_dir().join(format!("nexus-plans-agy-{}", uuid::Uuid::new_v4()));
         let settings_file = nexus_client::local_agents::antigravity_settings(&home);
         std::fs::create_dir_all(settings_file.parent().expect("dir")).expect("dir");
@@ -909,10 +1095,12 @@ mod tests {
     #[tokio::test]
     async fn google_cloud_sign_in_shows_no_placeholder_limits() {
         let (home, agy, env) = agy_home(PROJECT, AGY_CLOUD_USAGE);
+        crate::plan_tier::remember(SessionAgent::Antigravity, Some(&home), Some("Google AI"));
         let plan = antigravity(agy, env).await;
         assert!(plan.signed_in && plan.google_cloud && plan.error.is_none(), "{plan:?}");
         assert_eq!(plan.plan.as_deref(), Some("Google Cloud · ai-tools-example"));
         assert!(plan.limits.is_empty());
+        assert_eq!(crate::plan_tier::known(SessionAgent::Antigravity, Some(&home)), None);
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -927,6 +1115,11 @@ mod tests {
         assert!(plan.signed_in && !plan.google_cloud, "{plan:?}");
         assert_eq!(plan.plan.as_deref(), Some("Google AI"));
         assert_eq!(plan.limits.len(), 2);
+        assert_eq!(
+            crate::plan_tier::known(SessionAgent::Antigravity, Some(&home)),
+            Some("unknown")
+        );
+        crate::plan_tier::forget(SessionAgent::Antigravity, Some(&home));
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -1140,10 +1333,10 @@ mod tests {
         );
 
         assert_eq!(
-            reset_outcome(Some("reset")),
+            reset_outcome(Some("reset")).map(ResetOutcome::text),
             Ok("Reset used. This account's Codex limits are clear.")
         );
-        assert_eq!(reset_outcome(Some("noCredit")), Ok("No reset is left on this account."));
+        assert_eq!(reset_outcome(Some("noCredit")), Ok(ResetOutcome::NoneLeft));
         assert!(reset_outcome(Some("later")).is_err() && reset_outcome(None).is_err());
     }
 

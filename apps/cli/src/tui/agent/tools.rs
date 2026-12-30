@@ -6,8 +6,9 @@
 //! - `run_command`: run a shell command in the workspace; the person sees it first.
 //! - `update_plan`: the agent's step list for a longer task, shown to the person as it changes.
 //!
-//! The agent has two more tools, which run elsewhere: `nexus_docs` reads its knowledge base about Nexus
-//! (`knowledge.rs`), and `agent` starts a subagent (`mod.rs`).
+//! The agent has three more tools, which run elsewhere: `nexus_docs` reads its knowledge base about Nexus
+//! (`knowledge.rs`), `search_nexus_docs` searches the live docs at nexus.inc (`docs_search.rs`), and `agent` starts a
+//! subagent (`mod.rs`).
 
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -399,7 +400,7 @@ pub fn replay(name: &str, arguments: &str, result: &str) -> Action {
     let memory_call = nexus_agent_memory::tools::NAMES.contains(&name)
         && !result.starts_with("Declined: ")
         && !result.starts_with("Not run: ");
-    if name.starts_with("mcp__") || memory_call {
+    if name.starts_with("mcp__") || memory_call || name == super::docs_search::TOOL {
         let error = result.strip_prefix("Error: ");
         return Action::Called {
             name: name.to_string(),
@@ -663,11 +664,16 @@ fn plan_write(workspace: &Path, path: &str, content: &str) -> Result<Plan, Strin
 /// Run `command` in a shell in the workspace: its exit code (`None` when it ran out of time and was stopped) and its
 /// output, standard error after standard output.
 pub fn run_command(workspace: &Path, command: &str, timeout: Duration) -> Result<(Option<i32>, String), String> {
-    let mut shell = if cfg!(windows) {
+    // cmd does not read the C runtime's `\"` quoting that `args` would add, so the command goes as written, the way
+    // a prompt takes it. `/S` strips only the outer quotes, so a command that starts and ends with a quote keeps both.
+    #[cfg(windows)]
+    let mut shell = {
         let mut shell = Command::new("cmd");
-        shell.args(["/C", command]);
+        std::os::windows::process::CommandExt::raw_arg(&mut shell, format!("/D /S /C \"{command}\""));
         shell
-    } else {
+    };
+    #[cfg(not(windows))]
+    let mut shell = {
         let mut shell = Command::new("sh");
         shell.args(["-c", command]);
         shell
@@ -793,3 +799,7 @@ pub(super) fn clip(text: &str) -> String {
 #[cfg(test)]
 #[path = "tools_tests.rs"]
 mod tests;
+
+#[cfg(all(test, windows))]
+#[path = "tools_windows_tests.rs"]
+mod windows_tests;

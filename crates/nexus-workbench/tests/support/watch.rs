@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use super::{Setup, bounded, new_root, root, setup_with, wait_for};
+use super::{Setup, WAIT, bounded, new_root, root, setup_with, wait_for};
 
 pub struct Launched {
     pub args: Vec<String>,
@@ -42,7 +42,7 @@ pub fn record_launches(s: &Setup) {
 }
 
 pub async fn launched(s: &Setup, ready: impl Fn(&Launched) -> bool) -> Launched {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + WAIT;
     loop {
         let found = std::fs::read_to_string(record_path(s))
             .ok()
@@ -128,9 +128,15 @@ pub async fn mcp_call(at: &Endpoint, id: u64, name: &str, args: Value) -> (Value
 }
 
 pub fn setup_terminal(name: &str) -> Setup {
+    setup_terminal_with(name, nexus_workbench::WatchNoticeLimit::default())
+}
+
+/// A terminal setup where the person set a wake-up limit for watched commands.
+pub fn setup_terminal_with(name: &str, limit: nexus_workbench::WatchNoticeLimit) -> Setup {
     let s = setup_with(name, bounded(), false, |config| Config {
         terminal: true,
         shell: nexus_workbench::process::Shell::sh(),
+        watch_notice_limit: limit,
         ..config
     });
     record_launches(&s);
@@ -176,7 +182,7 @@ fn notices_where(events: &[StoredEvent], matches: impl Fn(&str) -> bool) -> Vec<
     events
         .iter()
         .filter_map(|event| match &event.event {
-            WbEvent::Notice { text } if matches(text) => Some(text.clone()),
+            WbEvent::Notice { text, .. } if matches(text) => Some(text.clone()),
             _ => None,
         })
         .collect()

@@ -89,8 +89,9 @@ pub(super) fn definitions(person_turns: &str) -> Vec<Value> {
             "description": format!(
                 "Says how far a message this session sent with inbox_send got: pending (it waits in that session's \
                  inbox, and inbox_edit can still change it), delivered, read, cancelled, or expired (nobody took it \
-                 within {hours} hours, or that session was archived; this session also gets a notice), with the \
-                 reason when there is one. Its answer arrives as a message: never poll this to wait for it."
+                 within {hours} hours, or that session was archived), with the reason when there is one. \
+                 This session gets an expiry notice unless its archive_session result listed the message. \
+                 Its answer arrives as a message: never poll this to wait for it."
             ),
             "inputSchema": message_ref,
             "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
@@ -107,7 +108,7 @@ pub(super) fn definitions(person_turns: &str) -> Vec<Value> {
                 "properties": {
                     "session_id": {"type": "string", "description": "The session the message went to."},
                     "message_id": {"type": "integer", "description": "inbox_send's message_id."},
-                    "text": {"type": "string", "description": "The new text, 1 to 32000 characters."},
+                    "text": {"type": "string", "description": format!("The new text, 1 to {} characters.", crate::linked::MAX_PROMPT)},
                     "cancel": {"type": "boolean", "description": "Take the message back instead."}
                 },
                 "required": ["session_id", "message_id"],
@@ -134,9 +135,15 @@ pub(super) fn definitions(person_turns: &str) -> Vec<Value> {
 }
 
 /// Calls inbox tool `name` for session `caller`. None: not an inbox tool.
-pub(super) async fn call(workbench: &Workbench, caller: &str, name: &str, args: &Map<String, Value>) -> Option<Value> {
+pub(super) async fn call(
+    workbench: &Workbench,
+    caller: &str,
+    name: &str,
+    args: &Map<String, Value>,
+    origin: &impl Fn() -> Option<crate::app_actions::setup_rights::Origin>,
+) -> Option<Value> {
     let answer = match name {
-        SEND | super::tools::MESSAGE => send(workbench, caller, args, name == SEND).await,
+        SEND | super::tools::MESSAGE => send(workbench, caller, args, name == SEND, origin().as_ref()).await,
         STATUS => message_ref(args).and_then(|(target, message_id)| {
             workbench.inbox_status(caller, &target, message_id).map(|report| {
                 json!({"session_id": target, "message_id": message_id, "status": report.state, "reason": report.reason})
@@ -145,10 +152,12 @@ pub(super) async fn call(workbench: &Workbench, caller: &str, name: &str, args: 
         EDIT => message_ref(args).and_then(|(target, message_id)| {
             let edit = edit_args(args)?;
             let cancelled = edit == MessageEdit::Cancel;
-            workbench.edit_message(caller, &target, message_id, edit).map(|()| {
-                json!({"session_id": target, "message_id": message_id,
+            workbench
+                .edit_message_with_setup(caller, &target, message_id, edit, origin().as_ref())
+                .map(|()| {
+                    json!({"session_id": target, "message_id": message_id,
                        "status": if cancelled { "cancelled" } else { "pending" }})
-            })
+                })
         }),
         READ => {
             return Some(match limit(args) {
@@ -169,6 +178,7 @@ async fn send(
     caller: &str,
     args: &Map<String, Value>,
     canonical: bool,
+    origin: Option<&crate::app_actions::setup_rights::Origin>,
 ) -> Result<Value, OrchError> {
     let target = string(args, "session_id")?;
     let text = string(args, "text")?;
@@ -187,7 +197,7 @@ async fn send(
             .map(|()| json!({"session_id": target, "status": status, "location": "cloud", "interrupted": false}));
     }
     let sent = workbench
-        .send_to_session_with_timing(caller, &target, &text, key.as_deref(), timing)
+        .send_to_session_with_timing(caller, &target, &text, key.as_deref(), timing, origin)
         .await?;
     Ok(if canonical {
         json!({"session_id": target, "message_id": sent.message_id, "status": sent.inbox_state(),

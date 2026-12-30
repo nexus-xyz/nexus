@@ -13,20 +13,27 @@ use nexus_providers::{Credential, ProviderError};
 use crate::Login;
 use crate::launch::{CredentialEnv, LaunchOptions};
 
+#[cfg(any(feature = "copilot", feature = "vibe"))]
+mod acp_probe;
 mod antigravity;
 mod claude;
 mod codex;
+pub(crate) mod copilot;
 mod grok;
+mod muse;
 mod opencode;
+mod vibe;
 
-pub use antigravity::{antigravity_config, antigravity_login, antigravity_settings};
+pub use antigravity::{antigravity_config, antigravity_conversation, antigravity_login, antigravity_settings};
 pub use claude::{
-    CLAUDE_NO_CONVERSATION, CLAUDE_NO_USAGE_ENV, claude_plan, claude_project_name, is_session_id, read_claude_account,
-    read_claude_status,
+    CLAUDE_NO_CONVERSATION, CLAUDE_NO_USAGE_ENV, ClaudeAuth, ClaudeLogin, claude_auth, claude_login_with, claude_plan,
+    claude_project_name, is_session_id, read_claude_account, read_claude_status,
 };
 pub use codex::{CODEX_KEY_ENV, codex_conversation, read_codex_status};
 pub use grok::grok_login;
 pub use opencode::{OPENCODE_KEY_ENV, OPENCODE_SERVER_MODEL, opencode_server_provider};
+#[cfg(feature = "vibe")]
+pub use vibe::{vibe_acp_program, vibe_effort};
 
 /// How far a file's timestamp may lag the run's start and still count as written after it. A file's time comes from the
 /// kernel's coarse clock, which can read a few milliseconds behind `SystemTime::now()`.
@@ -36,8 +43,9 @@ pub const FILE_CLOCK_SLACK: Duration = Duration::from_millis(100);
 pub type CatalogFuture<'a> =
     std::pin::Pin<Box<dyn std::future::Future<Output = Option<std::path::PathBuf>> + Send + 'a>>;
 
-pub type ModelFuture<'a> =
-    std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<crate::models::Model>>> + Send + 'a>>;
+pub type ModelFuture<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = std::io::Result<Option<Vec<crate::models::Model>>>> + Send + 'a>,
+>;
 
 /// The trait every coding agent's type implements in this crate (`src/agents/<agent>.rs`): what that agent does on
 /// this machine. It is not the [`LocalAgent`](crate::LocalAgent) status, which says what this machine has of an
@@ -66,6 +74,18 @@ pub trait LocalAgentT: Sync {
     /// The sign-in its own files under the home folder `home` settle. A settled sign-in skips its check. `None` when
     /// only its check can tell.
     fn settled_login(&self, home: Option<&str>) -> Option<Login>;
+
+    /// [`LocalAgentT::settled_login`] for a caller that also knows the environment `env`, for an agent whose
+    /// variables move its profile folder or replace its saved sign-in.
+    fn settled_login_in(&self, home: Option<&str>, env: &dyn Fn(&str) -> Option<String>) -> Option<Login> {
+        let _ = env;
+        self.settled_login(home)
+    }
+
+    /// Variables its version and sign-in checks drop, besides the entry's plan overrides.
+    fn check_env_removed(&self) -> &'static [&'static str] {
+        &[]
+    }
 
     /// What its sign-in check printed, read: how it is signed in, and the plan's name when it gives one. The caller
     /// has already read the entry's sign-in prompt as signed out.
@@ -124,8 +144,8 @@ pub trait LocalAgentT: Sync {
     /// Writes an explicit export into this profile for the selected checkout.
     fn write_memory(&self, home: &Path, repo: &Path, entries: &[nexus_agent_memory::Entry]) -> std::io::Result<()>;
 
-    /// Whether it writes each conversation as a JSON-lines transcript that [`LocalAgentT::transcript`] finds. `false`:
-    /// its runs keep no session log.
+    /// Whether it writes each conversation to a transcript that [`LocalAgentT::transcript`] finds: a JSON-lines file,
+    /// or Antigravity's SQLite database. `false`: its runs keep no session log.
     fn keeps_transcript(&self) -> bool;
 
     /// The newest conversation it wrote to in `cwd` since `since`, read from its transcripts under its profile folder
@@ -136,6 +156,13 @@ pub trait LocalAgentT: Sync {
     /// The transcript of its conversation `id`, run in `cwd`, under its profile folder `home`. `None` until it has
     /// written one, or when it keeps no transcript.
     fn transcript(&self, home: &Path, cwd: &Path, id: &str) -> Option<PathBuf>;
+
+    /// The longest a Nexus tool call may wait before it answers, when the agent drops a tool call that runs longer.
+    /// A waiting tool (`terminal_run`, `terminal_read`, `wait_sessions`) then answers by this time with what it has,
+    /// and the agent calls again. `None`: the tools' own limits apply.
+    fn tool_wait_limit(&self) -> Option<Duration> {
+        None
+    }
 }
 
 /// `agent`'s [`LocalAgentT`].

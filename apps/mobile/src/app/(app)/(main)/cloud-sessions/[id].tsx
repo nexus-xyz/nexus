@@ -3,7 +3,7 @@ import { cloudEventsToOpened } from "@nexus/kit/cloud-session-helpers";
 import { pendingCodeApprovals } from "@nexus/kit/remote-control";
 import { syncedTimeline } from "@nexus/kit/synced-timeline";
 import { router, Stack, useLocalSearchParams, useNavigation } from "expo-router";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { FlatList, Keyboard, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useAuth, useCore, useStored } from "@/auth";
 import { CloudAttachButton, CloudAttachmentTray, useCloudAttachments } from "@/cloud-attachment-controls";
@@ -16,8 +16,10 @@ import { CloudSessionFileSection } from "@/cloud-session-file-section";
 import { CloudSessionHeader } from "@/cloud-session-header";
 import { CloudSessionMenu, CloudSessionMenuButton, type CloudSessionMenuStep, type EndAction } from "@/cloud-session-menu";
 import { cloudStartFiles } from "@/cloud-start-files";
+import { CloudStartNotice, useCloudStartFiles } from "@/cloud-start-notice";
 import { forgetCloudRow, useCloud } from "@/cloud-store";
 import { CloudTaskSheet } from "@/cloud-task-sheet";
+import { CloudWaitingCard } from "@/cloud-waiting-card";
 import { CodeApprovalCard } from "@/code-controls";
 import { foldTimeline, TRANSCRIPT_VIEWS, type TranscriptView } from "@/code-timeline";
 import { TimelineItemView } from "@/code-timeline-view";
@@ -27,6 +29,7 @@ import { clientIdentity } from "@/connection-intent";
 import { keptConsent, useConsentQuestion } from "@/consent-sheet";
 import { TextInput } from "@/controls";
 import { Composer } from "@/conversation-composer";
+import { coreSessions } from "@/core-socket";
 import { haptic } from "@/haptics";
 import { Blank, Busy, Footnote, Loading, Page, Row, Section } from "@/list";
 import { nameOf, useModels } from "@/models";
@@ -49,36 +52,56 @@ import { useCloudSessionFiles } from "@/use-cloud-session-files";
 import { useCloudSteer } from "@/use-cloud-steer";
 import { useCloudTasks } from "@/use-cloud-tasks";
 import { useNow } from "@/use-now";
+import { useOpenServed } from "@/use-open-served";
 import { usePushAsk } from "@/use-push";
 import { useEarlierForSummary, useSessionOutput } from "@/use-session-output";
 import { useSwitchOrg } from "@/use-switch-org";
 
 const TABS: { id: SessionTab; label: string }[] = [{ id: "summary", label: "Summary" }, { id: "transcript", label: "Transcript" }];
-const noDelivery = () => undefined;
-const noSubscription = () => () => undefined;
 
 /**
  * A cloud session on the phone: its live transcript, the agent's requests above the composer, and the composer,
  * always there. Send, Allow or Deny, and Stop go to the session (`cloud-steer.ts`). `id` is a
  * session Gateway started (`cs_…`) or a desktop session's machine (`cm_…`, with `thread`). `ask` (from a push) opens the
  * waiting requests as a sheet.
+ *
+ * When Gateway's session server serves the session, it opens on the served screen (`/session/[id]`), read and steered
+ * as a computer's session is; this screen is then only for its files, changes and machine (`manage`). Otherwise (an
+ * end-to-end organization, the server or Remote control off) this screen reads and steers it, as before. `attach` (from
+ * the served screen, which takes no files) opens the attachment sheet.
  */
 export default function CloudSession() {
-  const { id, thread, ask } = useLocalSearchParams<{ id: string; thread?: string; ask?: string }>();
+  const { id, thread, ask, manage, attach } = useLocalSearchParams<{ id: string; thread?: string; ask?: string; manage?: string; attach?: string }>();
   const core = useCore();
-  return <CloudTranscript key={`${clientIdentity(core)}:${id}:${thread ?? ""}`} id={id} thread={thread} ask={ask === "1"} />;
+  const kept = manage === "1";
+  // A `cm_…` id names a machine: its session's id is known once the cloud list read it (`CloudTranscript`).
+  const screen = `${clientIdentity(core)}:${id}:${thread ?? ""}`;
+  const [writing, setWriting] = useState<string>();
+  const served = useOpenServed(kept || thread ? undefined : id, writing === screen || !!cloudStartFiles(core, id));
+  if (served) return <Loading alone />;
+  return <CloudTranscript key={screen} id={id} thread={thread} ask={ask === "1"} kept={kept} attach={attach === "1"} onWriting={() => setWriting(screen)} />;
 }
 
-function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask: boolean }) {
+function CloudTranscript({ id, thread, ask, kept, attach, onWriting }: { id: string; thread?: string; ask: boolean; kept: boolean; attach: boolean; onWriting: () => void }) {
   const core = useCore();
+  const { ui } = useAuth();
   const navigation = useNavigation();
   const toast = useToast();
   const theme = useTheme();
   const models = useModels(core);
-  const view = useCloudSession(core, id, thread);
+  const openCore = useMemo(() => ui ? coreSessions(core, ui) : undefined, [core, ui]);
+  const view = useCloudSession(core, id, thread, openCore);
+  const servedId = view.row?.sessionId ?? undefined;
+  const [draft, setDraft] = useState("");
+  const attachments = useCloudAttachments();
+  const hasFiles = attachments.items.length > 0;
+  const writing = !!draft.trim() || hasFiles || attachments.preparing;
+  useOpenServed(kept || !thread ? undefined : servedId, writing || (!!servedId && !!cloudStartFiles(core, servedId)));
+  useEffect(() => { if (writing) onWriting(); }, [writing]);
   const steer = useCloudSteer(core, `${id}:${thread ?? ""}`);
+  useEffect(() => { steer.commands = view.commands; }, [steer, view.commands]);
   const { refresh: refreshCloud } = useCloud(core, false);
-  const flow = cloudEnd(core);
+  const flow = cloudEnd(core, undefined, (machineId) => steer.reserveSleep(machineId));
   usePushAsk();
   const [showTranscriptViews, setShowTranscriptViews] = useState(false);
   const savedView = useStored<TranscriptView>("choice", `cloud-transcript-view:${id}`);
@@ -87,10 +110,9 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
     return TRANSCRIPT_VIEWS.find(({ id }) => id === saved) ?? TRANSCRIPT_VIEWS[0];
   });
   const row = view.row;
-  const start = cloudStartFiles(core, row?.sessionId ?? id);
-  const snapshot = start?.snapshot ?? noDelivery;
-  const delivery = useSyncExternalStore(start?.subscribe ?? noSubscription, snapshot, snapshot);
-  const startPending = delivery?.kind === "waiting" || delivery?.kind === "sending";
+  const startFiles = useCloudStartFiles(core, row?.sessionId ?? id, hasFiles);
+  const startPending = startFiles.pending;
+  const [attaching, setAttaching] = useState(attach);
   const sleepDetail = row?.asleep ? cloudSleepDetail(row.sleptBecause) : null;
   const sendBlockedReason = sleepDetail?.blocksSend ? sleepDetail.text : undefined;
   const title = view.session?.title?.trim() || row?.title || "Cloud session";
@@ -100,7 +122,9 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   const timeline = useMemo(() => syncedTimeline(converted.opened), [converted]);
   const working = !!row?.live && (view.session?.state === "starting" || turnOpen(timeline.events));
   const inProgress = !!row?.starting || working;
-  const items = useMemo(() => foldTimeline(timeline.events, working), [timeline, working]);
+  const items = useMemo(() => foldTimeline(
+    [...timeline.events, ...view.streaming.map((part) => ({ kind: "text" as const, ...part }))], working,
+  ), [timeline, view.streaming, working]);
   const images = useMemo(() => new Map(timeline.images.map((image) => [image.id, image])), [timeline]);
   const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
   const approvals = useMemo(() => pendingCodeApprovals(timeline.events).filter((approval) => !answered.has(approval.requestId)), [timeline, answered]);
@@ -125,12 +149,9 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
     online: hostMachine?.hostOnline === true, refresh: view.refresh,
   });
 
-  const [draft, setDraft] = useState("");
-  const attachments = useCloudAttachments();
-  const hasFiles = attachments.items.length > 0;
   const [lines, setLines] = useState(1);
   const [focused, setFocused] = useState(false);
-  const [busy, setBusy] = useState<"send" | "stop" | "approve" | "sleep" | "end">();
+  const [busy, setBusy] = useState<"send" | "stop" | "approve" | "sleep" | "end" | "waiting">();
   const acting = useRef(false);
   const [menu, setMenu] = useState<CloudSessionMenuStep | null>(null);
   const [slept, setSlept] = useState(false);
@@ -192,6 +213,13 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
       return working ? "Sent. It runs after the current step." : null;
     });
   };
+  const changeWaiting = (turn: string, change: "sendNow" | "cancel") => {
+    haptic(change === "sendNow" ? "send" : "tap");
+    void act("waiting", async () => {
+      if (!await view.commands?.changeWaiting(turn, { kind: change })) throw new Error("This message can't be changed here.");
+      return null;
+    });
+  };
   const stop = (retry: boolean) => {
     if (!row || (retry && !endSheetOpen.current)) return;
     Keyboard.dismiss();
@@ -232,31 +260,28 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
     });
   };
 
-  const startNote = delivery?.kind === "waiting" ? "Your files go in once the machine is up."
-    : delivery?.kind === "sending" ? "Sending your files…"
-    : delivery?.kind === "failed" ? delivery.message : undefined;
-  const startNotice = startNote ? <>
-    <Text style={[styles.note, { color: delivery?.kind === "failed" ? theme.danger : theme.muted }]}
-      accessibilityLiveRegion="polite">{startNote}</Text>
-    {delivery?.kind === "failed" ? <Row label="Retry sending files" disabled={!!busy} onPress={start?.retry} /> : null}
-  </> : null;
+  const startNotice = <CloudStartNotice files={startFiles} disabled={!!busy} onAttach={() => { haptic("tap"); Keyboard.dismiss(); setAttaching(true); }} />;
   if (!row) return <>
     <Stack.Screen options={{ title: "Cloud session" }} />
     {view.missing ? <NotHere /> : view.error ? <Blank title="Couldn’t open this session" body={view.error} action={{ label: "Retry", onPress: view.refresh }} /> : <Loading alone />}
-    {startNotice}
+    {startFiles.delivery ? startNotice : null}
   </>;
 
   const target = hostMachine ? { machineId: hostMachine.id, machineState: hostMachine.state, sessionId: row.sessionId } : null;
   const canSleep = hostMachine?.state === "ready" && !row.asleep;
-  const sleep = () => {
-    if (!target || !canSleep) return;
+  const sleep = (force: boolean) => {
+    if (!target || !canSleep || (force && (menu?.kind !== "held" || menu.machineId !== target.machineId))) return;
     void act("sleep", async () => {
       setMenu(null);
-      const machine = await flow.sleep(target);
+      const slept = await flow.sleep(target, { force });
+      if (slept.kind === "held") {
+        if (mounted.current && navigation.isFocused()) setMenu({ kind: "held", machineId: target.machineId, why: slept.why });
+        return undefined;
+      }
       refreshCloud();
       if (mounted.current) {
         steer.close();
-        view.applySleep(machine);
+        view.applySleep(slept.machine);
         setQueued(false);
         setSlept(true);
       }
@@ -290,7 +315,7 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
   const hasDraft = !!draft.trim() || hasFiles;
   const stopping = working && !hasDraft && !attachments.preparing;
   const cards = (list: typeof approvals) => list.map((approval) => (
-    <CodeApprovalCard key={approval.requestId} approval={approval} disabled={!!busy} onSubmit={answer} />
+    <CodeApprovalCard key={approval.requestId} approval={approval} agent={row.agent ?? undefined} disabled={!!busy} onSubmit={answer} />
   ));
 
   return <ScreenKeyboardAvoidingView behavior="padding" style={[styles.screen, { backgroundColor: theme.screen }]}>
@@ -346,6 +371,8 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
       {waking && !note ? <Text style={[styles.note, { color: theme.muted }]} accessibilityLiveRegion="polite" testID="cloud-session-waking">{WAKING}</Text> : null}
       {note ? <Text style={[styles.note, { color: note.tone === "danger" ? theme.danger : theme.muted }]} accessibilityLiveRegion="polite" testID="cloud-session-note">{note.text}</Text> : null}
       {startNotice}
+      <CloudWaitingCard waiting={view.waiting} working={working} disabled={!!busy}
+        onSendNow={(turn) => changeWaiting(turn, "sendNow")} onRemove={(turn) => changeWaiting(turn, "cancel")} />
       <Composer theme={theme} focused={focused} box={lines > 1 || hasFiles}>
         <CloudAttachmentTray attachments={attachments} disabled={busy === "send"} />
         <TextInput value={draft} onChangeText={setDraft} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
@@ -354,7 +381,7 @@ function CloudTranscript({ id, thread, ask }: { id: string; thread?: string; ask
           style={[composerControls.input, { color: theme.foreground }]} accessibilityLabel="Message this session" testID="cloud-session-draft" />
         <View style={composerControls.toolbar}>
           <View style={composerControls.choices}>
-            <CloudAttachButton attachments={attachments} disabled={busy === "send"} />
+            <CloudAttachButton attachments={attachments} disabled={busy === "send"} shown={attaching} onShown={setAttaching} />
           </View>
           <ComposerSend theme={theme} onPress={stopping ? () => stop(false) : () => void send()} stopping={stopping}
             disabled={!!busy || (!stopping && (!!sendBlockedReason || !hasDraft || attachments.preparing || startPending))} loading={busy === "send" || busy === "stop"}

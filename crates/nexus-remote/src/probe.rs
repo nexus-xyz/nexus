@@ -308,7 +308,7 @@ pub async fn login(installer: &Installer, gateway: Option<&str>, step: impl Fn(L
         .map_err(|e| format!("Could not run ssh: {e}. Is OpenSSH installed?"))?;
     let stdout = child.stdout.take().ok_or("Could not talk to ssh.")?;
     let mut stderr = child.stderr.take().ok_or("Could not talk to ssh.")?;
-    let errors = tokio::spawn(async move {
+    let errors = nexus_task::spawn(async move {
         let mut text = String::new();
         let _ = stderr.read_to_string(&mut text).await;
         text
@@ -534,6 +534,7 @@ mod tests {
 
     /// The agents a [`slow_home`] test looks for: its fake `claude` alone. The probe still adds the folders a real host
     /// needs (`/usr/local/bin`), so looking for `codex` too would find the runner's own.
+    #[cfg(unix)]
     const FAKE: &[&str] = &["claude"];
 
     /// A throwaway home with a fake `claude` on `PATH` that runs `body`. Written by a child `sh`, so this process never

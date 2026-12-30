@@ -1,20 +1,20 @@
-//! Nexus GPUI's keychain: each item read at most once per launch and held in memory, under the app's own
+//! The desktop app's keychain: each item read at most once per launch and held in memory, under the app's own
 //! service, with a one-time copy of each item the previous desktop app saved.
 //!
-//! macOS lets an app read a keychain item without asking only when that app made the item. GPUI is not the previous
-//! app (`xyz.nexus.desktop-gpui`, not `xyz.nexus.desktop`), so each read of an old item asked for the person's
-//! password. GPUI also read the same items again and again, so the dialog came back many times. Here:
+//! macOS lets an app read a keychain item without asking only when that app made the item. This app's service is
+//! not the previous app's (`xyz.nexus.desktop`), so each read of an old item asked for the person's password. The app
+//! also read the same items again and again, so the dialog came back many times. Here:
 //!
 //! - **Once per launch.** The first read of an account goes to the store. Later reads get the held answer, and writes
 //!   and deletes change it. A failed read is held too, so a denied dialog is not shown again in that run.
-//! - **Own items.** With an old service (macOS), an account GPUI has no item for is read once from the old service: one
-//!   dialog. The secret is copied under the own service, which GPUI made, so later launches never ask. The old item
+//! - **Own items.** With an old service (macOS), an account the app has no item for is read once from the old service:
+//!   one dialog. The secret is copied under the own service, which the app made, so later launches never ask. The old item
 //!   stays where it is.
 //! - **Once ever.** A small record file lists the accounts already tried on the old service, and how it went. A tried
 //!   account is never read there again. A denied one reads as [`Unread::Denied`], never as "no item", so a device key
 //!   is never replaced in silence. [`OwnKeychain::retry`] asks once more, when the person asks for it.
 //!
-//! Linux and Windows have no per-app rule, so GPUI passes no old service there: it keeps the previous app's items,
+//! Linux and Windows have no per-app rule, so the desktop app passes no old service there: it keeps the previous app's items,
 //! held.
 
 use std::collections::{BTreeMap, HashMap};
@@ -27,6 +27,10 @@ use serde::{Deserialize, Serialize};
 pub trait Store: Send + Sync {
     /// The secret, or `Ok(None)` when there is no item. Preserve the platform error so callers can tell why a read failed.
     fn read(&self, service: &str, account: &str) -> Result<Option<String>, keyring::Error>;
+    /// [`Store::read`] with no prompt: a store that is locked or not there is an `Err`.
+    fn read_unasked(&self, service: &str, account: &str) -> Result<Option<String>, String> {
+        self.read(service, account).map_err(|error| error.to_string())
+    }
     fn write(&self, service: &str, account: &str, secret: &str) -> Result<(), String>;
     /// [`Store::write`] with the platform error kept, so a caller can tell a store the person left locked from one
     /// that is not there. By default [`Store::write`]'s text, as a platform failure.
@@ -42,6 +46,20 @@ pub trait Store: Send + Sync {
 pub struct OsStore;
 
 impl Store for OsStore {
+    #[cfg(target_os = "linux")]
+    fn read_unasked(&self, service: &str, account: &str) -> Result<Option<String>, String> {
+        crate::provider_keys::read_unasked(service, account)
+            .map_err(|()| "The keyring is locked or not there.".to_string())
+    }
+
+    /// macOS asks the person before a program reads an item that another program made. Not here: the read fails then.
+    #[cfg(target_os = "macos")]
+    fn read_unasked(&self, service: &str, account: &str) -> Result<Option<String>, String> {
+        let _quiet = security_framework::os::macos::keychain::SecKeychain::disable_user_interaction()
+            .map_err(|error| error.to_string())?;
+        self.read(service, account).map_err(|error| error.to_string())
+    }
+
     fn read(&self, service: &str, account: &str) -> Result<Option<String>, keyring::Error> {
         match keyring::Entry::new(service, account).and_then(|entry| entry.get_password()) {
             Ok(secret) => Ok(Some(secret)),
@@ -51,20 +69,15 @@ impl Store for OsStore {
     }
 
     fn write(&self, service: &str, account: &str, secret: &str) -> Result<(), String> {
-        keyring::Entry::new(service, account)
-            .and_then(|entry| entry.set_password(secret))
-            .map_err(|error| error.to_string())
+        crate::os_entries::save(service, account, secret).map_err(|error| crate::os_entries::said(&error))
     }
 
     fn write_kept(&self, service: &str, account: &str, secret: &str) -> Result<(), keyring::Error> {
-        keyring::Entry::new(service, account).and_then(|entry| entry.set_password(secret))
+        crate::os_entries::save(service, account, secret)
     }
 
     fn delete(&self, service: &str, account: &str) -> Result<(), String> {
-        match keyring::Entry::new(service, account).and_then(|entry| entry.delete_credential()) {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(error) => Err(error.to_string()),
-        }
+        crate::os_entries::delete(service, account).map_err(|error| crate::os_entries::said(&error))
     }
 }
 
@@ -187,13 +200,20 @@ impl OwnKeychain {
         answer
     }
 
+    /// What the own service has now, past the held answer: another program can change it while this one runs.
+    pub(crate) fn read_now(&self, account: &str) -> Result<Option<String>, String> {
+        self.store
+            .read(&self.service, account)
+            .map_err(|error| Unread::Failed(error.to_string()).to_string())
+    }
+
     /// The held answer only, without waiting and without a read: for a screen that must not block on the keychain.
     pub fn held(&self, account: &str) -> Option<Answer> {
         let slot = lock(&self.held).get(account).cloned()?;
         slot.try_lock().ok()?.clone()
     }
 
-    /// The secret if GPUI has it already, never from the old service: a read that can never show a dialog. For a list
+    /// The secret if the desktop app has it already, never from the old service: a read that can never show a dialog. For a list
     /// of sign-ins (Settings › Gateways), where asking for each listed Gateway would be wrong.
     pub fn peek(&self, account: &str) -> Option<String> {
         let slot = self.slot(account);

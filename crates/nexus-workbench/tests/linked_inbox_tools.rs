@@ -1,7 +1,7 @@
 //! The agent inbox's own tools (agent inbox spec, §3.5 and §3.7): a key makes a retry safe, `inbox_read` takes the
 //! waiting messages mid-turn, the tools answer through the session's server, and a command its agent runs sends as
 //! the session only with its run's send token.
-mod support;
+use crate::support;
 use nexus_workbench::event::{InboxStatus, Sender, StoredEvent, WbEvent};
 use nexus_workbench::orchestra::{SEND_TOKEN_VAR, TOKEN_VAR};
 use nexus_workbench::{Config, Limits, MessageProgress, MessageStatus, OrchCode};
@@ -299,6 +299,60 @@ async fn a_command_sends_as_its_session_only_with_its_run_token() {
     );
     assert!(matches!(from, Some(Sender::Session { thread_id, .. }) if thread_id == a.id));
     assert_eq!(carriers(&events, id).len(), 1);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// `list_sessions`' reach for a command run in a session says what a send from it would answer: `ok` for a peer with
+/// orchestration on, the send's own refusal for one with it off, and the token's refusal for a wrong token.
+#[tokio::test]
+async fn reach_says_what_a_send_from_the_session_would_answer() {
+    let s = setup("inbox-reach", bounded());
+    record_launches(&s);
+    let peer = root(&s, new_root(&s.project, "Worker")).await;
+    let off = root(
+        &s,
+        nexus_workbench::NewThread {
+            orchestration: false,
+            ..new_root(&s.project, "Just me")
+        },
+    )
+    .await;
+    let lead = root(&s, new_root(&s.project, "Lead")).await;
+    let launch = launched(&s, |l| l.env.get("NEXUS_SESSION_ID") == Some(&json!(lead.id))).await;
+    let token = launch
+        .env
+        .get(SEND_TOKEN_VAR)
+        .and_then(Value::as_str)
+        .expect("the run's send token");
+    let targets = [off.id.clone(), lead.id.clone()];
+    let reach = s.workbench.reach_as_session(&lead.id, token, &targets);
+    for (target, reach) in targets.iter().zip(&reach) {
+        let sent = s.workbench.send_as_session(&lead.id, token, target, "Hi", None).await;
+        let refused = sent.expect_err("a send refused").message;
+        assert_eq!(*reach, refused, "{target}");
+    }
+    assert_eq!(
+        reach[0], "That session is unavailable for messages in this account.",
+        "orchestration off"
+    );
+    assert_eq!(
+        s.workbench
+            .reach_as_session(&lead.id, token, std::slice::from_ref(&peer.id)),
+        ["ok"]
+    );
+    let wrong = s
+        .workbench
+        .reach_as_session(&lead.id, "not-the-token", std::slice::from_ref(&peer.id));
+    let refused = s
+        .workbench
+        .send_as_session(&lead.id, "not-the-token", &peer.id, "Hi", None)
+        .await;
+    assert_eq!(wrong, [refused.expect_err("a wrong token").message]);
+    s.workbench
+        .send_as_session(&lead.id, token, &peer.id, "Hi", None)
+        .await
+        .expect("ok: the send goes");
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
 }

@@ -57,7 +57,7 @@ async fn a_result_resume_recovers_when_claude_lost_the_saved_conversation() {
     let events = wait_for(&s.workbench, &lead, |events| {
         events.iter().any(|row| {
             matches!(&row.event,
-            WbEvent::Notice { text } if text == nexus_workbench::resume_recovery::UNRESUMED)
+            WbEvent::Notice { text, .. } if text == nexus_workbench::resume_recovery::UNRESUMED)
         })
     })
     .await;
@@ -91,7 +91,7 @@ async fn a_result_resume_recovers_when_claude_lost_the_saved_conversation() {
 }
 
 #[tokio::test]
-async fn releasing_a_held_person_message_rearms_an_interrupted_live_parent() {
+async fn sending_a_kept_message_rearms_an_interrupted_live_parent() {
     let s = setup("held-queue-rearms", bounded());
     let (lead, child) = settled_crew(&s).await;
     s.workbench
@@ -111,12 +111,12 @@ async fn releasing_a_held_person_message_rearms_an_interrupted_live_parent() {
         })
         .expect("queued User event")
         .seq;
-    s.workbench.queue_hold(&lead, seq, true).expect("hold for edit");
     s.workbench.interrupt(&lead).expect("interrupt active turn");
     wait_for(&s.workbench, &lead, |events| turn_ends(events).len() == 3).await;
     assert!(!armed(&s, &lead));
-    s.workbench.queue_hold(&lead, seq, false).expect("release edit");
-    answered(&s.workbench, &lead, "Check the docs").await;
+    s.workbench.queue_steer(&lead, seq).expect("send now");
+    // The third end is the stopped turn's: it comes after the message's row.
+    wait_for(&s.workbench, &lead, |events| turn_ends(events).len() == 4).await;
     assert_eq!(launches_of(&s, &lead).len(), 1);
     assert!(armed(&s, &lead));
     s.workbench.shutdown().await;
@@ -128,7 +128,7 @@ async fn releasing_a_held_person_message_rearms_an_interrupted_live_parent() {
 }
 
 #[tokio::test]
-async fn writing_to_an_archived_live_parent_rearms_it_after_unarchiving() {
+async fn writing_to_an_archived_parent_starts_it_again_and_rearms_it() {
     let s = setup("person-rearms-archived-run", bounded());
     let (lead, child) = settled_crew(&s).await;
     s.workbench
@@ -140,14 +140,15 @@ async fn writing_to_an_archived_live_parent_rearms_it_after_unarchiving() {
             },
         )
         .expect("archive");
-    assert!(s.workbench.is_live(&lead));
+    // Archived, its agent stops (`rest`).
+    until_stopped(&s.workbench, &lead).await;
     assert!(!armed(&s, &lead));
     s.workbench
         .send(&lead, "Continue coordinating")
         .await
         .expect("person message");
     answered(&s.workbench, &lead, "Continue coordinating").await;
-    assert_eq!(launches_of(&s, &lead).len(), 1);
+    assert_eq!(launches_of(&s, &lead).len(), 2);
     assert!(armed(&s, &lead));
     s.workbench.shutdown().await;
 

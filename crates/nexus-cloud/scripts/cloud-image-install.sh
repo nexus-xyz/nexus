@@ -14,8 +14,9 @@
 #   NEXUS_CLI_VERSION, NEXUS_CLI_SHA256   the native Nexus CLI for linux-x64, and the checksum of its download
 #                      (required by the agents stage)
 #   NEXUS_CLI_URL      optional: where to download it (default: the stable release of NEXUS_CLI_VERSION)
-#   STAGE              one of: host agents browser finish. cloud-image.sh runs them in this order, one command
+#   STAGE              one of: host agents browser build finish. cloud-image.sh runs them in this order, one command
 #                      each, because boat ends a command after 10 minutes at most.
+#   SYSTEM_ROOT        optional: where the system's / is, for a test (default: the real root)
 #
 # boat's base image already has ffmpeg, Chrome, Node.js, gh, rg and jq (docs.boat.dev/machines/tools): this installs
 # none of them.
@@ -82,6 +83,10 @@ mkdir -p "$unit_dir/default.target.wants"
 cat > "$unit_dir/nexus-host.service" <<'UNIT'
 [Unit]
 Description=Nexus host (agent sessions for the Nexus desktop app)
+# By name, and not only through basic.target: when that target is reached before the home folder with these units is
+# there, a later start of the host would not wait for its run folder, and the host ends without it.
+Wants=nexus-host-run.service
+After=nexus-host-run.service
 
 [Service]
 Environment=NEXUS_HOST_DIR=%h/.nexus/host
@@ -91,6 +96,9 @@ Environment=PLAYWRIGHT_BROWSERS_PATH=%h/.nexus/browsers
 ExecStart=/bin/sh -c '[ -n "$DISPLAY" ] || ! [ -S /tmp/.X11-unix/X0 ] || export DISPLAY=:0; exec "$(ls -1t "$HOME"/.nexus/host/*/nexus-host | head -n 1)" serve'
 Restart=on-failure
 RestartSec=5
+# The kernel's OOM killer ends only the process it picks, such as a build an agent runs. The default (stop) stops
+# the host and every agent on the machine with it.
+OOMPolicy=continue
 
 [Install]
 WantedBy=default.target
@@ -101,7 +109,84 @@ if [ "$(loginctl show-user "$me" --property=Linger --value 2>/dev/null || true)"
   sudo -n loginctl enable-linger "$me"
 fi
 log "systemd user unit enabled, linger on"
+host_run
+agent_read
+}
 
+# 2b. The host's sockets and locks (its `run` folder) are outside the home folder. Some time after a start boat changes
+# what is mounted at /home/user (#2327). The files stay the same ones, but their device and inode numbers do not, so a
+# socket opened before the change refuses connections at its path after it. The person's runtime folder is in memory
+# and never replaced. ~/.nexus/host/run is a link to it, so nothing that looks there needs to know.
+#
+# A unit of its own, before basic.target and so before every other user unit: an update of the host can run it from
+# another unit than nexus-host.service. The folder is gone after each stop, so this makes it on each boot.
+host_run() {
+sys="${SYSTEM_ROOT:-}"
+sudo -n mkdir -p "$sys/usr/local/libexec"
+sudo -n tee "$sys/usr/local/libexec/nexus-host-run" >/dev/null <<'RUN'
+#!/bin/sh
+# Written by Nexus (nexus-cloud image). Puts nexus-host's `run` folder in the person's runtime folder, with a link at
+# its old place. Without this link the host makes a real folder there and works in it.
+run="${NEXUS_HOST_DIR:-$HOME/.nexus/host}/run"
+# The host finds its own lock by the name of this last folder: it stays `run`.
+at="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/nexus-host/run"
+umask 077
+# A host that runs in a real folder keeps it until the next boot.
+if [ ! -L "$run" ] && [ -f "$run/host.lock" ] && ! flock -n "$run/host.lock" true; then
+  echo "a host runs in $run: left as it is"
+  exit 0
+fi
+if mkdir -p "$at" "${run%/*}" && chmod 700 "$at"; then
+  [ -L "$run" ] || rm -rf "$run"
+  ln -sfn "$at" "$run"
+else
+  # A link to nothing would keep the host from starting.
+  [ ! -L "$run" ] || rm -f "$run"
+  echo "could not make $at: the host's run folder stays in the home folder" >&2
+  exit 1
+fi
+RUN
+sudo -n chmod 755 "$sys/usr/local/libexec/nexus-host-run"
+cat > "$unit_dir/nexus-host-run.service" <<'UNIT'
+[Unit]
+Description=Nexus: nexus-host's sockets and locks outside the home folder
+DefaultDependencies=no
+Before=basic.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=NEXUS_HOST_DIR=%h/.nexus/host
+WorkingDirectory=/
+ExecStart=/usr/local/libexec/nexus-host-run
+
+[Install]
+WantedBy=basic.target
+UNIT
+mkdir -p "$unit_dir/basic.target.wants"
+ln -sf ../nexus-host-run.service "$unit_dir/basic.target.wants/nexus-host-run.service"
+log "nexus-host's run folder is outside the home folder"
+}
+
+# 2c. A new machine's files come over the network when something first opens them, and Claude Code's program is one file
+# of over 300 MB. So each boot reads it once beside the host's own start, and the first session finds it in memory.
+# Nothing waits for this unit, and a failed read only means that the first session reads the file itself.
+agent_read() {
+cat > "$unit_dir/nexus-agent-read.service" <<'UNIT'
+[Unit]
+Description=Nexus: reads the agent's program before the first session
+
+[Service]
+Type=exec
+WorkingDirectory=/
+ExecStart=-/bin/cat %h/.local/bin/claude
+StandardOutput=null
+
+[Install]
+WantedBy=default.target
+UNIT
+ln -sf ../nexus-agent-read.service "$unit_dir/default.target.wants/nexus-agent-read.service"
+log "the agent's program is read on each boot"
 }
 
 stage_agents() {
@@ -138,6 +223,10 @@ def settings(data):
     env = data.setdefault("env", {})
     env["DISABLE_AUTOUPDATER"] = "1"
     env["PLAYWRIGHT_BROWSERS_PATH"] = os.path.expanduser("~/.nexus/browsers")
+    # A start that names no model, and a sub-agent that asks for `opus` or `sonnet`, gets these. Claude Code moves its
+    # defaults by itself with a new version; ours move when Nexus moves them. A model picked by its id is not changed.
+    env["ANTHROPIC_DEFAULT_OPUS_MODEL"] = "claude-opus-5-5"
+    env["ANTHROPIC_DEFAULT_SONNET_MODEL"] = "claude-sonnet-5-5"
 
 edit(sys.argv[1], state)
 edit(sys.argv[2], settings)
@@ -209,7 +298,78 @@ PLAYWRIGHT_BROWSERS_PATH="$browsers" npx --yes "playwright@$playwright" install 
 log "playwright $playwright: chromium in $browsers"
 }
 
+stage_build() {
+# 5b. The system packages a Rust project with a GUI builds with: CI's list in .github/workflows/crates.yml (a test
+# keeps this list a superset of it). Only the image can install them: the project's setup script runs as its own user
+# with no new privileges (nexus-workbench setup_user.rs), so it cannot use sudo, and the agent would spend its first
+# turns on apt. They come from Ubuntu's signed archive. iptables and iproute2 are the host's own: they keep that script
+# to its own local ports while an agent works beside it (setup_user/ports.rs).
+sudo -n apt-get update -qq
+sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+  build-essential clang cmake ninja-build pkg-config \
+  libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
+  libvulkan1 libasound2-dev libgtk-3-dev libayatana-appindicator3-dev \
+  iptables iproute2
+sudo -n apt-get clean
+log "build packages installed"
+}
+
+# The system journal outlives a reboot, capped, and each boot says how the one before it ended
+# (`journalctl -t nexus-boot`), so whoever debugs a machine that restarted can read why. Each boot of a cloud machine
+# has a new machine id, and `journalctl --list-boots` reads only the current one's: read past boots with
+# `journalctl -D /var/log/journal`. journald is not restarted here, so the builder's own log stays out of the image.
+system_logs() {
+sys="${SYSTEM_ROOT:-}"
+sudo -n mkdir -p "$sys/etc/systemd/journald.conf.d" "$sys/etc/systemd/system/multi-user.target.wants" \
+  "$sys/usr/local/libexec"
+sudo -n tee "$sys/etc/systemd/journald.conf.d/nexus.conf" >/dev/null <<'CONF'
+# Written by Nexus (nexus-cloud image). Kept across boots, never more than 500 MB, never the disk's last 2 GB.
+[Journal]
+Storage=persistent
+SystemMaxUse=500M
+SystemKeepFree=2G
+CONF
+sudo -n tee "$sys/usr/local/libexec/nexus-boot-cause" >/dev/null <<'CAUSE'
+#!/bin/sh
+# Written by Nexus (nexus-cloud image). At boot: how the previous boot ended, its OOM kills and full-disk errors.
+prev="$(journalctl -D /var/log/journal --list-boots -q --no-pager 2>/dev/null | awk '$1 == "-1" { print $2 }')"
+if [ -z "$prev" ]; then echo "no previous boot in the journal"; exit 0; fi
+case "$(journalctl -D /var/log/journal -b "$prev" -q --no-pager -o cat -n 400 2>/dev/null)" in
+  *"reboot.target"*) how="a clean reboot" ;;
+  *"poweroff.target"*) how="a clean power-off (a machine stop)" ;;
+  *"shutdown.target"*) how="a clean shutdown" ;;
+  *) how="no clean shutdown (a crash, a kernel panic or a hard reset)" ;;
+esac
+echo "the previous boot ($prev) ended with $how"
+journalctl -D /var/log/journal -b "$prev" -q --no-pager -o short-iso 2>/dev/null \
+  | grep -E -i 'out of memory: kill|invoked oom-killer|oom-kill:|systemd-oomd\[[0-9]+\]: killed' | tail -n 5 \
+  | sed 's/^/oom: /'
+full="$(journalctl -D /var/log/journal -b "$prev" -q --no-pager -o cat 2>/dev/null | grep -c 'No space left on device')"
+[ "$full" -eq 0 ] || echo "the disk was full: $full lines say 'No space left on device'"
+echo "disk now: $(df -P / | awk 'NR == 2 { print $5 " used, " $4 " KiB free" }')"
+CAUSE
+sudo -n chmod 755 "$sys/usr/local/libexec/nexus-boot-cause"
+sudo -n tee "$sys/etc/systemd/system/nexus-boot-cause.service" >/dev/null <<'UNIT'
+[Unit]
+Description=Nexus: say how the previous boot ended
+After=systemd-journal-flush.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/nexus-boot-cause
+SyslogIdentifier=nexus-boot
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+sudo -n ln -sf /etc/systemd/system/nexus-boot-cause.service \
+  "$sys/etc/systemd/system/multi-user.target.wants/nexus-boot-cause.service"
+log "journal kept across boots; nexus-boot-cause enabled"
+}
+
 stage_finish() {
+system_logs
+
 # 6. boat's pre-stop hook: stop the host cleanly before the disk is saved (the same as link.rs writes at connect).
 mkdir -p "$HOME/.boat"
 cat > "$HOME/.boat/pre-stop" <<'HOOK'
@@ -225,6 +385,35 @@ if [ -n "$bin" ] && [ -x "$bin" ]; then "$bin" stop >/dev/null 2>&1; fi
 exit 0
 HOOK
 chmod 700 "$HOME/.boat/pre-stop"
+
+# 6b. Cargo's user config: no incremental cache. Agents build many branches and worktrees, and each adds incremental
+# folders cargo never removes: one machine's target/debug/incremental reached 51 GB and filled the disk. Cargo's own
+# setting reaches every build here (an agent's, a terminal's, a script's) in a project under the home folder, and a
+# project's .cargo/config.toml or CARGO_INCREMENTAL=1 still overrides it. A base image's own [build] table is kept.
+#
+# 6c. And sccache, a compiler cache all the machine's Rust builds share: each worktree and branch otherwise compiles the
+# same dependencies again, 5 to 15 minutes a build. It caches no incremental build, hence the two together. From
+# Ubuntu's signed archive. Its cache is under ~/.nexus, which the snapshot keeps (it leaves out ~/.cache), capped at
+# 5 GB. A project opts out with its own build.rustc-wrapper = "" or RUSTC_WRAPPER="".
+sudo -n apt-get update -qq
+sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends sccache
+sudo -n apt-get clean
+mkdir -p "$HOME/.nexus/sccache" "$HOME/.config/sccache"
+cat > "$HOME/.config/sccache/config" <<SCCACHE
+# Written by the Nexus cloud image.
+[cache.disk]
+dir = "$HOME/.nexus/sccache"
+size = 5368709120
+SCCACHE
+mkdir -p "$HOME/.cargo"
+cargo_config="$HOME/.cargo/config.toml"
+if grep -qs '^\[build\]' "$cargo_config"; then
+  log "$cargo_config already has a [build] table: left as it is"
+else
+  printf '%s\n' '' '# Written by the Nexus cloud image. Incremental caches filled cloud disks; a project may turn it on.' \
+    '# sccache shares compiled crates across the machine'"'"'s builds; a project may set rustc-wrapper = "".' \
+    '[build]' 'incremental = false' 'rustc-wrapper = "sccache"' >> "$cargo_config"
+fi
 
 # 7. What the snapshot leaves out: caches and logs that only make the image larger and the first start slower.
 cat > "$HOME/.boatignore" <<'IGNORE'
@@ -252,6 +441,7 @@ case "$STAGE" in
   host) stage_host ;;
   agents) stage_agents ;;
   browser) stage_browser ;;
+  build) stage_build ;;
   finish) stage_finish ;;
   *) echo "image: unknown STAGE $STAGE" >&2; exit 1 ;;
 esac

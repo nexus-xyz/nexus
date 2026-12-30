@@ -1,7 +1,7 @@
-//! What a double click on a window's title bar does, as the person's system says. Nexus GPUI reads it here.
+//! What a double click on a window's title bar does, as the person's system says. The desktop app reads it here.
 //!
 //! - macOS: System Settings › Desktop & Dock ([`mac`]).
-//! - Linux: KDE Plasma's KWin setting, or GNOME's ([`linux`]). Nexus GPUI draws its own title bar and reads the
+//! - Linux: KDE Plasma's KWin setting, or GNOME's ([`linux`]). The desktop app draws its own title bar and reads the
 //!   setting here.
 //! - Windows has no such setting: the double click maximizes the window or restores it.
 //!
@@ -13,16 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-/// What a double click on a title bar does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DoubleClick {
-    /// Fill the screen, or back to the window's own size if it already does (maximize or restore on Linux).
-    Fill,
-    Minimize,
-    /// The window manager's menu for the window (Linux).
-    Menu,
-    Nothing,
-}
+pub use nexus_desktop_values::DoubleClick;
 
 /// macOS: System Settings' choice (Desktop & Dock). `AppleActionOnDoubleClick` is `Fill` (macOS 15 and later),
 /// `Maximize` (shown as Zoom), `Minimize` or `None`. Unset, it is the default, Fill, unless the setting from before
@@ -38,7 +29,7 @@ pub fn mac(action: Option<&str>, minimize: bool) -> DoubleClick {
 }
 
 /// KWin's command for the title bar's double click (System Settings › Window Management › Titlebar Actions), as
-/// `kwinrc` names it. KWin's default is Maximize. GPUI cannot shade, lower, close or pin a window from here, so those
+/// `kwinrc` names it. KWin's default is Maximize. The desktop app cannot shade, lower, close or pin a window from here, so those
 /// do nothing; a maximize in one direction fills the screen.
 pub fn kde_command(value: &str) -> DoubleClick {
     match value.trim() {
@@ -96,7 +87,11 @@ pub fn linux() -> DoubleClick {
 }
 
 /// How long `gsettings get` may take before the default is used.
+#[cfg(not(test))]
 const GSETTINGS_LIMIT: Duration = Duration::from_secs(2);
+/// The tests check the value, not the speed: a busy CI runner can take over 2 s to start `sh`.
+#[cfg(test)]
+const GSETTINGS_LIMIT: Duration = Duration::from_secs(30);
 
 /// [`linux`] with its environment and its `gsettings` command (the program and its first arguments) given.
 fn linux_with(env: &dyn Fn(&str) -> Option<OsString>, gsettings: &[&str]) -> DoubleClick {

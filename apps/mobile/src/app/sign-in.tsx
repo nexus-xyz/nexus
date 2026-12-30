@@ -3,7 +3,7 @@ import { Redirect } from "expo-router";
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Path } from "react-native-svg";
-import type { Provider } from "@/app-sign-in";
+import { type Provider, signInMethods } from "@/app-sign-in";
 import { useAuth } from "@/auth";
 import { DEVELOPMENT_GATEWAY } from "@/development";
 import { Icon } from "@/icon";
@@ -45,7 +45,7 @@ const LABELS: Record<Provider, string> = {
 };
 /** Nexus is by invitation: a new account needs an invitation code from an organization or from Nexus. */
 const INVITE_ONLY = "Nexus is by invitation. Sign in with the account your organization invited, or enter an invitation code when asked.";
-const METHODS: Provider[] = Platform.OS === "ios" ? ["apple", "google", "email"] : ["google", "email"];
+const METHODS = signInMethods(Platform.OS);
 
 export default function SignIn() {
   const { signIn, signInStatus, notice } = useAuth();

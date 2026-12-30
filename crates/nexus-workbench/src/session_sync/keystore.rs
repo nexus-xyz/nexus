@@ -14,7 +14,7 @@ use super::org_key::OrgKey;
 use super::trust::{Holder, Keys, Memory};
 
 mod provenance;
-pub(crate) use provenance::{Audience, Recipient};
+pub(crate) use provenance::{Audience, Recipient, outlives_revocations};
 mod trust_pin;
 
 const SCHEMA: &str = "
@@ -102,6 +102,16 @@ impl KeyStore {
         crate::private_fs::restrict_file(path).map_err(|_| FAILED.to_string())?;
         let db = Connection::open(path).map_err(|_| FAILED.to_string())?;
         KeyStore::with(db)
+    }
+
+    /// Another app's key store on this computer, opened only to read (`device_setup::DeviceSetup::carry_approver`):
+    /// nothing in it is created or changed.
+    pub(crate) fn open_read_only(path: &Path) -> crate::Result<KeyStore> {
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | rusqlite::OpenFlags::SQLITE_OPEN_URI;
+        let db = Connection::open_with_flags(path, flags).map_err(|_| FAILED.to_string())?;
+        Ok(KeyStore { db: Mutex::new(db) })
     }
 
     pub fn in_memory() -> crate::Result<KeyStore> {
@@ -192,6 +202,7 @@ impl KeyStore {
         let tx = check(db.transaction_with_behavior(TransactionBehavior::Immediate))?;
         check(tx.execute("delete from sync_key_recipients_v2 where sync_id = ?1", [sync_id]))?;
         check(tx.execute("delete from sync_write_origins_v2 where sync_id = ?1", [sync_id]))?;
+        check(tx.execute("delete from sync_write_revocations_v1 where sync_id = ?1", [sync_id]))?;
         check(tx.execute("delete from sync_keys where sync_id = ?1", [sync_id]))?;
         check(tx.commit())
     }

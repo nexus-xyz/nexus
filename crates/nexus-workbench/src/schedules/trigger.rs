@@ -99,7 +99,7 @@ pub(crate) async fn bind(inner: Weak<Inner>, port: u16) -> std::io::Result<Serve
         port,
         connections: AtomicUsize::new(0),
     });
-    let accept = tokio::spawn(accept(listener, shared)).abort_handle();
+    let accept = nexus_task::spawn(accept(listener, shared)).abort_handle();
     Ok(Server { port, accept })
 }
 
@@ -115,7 +115,7 @@ fn accept(listener: TcpListener, shared: Arc<Shared>) -> futures::future::BoxFut
                 shared.connections.fetch_sub(1, Ordering::SeqCst);
                 continue;
             }
-            tokio::spawn(serve(stream, shared.clone()));
+            nexus_task::spawn(serve(stream, shared.clone()));
         }
     })
 }
@@ -266,7 +266,7 @@ impl Workbench {
         let wanted = self
             .store()
             .schedules(&scope)
-            .is_ok_and(|schedules| schedules.iter().any(|schedule| schedule.webhook));
+            .is_ok_and(|schedules| schedules.iter().any(|(_, schedule)| schedule.webhook));
         if wanted && let Err(error) = self.serve_triggers_now().await {
             eprintln!("nexus-workbench: {error}");
         }
@@ -279,7 +279,7 @@ impl Workbench {
             .schedule(id)
             .ok()
             .flatten()
-            .is_some_and(|(scope, schedule)| self.in_scope(&scope) && schedule.webhook);
+            .is_some_and(|(scope, schedule)| self.in_org(&scope) && schedule.webhook);
         let saved = store.schedule_token_hash(id).ok().flatten();
         on && saved.is_some_and(|saved| same_token(&crate::orchestra::grant::hash_token(token), &saved))
     }
@@ -295,8 +295,8 @@ impl Workbench {
         if !self.webhook_token_matches(id, token) {
             return Err(Refusal::Unauthorized);
         }
-        let schedule = match self.claim_run(id, true) {
-            Ok(schedule) => schedule,
+        let (schedule, account) = match self.claim_run(id, true) {
+            Ok(claimed) => claimed,
             Err(Refusal::DailyLimit(message)) => {
                 self.remember_refusal(id, &message);
                 return Err(Refusal::DailyLimit(message));
@@ -304,7 +304,7 @@ impl Workbench {
             Err(refusal) => return Err(refusal),
         };
         let request = uuid::Uuid::new_v4().to_string();
-        self.start_run(schedule, Trigger::Webhook, request, payload)
+        self.start_run(schedule, &account, Trigger::Webhook, request, payload)
             .await
             .map_err(Refusal::Failed)
     }

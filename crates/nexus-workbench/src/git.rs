@@ -3,7 +3,8 @@
 use crate::checkpoint_scope;
 use crate::gitlab;
 use crate::process;
-use crate::source_host::Host;
+use crate::source_host::{Host, HostOfRepo};
+pub use nexus_session_types::source_host::PullRequestInfo;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -12,8 +13,9 @@ use std::time::{Duration, Instant};
 
 pub mod editor;
 mod force_remove;
+mod start_again;
 
-pub(crate) use force_remove::force_drop_worktree;
+pub(crate) use force_remove::{force_drop_worktree, own_linked_worktree};
 
 /// The checked-out branch of the repository at `path` (a worktree too), or None for a detached HEAD or no repository.
 pub fn branch(path: &Path) -> Option<String> {
@@ -68,7 +70,7 @@ pub fn in_repo(dir: &Path) -> bool {
 }
 
 /// The index of the repository `dir` is in, a folder deeper in it too.
-fn index_of(dir: &Path) -> Option<PathBuf> {
+pub(crate) fn index_of(dir: &Path) -> Option<PathBuf> {
     let path = PathBuf::from(git(dir, &["rev-parse", "--git-path", "index"]).ok()?);
     Some(if path.is_absolute() { path } else { dir.join(path) })
 }
@@ -107,13 +109,39 @@ pub fn remotes(path: &Path) -> Vec<String> {
     config_text(path).map(|config| remotes_in(&config)).unwrap_or_default()
 }
 
+/// The name and URL of each remote of the repository that `dir` is in, `origin` first. Unlike [`remotes`] this asks git,
+/// so it takes a folder deeper in the repository too, and follows the config's includes.
+pub fn named_remotes(dir: &Path) -> Vec<(String, String)> {
+    let listed = git(dir, &["config", "--get-regexp", r"^remote\..*\.url$"]).unwrap_or_default();
+    let mut found: Vec<(String, String)> = Vec::new();
+    for line in listed.lines() {
+        let Some((key, url)) = line.split_once(' ') else {
+            continue;
+        };
+        let name = key.strip_prefix("remote.").and_then(|key| key.strip_suffix(".url"));
+        if let Some(name) = name.filter(|name| found.iter().all(|(other, _)| other != name)) {
+            found.push((name.to_owned(), without_credentials(url)));
+        }
+    }
+    found.sort_by_key(|(name, _)| name != "origin");
+    found.truncate(MAX_REMOTES);
+    found
+}
+
+/// Git's own folder of the repository or worktree at `path`, then the one that all its worktrees share: the same one in
+/// a repository's main folder.
+pub(crate) fn git_dirs(path: &Path) -> Option<(PathBuf, PathBuf)> {
+    let own = git_dir(path)?;
+    // A worktree's own folder holds `commondir`, the way to the repository's folder, where `config` is.
+    let common = std::fs::read_to_string(own.join("commondir"))
+        .map(|text| own.join(text.trim()))
+        .unwrap_or_else(|_| own.clone());
+    Some((own, common))
+}
+
 /// The text of the `config` file of the repository at `path` (a worktree too), read without running git.
 pub(crate) fn config_text(path: &Path) -> Option<String> {
-    let dir = git_dir(path)?;
-    // A worktree's own folder holds `commondir`, the way to the repository's folder, where `config` is.
-    let common = std::fs::read_to_string(dir.join("commondir"))
-        .map(|text| dir.join(text.trim()))
-        .unwrap_or(dir);
+    let (_, common) = git_dirs(path)?;
     std::fs::read_to_string(common.join("config")).ok()
 }
 
@@ -176,7 +204,7 @@ fn remotes_in(config: &str) -> Vec<String> {
 }
 
 /// `url` without the user and password of a `scheme://user:password@host/…` URL. `git@host:path` has no secret and stays.
-fn without_credentials(url: &str) -> String {
+pub(crate) fn without_credentials(url: &str) -> String {
     let Some((scheme, rest)) = url.split_once("://") else {
         return url.to_string();
     };
@@ -208,7 +236,7 @@ pub(crate) fn git_with(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Resul
 /// that holds a single space, and trimming it leaves the last hunk one line short of its header's counts.
 /// `core.fsmonitor` is turned off: a repository's own `.git/config` could otherwise name a program that `status` or
 /// `diff` runs. Each output is kept to [`GIT_LISTING_CAP`].
-fn git_untrimmed(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String, String> {
+pub(crate) fn git_untrimmed(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String, String> {
     let mut command = process::command("git");
     command
         .arg("-C")
@@ -239,7 +267,12 @@ fn read_capped(pipe: impl std::io::Read, cap: usize) -> Vec<u8> {
     capture_capped(pipe, cap).0
 }
 
-fn capture_capped(mut pipe: impl std::io::Read, cap: usize) -> (Vec<u8>, bool) {
+fn capture_capped(pipe: impl std::io::Read, cap: usize) -> (Vec<u8>, bool) {
+    capture_noting(pipe, cap, || {})
+}
+
+/// [`capture_capped`], calling `noted` each time the pipe gives bytes.
+fn capture_noting(mut pipe: impl std::io::Read, cap: usize, mut noted: impl FnMut()) -> (Vec<u8>, bool) {
     let mut kept = Vec::new();
     let mut chunk = [0u8; 64 * 1024];
     let mut complete = true;
@@ -247,6 +280,7 @@ fn capture_capped(mut pipe: impl std::io::Read, cap: usize) -> (Vec<u8>, bool) {
         match pipe.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => {
+                noted();
                 let room = cap.saturating_sub(kept.len());
                 complete &= n <= room;
                 kept.extend_from_slice(&chunk[..n.min(room)]);
@@ -300,7 +334,7 @@ pub fn default_base(repo: &Path) -> Option<String> {
 
 /// Whether `base` is a full commit id rather than a branch: a pull request can't target it, so it is not recorded as
 /// the branch's `gh-merge-base`.
-fn is_commit_id(base: &str) -> bool {
+pub(crate) fn is_commit_id(base: &str) -> bool {
     base.len() >= 40 && base.chars().all(|c| c.is_ascii_hexdigit())
 }
 
@@ -417,18 +451,66 @@ pub fn discard_worktree(repo: &Path, dir: &Path, branch: &str) {
     });
 }
 
-/// How long a new worktree waits for its base's fetch. Past it the worktree is not made: a remote that hangs would
-/// otherwise hold the new session (a linked one with it) for good.
-pub const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long a new worktree's fetch may print nothing. Past it the worktree is not made: a remote that hangs would
+/// otherwise hold the new session (a linked one with it) for good. A fetch that still receives runs as long as it needs.
+pub const FETCH_SILENCE: Duration = Duration::from_secs(120);
 
-/// Creates `branch` from `base` in a new worktree at `dir`. A remote base is fetched first, within [`FETCH_TIMEOUT`];
-/// offline, the copy already here is used. The base is recorded as `branch.<branch>.gh-merge-base`, as T3 Code does,
+/// Creates `branch` from `base` in a new worktree at `dir`. A remote base is fetched first, until it is silent for
+/// [`FETCH_SILENCE`]; offline, the copy already here is used. The base is recorded as `branch.<branch>.gh-merge-base`, as T3 Code does,
 /// so `gh` compares against it.
 pub fn add_worktree(repo: &Path, dir: &Path, branch: &str, base: &str) -> Result<(), String> {
-    add_worktree_within(repo, dir, branch, base, FETCH_TIMEOUT)
+    add_worktree_within(repo, dir, branch, base, FETCH_SILENCE)
 }
 
-fn add_worktree_within(repo: &Path, dir: &Path, branch: &str, base: &str, deadline: Duration) -> Result<(), String> {
+/// [`add_worktree`] for the new session `session`, in a free folder under `parent`. Returns the folder and the branch: an
+/// earlier start of the session that stopped halfway can still have `branch`, and so can another session when nobody
+/// has `chosen` the name ([`start_again`]).
+pub fn add_session_worktree(
+    repo: &Path,
+    parent: &Path,
+    branch: &str,
+    chosen: bool,
+    base: &str,
+    session: &str,
+) -> Result<(PathBuf, String), String> {
+    let merge_base = ready_base(repo, branch, base, FETCH_SILENCE)?;
+    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    changing_worktrees(repo, || {
+        let branch = start_again::make_branch(repo, branch, chosen, base, session)?;
+        let name = branch.replace('/', "-");
+        let dir = (1..)
+            .map(|n| parent.join(if n == 1 { name.clone() } else { format!("{name}-{n}") }))
+            .find(|path| !path.exists())
+            .unwrap_or_else(|| parent.join(&name));
+        worktree_add(repo, &["worktree", "add", "--", &dir.to_string_lossy(), &branch])?;
+        record_merge_base(repo, &branch, merge_base);
+        Ok((dir, branch))
+    })
+}
+
+fn add_worktree_within(repo: &Path, dir: &Path, branch: &str, base: &str, silence: Duration) -> Result<(), String> {
+    let merge_base = ready_base(repo, branch, base, silence)?;
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    changing_worktrees(repo, || {
+        worktree_add(
+            repo,
+            &["worktree", "add", "-b", branch, "--", &dir.to_string_lossy(), base],
+        )?;
+        record_merge_base(repo, branch, merge_base);
+        Ok(())
+    })
+}
+
+fn record_merge_base(repo: &Path, branch: &str, merge_base: &str) {
+    if !is_commit_id(merge_base) {
+        let _ = git(repo, &["config", &format!("branch.{branch}.gh-merge-base"), merge_base]);
+    }
+}
+
+/// Checks the names, and fetches a remote `base`. Returns the base's name on its remote.
+fn ready_base<'a>(repo: &Path, branch: &str, base: &'a str, silence: Duration) -> Result<&'a str, String> {
     check_ref_arg("branch name", branch)?;
     git(repo, &["check-ref-format", "--branch", branch])
         .map_err(|_| format!("{branch} is not a valid branch name."))?;
@@ -438,65 +520,30 @@ fn add_worktree_within(repo: &Path, dir: &Path, branch: &str, base: &str, deadli
         Some((remote, name)) if remotes.lines().any(|line| line == remote) => {
             check_ref_arg("remote", remote)?;
             check_ref_arg("branch name", name)?;
-            fetch_within(repo, remote, name, deadline)?;
+            fetch_base(repo, remote, name, silence)?;
             name
         }
         _ => base,
     };
     has_commits(repo, base)?;
-    if let Some(parent) = dir.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    changing_worktrees(repo, || {
-        worktree_add(
-            repo,
-            &["worktree", "add", "-b", branch, "--", &dir.to_string_lossy(), base],
-        )?;
-        if !is_commit_id(merge_base) {
-            let _ = git(repo, &["config", &format!("branch.{branch}.gh-merge-base"), merge_base]);
-        }
-        Ok(())
-    })
+    Ok(merge_base)
 }
 
-/// `git fetch <remote> <name>` in `repo`, given up after `deadline` with the fetch and all it started killed. A fetch
-/// that fails (offline, say) is no error: the copy already here is used. Its output is not read, so a process it
-/// left holding a pipe can't hold this up.
-fn fetch_within(repo: &Path, remote: &str, name: &str, deadline: Duration) -> Result<(), String> {
-    let mut command = process::command("git");
-    command
-        .arg("-C")
-        .arg(repo)
-        .args(["-c", "core.fsmonitor=false", "fetch", "--quiet", "--", remote, name])
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    // Its own process group, so a kill reaches the transport it started (ssh, upload-pack).
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let Ok(mut child) = command.spawn() else {
-        return Ok(());
-    };
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) | Err(_) => return Ok(()),
-            Ok(None) if started.elapsed() >= deadline => {
-                // The whole group: git and the transport it started.
-                process::kill(Some(child.id()));
-                let _ = child.wait();
-                return Err(format!(
-                    "Fetching {name} from {remote} took longer than {} seconds, so the worktree wasn't made. Check \
-                     the connection to {remote}, then try again.",
-                    deadline.as_secs()
-                ));
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-        }
+/// `git fetch <remote> <name>` in `repo`. A fetch that fails (offline, say) is no error: the copy already here is
+/// used. One that prints nothing for `silence` is.
+fn fetch_base(repo: &Path, remote: &str, name: &str, silence: Duration) -> Result<(), String> {
+    match fetch_until_silent(repo, &["--", remote, name], silence) {
+        Ok(None) => Err(format!(
+            "Fetching {name} from {remote} got no answer for {}, so the worktree wasn't made. Check the connection to \
+             {remote}, then try again.",
+            seconds(silence)
+        )),
+        Ok(Some(_)) | Err(_) => Ok(()),
     }
 }
+
+/// How long a review worktree waits for the rest of a shallow clone's history, which goes on arriving after it.
+const HISTORY_WAIT: Duration = Duration::from_secs(120);
 
 /// Checks out pull request `number` of `origin` in a new worktree at `dir`, on a new local `branch` (its head as it is
 /// now), with `base` (`main`, the branch it targets) fetched and recorded as the branch's `gh-merge-base`, so the diff
@@ -545,18 +592,17 @@ pub fn add_review_worktree(
         git(repo, &["rev-parse", "--verify", &format!("{commit}^{{commit}}")])
             .map_err(|_| format!("The reviewed commit {commit} is no longer in this repository."))?
     } else {
-        git_timed(
-            repo,
-            &["fetch", "--quiet", "--", "origin", &format!("+{source}:{tracking}")],
-            FETCH_TIMEOUT,
-        )
-        .map_err(|error| format!("Could not fetch {} {}: {error}", host.request(), host.reference(number)))?;
+        // `--no-prune`: with the person's `fetch.prune` on, git deletes a tracking ref that an earlier review fetched,
+        // as no branch of the remote matches it, and leaves nothing to check out.
+        let refspec = format!("+{source}:{tracking}");
+        git_fetch(repo, &["--no-prune", "--", "origin", &refspec], FETCH_SILENCE)
+            .map_err(|error| format!("Could not fetch {} {}: {error}", host.request(), host.reference(number)))?;
         let head = git(repo, &["rev-parse", &tracking])?;
         // Offline or a base that is gone: the copy of it already here, if any, is enough for the diff.
-        let _ = git_timed(repo, &["fetch", "--quiet", "--", "origin", base], FETCH_TIMEOUT);
+        let _ = git_fetch(repo, &["--", "origin", base], FETCH_SILENCE);
         head
     };
-    crate::clone::complete_history(repo, tool_path, FETCH_TIMEOUT)?;
+    crate::clone::complete_history(repo, tool_path, HISTORY_WAIT)?;
     if let Some(parent) = dir.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
@@ -582,24 +628,6 @@ pub fn has_branch(repo: &Path, name: &str) -> bool {
         &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{name}")],
     )
     .is_ok()
-}
-
-/// An open pull request of the repository, as the GitHub CLI lists it (or a GitLab merge request, as `glab` does).
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PullRequestInfo {
-    pub number: u64,
-    pub title: String,
-    pub url: String,
-    /// The author's GitHub (or GitLab) login.
-    pub author: String,
-    /// Its branch.
-    pub head: String,
-    /// The branch it targets.
-    pub base: String,
-    /// Where it lives; absent: GitHub.
-    #[serde(default, skip_serializing_if = "Host::is_github")]
-    pub host: Host,
 }
 
 /// How long a GitHub (or GitLab) CLI call may take before it is given up on (and killed with what it started).
@@ -959,7 +987,7 @@ pub fn remove_worktree_beyond(repo: &Path, dir: &Path, pushed: Option<&str>) -> 
 /// The person's confirmed delete uses [`force_drop_worktree`] instead.
 pub fn drop_worktree(repo: &Path, dir: &Path) -> Result<(), String> {
     if !dir.exists() {
-        return changing_worktrees(repo, || git(repo, &["worktree", "prune"])).map(drop);
+        return changing_worktrees(repo, || force_remove::forget(repo, dir));
     }
     let path = dir.to_string_lossy();
     let mut args = vec!["worktree", "remove", path.as_ref()];
@@ -989,19 +1017,51 @@ pub(crate) const WORKTREE_UNPUSHED: &str = "This worktree has commits that aren'
 /// [`would_lose_work`], with the commits `pushed` reaches counted as pushed too: a merged pull request's head, which
 /// GitHub keeps after a squash merge deleted its branch.
 pub fn would_lose_work_beyond(dir: &Path, pushed: Option<&str>) -> Result<(), String> {
-    // Every submodule looked into, whatever `.gitmodules` or the config says: `--force` would delete what they hide.
-    if !git(dir, &["status", "--porcelain", "--ignore-submodules=none"])?.is_empty() {
+    let lost = lost_work(dir, pushed)?;
+    if lost.uncommitted > 0 {
         return Err(WORKTREE_UNCOMMITTED.into());
+    }
+    if lost.unpushed > 0 {
+        return Err(WORKTREE_UNPUSHED.into());
+    }
+    Ok(())
+}
+
+/// What removing a worktree would lose, counted: the rule [`would_lose_work`] applies, for a page that says how much.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LostWork {
+    /// Files with uncommitted changes, untracked ones too, in it or in its submodules.
+    pub uncommitted: usize,
+    /// Commits on no remote, in it or in its submodules.
+    pub unpushed: usize,
+}
+
+/// [`would_lose_work_beyond`]'s check, counted. Unpushed commits are not counted while uncommitted files are found.
+pub fn lost_work(dir: &Path, pushed: Option<&str>) -> Result<LostWork, String> {
+    let lines = |text: String| text.lines().filter(|line| !line.trim().is_empty()).count();
+    // Every submodule looked into, whatever `.gitmodules` or the config says: `--force` would delete what they hide.
+    let uncommitted = lines(git(dir, &["status", "--porcelain", "--ignore-submodules=none"])?);
+    if uncommitted > 0 {
+        return Ok(LostWork {
+            uncommitted,
+            unpushed: 0,
+        });
     }
     let unpushed = "git log --oneline HEAD --not --remotes";
     let mut log = vec!["log", "--oneline", "HEAD", "--not", "--remotes"];
     log.extend(pushed);
-    if !git(dir, &log)?.is_empty()
-        || !git(dir, &["submodule", "foreach", "--quiet", "--recursive", unpushed])?.is_empty()
-    {
-        return Err(WORKTREE_UNPUSHED.into());
-    }
-    Ok(())
+    let unpushed =
+        lines(git(dir, &log)?) + lines(git(dir, &["submodule", "foreach", "--quiet", "--recursive", unpushed])?);
+    Ok(LostWork { uncommitted, unpushed })
+}
+
+/// Whether the worktree's HEAD is in its remote's default branch (`origin/HEAD`): its work merged.
+pub fn head_merged(dir: &Path) -> bool {
+    git(
+        dir,
+        &["merge-base", "--is-ancestor", "HEAD", "refs/remotes/origin/HEAD"],
+    )
+    .is_ok()
 }
 
 /// Deletes the local branch `branch` unless one of its commits is on no remote and no other local branch; false when
@@ -1157,7 +1217,7 @@ fn git_until(
 }
 
 /// git in `dir` with `env` and `input`, killed with what it started at `deadline`: a snapshot's step.
-fn run_until(
+pub(crate) fn run_until(
     dir: &Path,
     args: &[&str],
     env: &[(&str, &str)],
@@ -1182,49 +1242,134 @@ fn run_until(
         .ok_or_else(checkpoint_scope::too_slow)
 }
 
-/// What putting `dir`'s files back as they are in the checkpoint `target` would change: each path (relative to `dir`)
-/// and whether `target` has it (false: the file goes).
-pub fn revert_plan(dir: &Path, target: &str) -> Result<Vec<(String, bool)>, String> {
-    let now = snapshot(dir)?;
+/// One file that going back to a checkpoint changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RevertStep {
+    /// Relative to the folder.
+    pub path: String,
+    /// The checkpoint has it. False: the file goes.
+    pub kept: bool,
+    /// In the checkpoint it is a repository inside the folder: one entry, whose files git does not have.
+    pub repository: bool,
+    /// What is there now, as [`entries`] says it.
+    pub now: String,
+}
+
+impl RevertStep {
+    /// The snapshot of now does not have it: it is gone, or git ignores it, or it is too big.
+    pub fn is_missing(&self) -> bool {
+        self.now.starts_with("000000")
+    }
+
+    /// Not a link, and not a repository inside the folder.
+    pub fn is_plain_file(&self) -> bool {
+        self.now.starts_with("100")
+    }
+}
+
+/// What putting `dir`'s files back as they are in the checkpoint `target` would change. `now`: their [`snapshot`].
+pub(crate) fn revert_steps(dir: &Path, now: &str, target: &str) -> Result<Vec<RevertStep>, String> {
     let listed = git(
         dir,
         &[
             "diff",
-            "--name-status",
+            "--raw",
+            "--no-abbrev",
             "--no-renames",
             "--relative",
             "-z",
-            &now,
+            now,
             target,
             "--",
         ],
     )?;
     // What the target left out was never looked at: its absence there does not mean the turn made it.
-    let skipped = checkpoint_scope::skipped_in(&git(dir, &["log", "-1", "--format=%B", target])?);
+    let skipped = left_out(dir, target)?;
     let mut fields = listed.split('\0').filter(|field| !field.is_empty());
-    let mut plan = Vec::new();
-    while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
-        let restored = status != "D";
-        if restored || !checkpoint_scope::kept(path, &skipped) {
-            plan.push((path.to_string(), restored));
+    let mut steps = Vec::new();
+    // `:<mode now> <mode there> <blob now> <blob there> <status>`, then the path.
+    while let (Some(change), Some(path)) = (fields.next(), fields.next()) {
+        let kept = !change.ends_with('D');
+        let change: Vec<&str> = change.trim_start_matches(':').split(' ').collect();
+        if kept || !checkpoint_scope::kept(path, &skipped) {
+            steps.push(RevertStep {
+                path: path.to_string(),
+                kept,
+                repository: change.get(1) == Some(&"160000"),
+                now: change.iter().step_by(2).take(2).copied().collect::<Vec<_>>().join(" "),
+            });
         }
     }
-    Ok(plan)
+    Ok(steps)
+}
+
+/// What the checkpoint `target` did not look at.
+pub(crate) fn left_out(dir: &Path, target: &str) -> Result<Vec<String>, String> {
+    Ok(checkpoint_scope::skipped_in(&git(
+        dir,
+        &["log", "-1", "--format=%B", target],
+    )?))
+}
+
+/// What the checkpoint `target` has at `paths`: each one's mode and object. A path it lacks is not in the answer, nor is
+/// a folder.
+pub(crate) fn entries(dir: &Path, target: &str, paths: &[&str]) -> Result<HashMap<String, String>, String> {
+    let mut found = HashMap::new();
+    for chunk in paths.chunks(500) {
+        let mut args = vec!["--literal-pathspecs", "ls-tree", "-z", target, "--"];
+        args.extend(chunk);
+        let listed = git(dir, &args)?;
+        // `<mode> <type> <object>`, a tab, then the path.
+        for (entry, path) in listed.split('\0').filter_map(|line| line.split_once('\t')) {
+            let entry: Vec<&str> = entry.split(' ').step_by(2).collect();
+            if entry.first() != Some(&"040000") {
+                found.insert(path.to_string(), entry.join(" "));
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Writes `paths` from `target` into `dir`, and leaves the index alone.
+pub(crate) fn restore_from<'a>(dir: &Path, target: &str, paths: impl Iterator<Item = &'a str>) -> Result<(), String> {
+    let source = format!("--source={target}");
+    let paths: Vec<&str> = paths.collect();
+    for chunk in paths.chunks(500) {
+        // A person's git can be set to go into submodules. What is in one is not this folder's to change.
+        let mut args = vec![
+            "--literal-pathspecs",
+            "restore",
+            source.as_str(),
+            "--worktree",
+            "--no-recurse-submodules",
+            "--",
+        ];
+        args.extend(chunk);
+        git(dir, &args)?;
+    }
+    Ok(())
 }
 
 /// Puts `dir`'s files (tracked and untracked, not ignored) back as they are in the checkpoint `target`: files it has
 /// are written from it, files it lacks are deleted. The index, HEAD and branches are left alone, so what the agent
 /// committed since stays committed and shows as a change. Returns how many files changed.
 pub fn revert_files(dir: &Path, target: &str) -> Result<usize, String> {
-    let plan = revert_plan(dir, target)?;
-    let (keep, gone): (Vec<_>, Vec<_>) = plan.iter().partition(|(_, kept)| *kept);
+    let steps = revert_steps(dir, &snapshot(dir)?, target)?;
+    take_steps(dir, target, &steps)?;
+    Ok(steps.len())
+}
+
+/// [`revert_files`], for these `steps` only.
+pub(crate) fn take_steps(dir: &Path, target: &str, steps: &[RevertStep]) -> Result<(), String> {
+    let (keep, gone): (Vec<_>, Vec<_>) = steps.iter().partition(|step| step.kept);
     // Deletes first, so a file the target has where a folder now is can be written. A failure leaves the folder part
     // way, but a retry plans again from the disk and finishes it.
-    for (path, _) in &gone {
+    for step in gone {
+        let path = &step.path;
         let path_on_disk = dir.join(path);
         // A repository the agent cloned in is one entry (a gitlink), a folder on disk.
         let removed = match std::fs::symlink_metadata(&path_on_disk) {
-            Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&path_on_disk),
+            Ok(meta) if meta.is_dir() && !step.is_plain_file() => std::fs::remove_dir_all(&path_on_disk),
             _ => std::fs::remove_file(&path_on_disk),
         };
         match removed {
@@ -1233,18 +1378,12 @@ pub fn revert_files(dir: &Path, target: &str) -> Result<usize, String> {
             Err(error) => return Err(format!("{path}: {error}")),
         }
     }
-    let source = format!("--source={target}");
-    for chunk in keep.chunks(500) {
-        let mut args = vec!["--literal-pathspecs", "restore", source.as_str(), "--worktree", "--"];
-        args.extend(chunk.iter().map(|(path, _)| path.as_str()));
-        git(dir, &args)?;
-    }
-    Ok(plan.len())
+    restore_from(dir, target, keep.iter().map(|step| step.path.as_str()))
 }
 
 /// Copies the index at `from` to `to`, keeping its modified time: git trusts an entry's stat only when the file is
 /// older than the index, so a fresh time would hide an edit made in the same tick as the last `add`.
-fn seed_index(from: &Path, to: &Path) -> bool {
+pub(crate) fn seed_index(from: &Path, to: &Path) -> bool {
     let copied = (|| -> std::io::Result<()> {
         let modified = std::fs::metadata(from)?.modified()?;
         std::fs::copy(from, to)?;
@@ -1297,7 +1436,7 @@ pub fn drop_refs(dir: &Path, prefix: &str) -> Result<(), String> {
 
 /// Makes git write a blank context line as a single space, whatever the person's `diff.suppressBlankEmpty` says: the
 /// Changes parser skips an empty line, which would count every line after it one short.
-const KEEP_BLANK_CONTEXT: &str = "diff.suppressBlankEmpty=false";
+pub(crate) const KEEP_BLANK_CONTEXT: &str = "diff.suppressBlankEmpty=false";
 
 /// The unified diff from `from` to `to` (commits or refs), renames found, as git wrote it; cut by [`cut_patch`] at
 /// `max` bytes (the bool says so).
@@ -1347,7 +1486,7 @@ pub fn cut_at(text: &mut String, max: usize) -> bool {
 /// header is not a line a parser can read, and a `--- ` header without its `+++ ` line is not either, so that goes
 /// too (a removed line that reads `--- ` goes with it: one more line of a hunk already cut). A first line longer than
 /// `max` is cut on a character instead.
-fn cut_patch(text: &mut String, max: usize) -> bool {
+pub(crate) fn cut_patch(text: &mut String, max: usize) -> bool {
     if !cut_at(text, max) {
         return false;
     }
@@ -1419,7 +1558,7 @@ pub fn subjects(dir: &Path, range: &str, limit: usize) -> Vec<String> {
 }
 
 /// Where GitHub looks for a repository's pull request template, in its order.
-const PR_TEMPLATES: &[&str] = &[
+pub const PR_TEMPLATES: &[&str] = &[
     ".github/pull_request_template.md",
     ".github/PULL_REQUEST_TEMPLATE.md",
     "pull_request_template.md",
@@ -1446,10 +1585,19 @@ pub const NO_IDENTITY: &str = "Git needs your name and email before it can commi
 /// `marked`: the commit names Nexus as a co-author, as a session's own commits do ([`crate::Host::marks_commits`]).
 /// With no name or email for git, it stages nothing and fails with [`NO_IDENTITY`].
 pub fn commit_all(dir: &Path, message: &str, marked: bool) -> Result<bool, String> {
+    with_trailer(marked, |env| commit_all_with(dir, message, env))
+}
+
+/// [`commit_all`], for only `files` ([`crate::commit_files`]).
+pub fn commit_some(dir: &Path, message: &str, files: &[String], marked: bool) -> Result<(), String> {
+    with_trailer(marked, |env| crate::commit_files::commit(dir, message, files, env)).map_err(plain_identity)
+}
+
+fn with_trailer<T>(marked: bool, commit: impl FnOnce(&[(&str, &str)]) -> T) -> T {
     use nexus_client::commit_trailer::{Surface, VARIABLE, parameters};
     let trailer = marked.then(|| parameters(std::env::var(VARIABLE).ok().as_deref(), Surface::Desktop));
     let env: Vec<(&str, &str)> = trailer.iter().map(|trailer| (VARIABLE, trailer.as_str())).collect();
-    commit_all_with(dir, message, &env)
+    commit(&env)
 }
 
 fn commit_all_with(dir: &Path, message: &str, env: &[(&str, &str)]) -> Result<bool, String> {
@@ -1460,22 +1608,40 @@ fn commit_all_with(dir: &Path, message: &str, env: &[(&str, &str)]) -> Result<bo
         return Err(NO_IDENTITY.to_string());
     }
     git(dir, &["add", "--all"])?;
-    git_with(dir, &["commit", "--quiet", "-m", message], env).map_err(|error| {
-        if is_identity_error(&error) {
-            NO_IDENTITY.to_string()
-        } else {
-            error
-        }
-    })?;
+    git_with(dir, &["commit", "--quiet", "-m", message], env).map_err(plain_identity)?;
     Ok(true)
+}
+
+fn plain_identity(error: String) -> String {
+    match is_identity_error(&error) {
+        true => NO_IDENTITY.to_string(),
+        false => error,
+    }
 }
 
 /// Whether git in `dir` knows who commits. `git var` fails exactly as `git commit` would: no name or email set, and
 /// none git can work out (or `user.useConfigOnly`). Read in `dir`, so a repository's own identity counts.
-fn knows_identity(dir: &Path, env: &[(&str, &str)]) -> bool {
+pub(crate) fn knows_identity(dir: &Path, env: &[(&str, &str)]) -> bool {
     ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"]
         .iter()
         .all(|var| git_with(dir, &["var", var], env).is_ok())
+}
+
+/// The name and email a commit in `dir` has: the repository's own, else the computer's. None: git refuses to commit.
+pub(crate) fn identity_with(dir: &Path, env: &[(&str, &str)]) -> Option<(String, String)> {
+    // `Ada Lovelace <ada@example.com> 1700000000 +0000`
+    let line = git_with(dir, &["var", "GIT_AUTHOR_IDENT"], env).ok()?;
+    let (name, rest) = line.rsplit_once('<')?;
+    let (email, _) = rest.split_once('>')?;
+    Some((name.trim().to_owned(), email.to_owned()))
+}
+
+/// Makes a repository of the folder `dir`, with the first branch that the person's git gives one.
+pub fn init(dir: &Path) -> Result<(), String> {
+    if in_repo(dir) {
+        return Err("The folder is in a git repository already.".into());
+    }
+    git(dir, &["init", "--quiet"]).map(drop)
 }
 
 /// git's own words for a missing identity (English), should a commit refuse after [`knows_identity`] passed.
@@ -1496,7 +1662,7 @@ pub fn set_identity(name: &str, email: &str) -> Result<(), String> {
     set_identity_with(name, email, &[])
 }
 
-fn set_identity_with(name: &str, email: &str, env: &[(&str, &str)]) -> Result<(), String> {
+pub(crate) fn set_identity_with(name: &str, email: &str, env: &[(&str, &str)]) -> Result<(), String> {
     let (name, email) = (name.trim(), email.trim());
     if name.is_empty() || name.contains(['\n', '\r']) {
         return Err("Enter your name.".into());
@@ -1611,12 +1777,20 @@ pub fn local_branches(dir: &Path) -> Result<Vec<String>, String> {
 }
 
 /// The most branches [`worktree_bases`] lists.
-const MAX_BASES: usize = 300;
+pub(crate) const MAX_BASES: usize = 300;
 
 /// What a new worktree can start from, for the New session form's picker (as T3 Code's base branch picker): the
 /// default base first ([`default_base`], `origin/main`), then the checked-out branch, then the local branches and the
 /// remote ones, each most recent first. No `<remote>/HEAD`, and no name twice.
 pub fn worktree_bases(repo: &Path) -> Result<Vec<String>, String> {
+    // A repository with no commit has nothing to start a worktree from, though git names its unborn branch: an
+    // empty list tells the form to offer the project folder.
+    let born = git(repo, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).is_ok();
+    if !born
+        && git(repo, &["for-each-ref", "--count=1", "refs/heads", "refs/remotes"]).is_ok_and(|refs| refs.is_empty())
+    {
+        return Ok(Vec::new());
+    }
     let refs = git(
         repo,
         &[
@@ -1651,18 +1825,58 @@ pub fn switch(dir: &Path, name: &str) -> Result<(), String> {
     git(dir, &["switch", "--quiet", "--", name]).map(|_| ())
 }
 
-/// How long a push may take. A big first push over a slow link takes minutes; a remote that never answers is given
-/// up on here, rather than holding the commit button for good. A `pre-push` hook runs inside the push, so its time
-/// counts too.
-pub const PUSH_LIMIT: Duration = Duration::from_secs(5 * 60);
+/// How long a push may print nothing. git reports its progress about once a second while it sends, and a `pre-push`
+/// hook (tests, a build) prints as it runs, so a push that works never goes quiet this long however long it takes. A
+/// remote that never answers is given up on here, rather than holding the commit button for good.
+pub const PUSH_SILENCE: Duration = Duration::from_secs(5 * 60);
 
-/// Pushes `branch` to `origin` and tracks it there, within [`PUSH_LIMIT`].
+/// Pushes `branch` to `origin` and tracks it there, until it is silent for [`PUSH_SILENCE`].
 pub fn push(dir: &Path, branch: &str) -> Result<(), String> {
-    push_within(dir, branch, PUSH_LIMIT)
+    push_within(dir, branch, PUSH_SILENCE)
 }
 
-fn push_within(dir: &Path, branch: &str, limit: Duration) -> Result<(), String> {
-    git_timed(dir, &["push", "--quiet", "--set-upstream", "origin", branch], limit).map(|_| ())
+fn push_within(dir: &Path, branch: &str, silence: Duration) -> Result<(), String> {
+    let mut command = git_command(dir);
+    // Progress, also with no terminal: each report shows the push is alive.
+    command.args(["push", "--progress", "--set-upstream", "origin", branch]);
+    let out = run_within(command, None, silence, true, false, OUTPUT_CAP, &|| {})
+        .map_err(|error| format!("Could not run git: {error}"))?
+        .ok_or_else(|| {
+            format!(
+                "The push printed nothing for {}: the remote didn't answer, or a git hook such as pre-push hung.",
+                seconds(silence)
+            )
+        })?;
+    if out.success {
+        Ok(())
+    } else {
+        Err(without_progress(&out.stderr))
+    }
+}
+
+/// git's error output without its progress reports (`Writing objects:  50% (1/2)`), which a failure does not need.
+fn without_progress(stderr: &str) -> String {
+    const PROGRESS: [&str; 8] = [
+        "Enumerating objects:",
+        "Counting objects:",
+        "Delta compression",
+        "Compressing objects:",
+        "Writing objects:",
+        "Receiving objects:",
+        "Resolving deltas:",
+        "Total ",
+    ];
+    // A fetch relays the remote's own progress behind this.
+    let progress = |line: &str| {
+        let line = line.strip_prefix("remote: ").unwrap_or(line);
+        PROGRESS.iter().any(|start| line.starts_with(start))
+    };
+    stderr
+        .split(['\n', '\r'])
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty() && !progress(line))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Where the checked-out branch stands against another branch: the commits each has that the other lacks.
@@ -1754,41 +1968,47 @@ pub(crate) fn seconds(limit: Duration) -> String {
 /// stall it). Past `limit` it is killed with everything it started (its own process group: git's ssh, gh's git), and
 /// the answer is None. For the network, where a remote that hangs would hold the caller forever.
 pub(crate) fn output_within(command: std::process::Command, limit: Duration) -> std::io::Result<Option<Ran>> {
-    run_within(command, None, limit, false, OUTPUT_CAP)
+    run_within(command, None, limit, false, false, OUTPUT_CAP, &|| {})
 }
 
 /// [`output_within`] for repository code: when it ends, what it left running in its process group is killed too, so a
 /// child it left behind (or one that waits for a secret to appear) does not outlive it.
 pub(crate) fn output_ending_all(command: std::process::Command, limit: Duration) -> std::io::Result<Option<Ran>> {
-    run_within(command, None, limit, true, OUTPUT_CAP)
+    run_within(command, None, limit, false, true, OUTPUT_CAP, &|| {})
 }
 
-/// [`output_ending_all`], with `input` written to the command's input when there is one.
-pub(crate) fn output_ending_all_with_input(
+/// [`output_ending_all`], but stopped only once it prints nothing for `silence`, with `input` written to its input when
+/// there is one. `stop` runs before the kill, for processes this one may not signal.
+pub(crate) fn output_ending_all_until_silent(
     command: std::process::Command,
     input: Option<Vec<u8>>,
-    limit: Duration,
+    silence: Duration,
+    stop: &dyn Fn(),
 ) -> std::io::Result<Option<Ran>> {
-    run_within(command, input, limit, true, OUTPUT_CAP)
+    run_within(command, input, silence, true, true, OUTPUT_CAP, stop)
 }
 
 /// [`output_within`], with `input` written to the command's input (on a thread of its own, so a command that writes
 /// before it reads cannot stall on a full pipe). It runs the checkpoint's git listings, so each output is kept to
 /// [`GIT_LISTING_CAP`].
-fn output_within_input(
+pub(crate) fn output_within_input(
     command: std::process::Command,
     input: Option<Vec<u8>>,
     limit: Duration,
 ) -> std::io::Result<Option<Ran>> {
-    run_within(command, input, limit, false, GIT_LISTING_CAP)
+    run_within(command, input, limit, false, false, GIT_LISTING_CAP, &|| {})
 }
 
+/// Runs `command` and kills it past `limit`: counted from its start, or with `from_last_output`, from the last bytes it
+/// printed on either output. `stop` runs first at the limit.
 fn run_within(
     mut command: std::process::Command,
     input: Option<Vec<u8>>,
     limit: Duration,
+    from_last_output: bool,
     end_leftovers: bool,
     cap: usize,
+    stop: &dyn Fn(),
 ) -> std::io::Result<Option<Ran>> {
     use std::io::{Read, Write};
     command
@@ -1804,17 +2024,34 @@ fn run_within(
             let _ = pipe.write_all(&input);
         });
     }
+    let started = Instant::now();
+    // Milliseconds from `started` to the last output.
+    let heard = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let read = |pipe: Option<Box<dyn Read + Send>>| {
         let (tx, rx) = std::sync::mpsc::channel();
+        let heard = heard.clone();
         std::thread::spawn(move || {
-            let bytes = pipe.map(|pipe| capture_capped(pipe, cap)).unwrap_or_default();
+            let note = || {
+                heard.store(
+                    started.elapsed().as_millis() as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                )
+            };
+            let bytes = pipe.map(|pipe| capture_noting(pipe, cap, note)).unwrap_or_default();
             let _ = tx.send(bytes);
         });
         rx
     };
     let stdout = read(child.stdout.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>));
     let stderr = read(child.stderr.take().map(|pipe| Box::new(pipe) as Box<dyn Read + Send>));
-    let deadline = Instant::now() + limit;
+    let deadline = || {
+        let from = if from_last_output {
+            Duration::from_millis(heard.load(std::sync::atomic::Ordering::Relaxed))
+        } else {
+            Duration::ZERO
+        };
+        started + from + limit
+    };
     let status = loop {
         if let Some(status) = child.try_wait()? {
             if end_leftovers {
@@ -1822,7 +2059,8 @@ fn run_within(
             }
             break status;
         }
-        if Instant::now() >= deadline {
+        if Instant::now() >= deadline() {
+            stop();
             // SIGTERM first, so git removes the lock it holds; SIGKILL if it has not ended shortly.
             process::terminate(Some(child.id()));
             let grace = Instant::now() + Duration::from_secs(2);
@@ -1855,34 +2093,40 @@ fn run_within(
     }))
 }
 
-/// git, killed with what it started after `limit`: for the network, where a remote that hangs would hold the caller
-/// forever.
-fn git_timed(dir: &Path, args: &[&str], limit: Duration) -> Result<String, String> {
+/// git in `dir` for the network: no prompt for a password, no optional locks, no fsmonitor.
+fn git_command(dir: &Path) -> std::process::Command {
     let mut command = process::command("git");
     command
         .arg("-C")
         .arg(dir)
         .args(["-c", "core.fsmonitor=false"])
-        .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0");
-    let out = output_within(command, limit)
+    command
+}
+
+/// `git fetch` with `args`, killed with the transport it started once it prints nothing for `silence`: None then. git
+/// reports its progress about once a second while it receives, so only a remote that hangs goes quiet this long.
+fn fetch_until_silent(dir: &Path, args: &[&str], silence: Duration) -> std::io::Result<Option<Ran>> {
+    let mut command = git_command(dir);
+    command.args(["fetch", "--progress"]).args(args);
+    run_within(command, None, silence, true, false, OUTPUT_CAP, &|| {})
+}
+
+/// [`fetch_until_silent`], with a silent or failed fetch as an error.
+fn git_fetch(dir: &Path, args: &[&str], silence: Duration) -> Result<(), String> {
+    let out = fetch_until_silent(dir, args, silence)
         .map_err(|error| format!("Could not run git: {error}"))?
-        .ok_or_else(|| {
-            format!(
-                "The remote didn't answer within {} (or a git hook, such as pre-push, ran too long).",
-                seconds(limit)
-            )
-        })?;
+        .ok_or_else(|| format!("The remote didn't answer for {}.", seconds(silence)))?;
     if out.success {
-        Ok(out.stdout.trim().to_string())
+        Ok(())
     } else {
-        Err(out.stderr.trim().to_string())
+        Err(without_progress(&out.stderr))
     }
 }
 
-/// How long a fetch may take.
-const FETCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long a background fetch may print nothing.
+const BACKGROUND_FETCH_SILENCE: Duration = Duration::from_secs(60);
 
 /// Fetches the branches HEAD is compared against: its upstream and, in a worktree, the branch it was made from. Only
 /// those branches, not the whole remote, and no tags: it runs in the background. It writes no `FETCH_HEAD` and starts
@@ -1913,8 +2157,6 @@ pub fn fetch(dir: &Path) -> Result<(), String> {
     let mut first_error = None;
     for (remote, name) in &wanted {
         let args = [
-            "fetch",
-            "--quiet",
             "--no-tags",
             "--no-write-fetch-head",
             "--no-auto-gc",
@@ -1922,7 +2164,7 @@ pub fn fetch(dir: &Path) -> Result<(), String> {
             remote.as_str(),
             name.as_str(),
         ];
-        if let Err(error) = git_timed(dir, &args, FETCH_LIMIT) {
+        if let Err(error) = git_fetch(dir, &args, BACKGROUND_FETCH_SILENCE) {
             first_error.get_or_insert(format!("Couldn't fetch {remote}/{name}: {error}"));
         }
     }
@@ -2181,6 +2423,15 @@ mod tests {
     }
 
     #[test]
+    fn a_repository_with_no_commit_lists_no_base() {
+        let root = std::env::temp_dir().join(format!("nexus-workbench-bases-empty-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&root).unwrap_or_else(|e| panic!("{e}"));
+        git(&root, &["init", "--quiet", "--initial-branch", "main"]).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(worktree_bases(&root), Ok(Vec::new()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_project_deeper_in_a_repository_or_on_a_detached_head_is_still_a_git_project() {
         let root = scratch_repo("project-branch");
         std::fs::write(root.join(".gitignore"), "build/\n").unwrap_or_else(|e| panic!("{e}"));
@@ -2266,11 +2517,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// A remote that never answers fails the new worktree at the deadline, with the fetch and its transport killed,
+    /// A remote that never answers fails the new worktree once it is silent too long, with the fetch and its transport killed,
     /// instead of holding the session for good. A remote that is only gone (offline) still uses the copy here.
     #[cfg(unix)]
     #[test]
-    fn a_fetch_that_hangs_fails_the_worktree_at_its_deadline() {
+    fn a_fetch_that_hangs_fails_the_worktree_once_it_is_silent() {
         let root = std::env::temp_dir().join(format!("nexus-workbench-fetch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let (remote, repo) = (root.join("remote"), root.join("repo"));
@@ -2295,6 +2546,25 @@ mod tests {
         }
         run(&repo, &["remote", "add", "origin", &remote.to_string_lossy()]);
         run(&repo, &["fetch", "--quiet", "origin"]);
+        // One that answers for longer than the silence limit, reporting as it goes, is not cut: 3 s against 1 s.
+        run(
+            &repo,
+            &[
+                "config",
+                "remote.origin.uploadpack",
+                "i=0; while [ $i -lt 30 ]; do echo receiving >&2; sleep 0.1; i=$((i+1)); done; git-upload-pack",
+            ],
+        );
+        let started = Instant::now();
+        add_worktree_within(
+            &repo,
+            &root.join("wt/slow"),
+            "nexus/slow",
+            "origin/main",
+            Duration::from_secs(1),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(started.elapsed() > Duration::from_secs(1), "{:?}", started.elapsed());
         // The transport git starts for this remote sleeps rather than answer.
         run(&repo, &["config", "remote.origin.uploadpack", "sleep 30;:"]);
         let started = Instant::now();
@@ -2307,7 +2577,7 @@ mod tests {
         )
         .err()
         .unwrap_or_default();
-        assert!(error.contains("took longer than 1 seconds"), "{error}");
+        assert!(error.contains("no answer for 1 seconds"), "{error}");
         assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
         assert!(!root.join("wt/hung").exists());
         // Offline: the fetch fails at once, and the copy of origin/main already here is used.
@@ -2345,6 +2615,42 @@ mod tests {
         std::thread::sleep(Duration::from_secs(3));
         assert!(!marker.exists(), "the push's transport outlived the deadline");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A pre-push hook that runs longer than the silence limit, printing as it goes, is not cut: the push lands.
+    #[cfg(unix)]
+    #[test]
+    fn a_push_whose_hook_keeps_printing_runs_past_the_silence_limit() {
+        let root = scratch_repo("push-slow-hook");
+        let remote = root.join(".remote.git");
+        git(&root, &["init", "--quiet", "--bare", &remote.to_string_lossy()]).unwrap_or_else(|e| panic!("{e}"));
+        git(&root, &["remote", "add", "origin", &remote.to_string_lossy()]).unwrap_or_else(|e| panic!("{e}"));
+        let hooks = root.join(".hooks");
+        std::fs::create_dir_all(&hooks).unwrap_or_else(|e| panic!("{e}"));
+        // 3 s of a hook, a line each 0.1 s, against a 1 s silence limit.
+        process::write_fake_script(
+            &hooks.join("pre-push"),
+            "#!/bin/sh\ni=0; while [ $i -lt 30 ]; do echo testing >&2; sleep 0.1; i=$((i+1)); done\n",
+        );
+        git(&root, &["config", "core.hooksPath", &hooks.to_string_lossy()]).unwrap_or_else(|e| panic!("{e}"));
+        let started = Instant::now();
+        push_within(&root, "main", Duration::from_secs(1)).unwrap_or_else(|e| panic!("{e}"));
+        assert!(started.elapsed() > Duration::from_secs(1), "{:?}", started.elapsed());
+        assert!(
+            git(&remote, &["rev-parse", "--verify", "main"]).is_ok(),
+            "the push did not land"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_failed_push_says_why_without_its_progress() {
+        let stderr = "Enumerating objects: 3, done.\nWriting objects:  50% (1/2)\rWriting objects: 100% (2/2), done.\n\
+                      Total 2 (delta 0)\nremote: error: refused\n ! [remote rejected] main -> main\n";
+        assert_eq!(
+            without_progress(stderr),
+            "remote: error: refused\n ! [remote rejected] main -> main"
+        );
     }
 
     /// A GitHub CLI call that hangs is given up on; one that prints more than a pipe holds still finishes.
@@ -2530,6 +2836,7 @@ mod tests {
     fn a_saved_identity_lets_the_next_commit_through() {
         let (root, repo) = empty_repo("set-identity");
         let env = no_identity_env(&root);
+        assert_eq!(identity_with(&repo, &pairs(&env)), None);
         std::fs::write(repo.join("a.txt"), "a").unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(
             set_identity_with(" ", "a@b.c", &pairs(&env)).err().as_deref(),
@@ -2541,6 +2848,10 @@ mod tests {
         assert!(
             saved.contains("Ada Lovelace") && saved.contains("ada@example.com"),
             "{saved}"
+        );
+        assert_eq!(
+            identity_with(&repo, &pairs(&env)),
+            Some(("Ada Lovelace".into(), "ada@example.com".into()))
         );
         assert_eq!(commit_all_with(&repo, "add a", &pairs(&env)), Ok(true));
         let author = git(&repo, &["log", "-1", "--format=%an <%ae>"]).unwrap_or_default();
@@ -2776,6 +3087,8 @@ mod tests {
         run(&root, &["init", "--quiet", "--bare", &remote.to_string_lossy()]);
         run(&repo, &["remote", "add", "origin", &remote.to_string_lossy()]);
         run(&repo, &["push", "--quiet", "origin", "main"]);
+        // Many people prune on each fetch. A second review of #7 must still find its head.
+        run(&repo, &["config", "fetch.prune", "true"]);
         // Someone's pull request #7: a commit GitHub keeps at refs/pull/7/head, on no branch here.
         run(&repo, &["switch", "--quiet", "-c", "theirs"]);
         commit(&repo, "their change");
@@ -3104,7 +3417,9 @@ esac"#
             git(&clone, args).unwrap_or_else(|e| panic!("{e}"));
         }
 
-        let mut plan = revert_plan(&root, target).unwrap_or_else(|e| panic!("{e}"));
+        let now = snapshot(&root).unwrap_or_else(|e| panic!("{e}"));
+        let steps = revert_steps(&root, &now, target).unwrap_or_else(|e| panic!("{e}"));
+        let mut plan: Vec<_> = steps.into_iter().map(|step| (step.path, step.kept)).collect();
         plan.sort();
         let expected: Vec<(String, bool)> = vec![
             ("a.txt".into(), true),
@@ -3124,7 +3439,8 @@ esac"#
         // Ignored files are not the session's to revert; the person's staging stays as it was.
         assert_eq!(read("secret").as_deref(), Some("token\n"));
         assert_eq!(run(&["diff", "--cached", "--name-only"]), "a.txt");
-        assert!(revert_plan(&root, target).unwrap_or_else(|e| panic!("{e}")).is_empty());
+        let now = snapshot(&root).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(revert_steps(&root, &now, target), Ok(vec![]));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3155,7 +3471,9 @@ esac"#
         write("out/target/debug/next.o", "object\n");
         std::fs::write(root.join("big.bin"), "small\n").unwrap_or_else(|e| panic!("{e}"));
         write("made.txt", "new\n");
-        let mut plan = revert_plan(&root, target).unwrap_or_else(|e| panic!("{e}"));
+        let now = snapshot(&root).unwrap_or_else(|e| panic!("{e}"));
+        let steps = revert_steps(&root, &now, target).unwrap_or_else(|e| panic!("{e}"));
+        let mut plan: Vec<_> = steps.into_iter().map(|step| (step.path, step.kept)).collect();
         plan.sort();
         assert_eq!(plan, [("made.txt".to_string(), false)]);
         revert_files(&root, target).unwrap_or_else(|e| panic!("{e}"));

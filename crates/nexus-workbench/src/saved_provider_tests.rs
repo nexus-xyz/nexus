@@ -98,6 +98,7 @@ impl Host for TestHost {
                 cwd: request.cwd,
             },
             nexus_session: None,
+            subscription_usage: None,
             local_run: Some("keyed-run".into()),
             local_provider: Some(local_provider::Run {
                 id: request.provider.expect("provider"),
@@ -110,9 +111,20 @@ impl Host for TestHost {
         Box::pin(async { Ok(launch) })
     }
 
+    fn saved_providers(&self) -> Result<provider::ProviderSettings> {
+        Ok(provider::ProviderSettings {
+            api_keys: vec![nexus_providers::ApiKeySetting {
+                id: nexus_providers::InstanceId::new("key:test".into()),
+                vendor: nexus_providers::KeyVendor::Anthropic,
+                key: KeyRef::new("provider-key/test".into()),
+            }],
+            ..Default::default()
+        })
+    }
+
     fn saved_server_models(&self, provider: &nexus_providers::InstanceId) -> Result<Vec<String>> {
         assert_eq!(provider.as_str(), "server:test");
-        Ok(vec!["team/replacement".into()])
+        Ok(vec!["team/replacement".into(), "team/other".into()])
     }
 
     fn end_local_run(&self, run: &str) {
@@ -164,6 +176,73 @@ impl api::Machine for TestHost {
     }
 }
 
+/// A computer that has Claude Code.
+struct Installed;
+
+impl api::Machine for Installed {
+    fn tool_path(&self) -> String {
+        String::new()
+    }
+
+    fn home(&self) -> Result<PathBuf> {
+        Err("This computer has no home folder.".into())
+    }
+
+    fn agent(&self, agent: SessionAgent) -> api::AgentInfo {
+        api::AgentInfo {
+            agent,
+            path: Some("/fixture/claude".into()),
+            version: None,
+            models: None,
+            problem: None,
+        }
+    }
+
+    fn subscriptions_allowed(&self) -> BoxFuture<'static, bool> {
+        Box::pin(async { false })
+    }
+}
+
+/// The core protocol's `createSession` with a saved provider. Without `enabled`, no saved provider can pay.
+async fn prove_engine_start(wb: &Workbench, project: &str, enabled: bool) {
+    let engine = api::Api::new(wb.clone(), Arc::new(Installed));
+    let start = async |provider: &str| {
+        let intent = serde_json::json!({"project": project, "text": "go", "agent": "claude", "provider": provider});
+        let args = nexus_protocol::start::CreateSessionArgs {
+            intent: serde_json::from_value(intent).expect("an intent"),
+            account: Some(wb.start_authority().account()),
+            notes: None,
+            idempotency_key: format!("start-{provider}"),
+        };
+        engine.create_session(args).await
+    };
+    let param = |why| match why {
+        start_resolver::NotStarted::Refused(error) => error.param,
+        other => panic!("{other:?}"),
+    };
+    let gone = start("key:gone").await.expect_err("a provider that is not saved");
+    assert_eq!(param(gone).as_deref(), Some("provider"));
+    let why = start("key:test").await.expect_err("the fixture starts no agent");
+    if enabled {
+        let schedule = serde_json::json!({"project": project, "prompt": "go", "when": {"kind": "manual"},
+            "agent": "claude", "provider": "key:test", "idempotencyKey": "schedule"});
+        let schedule = engine
+            .add_schedule(serde_json::from_value(schedule).expect("a schedule"))
+            .await;
+        // A schedule keeps no saved provider, so its runs would go to another payer.
+        assert_eq!(param(schedule.expect_err("a refusal")).as_deref(), Some("provider"));
+        assert!(wb.schedules().expect("schedules").is_empty());
+        // It got as far as the launch, whose fixture checks the provider. The draft comes back, as from the form.
+        let failed = "The local provider could not start. Check it in Settings.";
+        assert!(
+            matches!(&why, start_resolver::NotStarted::Failed(session_commands::Refusal::Refused(said)) if said == failed),
+            "{why:?}"
+        );
+    } else {
+        assert_eq!(param(why).as_deref(), Some("provider"));
+    }
+}
+
 fn refused<T>(result: Result<T>, expected: &str) {
     assert_eq!(result.err().expect("request must be refused"), expected);
 }
@@ -178,7 +257,8 @@ async fn assert_launches_refused(wb: &Workbench, api: &api::Api, id: &str, reaso
                 images: vec![],
             },
             1,
-            StartTurn::Person,
+            StartTurn::PERSON,
+            0,
             None,
         )
         .await,
@@ -267,6 +347,7 @@ async fn saved_provider_session_admission_and_launches() {
         parent: None,
         orchestration: false,
         name: None,
+        fast: false,
     };
     let guard = CreationGuard {
         identity: session_sync::Identity {
@@ -277,6 +358,7 @@ async fn saved_provider_session_admission_and_launches() {
         generation: 1,
         sender: "test".into(),
         selection: None,
+        desktop: None,
     };
     let before = host.sync_lookups.load(Ordering::Relaxed);
     if mode.enabled() {
@@ -287,7 +369,8 @@ async fn saved_provider_session_admission_and_launches() {
             identity: host.session_choice_identity(),
         };
         refused(
-            wb.create_thread_in_scope(new(), String::new(), Some(&source)).await,
+            wb.create_thread_in_scope(new(), String::new(), Some(&source), None)
+                .await,
             "The account changed before the session could start.",
         );
         assert!(
@@ -318,6 +401,9 @@ async fn saved_provider_session_admission_and_launches() {
             2,
         );
         assert_eq!(host.sync_lookups.load(Ordering::Relaxed), before);
+        let launches = host.launches.load(Ordering::Relaxed);
+        prove_engine_start(&wb, &project.id, true).await;
+        assert_eq!(host.launches.load(Ordering::Relaxed), launches + 1);
         #[cfg(feature = "opencode")]
         prove_saved_server_model_updates(&wb, &saved.id);
         prove_credential_preparation(&project_dir).await;
@@ -333,6 +419,7 @@ async fn saved_provider_session_admission_and_launches() {
         assert_launches_refused(&wb, &api, &signed_in.summary.id, SIGN_OUT).await;
     } else {
         refused(wb.create_thread(new()).await, DISABLED);
+        prove_engine_start(&wb, &project.id, false).await;
         refused(wb.check_saved_provider_creation(Some(&guard)), DISABLED);
     }
     wb.shutdown().await;
@@ -377,6 +464,57 @@ fn prove_saved_server_model_updates(wb: &Workbench, source: &str) {
         )
         .expect("saved choice");
     assert_eq!(patched.model.as_deref(), Some("team/replacement"));
+
+    // A running agent keeps the model it launched with: the change waits for its turn to end, then moves it.
+    let (live, _input) = crate::test_live::test_live(Silent);
+    live.state().initialized = true;
+    live.state().pending.insert(
+        "r1".into(),
+        Asked {
+            deny_only: false,
+            tool: "Bash".into(),
+            input: serde_json::json!({"command": "make"}),
+            owner: None,
+            tool_use_id: None,
+            at: 0,
+            ui: None,
+        },
+    );
+    wb.inner
+        .live
+        .lock()
+        .expect("live registry")
+        .insert(id.clone(), live.clone());
+    let back = || ThreadPatch {
+        model: Some(Some("team/other".into())),
+        ..Default::default()
+    };
+    refused(
+        wb.update(id, back()),
+        "OpenCode is working. Change its server model once the turn ends.",
+    );
+    assert!(live.state().stop.is_none());
+    live.state().pending.clear();
+    let moved = wb.update(id, back()).expect("a change between turns");
+    assert_eq!(moved.model.as_deref(), Some("team/other"));
+    assert_eq!(live.state().stop, Some(StopReason::Move));
+    wb.inner.live.lock().expect("live registry").remove(id);
+}
+
+#[cfg(feature = "opencode")]
+struct Silent;
+
+#[cfg(feature = "opencode")]
+impl driver::Protocol for Silent {
+    fn open(&mut self) -> Vec<driver::Out> {
+        vec![]
+    }
+    fn say_with_seq(&mut self, _: Say, _: Option<i64>) -> Vec<driver::Out> {
+        vec![]
+    }
+    fn read(&mut self, _: &str) -> Vec<driver::Out> {
+        vec![]
+    }
 }
 
 #[test]
@@ -395,7 +533,7 @@ fn keyed_launch_notice_child() {
     assert!(
         events
             .iter()
-            .any(|entry| matches!(&entry.event, WbEvent::Notice { text } if text == NOTICE))
+            .any(|entry| matches!(&entry.event, WbEvent::Notice { text, .. } if text == NOTICE))
     );
     std::fs::write(std::env::var_os(NOTICE_CHILD_READY).expect("ready marker"), "").expect("write ready marker");
     // Hold the keyed process open until the workbench stops it.
@@ -427,21 +565,23 @@ async fn prove_bound_start_rollback(root: &Path, project: &Path, mut new: NewThr
     };
     let request = uuid::Uuid::new_v4().to_string();
     let id = creation_thread_id(&request).expect("creation id");
-    let create = wb.create_thread_once_in_scope(new.clone(), &request, String::new(), None, Some(&source));
+    let create = wb.create_thread_once_in_scope(new.clone(), &request, String::new(), None, Some(&source), None);
     let send = async {
         tokio::time::timeout(Duration::from_secs(5), pause.reached.notified())
             .await
             .expect("the first launch reached the host");
         assert!(wb.record(&id).is_ok());
-        let result = wb.send(&id, "another draft").await;
-        pause.resume.notify_one();
+        // The message waits for the first start instead of being refused. That start then rolls back, so the
+        // session is gone when the message's turn comes.
+        let resume = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            pause.resume.notify_one();
+        };
+        let (result, ()) = tokio::join!(wb.send(&id, "another draft"), resume);
         result
     };
     let (create, send) = tokio::join!(create, send);
-    refused(
-        send,
-        "This session is still starting. Send the message again when it opens.",
-    );
+    refused(send, &format!("No session {id}."));
     refused(create, "The local provider could not start. Check it in Settings.");
     assert!(
         wb.store()
@@ -457,7 +597,10 @@ async fn prove_bound_start_rollback(root: &Path, project: &Path, mut new: NewThr
         wb.set_scope(SIGNED_IN_SCOPE);
         pause.resume.notify_one();
     };
-    let (create, ()) = tokio::join!(wb.create_thread_in_scope(new, String::new(), Some(&source)), cancel);
+    let (create, ()) = tokio::join!(
+        wb.create_thread_in_scope(new, String::new(), Some(&source), None),
+        cancel
+    );
     refused(create, "The account changed before the session could start.");
     assert!(
         wb.store()
@@ -501,7 +644,7 @@ async fn prove_keyed_launch_and_scope_stop(root: &Path, mut new: NewThread) {
     let events = wb.events(&saved.id, 0).expect("stored events");
     let notice = events
         .iter()
-        .position(|entry| matches!(&entry.event, WbEvent::Notice { text } if text == NOTICE));
+        .position(|entry| matches!(&entry.event, WbEvent::Notice { text, .. } if text == NOTICE));
     let spawn = events
         .iter()
         .position(|entry| matches!(entry.event, WbEvent::Session { .. }));
@@ -568,6 +711,8 @@ async fn prove_credential_preparation(cwd: &Path) {
         native.include("native-db");
         let env = HashMap::from([
             ("HOME".into(), request.cwd.display().to_string()),
+            // Where Windows keeps Claude Code's managed MCP settings: none here. Unix reads them from a fixed folder.
+            ("ProgramFiles".into(), request.cwd.display().to_string()),
             ("ANTHROPIC_API_KEY".into(), "old-credential".into()),
             ("OPENAI_API_KEY".into(), "old-credential".into()),
             ("NEXUS_OPENCODE_API_KEY".into(), "old-credential".into()),

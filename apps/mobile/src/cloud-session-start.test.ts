@@ -1,8 +1,8 @@
 import { agentEntry, CoreError, type AgentAccessEntry, type ProviderKeySummary } from "@nexus/kit";
 import { describe, expect, it } from "vitest";
 import {
-  cloudPayers, cloudProjectChoices, cloudSessionBody, cloudStartAttempt, cloudStartSources, cloudStartTarget, noRepoRefusal,
-  shownCloudStartSource,
+  attemptAfter, cloudPayers, cloudProjectChoices, cloudSessionBody, cloudStartAttempt, cloudStartSources, cloudStartTarget, noRepoRefusal,
+  shownCloudStartSource, unavailablePayer,
 } from "./cloud-session-start";
 
 const draft = {
@@ -34,6 +34,19 @@ describe("Cloud session requests", () => {
     expect(cloudStartAttempt(cloudSessionBody({ ...draft, target: { kind: "project", projectId: "prj_2" } }), attempt).id).not.toBe(attempt.id);
     expect(cloudStartAttempt(cloudSessionBody({ ...draft, title: "Another title" }), attempt).id).not.toBe(attempt.id);
     expect(cloudStartAttempt(cloudSessionBody({ ...draft, payer: "plan" }), attempt).id).not.toBe(attempt.id);
+  });
+
+  it("starts anew after a refusal, and keeps the id while the start may have happened", () => {
+    const attempt = cloudStartAttempt(cloudSessionBody(draft), null);
+    const after = (error: unknown) => cloudStartAttempt(cloudSessionBody(draft), attemptAfter(attempt, error)).id === attempt.id;
+    const answer = (status: number, code?: string) => new CoreError(status, "Refused", code);
+    for (const refusal of [answer(409, "github_connection_required"), answer(409, "account_required"), answer(400, "invalid_agent"), answer(404)]) {
+      expect(after(refusal)).toBe(false);
+    }
+    for (const unsure of [new TypeError("Network request failed"), answer(502), answer(504), answer(401), answer(408), answer(425), answer(429),
+      answer(409, "idempotency_in_progress"), answer(409, "idempotency_interrupted")]) {
+      expect(after(unsure)).toBe(true);
+    }
   });
 
   it("sends neither a repository nor a project for a start with no repository", () => {
@@ -111,12 +124,40 @@ describe("Cloud payers", () => {
     expect(cloudPayers({ ...claudeAccess, picked: "nexus" }).payer).toBe("nexus");
   });
 
-  it("omits unavailable plans and ignores an old plan pick", () => {
+  it("keeps a plan pick that lost access and chooses no payer, never Nexus credits", () => {
     const unavailable: AgentAccessEntry = {
       ...claude, routes: claude.routes.map((route) => route.route === "subscription" ? { ...route, available: false } : route),
     };
-    expect(cloudPayers({ ...claudeAccess, picked: "plan", entry: unavailable })).toEqual({ choices: ["nexus"], payer: "nexus" });
-    expect(cloudPayers({ ...claudeAccess, picked: "plan", subscriptions: false })).toEqual({ choices: ["nexus"], payer: "nexus" });
+    const blocked = { choices: ["nexus"], payer: undefined, unavailable: "plan" };
+    expect(cloudPayers({ ...claudeAccess, picked: "plan", entry: unavailable })).toEqual(blocked);
+    expect(cloudPayers({ ...claudeAccess, picked: "plan", subscriptions: false })).toEqual(blocked);
+    // Gateway did not answer: the plan cannot be checked, so it is not replaced either.
+    expect(cloudPayers({ agent: "claude", subscriptions: false, picked: "plan" })).toEqual(blocked);
+    // The person picks the organization deliberately: that pick is honored.
+    expect(cloudPayers({ ...claudeAccess, picked: "nexus", entry: unavailable })).toEqual({ choices: ["nexus"], payer: "nexus" });
+  });
+
+  it("keeps a saved plan preference that lost access and chooses no payer", () => {
+    const preferred: AgentAccessEntry = { ...claude, route: "subscription", from: "preference", preference: "subscription" };
+    const lost: AgentAccessEntry = {
+      ...preferred, routes: preferred.routes.map((route) => route.route === "subscription" ? { ...route, available: false } : route),
+    };
+    expect(cloudPayers({ ...claudeAccess, entry: preferred })).toEqual({ choices: ["nexus", "plan"], payer: "plan" });
+    expect(cloudPayers({ ...claudeAccess, entry: lost })).toEqual({ choices: ["nexus"], payer: undefined, unavailable: "plan" });
+    expect(cloudPayers({ ...claudeAccess, entry: preferred, subscriptions: false })).toEqual({ choices: ["nexus"], payer: undefined, unavailable: "plan" });
+    expect(cloudPayers({ ...claudeAccess, entry: lost, picked: "nexus" }).payer).toBe("nexus");
+  });
+
+  it("says why the start waits for a new pick", () => {
+    expect(unavailablePayer("plan", true)).toBe("Your Claude plan isn't available right now. Choose who pays to start.");
+    expect(unavailablePayer("key", false)).toBe("Your API key isn't usable right now, and nothing else can pay for this session.");
+  });
+
+  it("still falls back from a plan that was only the default, not chosen", () => {
+    const unavailable: AgentAccessEntry = {
+      ...claude, routes: claude.routes.map((route) => route.route === "subscription" ? { ...route, available: false } : route),
+    };
+    expect(cloudPayers({ ...claudeAccess, entry: unavailable })).toEqual({ choices: ["nexus"], payer: "nexus" });
   });
 
   it.each(["codex", "opencode"] as const)("does not offer a %s plan on Cloud", (agent) => {
@@ -129,7 +170,8 @@ describe("Cloud payers", () => {
       { ...key, provider: "openai" }, { ...key, state: "disabled" }, { ...key, scope: undefined },
     ];
     for (const personalKey of unavailable) {
-      expect(cloudPayers({ ...claudeAccess, personalKey, picked: "key" })).toEqual({ choices: ["nexus", "plan"], payer: "plan" });
+      // A key pick that is no longer usable is kept, not replaced by the plan or Nexus credits.
+      expect(cloudPayers({ ...claudeAccess, personalKey, picked: "key" })).toEqual({ choices: ["nexus", "plan"], payer: undefined, unavailable: "key" });
     }
   });
 

@@ -62,7 +62,7 @@ beforeEach(async () => {
   asked = [];
   held = undefined;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  native.stored = JSON.stringify({ gateway: GATEWAY, token: "tok_0", org: "personal_ana", orgName: "Personal", name: "Ana", user: "user_ana" });
+  native.stored = JSON.stringify({ gateway: GATEWAY, token: "tok_0", org: "personal_ana", tenant: "personal_ana", orgName: "Personal", name: "Ana", user: "user_ana" });
   vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (input, init) => {
     const path = new URL(String(input)).pathname;
     const token = bearer(init);
@@ -107,15 +107,29 @@ it("undoes a switch with the new organization's token, from the action the switc
   expect(revoked).toEqual(new Set(["tok_0", "tok_1"]));
 });
 
+it("ends the project memory work of the organization a switch leaves", async () => {
+  const { memoryTicket, sessionTicket } = await import("./project-memory-scope");
+  // An editor opened, and a project list asked for, before the switch.
+  const editor = memoryTicket("memory:old-org-project");
+  const list = sessionTicket();
+  await act(() => auth.switchOrg("acme"));
+  expect(editor.live()).toBe(false);
+  expect(list.live()).toBe(false);
+  // Work the new organization starts holds.
+  expect(sessionTicket().live()).toBe(true);
+});
+
 it("revokes the old organization's push device on a switch, before its token goes, and sign-out the new one's", async () => {
   await act(() => registerPushDevice(auth.artifacts!, "ios", "apns-token").then(() => undefined));
   await act(() => auth.switchOrg("acme"));
   await act(() => registerPushDevice(auth.artifacts!, "ios", "apns-token").then(() => undefined));
   const switched = asked.filter((line) => !line.startsWith("POST /v1/orgs/switch"));
   expect(switched).toEqual([
+    "GET /v1/connectors tok_0",
     "POST /v1/notifications/devices tok_0",
     "DELETE /v1/notifications/devices/ndv_tok_0 tok_0",
     "POST /v1/auth/logout tok_0",
+    "GET /v1/connectors tok_1",
     "POST /v1/notifications/devices tok_1",
   ]);
   asked = [];

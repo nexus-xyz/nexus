@@ -13,11 +13,13 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::{
-    AccountFolders, AppTools, EVERY_MODE, Harness, Instructions, LEGACY_COMPACTION_INSTRUCTIONS_REFUSAL,
-    LEGACY_TASK_CONTROL_HINTS, LinkedPolicy, McpDelivery, McpStatus, ModeSettings, PlanDepth, PlanFuture, PlanProbe,
-    PlanSeen, RevertCursor, RunFacts, SessionFeatures, TaskControlHints, effort_under,
+    AccountFolders, AppTools, EVERY_MODE, Harness, Instructions, LEGACY_COMPACTION_INSTRUCTIONS_REFUSAL, LinkedPolicy,
+    McpDelivery, McpStatus, ModeSettings, PlanDepth, PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts,
+    SessionFeatures, effort_under,
 };
-use crate::acp::{AppHttp, AutoMode, Driver, McpTool, ModeMapping, Profile, ThinkingLevels, mcp_name_segment};
+use crate::acp::{
+    AppHttp, AutoMode, Driver, McpTool, ModeMapping, Profile, ProfileKind, ThinkingLevels, mcp_name_segment,
+};
 use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
 use crate::mcp_servers::{AppServers, McpServer, Values};
@@ -44,14 +46,14 @@ const SANDBOX_FLAG: &str = "--sandbox";
 const APP_HTTP_SINCE: (u64, u64, u64) = (1, 5, 24);
 
 static APP_HTTP: AppHttp = AppHttp {
-    prepare: |_, spawn| {
+    prepare: Some(|_, spawn| {
         Box::pin(async {
             let probe = super::acp_http::probe_spawn(spawn);
-            super::acp_http::check_http(&probe)
-                .await
+            super::acp_http::check_http(crate::event::SessionAgent::Antigravity, &probe)
+                .await?
                 .ok_or_else(|| crate::acp::app_http_unchecked("Antigravity"))
         })
-    },
+    }),
     // agy accepts authenticated HTTP servers without advertising the ACP capability.
     supports: |_, version| version.is_some_and(|version| !nexus_local_agents::older_than(version, APP_HTTP_SINCE)),
     tool_access: |spawn| {
@@ -198,8 +200,7 @@ impl LaunchSettings {
 /// they print the link only when asked.
 const PAGE_CARD_LINE: &str = "The app shows a published page as a card, so you need not print its link when you publish it. When the person asks for a page's link, give the link from the tool answer's `View it:` line.";
 /// agy forwards no tool answer to the app (agy 1.5.15: an MCP tool's `tool_call_update` has no content), so the app
-/// finds a page only in the reply; the built-in server adds the link to the answer (nexus-desktop-mcp's
-/// `with_view_link`).
+/// finds a page only in the reply; the built-in server adds the link to the answer.
 const PAGE_LINK_LINE: &str = "After you create or update a page, print the viewer link from the tool answer's `View it:` line in your reply: the app shows the page as a card from that link.";
 
 /// The workbench's instructions as agy gets them, appended to its system prompt.
@@ -222,21 +223,24 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     name: Cow::Borrowed("Antigravity"),
     sign_in: Some(Cow::Borrowed(SIGN_IN)),
     subscription_auth: None,
-    #[cfg(feature = "grok")]
-    plan_usage: None,
     sign_in_help: Cow::Borrowed("Run `agy` in a terminal and sign in with Google"),
     gateway_provider: None,
     app_http: Some(&APP_HTTP),
-    meta: |_, _, tools, memory| {
-        let mut text = instructions(tools);
-        crate::startup_memory::append(&mut text, memory);
-        json!({ "antigravity": { "systemPrompt": { "append": text } } })
+    kind: ProfileKind::BuiltIn {
+        #[cfg(feature = "grok")]
+        plan_usage: None,
+        meta: |_, _, tools, memory| {
+            let mut text = instructions(tools);
+            crate::startup_memory::append(&mut text, memory);
+            json!({ "antigravity": { "systemPrompt": { "append": text } } })
+        },
     },
     modes: Some(ModeMapping {
         native: |mode| Some(mode_id(mode)),
         observed: |id| Some(mode_of(id)),
         accepts_unreported_opening: false,
         confirm_opening: false,
+        listed_only: false,
         requested: |mode, auto| Some(acp_mode_id(mode, auto)),
         at_start: |_, _| false,
         opening_notice: |_| None,
@@ -247,9 +251,14 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         policy_notice: Cow::Borrowed(ACCOUNT_POLICY_NOTICE),
         notice_for: full_access_follows_account_policy,
     }),
+    mode_option: None,
+    usage: crate::acp::UsageCounts::PER_TURN,
+    context_from_usage_update: false,
     reports_auto_offered: true,
     levels: Some(ThinkingLevels {
+        listed_only: false,
         option: "thought_level",
+        observed: None,
         value: thought_level,
         unsupported: Cow::Borrowed("Antigravity thinks at low, medium, high or extra high."),
     }),
@@ -257,9 +266,11 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     own_turn_quiet: OWN_TURN_QUIET,
     tool_presentation: None,
     mcp_tool_name: Some(mcp_tool_name),
+    permission_presentation: None,
     mcp_tool_output: None,
     tool_session_failure: None,
     wait_for_tool_kind: false,
+    lists_every_change: false,
 };
 
 /// Whether Auto runs as agy's own `auto` mode, whose classifier decides what runs: only once agy said it offers it
@@ -358,7 +369,10 @@ fn wrapped_mcp_tool<'a>(raw: &'a Value, servers: &[String]) -> Option<McpTool<'a
     // App cards and routing give these names special meaning. Keep unlaunched names in the raw wrapper.
     if matches!(
         server,
-        crate::mcp_servers::BUILTIN | crate::mcp_servers::BROWSER | crate::orchestra::SERVER
+        crate::mcp_servers::BUILTIN
+            | crate::mcp_servers::BROWSER
+            | crate::video_routing::NAME
+            | crate::orchestra::SERVER
     ) && !servers.iter().any(|passed| passed == server)
     {
         return None;
@@ -375,6 +389,10 @@ impl Harness for Antigravity {
         args(start.mode, run.sandbox, run.auto_offered)
     }
 
+    fn titler(&self) -> crate::titler::Titler {
+        crate::titler::Titler::OwnAnswer
+    }
+
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
         Box::new(Driver::new(start, ACP_PROFILE))
     }
@@ -384,30 +402,31 @@ impl Harness for Antigravity {
         None
     }
 
-    fn live_capabilities(&self, version: Option<&str>, _reported_commands: Option<&[String]>) -> AgentCapabilities {
+    fn live_capabilities(&self, version: Option<&str>, commands: Option<&[String]>) -> AgentCapabilities {
         AgentCapabilities {
             version: version.map(String::from),
+            commands: commands.map(<[_]>::to_vec),
             ..AgentCapabilities::default()
         }
     }
 
     fn session_features(&self) -> SessionFeatures {
         SessionFeatures {
-            native_commands: None,
+            native_commands: Some(super::NativeCommands { compact: None }),
             compact_instructions_refusal: Some(LEGACY_COMPACTION_INSTRUCTIONS_REFUSAL),
             live_rename: false,
             reads_account: false,
-            discovers_skills: false,
+            skill_probe: None,
+            uses_desktop_launch_setup: true,
+            offers_workspace_choice: true,
+            uses_simple_approvals: false,
             effort_selection: true,
+            persistent_effort: false,
             cursor_starts_turn: false,
             local_only: true,
             deny_reason_as_message: true,
             steers_mid_turn: ACP_PROFILE.steering.supports_steering(),
         }
-    }
-
-    fn task_control_hints(&self) -> TaskControlHints {
-        LEGACY_TASK_CONTROL_HINTS
     }
 
     fn linked_policy(&self) -> LinkedPolicy {
@@ -422,7 +441,7 @@ impl Harness for Antigravity {
     fn child_effort(&self, effort: Option<Effort>, ceiling: Option<Effort>) -> Option<Effort> {
         match ceiling {
             Some(Effort::Disabled | Effort::Minimal) => effort_under(effort, Some(Effort::Low)),
-            Some(Effort::Max | Effort::Ultra) => effort,
+            Some(Effort::Max | Effort::Ultra | Effort::Persistent) => effort,
             ceiling => effort_under(effort, ceiling),
         }
     }
@@ -449,6 +468,14 @@ impl Harness for Antigravity {
         self.provider_model_id(id)
     }
 
+    fn reads_model_catalog(&self) -> bool {
+        true
+    }
+
+    fn uses_gateway_model_policy(&self) -> bool {
+        true
+    }
+
     fn answers_asks(&self) -> bool {
         false
     }
@@ -458,10 +485,8 @@ impl Harness for Antigravity {
         false
     }
 
-    /// agy runs on the person's Google plan with no Gateway route, so its sessions stay on this computer, as the CLI
-    /// keeps no log of them.
     fn syncs(&self) -> bool {
-        false
+        true
     }
 
     fn mode_settings(&self, mode: PermissionMode, run: &RunFacts) -> ModeSettings {
@@ -512,13 +537,17 @@ impl Harness for Antigravity {
     fn read_plan(&self, probe: PlanProbe, depth: PlanDepth) -> Option<PlanFuture> {
         match depth {
             PlanDepth::Limits | PlanDepth::CachedOnly => Some(Box::pin(plans::antigravity(probe.program, probe.env))),
+            PlanDepth::Report => Some(Box::pin(plans::antigravity_with_tier(
+                probe.program,
+                probe.env,
+                plans::TierUpdate::Skip,
+            ))),
             PlanDepth::TierOnly => None,
         }
     }
 
-    // ACP does not pass on the tier agy reports in its authenticate response.
     fn plan_tier(&self, _name: &str) -> Option<&'static str> {
-        None
+        Some("unknown")
     }
 
     fn observed_plan(&self, _observation: &Value) -> PlanSeen {
@@ -527,6 +556,10 @@ impl Harness for Antigravity {
 
     fn allows_subscription_fork(&self) -> bool {
         true
+    }
+
+    fn passes_only_named_env(&self) -> bool {
+        false
     }
 
     /// agy takes local servers in ACP's `session/new` and `session/load`, and saves their environment in plain text in
@@ -564,6 +597,10 @@ impl Harness for Antigravity {
 
     fn accounts(&self) -> Option<AccountFolders> {
         None
+    }
+
+    fn creates_account_dirs(&self) -> bool {
+        true
     }
 
     fn plan_payer(&self) -> Option<&'static str> {

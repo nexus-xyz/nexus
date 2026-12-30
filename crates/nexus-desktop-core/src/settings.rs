@@ -11,18 +11,18 @@ use nexus_client::config::{ManagedConfig, load_managed_config, managed_config_pa
 use crate::chat_width::ChatWidth;
 use crate::policy::{self, Policy};
 use nexus_workbench::event::SessionAgent;
-use nexus_workbench::session_choice::Preference;
+use nexus_workbench::session_choice::{Preference, StartPlace};
 use nexus_workbench::{Limits, SubsessionAgents, Subsessions, WatchNoticeLimit};
 use serde::{Deserialize, Serialize};
 
 /// Where a fresh install points before anyone changes it: production Nexus Gateway.
-pub const DEFAULT_GATEWAY: &str = "https://api.nexus.inc";
+pub use nexus_client_core::DEFAULT_GATEWAY;
 /// The global shortcut that opens the panel: ⌥Space (Alt+Space on Windows and Linux). Kept over the Swift app's ⌥⌘N:
 /// one key chord people already use for the desktop app and for other assistants' panels, and easy to reach with one
 /// hand; changeable in the panel's settings, and turned off by `GlobalShortcutEnabled`.
 pub const DEFAULT_SHORTCUT: &str = "Alt+Space";
 /// The shortcut that starts and stops a screen recording for an agent: ⌥⇧S, as Scrawl's (the tool this follows), one
-/// hand on the left. macOS only (crates/nexus-desktop-record).
+/// hand on the left. macOS only.
 pub const DEFAULT_RECORD_SHORTCUT: &str = "Alt+Shift+S";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -38,7 +38,7 @@ pub struct Settings {
     pub kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shortcut: Option<String>,
-    /// The shortcut that starts and stops a screen recording for an agent (macOS; default ⌥⇧S, crates/nexus-desktop-record).
+    /// The shortcut that starts and stops a screen recording for an agent (macOS; default ⌥⇧S).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record_shortcut: Option<String>,
     /// Nexus UI's base URL for links, when it is not `/app` on the Gateway (local development).
@@ -85,6 +85,11 @@ pub struct Settings {
     /// Whether OpenCode may run the built-in Nexus server's read-only tools without asking.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opencode_allow_mcp_reads: Option<bool>,
+    /// Settings › Cloud's switch: whether this computer copies the person's own agent instructions and skills
+    /// (`~/.claude/CLAUDE.md`, `~/.claude/skills`, Codex's) to their cloud machines on every connect. Default true
+    /// ([`Settings::cloud_personal_files_on`]). Off, the next connect removes the copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_personal_files: Option<bool>,
     /// Whether Code sessions show a system notification when they finish or need the person. Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_notifications: Option<bool>,
@@ -103,6 +108,20 @@ pub struct Settings {
     /// false ([`Settings::archives_merged`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_merged: Option<bool>,
+    /// Whether the pull request watch reads every Code session's pull request in the background and tells the person
+    /// (Settings › Desktop app, nexus-pull-requests' watch). Default false ([`Settings::watches_pull_requests`]): a
+    /// session's pull request is read when its card shows, and watched only when the person asks. Off, agents'
+    /// `watch_pull_request` is refused too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_pull_requests: Option<bool>,
+    /// Whether a Code session whose pull request merged settles on its own (Settings › Desktop app). Default false
+    /// ([`Settings::settles_merged`]): the person settles it by hand. `archive_merged` applies only while this is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settle_merged: Option<bool>,
+    /// Whether a voice call in a Code session reads its cards back and takes spoken answers (Settings › Desktop app,
+    /// "Answer cards by voice"). Default false ([`Settings::answers_cards_by_voice`]): not approved for everyone yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_cards_by_voice: Option<bool>,
     /// Whether scripts, the `nexus` CLI and other agents may ask for access to Code sessions (src/outside/). Default
     /// false: no socket listens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -110,7 +129,7 @@ pub struct Settings {
     /// Read conversations created outside Nexus for Computer > History. Default false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_session_history: Option<bool>,
-    /// Where new Code sessions' worktrees go; None: `~/nexus-worktrees` (`workbench::worktree_roots`).
+    /// Where new Code sessions' worktrees go; None: `~/nexus-worktrees` (`Settings::worktree_roots`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktrees_dir: Option<String>,
     /// Where Code sessions that review a pull request check it out; None: `~/nexus-reviews`.
@@ -141,7 +160,7 @@ pub struct Settings {
     /// macOS and Linux; default false. Takes effect when the app starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_agents_running: Option<bool>,
-    /// Keep this computer awake during agent work in GPUI. Default true.
+    /// Keep this computer awake during agent work in the desktop app. Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_awake: Option<bool>,
     /// Settings › Keep awake's other choices ([`crate::keep_awake::KeepAwake`]): which activities hold the computer,
@@ -175,10 +194,14 @@ pub struct Settings {
     /// The panel's size as the person last left it (width, height in points; `panel::size`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub panel_size: Option<[f64; 2]>,
-    /// The Mac chat bar (GPUI app, macOS): the panel's shortcut opens the small bar over any app instead of the panel.
+    /// The Mac chat bar: the panel's shortcut opens the small bar over any app instead of the panel.
     /// On unless the person turned it off (Settings › App, `opens_chat_bar`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_bar: Option<bool>,
+    /// "Spoken progress notes": in a voice call on a Code session, Nexus says a short note
+    /// when the agent reaches a milestone. Off unless the person turned it on (`speaks_progress_notes`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_progress_notes: Option<bool>,
     /// The limits on subsessions ([`OrchestrationLimits`]): off unless the block says `limitsOn`. A block that does not
     /// read is no block, so no limit ([`lenient_limits`]).
     #[serde(
@@ -187,16 +210,13 @@ pub struct Settings {
         deserialize_with = "lenient_limits"
     )]
     pub orchestration: Option<OrchestrationLimits>,
-    /// How many watched commands can wake one session. A null value means Unlimited.
+    /// How many watched commands can wake one session. Unlimited when absent or null; a number the person set stays.
     #[serde(
         default,
         skip_serializing_if = "default_watch_notice_limit",
         deserialize_with = "read_watch_notice_limit"
     )]
     pub watch_notice_limit: WatchNoticeLimit,
-    /// The person accepted the warning for Unlimited watched command wake-ups on this computer.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub watch_notice_unlimited_confirmed: bool,
     /// Whether new sessions, schedules' runs and starts from another device get subsessions: their agent may start
     /// other sessions through `nexus_app`. A session's own switch changes one session. Default true
     /// ([`Settings::subsessions_on`]).
@@ -205,6 +225,10 @@ pub struct Settings {
     /// The default first-start choice for projects without a saved preference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subsessions_first_start: Option<Preference>,
+    /// "Where new sessions run" for projects without a saved place: this computer, the cloud, or where the agent asks
+    /// (the default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subsessions_runs_on: Option<StartPlace>,
     /// The inverse of "Enable cross-agent subsessions" ([`Settings::cross_agent_subsessions_on`]): true, a subsession
     /// runs only its parent's agent, on every route. False by default, and written only when true, so a saved choice
     /// keeps its meaning.
@@ -222,11 +246,11 @@ pub struct Settings {
     /// `org` and `kind`). Settings lists them to switch back without signing in again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gateways: Vec<KnownGateway>,
-    /// Code sessions whose agent is sent its pull request's failed checks and requested changes on its own
-    /// (src/pr_watch.rs), by session id, with how many times it was.
+    /// Code sessions whose agent is sent its pull request's failed checks and requested changes on its own, by
+    /// session id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pull_request_wakes: BTreeMap<String, AutoWake>,
-    /// The agent API's base URL for the agent pane (nexus-desktop-models' agent.rs); `NEXUS_AGENTS_API_URL` wins.
+    /// The agent API's base URL for the agent pane; `NEXUS_AGENTS_API_URL` wins.
     /// None: the pane says the agent is not available here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agents_api_url: Option<String>,
@@ -246,7 +270,7 @@ pub struct Settings {
         deserialize_with = "lenient_pr_footer"
     )]
     pub pr_footer: Option<PrFooterMode>,
-    /// The interface's language as a locale code (`es`, `pt-BR`; Settings › Appearance, the GPUI app's `i18n.rs`).
+    /// The interface's language as a locale code (`es`, `pt-BR`; Settings › Appearance).
     /// None: the computer's language when the app has it, else English.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
@@ -271,9 +295,42 @@ pub struct Settings {
         deserialize_with = "lenient_reply_streaming"
     )]
     pub reply_streaming: Option<nexus_workbench::reply_stream::ReplyStreaming>,
+    /// "Vim mode" (Settings › App, IDE mode beta): the IDE editor takes vim's keys. Off by default
+    /// ([`Settings::vim_on`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vim_mode: Option<bool>,
+    /// "Mark a found setting" (Settings › Appearance): how the setting a search result opens on shows where it is,
+    /// and its timing. None, or a value that does not read, is the quick trace.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_found_setting_mark"
+    )]
+    pub found_setting_mark: Option<FoundSettingMark>,
+}
+
+/// `settings.json`'s `foundSettingMark`: a style's key (`trace`, `edge`, `fill`, `step-back`, `rise`, `off`) and each
+/// step of its timing in ms. A field left out, or one that does not read, keeps its default; the app holds each number
+/// to its range.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundSettingMark {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draw_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade_ms: Option<u32>,
 }
 
 impl Settings {
+    /// "Vim mode": off unless the person turned it on.
+    pub fn vim_on(&self) -> bool {
+        self.vim_mode.unwrap_or(false)
+    }
+
     /// "Show replies": how an agent's reply appears while it writes it. Paragraph by paragraph unless the person
     /// chose another.
     pub fn reply_streaming(&self) -> nexus_workbench::reply_stream::ReplyStreaming {
@@ -324,6 +381,36 @@ impl Settings {
         if skip {
             self.rotation_skips.push(key);
         }
+    }
+
+    /// Where new plan sessions of each agent start, and whether they switch accounts near a limit, for the workbench
+    /// that runs them ([`nexus_workbench::Workbench::apply_account_choices`]).
+    pub fn account_choices(&self) -> Vec<nexus_workbench::accounts::Choice> {
+        use nexus_workbench::event::SessionAgent;
+        [
+            (SessionAgent::Claude, &self.claude_account, self.rotate_accounts),
+            (SessionAgent::Codex, &self.codex_account, self.rotate_codex_accounts),
+        ]
+        .into_iter()
+        .map(|(agent, account, rotation)| nexus_workbench::accounts::Choice {
+            agent,
+            account: account.clone(),
+            rotate: rotation.unwrap_or_else(|| nexus_workbench::rotate::auto_rotate_by_default(agent)),
+            skip: self.rotation_skips_of(agent.as_str()),
+        })
+        .collect()
+    }
+
+    /// [`Settings::account_choices`] for the sessions of `org`. An account that `org` chose comes before the last one
+    /// chosen anywhere, so a personal organization does not start on a work login.
+    pub fn account_choices_in(&self, org: &str) -> Vec<nexus_workbench::accounts::Choice> {
+        let mut choices = self.account_choices();
+        for choice in &mut choices {
+            if let Some(account) = self.org_account(org, choice.agent.as_str()) {
+                choice.account = account;
+            }
+        }
+        choices
     }
 
     /// The account `org` chose for `agent`: `Some(None)` for its own login, `None` when it chose none yet.
@@ -395,14 +482,39 @@ impl Settings {
         self.chat_bar.unwrap_or(true)
     }
 
+    /// "Spoken progress notes" (Settings › App): off unless the person turned it on.
+    pub fn speaks_progress_notes(&self) -> bool {
+        self.voice_progress_notes.unwrap_or(false)
+    }
+
     /// "Archive merged sessions" (Settings › Code): off unless the person turned it on.
     pub fn archives_merged(&self) -> bool {
         self.archive_merged.unwrap_or(false)
     }
 
+    /// "Watch pull requests" (Settings › Desktop app): off unless the person turned it on.
+    pub fn watches_pull_requests(&self) -> bool {
+        self.watch_pull_requests.unwrap_or(false)
+    }
+
+    /// "Settle merged sessions" (Settings › Desktop app): off unless the person turned it on.
+    pub fn settles_merged(&self) -> bool {
+        self.settle_merged.unwrap_or(false)
+    }
+
+    /// "Answer cards by voice": off unless the person turned it on.
+    pub fn answers_cards_by_voice(&self) -> bool {
+        self.answer_cards_by_voice.unwrap_or(false)
+    }
+
     /// Antigravity's Sandbox switch: off unless the person turned it on.
     pub fn antigravity_sandboxed(&self) -> bool {
         self.antigravity_sandbox.unwrap_or(false)
+    }
+
+    /// Settings › Cloud's copy of the person's own instructions and skills: on unless the person turned it off.
+    pub fn cloud_personal_files_on(&self) -> bool {
+        self.cloud_personal_files.unwrap_or(true)
     }
 
     pub fn opencode_allows_mcp_reads(&self) -> bool {
@@ -473,6 +585,19 @@ impl Settings {
             WorktreeRoot::Reviews => self.reviews_dir = path,
         }
         Ok(())
+    }
+
+    /// The worktrees and reviews folders in effect: the person's, else `nexus-worktrees` and `nexus-reviews` in `home`.
+    pub fn worktree_roots(&self, home: &Path) -> (PathBuf, PathBuf) {
+        let chosen = |dir: &Option<String>, default: &str| {
+            dir.as_deref()
+                .filter(|dir| !dir.trim().is_empty())
+                .map_or_else(|| home.join(default), PathBuf::from)
+        };
+        (
+            chosen(&self.worktrees_dir, "nexus-worktrees"),
+            chosen(&self.reviews_dir, "nexus-reviews"),
+        )
     }
 
     /// The rules that remove worktrees by themselves. 0 idle days is off; none on keeps no rules at all.
@@ -606,6 +731,11 @@ pub struct CloudSetting {
     /// The machine provider, as Gateway names it.
     pub provider: String,
     pub size: String,
+    /// Its virtual CPUs and memory, as Gateway lists them (`vcpu`, `memoryGB`). None when Gateway does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vcpu: Option<u32>,
+    #[serde(default, rename = "memoryGB", skip_serializing_if = "Option::is_none")]
+    pub memory_gb: Option<u32>,
     /// The app's SSH key for the machine (`<app data>/cloud/<machine id>/id_ed25519`).
     pub key: PathBuf,
     /// The app's known_hosts for it, rewritten on every connect.
@@ -641,6 +771,35 @@ pub struct CloudSetting {
     /// When it was created (unix ms).
     #[serde(default)]
     pub created_at: i64,
+    /// The extra Claude accounts (`CloudClaudeAccount::id`) this device put on it. One that is no longer saved here is
+    /// removed from the machine on its next connect.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub claude_accounts: Vec<String>,
+    /// The account (`CloudClaudeAccount::id`) it runs on instead of the one every machine gets. None: that one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_primary: Option<String>,
+    /// The bot it runs for, as Gateway's `managedBy` says (`bot_conversation`, `bot_worker`). Kept so a start before
+    /// the first list still leaves it alone: the app never connects to it in the ordinary way. None: the person's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_by: Option<String>,
+}
+
+/// One more Claude account for cloud sessions, beside the one every machine gets. No secret: its setup token is in the
+/// keychain.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudClaudeAccount {
+    /// `c_<digits>`: a token account's id (`nexus_workbench::accounts::token_id`).
+    pub id: String,
+    /// The person's name for it.
+    pub label: String,
+    pub hint: String,
+    pub saved_at: i64,
+    /// The plan account on this computer it was approved for (`a_<digits>`, `nexus_workbench::accounts::valid_id`).
+    /// None: pasted in Settings › Cloud before approvals came with accounts. The agent's own login has the token
+    /// every machine gets instead (`CloudAccountSetting::claude_hint`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<String>,
 }
 
 /// `settings.json`'s `cloud`: when the Claude token was saved, and its hint.
@@ -655,28 +814,37 @@ pub struct CloudAccountSetting {
     /// this, a device with no token leaves the one another device wrote.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub claude_cleared: bool,
+    /// The Claude accounts a cloud session can fork onto or switch to, beside the one above.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub claude_accounts: Vec<CloudClaudeAccount>,
+    /// The Claude login each of the person's bots runs on, by bot id, where they picked one: `""` is the agent's own
+    /// login, else its plan account (`a_<digits>`). A bot with none follows the login new sessions start on. An entry
+    /// saved before was the id of one of the accounts above (`c_<digits>`): it reads as the login it was approved from.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bot_accounts: BTreeMap<String, String>,
     /// The GitHub login the saved token belongs to, and when it was saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github_user: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github_saved_at: Option<i64>,
     /// The Nexus sign-in the secrets above belong to, as a one-way tag of its Gateway and token. Another sign-in, or
-    /// none, gets neither secret. Nexus GPUI keeps the tag it finds. None: saved before any tag.
+    /// none, gets neither secret. The desktop app keeps the tag it finds. None: saved before any tag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
 }
 
-/// A session's switch that sends the agent the message on its own (Settings' `pullRequestWakes`), how many times
-/// it did, and the watch its agent armed.
+/// A session's switch that sends the agent the message on its own (Settings' `pullRequestWakes`), and the watch its
+/// agent armed. Neither has a cap: a `wakes` count an older app saved is read and dropped.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AutoWake {
     #[serde(default)]
     pub on: bool,
-    #[serde(default)]
-    pub wakes: u32,
     /// The agent asked to be told (`watch_pull_request`): every change wakes it, with the switch off too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent: bool,
+    /// The person watches this session's pull request ("Watch this one"), with "Watch pull requests" off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub watch: bool,
     /// The pull request the agent named, by URL or number; None: its branch's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
@@ -746,6 +914,28 @@ fn lenient_reply_streaming<'de, D: serde::Deserializer<'de>>(
     Ok(value
         .as_str()
         .and_then(nexus_workbench::reply_stream::ReplyStreaming::parse))
+}
+
+fn lenient_found_setting_mark<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<FoundSettingMark>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let Some(object) = value.as_object() else {
+        return Ok(None);
+    };
+    // Each field on its own: a number that does not read drops only itself.
+    let ms = |key: &str| {
+        object
+            .get(key)
+            .and_then(|v| v.as_u64())
+            .and_then(|v| u32::try_from(v).ok())
+    };
+    Ok(Some(FoundSettingMark {
+        style: object.get("style").and_then(|v| v.as_str()).map(str::to_string),
+        draw_ms: ms("drawMs"),
+        hold_ms: ms("holdMs"),
+        fade_ms: ms("fadeMs"),
+    }))
 }
 
 fn lenient_chat_width<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<ChatWidth>, D::Error> {
@@ -845,12 +1035,10 @@ fn read_watch_notice_limit<'de, D: serde::Deserializer<'de>>(deserializer: D) ->
 }
 
 impl Settings {
-    /// The limits Nexus enforces: none unless the person turned limits on ([`OrchestrationLimits::limits`]).
+    /// The limits Nexus enforces: the loop guard only ([`Limits::loop_guard`], #1516). Limits saved by an older app
+    /// are read and ignored.
     pub fn linked_limits(&self) -> Limits {
-        self.orchestration
-            .as_ref()
-            .map(OrchestrationLimits::limits)
-            .unwrap_or_default()
+        Limits::loop_guard()
     }
 
     /// Subsessions for new sessions: on unless the person turned them off.
@@ -895,6 +1083,7 @@ impl Settings {
         Subsessions {
             on: self.subsessions_on(),
             first_start: self.subsessions_first_start.unwrap_or_default(),
+            runs_on: self.subsessions_runs_on.unwrap_or_default(),
             limits: self.linked_limits(),
             watch_notice_limit: self.watch_notice_limit,
             cross_agent_off: !self.cross_agent_subsessions_on(),
@@ -942,22 +1131,45 @@ pub fn path(config_dir: &Path) -> PathBuf {
 /// The saved settings. A Gateway saved on a retired host (`nexus_client::config::moved_gateway`) moves to
 /// production's, and the file is saved with it (best effort).
 pub fn load(path: &Path) -> Settings {
-    let mut settings: Settings = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default();
+    let mut settings = read_settings(path).unwrap_or_default();
+    if migrate_gateway(&mut settings) {
+        crate::settings_file::save_moved_gateway(path);
+    }
+    settings
+}
+
+/// The settings, or why they do not read. It writes nothing: the next change saves a moved Gateway.
+pub fn read_for_update(path: &Path) -> Result<Settings, &'static str> {
+    let mut settings = read_settings(path)?;
+    migrate_gateway(&mut settings);
+    Ok(settings)
+}
+
+pub(crate) fn read_settings(path: &Path) -> Result<Settings, &'static str> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => {
+            serde_json::from_str(&text).map_err(|_| "The settings file is invalid. Repair it before saving changes.")
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
+        Err(_) => Err("Nexus could not read the settings file. Check file access and try again."),
+    }
+}
+
+pub(crate) fn migrate_gateway(settings: &mut Settings) -> bool {
     if let Some(moved) = settings
         .gateway_url
         .as_deref()
         .and_then(nexus_client::config::moved_gateway)
     {
         settings.gateway_url = Some(moved.to_string());
-        let _ = save(path, &settings);
+        true
+    } else {
+        false
     }
-    settings
 }
 
-/// Saves `settings` to `path`, only its owner may read it (0600). The new text replaces the file in one rename, so a
+/// Saves `settings` to `path` whole, over what another writer saved meanwhile: a change goes through
+/// [`crate::settings_file`]. Only its owner may read it (0600). The new text replaces the file in one rename, so a
 /// reader that takes no lock (the app's own loads, the cloud sign-ins, the CLI) never reads it empty or half written,
 /// and a crash mid-write leaves the old file.
 pub fn save(path: &Path, settings: &Settings) -> std::io::Result<()> {
@@ -1088,6 +1300,42 @@ mod tests {
         assert!(!settings.archives_merged(), "off by default");
         let on: Settings = serde_json::from_str(r#"{"archiveMerged":true}"#).expect("the setting reads");
         assert!(on.archives_merged());
+    }
+
+    #[test]
+    fn the_pull_request_watch_and_settling_are_off_until_turned_on() {
+        let settings: Settings = serde_json::from_str("{}").expect("empty settings read");
+        assert!(!settings.watches_pull_requests(), "watch off by default");
+        assert!(!settings.settles_merged(), "settle off by default");
+        let on: Settings =
+            serde_json::from_str(r#"{"watchPullRequests":true,"settleMerged":true}"#).expect("the settings read");
+        assert!(on.watches_pull_requests());
+        assert!(on.settles_merged());
+        assert_eq!(
+            serde_json::to_value(&on).expect("the settings serialize"),
+            serde_json::json!({ "watchPullRequests": true, "settleMerged": true })
+        );
+    }
+
+    #[test]
+    fn a_persons_watch_of_one_pull_request_is_saved_only_when_on() {
+        let wake: AutoWake = serde_json::from_str(r#"{"on":false,"watch":true}"#).expect("reads");
+        assert!(wake.watch);
+        let off = serde_json::to_value(AutoWake::default()).expect("serializes");
+        assert!(off.get("watch").is_none(), "nothing saved while off");
+    }
+
+    /// The cloud copy of the person's files is on by default, and a file without the switch writes nothing for it.
+    #[test]
+    fn cloud_personal_files_are_on_unless_turned_off() {
+        let empty: Settings = serde_json::from_str("{}").expect("empty settings read");
+        assert!(empty.cloud_personal_files_on());
+        assert_eq!(
+            serde_json::to_value(&empty).expect("the settings serialize"),
+            serde_json::json!({})
+        );
+        let off: Settings = serde_json::from_str(r#"{"cloudPersonalFiles":false}"#).expect("the setting reads");
+        assert!(!off.cloud_personal_files_on());
     }
 
     /// The Sandbox switch is off by default, and a file written before it existed reads with it off.
@@ -1221,62 +1469,24 @@ mod tests {
         );
     }
 
-    /// Limits are off unless turned on; a file written before the switch is on only when it sets a limit. While on,
-    /// each limit left out or null is no limit, and a set one is kept as set, with no ceiling. Every form survives a save and a load.
+    /// Only the loop guard applies (#1516). Limits an older app saved, on or off, with a spend cap or without, still
+    /// read, survive a save, and change nothing.
     #[test]
-    fn limits_are_off_unless_turned_on_and_each_is_optional_with_no_ceiling() {
-        let none = Limits::default();
-        for (text, expected) in [
-            ("{}", none),
-            (r#"{"orchestration": {}}"#, none),
-            (r#"{"orchestration": {"maxStarts": null}}"#, none),
-            (
-                r#"{"orchestration": {"maxDepth": 2, "maxStarts": 4}}"#,
-                Limits {
-                    max_depth: Some(2),
-                    max_starts: Some(4),
-                    ..none
-                },
-            ),
-            (
-                r#"{"orchestration": {"limitsOn": false, "maxStarts": 4, "crewSpendUsd": 20}}"#,
-                none,
-            ),
-            (r#"{"orchestration": {"limitsOn": true}}"#, none),
-            (
-                r#"{"orchestration": {"limitsOn": true, "maxStarts": null, "maxAutoTurns": 12}}"#,
-                Limits {
-                    max_auto_turns: Some(12),
-                    ..none
-                },
-            ),
-            (
-                r#"{"orchestration": {"limitsOn": true, "maxDepth": 9, "maxLiveChildren": 500, "maxStarts": 4000,
-                    "crewSpendUsd": 5000}}"#,
-                Limits {
-                    max_depth: Some(9),
-                    max_live_children: Some(500),
-                    max_starts: Some(4000),
-                    crew_spend_usd: Some(5000.0),
-                    ..none
-                },
-            ),
+    fn saved_limits_are_read_and_only_the_loop_guard_applies() {
+        for text in [
+            "{}",
+            r#"{"orchestration": {}}"#,
+            r#"{"orchestration": {"maxDepth": 2, "maxStarts": 4}}"#,
+            r#"{"orchestration": {"limitsOn": false, "maxStarts": 4, "crewSpendUsd": 20}}"#,
+            r#"{"orchestration": {"limitsOn": true, "maxAutoTurns": 12, "crewSpendUsd": 0}}"#,
         ] {
             let settings: Settings = serde_json::from_str(text).unwrap_or_else(|e| panic!("{text}: {e}"));
-            assert_eq!(settings.linked_limits(), expected, "{text}");
-            assert_eq!(settings.subsessions().limits, expected, "{text}");
+            assert_eq!(settings.linked_limits(), Limits::loop_guard(), "{text}");
+            assert_eq!(settings.subsessions().limits, Limits::loop_guard(), "{text}");
             let saved = serde_json::to_string(&settings).expect("save");
             let again: Settings = serde_json::from_str(&saved).expect("load");
             assert_eq!(again, settings, "{text} round-trips");
-            assert_eq!(again.linked_limits(), expected, "{text} after a save");
         }
-        let off_with_values: Settings =
-            serde_json::from_str(r#"{"orchestration": {"limitsOn": false, "maxStarts": 4}}"#).expect("json");
-        assert_eq!(
-            serde_json::to_value(&off_with_values).expect("json"),
-            serde_json::json!({ "orchestration": { "limitsOn": false, "maxStarts": 4 } }),
-            "limits turned off are written off, so they do not read as an old file's caps"
-        );
     }
 
     /// "Enable cross-agent subsessions" is on in a file written before it, and turned off it reaches the engine. The
@@ -1418,16 +1628,23 @@ mod tests {
         use serde_json::json;
 
         for (input, cap, saved) in [
-            (json!({}), Some(10), json!({})),
+            (json!({}), None, json!({})),
+            (
+                json!({"watchNoticeLimit": 10}),
+                Some(10),
+                json!({"watchNoticeLimit": 10}),
+            ),
             (
                 json!({"watchNoticeLimit": 25}),
                 Some(25),
                 json!({"watchNoticeLimit": 25}),
             ),
+            (json!({"watchNoticeLimit": null}), None, json!({})),
+            // The confirmation an older app saved for Unlimited reads and is dropped.
             (
-                json!({"watchNoticeLimit": null}),
+                json!({"watchNoticeLimit": null, "watchNoticeUnlimitedConfirmed": true}),
                 None,
-                json!({"watchNoticeLimit": null}),
+                json!({}),
             ),
         ] {
             let settings: Settings = serde_json::from_value(input).expect("read settings");
@@ -1439,29 +1656,8 @@ mod tests {
             let settings: Settings = serde_json::from_value(json!({"org": "acme", "watchNoticeLimit": invalid}))
                 .expect("read other settings");
             assert_eq!(settings.org.as_deref(), Some("acme"));
-            assert_eq!(settings.watch_notice_limit.cap(), Some(10));
+            assert_eq!(settings.watch_notice_limit.cap(), None);
         }
-    }
-
-    #[test]
-    fn watch_notice_confirmation_persists_across_settings_reloads() {
-        let dir = std::env::temp_dir().join(format!("watch-notice-settings-{}", uuid::Uuid::new_v4()));
-        let file = path(&dir);
-        let mut settings = Settings {
-            watch_notice_limit: WatchNoticeLimit::UNLIMITED,
-            watch_notice_unlimited_confirmed: true,
-            ..Settings::default()
-        };
-        save(&file, &settings).expect("save confirmation");
-        assert!(load(&file).watch_notice_unlimited_confirmed);
-        assert_eq!(load(&file).watch_notice_limit, WatchNoticeLimit::UNLIMITED);
-
-        settings.watch_notice_limit = WatchNoticeLimit::default();
-        save(&file, &settings).expect("save finite limit");
-        let restored = load(&file);
-        assert!(restored.watch_notice_unlimited_confirmed);
-        assert_eq!(restored.watch_notice_limit.cap(), Some(10));
-        std::fs::remove_dir_all(dir).expect("remove fixture");
     }
 
     /// Subsessions are on in a file written before the switch, and only a choice the person made is written.
@@ -1475,6 +1671,7 @@ mod tests {
             Subsessions {
                 on: true,
                 first_start: Preference::Ask,
+                runs_on: StartPlace::Agent,
                 limits: older.linked_limits(),
                 watch_notice_limit: WatchNoticeLimit::default(),
                 cross_agent_off: false,
@@ -1493,53 +1690,6 @@ mod tests {
             serde_json::to_value(&off).expect("the settings serialize"),
             serde_json::json!({ "subsessions": false })
         );
-    }
-
-    /// A file written before `limitsOn`, with a spend cap and other numbers in it, keeps enforcing them after the
-    /// upgrade, and still does after a save. Turned off, the values stay in the file, dormant, and stay off.
-    #[test]
-    fn an_old_file_with_a_cap_and_no_limits_on_still_enforces_it() {
-        let old = r#"{"org": "acme", "orchestration": {"maxDepth": 1, "maxStarts": 8, "crewSpendUsd": 20}}"#;
-        let caps = Limits {
-            max_depth: Some(1),
-            max_starts: Some(8),
-            crew_spend_usd: Some(20.0),
-            ..Limits::default()
-        };
-        let settings: Settings = serde_json::from_str(old).expect("an old file reads");
-        assert_eq!(settings.linked_limits(), caps);
-        assert_eq!(settings.subsessions().limits, caps);
-        let saved: Settings = serde_json::from_str(&serde_json::to_string(&settings).expect("save")).expect("load");
-        assert_eq!(saved, settings, "the caps survive a save");
-        let mut off = saved;
-        off.orchestration.as_mut().expect("the block").limits_on = false;
-        let off: Settings = serde_json::from_str(&serde_json::to_string(&off).expect("save")).expect("load");
-        assert_eq!(off.linked_limits(), Limits::default(), "turned off stays off");
-        assert_eq!(off.orchestration.expect("the block").crew_spend_usd, Some(20.0));
-    }
-
-    #[test]
-    fn crew_spend_cap_round_trips_off_zero_and_positive_amounts() {
-        for (fields, expected) in [
-            (r#"{"limitsOn":true}"#, None),
-            (r#"{"limitsOn":true,"crewSpendUsd":null}"#, None),
-            (r#"{"limitsOn":true,"crewSpendUsd":0}"#, Some(0.0)),
-            (r#"{"limitsOn":true,"crewSpendUsd":20.4}"#, Some(20.4)),
-            (r#"{"crewSpendUsd":20.4}"#, Some(20.4)),
-            (r#"{"crewSpendUsd":null}"#, None),
-            (r#"{"limitsOn":false,"crewSpendUsd":20.4}"#, None),
-        ] {
-            let json = format!(r#"{{"orchestration":{fields}}}"#);
-            let settings: Settings = serde_json::from_str(&json).expect("read crew spend settings");
-            let saved = serde_json::to_string(&settings).expect("save crew spend settings");
-            assert_eq!(
-                serde_json::from_str::<Settings>(&saved)
-                    .expect("reload crew spend settings")
-                    .linked_limits()
-                    .crew_spend_usd,
-                expected
-            );
-        }
     }
 
     #[test]
@@ -1628,6 +1778,7 @@ mod tests {
 
     #[test]
     fn edits_are_checked_and_a_refused_one_changes_nothing() {
+        let full = if cfg!(windows) { r"C:\r" } else { "/r" };
         let mut settings = Settings::default();
         assert!(
             settings
@@ -1635,9 +1786,9 @@ mod tests {
                 .is_err()
         );
         settings
-            .set_worktree_root(WorktreeRoot::Reviews, Some("/r".into()))
+            .set_worktree_root(WorktreeRoot::Reviews, Some(full.into()))
             .expect("a full path");
-        assert_eq!(settings.reviews_dir.as_deref(), Some("/r"));
+        assert_eq!(settings.reviews_dir.as_deref(), Some(full));
         settings
             .set_worktree_root(WorktreeRoot::Reviews, Some("  ".into()))
             .expect("blank resets");
@@ -1682,6 +1833,14 @@ mod tests {
         assert!(settings.opens_chat_bar(), "on by default");
         let off: Settings = serde_json::from_str(r#"{"chatBar":false}"#).expect("the setting reads");
         assert!(!off.opens_chat_bar());
+    }
+
+    #[test]
+    fn spoken_progress_notes_are_off_unless_turned_on() {
+        let settings: Settings = serde_json::from_str("{}").expect("empty settings read");
+        assert!(!settings.speaks_progress_notes(), "off by default");
+        let on: Settings = serde_json::from_str(r#"{"voiceProgressNotes":true}"#).expect("the setting reads");
+        assert!(on.speaks_progress_notes());
     }
 
     #[test]
@@ -1759,6 +1918,41 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&whole).unwrap_or_default()["replyStreaming"],
             serde_json::json!("whole")
+        );
+    }
+
+    #[test]
+    fn the_found_setting_mark_reads_field_by_field() {
+        let read = |json: serde_json::Value| serde_json::from_value::<Settings>(json).expect("reads");
+        assert_eq!(read(serde_json::json!({})).found_setting_mark, None);
+        let mark = read(serde_json::json!({
+            "foundSettingMark": { "style": "edge", "drawMs": 600, "holdMs": "long", "fadeMs": -1 },
+            "org": "acme",
+        }));
+        assert_eq!(
+            mark.found_setting_mark,
+            Some(FoundSettingMark {
+                style: Some("edge".into()),
+                draw_ms: Some(600),
+                hold_ms: None,
+                fade_ms: None,
+            })
+        );
+        assert_eq!(mark.org.as_deref(), Some("acme"));
+        assert_eq!(
+            read(serde_json::json!({ "foundSettingMark": "trace" })).found_setting_mark,
+            None
+        );
+        let saved = Settings {
+            found_setting_mark: Some(FoundSettingMark {
+                style: Some("off".into()),
+                ..FoundSettingMark::default()
+            }),
+            ..Settings::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&saved).unwrap_or_default()["foundSettingMark"],
+            serde_json::json!({ "style": "off" })
         );
     }
 }

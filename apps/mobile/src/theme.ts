@@ -1,4 +1,7 @@
+import { useMemo } from "react";
 import { Appearance, useColorScheme } from "react-native";
+import { paint } from "./colour-theme-paint";
+import { COLOUR_THEMES, useColourThemeState } from "./colour-theme-store";
 import { load, save } from "./store";
 
 // The phone layer of brand v5's product boards (Nexus AI P18 to P22, P31-M; 2026-11-02): the desktop's charcoal layer
@@ -9,6 +12,9 @@ const light = {
   // A plain screen (a chat, a page) and a grouped one (Settings, the lists): its cards sit on it in White.
   screen: "#fbfbfc",
   grouped: "#f2f2f4",
+  // An incognito chat's ground, a step darker than a plain screen: the grouped ground in light, the desktop's terminal
+  // black in dark.
+  incognito: "#f2f2f4",
   card: "#ffffff",
   foreground: "#1c1c1e", // 16.5:1 on the screen.
   muted: "#5c5c60", // The second line of a row. 6.6:1 on White.
@@ -54,7 +60,7 @@ const light = {
   // A text field's selection on Android, which fills it with this color as given: the text at 20%. iOS draws its own
   // shade of the caret's color.
   selection: "rgba(28,28,30,0.2)",
-  // Android only. Material's outline role (`material.tsx`).
+  // Material's outline role on Android (`material.tsx`), and the incognito composer's dashed edge.
   outline: "#c7c7cc",
   // Android only. Material's ripple, a pressed state layer: the text at 10%. iOS fills the row with rowPressed instead.
   ripple: "rgba(28,28,30,0.1)",
@@ -62,7 +68,7 @@ const light = {
   mark: "#c79a00",
   // Brand v5's amber status dot (P73·H, `--nx-status-waiting`): someone must act on a payment. Never text.
   waiting: "#c79a00",
-  // A Code session's marks, as the desktop draws them (GPUI `palette.rs`, `working` and `waiting`): ice while its agent
+  // A Code session's marks, as the desktop draws them: ice while its agent
   // runs, amber while it waits on you, each darkened in light to keep 3:1 on the drawer. Never text.
   working: "#1d8fcb",
   needsYou: "#b07800",
@@ -73,6 +79,7 @@ const light = {
 const dark: typeof light = {
   screen: "#18181a",
   grouped: "#161617",
+  incognito: "#0b0b0c",
   card: "#212123",
   foreground: "#ececec", // 15.0:1 on the screen.
   muted: "#a1a1a6", // 6.3:1 on a card.
@@ -111,7 +118,19 @@ const dark: typeof light = {
 };
 
 export type Theme = typeof light;
-export const useTheme = (): Theme => (useColorScheme() === "dark" ? dark : light);
+
+/**
+ * The phone's colours for the current scheme, in the account's colour theme when the build has them
+ * (`colour-theme-store.ts`). Every screen reads its colours here, so a theme reaches all of them at once.
+ */
+export function useTheme(): Theme {
+  const isDark = useColorScheme() === "dark";
+  const { worn } = useColourThemeState();
+  return useMemo(() => {
+    const base = isDark ? dark : light;
+    return COLOUR_THEMES ? paint(base, worn, isDark) : base;
+  }, [isDark, worn]);
+}
 
 /** The appearance chosen in Settings; `unspecified` follows the system. */
 export type AppearanceChoice = "light" | "dark" | "unspecified";

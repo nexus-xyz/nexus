@@ -3,7 +3,7 @@
 //! when it does not. Full access always sets `accept-edits`. Each keeps the session in its chosen mode. Every ask agy
 //! still makes reaches the person, in every mode.
 
-mod support;
+use crate::support;
 
 use std::sync::atomic::Ordering;
 
@@ -52,7 +52,7 @@ fn notices(events: &[StoredEvent]) -> Vec<String> {
     events
         .iter()
         .filter_map(|e| match &e.event {
-            WbEvent::Notice { text } => Some(text.clone()),
+            WbEvent::Notice { text, .. } => Some(text.clone()),
             _ => None,
         })
         .collect()

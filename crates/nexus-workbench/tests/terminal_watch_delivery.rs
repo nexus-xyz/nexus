@@ -1,14 +1,49 @@
 //! How a watched `terminal_run` command's exit notice reaches its session: as a steer mid-turn, as a new turn when
-//! idle, or as a transcript row when the agent cannot take it.
-#![cfg(unix)]
+//! idle, as a new turn of a stopped agent it starts again, or as a transcript row when the session is halted.
 
-mod support;
+use crate::support;
 
 use nexus_workbench::ThreadPatch;
 use nexus_workbench::event::{PermissionMode, SessionAgent, TurnStatus, WbEvent};
 use serde_json::json;
 use support::watch::*;
 use support::*;
+
+#[tokio::test]
+async fn a_staged_command_wakes_the_agent_once_after_the_person_runs_it() {
+    let s = setup_terminal("watch-request-user");
+    let thread = idle_session(&s).await;
+    let wb = &s.workbench;
+    let at = first_endpoint(&s).await;
+    let (staged, failed) = mcp_call(
+        &at,
+        1,
+        "terminal_request_user",
+        json!({"command": "exit 0", "request_id": "staged", "reason": "Run the check"}),
+    )
+    .await;
+    assert!(!failed, "{staged}");
+    assert_eq!(staged["status"], "awaitingUser");
+    let id = staged["id"].as_str().expect("command id");
+
+    wb.terminal(
+        &thread.id,
+        "execute",
+        json!({"id": id, "command": "exit 7", "expected_command": "exit 0"}),
+        true,
+    )
+    .await
+    .expect("run the edited command");
+
+    wait_for(wb, &thread.id, |events| turn_ends(events).len() >= 2).await;
+    let notices = marker(wb, &thread.id, "after-staged").await;
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    assert!(is_notice_for(&notices[0], id, 7), "{notices:?}");
+    assert!(notices[0].contains("\"exit 7\""), "{notices:?}");
+
+    wb.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
 
 /// Watched exits steer mid-turn for both Claude Code and Codex and wake an idle session into a new turn. The notice
 /// gives the command id and exit code, nothing the command printed, and never logs a `User` row.
@@ -158,8 +193,8 @@ fn assert_private(text: &str, secret: &str) {
     }
 }
 
-/// A private watched command's notice and undelivered row name it "Private terminal" and hold nothing it printed.
-/// The command prints its secret only after the person marked it private.
+/// A private watched command's notice names it "Private terminal" and holds nothing it printed, whether it reaches a
+/// running agent or wakes a stopped one. The command prints its secret only after the person marked it private.
 #[tokio::test]
 async fn private_watched_command_is_named_private_terminal() {
     let s = setup_terminal("watch-private");
@@ -179,20 +214,27 @@ async fn private_watched_command_is_named_private_terminal() {
     assert_private(notice, "SECRET_TOKEN_XYZ");
     wait_for(wb, &thread.id, |e| turn_ends(e).len() == 2).await;
 
-    // With the agent not running, the person's row says the same.
+    // With its agent stopped, the exit starts the agent again with the same notice, as the watch promised. It used to
+    // write "The agent was not told" and wait for the person. The notice is Nexus's: no row in the person's name.
     wb.restart(&thread.id).expect("restart");
     until_stopped(wb, &thread.id).await;
-    let row_id = run_private(&s, &thread.id, "priv-2", "SECRET_ROW_XYZ").await;
-    let events = wait_for(wb, &thread.id, |e| !undelivered(e).is_empty()).await;
-    let row = &undelivered(&events)[0];
-    assert_eq!(
-        row,
-        &format!(
-            "The watched command \"Private terminal\" ({row_id}) exited with code 7. The agent was not told: the \
-             session was halted or its agent was not running. Send a message to tell it."
-        )
-    );
-    assert_private(row, "SECRET_ROW_XYZ");
+    let users = |events: &[nexus_workbench::event::StoredEvent]| {
+        events
+            .iter()
+            .filter(|e| matches!(e.event, WbEvent::User { .. }))
+            .count()
+    };
+    let before = users(&wb.events(&thread.id, 0).expect("events"));
+    let woken_id = run_private(&s, &thread.id, "priv-2", "SECRET_ROW_XYZ").await;
+    let events = wait_for(wb, &thread.id, |e| {
+        watch_notices(e).len() == 2 && turn_ends(e).len() >= 3
+    })
+    .await;
+    let notice = &watch_notices(&events)[1];
+    assert!(is_notice_for(notice, &woken_id, 7), "{notice}");
+    assert_private(notice, "SECRET_ROW_XYZ");
+    assert!(undelivered(&events).is_empty(), "{:?}", undelivered(&events));
+    assert_eq!(users(&events), before, "no message in the person's name");
 
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
@@ -329,26 +371,118 @@ async fn halted_session_records_the_undelivered_notice_without_clearing_halt() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
-/// Archiving leaves the agent running, so an archived session still gets the notice, and it stays archived.
+/// Archiving or settling a session puts it to rest: its agent stops, its watched command stops without a notice, and
+/// the transcript names both. The person's next message brings it back and starts a turn.
 #[tokio::test]
-async fn an_archived_session_gets_the_notice_and_stays_archived() {
-    let s = setup_terminal("watch-archived");
-    let thread = idle_session(&s).await;
-    s.workbench
-        .update(
-            &thread.id,
+async fn going_dormant_stops_the_agent_and_its_commands_without_a_notice() {
+    let patches = [
+        (
+            "archived",
             ThreadPatch {
                 archived: Some(true),
                 ..Default::default()
             },
-        )
-        .expect("archive");
+        ),
+        (
+            "settled",
+            ThreadPatch {
+                settled: Some(true),
+                ..Default::default()
+            },
+        ),
+    ];
+    for (n, (why, patch)) in patches.into_iter().enumerate() {
+        let s = setup_terminal(&format!("watch-rest-{n}"));
+        let thread = idle_session(&s).await;
+        let gate = s.root.join("never");
+        let command = run_watched(&s.workbench, &thread.id, "r-1", &gated(&gate, "exit 0")).await;
 
-    let notices = marker(&s.workbench, &thread.id, "archived-marker").await;
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    let events = wait_for(&s.workbench, &thread.id, |e| turn_ends(e).len() == 2).await;
-    assert!(undelivered(&events).is_empty());
-    assert!(shown(&s, &thread.id).expect("shown").archived);
+        s.workbench.update(&thread.id, patch).expect("put it to rest");
+        wait_command_ended(&s.workbench, &thread.id, &command).await;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while s.workbench.is_live(&thread.id) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(!s.workbench.is_live(&thread.id), "the agent still runs");
+
+        let row = format!("This session was {why}, so Nexus stopped its agent and 1 command: ");
+        let events = wait_for(&s.workbench, &thread.id, |e| {
+            e.iter()
+                .any(|row_event| matches!(&row_event.event, WbEvent::Notice { text, .. } if text.starts_with(&row)))
+        })
+        .await;
+        assert!(watch_notices(&events).is_empty(), "{events:#?}");
+        assert!(undelivered(&events).is_empty(), "{events:#?}");
+        assert_eq!(turn_ends(&events).len(), 1, "a turn started");
+
+        s.workbench
+            .send(&thread.id, "back to it")
+            .await
+            .expect("the person's message");
+        wait_for(&s.workbench, &thread.id, |e| turn_ends(e).len() == 2).await;
+        assert!(!shown(&s, &thread.id).expect("shown").dormant());
+
+        s.workbench.shutdown().await;
+        let _ = std::fs::remove_dir_all(&s.root);
+    }
+}
+
+/// An archived or settled session hears no watched command's exit: a command the person starts there after it went
+/// dormant starts no turn, the transcript says the agent was not told, and the session stays dormant.
+#[tokio::test]
+async fn a_dormant_session_gets_no_notice_and_stays_dormant() {
+    let patches = [
+        ThreadPatch {
+            archived: Some(true),
+            ..Default::default()
+        },
+        ThreadPatch {
+            settled: Some(true),
+            ..Default::default()
+        },
+    ];
+    for (n, patch) in patches.into_iter().enumerate() {
+        let s = setup_terminal(&format!("watch-dormant-{n}"));
+        let thread = idle_session(&s).await;
+        s.workbench.update(&thread.id, patch).expect("put it to rest");
+
+        run_watched(&s.workbench, &thread.id, "d-1", "exit 0").await;
+        let events = wait_for(&s.workbench, &thread.id, |e| !undelivered(e).is_empty()).await;
+        assert!(watch_notices(&events).is_empty(), "{events:#?}");
+        assert_eq!(turn_ends(&events).len(), 1, "a turn started");
+        assert!(shown(&s, &thread.id).expect("shown").dormant());
+
+        s.workbench.shutdown().await;
+        let _ = std::fs::remove_dir_all(&s.root);
+    }
+}
+
+/// The idle stop keeps a session while its watched command runs, past the background-work time, so the exit notice
+/// reaches the agent.
+#[tokio::test]
+async fn the_idle_stop_keeps_a_session_while_its_watched_command_runs() {
+    let s = setup_with("watch-idle-hold", bounded(), false, |config| nexus_workbench::Config {
+        terminal: true,
+        shell: nexus_workbench::process::Shell::sh(),
+        idle_after: std::time::Duration::from_millis(50),
+        ..config
+    });
+    record_launches(&s);
+    let session = idle_session(&s).await;
+    let gate = s.root.join("gate");
+    let id = run_watched(&s.workbench, &session.id, "hold", &gated(&gate, "exit 0")).await;
+
+    // Past the background-work time (12 x 50 ms), which stopped the session before.
+    tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+    s.workbench.reap_idle();
+    assert!(
+        s.workbench.is_live(&session.id),
+        "stopped while its watched command ran"
+    );
+
+    open(&gate);
+    wait_command_ended(&s.workbench, &session.id, &id).await;
+    wait_for(&s.workbench, &session.id, |events| watch_notices(events).len() == 1).await;
 
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);

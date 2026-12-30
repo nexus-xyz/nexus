@@ -138,13 +138,13 @@ impl Provider for CliSubscriptionProvider {
     ) -> BoxFuture<'a, Result<Prepared, ProviderError>> {
         Box::pin(async move {
             self.launches(agent, cx)?;
-            match &cx.route {
+            let admission = match &cx.route {
                 LaunchRoute::Gateway(gateway) => {
                     return open_gateway_session(gateway, agent, Via::Subscription, cx).await;
                 }
-                LaunchRoute::LocalSubscription(_) => {}
                 LaunchRoute::SavedProvider { .. } => return Err(signed_out(agent)),
-            }
+                LaunchRoute::LocalSubscription(admission) => admission,
+            };
             if cx.request.agent != agent
                 || cx.request.via != Via::Subscription
                 || !crate::agent_launch::supports_local_subscription(agent)
@@ -152,7 +152,7 @@ impl Provider for CliSubscriptionProvider {
                 return Err(not_offered(agent, self.kind()));
             }
             self.refusal(agent, &RefusalContext { home: cx.home })?;
-            crate::agent_launch::prepare_local(cx.request).map_err(ProviderError::Refused)
+            crate::agent_launch::prepare_local(cx.request, *admission).map_err(ProviderError::Refused)
         })
     }
 
@@ -165,7 +165,9 @@ impl Provider for CliSubscriptionProvider {
     ) -> BoxFuture<'a, Result<Credential, ProviderError>> {
         Box::pin(async move {
             self.launches(agent, cx)?;
-            let account_dir = cx.request.account_dir.clone();
+            // A token account keeps the agent's own config folder: its token is in the launch's environment.
+            let account_dir =
+                crate::accounts::config_dir(cx.request.account_dir.as_deref()).map(std::path::Path::to_path_buf);
             let (gateway, session_id, agent_token) = match (&cx.route, prepared) {
                 (
                     LaunchRoute::Gateway(gateway),

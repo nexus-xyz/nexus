@@ -13,11 +13,12 @@ export const GROUPS: Record<NotificationGroup, { label: string; detail?: string 
   usage_and_billing: { label: "Usage and billing", detail: "Refused calls, credits, the free start, payments, and members who ask about billing" },
   requests_and_approvals: { label: "Requests and approvals", detail: "Access to what you shared, its reports, skill reviews and connector requests" },
   automations_and_integrations: { label: "Automations and integrations", detail: "Rejected provider keys and the GitHub App" },
+  bots: { label: "Bots", detail: "Bots that need you, paused or stopped" },
   account_and_security: { label: "Account and security", detail: "Who joined, and security changes" },
 };
 
 /** A symbol the inbox draws, by its name in `icon.tsx`. */
-export type KindIcon = "chats" | "wallet" | "person" | "lock" | "flag" | "billing" | "members" | "skill" | "shield" | "keys" | "repositories" | "connector" | "mail";
+export type KindIcon = "chats" | "wallet" | "person" | "lock" | "flag" | "billing" | "members" | "skill" | "shield" | "keys" | "repositories" | "connector" | "mail" | "bot";
 
 /**
  * How a kind looks in the inbox (brand v5's P35·D): its symbol, where it happened (the row's second line), and whether
@@ -26,6 +27,9 @@ export type KindIcon = "chats" | "wallet" | "person" | "lock" | "flag" | "billin
  */
 export type KindLook = { icon: KindIcon; where: string; attention?: boolean };
 const KINDS: Record<string, KindLook> = {
+  // A bot that waits for its owner, or whose run failed, needs the person.
+  "bots.spend_cap_reached": { icon: "bot", where: "Bots", attention: true },
+  "bots.run_failed": { icon: "bot", where: "Bots", attention: true },
   "usage.hard_stop_reached": { icon: "wallet", where: "Usage", attention: true },
   "usage.budget_near": { icon: "wallet", where: "Usage", attention: true },
   "requests.artifact_access_requested": { icon: "person", where: "Artifact" },
@@ -76,6 +80,7 @@ const GROUP_LOOK: Record<NotificationGroup, KindLook> = {
   usage_and_billing: { icon: "wallet", where: "Usage and billing" },
   requests_and_approvals: { icon: "mail", where: "Requests and approvals" },
   automations_and_integrations: { icon: "connector", where: "Integrations" },
+  bots: { icon: "bot", where: "Bots" },
   account_and_security: { icon: "shield", where: "Account and security" },
 };
 export const kindLook = (item: Pick<NotificationItem, "kind" | "group">): KindLook => KINDS[item.kind] ?? GROUP_LOOK[item.group];
@@ -102,14 +107,15 @@ export type Target =
   | "/repositories"
   | "/integrations"
   | { pathname: "/cloud-sessions/[id]"; params: Record<string, string> }
+  | { pathname: "/bot-overview/[id]"; params: { id: string } }
   | { web: string };
 
 /**
- * Where Push goes. Gateway sends push to browsers only (Web Push); it has no sender for phones yet, so the phone says so
- * and asks for no notification permission, on a cloud session or when Push is turned on (`PHONE_PUSH`, `use-push.ts`;
- * App Review 5.6: no permission without a use).
+ * Where Push goes. A group's Push switch reaches the browsers the person allowed it in (Web Push). This phone gets a
+ * push only for a session that needs you or finishes, by its own two switches (`use-phone-push.ts`), when Gateway can
+ * push to its platform.
  */
-export const PUSH_WHERE = "Push goes to the browsers you allowed it in. This phone doesn't get push yet: everything still reaches the Inbox.";
+export const PUSH_WHERE = "Push goes to the browsers you allowed it in. This phone gets push by the Phone push switches in Notifications. Everything still reaches the Inbox.";
 
 /**
  * An item's words as the phone shows them: Gateway's `subjectText`, except for a kind whose words name what the phone
@@ -154,6 +160,8 @@ export function itemTarget(item: Pick<NotificationItem, "sources"> & Partial<Pic
       return { web: `/app/approvals/${encodeURIComponent(source.approvalId)}` };
     case "connector_request":
       return "/integrations";
+    case "bot":
+      return { pathname: "/bot-overview/[id]", params: { id: source.botId } };
     default:
       return undefined;
   }

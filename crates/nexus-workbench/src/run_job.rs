@@ -2,9 +2,8 @@
 //! agent's pid. A stop ends the job, so it reaches every process the agent started, also one that left its console.
 //! When this process ends, a crash included, Windows closes the jobs and ends what is in them.
 //!
-//! The agent joins its job just after it starts. A process it starts in that first instant stays out of the job; an
-//! agent takes far longer to start its MCP servers and shells. Plan probes get no job: they must outlive an app that
-//! quits ([`crate::process::retire`]). Elsewhere every function here does nothing.
+//! A sandbox launcher starts suspended and resumes after assignment. Other sessions attach after they start.
+//! Desktop probes hold their own jobs for the lifetime of the check.
 
 #[cfg(windows)]
 use std::collections::HashMap;
@@ -17,23 +16,15 @@ fn jobs() -> &'static Mutex<HashMap<u32, nexus_process_tree::Job>> {
     JOBS.get_or_init(Mutex::default)
 }
 
-/// Puts the agent `pid` in a new job, held until [`release`]. An agent that cannot join one runs as before, and a
-/// stop falls back to `taskkill /T`.
-pub fn hold(pid: u32) {
-    #[cfg(windows)]
-    {
-        let job = nexus_process_tree::Job::new().and_then(|job| job.assign(pid).map(|()| job));
-        match job {
-            Ok(job) => {
-                if let Ok(mut jobs) = jobs().lock() {
-                    jobs.insert(pid, job);
-                }
-            }
-            Err(error) => eprintln!("nexus-workbench: agent {pid} runs without a job object: {error}"),
-        }
-    }
-    #[cfg(not(windows))]
-    let _ = pid;
+/// Assign the sandbox launcher before its first instruction can run.
+#[cfg(windows)]
+pub(crate) fn hold_suspended(pid: u32) -> std::io::Result<()> {
+    let mut jobs = jobs()
+        .lock()
+        .map_err(|_| std::io::Error::other("Nexus could not track the sandbox process."))?;
+    let job = nexus_process_tree::Job::attach_suspended(pid)?;
+    jobs.insert(pid, job);
+    Ok(())
 }
 
 /// Ends every process in the job of the agent `pid`, and keeps the job. False when the agent has no job.

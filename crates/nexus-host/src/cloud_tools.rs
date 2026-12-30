@@ -2,12 +2,13 @@
 //! (`nexus-host --mcp`, [`crate::mcp`]), as the desktop app and a person's own server give theirs.
 //!
 //! Every session is told to publish pages with the `nexus` server's `createPage` and `writePageVersion`
-//! (`page-instructions.txt`). On the desktop app's service and on a server the host hands its agents that server through
-//! [`crate::app_relay::AppTools`], with the app's socket for the pull request tools, `request_secret` and the browser.
-//! A cloud machine has no app attached: a cloud session starts from any device and keeps running with none of them
-//! open. So its agents get the Gateway tools alone, signed in as the machine (its own token, which the agent already
-//! holds on the Gateway route, and which `NEXUS_MACHINE_TOKEN_SCOPE` holds to its machine), and nothing that would need
-//! a device. OpenCode starts this same server through ACP with a one-time launch credential.
+//! (`page-instructions.txt`). Every host hands its agents that server through [`crate::app_relay::AppTools`], with the
+//! app's socket for the pull request tools, `request_secret` and the browser. A cloud machine's app comes through
+//! Gateway's relay, and its tool calls fail at once while no app is connected. This module is the fallback for a cloud
+//! machine whose app socket could not open: its agents get the Gateway tools alone, signed in as the machine (its own
+//! token, which the agent already holds on the Gateway route, and which `NEXUS_MACHINE_TOKEN_SCOPE` holds to its
+//! machine), and nothing that would need a device. OpenCode starts this same server through ACP with a one-time launch
+//! credential.
 //!
 //! For agents that read the machine's `mcp.json`, a server named `nexus` there wins. Inside
 //! a native session the server also gets the session's fence, so its connector writes are the lease's: Codex passes a
@@ -15,7 +16,8 @@
 //!
 //! The server also has the shared memory tools on the read-only copy of the person's notes that the app sends with a
 //! new session (`host_memory`, [`CloudHost::memory_copy`]). `recall` reads the copy at each call, since the app may
-//! reach the machine after the agent starts; `remember`, `edit` and `forget` say that cloud sessions can't save notes.
+//! reach the machine after the agent starts. With the app's socket, `remember`, `edit` and `forget` go to the person's
+//! app (`crate::app_relay`); in this fallback, with no socket, they say that this session can't save notes.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -50,7 +52,7 @@ pub struct CloudTools {
 }
 
 /// The built-in server for `agent` in session `thread` on the cloud machine `host`, signed in to `gateway` with
-/// `token`. `taken` are the server names the machine's `mcp.json` already gives the agent; `fence` is the native
+/// `token`. Without one, it serves only the tools that work without Nexus. `taken` are the server names the machine's `mcp.json` already gives the agent; `fence` is the native
 /// session's fence (empty outside one). OpenCode receives the built-in server through its session launcher.
 #[expect(clippy::too_many_arguments, reason = "each argument is a launch input")]
 pub fn launch(
@@ -59,7 +61,7 @@ pub fn launch(
     host_dir: &Path,
     thread: &str,
     gateway: &str,
-    token: &str,
+    token: Option<&str>,
     taken: &[String],
     fence: &[(String, String)],
     grant: impl FnOnce(Launchables) -> Option<(String, String)>,
@@ -88,8 +90,12 @@ pub fn launch(
             plugin: None,
         })
         .collect::<Vec<_>>();
-    let Some((mut server, mut values)) = mcp_servers::builtin(&named, &host.program.to_string_lossy(), gateway, token)
-    else {
+    let program = host.program.to_string_lossy();
+    let builtin = match token {
+        Some(token) => mcp_servers::builtin(&named, &program, gateway, token),
+        None => mcp_servers::builtin_without_nexus(&named, &program),
+    };
+    let Some((mut server, mut values)) = builtin else {
         return CloudTools::default();
     };
     crate::mcp::with_redaction(&mut server, &mut values, host_dir);

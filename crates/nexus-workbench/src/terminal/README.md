@@ -13,14 +13,30 @@ awaitingUser -> starting -> running -> completed | failed | interrupted
      +-> denied in Plan mode
 ```
 
-Auto and Full access start a recorded command without another prompt.
-Other modes require the person's Run action.
+In Auto, Claude Code's classifier reviews each command before Nexus starts it.
+If Claude Code asks for approval in Auto, the person answers.
+The terminal starts approved Auto calls and Full access calls without a terminal prompt.
+Default and Accept Edits require the person's Run action.
 Plan records a denial and starts no process.
 Approval never changes the executor's sandbox capabilities.
 
 A stop request revokes input immediately.
 The process stays running until its exit is confirmed.
 A failed spawn keeps a receipt with no exit code.
+
+## Desktop agent sandbox
+
+On Linux and macOS, `terminal_run` and `terminal_open` use the session's Desktop sandbox when enabled.
+On Windows, sandboxed agents run commands with their own tools inside the sandbox.
+Run approval keeps that sandbox. If the sandbox cannot start, Nexus starts no command.
+Commands the person writes or edits and shells they open run outside the sandbox.
+A sandboxed agent cannot send input to those processes, even after the person returns control.
+Use `terminal_open` for a shell the agent can type into.
+
+Nexus's own agent and the macOS exceptions for Codex and Claude Code use the terminal without the Desktop sandbox.
+On Linux, sandboxed terminals use GNU coreutils to pass terminal signals to the foreground command.
+On Linux and macOS, `nexus sessions send` needs a Desktop outside-access grant and the session's own send token.
+Use the `inbox_send` tool to send messages from inside the session.
 
 ## Commands left running
 
@@ -39,6 +55,31 @@ Each command is named at most once, so the reminder cannot loop.
 After the person's Stop or a failed turn, no reminder is sent: the person decides.
 A command's background children end when it exits, and every command stops when its session is deleted.
 
+## What the agent waits on
+
+`terminal_request_user` watches the staged command when the agent supports live steering and has notice budget left.
+When the person runs it, the watch stays on the command, including after an edit.
+Its exit sends the same notice as `terminal_run` with `watch: true`.
+If the watch limit is reached, the command still stages and the result includes `watch: refused` and `watchNote`.
+Nexus checks a set limit at staging and delivery.
+If the limit fills before the command exits, Nexus can drop its notice.
+A handoff awaiting the person does not hold a subsession's result.
+After a decline, **Review again** stages the command without a watch. An unchanged command keeps its original sandbox.
+
+`waits` on a running command says whether its end wakes the agent. The desktop shows the others as background commands.
+The first rule that fits decides:
+
+1. The person moved the command (the `move` operation): their choice.
+2. `keep_running`: no, also when the command is watched.
+3. `watch`: yes.
+4. No flag: yes while the turn runs, and no after it.
+
+Commands the person starts on their own run in the background.
+
+The command's text and its ports never decide.
+`waits` changes no exit notice and no reminder.
+It is sent only when false, so an older host's commands read as waited on.
+
 ## Recovery and privacy
 
 SQLite keeps command metadata, transitions, and request fingerprints in the existing workbench store.
@@ -51,6 +92,7 @@ The journal follows the conversation store's access and retention rules.
 Do not put secrets in command arguments; use private input.
 
 A restart marks unconfirmed launches Unknown and cancels pending approvals.
+If a watched command was running when Nexus closed, recovery marks it Interrupted and sends a notice.
 It never restores process handles or raw output buffers.
 Repeating a request ID returns its receipt and never restarts the command.
 A changed directory or handoff requirement conflicts with that receipt.
@@ -79,11 +121,9 @@ A failed or uncertain launch is never replayed automatically.
 
 Shared agent input to persistent shells also enters the journal before delivery.
 These records are input requests, not confirmed command boundaries or individual process exits.
-GPUI shows the latest 64 requests in the expanded command card.
 Human input, private input, and raw terminal output stay out of this journal.
 Recovered and provider-owned records cannot accept inline terminal input.
 
 These controls cover known native command tools.
 They do not intercept arbitrary subprocesses started inside extensions or other execution-capable tools.
-Auto continues to ask until a trusted command reviewer supplies decisions.
 A shared-tool failure after startup can require repairing or restarting the session.

@@ -47,18 +47,30 @@ TestFlight ("TestFlight" below).
   foreground, the screen loses focus, or the person changes organizations or signs out.
 - **Web sources:** a chat shows when it searches the web. Tap a site under the answer to see all sources.
   Tap a source in the list to open it in the browser.
+- **Incognito chats**: an empty new chat shows the incognito toggle at the top right when the organization's settings
+  report `incognito` as `allowed`. With `required`, every new chat is incognito. Without the field, or with `off`,
+  there is no toggle. The phone keeps an incognito chat in memory only: no `cache:`, `draft:` or `place:` key, and no
+  stored images. It sends the prior turns with each message, since Gateway keeps none. The chat ends after 30 minutes
+  idle, and leaving one with messages asks first. The model picker locks models with `zdr: false`
+  (`src/incognito.ts`, `src/incognito-chat.tsx`, `src/use-incognito.ts`).
 - **The Assistant's name**: the Assistant goes by the name the person chose for their own agent profile,
   Nexus by default, in its bar, its profile header, the first open and the chat's labels (`src/use-assistant-name.ts`).
   "Sent using Nexus" and "Review in Nexus" name the product and stay. The approval card shows an email's subject, the
   body and its signature apart (A7·a), and a written result with a title gets its own row with Open (A7·f).
-- **Voice mode** (Assistant A18 and A25): a build with `EXPO_PUBLIC_NEXUS_AGENT_VOICE=on` (the release workflow sets it from the `mobile-release` environment's `NEXUS_MOBILE_AGENT_VOICE`) shows a voice
-  button in the Assistant. The Nexus mark is the Talk button: tap it to talk and tap again to send, or hold it while you
-  talk. Mute, Type and End sit under the captions as three round buttons, each name under its button.
-  The words go as a normal ask, marked as spoken, and Nexus says the answer as it streams. Each sentence is said as
-  soon as it is written (`src/voice-sentences.ts`). The Gateway's voice fetches the next sentence while one plays
-  (`src/voice-gateway.ts`). The caption shows only the words already said, the current one emphasized.
-  The voice says no Markdown, code or links. A refusal is one short line, and its next step shows on screen in the
-  phone's words; the call then waits on you. A failed ask is one short line too, and the detail is in the thread. The Nexus mark shows the state (`src/voice-mark.tsx`), and `src/voice.ts` runs the turns. The phone's own recognizer makes the words (expo-speech-recognition), on the phone when it can. When it
+- **Voice calls in the composer** (Assistant A18): a build with `EXPO_PUBLIC_NEXUS_AGENT_VOICE=on` (the release workflow sets it from the `mobile-release` environment's `NEXUS_MOBILE_AGENT_VOICE`) shows a round
+  voice button in Send's place while the box is empty, in the Assistant and in Chat. During a call the composer is the
+  call bar (`src/voice-composer.tsx`). The state word stands in for the placeholder. The mic becomes Talk: tap it to
+  talk and tap again to send, or hold it while you talk. There is no Mute: the mic is on only after a tap. End, with
+  three dots that show the state, ends the call. The state words are the desktop's (`src/voice-call.ts`), with
+  Working and Reconnecting where the screen knows them.
+  Typing still works, and Send puts the text in the same conversation. The thread is the transcript: each spoken turn is
+  your message, marked Spoken, and Nexus's answer shows only the words already said while it speaks, each word fading
+  in as it begins.
+  Each sentence is said as soon as it is written (`src/voice-sentences.ts`). The Gateway's voice fetches the next
+  sentence while one plays (`src/voice-gateway.ts`). The voice says no Markdown, code or links. A refusal is one short
+  line, and its next step shows in the thread; the call then waits on you. A failed ask is one short line too, and the
+  detail is in the thread. A refused microphone, a recognizer error, a poor connection or used-up voice minutes shows
+  a notice above the composer (`src/voice-notice.tsx`). `src/voice.ts` runs the turns. The phone's own recognizer makes the words (expo-speech-recognition), on the phone when it can. When it
   cannot, Apple's or the phone's speech service hears the audio, and the first press says so. iOS speaks in a
   playback session, so the silent switch does not mute the answer. Android speaks at the media volume. A tone picks one of A17's
   voices, as a pitch and a rate. Until the app reads the profile's tone, Calm's voice speaks. A build without the
@@ -77,11 +89,26 @@ TestFlight ("TestFlight" below).
   turns into a sign-in card. The app holds the chat, and a guest id stays in secure storage. Each round's Turnstile
   token comes from Nexus UI's challenge page in a small web view (`src/guest-challenge.tsx`, `src/guest.ts`). A
   computer's pairing link still opens sign-in.
+- **Bots**: every build has the bot screens. They show when Gateway's `features.bots` is on for the sign-in.
+  The drawer lists Nexus and up to six bots, with what each is doing, then All bots (`src/bots-drawer.tsx`).
+  In that case the Nexus row opens Nexus as a bot, with its many conversations, in place of the Assistant.
+  A bot's chat sends a message as a run and shows the run's answer (`bot/[id]`, `src/bot-run-card.tsx`).
+  Open shows the run's cloud session.
+  All bots opens a bot's page (`bot-overview/[id]`). Its first rows open the chat, History and Memory.
+  The page also shows the bot's state, Pause or Resume, Rename, Delete and its triggers.
+  History lists the runs as the desktop's History tab does (`bot-history/[id]`, `src/bot-history.ts`).
+  A run that started opens its cloud session. A run that waits to start can be taken back.
+  Memory shows the bot's log lines and summaries, with a search (`bot-memory/[id]`).
+  A person who can change the bot forgets a line with a long press.
+  New bot makes a cloud bot (`src/new-bot-sheet.tsx`). Bots on a computer or a Claude plan are made on the desktop.
+  The rules follow the desktop's (`src/bot-rules.ts`, `src/bot-run-line.ts`, `src/bot-triggers.ts`).
 - **Sign-in:** Apple, Google and email open the system sign-in sheet and use an authorization code with PKCE.
   On iOS 17.4 and later, the sheet returns directly to Nexus through its verified HTTPS callback on `nexus.inc`.
-  iOS uses a private browser session so people can switch accounts after they sign out.
   Android and older iOS return through `xyz.nexus.app:/auth` after a confirmation in the browser.
-  Android shares its browser session. To switch accounts, tap "Use another account" on the Continue page.
+  The sheet shares the system browser's session: Safari's on iOS, the default browser's Custom Tab on Android.
+  The person picks an account they already use there. iOS first asks whether Nexus may use nexus.inc to sign in.
+  To switch accounts, tap "Use another account" on the Continue page.
+  Signing out of the app revokes its token. It does not sign the browser out of Nexus UI or of Google.
   Email opens the identity provider's email form, including codes and passwords for accounts that have one.
   The identity provider handles password recovery, device verification and MFA.
   Deploy Gateway and Nexus UI before releasing a mobile build that uses the new HTTPS callback.
@@ -180,8 +207,16 @@ TestFlight ("TestFlight" below).
     (`GET /v1/cloud/machines`). A Gateway session goes under its repository's name. A desktop session has no project
     that Gateway names, so it sits in Recent.
   - A row reads the latest event of a live session's history. An open request is "Needs you".
-  - A working session opens on its transcript, from Gateway's history of its machine, read again every 5 s while it is on
-    screen (`src/use-cloud-session.ts`). The head of the transcript is `src/cloud-session-header.tsx`.
+  - When Gateway's session server names a cloud machine among the person's computers (`kind: "cloud"`), it serves
+    every cloud session. The sessions are then in the one session list, and open on the same screen as a computer's.
+    Send, Stop and the answers go to Gateway as `command` messages. The cloud list is not read
+    (`src/use-cloud-list.ts`). The served screen links to the cloud screen for files, changes and the machine.
+  - Otherwise, a working session opens on its transcript, from Gateway's history of its machine, read again every 5 s
+    while it is on screen (`src/use-cloud-session.ts`). The head of the transcript is `src/cloud-session-header.tsx`.
+    - Where Gateway serves the core protocol, the new events come over it as they happen, with the answer the agent
+      writes (`src/core-session.ts`). Send, an answer to a request and Stop go the same way, with no stream to the
+      machine. Files, and the answers to an agent's questions, still go to the machine.
+    - A Gateway without it closes the connection. After three tries the screen reads the history as before.
   - A finished or paused session with output opens on its Summary. A control under the head switches Summary and
     Transcript. The screen goes back to the transcript when the agent starts again.
     - The Summary (`src/session-output-summary.tsx`) shows what changed in plain words, the preview, the agent's
@@ -204,21 +239,25 @@ TestFlight ("TestFlight" below).
   - A message to a Gateway session goes through Gateway (`POST /v1/sessions/{id}/messages`). A desktop session's
     message, an answer and Stop go to the machine's host over its stream (`GET /v1/cloud/machines/{id}/connect`), as
     the desktop sends them (`src/cloud-steer.ts`, `kit/src/cloud-relay.ts`). A sleeping machine wakes first.
-- **Push**: the phone registers as the sign-in's push device after the person allows notifications. It will ask
-  once, on a cloud session, when Gateway sends push to phones (`PHONE_PUSH`). Sign-out revokes the device
-  (`src/use-push.ts`, `src/push-device.ts`).
-  - A tap on a push opens the session it names. "A session needs you" opens it with its requests in a sheet. A push that
-    names only its inbox item opens that item's session (`src/push.ts`).
+- **Push**: the phone registers as the sign-in's push device after the person allows notifications. Sign-out revokes
+  the device (`src/use-push.ts`, `src/push-device.ts`).
+  - Gateway says if it can push to each platform (`GET /v1/notifications/phone-push`). It can when it holds APNs
+    credentials for iOS or FCM credentials for Android. An older Gateway answers 404 or 503, which means no.
+  - The app asks for notifications only when Gateway can push to this phone's platform (App Review 5.6). It asks
+    once, on a cloud session or a computer's session, or when the person turns on a Phone push switch.
+  - Settings › Notifications shows Phone push, with two switches: "Push when a session needs you" and "Push when a
+    session finishes" (`PUT /v1/notifications/phone-push`). The section is hidden when Gateway cannot push to this
+    platform. When the system blocks notifications, a row opens the system's Settings (`src/use-phone-push.ts`).
+  - A third switch, "Push when a bot needs you", shows only when Gateway's answer has `bots`.
+  - A tap on a push opens the session it names. A computer's session (`computerId`, `sessionId`) opens on its
+    session screen, with its requests above the composer. A cloud session's "A session needs you" opens it with its
+    requests in a sheet. A push that names only its inbox item opens that item's session (`src/push.ts`).
+    A bot push (`source: "bot"`, `botId`) opens the bot's page.
   - Push needs a native build: `expo-notifications` is a native module. iOS needs the App ID's Push Notifications
     capability and an APNs key on Gateway. Android needs the Firebase project's `google-services.json`, named by
     `NEXUS_MOBILE_GOOGLE_SERVICES_FILE` at build time (`app.config.ts`), and its FCM credentials on Gateway. Without
-    the file, the build works and the phone registers no token.
-  - Gateway sends `sessions.needs_you` to the inbox only by default. Turn on Push for Your sessions in Settings ›
-    Notifications to get it on the phone.
-  - Not yet: Gateway's push sender is Web Push only (`notify_push.rs` refuses a device that is not `web`), so no
-    phone gets a push today. Until a phone sender exists, the app never asks for notifications (`PHONE_PUSH` in
-    `src/use-push.ts` is off), and Notification settings says Push goes to browsers. When the
-    APNs sender lands, its iOS payload uses titles with no call to pay, built in Gateway's APNs delivery.
+    the file, the build works and the phone registers no token. A release build writes the file from the
+    `NEXUS_MOBILE_GOOGLE_SERVICES_JSON` secret, when it is set (`.github/workflows/mobile-release.yml`).
 - **Agent activity**: Agents shows each run's reported person, usually an email, in both the list and detail.
   Owners and admins can see their organization's runs. Members see their own runs.
   Direct links fetch the authorized run by ID, including runs outside the recent list.
@@ -315,6 +354,23 @@ Choose **Settings → Connections → Computers → Connect a computer** and sca
 Manual device-code pairing remains available as a fallback. A new session with
 sync enabled appears in the list. A development copy of an older session must be explicitly bound to the local
 Gateway's verified person; continuing it as a native fork preserves the original transcript.
+
+### Test project memory
+
+Project memory is off in every build by default. Turn it on with a build switch, in a debug build only.
+
+1. Get a debug build: the `android-debug-apk` artifact of the mobile CI run, or a local `npx expo run:android`.
+2. Start Metro with the switch and your development Gateway. Replace the example address with your Gateway's:
+
+   ```sh
+   EXPO_PUBLIC_NEXUS_PROJECT_MEMORY=on EXPO_PUBLIC_NEXUS_DEV_GATEWAY=https://gateway.dev.example.com npx expo start
+   ```
+
+3. Sign in with a device grant: open `nexus://dev/connect?code=<device_code>` on the phone.
+4. Open **Settings → Projects**, then a project. The Gateway must have project memory on for that project.
+
+Edits made offline show as waiting and go when the network returns. A change that meets a newer change goes to
+**To review**. Without the switch, no project memory route or row shows.
 
 `npm install` applies `patches/` (patch-package). The one patch gives the sidebar's drawer
 (react-native-drawer-layout) a faster spring; a comment in it says why. When you upgrade a patched package, redo the
@@ -440,8 +496,11 @@ What the App Store build declares, and what it shows in each storefront:
   app has no `expo-updates`, so no new JavaScript reaches a store build without a new review. Only the route
   blocklist takes a switched-off feature's code out of the bundle: `metro.config.js` leaves out guest mode
   (`EXPO_PUBLIC_NEXUS_GUEST`), and in a production bundle the `dev/` and `diagnostics/` routes
-  (`scripts/route-blocklist.js`). The other switches the store build leaves off (`EXPO_PUBLIC_NEXUS_INTEGRATIONS`,
-  `EXPO_PUBLIC_NEXUS_ORG_WAITING`, `EXPO_PUBLIC_NEXUS_THREAD_ANSWER_RATINGS`, `EXPO_PUBLIC_NEXUS_AGENT_VIA_GATEWAY`)
+  (`scripts/route-blocklist.js`).
+  The bot screens have no build switch: they ship in every build, and Gateway's `features.bots` shows them.
+  Say so in the App Review notes, because Gateway can turn them on after approval. The other switches the store build leaves off (`EXPO_PUBLIC_NEXUS_INTEGRATIONS`,
+  `EXPO_PUBLIC_NEXUS_ORG_WAITING`, `EXPO_PUBLIC_NEXUS_THREAD_ANSWER_RATINGS`, `EXPO_PUBLIC_NEXUS_AGENT_VIA_GATEWAY`,
+  `EXPO_PUBLIC_NEXUS_COLOUR_THEMES`)
   leave their code in the bundle, behind a constant that is false. The release workflow sets only
   `EXPO_PUBLIC_NEXUS_AGENTS_API_URL` and `EXPO_PUBLIC_NEXUS_AGENT_VOICE`. No card, push, Inbox item, notification
   group, memory section, review note or sentence names a switched-off feature, and copy that lists what the phone has
@@ -481,9 +540,9 @@ What the App Store build declares, and what it shows in each storefront:
 - What the build tells Apple is true (guideline 5.6.2). Builds up to 0.1.1 (13) set `usesNonExemptEncryption: false`
   in `app.json`, which claims an exemption the app's own encryption may not have. The key is gone, as `ENCRYPTION.md`
   says, and `src/app-config.test.ts` keeps it out.
-- iOS shows no referral reward: Referrals keeps the link, the invitations and who joined, with no amount, condition
-  or progress (`referralOffer(…, rewards: false)`). The reward pays for a purchase on the web (guidelines 3.1.1 and
-  5.6.3).
+- iOS shows no referral reward: Referrals keeps the link, the invitations, who joined and the missions, with no amount,
+  discount, condition or progress (`referralOffer(…, rewards: false)`). The reward pays for a purchase on the web
+  (guidelines 3.1.1 and 5.6.3). Android states the program as facts only: no purchase link and no button that pays.
 - The app asks for no review in a prompt of its own (5.6.1). If it ever asks, use `expo-store-review`, Apple's prompt.
 
 ## App Review notes
@@ -798,15 +857,18 @@ header and composer retain its origin. Search queries Chat messages through Gate
 already opened on this phone. It does not send decrypted computer titles to server search or the ordinary Chat cache.
 
 On the computer, open **Settings → Devices** and choose **Show connection code**.
-On the phone, sign in and open **Settings → Connections → Computers → Connect a computer**.
+On the phone, sign in and open **Settings → Connections → Computers → Connect a computer**, or **Run on** in the
+composer, which lists **Connect a computer** under your computers.
 If a system link opens the signed-out app, the sign-in screen keeps the invitation in memory until sign-in completes.
 Scan the QR code, then choose **Approve phone** on the computer. The preview shows **Approve device**.
-Once the phone verifies the computer is awake with remote control enabled, choose **Open computer**.
+Once the phone verifies the computer is awake with remote control enabled, it opens the computer.
 If this is a new computer on an account with trusted devices, scan with a phone the account already trusts.
 The first device on an account becomes trusted during setup.
 
-To trust the computer for encrypted sync, open **Settings → Devices → This device** on the computer.
-Choose **Trust this computer** for a first device. Otherwise, choose **Request approval**.
+A computer that signs in to an account with no trusted or revoked device becomes its first trusted device at sign-in:
+the desktop app and `nexus auth login` both do it, with no visit to **Settings → Devices**.
+Any other computer asks for approval: open **Settings → Devices → This device** on it and choose **Request approval**,
+or run `nexus devices pair`.
 On a trusted phone, open **Computers**: each computer that waits for approval is listed under **Waiting for approval**.
 Tap it, check that its code matches the computer's screen, and tap **Approve computer**.
 Or, on the computer, choose **Show connection code**. On a trusted phone, open **Connect a computer** and scan it.
@@ -824,8 +886,12 @@ Its Phone control switch is `nexus devices control`. When Gateway trusts every d
 When your organization approves new devices, run `nexus devices phone` on the computer, scan its QR code with
 **Connect a computer**, and approve the phone in the terminal by its code: only phones connected this way reach it.
 The phone starts sessions only in the folders added there with `nexus devices folders add`.
-`nexus devices serve --install` starts it at login on macOS and Linux. It waits while the desktop app answers the
-phone on that computer.
+On macOS and Linux, a yes to "Enable Remote control on this computer?" starts it and starts it at each login.
+The question comes after `nexus auth login`, or with `nexus devices control on`.
+`nexus devices control off` and `nexus auth logout` stop it and remove it.
+On Windows, run `nexus devices serve` by hand.
+It waits while the desktop app answers the phone on that computer.
+Where the desktop app runs, a yes installs nothing: the desktop app answers the phone.
 
 Use **Copy connection link** if the phone cannot scan the QR code.
 For desktop-to-desktop linking, start both desktop apps with `NEXUS_REMOTE_PAIRING_PREVIEW=1` first.

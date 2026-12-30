@@ -1,4 +1,4 @@
-//! `Owned` against a synced session: reading its owner takes the store lock twice, one after the other.
+//! `Owned` against a synced session: with session sync signed in, and with a build that syncs none.
 
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -7,43 +7,36 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use serde_json::json;
 
+use super::super::Targets;
 use super::super::{action, run_store};
 use super::Owned;
 use crate::Workbench;
 use crate::event::{ThreadSummary, Usage};
-use crate::session_sync::{Backend, Batch, ContentKey, ContentPolicy, Identity, Policy};
+use crate::linked::OrchCode;
+use crate::session_sync::test_backend::SignedIn;
+use crate::session_sync::{Backend, Identity};
 use crate::store::{Store, ThreadRecord};
 use crate::{Config, Emit, Host, Launch, LaunchRequest, ProcessEnd, Result};
 
 const SCOPE: &str = "gw|org";
 
-/// Signed in as `me`. Only who it is matters here: nothing in these tests reaches Gateway.
-struct SignedIn(Identity);
+/// A desktop app that seals no session.
+struct Desktop;
 
-impl Backend for SignedIn {
-    fn identity(&self) -> &Identity {
-        &self.0
+impl Host for Desktop {
+    fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, Result<Launch>> {
+        Box::pin(async { Err("no launches here".into()) })
     }
-    fn allow_local_cache(&self) -> bool {
-        true
+    fn ended(&self, _: String, _: ProcessEnd) -> BoxFuture<'static, bool> {
+        Box::pin(async { true })
     }
-    fn policy(&self) -> BoxFuture<'_, Result<Policy>> {
-        unreachable!("no Gateway here")
+    fn price(&self, _: &str, _: &Usage) -> Option<f64> {
+        None
     }
-    fn head(&self, _: &str) -> BoxFuture<'_, Result<Option<u64>>> {
-        unreachable!("no Gateway here")
-    }
-    fn key(&self, _: &str, _: Option<u64>, _: ContentPolicy) -> BoxFuture<'_, Result<Arc<dyn ContentKey>>> {
-        unreachable!("no Gateway here")
-    }
-    fn append(&self, _: Batch) -> BoxFuture<'_, Result<u64>> {
-        unreachable!("no Gateway here")
-    }
-    fn delete(&self, _: &str) -> BoxFuture<'_, Result<()>> {
-        unreachable!("no Gateway here")
-    }
+    fn emit(&self, _: Emit) {}
 }
 
+/// A desktop app that syncs, signed in as the person inside.
 struct Synced(Arc<SignedIn>);
 
 impl Host for Synced {
@@ -82,8 +75,53 @@ fn record(id: &str, project_id: &str) -> ThreadRecord {
     }
 }
 
+/// The table an earlier build left in the file, with one row per session it sealed.
+const BINDINGS: &str = "create table if not exists session_sync_threads (
+  thread_id text primary key, scope text not null, owner text not null, sync_id text not null unique,
+  confirmed integer not null default 0, epoch integer, last_attempt integer not null default 0);
+insert into session_sync_threads (thread_id, scope, owner, sync_id) values ('a', 'gw|org', 'me', 'sync-a');";
+
 #[test]
-fn listing_a_synced_session_takes_the_store_once_at_a_time() {
+fn a_session_that_an_earlier_build_synced_is_still_the_persons() {
+    let dir = std::env::temp_dir().join(format!("nexus-owned-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let config = Config {
+        scope: SCOPE.into(),
+        shell: crate::process::Shell::sh(),
+        ..Config::default()
+    };
+    let file = dir.join("store.sqlite3");
+    let store = Store::open(&file).expect("a store");
+    let workbench = Workbench::new(store, Arc::new(Desktop), config).expect("a workbench");
+    let project = workbench.add_project(&dir).expect("a project");
+    let session = record("a", &project.id);
+    workbench.store().insert_thread(&session).expect("saved");
+    rusqlite::Connection::open(&file)
+        .and_then(|earlier| earlier.execute_batch(BINDINGS))
+        .expect("the earlier build's row");
+
+    let owned = Owned::new(&workbench);
+    let listed = run_store(
+        &workbench,
+        &owned,
+        action("session.list").expect("an action"),
+        &json!({}),
+    )
+    .expect("listed")
+    .result;
+    let ids: Vec<&str> = listed["sessions"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter_map(|row| row["id"].as_str())
+        .collect();
+    assert_eq!(ids, ["a"], "the signed-in person owns the session");
+    assert_eq!(owned.session("a").expect("the session").summary.id, "a");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_synced_session_is_the_persons_only_when_it_syncs_for_them() {
     let dir = std::env::temp_dir().join(format!("nexus-owned-{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(&dir).expect("a folder");
     let me = Identity {
@@ -110,6 +148,21 @@ fn listing_a_synced_session_takes_the_store_once_at_a_time() {
         "the session is synced"
     );
 
+    // A teammate who signs in to the same organization on this computer has sessions here too.
+    let teammate = Identity {
+        user: "teammate".into(),
+        ..me.clone()
+    };
+    workbench
+        .store()
+        .insert_thread(&record("b", &project.id))
+        .expect("saved");
+    workbench.store().sync_register("b", &teammate).expect("registered");
+    assert!(workbench.peer_owned("a").expect("read"));
+    assert!(!workbench.peer_owned("b").expect("read"), "a teammate's session");
+    let refused = Owned::new(&workbench).session("b").expect_err("a teammate's session");
+    assert_eq!(refused.code, OrchCode::NotOwned);
+
     // On another thread: taking the lock twice blocks forever, so the test must not wait on it.
     let (done, finished) = mpsc::channel();
     let listing = workbench.clone();
@@ -132,6 +185,6 @@ fn listing_a_synced_session_takes_the_store_once_at_a_time() {
         .iter()
         .filter_map(|row| row["id"].as_str())
         .collect();
-    assert_eq!(ids, ["a"], "the signed-in person owns the synced session");
+    assert_eq!(ids, ["a"], "only the signed-in person's session");
     std::fs::remove_dir_all(&dir).ok();
 }

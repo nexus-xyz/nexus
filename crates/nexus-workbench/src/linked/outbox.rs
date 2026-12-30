@@ -26,7 +26,7 @@ pub enum MessageProgress {
     Read,
     /// The sender took it back before the agent had it.
     Cancelled,
-    /// Nobody took it in time, or the recipient was archived. Its sender got a notice.
+    /// The time ran out or the recipient became unavailable before delivery.
     Expired,
 }
 
@@ -59,8 +59,20 @@ impl Workbench {
         message_id: i64,
         edit: MessageEdit,
     ) -> Result<(), OrchError> {
+        self.edit_message_with_setup(caller_id, target_id, message_id, edit, None)
+    }
+
+    pub(crate) fn edit_message_with_setup(
+        &self,
+        caller_id: &str,
+        target_id: &str,
+        message_id: i64,
+        edit: MessageEdit,
+        origin: Option<&crate::app_actions::setup_rights::Origin>,
+    ) -> Result<(), OrchError> {
         let caller = self.orchestrating_parent(caller_id)?;
-        self.message_target(&caller, target_id)?;
+        let target = self.message_target(&caller, target_id)?;
+        self.allow_nexus(&caller, target.summary.agent)?;
         let row = self.sent_by(caller_id, target_id, message_id)?;
         let changed = match edit {
             MessageEdit::Rewrite(text) => {
@@ -74,7 +86,8 @@ impl Workbench {
                 if text.starts_with(RESULTS_HEADER) {
                     return refuse(OrchCode::BadInput, FORGED);
                 }
-                self.inbox_rewrite(&row, text)?
+                let authority = origin.and_then(|origin| origin.current_authority(self, caller_id));
+                self.inbox_rewrite(&row, text, authority.as_ref())?
             }
             MessageEdit::Cancel => self.inbox_cancel(&row)?,
         };

@@ -193,7 +193,50 @@ async fn each_comparison_asks_about_a_few_unlisted_sessions_and_the_next_one_goe
     assert!((0..total).all(|n| !f.wb.has_thread(&format!("thread-gone-{n}"))));
 }
 
-fn git(dir: &std::path::Path, args: &[&str]) -> String {
+fn asked(f: &Fixture) -> usize {
+    f.backend.asked.lock().expect("asked").len()
+}
+
+#[tokio::test]
+async fn a_session_gateway_never_had_is_asked_about_once_an_hour_and_the_rest_get_their_turn() {
+    let f = Fixture::new();
+    *f.backend.archives.lock().expect("archives") = Some(HashMap::new());
+    let total = super::super::archive::DELETION_PROBES + 2;
+    for n in 0..total {
+        f.thread(&format!("thread-never-{n}"));
+    }
+    f.wb.sync_archives_once().await;
+    f.wb.sync_archives_once().await;
+    assert_eq!(asked(&f), total);
+    f.wb.sync_archives_once().await;
+    assert_eq!(asked(&f), total, "none is asked again within the hour");
+
+    let past = std::time::Instant::now()
+        .checked_sub(super::super::archive::MISSING_RECHECK)
+        .expect("an hour of uptime");
+    let mut coordinator = f.wb.inner.session_sync.lock().await;
+    coordinator.missing.values_mut().for_each(|at| *at = past);
+    drop(coordinator);
+    f.wb.sync_archives_once().await;
+    assert_eq!(asked(&f), total + super::super::archive::DELETION_PROBES);
+}
+
+#[tokio::test]
+async fn a_delete_of_a_session_that_just_left_the_list_is_not_held_back_by_an_earlier_404() {
+    let (f, sync_id) = synced();
+    // Not listed yet, and not in Gateway: asked, and marked.
+    *f.backend.archives.lock().expect("archives") = Some(HashMap::new());
+    f.wb.sync_archives_once().await;
+    assert_eq!(asked(&f), 1);
+    // Listed, then deleted elsewhere: the next comparison deletes it here.
+    *f.backend.archives.lock().expect("archives") = Some(HashMap::from([(sync_id.clone(), false)]));
+    f.wb.sync_archives_once().await;
+    delete_elsewhere(&f, &sync_id);
+    assert_eq!(f.wb.sync_archives_once().await, 1);
+    assert!(!f.wb.has_thread(THREAD));
+}
+
+pub(super) fn git(dir: &std::path::Path, args: &[&str]) -> String {
     let out = crate::process::command("git")
         .args([
             "-c",
@@ -241,8 +284,11 @@ async fn deleted_elsewhere_with_work(f: &Fixture) -> (std::path::PathBuf, std::p
         branch: "nexus/gone".into(),
         base: "main".into(),
         removed: false,
+        borrowed: false,
+        was: None,
         pull_request: None,
         pull_requests: Vec::new(),
+        created_pull_requests: Vec::new(),
         review: None,
         changes: None,
     });

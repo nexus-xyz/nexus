@@ -39,6 +39,9 @@ pub struct BotSession {
     pub id: String,
     pub bot_id: String,
     pub title: Option<String>,
+    /// Its conversation, on a Gateway that runs the bot as one ([`crate::bot_conversation`]).
+    #[serde(deserialize_with = "crate::lenient::optional_object")]
+    pub conversation: Option<crate::bot_conversation::Conversation>,
 }
 
 /// `GET /v1/bots/{id}/sessions`.
@@ -67,20 +70,145 @@ pub struct CardSession {
     pub role: CardRole,
     #[serde(default)]
     pub attempt: Option<u32>,
+    /// Who pays for this session. None from a Gateway that does not say.
+    #[serde(default)]
+    pub payer: Option<CardPayer>,
 }
 
-/// A run as a chat shows it.
+/// Who pays for a session a card links to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardPayer {
+    /// The owner's own agent plan.
+    Plan,
+    /// The organization's Nexus budget.
+    Nexus,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Why a run waits or stopped, as Gateway puts it on the card.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RunReason {
+    pub code: RunReasonCode,
+    /// With `PlanUsedUp`: when the allowance is back, in milliseconds since the epoch.
+    #[serde(default)]
+    pub until_ms: Option<i64>,
+    /// With `BudgetLimit`: whose limit it is (`person`, `team`, `organization` or `product`).
+    #[serde(default)]
+    pub level: Option<String>,
+    /// With `BudgetLimit`: the person's own limit, in micro-dollars.
+    #[serde(default)]
+    pub limit_micros: Option<i64>,
+    /// With `StartFailed`: Gateway's code for why the session did not start, such as `cloud_capacity`.
+    #[serde(default)]
+    pub error_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunReasonCode {
+    /// The computer with the plan's sign-in is off.
+    WaitingForComputer,
+    /// No computer of the owner has the plan's sign-in.
+    NoPlan,
+    PlanUsedUp,
+    /// A budget refused the run.
+    BudgetLimit,
+    /// Nexus's cloud account refused the machine, so the run failed without a retry.
+    CloudUnavailable,
+    /// The last attempt's session did not start; the run expired after its attempts.
+    StartFailed,
+    /// A conversation's turn: its machine never confirmed it got the input.
+    DeliveryUncertain,
+    /// A conversation's turn: the organization turned cloud history off while it waited or worked.
+    HistoryOff,
+    #[serde(other)]
+    Unknown,
+}
+
+/// What woke a run: its trigger's kind, a message in a chat, another bot, or a person by hand. A value this client
+/// does not know reads as `Unknown`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunSource {
+    /// A schedule.
+    Time,
+    Github,
+    Slack,
+    Linear,
+    Webhook,
+    /// An @-mention, or a message in the bot's chat.
+    Mention,
+    Chat,
+    /// A message from another bot.
+    Bot,
+    /// Run now.
+    Manual,
+    #[serde(other)]
+    Unknown,
+}
+
+/// A run as a chat shows it, and as the bot's runs list it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(from = "CardWire")]
 pub struct RunCard {
-    #[serde(flatten)]
     pub run: BotRun,
-    #[serde(default)]
+    /// What woke it. None from a Gateway that does not say, or a value that does not read.
+    pub source: Option<RunSource>,
     pub message: Option<String>,
-    #[serde(default)]
     pub bot_session_id: Option<String>,
-    #[serde(default, deserialize_with = "objects")]
     pub sessions: Vec<CardSession>,
+    /// Why the run waits or stopped. A reason that does not read is dropped.
+    pub reason: Option<RunReason>,
+    /// The conversation's turn this run stands for. None for a run that ran on its own session.
+    pub turn: Option<crate::bot_conversation::Turn>,
+    /// Why a conversation bot's run ran on its own session. None for a turn, and for a bot with no conversation.
+    pub legacy_reason: Option<crate::bot_conversation::LegacyReason>,
+}
+
+/// A card as Gateway sends it. A run that runs on its own session has a `turn` too, in state `per_run`, with its
+/// `legacyReason`: [`RunCard`] keeps that reason and no turn.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CardWire {
+    #[serde(flatten)]
+    run: BotRun,
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
+    source: Option<RunSource>,
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    bot_session_id: Option<String>,
+    #[serde(default, deserialize_with = "objects")]
+    sessions: Vec<CardSession>,
+    #[serde(default, deserialize_with = "crate::lenient::optional_object")]
+    reason: Option<RunReason>,
+    #[serde(default, deserialize_with = "crate::lenient::optional_object")]
+    turn: Option<crate::bot_conversation::Turn>,
+}
+
+impl From<CardWire> for RunCard {
+    fn from(wire: CardWire) -> Self {
+        use crate::bot_conversation::{LegacyReason, TurnState};
+        let (turn, legacy_reason) = match wire.turn {
+            Some(turn) if turn.state == TurnState::PerRun => {
+                (None, Some(turn.legacy_reason.unwrap_or(LegacyReason::Other)))
+            }
+            turn => (turn, None),
+        };
+        RunCard {
+            run: wire.run,
+            source: wire.source,
+            message: wire.message,
+            bot_session_id: wire.bot_session_id,
+            sessions: wire.sessions,
+            reason: wire.reason,
+            turn,
+            legacy_reason,
+        }
+    }
 }
 
 /// `GET /v1/bots/{id}/sessions/{sessionId}`.

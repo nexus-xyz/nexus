@@ -10,7 +10,6 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
-use tokio::io::AsyncReadExt;
 
 use nexus_agents::{Agent, AgentT, Codex};
 use nexus_providers::{Credential, ProviderError};
@@ -307,30 +306,18 @@ async fn catalog_with_timeout(
     dir: &Path,
     deadline: Duration,
 ) -> Option<PathBuf> {
-    let mut child = crate::output::async_agent_command(program)
-        .args(["debug", "models", "--bundled"])
-        .env_clear()
-        .envs(env)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
+    let mut command = crate::command(program);
+    command.args(["debug", "models", "--bundled"]).env_clear().envs(env);
+    let deadline = std::time::Instant::now() + deadline;
+    let mut command = crate::output::async_probe(Agent::Codex, command, false, deadline)
+        .await
         .ok()?;
-    let printed = tokio::time::timeout(deadline, async {
-        let mut stdout = child.stdout.take()?;
-        let mut printed = Vec::new();
-        stdout.read_to_end(&mut printed).await.ok()?;
-        child.wait().await.ok()?.success().then_some(printed)
-    })
-    .await
-    .ok()
-    .flatten();
-    if printed.is_none() {
-        let _ = child.kill().await;
-        let _ = child.wait().await;
-    }
-    let catalog = without_responses_lite(std::str::from_utf8(&printed?).ok()?)?;
+    command
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let output = crate::probe::output(&mut command, false, deadline).await.ok()?;
+    let printed = output.status.success().then_some(output.stdout)?;
+    let catalog = without_responses_lite(std::str::from_utf8(&printed).ok()?)?;
     write_catalog(&catalog, dir)
 }
 

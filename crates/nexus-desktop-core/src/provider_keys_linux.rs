@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
-use zbus::blocking::{Connection, Proxy};
-use zbus::zvariant::{Dict, OwnedObjectPath, OwnedValue, Value};
+use zbus::{Connection, Dict, OwnedObjectPath, OwnedVariant, Proxy, Variant, block_on};
 
 use super::Secret;
 
@@ -35,11 +34,11 @@ struct SecretService(Connection);
 
 impl SecretService {
     fn connect() -> Result<Self> {
-        Connection::session().map(Self).map_err(|_| ())
+        block_on(Connection::session()).map(Self).map_err(|_| ())
     }
 
     fn proxy<'a>(&'a self, path: &'a str, interface: &'a str) -> Result<Proxy<'a>> {
-        Proxy::new(&self.0, DESTINATION, path, interface).map_err(|_| ())
+        block_on(Proxy::new(&self.0, DESTINATION, path, interface)).map_err(|_| ())
     }
 
     fn service(&self) -> Result<Proxy<'_>> {
@@ -49,35 +48,31 @@ impl SecretService {
 
 impl Bus for SecretService {
     fn default_collection(&self) -> Result<OwnedObjectPath> {
-        self.service()?.call("ReadAlias", &("default",)).map_err(|_| ())
+        block_on(self.service()?.call("ReadAlias", &("default",))).map_err(|_| ())
     }
 
     fn locked(&self, path: &OwnedObjectPath, interface: &str) -> Result<bool> {
-        self.proxy(path.as_str(), interface)?
-            .get_property("Locked")
-            .map_err(|_| ())
+        block_on(self.proxy(path.as_str(), interface)?.get_property("Locked")).map_err(|_| ())
     }
 
     fn search(&self, collection: &OwnedObjectPath, attributes: Attributes<'_>) -> Result<Vec<OwnedObjectPath>> {
-        self.proxy(collection.as_str(), COLLECTION)?
-            .call("SearchItems", &(attributes,))
-            .map_err(|_| ())
+        block_on(
+            self.proxy(collection.as_str(), COLLECTION)?
+                .call("SearchItems", &(attributes,)),
+        )
+        .map_err(|_| ())
     }
 
     fn open_session(&self) -> Result<OwnedObjectPath> {
         // The local session-bus transport is scoped to this login.
-        let (_, path): (OwnedValue, OwnedObjectPath) = self
-            .service()?
-            .call("OpenSession", &("plain", Value::from("")))
-            .map_err(|_| ())?;
+        let (_, path): (OwnedVariant, OwnedObjectPath) =
+            block_on(self.service()?.call("OpenSession", &("plain", Variant::from("")))).map_err(|_| ())?;
         Ok(path)
     }
 
     fn get(&self, item: &OwnedObjectPath, session: OwnedObjectPath) -> Result<Vec<u8>> {
-        let (_, _, bytes, _): WireSecret = self
-            .proxy(item.as_str(), ITEM)?
-            .call("GetSecret", &(session,))
-            .map_err(|_| ())?;
+        let (_, _, bytes, _): WireSecret =
+            block_on(self.proxy(item.as_str(), ITEM)?.call("GetSecret", &(session,))).map_err(|_| ())?;
         Ok(bytes)
     }
 
@@ -88,21 +83,23 @@ impl Bus for SecretService {
         attributes: Attributes<'_>,
         secret: &Secret,
     ) -> Result<(OwnedObjectPath, OwnedObjectPath)> {
-        let properties: HashMap<&str, Value<'_>> = HashMap::from([
+        let properties: HashMap<&str, Variant<'_>> = HashMap::from([
             (
                 "org.freedesktop.Secret.Item.Label",
-                Value::from("Nexus Desktop provider key"),
+                Variant::from("Nexus Desktop provider key"),
             ),
             ("org.freedesktop.Secret.Item.Attributes", Dict::from(attributes).into()),
         ]);
         let wire = (session, &[] as &[u8], secret.expose().as_bytes(), "text/plain");
-        self.proxy(collection.as_str(), COLLECTION)?
-            .call("CreateItem", &(properties, wire, true))
-            .map_err(|_| ())
+        block_on(
+            self.proxy(collection.as_str(), COLLECTION)?
+                .call("CreateItem", &(properties, wire, true)),
+        )
+        .map_err(|_| ())
     }
 
     fn delete(&self, item: &OwnedObjectPath) -> Result<OwnedObjectPath> {
-        self.proxy(item.as_str(), ITEM)?.call("Delete", &()).map_err(|_| ())
+        block_on(self.proxy(item.as_str(), ITEM)?.call("Delete", &())).map_err(|_| ())
     }
 }
 

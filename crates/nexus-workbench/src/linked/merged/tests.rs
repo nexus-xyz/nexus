@@ -14,8 +14,11 @@ fn child() -> ThreadSummary {
         branch: "nexus/rounding-fix".into(),
         base: "main".into(),
         removed: false,
+        borrowed: false,
+        was: None,
         pull_request: None,
         pull_requests: vec![],
+        created_pull_requests: Vec::new(),
         review: None,
         changes: Some(changes(2)),
     });

@@ -89,13 +89,17 @@ fn the_export_is_what_every_customer_s_assistant_may_read() {
 }
 
 /// `tests/fixtures/knowledge.json` is [`export`] as committed. The Nexus Assistant keeps a pinned copy of it.
-/// The file is the shipped build's export: `grok`, a default feature, adds its agent to the topics' agent lists.
-#[cfg(feature = "grok")]
+/// The file is the shipped build's export with its default agents.
 #[test]
 fn knowledge_json_is_fresh() {
+    let bless = std::env::var("NEXUS_WRITE_KNOWLEDGE").as_deref() == Ok("1");
+    if Agent::ALL.as_slice() != crate::agent_capabilities::SHIPPED_AGENTS {
+        assert!(!bless, "bless the fixture with the default CLI features");
+        return;
+    }
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/knowledge.json");
     let generated = format!("{}\n", crate::json::pretty(&export()));
-    if std::env::var("NEXUS_WRITE_KNOWLEDGE").as_deref() == Ok("1") {
+    if bless {
         std::fs::write(&path, &generated).expect("write knowledge.json");
         return;
     }
@@ -106,6 +110,28 @@ fn knowledge_json_is_fresh() {
          and commit the file",
         path.display()
     );
+}
+
+/// The agent knows the phone app and what Nexus charges for: "phone" and "pricing" reach the topics that say it.
+#[test]
+fn the_topics_cover_the_phone_app_and_pricing() {
+    let (shown, overview) = read("phone", &offline);
+    assert_eq!(shown, "overview");
+    for phrase in ["| Nexus for iPhone and Android |", "## The phone app", "TestFlight"] {
+        assert!(overview.contains(phrase), "overview.md lacks: {phrase}");
+    }
+    assert!(!overview.contains("is not released yet"), "{overview}");
+    let (shown, about) = read("pricing", &offline);
+    assert_eq!(shown, "about-nexus");
+    for phrase in [
+        "## Pricing",
+        "no fee for Claude Code or Codex on the person's own Claude or ChatGPT plan",
+        "own provider keys are free",
+        "`nexus billing show`",
+        "<https://nexus.inc/pricing>",
+    ] {
+        assert!(about.contains(phrase), "about-nexus.md lacks: {phrase}");
+    }
 }
 
 fn topic_text(name: &str) -> String {
@@ -172,8 +198,7 @@ fn the_desktop_sessions_topic_says_which_tool_and_when_to_archive() {
         "\"independent\", \"I own it\", \"I'll take it from here\", \"don't wait for it\", \"no need to report back\"",
         "When the words are unclear, use `start_session`, and say which tool you chose and why.",
         "`start_session` with `project` takes the project's folder, GitHub owner/repo, id or name.",
-        "A subsession in another project can start subsessions of its own, up to the depth limit, but can't hand \
-         off.",
+        "A subsession in another project can start subsessions of its own, but can't hand off.",
         "`nexus sessions start \"<prompt>\" --project <owner/repo or the project's folder>`",
         "`--project` takes a project's id, a folder inside it, its GitHub owner/repo or its name.",
         "To hand work over without replacing this session, first commit your work on its branch.",
@@ -238,8 +263,11 @@ fn the_index_and_the_tool_name_every_topic() {
 /// the topics' lists of agents come from the catalog.
 #[test]
 fn the_agent_lists_come_from_the_catalog() {
+    let names = topic_names();
     for agent in Agent::ALL {
-        let topic = if agent.entry().billing.gateway.is_some() {
+        let topic = if names.contains(&agent.as_str()) {
+            agent.as_str()
+        } else if agent.entry().billing.gateway.is_some() {
             "coding-agents"
         } else {
             "plan-agents"
@@ -254,24 +282,47 @@ fn the_agent_lists_come_from_the_catalog() {
             }
         }
     }
-    // Grok is listed only with nexus-agents' `grok` feature.
     let grok = Agent::ALL.contains(&Agent::Grok);
-    let plan_agents = if grok {
-        "Antigravity, OpenCode and Grok"
-    } else {
-        "Antigravity and OpenCode"
-    };
+    let vibe = cfg!(feature = "vibe");
+    let copilot = cfg!(feature = "copilot");
+    let muse = cfg!(feature = "muse");
+    let mut plan_names = vec!["Antigravity".into(), "OpenCode".into()];
+    let mut launcher_names = vec![
+        "`nexus claude`".into(),
+        "`nexus codex`".into(),
+        "`nexus agy`".into(),
+        "`nexus opencode`".into(),
+    ];
+    if grok {
+        plan_names.push("Grok".into());
+        launcher_names.push("`nexus grok`".into());
+    }
+    if copilot {
+        plan_names.push("GitHub Copilot".into());
+        if Agent::Copilot.entry().session.has_cli_launcher() {
+            launcher_names.push("`nexus copilot`".into());
+        }
+    }
+    if vibe {
+        plan_names.push("Mistral Vibe".into());
+    }
+    if muse {
+        plan_names.push("Muse Code".into());
+    }
+    let plan_agents = prose_list(&plan_names, "and");
     assert_eq!(
         read("plan-agents", &offline).1.matches("## Grok").count(),
         usize::from(grok)
     );
     let index = index();
+    let mut lines = index.lines();
     for line in [
         "- coding-agents: Claude Code and Codex through Nexus: their two routes, a run, `nexus agents` and `nexus mcp`"
             .to_string(),
         format!("- plan-agents: {plan_agents} without Gateway"),
+        "- opencode: OpenCode sessions, billing and tools".to_string(),
     ] {
-        assert!(index.contains(&line), "{index}");
+        assert!(lines.any(|candidate| candidate == line), "{index}");
     }
     assert!(
         read("coding-agents", &offline)
@@ -288,19 +339,35 @@ fn the_agent_lists_come_from_the_catalog() {
             .1
             .contains("for each coding agent (`claude`, `codex`).")
     );
-    let overview = if grok {
-        "| Claude Code, Codex, Antigravity, OpenCode and Grok | Coding agents. For CLI sessions, use `nexus claude`, \
-         `nexus codex`, `nexus agy` and `nexus grok`. |"
-    } else {
-        "| Claude Code, Codex, Antigravity and OpenCode | Coding agents. For CLI sessions, use `nexus claude`, \
-         `nexus codex` and `nexus agy`. |"
-    };
-    assert!(read("overview", &offline).1.contains(overview));
+    let launchers = prose_list(&launcher_names, "and");
+    let overview = format!("| Claude Code, Codex, {plan_agents} | Coding agents. For CLI sessions, use {launchers}. |");
+    assert!(read("overview", &offline).1.contains(&overview));
+    let plan = read("plan-agents", &offline).1;
+    assert_eq!(plan.contains("## Mistral Vibe"), vibe);
+    assert_eq!(plan.contains("## GitHub Copilot"), copilot);
+    assert_eq!(plan.contains("## Muse Code"), muse);
+    assert_eq!(
+        plan.contains("`nexus copilot`"),
+        copilot && Agent::Copilot.entry().session.has_cli_launcher()
+    );
     assert!(
         read("skills", &offline)
             .1
             .contains("| `nexus claude`, `nexus codex` | The launcher writes")
     );
+}
+
+#[test]
+fn plan_help_offers_copilot_on_builds_that_ship_it() {
+    let (_, text) = read("plan-agents", &offline);
+    for line in [
+        "## GitHub Copilot",
+        "`copilot login`",
+        "**Trust project**",
+        "--agent copilot",
+    ] {
+        assert_eq!(text.contains(line), cfg!(feature = "copilot"), "{line}");
+    }
 }
 
 #[test]

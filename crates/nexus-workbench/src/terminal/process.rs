@@ -8,7 +8,8 @@ use nexus_client::commit_trailer;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 
 use super::Execution;
-use crate::process::Shell;
+use crate::event::SessionAgent;
+use crate::process::{Shell, Spawn};
 
 pub(super) enum Control {
     Stop,
@@ -26,7 +27,6 @@ fn size(cols: u16, rows: u16) -> PtySize {
 
 /// Counts the cursor position queries (DSR, `ESC[6n`) in `bytes`, with a query split across reads. `tail` keeps the
 /// previous read's last bytes.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) fn cursor_queries(tail: &mut Vec<u8>, bytes: &[u8]) -> usize {
     const QUERY: &[u8] = b"\x1b[6n";
     tail.extend_from_slice(bytes);
@@ -85,6 +85,10 @@ const PASSED: &[&str] = &[
     // The desktop session's: the X11 cookie, the D-Bus address (credential helpers, notifications) and signing.
     "XAUTHORITY",
     "DBUS_SESSION_BUS_ADDRESS",
+    // xdg-open uses these to choose the desktop's launcher.
+    "KDE_SESSION_VERSION",
+    "KDE_FULL_SESSION",
+    "DESKTOP_SESSION",
     "GPG_TTY",
     "GNUPGHOME",
     // The person's pager: a command they wrote keeps it; an agent's gets [`NO_PAGER`] instead.
@@ -160,6 +164,51 @@ pub(super) fn session_environment(
     env
 }
 
+/// Turns a PTY command into a spawn spec, then reapplies the sandbox's program, arguments and environment.
+fn protect(
+    mut command: CommandBuilder,
+    cwd: &str,
+    env: HashMap<String, String>,
+    agent: SessionAgent,
+    thread: &str,
+) -> Result<(CommandBuilder, bool), String> {
+    if command.is_default_prog() {
+        command = CommandBuilder::new(command.get_shell());
+        #[cfg(unix)]
+        command.arg("-l");
+    }
+    let (program, args) = command.get_argv().split_first().expect("explicit shell");
+    let args = args
+        .iter()
+        .map(|arg| {
+            arg.to_str()
+                .map(str::to_owned)
+                .ok_or("Use shell arguments encoded as UTF-8.")
+        })
+        .collect::<Result<_, _>>()?;
+    let spec = Spawn {
+        program: program.into(),
+        args,
+        cwd: cwd.into(),
+        env,
+    };
+    let Some(launch) = crate::agent_sandbox::terminal(&spec, agent, thread).map_err(|error| error.to_string())? else {
+        return Ok((with_env(command, &spec.cwd, spec.env), false));
+    };
+    let mut wrapped = CommandBuilder::new(launch.program);
+    wrapped.args(launch.args);
+    Ok((with_env(wrapped, &launch.cwd, launch.env), true))
+}
+
+fn with_env(mut command: CommandBuilder, cwd: &std::path::Path, env: HashMap<String, String>) -> CommandBuilder {
+    command.env_clear();
+    command.cwd(cwd);
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    command
+}
+
 /// Starts the execution's process in `shell` ([`Shell::Login`] in the apps).
 pub(super) fn start(
     entry: &Arc<Execution>,
@@ -168,6 +217,7 @@ pub(super) fn start(
     expected: Option<&str>,
     marked: bool,
     send_token: Option<&str>,
+    sandbox_agent: Option<SessionAgent>,
 ) -> Result<(), String> {
     let mut state = entry.state();
     // A retry attaches to the existing process, including after it finished.
@@ -180,13 +230,19 @@ pub(super) fn start(
     if state.info.restored {
         return Err("terminal_execution_expired: Recovered commands cannot be replayed; submit a new request.".into());
     }
+    #[cfg(feature = "core-test-support")]
+    if entry.played {
+        return super::played::start(entry, &mut state, human);
+    }
     state.info.status = "starting".into();
     if let Err(error) = entry.persist(&state, "starting") {
         state.info.status = "unknown".into();
         return Err(error);
     }
     let launched = (|| -> Result<_, String> {
-        let pair = native_pty_system().openpty(size(100, 30)).map_err(|e| e.to_string())?;
+        let pair = native_pty_system()
+            .openpty(size(state.size.0, state.size.1))
+            .map_err(|e| e.to_string())?;
         if let Err(error) = crate::pty::utf8_line_editing(&*pair.master) {
             eprintln!(
                 "nexus-workbench: terminal {}: UTF-8 line editing: {error}",
@@ -208,7 +264,7 @@ pub(super) fn start(
             command
         };
         #[cfg(unix)]
-        let mut command = match (shell, state.info.interactive) {
+        let command = match (shell, state.info.interactive) {
             (Shell::Login, true) => CommandBuilder::new_default_prog(),
             (Shell::Login, false) => shell_command(
                 std::path::Path::new(&std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into())),
@@ -220,16 +276,14 @@ pub(super) fn start(
         #[cfg(windows)]
         let _ = shell;
         #[cfg(windows)]
-        let mut command = {
-            if state.info.interactive {
-                CommandBuilder::new_default_prog()
-            } else {
-                let mut command = CommandBuilder::new(std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into()));
-                command.args(["/D", "/S", "/C", state.info.command.as_str()]);
-                command
-            }
+        let (command, typed) = if state.info.interactive {
+            (CommandBuilder::new_default_prog(), None)
+        } else {
+            let (command, typed) = crate::pty::cmd(&state.info.command);
+            (command, Some(typed))
         };
-        command.env_clear();
+        let sandbox_agent = sandbox_agent.filter(|_| state.info.agent_written || state.info.agent_opened);
+        let cwd = &state.info.cwd;
         let env = session_environment(
             std::env::vars(),
             marked,
@@ -237,17 +291,28 @@ pub(super) fn start(
             &entry.thread,
             send_token,
         );
-        for (key, value) in env {
-            command.env(key, value);
-        }
-        command.cwd(&state.info.cwd);
+        #[cfg(windows)]
+        let env = env.into_iter().chain(typed).collect();
+        let (command, sandboxed) = match sandbox_agent {
+            Some(agent) => protect(command, cwd, env, agent, &entry.thread)?,
+            None => (with_env(command, std::path::Path::new(cwd), env), false),
+        };
         let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
-        let child = pair.slave.spawn_command(command).map_err(|e| e.to_string())?;
-        drop(pair.slave);
-        Ok((pair.master, reader, writer, child))
+        let slave = pair.slave;
+        let spawn = move || slave.spawn_command(command).map_err(|e| e.to_string());
+        #[cfg(target_os = "linux")]
+        let spawn = || {
+            if sandboxed {
+                crate::tied_spawn::on_agent_spawner(spawn).ok_or("Nexus could not start the terminal. Try again.")?
+            } else {
+                spawn()
+            }
+        };
+        let child = spawn()?;
+        Ok((pair.master, reader, writer, child, sandboxed))
     })();
-    let (master, mut reader, mut writer, mut child) = match launched {
+    let (master, mut reader, mut writer, mut child, sandboxed) = match launched {
         Ok(launched) => launched,
         Err(error) => {
             state.info.status = "failed".into();
@@ -256,11 +321,12 @@ pub(super) fn start(
         }
     };
     let (input, typed) = mpsc::sync_channel::<Vec<u8>>(32);
-    #[cfg(windows)]
     let replies = input.clone();
     let (control, commands) = mpsc::channel();
     state.input = Some(input);
     state.control = Some(control);
+    state.pid = child.process_id();
+    state.sandboxed = sandboxed;
     state.info.status = "running".into();
     state.info.started_at = Some(crate::now_ms());
     state.last_output = Some(std::time::Instant::now());
@@ -280,7 +346,6 @@ pub(super) fn start(
     let (drained, output_done) = mpsc::channel();
     std::thread::spawn(move || {
         let mut bytes = [0; 16 * 1024];
-        #[cfg(windows)]
         let mut tail = Vec::new();
         loop {
             match reader.read(&mut bytes) {
@@ -289,10 +354,12 @@ pub(super) fn start(
                     let mut state = output.state();
                     state.output.push(&bytes[..n]);
                     state.last_output = Some(std::time::Instant::now());
-                    // ConPTY holds a command's output until its cursor query is answered. A screen answers only for
-                    // a person's command (GPUI's `accepts_input`), so answer the agent's. Two answers re-run a
-                    // command: conhost reads the second one as F3.
-                    #[cfg(windows)]
+                    output.moves();
+                    // A screen answers a cursor query only for a person's command, so
+                    // answer the agent's. Unanswered, ConPTY holds the command's output, and a tool that probes the
+                    // terminal (`gh` asks for its colours, then the cursor) waits seconds for each query. The
+                    // cursor answer tells the probe that no colour answer comes. Two answers re-run a command on
+                    // Windows: conhost reads the second one as F3.
                     for _ in 0..cursor_queries(&mut tail, &bytes[..n]) {
                         if state.info.owner == "agent" {
                             let _ = replies.try_send(b"\x1b[1;1R".to_vec());
@@ -308,6 +375,8 @@ pub(super) fn start(
     std::thread::spawn(move || {
         let pid = child.process_id();
         let mut stopped = false;
+        #[cfg(unix)]
+        let shell = entry.info().interactive;
         loop {
             while let Ok(command) = commands.try_recv() {
                 match command {
@@ -369,7 +438,16 @@ pub(super) fn start(
                     entry.changed();
                     break;
                 }
-                Ok(None) => std::thread::sleep(Duration::from_millis(15)),
+                Ok(None) => {
+                    #[cfg(unix)]
+                    if shell {
+                        let leader = master
+                            .process_group_leader()
+                            .and_then(|group| u32::try_from(group).ok());
+                        entry.state().foreground = leader.is_some() && leader != pid;
+                    }
+                    std::thread::sleep(Duration::from_millis(15));
+                }
             }
         }
     });

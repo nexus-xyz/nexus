@@ -73,10 +73,30 @@ impl Workbench {
         }
         let scope = self.config().scope;
         let record = self.record(thread)?;
-        if record.scope != scope {
+        if record.scope.scope() != scope || !self.in_scope(&record.scope) {
             return Err("terminal_not_found".into());
         }
         let mode = record.summary.permission_mode;
+        let agent = record.summary.agent;
+        let policy = self.sandbox_policy(thread, agent);
+        if !human
+            && matches!(op, "run" | "open")
+            && !crate::agent_sandbox::shared_terminal_available(std::env::consts::OS, policy)
+        {
+            return Err("terminal_unavailable: This session runs commands with the agent's own tools.".into());
+        }
+        let sandboxed = policy == crate::agent_sandbox::Policy::Desktop;
+        let sandbox_agent = sandboxed.then_some(agent);
+        // Claude Code may have received a one-time allow before the switch to Auto.
+        // Keep terminal review until that call returns.
+        let requires_review = !human
+            && mode == PermissionMode::Auto
+            && self.live(thread).is_some_and(|live| {
+                live.state()
+                    .terminal_review_due
+                    .values()
+                    .any(|review| review.matches(op, &args))
+            });
         let terminals = &self.inner.terminals;
         if op == "list" {
             let entries = terminals.history(&scope, thread)?;
@@ -89,6 +109,23 @@ impl Workbench {
             ));
         }
 
+        let review_again = op == "request_user" && args.get("review_of").is_some();
+        let (agent_origin, reopen_shell) = if review_again {
+            if !human {
+                return Err("terminal_user_action_required".into());
+            }
+            let old = terminals.find(&scope, thread, &text(&args, "review_of", 128)?)?.info();
+            if old.status != "declined" || old.private {
+                return Err("terminal_invalid_state".into());
+            }
+            let unchanged = old.command == command_text(&args)?;
+            (
+                (old.agent_written || old.agent_opened) && unchanged,
+                old.interactive && unchanged,
+            )
+        } else {
+            (!human, false)
+        };
         if stages_command(op) || op == "stage_shell" {
             if op == "stage_shell" && !human {
                 return Err("terminal_user_action_required".into());
@@ -110,27 +147,35 @@ impl Workbench {
                 if !human && !self.live_steering(thread, record.summary.agent) {
                     return Err(watch::unsupported_error());
                 }
+                // A command's exit would start a turn no input of Gateway's asked for (`gateway_owned`).
+                if !human && self.gateway_owned(thread) {
+                    return Err(crate::gateway_owned::WATCH_REFUSAL.into());
+                }
             }
+            let user_handoff = op == "request_user";
             let object = args.as_object_mut().ok_or("terminal_invalid_arguments")?;
-            object.insert(
-                "require_user".into(),
-                json!(matches!(op, "request_user" | "stage_shell")),
-            );
+            object.insert("require_user".into(), json!(user_handoff || op == "stage_shell"));
             if !human {
                 object.remove("private");
             }
-            object.insert("interactive".into(), json!(op == "open" || op == "stage_shell"));
+            object.insert(
+                "interactive".into(),
+                json!(reopen_shell || op == "open" || op == "stage_shell"),
+            );
             if op == "open" || op == "stage_shell" {
                 object.insert("command".into(), json!("Interactive shell"));
             }
             let entry = terminals.stage(&scope, thread, self.folder(thread)?, &args)?;
-            // Checked before the state lock: the budget sits under the registry's lock, taken before an entry's. A
-            // retry of a staged command asks again; one that started already answers from its receipt below.
-            let wants_watch = watch
-                && !human
-                && op == "run"
+            let can_set_watch = {
+                let state = entry.state();
+                state.info.status == "awaitingUser" && (!user_handoff || state.info.permission_mode.is_none())
+            };
+            // The budget sits under the registry's lock, taken before an entry's.
+            let wants_watch = !human
+                && !self.gateway_owned(thread)
                 && mode != PermissionMode::Plan
-                && entry.state().info.status == "awaitingUser";
+                && can_set_watch
+                && (watch || (user_handoff && self.live_steering(thread, record.summary.agent)));
             let watch_refused = wants_watch && !self.admit_watch(thread);
             {
                 let mut state = entry.state();
@@ -145,19 +190,37 @@ impl Workbench {
                         state.info.for_agent()
                     }));
                 }
+                if user_handoff && state.info.permission_mode.is_some() {
+                    let info = if human {
+                        state.info.clone()
+                    } else {
+                        state.info.for_agent()
+                    };
+                    return Ok(watch::with_refusal(json!(info), state.watch.refused));
+                }
+                if state.info.permission_mode.is_none() {
+                    // Approval and later changes of input owner do not change who requested the execution.
+                    state.info.agent_opened = agent_origin && state.info.interactive;
+                    state.info.agent_written = agent_origin && !state.info.interactive;
+                }
                 state.info.permission_mode = Some(mode);
-                // Marked when staged, so a command the person approves in Ask first mode keeps it. A shell the agent
-                // opens is one the person may type into, so it keeps the person's pager.
-                state.info.agent_written = !human && !state.info.interactive;
-                // A refused watch is never requested, so no reader expects a notice for it (`pending_watch`).
+                // A refused watch is never requested, so no reader expects a notice for it (`pending_watch_command`).
                 state.watch.requested = wants_watch && !watch_refused;
+                state.watch.refused = watch_refused;
+                state.info.watched = state.watch.requested;
                 state.keep_running = keep_running && !human;
+                // Nobody but the person waits on a command they started; their shell waits on them.
+                state.info.waits = if human {
+                    state.info.interactive
+                } else {
+                    !state.keep_running
+                };
                 state.info.decision_source = Some(
                     if human {
                         "person"
                     } else if mode == PermissionMode::BypassPermissions {
                         "fullAccess"
-                    } else if mode == PermissionMode::Auto {
+                    } else if mode == PermissionMode::Auto && !requires_review {
                         "auto"
                     } else {
                         "requiresApproval"
@@ -174,7 +237,7 @@ impl Workbench {
                 }
                 entry.persist(&state, "authorized")?;
             }
-            if !matches!(op, "request_user" | "stage_shell") && (human || mode.allows_unasked()) {
+            if !user_handoff && op != "stage_shell" && (human || (mode.allows_unasked() && !requires_review)) {
                 let marked = self.terminal_marks_commits().await;
                 if !valid() {
                     return Err("terminal_not_found".into());
@@ -182,15 +245,23 @@ impl Workbench {
                 let send_token = self.run_send_token(thread);
                 self.settle_failed_start(
                     thread,
-                    process::start(&entry, human, &self.config().shell, None, marked, send_token.as_deref()),
+                    process::start(
+                        &entry,
+                        human,
+                        &self.config().shell,
+                        None,
+                        marked,
+                        send_token.as_deref(),
+                        sandbox_agent,
+                    ),
                 )?;
             }
-            let mut view = json!(entry.view(human));
-            if watch_refused {
-                view["watch"] = json!("refused");
-                view["watchNote"] = json!(watch::WATCH_REFUSED);
-            }
-            return Ok(view);
+            let view = if !human && op == "run" {
+                output_wait::run_view(&entry, &args, || self.config().scope == scope).await?
+            } else {
+                json!(entry.view(human))
+            };
+            return Ok(watch::with_refusal(view, watch_refused));
         }
         let entry = terminals.find(&scope, thread, &text(&args, "id", 128)?)?;
         if op == "submissions" {
@@ -202,66 +273,29 @@ impl Workbench {
             return Ok(json!({"truncated": info.input_count > inputs.len() as u64, "inputs":inputs}));
         }
         if op == "read" {
-            let after = args.get("after").and_then(Value::as_u64).unwrap_or(0);
-            let max = args
-                .get("max_bytes")
-                .and_then(Value::as_u64)
-                .unwrap_or(16_384)
-                .clamp(1, 65_536) as usize;
-            let wait = args.get("wait_ms").and_then(Value::as_u64).unwrap_or(0).min(10_000);
-            let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(wait);
-            // Declared before `state`, so it drops after the state lock is released on every return.
-            let mut reader = (!human).then(|| watch::ReaderGuard::new(entry.clone()));
-            loop {
-                {
-                    let mut state = entry.state();
-                    if !human && state.info.private && !state.info.result_shared {
-                        return Err("terminal_private: The person paused output sharing.".into());
-                    }
-                    let reviewed = !human && state.info.private;
-                    let (bytes, next, truncated) = if reviewed {
-                        state.reviewed.read(after, max)
-                    } else {
-                        state.output.read(after, max)
-                    };
-                    let active = matches!(state.info.status.as_str(), "starting" | "running" | "awaitingUser");
-                    if !bytes.is_empty() || !active || tokio::time::Instant::now() >= deadline {
-                        if !human {
-                            state.info.agent_cursor = next;
-                            if !active {
-                                state.watch.saw_end();
-                            }
-                        }
-                        let end = if reviewed {
-                            state.reviewed.cursor
-                        } else {
-                            state.output.cursor
-                        };
-                        return Ok(
-                            json!({"terminal":if human {state.info.clone()} else {state.info.for_agent()},"output":String::from_utf8_lossy(&bytes),"bytes":bytes,"next":next,"end":end,"hasMore":next<end,"truncated":truncated,"idleMs":state.idle_ms(),"outputKind":if reviewed {"reviewed_summary"} else if state.info.restored || state.info.route != "workbench" {"history_only"} else {"process_output"}}),
-                        );
-                    }
-                    if let Some(reader) = reader.as_mut() {
-                        reader.arm(&mut state);
-                    }
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-                if self.config().scope != scope {
-                    return Err("terminal_not_found".into());
-                }
-            }
+            let ask = output_wait::ReadAsk::of(&args);
+            return output_wait::read(&entry, human, ask, || self.config().scope == scope).await;
         }
         if entry.info().route != "workbench" && !matches!(op, "delete" | "restore" | "rename") {
             return Err(
                 "terminal_external_process: The provider owns this process. Use its original activity controls.".into(),
             );
         }
+        if op == "move" {
+            if !human {
+                return Err("terminal_user_action_required".into());
+            }
+            let waits = args["waits"]
+                .as_bool()
+                .ok_or("terminal_invalid_arguments: waits must be true or false.")?;
+            return Ok(json!(entry.move_to(waits)?));
+        }
         if op == "execute" {
             if !human {
                 return Err("terminal_user_action_required".into());
             }
             if args.get("command").is_some() {
-                let command = text(&args, "command", 32_000)?;
+                let command = command_text(&args)?;
                 let mut state = entry.state();
                 if state.info.status != "awaitingUser" {
                     return Err("terminal_already_started".into());
@@ -274,8 +308,12 @@ impl Workbench {
                 }
                 if command != state.info.command {
                     state.info.interactive = false;
+                    if state.info.user_handoff {
+                        state.info.name = command.chars().take(48).collect();
+                    }
                     // The person rewrote it: it is their command now.
                     state.info.agent_written = false;
+                    state.info.agent_opened = false;
                 }
                 state.info.command = command;
             }
@@ -298,6 +336,7 @@ impl Workbench {
                     args["command"].as_str(),
                     marked,
                     send_token.as_deref(),
+                    sandbox_agent,
                 ),
             )?;
             return Ok(json!(entry.info()));
@@ -318,7 +357,11 @@ impl Workbench {
             }
             op if LEASE_WRITES.contains(&op) => {
                 if !human {
+                    let mode = if requires_review { PermissionMode::Default } else { mode };
                     agent_write(&state, mode, &args)?;
+                    if op == "input" && sandboxed && !state.sandboxed && state.input.is_some() {
+                        return Err("terminal_input_unsandboxed: This terminal runs outside the agent sandbox. Use terminal_open to start a shell.".into());
+                    }
                 }
                 let data = if op == "interrupt" {
                     "\u{3}".into()
@@ -353,12 +396,12 @@ impl Workbench {
             "resize" if human => {
                 let cols = args["cols"].as_u64().unwrap_or(80).clamp(2, 500) as u16;
                 let rows = args["rows"].as_u64().unwrap_or(24).clamp(1, 300) as u16;
-                if let Some(control) = &state.control {
-                    let _ = control.send(process::Control::Resize(cols, rows));
-                }
+                drop(state);
+                entry.resize(cols, rows);
+                return Ok(json!(entry.info()));
             }
-            "take" | "return" | "private" | "share" | "decline" | "close" | "rename" | "delete" | "restore"
-            | "stop"
+            "take" | "return" | "private" | "share" | "unhide" | "decline" | "close" | "rename" | "delete"
+            | "restore" | "stop"
                 if human =>
             {
                 let ended = matches!(
@@ -369,7 +412,7 @@ impl Workbench {
                     || (op == "restore" && (!state.info.deleted || state.info.closed))
                     || (op == "decline" && state.info.status != "awaitingUser")
                     || (op == "return" && (state.info.private || !mode.allows_unasked()))
-                    || (op == "share" && !state.info.private)
+                    || (matches!(op, "share" | "unhide") && !state.info.private)
                 {
                     return Err("terminal_invalid_state".into());
                 }
@@ -403,6 +446,13 @@ impl Workbench {
                         state.reviewed = Output::default();
                         state.reviewed.push(reviewed.as_bytes());
                         state.info.result_shared = true;
+                    }
+                    // The agent reads what comes from now on, and never what came while it was private.
+                    "unhide" => {
+                        state.info.private = false;
+                        state.info.result_shared = false;
+                        state.reviewed = Output::default();
+                        state.output.bytes.clear();
                     }
                     "decline" if state.info.status == "awaitingUser" => state.info.status = "declined".into(),
                     "close" => {

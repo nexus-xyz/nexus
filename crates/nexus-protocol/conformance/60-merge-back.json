@@ -1,0 +1,32 @@
+{
+  "name": "merge-back",
+  "about": "finishSession merge puts a session's own branch into the branch it was made from, with no remote. It is refused for a session in the project's folder, and while the session has work that is not committed. The session keeps its branch and its place in the list.",
+  "covers": ["git"],
+  "needs": ["engine", "workspace"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Fix the login redirect", "state": "stopped", "busy": false, "openPrompts": 0, "queued": 0, "where": {"kind": "cloud", "machine": "cm_1"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-24T06:30:00Z", "updatedAt": "2026-12-24T06:59:00Z"}, "events": [],
+    "workspace": {"files": {"a.txt": {"text": "a\n"}}}}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"send": {"id": 1, "call": "finishSession", "args": {"session": "cs_a", "how": "merge", "idempotencyKey": "k-1"}}},
+    {"expect": {"id": 1, "error": {"type": "invalid_request_error", "code": "invalid_request", "message": "$string"}}},
+    {"send": {"id": 2, "call": "changeSessionWorktree", "args": {"session": "cs_a", "change": "move", "idempotencyKey": "k-2"}}},
+    {"expect": {"id": 2, "ok": {"row": {"id": "cs_a"}}}},
+    {"send": {"id": 3, "call": "getSessionGit", "args": {"session": "cs_a"}}},
+    {"expect": {"id": 3, "ok": {"branch": "$save:branch", "base": {"name": "main", "ahead": 0, "behind": 0}}}},
+    {"send": {"id": 4, "call": "writeSessionFile", "args": {"session": "cs_a", "path": "b.txt", "content": "b\n", "encoding": "utf8", "baseSha256": null, "idempotencyKey": "k-3"}}},
+    {"expect": {"id": 4, "ok": {"sha256": "$string"}}},
+    {"send": {"id": 5, "call": "finishSession", "args": {"session": "cs_a", "how": "merge", "idempotencyKey": "k-4"}}},
+    {"expect": {"id": 5, "error": {"type": "invalid_request_error", "code": "invalid_request", "message": "$string"}}},
+    {"send": {"id": 6, "call": "runSessionGit", "args": {"session": "cs_a", "action": {"kind": "commit", "message": "Add b"}, "idempotencyKey": "k-5"}}},
+    {"expect": {"id": 6, "ok": {"base": {"name": "main", "ahead": 1}}}},
+    {"send": {"id": 7, "call": "finishSession", "args": {"session": "cs_a", "how": "merge", "idempotencyKey": "k-6"}}},
+    {"expect": {"id": 7, "ok": {"merge": {"kind": "merged", "branch": "$var:branch", "into": "main", "commit": "$string"}, "discarded": "$absent", "deleted": "$absent"}}},
+    {"send": {"id": 8, "call": "finishSession", "args": {"session": "cs_a", "how": "merge", "idempotencyKey": "k-7"}}},
+    {"expect": {"id": 8, "ok": {"merge": {"kind": "upToDate", "branch": "$var:branch", "into": "main", "commit": "$absent"}}}},
+    {"send": {"id": 9, "call": "getSession", "args": {"session": "cs_a"}}},
+    {"expect": {"id": 9, "ok": {"row": {"archived": false}}}},
+    {"send": {"id": 10, "call": "getSessionGit", "args": {"session": "cs_a"}}},
+    {"expect": {"id": 10, "ok": {"branch": "$var:branch"}}}
+  ]
+}

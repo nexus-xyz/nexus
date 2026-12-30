@@ -1,9 +1,23 @@
 use std::sync::{Arc, Condvar};
-use std::time::Duration;
 
 use super::*;
+use crate::clone::GithubAuth;
 use crate::cloud_setup::tests::{NoToken, dir, sibling};
 use crate::cloud_setup::{Checkout, Start};
+
+/// The siblings alone, beside a primary that is there already.
+pub(in crate::cloud_setup) fn clone_siblings(
+    setup: &Setup,
+    siblings: &[SiblingAuth],
+    parent: &str,
+    home: &Path,
+    path: &str,
+    fetch: Fetch,
+) {
+    let place = Place { parent, home, path };
+    let stop = AtomicBool::new(false);
+    clone_together(setup, siblings, "web", place, fetch, &stop, |_, _| Ok(())).unwrap_or_else(|e| panic!("{e}"));
+}
 
 /// A setup that clones now, so that its progress shows.
 fn cloning(home: &Path) -> Setup {
@@ -24,14 +38,14 @@ fn auth() -> GithubAuth {
 /// Counts the clones that run at the same time. Each waits until `wanted` run, so clones one after another never
 /// reach it. The wait has a limit only so that a defect fails the test instead of hanging it: a correct run never
 /// waits for it.
-struct Overlap {
+pub(super) struct Overlap {
     state: Mutex<(usize, usize)>,
     changed: Condvar,
     wanted: usize,
 }
 
 impl Overlap {
-    fn new(wanted: usize) -> Self {
+    pub(super) fn new(wanted: usize) -> Self {
         Overlap {
             state: Mutex::new((0, 0)),
             changed: Condvar::new(),
@@ -39,7 +53,7 @@ impl Overlap {
         }
     }
 
-    fn run(&self, dest: &Path) {
+    pub(super) fn run(&self, dest: &Path) {
         let mut state = lock(&self.state);
         state.0 += 1;
         state.1 = state.1.max(state.0);
@@ -53,7 +67,7 @@ impl Overlap {
         std::fs::create_dir_all(dest.join(".git")).unwrap_or_else(|e| panic!("{e}"));
     }
 
-    fn most(&self) -> usize {
+    pub(super) fn most(&self) -> usize {
         lock(&self.state).1
     }
 }
@@ -79,7 +93,7 @@ fn siblings_clone_at_the_same_time_and_a_failed_one_is_left_out() {
         ok("acme/docs"),
         sibling("acme/secret", Checkout::default(), Err("No access: refused".into())),
     ];
-    clone_siblings(&setup, &siblings, &home, "", &fetch);
+    clone_siblings(&setup, &siblings, "~", &home, "", &fetch);
 
     assert!(overlap.most() >= 2, "two clones ran at the same time");
     assert!(home.join("api/.git").is_dir() && home.join("docs/.git").is_dir());
@@ -115,7 +129,7 @@ fn no_more_than_four_clone_at_the_same_time() {
         Ok(())
     };
     let siblings: Vec<_> = (0..AT_ONCE + 2).map(|n| ok(&format!("acme/r{n}"))).collect();
-    clone_siblings(&setup, &siblings, &home, "", &fetch);
+    clone_siblings(&setup, &siblings, "~", &home, "", &fetch);
 
     assert_eq!(overlap.most(), AT_ONCE);
     assert!(setup.left_out().is_empty());
@@ -134,7 +148,7 @@ fn the_left_out_keep_the_siblings_order() {
         }
         Err(format!("could not clone {}", plan.name))
     };
-    clone_siblings(&setup, &[ok("acme/slow"), ok("acme/fast")], &home, "", &fetch);
+    clone_siblings(&setup, &[ok("acme/slow"), ok("acme/fast")], "~", &home, "", &fetch);
     let left: Vec<_> = setup.left_out().into_iter().map(|out| out.repo).collect();
     assert_eq!(left, ["acme/slow", "acme/fast"]);
     let _ = std::fs::remove_dir_all(&home);
@@ -156,20 +170,37 @@ fn one_clone_shows_gits_progress() {
         assert_eq!(setup.stage(), Some(at));
         std::fs::create_dir_all(dest.join(".git")).map_err(|e| e.to_string())
     };
-    clone_siblings(&setup, &[ok("acme/api")], &home, "", &fetch);
+    clone_siblings(&setup, &[ok("acme/api")], "~", &home, "", &fetch);
     assert_eq!(lock(&seen).clone(), Some(Progress::stage("Cloning acme/api")));
 
-    let running = Running::new(&setup);
-    let at = Progress {
-        stage: "Receiving objects".into(),
-        percent: Some(45),
+    let published = Mutex::new(0);
+    let publish = |progress| {
+        *lock(&published) += 1;
+        setup.progress(progress);
     };
+    let running = Running::new(&publish);
     running.start("acme/a");
     running.start("acme/b");
-    running.report("acme/b", at.clone());
+    let before = *lock(&published);
+    for percent in 1..=100 {
+        running.report(
+            "acme/b",
+            Progress {
+                stage: "Receiving objects".into(),
+                percent: Some(percent),
+            },
+        );
+    }
     assert_eq!(setup.stage(), Some(Progress::stage("Cloning acme/a, acme/b")));
+    assert_eq!(*lock(&published) - before, 0, "the same two names still show");
     running.stop("acme/a");
-    assert_eq!(setup.stage(), Some(at));
+    assert_eq!(
+        setup.stage(),
+        Some(Progress {
+            stage: "Receiving objects".into(),
+            percent: Some(100),
+        })
+    );
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -182,7 +213,7 @@ fn siblings_with_one_folder_clone_in_turn() {
     let fetch = |_: &clone::Plan, dest: &Path, _: &str, _: &GithubAuth, _: &dyn Fn(Progress)| {
         std::fs::create_dir_all(dest.join(".git")).map_err(|e| e.to_string())
     };
-    clone_siblings(&setup, &[ok("acme/api"), ok("other/api")], &home, "", &fetch);
+    clone_siblings(&setup, &[ok("acme/api"), ok("other/api")], "~", &home, "", &fetch);
     let left: Vec<_> = setup.left_out().into_iter().map(|out| out.repo).collect();
     assert_eq!(left, ["other/api"]);
     assert_eq!(setup.sibling_folders(), [home.join("api")]);
@@ -197,7 +228,7 @@ fn siblings_with_one_folder_clone_in_turn() {
         std::fs::write(home.join("first-tried"), "").map_err(|e| e.to_string())?;
         Err("could not clone".to_string())
     };
-    clone_siblings(&setup, &[ok("acme/api"), ok("other/api")], &home, "", &fetch);
+    clone_siblings(&setup, &[ok("acme/api"), ok("other/api")], "~", &home, "", &fetch);
     let left: Vec<_> = setup.left_out().into_iter().map(|out| out.repo).collect();
     assert_eq!(left, ["acme/api"]);
     assert!(home.join("api/.git").is_dir(), "the second clones into the free folder");

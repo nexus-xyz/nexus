@@ -33,12 +33,20 @@ Desktop provisions the person's GitHub token through GitHub CLI.
 Agents share the host's OS user, so they can read that login and use it through git.
 A person can set `GH_TOKEN` or `GITHUB_TOKEN` in `agent.env` by hand. Desktop writes only the Claude sign-in there.
 
+A person can connect a ChatGPT login to Nexus once.
+The machine that runs their session asks Nexus for that login at each start of the agent.
+Only Codex gets it: an access token on its input, through `nexus-host codex-login`. Nexus keeps the refresh token.
+
+Nexus keeps no Claude login. The person's own app keeps it, and seals it for the machine that runs their session.
+Only that machine's host can open it. The host holds it in memory, so an app gives it again after each start.
+
 Desktop keeps the person's Gateway sign-in under the keychain service `xyz.nexus.desktop`, one entry per Gateway URL.
 On Linux it stays in the owner-only `vault.json`, unless `NEXUS_DESKTOP_LINUX_KEYRING` is on.
 Then it moves to the Secret Service, and the file is used only when no Secret Service answers.
 A locked keyring shows its unlock dialog; if the person leaves it locked, the sign-in is not saved to the file.
 A local agent gets the sign-in only when Gateway gives it no session token or agent tools token.
 With `NEXUS_DESKTOP_AGENT_EMPTY_CLI_CONFIG` on, a local coding agent's `NEXUS_CONFIG` points at an empty config.
+Desktop keeps its own Nexus agent's empty config and model context under `~/.nexus/desktop-agent-state`.
 Then `nexus` run by the agent does not use the key that `nexus auth login` saved.
 `NEXUS_HOST_AGENT_EMPTY_CLI_CONFIG` does the same for agents that `nexus devices serve` or `nexus-host` on a person's own server starts.
 A cloud machine's agents already get a config that holds only the session's own key.
@@ -47,6 +55,8 @@ It cannot read `~/.nexus`, except `~/.nexus/pages`.
 On Linux it also cannot read Desktop's config folder. With the Secret Service in use, it cannot reach the session bus either.
 On Windows the sign-in moves from Credential Manager to the DPAPI-sealed `vault.bin`, in a folder the agent cannot read.
 On macOS the sign-in stays in the Keychain, where macOS asks the person before another program reads it.
+On every system it cannot read the `cloud` folder in Desktop's data folder, which holds the cloud machines' SSH keys.
+A new file that Desktop keeps must go in a closed folder. The sandbox's credential test fails until it does.
 
 <!-- hand-outs:start -->
 - `machine-key`
@@ -95,9 +105,16 @@ On macOS the sign-in stays in the Keychain, where macOS asks the person before a
   - Lifetime: set by Anthropic
   - Terms: [terms](https://code.claude.com/docs/en/legal-and-compliance)
   - Device: keychain `cloud-claude`
+  - Host: memory
   - Host: provisioning request
   - Host: file `~/.nexus/host/agent.env` (0600)
   - Agent: env `CLAUDE_CODE_OAUTH_TOKEN`
+- `plan-login-openai`
+  - Custody: Nexus, sealed for its person
+  - Lifetime: set by OpenAI
+  - Terms: [terms](https://openai.com/policies/row-terms-of-use/)
+  - Host: memory
+  - Agent: memory
 - `host-socket`
   - Custody: minted
   - Lifetime: until the host token is removed

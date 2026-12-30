@@ -1,11 +1,14 @@
-# The leak gate: scans every tracked file for secrets (gitleaks, the semgrep rules, trufflehog's verified findings)
-# and internal references (the blocklist), and a pull request's commits (lines, messages, authors) and its title and
+# Gitleaks, trufflehog and the blocklist scan every tracked file. Semgrep scans changed files on pull requests
+# and merge groups, or every file if the base is unknown or scan inputs change. It scans all files daily on main.
+# The gate also scans a pull request's commits (lines, messages, authors) and its title and
 # description with gitleaks and the blocklist. In a merge group it scans the queue's commits, the squash commits of the
 # queued pull requests on top of main; their titles and descriptions were scanned on the pull request, which needs a
 # passing leak-gate to join the queue. Any finding fails, except an email address in commit metadata or text, which
 # warns. The same job fails on a permissive default (permissive.yml) and a crate RustSec flags, and reports npm audit
 # findings. Read .github/oss-leak-gate/README.md. No secrets.
 # Each tool is pinned, and each download is checked against its release's checksums file.
+# The merge queue's own push to main skips the job: the queue lands a commit only after `leak-gate` passed on that SHA.
+# The job saves no cache, so the push has nothing else to do. A direct push to main has no queue run, so it runs.
 name: leak-gate
 
 on:
@@ -16,18 +19,28 @@ on:
     types: [checks_requested]
   push:
     branches: [main]
+  schedule:
+    # The queue's own push skips this job. Check unchanged files on the default branch too.
+    - cron: '23 4 * * *'
 
 permissions:
   contents: read
 
-# A pull request run cancels the one it replaces. A run on main never does: a release needs a finished green run
-# on the exact commit, so each push to main gets its own group.
+# A pull request run cancels the in-progress run it replaces.
+# Push runs use the commit SHA as their group key.
 concurrency:
   group: leak-gate-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# A download from GitHub that stalls (under 1 KB a second for a minute) fails, and checkout tries again. Without this it
+# waits until the job's time limit, and the pull request loses its place in the merge queue.
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
   leak-gate:
+    if: ${{ github.event_name != 'push' || github.actor != 'github-merge-queue[bot]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -66,30 +79,35 @@ jobs:
           python3 -m pip install --quiet "semgrep==$SEMGREP_VERSION"
       - name: Install Rust
         run: |
-          rustup toolchain install 1.97 --profile minimal --component rustfmt,clippy --no-self-update
-          rustup default 1.97
+          rustup toolchain install 1.100 --profile minimal --component rustfmt,clippy --no-self-update
+          rustup default 1.100
       - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
         with:
           tool: cargo-deny@0.20.2
       # Crates RustSec flags and yanked crates in Cargo.lock (deny.toml's [advisories]) fail the job.
       - name: cargo deny (advisories)
         run: cargo deny --locked check advisories
-      # npm audit findings in the packages that ship (the phone app) or run with the release's credentials
-      # (eas-cli). A signal, not a gate: both lockfiles have open findings today.
+      # npm audit findings in the packages that ship (the phone app, the Electron app) or run with the release's credentials
+      # (eas-cli). A signal, not a gate: the lockfiles have open findings today.
       - name: npm audit (production dependencies)
         continue-on-error: true
         run: |
           status=0
-          for dir in apps/mobile .github/tools/eas-cli; do
+          for dir in apps/mobile apps/desktop-next tools/eas-cli; do
             (cd "$dir" && npm audit --omit=dev) || { echo "::warning::npm audit: findings in $dir"; status=1; }
           done
           exit "$status"
       # A rule that stops flagging its own marked cases would let a leak through as a clean run.
       - name: Semgrep rule tests
-        run: (cd .github/oss-leak-gate && semgrep --test --metrics=off --disable-version-check .)
+        run: |
+          python3 -m unittest discover -s .github/scripts -p test_leak_gate.py
+          (cd .github/oss-leak-gate && semgrep --test --metrics=off --disable-version-check .)
       # Secrets and internal references fail the job.
       - name: Scan the tree
-        run: python3 .github/scripts/leak_gate.py tree --summary "$GITHUB_STEP_SUMMARY"
+        env:
+          # Empty on push and schedule: Semgrep scans the full tree.
+          SEMGREP_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
+        run: python3 .github/scripts/leak_gate.py tree --semgrep-base "$SEMGREP_BASE" --summary "$GITHUB_STEP_SUMMARY"
       # The tree scan sees only the last commit: a secret one commit adds and a later one removes stays in the history.
       # A merge group's commits are the queued pull requests' squash commits on top of main.
       - name: Scan the pull request's commits

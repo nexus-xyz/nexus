@@ -19,13 +19,15 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
 
-use crate::driver::{Background, Out, Protocol, Say, cap};
+use crate::driver::{Background, Out, PastPlan, Protocol, Say, cap};
 use crate::event::{
     BackgroundTask, CacheWrites, Effort, Image, PermissionMode, PermissionSuggestion, TaskDetail, TaskStatus, Usage,
     WbEvent,
 };
 use crate::harness::Harness;
 use crate::harness::claude::permission_mode;
+use crate::own_sandbox;
+use crate::provider_retry::Busy;
 
 /// A tool result longer than this is cut (the agent itself keeps the whole).
 pub use crate::driver::MAX_TOOL_OUTPUT;
@@ -99,6 +101,9 @@ pub fn args(
     args
 }
 
+/// The start of our request's id that takes a notice back. The notice's own id follows it.
+const WITHDRAW: &str = "withdraw-";
+
 #[derive(Default)]
 struct Stream {
     message_id: String,
@@ -125,6 +130,8 @@ pub struct Translator {
     models: HashSet<String>,
     /// Our requests about one task (`Say::TaskStop` and the others) not answered yet: their answer is an `Out::Answered`.
     task_asks: HashSet<String>,
+    /// Nexus's notices that it did not read yet: each one's message id, and its text.
+    notices: Vec<(String, String)>,
     compact: Option<String>,
     compact_boundary: bool,
     /// `/rename` lines sent (`Say::Rename`) whose turnless result (`num_turns` 0) has not come: it ends no turn.
@@ -133,7 +140,14 @@ pub struct Translator {
     browser: crate::browser_routing::Gate,
     /// The run has the shared terminal tools (its `init` lists `terminal_run`), so its sub-agents need telling.
     terminal_tools: bool,
+    /// Check for the Artifact tool on the first init of a subscription run.
+    check_artifact: bool,
+    /// The person's settings turn Claude Code's own sandbox on, and it did not start: said once ([`crate::own_sandbox`]).
+    sandbox_off: bool,
 }
+
+/// Our `get_settings` request after an `init` without a sandbox.
+const SANDBOX_CHECK: &str = "sandbox-check";
 
 /// Declares `perTaskStopAffordance` in `initialize`: the session's Interrupt then ends only the lead's turn, and
 /// sub-agents and background commands run on (recorded from 2.1.292 in `claude-2.1.292-interrupt-per-task-stop`). The
@@ -146,8 +160,8 @@ const SUBAGENT_HOOK: &str = "nexus_subagent_terminal";
 
 /// What a sub-agent is told when the session removed Bash for the shared terminal tools.
 const SUBAGENT_TERMINAL: &str = "This session has no Bash tool. To run a command, call mcp__nexus_app__terminal_run \
-with a `command` and a unique `request_id`. Then call mcp__nexus_app__terminal_read with the returned ID to read its \
-output and exit status. Never try another executor.";
+with a `command` and a unique `request_id`. It returns the output and exit status of a command that ends within \
+its wait. For one still running, call mcp__nexus_app__terminal_read with the returned ID. Never try another executor.";
 
 fn text_of(value: Option<&Value>) -> String {
     value.and_then(Value::as_str).unwrap_or_default().to_string()
@@ -224,6 +238,13 @@ pub fn cache_writes(usage: &Value) -> Option<CacheWrites> {
 }
 
 impl Translator {
+    pub(crate) fn new(on_subscription: bool) -> Self {
+        Self {
+            check_artifact: on_subscription,
+            ..Self::default()
+        }
+    }
+
     pub fn line(&mut self, line: &str) -> Vec<Out> {
         let out = self.translate(line);
         for out in &out {
@@ -262,7 +283,14 @@ impl Translator {
                 out
             }
             // Not a cursor: the conversation stands where it did, the message only joined it.
-            "user" if message.get("isReplay").and_then(Value::as_bool) == Some(true) => vec![taken(&message)],
+            "user" if message.get("isReplay").and_then(Value::as_bool) == Some(true) => {
+                let taken = taken(&message);
+                if let Out::Taken { texts } = &taken {
+                    self.notices
+                        .retain(|(_, notice)| !texts.iter().any(|text| text.trim() == notice.trim()));
+                }
+                vec![taken]
+            }
             "user" => with_cursor(&message, self.user(&message)),
             "result"
                 if self.renames > 0
@@ -275,6 +303,7 @@ impl Translator {
             "result" => {
                 let outcome = result(&message);
                 let mut out = vec![];
+                let compacting = self.compact.is_some();
                 if let Some(request_id) = self.compact.take() {
                     let answer = match &outcome {
                         Out::Result { error: Some(error), .. } => Err(error.clone()),
@@ -290,6 +319,13 @@ impl Translator {
                         request_id,
                         result: answer,
                     });
+                }
+                // A failed compaction is answered above; only a turn of the conversation runs again.
+                if let Some(busy) = busy(&message).filter(|_| !compacting) {
+                    out.push(Out::Busy(busy));
+                }
+                if auth_failed(&message) {
+                    out.push(Out::AuthFailed);
                 }
                 out.push(outcome);
                 out
@@ -307,8 +343,24 @@ impl Translator {
                     };
                     return vec![Out::Answered { request_id, result }];
                 }
+                if let Some(id) = request_id.strip_prefix(WITHDRAW) {
+                    // An older Claude Code refuses the request, and a notice it is reading does not come back.
+                    let back = response.pointer("/response/cancelled").and_then(Value::as_bool) == Some(true);
+                    let at = self.notices.iter().position(|(notice, _)| back && notice == id);
+                    let text = at.map(|at| self.notices.remove(at).1);
+                    return text.map(|text| Out::NoticeWithdrawn { text }).into_iter().collect();
+                }
                 if request_id.starts_with("status-") {
                     return vec![];
+                }
+                if request_id == SANDBOX_CHECK {
+                    // An older Claude Code refuses the question: then nothing is known, and nothing is said.
+                    let settings = response.pointer("/response/effective").unwrap_or(&Value::Null);
+                    if self.sandbox_off || !own_sandbox::asked(settings, own_sandbox::platform()) {
+                        return vec![];
+                    }
+                    self.sandbox_off = true;
+                    return vec![Out::OwnSandboxOff];
                 }
                 // `initialize`'s answer names the plan the login is on: the host keeps its tier (`plan_tier`).
                 let plan = (request_id == "init")
@@ -344,6 +396,12 @@ impl Translator {
                     .flatten()
                     .filter_map(|tool| tool.as_str().map(String::from))
                     .collect();
+                if std::mem::take(&mut self.check_artifact) && !tools.iter().any(|tool| tool == "Artifact") {
+                    eprintln!(
+                        "nexus-workbench: Claude Code did not report the Artifact tool. Check the Claude Code version \
+                         and your organization's Artifacts setting. Confirm CLAUDE_CODE_ARTIFACT is set to 1 and supported."
+                    );
+                }
                 self.browser.init(&tools);
                 self.terminal_tools = tools
                     .iter()
@@ -390,6 +448,16 @@ impl Translator {
                     self.commands = Some(commands.clone());
                     out.push(Out::Event(WbEvent::Commands { commands }));
                 }
+                // False also when nobody asked for a sandbox: the settings tell the two apart.
+                match message.get("sandbox_enabled").and_then(Value::as_bool) {
+                    Some(true) => self.sandbox_off = false,
+                    Some(false) if !self.sandbox_off => out.push(Out::Reply(
+                        json!({"type": "control_request", "request_id": SANDBOX_CHECK,
+                            "request": {"subtype": "get_settings"}})
+                        .to_string(),
+                    )),
+                    _ => {}
+                }
                 out
             }
             // Sub-agents and shells, as Claude Code 2.1.292 reports them.
@@ -425,9 +493,9 @@ impl Translator {
             }
             "compact_boundary" => {
                 self.compact_boundary = true;
-                vec![Out::Event(WbEvent::Notice {
-                    text: crate::context_breakdown::CLAUDE_COMPACTION_NOTICE.into(),
-                })]
+                vec![Out::Event(
+                    crate::event::NoticeKind::Compacted.notice(crate::context_breakdown::CLAUDE_COMPACTION_NOTICE),
+                )]
             }
             _ => vec![],
         }
@@ -705,8 +773,10 @@ impl Translator {
                 .to_string(),
             )];
         }
+        let tool = text_of(request.get("tool_name"));
         let suggestions = request
             .get("permission_suggestions")
+            .filter(|_| crate::orchestra::claude_terminal_operation(&tool).is_none())
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
@@ -731,11 +801,12 @@ impl Translator {
         vec![Out::Event(WbEvent::Approval {
             request_id,
             tool_use_id: request.get("tool_use_id").and_then(Value::as_str).map(String::from),
-            tool: text_of(request.get("tool_name")),
+            tool,
             input: request.get("input").cloned().unwrap_or(Value::Null),
             description,
             suggestions,
             parent,
+            feature: None,
         })]
     }
 }
@@ -819,6 +890,45 @@ fn flatten(content: Option<&Value>) -> String {
     }
 }
 
+/// The passing provider fault that failed this result's turn, if one did (`provider_retry`).
+fn busy(message: &Value) -> Option<Busy> {
+    let subtype = text_of(message.get("subtype"));
+    let failed = message.get("is_error").and_then(Value::as_bool).unwrap_or(false) || subtype != "success";
+    if !failed || subtype == "error_during_execution" {
+        return None;
+    }
+    Busy::of_claude(
+        message.get("api_error_status").and_then(Value::as_u64),
+        &text_of(message.get("result")),
+    )
+}
+
+/// Whether this failed result's turn failed on the agent's sign-in: the API's 401 (`api_error_status`), or Claude
+/// Code's login-required result ("Not logged in · Please run /login", [`crate::rotate::reads_signed_out`]). Read from
+/// the result message only, never from the turn's other text.
+fn auth_failed(message: &Value) -> bool {
+    let subtype = text_of(message.get("subtype"));
+    let failed = message.get("is_error").and_then(Value::as_bool).unwrap_or(false) || subtype != "success";
+    failed
+        && (message.get("api_error_status").and_then(Value::as_u64) == Some(401)
+            || crate::rotate::reads_signed_out(&text_of(message.get("result"))))
+}
+
+/// The provider's reply as Claude Code passes it on: "API Error: 529 {...}", JSON, or nothing.
+fn raw_reply(text: &str) -> bool {
+    let text = text.trim();
+    text.is_empty() || text.contains('{') || text.to_ascii_lowercase().starts_with("api error")
+}
+
+/// A failed turn with no text of its own, in a sentence the person reads.
+fn failed_words(subtype: &str) -> String {
+    match subtype {
+        "error_max_turns" => "Claude Code stopped at its turn limit.".into(),
+        "error_max_budget_usd" => "Claude Code stopped at its spending limit.".into(),
+        _ => "Claude Code could not finish the turn.".into(),
+    }
+}
+
 fn result(message: &Value) -> Out {
     let subtype = text_of(message.get("subtype"));
     // Claude Code ends an interrupted turn with this subtype, but a real failure during execution can carry it too:
@@ -829,12 +939,12 @@ fn result(message: &Value) -> Out {
     let error = if interrupted {
         Some(text).filter(|t| !t.trim().is_empty())
     } else {
-        failed.then(|| {
-            if text.is_empty() {
-                subtype.replace('_', " ")
-            } else {
-                text
-            }
+        failed.then(|| match busy(message) {
+            // The provider's raw reply ("API Error: 529 {...}") is no sentence for the person. Claude Code's own words
+            // (its plan limit message) stay.
+            Some(busy) if raw_reply(&text) => busy.sentence("Claude"),
+            _ if text.trim().is_empty() => failed_words(&subtype),
+            _ => text,
         })
     };
     let context_window = message
@@ -905,7 +1015,16 @@ impl Protocol for Translator {
         vec![Out::Reply(initialize())]
     }
 
-    fn say(&mut self, say: Say) -> Vec<Out> {
+    fn can_run_unreserved_steer(&self) -> bool {
+        true
+    }
+
+    fn withdraw_notices(&mut self) -> Vec<Out> {
+        let ids = self.notices.iter().map(|(id, _)| id);
+        ids.map(|id| Out::Reply(withdraw_message(id))).collect()
+    }
+
+    fn say_with_seq(&mut self, say: Say, _seq: Option<i64>) -> Vec<Out> {
         if let Say::ForgetInspection { request } = &say {
             self.task_asks.remove(request);
             return vec![];
@@ -935,11 +1054,21 @@ impl Protocol for Translator {
             self.renames += 1;
             return vec![Out::Reply(user_message(&format!("/rename {name}"), &[]))];
         }
-        if let Say::LinkedSteer { seq, text } = say {
+        if let Say::LinkedSteer { seq, text, .. } = say {
             return vec![
                 Out::Reply(user_message(&text, &[])),
                 Out::LinkedSteer { seq, taken: true },
             ];
+        }
+        // Nexus can take its own notice back by its id.
+        if let Say::Steer {
+            text, person: false, ..
+        } = say
+        {
+            let id = uuid::Uuid::new_v4().to_string();
+            let line = notice_message(&text, &id);
+            self.notices.push((id, text));
+            return vec![Out::Reply(line)];
         }
         vec![Out::Reply(match say {
             Say::Compact { .. }
@@ -1045,6 +1174,19 @@ pub fn user_message(text: &str, images: &[Image]) -> String {
     json!({"type": "user", "message": {"role": "user", "content": content}}).to_string()
 }
 
+/// Nexus's notice, a message with an id of its own.
+fn notice_message(text: &str, id: &str) -> String {
+    json!({"type": "user", "uuid": id, "message": {"role": "user", "content": text}}).to_string()
+}
+
+/// Takes message `id` back: `{cancelled}`, false once Claude Code reads it (2.1.354). It must go before an interrupt:
+/// Claude Code takes the next message as the interrupted turn ends, so a request after it comes too late.
+fn withdraw_message(id: &str) -> String {
+    json!({"type": "control_request", "request_id": format!("{WITHDRAW}{id}"),
+        "request": {"subtype": "cancel_async_message", "message_uuid": id}})
+    .to_string()
+}
+
 pub fn interrupt(request_id: &str) -> String {
     json!({"type": "control_request", "request_id": request_id, "request": {"subtype": "interrupt"}}).to_string()
 }
@@ -1076,14 +1218,7 @@ pub fn set_fast(request_id: &str, on: bool) -> String {
     .to_string()
 }
 
-/// Whether `model` has fast mode: the models that have a fast speed. Others
-/// do not take `speed: "fast"`. Either spelling: `anthropic/claude-opus-5.5` (Gateway) or `claude-opus-5-5`
-/// (Claude Code).
-pub fn supports_fast(model: &str) -> bool {
-    // Later: a copy of the list of fast models; read it from Gateway's model list once that reports fast mode.
-    let key = model.rsplit('/').next().unwrap_or(model).replace('.', "-");
-    ["claude-opus-5-5", "claude-fable-5-2", "claude-opus-5"].contains(&key.as_str())
-}
+pub use nexus_session_types::fast_mode::supports_fast;
 
 /// Why fast mode is not serving, from an `init`: Claude Code's `fast_mode_disabled_reason` ("preference" when the
 /// Claude organization turned it off), else its state ("cooldown" after a rate limit). `null` when it is on; None
@@ -1189,7 +1324,42 @@ fn rate_limit(info: &Value) -> Out {
         weekly_resets: window_resets("seven_day"),
         refused,
         resets_at,
+        past_plan: (!refused).then(|| past_plan(info)).flatten(),
     }
+}
+
+/// Whether Claude takes this call or the next one from the person's usage credits, as `rate_limit_info` says it.
+fn past_plan(info: &Value) -> Option<PastPlan> {
+    let says = |field: &str| info.get(field).and_then(Value::as_bool) == Some(true);
+    let named = info.get("rateLimitType").and_then(Value::as_str);
+    let resets = |window: &Value| window.get("resetsAt").and_then(Value::as_i64);
+    let paid = says("isUsingOverage") || says("overageInUse") || named == Some("overage");
+    let may_pay = info
+        .get("overageStatus")
+        .and_then(Value::as_str)
+        .is_some_and(|status| status.starts_with("allowed"));
+    let full = |used: Option<&Value>| used.and_then(Value::as_f64).is_some_and(|used| used >= 1.0);
+    let windows = info.get("unifiedWindows").and_then(Value::as_object);
+    let used_up: Vec<&Value> = windows
+        .into_iter()
+        .flat_map(|windows| windows.values())
+        .filter(|window| full(window.get("utilization")))
+        .collect();
+    // A model's own weekly window is only the named one. The credits have a reset too, and it is not the plan's.
+    let of_plan = named.is_some_and(|named| named != "overage");
+    let named_up = of_plan && full(info.get("utilization"));
+    if !paid && !(may_pay && (named_up || !used_up.is_empty())) {
+        return None;
+    }
+    let seconds = used_up
+        .iter()
+        .filter_map(|window| resets(window))
+        .max()
+        .or_else(|| of_plan.then(|| resets(info)).flatten());
+    Some(PastPlan {
+        used_up: named_up || !used_up.is_empty(),
+        resets_at: seconds.filter(|seconds| *seconds > 0).map(|seconds| seconds * 1000),
+    })
 }
 
 #[cfg(test)]
@@ -1201,6 +1371,43 @@ mod tests {
             .iter()
             .flat_map(|line| translator.line(&line.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn says_once_that_its_own_sandbox_did_not_start_and_again_after_it_did() {
+        let init = |on: bool| json!({"type": "system", "subtype": "init", "session_id": "s", "sandbox_enabled": on});
+        let settings = |on: bool| {
+            json!({"type": "control_response", "response": {"subtype": "success", "request_id": SANDBOX_CHECK,
+                "response": {"effective": {"sandbox": {"enabled": on}}}}})
+        };
+        let asks = |out: &[Out]| {
+            out.iter()
+                .any(|out| matches!(out, Out::Reply(line) if line.contains("get_settings")))
+        };
+        let mut t = Translator::default();
+        assert!(asks(&lines(&mut t, &[init(false)])));
+        assert!(
+            lines(&mut t, &[settings(false)]).is_empty(),
+            "nobody asked for a sandbox"
+        );
+        assert!(
+            asks(&lines(&mut t, &[init(false)])),
+            "the settings can change between turns"
+        );
+        assert_eq!(lines(&mut t, &[settings(true)]), [Out::OwnSandboxOff]);
+        assert!(!asks(&lines(&mut t, &[init(false)])));
+        assert!(!asks(&lines(&mut t, &[init(true)])));
+        assert!(asks(&lines(&mut t, &[init(false)])));
+        assert_eq!(lines(&mut t, &[settings(true)]), [Out::OwnSandboxOff]);
+
+        let mut older = Translator::default();
+        assert!(!asks(&lines(
+            &mut older,
+            &[json!({"type": "system", "subtype": "init"})]
+        )));
+        let refusal = json!({"type": "control_response", "response": {"subtype": "error",
+            "request_id": SANDBOX_CHECK, "error": "unknown request"}});
+        assert!(lines(&mut older, &[refusal]).is_empty());
     }
 
     #[test]
@@ -1267,6 +1474,7 @@ mod tests {
                     weekly_resets: None,
                     refused: false,
                     resets_at: None,
+                    past_plan: None,
                 },
                 Out::RateLimit {
                     session: None,
@@ -1275,6 +1483,7 @@ mod tests {
                     weekly_resets: None,
                     refused: true,
                     resets_at: None,
+                    past_plan: None,
                 },
             ]
         );
@@ -1316,6 +1525,35 @@ mod tests {
             refused(json!({"status": "allowed", "resetsAt": 1_792_605_600})),
             (false, None)
         );
+    }
+
+    #[test]
+    fn reads_when_the_person_s_credits_pay_past_the_plan() {
+        let past = |info: Value| match rate_limit(&info) {
+            Out::RateLimit { past_plan, .. } => past_plan.map(|past| (past.used_up, past.resets_at)),
+            other => panic!("{other:?}"),
+        };
+        let window = |used: f64| json!({"five_hour": {"utilization": used, "resetsAt": 10}, "seven_day": {"utilization": 0.4, "resetsAt": 90}});
+        // This call was paid. The reset is the plan's, not that of the credits.
+        let paid = json!({"status": "allowed", "rateLimitType": "overage", "resetsAt": 500, "isUsingOverage": true, "unifiedWindows": window(1.0)});
+        assert_eq!(past(paid), Some((true, Some(10_000))));
+        // The window is at its end and credits are allowed: the next call would be paid.
+        let next = json!({"status": "allowed", "rateLimitType": "five_hour", "overageStatus": "allowed", "isUsingOverage": false, "unifiedWindows": window(1.0)});
+        assert_eq!(past(next), Some((true, Some(10_000))));
+        // A model's own weekly window, which only the name tells.
+        let model = json!({"status": "allowed", "rateLimitType": "seven_day_opus", "utilization": 1.0, "resetsAt": 70, "overageStatus": "allowed_warning", "unifiedWindows": window(0.5)});
+        assert_eq!(past(model), Some((true, Some(70_000))));
+        // Paid with room in the plan: fast mode.
+        let fast = json!({"status": "allowed", "isUsingOverage": true, "unifiedWindows": window(0.5)});
+        assert_eq!(past(fast).map(|(used_up, _)| used_up), Some(false));
+        // No credits, room in the plan, or a call that the plan refused.
+        for free in [
+            json!({"status": "allowed", "overageStatus": "rejected", "isUsingOverage": false, "unifiedWindows": window(1.0)}),
+            json!({"status": "allowed", "overageStatus": "allowed", "isUsingOverage": false, "unifiedWindows": window(0.99)}),
+            json!({"status": "rejected", "overageStatus": "rejected", "unifiedWindows": window(1.0)}),
+        ] {
+            assert_eq!(past(free.clone()), None, "{free}");
+        }
     }
 
     #[test]
@@ -1365,27 +1603,6 @@ mod tests {
             serde_json::from_str::<Value>(FAST_SETTINGS).ok(),
             Some(json!({"fastMode": true}))
         );
-    }
-
-    #[test]
-    fn fast_mode_is_on_the_models_gateway_prices_it_for() {
-        for model in [
-            "anthropic/claude-opus-5.5",
-            "claude-opus-5-5",
-            "anthropic/claude-fable-5.2",
-            "claude-opus-5",
-        ] {
-            assert!(supports_fast(model), "{model}");
-        }
-        for model in [
-            "anthropic/claude-sonnet-5.5",
-            "claude-haiku-5-5",
-            "claude-opus-4-8",
-            "claude-opus-5-55",
-            "",
-        ] {
-            assert!(!supports_fast(model), "{model}");
-        }
     }
 
     /// Recorded from claude 2.1.328 through Gateway: off before the opt-in
@@ -1856,6 +2073,61 @@ mod tests {
         );
     }
 
+    /// Claude Code has no ids: it reads each answer by the question's text, as one string.
+    #[test]
+    fn a_question_card_answers_each_question_by_its_text() {
+        let input =
+            json!({"questions": [{"question": "Which one?"}, {"question": "Which colours?", "multiSelect": true}]});
+        let told = |given: Option<Value>| -> Value {
+            let given = given.map(|given| serde_json::from_value(given).expect("answers"));
+            let answers = crate::session_commands::answers(&input, given.as_ref(), "The first");
+            let line: Value = serde_json::from_str(&allow("r1", &input, Some(&answers), None)).expect("a line");
+            line["response"]["response"]["updatedInput"]["answers"].clone()
+        };
+        assert_eq!(
+            told(None),
+            json!({"Which one?": "The first", "Which colours?": "The first"}),
+            "one text for all"
+        );
+        let given = json!({"Which one?": ["The second"], "Which colours?": ["Red", "Blue"]});
+        assert_eq!(
+            told(Some(given)),
+            json!({"Which one?": "The second", "Which colours?": "Red, Blue"})
+        );
+    }
+
+    /// Only a notice that Claude Code says it gave back comes back: it answers false for one it reads, and an older
+    /// Claude Code refuses the request.
+    #[test]
+    fn a_notice_comes_back_only_when_claude_code_gives_it_back() {
+        let answers = [
+            (json!({"subtype": "success", "response": {"cancelled": false}}), 0),
+            (
+                json!({"subtype": "error", "error": "Unsupported control request subtype"}),
+                0,
+            ),
+            (json!({"subtype": "success", "response": {"cancelled": true}}), 1),
+        ];
+        let mut t = Translator::default();
+        t.say(Say::Steer {
+            text: "a notice".into(),
+            images: vec![],
+            person: false,
+            setup_authority: None,
+        });
+        for (mut answer, back) in answers {
+            let asks = t.withdraw_notices();
+            let [Out::Reply(ask)] = asks.as_slice() else {
+                panic!("one request: {asks:?}");
+            };
+            let ask: Value = serde_json::from_str(ask).expect("a request");
+            answer["request_id"] = ask["request_id"].clone();
+            let outs = t.line(&json!({"type": "control_response", "response": answer}).to_string());
+            assert_eq!(outs.len(), back, "{outs:?}");
+        }
+        assert!(t.withdraw_notices().is_empty(), "it came back once");
+    }
+
     #[test]
     fn reports_an_interrupted_and_a_failed_turn() {
         let mut t = Translator::default();
@@ -1872,6 +2144,65 @@ mod tests {
         ));
         let failed = t.line(&json!({"type":"result","subtype":"success","is_error":true,"result":"API Error: 402 budget exceeded","duration_ms":5}).to_string());
         assert!(matches!(failed.as_slice(), [Out::Result { error: Some(e), .. }] if e.contains("402")));
+        // No text: a sentence, not the subtype's words.
+        let max =
+            t.line(&json!({"type":"result","subtype":"error_max_turns","is_error":true,"duration_ms":5}).to_string());
+        assert!(
+            matches!(max.as_slice(), [Out::Result { error: Some(e), .. }] if e == "Claude Code stopped at its turn limit.")
+        );
+    }
+
+    #[test]
+    fn an_overloaded_turn_runs_again_and_never_shows_the_raw_reply() {
+        let mut t = Translator::default();
+        let raw = r#"API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#;
+        let out = t.line(
+            &json!({"type":"result","subtype":"success","is_error":true,"api_error_status":529,"result":raw,"duration_ms":5})
+                .to_string(),
+        );
+        assert!(
+            matches!(
+                out.as_slice(),
+                [Out::Busy(Busy::Overloaded), Out::Result { error: Some(e), interrupted: false, .. }]
+                    if e == "Claude's servers are overloaded."
+            ),
+            "{out:?}"
+        );
+        // Claude Code's own words at a 429 (the plan's limit) stay as they are.
+        let limit = "Claude AI usage limit reached";
+        let out = t.line(
+            &json!({"type":"result","subtype":"success","is_error":true,"api_error_status":429,"result":limit,"duration_ms":5})
+                .to_string(),
+        );
+        assert!(
+            matches!(out.as_slice(), [Out::Busy(_), Out::Result { error: Some(e), .. }] if e == limit),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn a_turn_failed_on_the_sign_in_says_so_from_the_result_alone() {
+        let mut t = Translator::default();
+        let mut auth = |result: Value| {
+            t.line(&result.to_string())
+                .iter()
+                .any(|out| matches!(out, Out::AuthFailed))
+        };
+        let raw = r#"API Error: 401 {"type":"error","error":{"type":"authentication_error"}}"#;
+        assert!(auth(
+            json!({"type":"result","subtype":"success","is_error":true,"api_error_status":401,"result":raw})
+        ));
+        let login = "Not logged in · Please run /login";
+        assert!(auth(
+            json!({"type":"result","subtype":"success","is_error":true,"result":login})
+        ));
+        // Another failure, and a turn that went well whatever its text says, are not the sign-in.
+        assert!(!auth(
+            json!({"type":"result","subtype":"success","is_error":true,"api_error_status":500,"result":"API Error: 500"})
+        ));
+        assert!(!auth(
+            json!({"type":"result","subtype":"success","is_error":false,"result":login})
+        ));
     }
 
     #[test]

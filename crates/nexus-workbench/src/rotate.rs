@@ -13,6 +13,8 @@ use crate::event::SessionAgent;
 use crate::harness::harness;
 use crate::plans::PlanUsage;
 
+pub use nexus_session_types::session_lines::{picked, picked_name, says_moved};
+
 /// At this share (%) of its session or weekly limit, an account hands its sessions on: claude-swap's default.
 pub const ROTATE_AT: f64 = 90.0;
 
@@ -26,11 +28,19 @@ pub fn auto_rotate_by_default(agent: SessionAgent) -> bool {
         .is_some_and(|folders| folders.auto_rotate_by_default)
 }
 
+/// Claude Code's turn error when its folder has no sign-in: "Not logged in · Please run /login". A session stays on its
+/// signed-out account, and `/login` cannot run inside a Nexus session, so this text alone is a dead end.
+pub fn reads_signed_out(error: &str) -> bool {
+    let error = error.trim_start();
+    error.starts_with("Not logged in") || error.contains("Please run /login")
+}
+
 /// An account as last seen: its email, whether it is signed in, and how much of its limits it has used (0 to 100).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Seen {
     pub email: Option<String>,
     pub signed_in: bool,
+    pub(crate) signed_out: bool,
     pub session: Option<f64>,
     pub weekly: Option<f64>,
     /// The limits of one model family (`Weekly · Fable`): the family's name and how much is used.
@@ -74,7 +84,8 @@ pub struct Accounts {
     pub seen: HashMap<Option<String>, Seen>,
     /// Where new sessions start: the account the person chose, until a start moves off it.
     pub active: Option<String>,
-    /// The person turned auto-rotation off: a session leaves its account only when that is signed out or gone.
+    /// The person turned auto-rotation off: no session leaves its account by itself. A new session still starts
+    /// elsewhere when the chosen account is gone.
     pub manual: bool,
     /// The accounts the person left out of switching: no session moves to one. A session on one still moves off it,
     /// and the person can still choose one as the active account.
@@ -139,6 +150,7 @@ impl Accounts {
                 let seen = Seen {
                     email: plan.email.clone(),
                     signed_in: plan.signed_in || plan.error.is_some(),
+                    signed_out: plan.no_reading == Some(crate::plans::NoReading::SignedOut),
                     session: limit("Session"),
                     weekly: limit("Weekly"),
                     scoped,
@@ -175,7 +187,7 @@ impl Accounts {
     }
 
     /// Where a session that would run on `preferred` runs: there while it is under [`ROTATE_AT`] (or not known at all;
-    /// [`Accounts::manual`]: until it is used up and the person chose another account), else the active account while
+    /// [`Accounts::manual`]: always), else the active account while
     /// it has room, else the signed-in account with the most left, if it has more. A signed-out `preferred` stays: a
     /// work login that was lost must not quietly become a personal one. `gone`: `preferred` was removed.
     pub fn choose(&self, preferred: &Option<String>, gone: bool) -> Option<String> {
@@ -184,7 +196,14 @@ impl Accounts {
 
     /// [`Accounts::choose`] for a session on `model`: a model family's limit (`Weekly · Fable`) counts as one of the
     /// account's limits, so a Fable session leaves an account whose Fable week is used up for one where Fable has room.
+    ///
+    /// A token account ([`crate::accounts::token_id`]) is the person's pick for one session: the session stays on it,
+    /// even when its sign-in is gone (the start then says so), and no other session moves to it.
     pub fn choose_for(&self, preferred: &Option<String>, gone: bool, model: Option<&str>) -> Option<String> {
+        let token = |account: &Option<String>| account.as_deref().is_some_and(crate::accounts::token_id);
+        if token(preferred) {
+            return preferred.clone();
+        }
         let used = |seen: &Seen| seen.used_for(model);
         let current = self.seen.get(preferred);
         // The account the person chose takes a session that has to leave its own, while it has room.
@@ -197,7 +216,7 @@ impl Accounts {
         let stays = match current {
             None => true,
             Some(seen) if !seen.signed_in => true,
-            Some(seen) if self.manual => active.is_none() || used(seen).is_none_or(|used| used < 100.0),
+            Some(_) if self.manual => true,
             Some(seen) => used(seen).is_none_or(|used| used < ROTATE_AT),
         };
         if stays && !gone {
@@ -211,7 +230,7 @@ impl Accounts {
             .seen
             .iter()
             .filter(|(account, seen)| {
-                seen.signed_in && !(gone && *account == preferred) && !self.skip.contains(account)
+                seen.signed_in && !(gone && *account == preferred) && !self.skip.contains(account) && !token(account)
             })
             .max_by(|a, b| room(a.1).total_cmp(&room(b.1)));
         let Some((account, seen)) = best else {
@@ -224,13 +243,36 @@ impl Accounts {
         account.clone()
     }
 
-    /// The session log's line when a session runs on `to` instead of `from`.
-    pub fn moved(&self, from: &Option<String>, to: &Option<String>) -> String {
-        let (own, plan) = harness(self.agent)
+    /// The turn error a session on the signed-out `account` shows in place of [`reads_signed_out`]'s text: which
+    /// login it is, where to sign it in again, and that the session did not move.
+    pub fn signed_out(&self, account: &Option<String>) -> String {
+        let (own, plan) = self.names();
+        let name = self
+            .seen
+            .get(account)
+            .and_then(|seen| seen.email.clone())
+            .unwrap_or_else(|| match account {
+                None => own.into(),
+                Some(_) => format!("This session's {plan} account"),
+            });
+        format!(
+            "{name} is signed out. Open Settings, then Agents and plans, and select Sign in on its row. Then send \
+             your message again. Nexus keeps this session on that account and does not move it to another login."
+        )
+    }
+
+    /// The agent's own login and its plan's name, as the session log says them.
+    fn names(&self) -> (&'static str, &'static str) {
+        harness(self.agent)
             .accounts()
             .map_or(("Claude Code's own login", "Claude"), |folders| {
                 (folders.own_login, crate::accounts::plan(self.agent))
-            });
+            })
+    }
+
+    /// The session log's line when a session runs on `to` instead of `from`.
+    pub fn moved(&self, from: &Option<String>, to: &Option<String>) -> String {
+        let (own, plan) = self.names();
         let name = |account: &Option<String>| {
             self.seen
                 .get(account)
@@ -376,10 +418,8 @@ mod tests {
         assert_eq!(known.choose(&None, false), Some("a_2".into()));
         // A session with room stays where it is.
         assert_eq!(known.choose(&Some("a_1".into()), false), Some("a_1".into()));
-        // Rotation off: a used-up session still goes to the chosen account, one near its limit stays.
+        // Rotation off: a used-up session stays too, though the chosen account has room.
         known.manual = true;
-        assert_eq!(known.choose(&None, false), Some("a_2".into()));
-        known.saw(&None, Some(95.0), None, false);
         assert_eq!(known.choose(&None, false), None);
         // The chosen account near its own limit: the most left, as before.
         known.manual = false;
@@ -388,6 +428,22 @@ mod tests {
         assert!(known.near_limit(&None));
         assert!(!known.near_limit(&Some("a_1".into())));
         assert!(!known.near_limit(&Some("a_9".into())));
+    }
+
+    #[test]
+    fn no_session_moves_to_or_from_a_token_account() {
+        let picked = Some("c_1".to_string());
+        let full = accounts(&[
+            plan(None, "a@x.com", 0.0, 0.0),
+            plan(Some("c_1"), "b@x.com", 100.0, 100.0),
+        ]);
+        assert_eq!(full.choose(&picked, false), picked);
+        assert_eq!(full.choose(&picked, true), picked, "never quietly on another plan");
+        let room = accounts(&[
+            plan(None, "a@x.com", 100.0, 0.0),
+            plan(Some("c_1"), "b@x.com", 0.0, 0.0),
+        ]);
+        assert_eq!(room.choose(&None, false), None);
     }
 
     #[test]
@@ -401,6 +457,35 @@ mod tests {
         // Removed from the computer: the best of the others, Claude Code's own login when nothing is known.
         assert_eq!(known.choose(&Some("a_2".into()), true), None);
         assert_eq!(Accounts::default().choose(&Some("a_2".into()), true), None);
+    }
+
+    #[test]
+    fn a_signed_out_session_says_which_login_and_where_to_sign_in() {
+        // Claude Code's own words for a folder with no sign-in; other failures keep their text.
+        assert!(reads_signed_out("Not logged in · Please run /login"));
+        assert!(reads_signed_out("  Please run /login to continue"));
+        assert!(!reads_signed_out("API Error: 402 budget exceeded"));
+        assert!(!reads_signed_out(""));
+
+        let mut signed_out = plan(Some("a_1"), "b@x.com", 0.0, 0.0);
+        signed_out.signed_in = false;
+        let known = accounts(&[plan(None, "a@x.com", 50.0, 0.0), signed_out]);
+        // A lost login keeps its email: the line names it.
+        let lost = known.signed_out(&Some("a_1".into()));
+        assert!(lost.starts_with("b@x.com is signed out."));
+        assert!(lost.contains("Agents and plans") && lost.contains("Sign in"));
+        assert!(lost.contains("does not move it"));
+        // An account never probed, or never signed in, has no email: the line still says which one.
+        assert!(
+            known
+                .signed_out(&Some("a_9".into()))
+                .starts_with("This session's Claude account is signed out.")
+        );
+        assert!(
+            Accounts::default()
+                .signed_out(&None)
+                .starts_with("Claude Code's own login is signed out.")
+        );
     }
 
     #[test]

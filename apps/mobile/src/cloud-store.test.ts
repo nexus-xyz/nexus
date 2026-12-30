@@ -8,6 +8,8 @@ import type { CloudListRow } from "./cloud-sessions";
 const cache = new Map<string, unknown>();
 // As the app's `useStored`: one handle for each key, so a render does not make a new one.
 const handles = new Map<string, unknown>();
+const records = vi.hoisted(() => ({ load: () => undefined, save: () => undefined, remove: vi.fn() }));
+vi.mock("./cloud-start-record", () => ({ useStartRecords: () => records }));
 vi.mock("./auth", () => ({
   useStored: (kind: string, name: string) => {
     const key = `${kind}:${name}`;
@@ -73,6 +75,8 @@ it("keeps the last rows when a read fails, and says why", async () => {
   const view = await readCloud(gateway(async () => { throw new CoreError(500, "the provider is down"); }), held, signal);
   expect(view.availability).toBe("ready");
   expect(view.rows).toBe(held.rows);
+  expect(held.enabledCloudAgents).toEqual(["claude", "codex"]);
+  expect(view.enabledCloudAgents).toBeUndefined();
   expect(view.error).toBe("the provider is down");
   const cold = await readCloud(gateway(async () => { throw new Error("offline"); }), empty, signal);
   expect(cold.availability).toBe("error");
@@ -97,10 +101,23 @@ it("shows the rows this device read last at once, keeps them when a read fails, 
   expect((cache.get("cache:cloud-rows") as CloudListRow[]).map((row) => row.sessionId)).toEqual(["cs_1"]);
 });
 
+it("reads again after a read that throws, instead of waiting on it for good", async () => {
+  const core = gateway(async () => session);
+  // A machines answer of the wrong shape makes the read throw, past the lists' own error handling.
+  core.cloudMachines.mockResolvedValueOnce({} as never);
+  await act(async () => root.render(createElement(Screen, { core, name: "drawer" })));
+  expect(seen.drawer?.loading).toBe(false);
+  expect(seen.drawer?.error).toBeTruthy();
+  await act(async () => seen.drawer?.refresh());
+  expect(core.cloudSessions).toHaveBeenCalledTimes(2);
+  expect(seen.drawer?.rows.map((row) => row.sessionId)).toEqual(["cs_1"]);
+  expect(seen.drawer?.error).toBeUndefined();
+});
+
 it("reads older pages on loadMore, keeps them on a refresh, and stops at the last page", async () => {
   const on = (id: string, day: number) => ({ ...session, id, createdAt: `2026-11-0${day}T00:00:00Z`, updatedAt: `2026-11-0${day}T00:00:00Z` });
-  const first = { sessions: [on("cs_3", 3)], nextCursor: "c_2" };
-  const older = { sessions: [on("cs_2", 2), on("cs_1", 1)], nextCursor: null };
+  const first = { sessions: [on("cs_3", 3)], nextCursor: "c_2", enabledCloudAgents: ["codex"] };
+  const older = { sessions: [on("cs_2", 2), on("cs_1", 1)], nextCursor: null, enabledCloudAgents: ["claude"] };
   const core = gateway(async () => []);
   core.cloudSessions.mockImplementation(async (query?: { cursor?: string }) => (query?.cursor === "c_2" ? older : first));
   await act(async () => root.render(createElement(Screen, { core, name: "chats" })));
@@ -109,6 +126,7 @@ it("reads older pages on loadMore, keeps them on a refresh, and stops at the las
 
   await act(async () => seen.chats?.loadMore());
   expect(core.cloudSessions).toHaveBeenLastCalledWith({ cursor: "c_2" }, expect.any(AbortSignal));
+  expect(seen.chats?.enabledCloudAgents).toEqual(["codex"]);
   expect(seen.chats?.rows.map((row) => row.sessionId)).toEqual(["cs_3", "cs_2", "cs_1"]);
   expect(seen.chats?.hasMore).toBe(false);
 
@@ -146,6 +164,7 @@ it("forgets an ended row in the shared list and cache before refreshing", async 
   await act(async () => seen.drawer?.refresh());
   core.cloudSessions.mockImplementationOnce(async () => ({ sessions: await fresh.promise }));
   await act(async () => forgetCloudRow(core, "cloud:cm_1", "cs_1"));
+  expect(records.remove).toHaveBeenCalledExactlyOnceWith("cs_1");
   expect(seen.drawer?.rows.map((row) => row.key)).toEqual(["cloud:cs_2"]);
   expect(cache.get("cache:cloud-rows")).toEqual(seen.drawer?.rows);
   expect(core.cloudSessions).toHaveBeenCalledTimes(3);

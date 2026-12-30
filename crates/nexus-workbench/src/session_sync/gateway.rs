@@ -12,24 +12,37 @@ use nexus_client::e2e::{self, DeviceKey};
 use nexus_client::{Client, Error as ClientError};
 use serde_json::{Value, json};
 
-use super::keystore::{Audience, KeyStore, Recipient, StoredKey};
+use super::keystore::{self, Audience, KeyStore, Recipient, StoredKey};
 use super::org_key;
 use super::trust::{self, Holder, Keys, Listed, Trusted};
 use super::{
-    Backend, Batch, ContentKey, ContentPolicy, DeviceTrust, Event, Identity, KEY_ROTATED, Policy, STORE_FULL,
+    Backend, Batch, ContentKey, ContentPolicy, DeviceTrust, Event, Identity, KEY_ROTATED, Policy, Presence, STORE_FULL,
     THREAD_GONE, Wakes,
 };
 use crate::Result;
 
+mod approval;
+#[cfg(test)]
+mod approval_tests;
 mod cache;
 mod computer;
+#[cfg(test)]
+mod consent_tests;
 mod control;
+mod forward;
+#[cfg(test)]
+mod forward_tests;
 #[cfg(test)]
 mod inbox_tests;
 mod link;
 #[cfg(test)]
 mod load_tests;
+#[cfg(test)]
+mod machine_device_tests;
 mod org;
+mod setup;
+#[cfg(test)]
+mod setup_tests;
 mod team;
 mod team_policy;
 #[cfg(test)]
@@ -79,6 +92,10 @@ pub struct GatewayBackend {
     /// `GET /v1/devices` and `GET /v1/orgs/settings`, as last read: no pass reads them again (LINK.md, What stays on
     /// Gateway).
     cache: cache::Cache,
+    /// The forwarding [`Backend::forwardable`] planned last.
+    forwarding: std::sync::Mutex<Option<forward::Plan>>,
+    /// Whether this device forwards other devices' keys ([`super::forwarding_by_env`]).
+    forwards: bool,
 }
 
 /// The trusted devices a verified directory named.
@@ -86,6 +103,8 @@ pub struct GatewayBackend {
 struct Holders {
     /// How many times a read found one not named before ([`Backend::holders_gained`]).
     gained: u64,
+    /// A trust change made here (an approval, a confirmed approver): the next verified read counts as gained too.
+    changed: bool,
     ids: BTreeSet<String>,
     /// The ones other than this device that may send it commands ([`Backend::controllers`]).
     controllers: Vec<String>,
@@ -133,6 +152,22 @@ pub(crate) fn refusal(error: &ClientError) -> String {
     }
 }
 
+/// Older Gateways cannot deserialize these agent ids. Only this definite refusal pauses uploads.
+fn rejects_acp_agent(error: &ClientError, agent: crate::event::SessionAgent) -> bool {
+    let ClientError::Core(core) = error else {
+        return false;
+    };
+    core.status == 400
+        && matches!(
+            agent.coding(),
+            Some(nexus_agents::Agent::Antigravity | nexus_agents::Agent::Grok | nexus_agents::Agent::Opencode)
+        )
+        && core
+            .message
+            .strip_prefix("the request body is not valid:")
+            .is_some_and(|message| message.contains(&format!("unknown variant `{}`", agent.as_str())))
+}
+
 /// Why a directory read refused this device, for the Devices page. `listed_here`: Gateway lists this device's key.
 fn hindrance(error: &str, listed_here: bool) -> super::control::Hindrance {
     use super::control::Hindrance;
@@ -145,6 +180,10 @@ fn hindrance(error: &str, listed_here: bool) -> super::control::Hindrance {
 
 fn not_found(error: &ClientError) -> bool {
     matches!(error, ClientError::Core(core) if core.status == 404)
+}
+
+fn never_there(error: &ClientError) -> bool {
+    matches!(error, ClientError::Core(core) if core.status == 404 && core.code.as_deref() == Some("thread_not_found"))
 }
 
 /// Gateway keeps the thread's deletion (410 `thread_deleted`): the person deleted it on another device.
@@ -160,6 +199,11 @@ pub(crate) fn content_policy(settings: &Value) -> std::result::Result<ContentPol
         Some("user_and_org") => Ok(ContentPolicy::UserAndOrgAdmins),
         _ => Err(POLICY_UNKNOWN),
     }
+}
+
+/// `webSessionViewer` of `GET /v1/orgs/settings`: "Open sessions in a browser". Absent or null is the default, on.
+pub(crate) fn web_sessions_allowed(settings: &Value) -> bool {
+    settings.get("webSessionViewer").and_then(Value::as_bool) != Some(false)
 }
 
 /// A thread id as it goes in a path: the engine's lowercase UUID, nothing else.
@@ -245,6 +289,45 @@ fn archive_page(page: &Value) -> std::result::Result<Option<ArchivePage>, &'stat
     Ok(Some((read, next)))
 }
 
+/// One of this device's copies of `thread`'s key as Gateway answers it: its epoch, its locked bytes, and whether a
+/// device in `trusted` signed it.
+pub(super) fn read_copy(
+    copy: &Value,
+    thread: &str,
+    trusted: &Trusted,
+) -> std::result::Result<(u64, Vec<u8>, bool), &'static str> {
+    let text = |name: &str| copy.get(name).and_then(Value::as_str).ok_or(INVALID_ANSWER);
+    let epoch = copy
+        .get("keyVersion")
+        .and_then(Value::as_i64)
+        .and_then(|version| i32::try_from(version).ok())
+        .and_then(e2e::epoch_of)
+        .ok_or(INVALID_ANSWER)?;
+    if text("deviceId")? != trusted.me.id {
+        return Err(INVALID_ANSWER);
+    }
+    let decode = |name: &str| {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(text(name)?)
+            .map_err(|_| INVALID_ANSWER)
+    };
+    let (locked, signature) = (decode("lockedKey")?, decode("signature")?);
+    let sender = text("senderDeviceId")?;
+    let signed = trusted
+        .holders
+        .iter()
+        .find(|holder| holder.id == sender)
+        .is_some_and(|holder| {
+            e2e::thread_key_message(thread, epoch, &trusted.me.id, &locked).is_ok_and(|message| {
+                holder
+                    .keys
+                    .signing
+                    .is_some_and(|signing| e2e::verify(&signing, &message, &signature))
+            })
+        });
+    Ok((epoch, locked, signed))
+}
+
 /// Gateway's `lastSeq`: the highest stored event number, or none for an empty thread.
 fn last_seq(answer: &Value) -> std::result::Result<Option<u64>, &'static str> {
     match answer.get("lastSeq") {
@@ -258,6 +341,11 @@ impl GatewayBackend {
     pub(super) fn with_team_policy_file(mut self, path: std::path::PathBuf) -> Self {
         self.team_policy_path = path;
         self
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_forwarding(&mut self, on: bool) {
+        self.forwards = on;
     }
 
     /// Reads who the credential is (`GET /v1/auth/whoami`): only a person's own credential syncs. `client` must hold
@@ -310,6 +398,8 @@ impl GatewayBackend {
             hindrance: std::sync::Mutex::new(None),
             holders: std::sync::Mutex::new(Holders::default()),
             cache: cache::Cache::default(),
+            forwarding: std::sync::Mutex::new(None),
+            forwards: super::forwarding_by_env(),
         };
         // The device list's trust, read now so the Remote control default is right before the first sync. An
         // unanswered read leaves approvals, and the next read of the list sets it.
@@ -407,7 +497,14 @@ impl GatewayBackend {
     /// the next check reads it again. Tests call it for a change made through another connection, as
     /// [`DIRECTORY_FRESH`] passing does.
     pub(crate) fn directory_changed(&self) {
+        self.trust_changed();
         self.cache.age_devices(DIRECTORY_FRESH);
+    }
+
+    /// The next verified read of the directory gives every synced thread's keys again ([`Backend::holders_gained`]),
+    /// even when it names no device not seen before: a confirmed approver or a handover can make a listed device trusted.
+    pub(super) fn trust_changed(&self) {
+        self.holders.lock().unwrap_or_else(|p| p.into_inner()).changed = true;
     }
 
     /// The directory, read from Gateway now and verified: for pairing, where a device approved a moment ago must show,
@@ -481,7 +578,7 @@ impl GatewayBackend {
             return;
         };
         let ids: BTreeSet<String> = trusted.holders.iter().map(|holder| holder.id.clone()).collect();
-        if seen.gained == 0 || !ids.is_subset(&seen.ids) {
+        if seen.gained == 0 || !ids.is_subset(&seen.ids) || std::mem::take(&mut seen.changed) {
             seen.gained += 1;
         }
         seen.ids = ids;
@@ -534,35 +631,7 @@ impl GatewayBackend {
             Err(error) if not_found(&error) => return Ok(None),
             Err(error) => return Err(refusal(&error)),
         };
-        let text = |name: &str| copy.get(name).and_then(Value::as_str).ok_or(INVALID_ANSWER);
-        let epoch = copy
-            .get("keyVersion")
-            .and_then(Value::as_i64)
-            .and_then(|version| i32::try_from(version).ok())
-            .and_then(e2e::epoch_of)
-            .ok_or(INVALID_ANSWER)?;
-        if text("deviceId")? != trusted.me.id {
-            return Err(INVALID_ANSWER.to_string());
-        }
-        let decode = |name: &str| {
-            base64::engine::general_purpose::URL_SAFE_NO_PAD
-                .decode(text(name)?)
-                .map_err(|_| INVALID_ANSWER)
-        };
-        let (locked, signature) = (decode("lockedKey")?, decode("signature")?);
-        let sender = text("senderDeviceId")?;
-        let signed = trusted
-            .holders
-            .iter()
-            .find(|holder| holder.id == sender)
-            .is_some_and(|holder| {
-                e2e::thread_key_message(thread, epoch, &trusted.me.id, &locked).is_ok_and(|message| {
-                    holder
-                        .keys
-                        .signing
-                        .is_some_and(|signing| e2e::verify(&signing, &message, &signature))
-                })
-            });
+        let (epoch, locked, signed) = read_copy(&copy, thread, trusted)?;
         Ok(Some((epoch, signed.then_some(locked))))
     }
 
@@ -638,9 +707,17 @@ impl GatewayBackend {
                         .all(|id| recipients.iter().any(|recipient| &recipient.holder.id == id))
                 })
         });
+        // A device revoked since this epoch was made may hold a copy another device forwarded to it.
+        let outlives = match current.as_ref() {
+            Some((_, stored)) => {
+                keystore::outlives_revocations(self.keys.revoked_at_make(thread, stored.epoch)?.as_ref(), &revoked)
+            }
+            None => true,
+        };
         let usable = current.filter(|(key, stored)| {
             let holders = &stored.holders;
             Some(key.epoch()) == newest_known
+                && outlives
                 && !holders.iter().any(|holder| revoked.contains(holder))
                 && verified_history
                 && team.keeps(holders)
@@ -663,6 +740,7 @@ impl GatewayBackend {
                         holders: BTreeSet::new(),
                     },
                     me,
+                    &revoked,
                 )?;
                 key
             }
@@ -709,6 +787,34 @@ impl GatewayBackend {
             .map_err(|_| CRYPTO)
     }
 
+    /// The body of `PUT /v1/threads/{threadId}/keys`: `key` locked for each of `holders` and signed by this device.
+    fn copies(
+        &self,
+        thread: &str,
+        key: &e2e::ContentKey,
+        me: &Holder,
+        holders: &[&Holder],
+    ) -> std::result::Result<Value, &'static str> {
+        let epoch = key.epoch();
+        let mut copies = Vec::with_capacity(holders.len());
+        for holder in holders {
+            let locked = key
+                .lock_for(thread, &holder.id, &holder.keys.encryption)
+                .map_err(|_| CRYPTO)?;
+            let message = e2e::thread_key_message(thread, epoch, &holder.id, &locked).map_err(|_| CRYPTO)?;
+            copies.push(json!({
+                "deviceId": holder.id,
+                "lockedKey": e2e::b64u(&locked),
+                "signature": e2e::b64u(&self.device.sign(&message)),
+            }));
+        }
+        Ok(json!({
+            "keyVersion": e2e::key_version(epoch).map_err(|_| CRYPTO)?,
+            "senderDeviceId": me.id,
+            "keys": copies,
+        }))
+    }
+
     /// Locks `key` for `holders`, signs each copy, and stores them in Gateway (`PUT /v1/threads/{threadId}/keys`).
     async fn publish(
         &self,
@@ -719,23 +825,7 @@ impl GatewayBackend {
     ) -> std::result::Result<(), String> {
         let epoch = key.epoch();
         for chunk in holders.chunks(MAX_COPIES) {
-            let mut copies = Vec::with_capacity(chunk.len());
-            for holder in chunk {
-                let locked = key
-                    .lock_for(thread, &holder.id, &holder.keys.encryption)
-                    .map_err(|_| CRYPTO)?;
-                let message = e2e::thread_key_message(thread, epoch, &holder.id, &locked).map_err(|_| CRYPTO)?;
-                copies.push(json!({
-                    "deviceId": holder.id,
-                    "lockedKey": e2e::b64u(&locked),
-                    "signature": e2e::b64u(&self.device.sign(&message)),
-                }));
-            }
-            let body = json!({
-                "keyVersion": e2e::key_version(epoch).map_err(|_| CRYPTO)?,
-                "senderDeviceId": me.id,
-                "keys": copies,
-            });
+            let body = self.copies(thread, key, me, chunk)?;
             let recipients: Vec<_> = chunk.iter().map(|holder| Recipient::personal(holder)).collect();
             self.keys.record_recipients(thread, epoch, &recipients)?;
             self.client
@@ -764,6 +854,14 @@ impl Backend for GatewayBackend {
         true
     }
 
+    fn control_commands(&self) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
+        Box::pin(async move { Ok(self.read_control().await?.commands) })
+    }
+
+    fn control_inbox(&self) -> BoxFuture<'_, Result<super::control::Inbox>> {
+        Box::pin(async move { self.read_control().await })
+    }
+
     fn control_lease(&self, thread: &str, enabled: bool) -> BoxFuture<'_, Result<()>> {
         let thread = thread.to_string();
         Box::pin(async move { self.publish_control(&thread, enabled).await })
@@ -771,14 +869,6 @@ impl Backend for GatewayBackend {
 
     fn control_lease_end<'a>(&'a self, thread: &'a str) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move { self.end_control(thread).await })
-    }
-
-    fn control_commands(&self) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
-        Box::pin(async move { Ok(self.read_control().await?.commands) })
-    }
-
-    fn control_inbox(&self) -> BoxFuture<'_, Result<super::control::Inbox>> {
-        Box::pin(async move { self.read_control().await })
     }
 
     fn control_thread_commands(&self, thread: &str) -> BoxFuture<'_, Result<Vec<super::control::Command>>> {
@@ -867,12 +957,74 @@ impl Backend for GatewayBackend {
         Box::pin(async move { self.me_cached().await })
     }
 
+    fn remote_control_consent(&self, accept: bool) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move { self.record_consent(accept).await })
+    }
+
+    fn remote_control_record(&self) -> BoxFuture<'_, Result<super::ConsentRecord>> {
+        Box::pin(async move { self.consent_record().await })
+    }
+
+    fn delete_served_session<'a>(&'a self, computer_id: &'a str, session_id: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(self.delete_served(computer_id, session_id))
+    }
+
+    fn vouch_machine_device<'a>(
+        &'a self,
+        computer_id: &'a str,
+        device_id: &'a str,
+        proof: &'a super::MachineProof,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(self.vouch_machine(computer_id, device_id, proof))
+    }
+
     fn link_phone<'a>(&'a self, device: &'a str, source: Option<&'a str>) -> BoxFuture<'a, Option<[u8; 32]>> {
         Box::pin(self.phone_key(device, source))
     }
 
     fn link_peers(&self, linked: bool) {
         self.cache.linked(linked);
+    }
+
+    fn web_sessions(&self) -> BoxFuture<'_, Result<bool>> {
+        Box::pin(async move { Ok(web_sessions_allowed(&self.org_settings().await?)) })
+    }
+
+    fn forwardable(&self) -> BoxFuture<'_, Result<Vec<String>>> {
+        Box::pin(async move { self.plan_forwarding().await })
+    }
+
+    fn forward_keys<'a>(&'a self, threads: &'a [String]) -> BoxFuture<'a, Result<Vec<String>>> {
+        Box::pin(async move { self.forward(threads).await })
+    }
+
+    fn approval_keys<'a>(
+        &'a self,
+        device: &'a super::ApprovalDevice,
+        order: &'a [String],
+    ) -> BoxFuture<'a, Result<super::SealedApproval>> {
+        Box::pin(async move {
+            let raw = |text: &str| -> std::result::Result<[u8; 32], String> {
+                trust::key32(text).ok_or_else(|| INVALID_ANSWER.to_string())
+            };
+            let recipient = Holder {
+                id: device.id.clone(),
+                keys: Keys {
+                    encryption: raw(&device.encryption_key)?,
+                    signing: Some(raw(&device.signing_key)?),
+                },
+            };
+            let trusted = self.directory().await?;
+            self.seal_approval(&recipient, &trusted, order).await
+        })
+    }
+
+    fn approved(&self, device: &str, sent: &[(String, u64)]) {
+        self.approval_stood(device, sent);
+    }
+
+    fn device_setup(&self) -> Option<&dyn super::device_setup::DeviceSetup> {
+        Some(self)
     }
 
     fn identity(&self) -> &Identity {
@@ -932,7 +1084,17 @@ impl Backend for GatewayBackend {
                 .client
                 .post(&format!("/v1/threads/{thread}/events"), json!({ "events": events }))
                 .await
-                .map_err(|error| refusal(&error))?;
+                .map_err(|error| {
+                    if batch
+                        .events
+                        .first()
+                        .is_some_and(|event| rejects_acp_agent(&error, event.agent))
+                    {
+                        super::ACP_AGENT_UNSUPPORTED.to_string()
+                    } else {
+                        refusal(&error)
+                    }
+                })?;
             Ok(last_seq(&answer)?.ok_or(INVALID_ANSWER)?)
         })
     }
@@ -971,6 +1133,11 @@ impl Backend for GatewayBackend {
         })
     }
 
+    fn team_session(&self, thread: &str) -> BoxFuture<'_, Result<bool>> {
+        let thread = thread_path(thread).map(str::to_string);
+        Box::pin(async move { GatewayBackend::team_session(self, &thread?).await })
+    }
+
     fn set_private(&self, thread: &str) -> BoxFuture<'_, Result<()>> {
         let path = thread_path(thread).map(|thread| format!("/v1/threads/{thread}/private"));
         Box::pin(async move {
@@ -982,13 +1149,14 @@ impl Backend for GatewayBackend {
         })
     }
 
-    fn deleted(&self, thread: &str) -> BoxFuture<'_, Result<bool>> {
+    fn thread_presence(&self, thread: &str) -> BoxFuture<'_, Result<Presence>> {
         let path = thread_path(thread).map(|thread| format!("/v1/threads/{thread}"));
         Box::pin(async move {
             match self.client.get(&path?).await {
-                Ok(_) => Ok(false),
-                Err(error) if deleted_there(&error) => Ok(true),
-                Err(error) if not_found(&error) => Ok(false),
+                Ok(_) => Ok(Presence::Unsaid),
+                Err(error) if deleted_there(&error) => Ok(Presence::Deleted),
+                Err(error) if never_there(&error) => Ok(Presence::Missing),
+                Err(error) if not_found(&error) => Ok(Presence::Unsaid),
                 Err(error) => Err(refusal(&error)),
             }
         })
@@ -1095,11 +1263,39 @@ mod tests {
     }
 
     #[test]
+    fn only_an_old_gateway_agent_refusal_pauses_acp_sync() {
+        let message = "the request body is not valid: events[0].agent: unknown variant `antigravity`";
+        let error = |status, message| {
+            nexus_client::error::core_error(status, &json!({ "error": { "message": message } })).into()
+        };
+        let agent = crate::event::SessionAgent::Antigravity;
+        assert!(rejects_acp_agent(&error(400, message), agent));
+        assert!(!rejects_acp_agent(
+            &error(400, message),
+            crate::event::SessionAgent::Claude
+        ));
+        assert!(!rejects_acp_agent(&error(422, message), agent));
+        assert!(!rejects_acp_agent(
+            &error(400, "the request body is not valid: unsupported event"),
+            agent
+        ));
+    }
+
+    #[test]
     fn gateways_errors_map_to_the_engines_without_content() {
         assert_eq!(refusal(&core(409, "key_version_behind")), KEY_ROTATED);
         assert_eq!(refusal(&core(413, "session_store_full")), STORE_FULL);
         let other = refusal(&core(409, "seq_gap"));
         assert_eq!(other, "session sync: Gateway refused the call (409 seq_gap)");
+        // The computer's presence refusals its runner recovers from.
+        assert_eq!(
+            refusal(&core(409, "computer_binding_changed")),
+            crate::computer::BINDING_CHANGED
+        );
+        assert_eq!(
+            refusal(&core(409, "computer_presence_stale")),
+            crate::computer::PRESENCE_STALE
+        );
         assert!(!refusal(&core(400, "Secret Title")).contains("Secret"));
         assert_eq!(
             refusal(&ClientError::Transport(Transport::Unreachable(

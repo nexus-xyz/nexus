@@ -3,6 +3,10 @@
 //! The picker's controls map to what OpenCode's ACP server offers. The model is its `model` option. The reasoning level
 //! is its `effort` option, whose levels are the picked model's variants. Plan only uses its `plan` agent.
 //! OpenCode reads permission rules at start. The plan agent applies its own MCP rules when selected.
+//!
+//! OpenCode has no reviewer of its own, so Nexus's Auto is a fixed rule set ([`rules`]). Edits, commands and web
+//! fetches in the project run unasked, and so do the read-only Nexus tools. Work outside the project folder and the
+//! other MCP tools still ask.
 
 use std::borrow::Cow;
 #[cfg(feature = "opencode")]
@@ -16,9 +20,9 @@ use serde_json::{Value, json};
 
 use super::{
     AccountFolders, AppTools, Harness, Instructions, LinkedPolicy, McpDelivery, McpStatus, ModeSettings, PlanDepth,
-    PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, TaskControlHints, effort_under,
+    PlanFuture, PlanProbe, PlanSeen, RevertCursor, RunFacts, SessionFeatures, effort_under,
 };
-use crate::acp::{Driver, ModeMapping, Profile, ThinkingLevels};
+use crate::acp::{Driver, ModeMapping, Profile, ProfileKind, ThinkingLevels};
 use crate::driver::{Protocol, Start};
 use crate::event::{AgentCapabilities, Effort, PermissionMode, Via};
 #[cfg(feature = "opencode")]
@@ -28,19 +32,24 @@ use crate::mcp_servers::{InheritedEnv, McpServer, Values, session_servers};
 use super::opencode_mcp;
 
 /// The variable OpenCode reads extra config from, over the person's own files.
+#[cfg(feature = "opencode")]
 pub(super) const CONFIG_VAR: &str = "OPENCODE_CONFIG_CONTENT";
 
 pub(crate) const CHILD_READS_NOTICE: &str = "Reports and waits in this OpenCode subsession follow its permission mode. To run them without asking, turn on Allow OpenCode to run read-only Nexus MCP tools without asking in Settings > Agents > OpenCode. Send a message between turns to apply the change.";
 
-const MODES: [PermissionMode; 4] = [
+const MODES: [PermissionMode; 5] = [
     PermissionMode::Default,
     PermissionMode::AcceptEdits,
+    PermissionMode::Auto,
     PermissionMode::BypassPermissions,
     PermissionMode::Plan,
 ];
 
 static APP_HTTP: crate::acp::AppHttp = crate::acp::AppHttp {
-    prepare: super::opencode_launch::check,
+    #[cfg(not(feature = "opencode"))]
+    prepare: None,
+    #[cfg(feature = "opencode")]
+    prepare: Some(super::opencode_launch::check),
     tool_access: |_| crate::orchestra::AppToolAccess::Full,
     shell: "Bash",
     shell_aliases: &[],
@@ -54,12 +63,14 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     name: Cow::Borrowed("OpenCode"),
     sign_in: None,
     subscription_auth: None,
-    #[cfg(feature = "grok")]
-    plan_usage: None,
     sign_in_help: Cow::Borrowed("Configure a provider with `opencode auth login` in a terminal"),
     gateway_provider: Some("nexus"),
     app_http: Some(&APP_HTTP),
-    meta: |_, _, _, _| json!({}),
+    kind: ProfileKind::BuiltIn {
+        #[cfg(feature = "grok")]
+        plan_usage: None,
+        meta: |_, _, _, _| json!({}),
+    },
     modes: Some(ModeMapping {
         native: agent_of,
         observed: |id| match id {
@@ -69,25 +80,33 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
         },
         requested: |mode, _| agent_of(mode),
         confirm_opening: false,
+        listed_only: false,
         accepts_unreported_opening: false,
         at_start: mode_requires_restart,
         opening_notice: |_| None,
     }),
     auto: None,
+    mode_option: None,
+    usage: crate::acp::UsageCounts::PER_TURN,
+    context_from_usage_update: false,
     reports_auto_offered: false,
     levels: Some(ThinkingLevels {
+        listed_only: false,
         option: "effort",
+        observed: None,
         value: |effort| match effort {
-            Effort::Ultra => None,
+            Effort::Ultra | Effort::Persistent => None,
             effort => Some(effort.as_str()),
         },
         unsupported: Cow::Borrowed("OpenCode takes only the reasoning levels its model lists."),
     }),
     tool_presentation: None,
     mcp_tool_name: Some(opencode_mcp::tool_name),
+    permission_presentation: None,
     mcp_tool_output: Some(opencode_mcp::tool_output),
     tool_session_failure: None,
     wait_for_tool_kind: false,
+    lists_every_change: false,
     mcp_result_wrapper: Some("execute"),
     own_turn_quiet: Duration::from_secs(30),
 };
@@ -96,23 +115,33 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
 fn agent_of(mode: PermissionMode) -> Option<&'static str> {
     match mode {
         PermissionMode::Plan => Some("plan"),
-        PermissionMode::Default | PermissionMode::AcceptEdits | PermissionMode::BypassPermissions => Some("build"),
-        PermissionMode::Auto => None,
+        PermissionMode::Default
+        | PermissionMode::AcceptEdits
+        | PermissionMode::Auto
+        | PermissionMode::BypassPermissions => Some("build"),
     }
 }
 
+/// OpenCode's own tool rules for `mode`. Auto runs edits, commands and fetches unasked, and asks before work outside
+/// the project folder.
 fn rules(mode: PermissionMode) -> [(&'static str, &'static str); 4] {
-    let (edit, rest) = match mode {
-        PermissionMode::Default | PermissionMode::Plan | PermissionMode::Auto => ("ask", "ask"),
-        PermissionMode::AcceptEdits => ("allow", "ask"),
-        PermissionMode::BypassPermissions => ("allow", "allow"),
+    let (edit, run, outside) = match mode {
+        PermissionMode::Default | PermissionMode::Plan => ("ask", "ask", "ask"),
+        PermissionMode::AcceptEdits => ("allow", "ask", "ask"),
+        PermissionMode::Auto => ("allow", "allow", "ask"),
+        PermissionMode::BypassPermissions => ("allow", "allow", "allow"),
     };
     [
         ("edit", edit),
-        ("bash", rest),
-        ("webfetch", rest),
-        ("external_directory", rest),
+        ("bash", run),
+        ("webfetch", run),
+        ("external_directory", outside),
     ]
+}
+
+/// Whether the read-only Nexus tools run unasked: always in Auto, else when the person turned on the Settings option.
+pub(super) fn allows_reads(mode: PermissionMode, setting: bool) -> bool {
+    setting || mode == PermissionMode::Auto
 }
 
 /// Subagents use the global rules from launch, even when the plan agent has stricter rules.
@@ -130,6 +159,7 @@ pub(super) fn mcp_effect(mode: PermissionMode) -> &'static str {
 
 #[cfg(feature = "opencode")]
 fn mode_config(mode: PermissionMode, mcp: &SessionMcp, allow_reads: bool) -> Map<String, Value> {
+    let allow_reads = allows_reads(mode, allow_reads);
     let mut permission: Map<String, Value> = rules(mode)
         .into_iter()
         .map(|(tool, effect)| (tool.to_owned(), Value::String(effect.to_owned())))
@@ -194,7 +224,7 @@ pub fn with_instructions(env: &mut HashMap<String, String>, file: &std::path::Pa
 }
 
 #[cfg(feature = "opencode")]
-fn edit_config(env: &mut HashMap<String, String>, edit: impl FnOnce(&mut Map<String, Value>)) {
+pub(super) fn edit_config(env: &mut HashMap<String, String>, edit: impl FnOnce(&mut Map<String, Value>)) {
     let mut config = env
         .get(CONFIG_VAR)
         .and_then(|text| serde_json::from_str::<Value>(text).ok())
@@ -212,6 +242,10 @@ impl Harness for Opencode {
         vec!["acp".into()]
     }
 
+    fn titler(&self) -> crate::titler::Titler {
+        crate::titler::Titler::OwnAnswer
+    }
+
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
         Box::new(Driver::new(start, ACP_PROFILE))
     }
@@ -220,32 +254,30 @@ impl Harness for Opencode {
         None
     }
 
-    fn live_capabilities(&self, version: Option<&str>, _commands: Option<&[String]>) -> AgentCapabilities {
+    fn live_capabilities(&self, version: Option<&str>, commands: Option<&[String]>) -> AgentCapabilities {
         AgentCapabilities {
             version: version.map(String::from),
+            commands: commands.map(<[_]>::to_vec),
             ..AgentCapabilities::default()
         }
     }
 
     fn session_features(&self) -> SessionFeatures {
         SessionFeatures {
-            native_commands: None,
+            native_commands: Some(super::NativeCommands { compact: None }),
             compact_instructions_refusal: Some("OpenCode does not offer compaction in Nexus."),
             live_rename: false,
             reads_account: false,
-            discovers_skills: false,
+            skill_probe: None,
+            uses_desktop_launch_setup: true,
+            offers_workspace_choice: true,
+            uses_simple_approvals: false,
             effort_selection: true,
+            persistent_effort: false,
             cursor_starts_turn: false,
             local_only: false,
             deny_reason_as_message: false,
             steers_mid_turn: ACP_PROFILE.steering.supports_steering(),
-        }
-    }
-
-    fn task_control_hints(&self) -> TaskControlHints {
-        TaskControlHints {
-            update_to_stop: "OpenCode does not offer task stop in Nexus.",
-            cannot_background: "OpenCode does not offer background controls in Nexus.",
         }
     }
 
@@ -281,6 +313,14 @@ impl Harness for Opencode {
         id.to_owned()
     }
 
+    fn reads_model_catalog(&self) -> bool {
+        true
+    }
+
+    fn uses_gateway_model_policy(&self) -> bool {
+        true
+    }
+
     fn answers_asks(&self) -> bool {
         false
     }
@@ -290,7 +330,7 @@ impl Harness for Opencode {
     }
 
     fn syncs(&self) -> bool {
-        false
+        true
     }
 
     fn mode_settings(&self, mode: PermissionMode, run: &RunFacts) -> ModeSettings {
@@ -306,7 +346,7 @@ impl Harness for Opencode {
             .collect();
         let mcp = mcp_effect(mode);
         settings.push(("MCP tools", mcp.into()));
-        let reads = if run.opencode_mcp_reads == Some(true) {
+        let reads = if allows_reads(mode, run.opencode_mcp_reads == Some(true)) {
             "allow"
         } else {
             mcp
@@ -341,7 +381,7 @@ impl Harness for Opencode {
     }
 
     fn no_auto_reason(&self) -> Option<&'static str> {
-        Some("OpenCode has no Auto mode: it has no reviewer that decides which actions run.")
+        None
     }
 
     fn offered_modes(&self) -> &'static [PermissionMode] {
@@ -353,7 +393,7 @@ impl Harness for Opencode {
     }
 
     fn default_mode(&self) -> PermissionMode {
-        PermissionMode::Default
+        PermissionMode::Auto
     }
 
     fn reads_plan_usage(&self) -> bool {
@@ -397,6 +437,10 @@ impl Harness for Opencode {
     }
 
     fn allows_subscription_fork(&self) -> bool {
+        false
+    }
+
+    fn passes_only_named_env(&self) -> bool {
         false
     }
 
@@ -447,6 +491,10 @@ impl Harness for Opencode {
 
     fn accounts(&self) -> Option<AccountFolders> {
         None
+    }
+
+    fn creates_account_dirs(&self) -> bool {
+        true
     }
 
     fn plan_payer(&self) -> Option<&'static str> {
