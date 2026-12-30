@@ -292,7 +292,8 @@ impl Workbench {
     }
 
     /// Undoes the change `token` names, once: for the session that made it (`caller`), or for the person (None). Each
-    /// step runs as an action of its own, so a session the person no longer owns is refused.
+    /// step runs as an action of its own, so a session the person no longer owns is refused. An undo that found no
+    /// window can be tried again.
     pub fn undo_app_action(&self, token: &str, caller: Option<&str>) -> Result<Value, OrchError> {
         let targets = Owned::for_undo(self, UndoGrant(()));
         let kept = {
@@ -319,11 +320,22 @@ impl Workbench {
         for step in &kept.steps {
             let action = action(step.id).ok_or_else(gone)?;
             // A window step goes back to the window that shows the session that made the change.
-            let outcome = match action.runs {
-                Runs::Window(run) => {
-                    super::window::run_window(self, &targets, &kept.caller, run, &args_object(&step.args)?)?
+            let ran = match action.runs {
+                Runs::Window(run) => args_object(&step.args)
+                    .and_then(|args| super::window::run_window(self, &targets, &kept.caller, run, &args)),
+                _ => run_store(self, &targets, action, &step.args),
+            };
+            let outcome = match ran {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    // No window took the first step, so nothing was undone: the undo stays, for the time it has left.
+                    if undone.is_empty() && error.code == OrchCode::UiUnavailable {
+                        let caller = kept.caller.clone();
+                        self.app_undos().kept.insert(token.to_string(), kept);
+                        self.emit_summary(&caller);
+                    }
+                    return Err(error);
                 }
-                _ => run_store(self, &targets, action, &step.args)?,
             };
             undone.push(json!({"id": step.id, "result": outcome.result}));
         }
