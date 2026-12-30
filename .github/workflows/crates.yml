@@ -17,7 +17,8 @@ permissions:
 # A pull request run cancels the one it replaces. A run on main never does: a release needs a finished green run
 # on the exact commit, so each push to main gets its own group.
 concurrency:
-  group: crates-${{ github.event_name == 'push' && github.sha || github.ref }}
+  # full-ci.yml's run on a ready pull request has its own group: it must not cancel the run with the required check.
+  group: crates-${{ github.event_name == 'push' && github.sha || github.ref }}${{ github.event.action == 'labeled' && !github.event.pull_request.draft && '-full-ci' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
