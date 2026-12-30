@@ -460,12 +460,8 @@ async fn an_app_does_an_agents_browser_calls() {
     assert_eq!(calls("browser_evil", json!({})).await.expect("joined")["isError"], true);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn video_launch_is_local_and_only_its_own_grant_returns_a_sheet() {
+async fn local_video_host() -> (Host, Arc<AppRelay>) {
     use crate::app_relay::AppTools;
-    use nexus_workbench::event::SessionAgent;
-    use nexus_workbench::mcp_servers::{APP_TOKEN_VAR, LAUNCH_TOKEN_VAR};
-    use nexus_workbench::video_routing::{ARG, NAME};
 
     let mut host = made(&["a"], json!({})).await;
     host.signs_out();
@@ -479,6 +475,54 @@ async fn video_launch_is_local_and_only_its_own_grant_returns_a_sheet() {
         .as_ref()
         .expect("tools host")
         .set_app_tools(AppTools::new("nexus-host".into(), relay.clone()));
+    (host, relay)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn browser_only_app_neither_lists_nor_accepts_video_tools() {
+    use nexus_workbench::event::SessionAgent;
+    use nexus_workbench::video_routing::NAME;
+
+    let (mut host, relay) = local_video_host().await;
+    host.connect().await;
+    host.send(json!({"hello":{"protocol":2,"token":"t","features":["browser"]}}))
+        .await;
+    assert!(comes(&mut host).await["hello"].is_object());
+    let tools = host.server.app_tools().expect("session tools");
+    let start = tools.launch_without_key(SessionAgent::Claude, "a", "org", "run", "test", Default::default(), &[]);
+    assert!(!start.names.iter().any(|name| name == NAME));
+    host.send(json!({"id":1,"call":"listSessionTools","args":{"session":"a"}}))
+        .await;
+    let listed = comes(&mut host).await;
+    let tools = listed["ok"]["tools"].as_array().expect("tools");
+    assert!(tools.iter().any(|tool| tool["name"] == "browser_open"));
+    assert!(!tools.iter().any(|tool| tool["server"] == NAME));
+
+    let token = relay.grant(
+        "a",
+        "org",
+        "run",
+        &nexus_workbench::session_choice::sign_in_identity("test"),
+    );
+    let request = json!({"token":token,"tools":"video","message":{"jsonrpc":"2.0","id":7,
+        "method":"tools/call","params":{"name":"video_timeline","arguments":{}}}});
+    let reply = nexus_task::spawn_blocking(move || app_socket::relay(&relay.address(), &request, REPLY_WAIT))
+        .await
+        .expect("joined")
+        .expect("reply");
+    assert_eq!(
+        serde_json::from_str::<Value>(&reply).expect("JSON")["error"]["code"],
+        -32001
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn video_launch_is_local_and_only_its_own_grant_returns_a_sheet() {
+    use nexus_workbench::event::SessionAgent;
+    use nexus_workbench::mcp_servers::{APP_TOKEN_VAR, LAUNCH_TOKEN_VAR};
+    use nexus_workbench::video_routing::{ARG, NAME};
+
+    let (mut host, relay) = local_video_host().await;
     let tools = host.server.app_tools().expect("session tools");
     let launch = |agent| tools.launch_without_key(agent, "a", "org", "run", "test", Default::default(), &[]);
     assert!(!launch(SessionAgent::Claude).names.iter().any(|name| name == NAME));
@@ -565,7 +609,12 @@ async fn video_launch_is_local_and_only_its_own_grant_returns_a_sheet() {
         assert_eq!(late.await.expect("joined")["error"]["code"], -32001);
         assert_eq!(send(request).await.expect("joined")["error"]["code"], -32001);
     }
-    let other = relay.grant("a", "org", "other", &current().1);
+    let other = relay.grant(
+        "a",
+        "org",
+        "other",
+        &nexus_workbench::session_choice::sign_in_identity("test"),
+    );
     let denied = send(json!({"token":other,"tools":"video","message":message}))
         .await
         .expect("joined");
