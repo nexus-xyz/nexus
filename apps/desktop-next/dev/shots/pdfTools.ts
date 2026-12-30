@@ -1,4 +1,5 @@
 import type { Page } from 'playwright-core'
+import { still } from '../still'
 import pdf from './pdf'
 import type { Shots } from './shots'
 
@@ -34,8 +35,8 @@ const draw = (phone = false) => ({
     await page.getByRole('button', { name: 'Draw', exact: true }).click()
     const bar = page.getByRole('toolbar', { name: 'Draw' })
     await bar.waitFor()
-    await bar.evaluate(async (el) => {
-      await Promise.all(el.getAnimations().map((a) => a.finished))
+    await still(bar)
+    await bar.evaluate((el) => {
       const { left, width } = el.getBoundingClientRect()
       const frame = (el as HTMLElement).offsetParent!.getBoundingClientRect()
       if (Math.abs(left + width / 2 - frame.left - frame.width / 2) > 1) throw new Error('Draw is not centered')

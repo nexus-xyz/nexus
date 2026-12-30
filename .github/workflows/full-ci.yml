@@ -8,35 +8,36 @@
 # machines as their push. Our machines refuse a run that a workflow's token started. The checks are named
 # `full-ci / crates` and so on, and no ruleset requires them.
 #
-# On a draft, each call cancels the lint run of the same workflow. On a ready pull request, a call has a concurrency
-# group of its own, because the run it would cancel reports the required check. A later push cancels the label's run in
-# both cases: `synchronize` starts this workflow only for that, and its jobs are skipped.
+# On a draft, each call cancels the lint run of the same workflow, and a later push cancels the call. On a ready pull
+# request, a call has a concurrency group of its own, because the run it would cancel reports the required check. A
+# later push does not cancel that call: it runs to its end.
 name: full-ci
 
 on:
   pull_request:
-    types: [labeled, synchronize]
+    types: [labeled]
 
 permissions: {}
 
-# The `full-ci` label and a push share one group. Any other label gets a group of its own, so it cancels nothing.
+# Adding the `full-ci` label again replaces the run it started before. Any other label gets a group of its own, so it
+# cancels nothing.
 concurrency:
-  group: full-ci-${{ (github.event.action == 'synchronize' || github.event.label.name == 'full-ci') && github.ref || github.run_id }}
+  group: full-ci-${{ github.event.label.name == 'full-ci' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   crates:
     name: full-ci
-    if: ${{ github.event.action == 'labeled' && github.event.label.name == 'full-ci' }}
+    if: ${{ github.event.label.name == 'full-ci' }}
     permissions: { contents: read, actions: read, pull-requests: read }
     uses: ./.github/workflows/crates.yml
   cli:
     name: full-ci
-    if: ${{ github.event.action == 'labeled' && github.event.label.name == 'full-ci' }}
+    if: ${{ github.event.label.name == 'full-ci' }}
     permissions: { contents: read, actions: read, pull-requests: read }
     uses: ./.github/workflows/cli.yml
   desktop:
     name: full-ci
-    if: ${{ github.event.action == 'labeled' && github.event.label.name == 'full-ci' }}
+    if: ${{ github.event.label.name == 'full-ci' }}
     permissions: { contents: read, actions: read, pull-requests: read }
     uses: ./.github/workflows/desktop.yml

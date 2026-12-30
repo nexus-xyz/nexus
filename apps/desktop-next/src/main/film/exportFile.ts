@@ -1,5 +1,5 @@
 import { constants } from 'node:fs'
-import { lstat, mkdir, open, realpath, type FileHandle } from 'node:fs/promises'
+import { lstat, mkdir, open, realpath, rename, unlink, type FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
 import { publishFile } from './versionsPublish'
 
@@ -62,6 +62,29 @@ export async function directory(path: string) {
     throw new ExportError('Choose a real project folder and an out folder without links, then retry.')
 }
 
+// A volume without links or exclusive rename can still reserve a new name.
+// Never clean up a claim that another writer replaced or started using.
+async function claim(out: string, source: string, target: string, check: () => void) {
+  await directory(out)
+  const handle = await open(target, 'wx', 0o600)
+  const owns = async () => {
+    await directory(out)
+    const held = await handle.stat({ bigint: true })
+    const now = await lstat(target, { bigint: true })
+    return now.isFile() && now.dev === held.dev && now.ino === held.ino && now.size === 0n && now.nlink === 1n
+  }
+  try {
+    check()
+    if (!await owns()) throw new ExportError('The export name changed. Try again.')
+    await rename(source, target)
+  } catch (error) {
+    if (await owns().catch(() => false)) await unlink(target).catch(() => {})
+    throw error
+  } finally {
+    await handle.close()
+  }
+}
+
 export async function publish(folder: string, source: string, composition: string, check: () => void) {
   const out = join(folder, 'out')
   await mkdir(out, { recursive: true })
@@ -70,7 +93,14 @@ export async function publish(folder: string, source: string, composition: strin
     const file = `out/${composition}${n === 1 ? '' : '-' + n}.mp4`
     check()
     try {
-      await publishFile(source, join(folder, file))
+      const target = join(folder, file)
+      await directory(out)
+      try {
+        await publishFile(source, target)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOTSUP') throw error
+        await claim(out, source, target, check)
+      }
       return file
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error

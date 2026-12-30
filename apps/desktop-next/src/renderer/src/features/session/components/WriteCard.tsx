@@ -8,7 +8,7 @@ import { useTick } from '@/lib/useTick'
 import { failed } from '@/models/notices'
 import { now } from '@/services/core'
 import { call } from '@/services/platform'
-import { Button, FieldLabel, Input, Menu, MenuContent, MenuItem, MenuTrigger, Textarea } from '@/ui'
+import { Button, FieldLabel, Input, MenuItem, SplitButton, Textarea } from '@/ui'
 import { amountOf, changesOf, expiresIn, fieldsOf, restOf } from '../nexusWrite'
 import { Card, type CardProps, useAnswer, useGuard, useWhole, YesKeys } from './Card'
 import { ServiceLogo } from './ServiceLogo'
@@ -46,20 +46,6 @@ export function WriteCard({ session, prompt, more, write }: CardProps & { write:
                 Edit
               </Button>
             )}
-            {whole && write.mayAlways && (
-              <Menu>
-                <MenuTrigger asChild>
-                  <Button size="sm" variant="ghost" disabled={sent} className="text-muted-foreground">
-                    Allow always…
-                  </Button>
-                </MenuTrigger>
-                <MenuContent side="top">
-                  <MenuItem hint={to.length ? showHidden(to.map(({ name }) => name).join(', ')) : undefined} onSelect={() => aimed() && void answer('allowAlways')}>
-                    Allow, and do not ask for this kind again
-                  </MenuItem>
-                </MenuContent>
-              </Menu>
-            )}
           </div>
           {write.mayDecline && (
             <Button disabled={sent} onClick={() => void answer('deny')}>
@@ -77,9 +63,22 @@ export function WriteCard({ session, prompt, more, write }: CardProps & { write:
             </Button>
           )}
           {whole && write.mayApprove && (
-            <Button variant="primary" disabled={sent} {...allowing}>
-              Allow<YesKeys />
-            </Button>
+            <SplitButton
+              variant="primary"
+              disabled={sent}
+              {...allowing}
+              more="More ways to allow"
+              menu={
+                write.mayAlways && (
+                  <MenuItem hint={to.length ? showHidden(to.map(({ name }) => name).join(', ')) : undefined} onSelect={() => aimed() && void answer('allowAlways')}>
+                    Allow always
+                  </MenuItem>
+                )
+              }
+            >
+              Allow
+              <YesKeys />
+            </SplitButton>
           )}
           {!write.mayApprove && approveUrl && (
             <Button variant="primary" icon={ExternalLink} onClick={review}>

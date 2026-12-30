@@ -4,6 +4,7 @@ import { defineRoute, navigate } from '@/models/navigation'
 import { openOverlay } from '@/models/overlay'
 import { defineCommand, defineMenuItem, defineOverlay, part } from '@/models/registry'
 import { useLists } from '@/models/sessions'
+import { localFolders } from '@/models/sessions/join'
 import { platform } from '@/services/platform'
 
 declare module '@/models/navigation/route' {
@@ -32,5 +33,8 @@ defineOverlay({ id: 'add-to-org', component: part(() => import('./AddToOrg').the
 const canAddToOrg = () => useAccount.getState().auth.status === 'signed-in' && platform().has.localEngine
 defineCommand({ id: 'project.add-to-org', label: 'Add projects to the organization…', icon: Building2, group: 'Projects', when: canAddToOrg, run: () => openOverlay('add-to-org', {}) })
 defineOverlay({ id: 'folder-settings', component: part(() => import('./FolderSettings').then((m) => m.FolderSettingsDialog)) })
-const local = (project: string) => platform().has.localEngine && useLists.getState().projects.find(({ id }) => id === project)?.server === 'local'
-defineMenuItem({ id: 'project.folder', menu: 'project', group: 4, order: 6, label: 'Trust and memory…', icon: Shield, movesFocus: true, when: ({ project }) => local(project), run: ({ project }) => openOverlay('folder-settings', { project }) })
+defineMenuItem({
+  id: 'project.folder', menu: 'project', group: 4, order: 6, label: 'Trust project…', icon: Shield, movesFocus: true,
+  when: ({ project }) => platform().has.localEngine && localFolders(project, useLists.getState()).length > 0,
+  run: ({ project }) => openOverlay('folder-settings', { project }),
+})

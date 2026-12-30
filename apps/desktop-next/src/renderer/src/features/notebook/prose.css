@@ -1,0 +1,23 @@
+/* Streamdown creates the display span. Use the same scroll timeline as scroll-edges-x. */
+[data-notebook-code] .prose .katex-display {
+  overflow-x: auto;
+  mask-image: linear-gradient(to right, transparent, currentColor var(--fade-left), currentColor calc(100% - var(--fade-right)), transparent);
+  animation-name: fade-left, fade-right;
+  animation-timeline: scroll(self inline);
+}
+
+[data-notebook-code] [data-prose] .prose h1 {
+  font-size: var(--text-xl);
+  line-height: var(--text-xl--line-height);
+}
+
+/* Inside a cell, prose already spaces headings. Across cells, the adjacent row contributes three units. */
+[data-notebook-code] [role="listitem"]:not([data-index="0"]):has(> [data-prose] > .prose:first-child > * > h1:first-child) {
+  padding-top: calc(12 * var(--spacing));
+}
+[data-notebook-code] [role="listitem"]:not([data-index="0"]):has(> [data-prose] > .prose:first-child > * > :is(h2, h3):first-child) {
+  padding-top: calc(6 * var(--spacing));
+}
+[data-notebook-code] [role="listitem"]:has(> [data-prose] > .prose:last-child > * > [data-streamdown^="heading"]:last-child) {
+  padding-bottom: 0;
+}

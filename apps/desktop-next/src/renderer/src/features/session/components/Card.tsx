@@ -211,23 +211,11 @@ export function useWhole(region: RefObject<HTMLElement | null>, content: string)
   return seen === content
 }
 
-/** "No", with words for the agent. Enter says it. Escape leaves the field, and closes it when it is empty. */
-export function Reason({ label, placeholder, disabled, armed, onSend, onClose, always }: { label: string; placeholder: string; disabled: boolean; armed(): boolean; onSend(words: string): void; onClose?(): void; /** The button shows from the start: it says what the field is for. */ always?: boolean }) {
+/** "No", with words for the agent. Enter says it. */
+export function Reason({ label, placeholder, disabled, armed, onSend }: { label: string; placeholder: string; disabled: boolean; armed(): boolean; onSend(words: string): void }) {
   const [words, setWords] = useState('')
-  const field = useRef<HTMLInputElement>(null)
-  useEffect(() => {
-    if (onClose) field.current?.focus()
-    // Only when it opens.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
   const press = (event: KeyboardEvent) => {
     if (event.nativeEvent.isComposing) return
-    // With words, the press goes on to the one rule for fields (app/typing.ts): they stay.
-    if (event.key === 'Escape' && !words && onClose) {
-      event.preventDefault()
-      event.stopPropagation()
-      onClose()
-    }
     if (event.key === 'Enter') {
       event.preventDefault()
       event.stopPropagation()
@@ -236,12 +224,10 @@ export function Reason({ label, placeholder, disabled, armed, onSend, onClose, a
   }
   return (
     <div className="flex gap-2">
-      <Input ref={field} aria-label={label} placeholder={placeholder} value={words} disabled={disabled} onChange={(e) => setWords(e.target.value)} onKeyDown={press} className="min-w-0 flex-1" />
-      {(onClose || always || words.trim()) && (
-        <Button disabled={disabled || (always && !words.trim())} onClick={() => onSend(words.trim())}>
-          {label}
-        </Button>
-      )}
+      <Input aria-label={label} placeholder={placeholder} value={words} disabled={disabled} onChange={(e) => setWords(e.target.value)} onKeyDown={press} className="min-w-0 flex-1" />
+      <Button disabled={disabled || !words.trim()} onClick={() => onSend(words.trim())}>
+        {label}
+      </Button>
     </div>
   )
 }

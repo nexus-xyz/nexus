@@ -220,6 +220,39 @@ export async function settings(tools: Parameters<typeof eachOf>[0]) {
       await page.getByRole('menuitem', { name: 'Customer terms' }).waitFor()
       if (process.env.SHOTS) await page.screenshot({ path: join(out, 'home-unpaid.png') })
     }, { world: 'unpaid' }),
+    () => each('settings: personal plans wait and retry before showing where plans connect', async (_site, _context, page) => {
+      await opened(page, 'acme')
+      let release!: () => void
+      const wait = new Promise<void>((resolve) => { release = resolve })
+      await page.route('**/v1/plan-logins', async (route) => {
+        await wait
+        await route.fulfill({ status: 400, json: { error: { message: 'Unavailable' } } })
+      })
+      await page.goto('/app/acme/settings/subscriptions')
+      const plans = page.getByRole('region', { name: 'Your plans' })
+      await plans.waitFor()
+      const picture = async (state: string) => {
+        if (!process.env.SHOTS) return
+        for (const width of [1280, 390]) {
+          await page.setViewportSize({ width, height: 844 })
+          for (const colorScheme of ['light', 'dark'] as const) {
+            await page.emulateMedia({ colorScheme })
+            await page.screenshot({ path: join(out, `plans-read-${state}-${width}-${colorScheme}.png`) })
+          }
+        }
+      }
+      const empty = plans.getByText('Plans connect in the desktop app for now')
+      const early = await empty.count()
+      await picture('waiting')
+      release()
+      const retry = plans.getByRole('button', { name: 'Try again' })
+      await retry.waitFor()
+      await picture('failed')
+      is('no empty state during loading', early, 0)
+      await page.unroute('**/v1/plan-logins')
+      await retry.click()
+      await empty.waitFor()
+    }),
     () => each('settings: a server without plan logins says where plans connect for now', async (_site, _context, page) => {
       await opened(page, 'acme')
       await page.goto('/app/acme/settings/subscriptions')

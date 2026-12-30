@@ -312,6 +312,8 @@ export function Composer({ draft, session, placeholder, brief, busy, blocked, wh
       }
     }
     if (e.key !== 'Enter' || e.shiftKey) return
+    // A key that is still down from the message before it asks for nothing more, and never stops the agent.
+    if (empty && e.repeat) return void e.preventDefault()
     if (empty && onEmptyEnter?.(e.metaKey || e.ctrlKey)) return void e.preventDefault()
     // Mod+Enter in an empty field is a shortcut of the session (features/session/register.ts).
     if (empty && (e.metaKey || e.ctrlKey)) return

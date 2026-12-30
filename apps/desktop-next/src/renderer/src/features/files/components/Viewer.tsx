@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Suspense, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { AppWindow, ArrowLeft, Code, Copy, Eye, FolderSearch, RotateCw, Save, SquarePen, Trash2 } from 'lucide-react'
 import { meant, warn, type Warned } from '@/lib/again'
@@ -8,18 +8,20 @@ import { addToDraft, writeDraft } from '@/models/drafts'
 import { failed, notify } from '@/models/notices'
 import { useFollowed } from '@/models/pdf'
 import { keepFilePlace, placeOf } from '@/models/places'
-import { closeFile, type Draft, openFile, PDF_LIMIT, setDraft, setFilesView, useFile, useFilesView, VIDEO, saveDraft } from '@/models/workbench/files'
+import { closeFile, type Draft, openFile, isNotebookPath, TEXT_LIMIT, PDF_LIMIT, setDraft, setFilesView, useFile, useFilesView, VIDEO, saveDraft } from '@/models/workbench/files'
 import { useServerOf } from '@/models/sessions'
 import { isProjectPlace } from '@/models/workbench/place'
 import { codeOf, sayError } from '@/models/workbench/server'
 import { useGit } from '@/models/workbench/changes'
+import { Notebook } from '@/features/notebook'
 import { PdfReader } from '@/features/pdf'
 import { Button, EmptyState, IconButton, Skeleton } from '@/ui'
+import { FileOpener } from '@/ui/Markdown'
 import { CodeView } from './CodeView'
 import { Editor } from './Editor'
 import { merge } from '../merge'
 import type { Outside } from '../outside'
-import { HtmlPreview, ImagePreview, imageType, MarkdownPreview, VideoPreview } from './Previews'
+import { HtmlPreview, ImagePreview, imageType, linked, MarkdownPreview, VideoPreview } from './Previews'
 
 const size = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`)
 
@@ -39,9 +41,15 @@ const Warning = ({ words, children }: { words: string; children?: ReactNode }) =
   </div>
 )
 
+// In a narrow pane the tree disappears. Keep focus here while the file and notebook code load.
+function holdNotebookFocus(view: HTMLDivElement | null) {
+  const active = document.activeElement
+  if (active === document.body || active?.closest('[role=tree]')) view?.focus({ preventScroll: true })
+}
+
 /** One file: its preview or its text, with saving. */
 export function Viewer({ session, path, onBack, outside }: ViewerProps) {
-  const file = useFile(session, path)
+  const file = useFile(session, path, 'open')
   const { drafts, preview, line, discard } = useFilesView(session)
   const draft = drafts[path]
   const data = file.data
@@ -62,11 +70,30 @@ export function Viewer({ session, path, onBack, outside }: ViewerProps) {
   const [armed, setArmed] = useState<Warned>()
   const rereading = armed !== undefined && armed.what === draft?.text
 
-  const kind = VIDEO.test(path) ? 'video' : imageType(path) && !path.endsWith('.svg') ? 'image' : /\.pdf$/i.test(path) ? 'pdf' : /\.(md|markdown)$/i.test(path) ? 'markdown' : /\.html?$/i.test(path) ? 'html' : /\.svg$/i.test(path) ? 'svg' : 'text'
-  const rendered = kind === 'image' || kind === 'video' || kind === 'pdf' || (kind !== 'text' && preview && !line)
+  const [source, setSource] = useState(false)
+  const image = useCallback((href: string) => {
+    const to = linked(path, href)
+    const type = to && imageType(to)
+    return to && type ? { path: to, type } : undefined
+  }, [path])
+  const kind = isNotebookPath(path) ? 'notebook' : VIDEO.test(path) ? 'video' : imageType(path) && !path.endsWith('.svg') ? 'image' : /\.pdf$/i.test(path) ? 'pdf' : /\.(md|markdown)$/i.test(path) ? 'markdown' : /\.html?$/i.test(path) ? 'html' : /\.svg$/i.test(path) ? 'svg' : 'text'
+  const rendered = kind === 'notebook' ? !source && !line : kind === 'image' || kind === 'video' || kind === 'pdf' || (kind !== 'text' && preview && !line)
+  const toggle = () => {
+    if (kind === 'notebook') {
+      setSource(rendered)
+      if (line) setFilesView(session, () => ({ line: undefined }))
+    } else setFilesView(session, () => ({ preview: !rendered, line: undefined }))
+  }
+  const large = kind === 'notebook' && !!data && data.size > TEXT_LIMIT
+  const prefix = useMemo(() => {
+    if (!data || !large || rendered) return
+    const bytes = data.bytes.subarray(0, TEXT_LIMIT)
+    const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes, { stream: true })
+    return { ...data, bytes, text, cut: true }
+  }, [data, large, rendered])
   // Only a session can write to its folder.
   const early = isProjectPlace(session)
-  const editable = !!data && data.text !== undefined && !data.cut && !early
+  const editable = !!data && data.text !== undefined && !data.cut && !large && !early
   // The words are held, but the file cannot take them now.
   const lost = !draft ? undefined : file.error ? 'The file is no longer on disk.' : data && !editable ? 'The file on disk can no longer be edited here.' : undefined
   // The file changed on disk under the person's words. Changes to other lines come in by themselves.
@@ -113,6 +140,7 @@ export function Viewer({ session, path, onBack, outside }: ViewerProps) {
     void file.refetch()
   }
 
+  const notebook = kind === 'notebook' && rendered
   const body = () => {
     if (lost) return <Editor place={session} path={path} value={draft!.text} onChange={change} onSave={() => void save()} />
     if (file.isPending)
@@ -152,10 +180,22 @@ export function Viewer({ session, path, onBack, outside }: ViewerProps) {
     }
     if (data.text === undefined) return <EmptyState className="h-full" title="No preview for this file" description="This isn't a text file. Open it on the computer that has it." />
     const text = draft?.text ?? data.text
+    if (notebook) {
+      return (
+        <Suspense fallback={<Skeleton className="m-4 h-64" />}>
+          <FileOpener value={(file) => {
+            const to = linked(path, file.path)
+            if (to) openFile(session, to, { line: file.line })
+          }}>
+            <Notebook session={session} path={path} text={text} cut={data.cut} showSource={toggle} image={image} />
+          </FileOpener>
+        </Suspense>
+      )
+    }
     if (rendered && kind === 'markdown') return <MarkdownPreview path={path} text={text} onOpen={(to) => openFile(session, to)} />
     if (rendered && kind === 'html') return <HtmlPreview path={path} text={text} />
     if (rendered && kind === 'svg') return <ImagePreview path={path} bytes={new TextEncoder().encode(text)} />
-    return <CodeView key={path} file={data} tools={(buttons) => bar && createPortal(buttons, bar)} place={session} path={path} value={text} line={line} readOnly={!editable} onChange={change} onSave={() => void save()} top={placeOf(session).files?.[path]} onScroll={(top) => keepFilePlace(session, path, top)} />
+    return <CodeView key={path} file={prefix ?? data} tools={(buttons) => bar && createPortal(buttons, bar)} place={session} path={path} value={prefix?.text ?? text} line={line} readOnly={!editable} onChange={change} onSave={() => void save()} top={placeOf(session).files?.[path]} onScroll={(top) => keepFilePlace(session, path, top)} />
   }
 
   return (
@@ -174,8 +214,8 @@ export function Viewer({ session, path, onBack, outside }: ViewerProps) {
             Save
           </Button>
         )}
-        {(kind === 'markdown' || kind === 'html' || kind === 'svg') && (
-          <IconButton size="sm" icon={rendered ? Code : Eye} label={rendered ? 'Show source' : 'Show preview'} onClick={() => setFilesView(session, () => ({ preview: !rendered, line: undefined }))} />
+        {(kind === 'notebook' || kind === 'markdown' || kind === 'html' || kind === 'svg') && (
+          <IconButton size="sm" icon={rendered ? Code : Eye} label={rendered ? 'Show source' : 'Show preview'} onClick={toggle} />
         )}
         <IconButton size="sm" icon={Copy} label="Copy file path" onClick={() => void copy(path, 'Path copied.')} />
         <IconButton size="sm" icon={rereading ? Trash2 : RotateCw} label={rereading ? 'Discard changes and reload' : 'Reload'} className={rereading ? 'bg-destructive/14 text-destructive' : undefined} onClick={readAgain} />
@@ -225,8 +265,8 @@ export function Viewer({ session, path, onBack, outside }: ViewerProps) {
           </Button>
         </div>
       )}
-      {data?.cut && kind !== 'image' && kind !== 'pdf' && kind !== 'video' && <p className="shrink-0 border-b border-border px-3 py-1 text-xs text-muted-foreground">Only the first 1 MB is shown, and you can&apos;t edit it here.</p>}
-      <div className="min-h-0 flex-1">{body()}</div>
+      {(kind === 'notebook' ? large && !rendered : data?.cut) && kind !== 'image' && kind !== 'pdf' && kind !== 'video' && <p className="shrink-0 border-b border-border px-3 py-1 text-xs text-muted-foreground">Only the first 1 MB is shown, and you can&apos;t edit it here.</p>}
+      <div className="min-h-0 flex-1" ref={notebook ? holdNotebookFocus : undefined} tabIndex={notebook ? -1 : undefined}>{body()}</div>
     </div>
   )
 }

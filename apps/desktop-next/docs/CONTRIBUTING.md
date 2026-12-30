@@ -239,12 +239,15 @@ Lint refuses a duration, a curve, an animation, a shadow, a corner or a colour o
 | A question, or details at the side | `Dialog`, `Sheet`. `close()` may unmount them: they still leave softly |
 | A search with rows to pick from | `SearchRow`, `PickerList`, `PickerRow`. You say which row is `active` |
 | One of a few | `Segmented`, `Tabs`, or `Highlight` in a list of your own |
-| A fold | `Collapse` under its button, and `Chevron`. In the transcript: `room="at-once"` |
+| A fold | `Collapse` under its button, and `Chevron`. In the transcript: `room="at-once"`. `fades` for one that closes by itself |
+| A box that grows by a row | `Grows`; `of` says when |
+| What was used, as small marks over each other | `MarkStack` |
+| How one step of the work goes | `RunMark`: a ring, and the check that takes its place |
 | Rows that come, go or change place, up to 80 | `AnimatedList`. `of` says what its children hold, `still` is for typing |
 | A row of the sidebar | `ListRow`: icons in one column, words in the next. Without an icon: `indent={ROW_TEXT}`. A session under its project: `quiet` |
 | A list that is cut at its edges | `scroll-edges` beside `scroll-y`, in the sidebar: while there is more, a line at the top and a fade at the foot |
 | The logo of a service | `ServiceMark` in a tile, `ServiceGlyph` in a line. Where the first load must stay small: `ServiceIcon`, or `serviceIcon(id)` as an icon, from `@/features/service-icon` |
-| A number or a word that changes | `Swap`; `line` for a whole line of text. When it changes faster than people read: `useCalm` before it |
+| A number or a word that changes | `Swap`; `line` for a whole line of text, `soft` for a few words that say how something goes on. When it changes faster than people read: `useCalm` before it |
 | Content that is not here yet | `Loaded` with a `Skeleton` |
 | How a session is | `StatusMark` |
 | Any other thing that is pressed | `transition-state`, and `press` for a button |
@@ -256,7 +259,7 @@ Motion has names for what it is for: `--press`, `--hover`, `--pop`, `--move`, `-
 - **Turns round**: a motion that is undone halfway goes back from where it is. CSS transitions do that; keyframes do not.
 - **Whole, or not yet**: what opens shows with all that is in it. While its code loads the box stays out of sight (`Comes`, built in), and a list that waits for a server keeps the size it opened with (`SearchMenu`). A `part` written in a box is fetched while the app is idle, by itself. No `<Suspense>` without a fallback in a box: it would open empty.
 - **Nothing with words or icons in it is scaled**, on a press or as it opens: it is drawn again at each size, and flickers. A press is a fill.
-- **Costs little**: `translate` and `opacity`. A height that moves next to the transcript lays it out on each frame.
+- **Costs little**: `translate` and `opacity`. A height that moves next to the transcript lays it out on each frame. In the transcript only a card of steps does it (`Grows`, and its fold), for its rows come one at a time and it stands at the end.
 - **Less motion** is one block in `tokens.css` (`still`): nothing travels, things fade. You do nothing for it.
 - **Corners**: `rounded-xs` 4 for marks, `-sm` 6 for small buttons, `-control` 8 for rows, buttons and fields, `-md` 12 for menus, cards and code, `-lg` 16 for dialogs, `-shell` 18 and `-tool` 10 for the message box and its buttons.
 - `npm run film [name]` takes the frames in between, to `out/film`. A jump shows there, and not in a picture of the end.
