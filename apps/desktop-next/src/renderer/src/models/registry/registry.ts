@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { defaultInterface } from '../surface'
 
 // Features add themselves to the app from their own folder (features/<name>/register.ts). There is no shared list to
 // edit. A second item with the same id is a mistake that fails in development and in tests. While hot reload runs a
@@ -54,9 +55,9 @@ export function arrange<T extends Entry>(sorted: readonly T[], name: ArrangedReg
 let arrangement: Arrangement | null = null
 const resets = new Set<() => void>()
 
-/** Changes what the arranged registries show, at once and without a reload. `null`: the default interface. */
+/** Changes what the arranged registries show, at once and without a reload. `null`: the default interface, which a window opened with it keeps. */
 export function setArrangement(next: Arrangement | null) {
-  arrangement = next
+  arrangement = defaultInterface ? null : next
   for (const reset of resets) reset()
 }
 

@@ -254,6 +254,12 @@
   --color-note-iris: #a9b8ff;
   --color-note-orchid: #dca7ec;
   --color-note-ink: #111113;
+  /* Meadow, coloured (features/backgrounds): dots of these lie on the page, or on a see-through window's wash, as the
+     ink's do. In light the clouds are a slate blue: white dots would not show on white. */
+  --color-meadow-sky: light-dark(#2f74cc, #7cb8ff);
+  --color-meadow-cloud: light-dark(#6b7f99, #e3eaf3);
+  --color-meadow-hills: light-dark(#3a7a74, #6fae9c);
+  --color-meadow-grass: light-dark(#3d8c3f, #72bf5e);
 
   /* Shadows */
   --shadow-sm: 0 1px 2px light-dark(rgb(0 0 0 / 0.06), transparent); /* lift: light buttons and cards */

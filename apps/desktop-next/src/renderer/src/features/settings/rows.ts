@@ -1,4 +1,4 @@
-import { AudioLines, Bell, Blocks, BookMarked, Bot, Building2, CalendarClock, ChartColumn, CircleUser, Cloud, Hexagon, Info, Keyboard, Laptop, LayoutDashboard, Lock, type LucideIcon, NotebookPen, Palette, Plug, ScrollText, ShieldCheck, Smartphone, Sparkles, SquareStack, SwatchBook, Users, Wrench, Video } from 'lucide-react'
+import { AppWindow, AudioLines, Bell, Blocks, BookMarked, Bot, Building2, CalendarClock, ChartColumn, CircleUser, Cloud, Hexagon, Info, Keyboard, Laptop, LayoutDashboard, Lock, type LucideIcon, NotebookPen, Palette, Plug, ScrollText, ShieldCheck, Smartphone, Sparkles, SquareStack, SwatchBook, Users, Wrench, Video } from 'lucide-react'
 import { ProjectIcon } from '@/ui/ProjectIcon'
 import type { Access } from '@/models/access'
 
@@ -82,6 +82,7 @@ export const ROWS: readonly NavRow[] = [
   { id: 'skill-library', label: 'Skills', alone: 'Skill library', icon: Sparkles, scope: 'org', group: SHARED },
   { id: 'bots', label: 'Bots', icon: Hexagon, scope: 'org', group: SHARED },
   { id: 'repositories', label: 'Repositories', icon: BookMarked, scope: 'org', group: SHARED },
+  { id: 'apps', label: 'Apps', icon: AppWindow, scope: 'org', group: SHARED },
   { id: 'design', label: 'Design systems', icon: SwatchBook, scope: 'org', group: SHARED },
 
   { id: 'audit', label: 'Audit log', icon: ScrollText, scope: 'org', group: '' },

@@ -24,6 +24,22 @@ const over = (seeThrough: number): Shots[string] => ({
   },
 })
 
+/** Coloured Meadow on the window at a Transparency: 0 Opaque, 40 Frost, 70 Glass. */
+const meadow = (seeThrough: number): Shots[string] => ({
+  settings: { seeThrough },
+  search: '&wallpaper',
+  run: async (page) => {
+    await page.evaluate(() => {
+      localStorage.setItem('nexus.background', JSON.stringify({ pick: 'meadow', strength: 'normal', motion: false, coloured: true }))
+      sessionStorage.setItem('keeps', '1')
+    })
+    await page.reload()
+    await page.locator('html[data-ready]').waitFor()
+    await page.locator('html[data-art=meadow] canvas:not(.opacity-0)').waitFor()
+    await page.waitForTimeout(1000)
+  },
+})
+
 export default {
   start: { search: '&wallpaper' },
   empty: { world: 'empty', search: '&wallpaper' },
@@ -44,6 +60,9 @@ export default {
     },
   },
   opaque: { settings: { seeThrough: 0 }, search: '&wallpaper' },
+  'meadow-opaque': meadow(0),
+  'meadow-frost': meadow(40),
+  'meadow-glass': meadow(70),
   frost: session,
   glass: { ...session, settings: { seeThrough: 70 } },
   menu: {

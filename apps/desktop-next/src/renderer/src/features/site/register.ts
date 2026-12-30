@@ -9,8 +9,8 @@ import { owned } from '@shared/siteAddress'
 
 const MORE = { label: 'More on Nexus', icon: Globe }
 site?.links?.forEach(({ id, label, path }, order) => {
-  // One that this app draws has its own way in here.
-  if (id === 'assistant' || owned(path.slice(orgPath(site!.org).length), site!.owns)) return
+  // One that this app draws has its own way in here. Apps are in Settings.
+  if (id === 'assistant' || id === 'apps' || owned(path.slice(orgPath(site!.org).length), site!.owns)) return
   // In a tab of its own: this one keeps the place.
   const run = () => void call('app.openExternal', { url: `${location.origin}${path}` })
   defineCommand({ id: `site.${id}`, label, icon: Globe, group: MORE.label, order, run })

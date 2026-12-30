@@ -2235,6 +2235,8 @@ impl Api {
         let Some(start) = start else {
             // Ready already (a wake, a restart): the repository is there, so its `.agents/resume` runs.
             self.resume_cloud();
+            let (setup, path) = (self.setup.clone(), self.machine.tool_path());
+            nexus_task::spawn_blocking(move || setup.resume_history(&path));
             return;
         };
         let api = self.clone();
