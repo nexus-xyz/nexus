@@ -87,6 +87,23 @@ it.each([
   expect(splitProse(source, new Map())).toEqual([{ kind: 'markdown', text: source }])
 })
 
+it('leaves a formula in its line inside an HTML link', () => {
+  const [part] = splitProse('See <a href="https://example.com">$$a$$</a> now.', new Map())
+  expect(part).toMatchObject({ text: 'See [$$a$$](<https://example.com/>) now.' })
+})
+
+it.each([
+  ['one line', '> '.repeat(8000) + '$$a$$ '.repeat(4000)],
+  ['a shorter one', '> '.repeat(1000) + '$$a$$ '.repeat(1000)],
+  ['environments', '> '.repeat(8000) + '\\begin{x}\\end{x} '.repeat(2000)],
+  ['many lines', ('> '.repeat(100) + '$$a$$\n').repeat(300)],
+])('does not copy a long quote mark for every formula: %s', (_name, source) => {
+  const start = performance.now()
+  const [part] = splitProse(source, new Map())
+  expect(performance.now() - start).toBeLessThan(1000)
+  expect((part as { text: string }).text.length).toBeLessThan(3 * 65536)
+})
+
 it('does not start a list with the words after a formula', () => {
   const { words } = read('$$a$$ - b\n\n$$c$$ 2. d')
   expect(words).toContain('- b')

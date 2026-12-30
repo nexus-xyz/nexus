@@ -13,19 +13,23 @@ type Part =
 
 // Only change complete pairs. In particular, an environment already inside display math stays there.
 // `text` starts at `at` in `source`. `kept` says that a formula must stay in its line.
-function formulas(source: string, at: number, text: string, kept: Kept) {
+function formulas(source: string, at: number, text: string, kept: Kept, room: Room) {
   if (!text.includes('$') && !text.includes('\\begin{')) return text
   // Code or a picture can stand before `text` on its first line.
   const head = source.slice(source.lastIndexOf('\n', at - 1) + 1, at)
   let out = ''
   for (const [i, piece] of text.split(/(\r?\n[ \t]*\r?\n)/).entries()) {
-    out += paragraph(piece, i ? '' : head, at, kept)
+    out += paragraph(piece, i ? '' : head, at, kept, room)
     at += piece.length
   }
   return out
 }
 
 type Kept = (from: number, to: number) => boolean
+
+// What displays may still add to a cell. Each one repeats the quote and list marks of its line, and a hostile line has
+// thousands of marks before thousands of formulas.
+type Room = { left: number }
 
 // The parser reads these as one block or one span, which a display would cut in two.
 const WHOLE = /^(?:Table|ATXHeading\d|SetextHeading\d|Emphasis|StrongEmphasis|Strikethrough|Link)$/
@@ -45,7 +49,7 @@ function display(body: string, cont: string) {
 // The chat reads `$x$` as a formula and adds dollars. Inside a formula's words that breaks it. TeX ignores the spaces.
 const inner = (tex: string) => tex.replace(/(?<![\\$])\$(?![\s$])((?:\\.|[^\\$\n])+?)(?<!\s)\$(?!\$)/g, '$$ $1 $$')
 
-function paragraph(text: string, head: string, at: number, kept: Kept) {
+function paragraph(text: string, head: string, at: number, kept: Kept, room: Room) {
   let out = ''
   let from = 0
   let open: { at: number; end: string } | undefined
@@ -71,7 +75,10 @@ function paragraph(text: string, head: string, at: number, kept: Kept) {
         const prefix = CONTAINER.exec(before)![0]
         const cont = prefix.replace(/[-*+\d.)]/g, ' ')
         LINE_END.lastIndex = end
-        if (!split || before !== prefix || !/^\$\$[ \t]*\r?\n/.test(span) || !/\n[ \t>]*\$\$$/.test(span) || !LINE_END.test(text)) {
+        // `display` adds four copies of the marks, two pairs of dollars and four line ends.
+        const added = 4 * cont.length + 8
+        if (added <= room.left && (!split || before !== prefix || !/^\$\$[ \t]*\r?\n/.test(span) || !/\n[ \t>]*\$\$$/.test(span) || !LINE_END.test(text))) {
+          room.left -= added
           let body = bare ? span : span.slice(mark.length, -mark.length)
           if (split) {
             body = body.replace(/\n[ \t>]*$/, '')
@@ -176,6 +183,7 @@ export function splitProse(source: string, attachments: ReadonlyMap<string, Pict
   let words = ''
   let tableEnd = 0
   let link: { at: number; href: string } | undefined
+  const room: Room = { left: PROSE_LIMIT }
   // The starts of the whole blocks and spans, in order, with the furthest end up to each.
   const starts: number[] = []
   const ends: number[] = []
@@ -187,7 +195,8 @@ export function splitProse(source: string, attachments: ReadonlyMap<string, Pict
       if (starts[middle]! <= first) low = middle + 1
       else high = middle
     }
-    return low > 0 && ends[low - 1]! >= last
+    // An HTML link is open: a display would cut it, as it would a Markdown one.
+    return link !== undefined || (low > 0 && ends[low - 1]! >= last)
   }
   function keep(first: number, last: number) {
     starts.push(first)
@@ -236,7 +245,7 @@ export function splitProse(source: string, attachments: ReadonlyMap<string, Pict
       // A standalone image can start an HTML block that includes its caption.
       inline(images[0]!, false)
       const rest = html.slice(images[0]!.length)
-      words += formulas(rest, 0, rest, () => false)
+      words += formulas(rest, 0, rest, () => false, room)
     } else if (hasText || visible) {
       flush()
       parts.push({ kind: 'html', html })
@@ -256,7 +265,7 @@ export function splitProse(source: string, attachments: ReadonlyMap<string, Pict
       }
       const media = name === 'Paragraph' && /^<(?:svg|video)\b/i.test(source.slice(node.from, to))
       if (!media && !['CodeBlock', 'FencedCode', 'InlineCode', 'HTMLBlock', 'HTMLTag', 'Image', 'Comment', 'CommentBlock', 'ProcessingInstruction', 'ProcessingInstructionBlock'].includes(name)) return
-      words += formulas(source, from, source.slice(from, node.from), kept)
+      words += formulas(source, from, source.slice(from, node.from), kept, room)
       from = to
       const raw = source.slice(node.from, to)
       if (name === 'Image') {
@@ -269,7 +278,7 @@ export function splitProse(source: string, attachments: ReadonlyMap<string, Pict
       return false
     },
   })
-  words += formulas(source, from, source.slice(from), kept)
+  words += formulas(source, from, source.slice(from), kept, room)
   flush()
   return parts
 }
