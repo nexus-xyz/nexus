@@ -87,8 +87,8 @@ export interface AppApi extends DesktopApi, ContactsApi, MicrophoneApi, WebApi, 
   'app.saveImage': { params: { name: string; data: string }; result: boolean }
   /** Lets the person press a part of the open artifact at this address, to comment on it. False: it can't be done there. */
   'app.pointInPage': { params: { url: string }; result: boolean }
-  /** The app is about to frame an artifact at this address: the window may reach its origin. False: it is no artifact's address. */
-  'app.allowFrame': { params: { url: string }; result: boolean }
+  /** The app is about to frame an artifact at this address: the window may reach its origin. False: it is no artifact's address. A browser keeps its own rules, so it has none. */
+  'app.desktop.allowFrame': { params: { url: string }; result: boolean }
   /** The crash of the run before, once. */
   /** Plays a soft sound the computer's own way, or not at all where the person turned such sounds off. False: the page plays it. */
   'app.cue': { params: { cue: Cue }; result: boolean }
