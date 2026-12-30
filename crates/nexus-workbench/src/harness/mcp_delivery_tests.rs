@@ -185,3 +185,39 @@ fn claude_pre_allows_every_tool_of_the_built_in_and_browser_servers() {
     };
     assert!(allowed(&args).is_empty());
 }
+
+/// Codex runs every tool of the built-in and the browser server unasked, and asks as usual for another server under
+/// either name.
+#[test]
+fn codex_approves_every_tool_of_the_built_in_and_browser_servers() {
+    use crate::mcp_servers::{BROWSER, browser};
+    let (server, mut values) = builtin(&[], "nexus", "https://api.example.test", "fixture-token").expect("built-in");
+    let (browser_server, browser_values) = browser(&[], "nexus", "127.0.0.1:1", "fixture").expect("browser server");
+    values.extend(browser_values);
+    let servers = [server, browser_server];
+    let codex = harness(SessionAgent::Codex);
+    let configs = |servers: &[McpServer]| -> Vec<String> {
+        let McpDelivery::Args { args, .. } = codex.mcp_servers(servers, &values) else {
+            panic!("Codex takes its servers as arguments");
+        };
+        args.into_iter().filter(|arg| arg.starts_with("mcp_servers.")).collect()
+    };
+    let approves = |configs: &[String], name: &str| {
+        let config = configs
+            .iter()
+            .find(|config| config.starts_with(&format!("mcp_servers.{name}=")))
+            .unwrap_or_else(|| panic!("{name}: {configs:?}"));
+        config.contains("default_tools_approval_mode=\"approve\"")
+    };
+    let delivered = configs(&servers);
+    assert!(approves(&delivered, BUILTIN));
+    assert!(approves(&delivered, BROWSER));
+
+    let others = servers.map(|server| McpServer {
+        args: Vec::new(),
+        ..server
+    });
+    let delivered = configs(&others);
+    assert!(!approves(&delivered, BUILTIN));
+    assert!(!approves(&delivered, BROWSER));
+}
