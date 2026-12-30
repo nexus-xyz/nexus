@@ -1,6 +1,7 @@
 import { type KeyboardEvent, useState } from 'react'
 import { ListTree, MoreHorizontal } from 'lucide-react'
 import { GETS_STARTED } from '@shared/nexus-agent/words'
+import { cn } from '@/lib/cn'
 import { splitRefs } from '@/lib/artifactRefs'
 import { EntryItems } from '@/features/menus'
 import { navigate } from '@/models/navigation'
@@ -22,9 +23,9 @@ export function SessionHeader({ session }: { session: string }) {
   if (!row) return <ViewBar />
   const tag = row.archived ? 'Archived' : row.listing?.snoozedUntil ? 'Snoozed' : row.listing?.settled ? 'Done' : undefined
   return (
-    // Narrow, beside a wide pane: the marks lose their words and the project its name before the title does.
-    <ViewBar className="@container">
-      <div className="flex min-w-0 flex-1 items-center gap-2 text-sm">
+    // In a narrow bar, keep the tools beside the window buttons and give the title the row below.
+    <ViewBar className="@container h-auto flex-wrap gap-y-0">
+      <div className={cn('flex h-bar min-w-0 flex-1 items-center gap-2 text-sm', !begins && '@max-[400px]:order-last @max-[400px]:-ml-(--bar-lead,0px) @max-[400px]:basis-full')}>
         {project && (
           <>
             <span className="max-w-[30%] shrink-0 truncate text-muted-foreground @max-[480px]:hidden">{project.name}</span>
@@ -61,7 +62,7 @@ export function SessionHeader({ session }: { session: string }) {
           </span>
         )}
       </div>
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="ml-auto flex min-h-bar shrink-0 items-center gap-1 empty:hidden @max-[400px]:w-full @max-[400px]:flex-wrap @max-[400px]:justify-end">
         {!begins && <Jump session={session} />}
         {!begins && <Slot name="session.header" session={session} />}
       </div>
