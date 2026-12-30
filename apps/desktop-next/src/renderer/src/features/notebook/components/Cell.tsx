@@ -3,6 +3,7 @@ import { useFile } from '@/models/workbench/files'
 import { Markdown } from '@/ui/Markdown'
 import type { Cell as Entry } from '../notebook'
 import { splitProse } from '../prose'
+import { notShown } from '../output/notShown'
 import { Fallback } from '../output/Fallback'
 import { Code } from './Code'
 import { Outputs } from './Outputs'
@@ -14,9 +15,13 @@ interface Props {
   image(href: string): { path: string; type: string } | undefined
 }
 
-function Picture({ src, alt }: { src: string; alt: string }) {
+function MissingImage({ path }: { path?: string }) {
+  return <p className="text-sm break-words text-muted-foreground">{notShown('image', path)}</p>
+}
+
+function Picture({ src, alt, path }: { src: string; alt: string; path?: string }) {
   const [failed, setFailed] = useState<string>()
-  if (failed === src) return <p className="text-sm text-muted-foreground">{alt || "Couldn't show this image."}</p>
+  if (failed === src) return <MissingImage path={path} />
   return <img className="max-h-[70vh] max-w-full bg-paper object-contain" alt={alt} src={src} onError={() => setFailed(src)} />
 }
 
@@ -25,7 +30,7 @@ function LocalImage({ session, path, type, alt }: { session: string; path: strin
   const src = useMemo(() => data && !data.cut ? URL.createObjectURL(new Blob([data.bytes as BlobPart], { type })) : undefined, [data, type])
   useEffect(() => () => { if (src) URL.revokeObjectURL(src) }, [src])
   if (isPending) return null
-  return src ? <Picture src={src} alt={alt} /> : <p className="text-sm text-muted-foreground">{alt || path}</p>
+  return src ? <Picture src={src} alt={alt} path={path} /> : <MissingImage path={path} />
 }
 
 const plain = 'selectable overflow-x-auto font-mono text-sm whitespace-pre-wrap break-words'
@@ -39,9 +44,10 @@ export const Cell = memo(function Cell({ cell, session, language, image }: Props
         {splitProse(cell.source, cell.attachments).map((part, i) => {
           if (part.kind === 'markdown') return part.plain ? <pre key={i} className={plain}>{part.text}</pre> : <Markdown key={i} text={part.text} />
           if (part.kind === 'html') return <Fallback key={i} html={part.html} scripts={false} />
-          if ('src' in part) return <Picture key={i} src={part.src} alt={part.alt} />
+          if (part.kind === 'missing') return <MissingImage key={i} path={part.name} />
+          if ('src' in part) return <Picture key={i} src={part.src} alt={part.alt} path={part.name} />
           const file = image(part.path)
-          return file ? <LocalImage key={i} session={session} {...file} alt={part.alt} /> : <span key={i}>{part.alt}</span>
+          return file ? <LocalImage key={i} session={session} {...file} alt={part.alt} /> : <MissingImage key={i} path={part.path} />
         })}
       </div>
     )
