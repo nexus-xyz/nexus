@@ -598,7 +598,7 @@ async fn read(
 }
 
 fn connected(tokens: impl Tokens, transport: impl Transport, runtime: &tokio::runtime::Handle) -> Client {
-    let config = Config::new("desktop", env!("CARGO_PKG_VERSION"), tokens);
+    let config = Config::new("desktop", crate::channel::VERSION, tokens);
     let (client, driver) = Client::new(config, transport, TokioRuntime::default());
     runtime.spawn_boxed(driver.run());
     client

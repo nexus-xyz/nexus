@@ -81,7 +81,7 @@ impl Machines {
             opened: Arc::default(),
             keep: Arc::default(),
         };
-        let mut config = Config::new("desktop", env!("CARGO_PKG_VERSION"), stream.clone());
+        let mut config = Config::new("desktop", crate::channel::VERSION, stream.clone());
         config.timings.answer = ANSWER_WAIT;
         let (client, driver) = Client::new(config, stream, TokioRuntime::default());
         self.runtime.spawn_boxed(driver.run());
