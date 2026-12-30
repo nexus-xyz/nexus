@@ -7,7 +7,8 @@ import { unnumbered } from './output/equations'
 type Part =
   | { kind: 'markdown'; text: string; plain?: boolean }
   | { kind: 'html'; html: string }
-  | { kind: 'picture'; alt: string; src: string }
+  | { kind: 'missing'; name: string }
+  | { kind: 'picture'; alt: string; src: string; name?: string }
   | { kind: 'picture'; alt: string; path: string }
 
 // Only change complete pairs. In particular, an environment already inside display math stays there.
@@ -51,16 +52,19 @@ function paragraph(text: string) {
 function image(src: string, alt: string, attachments: ReadonlyMap<string, Picture>): Part | undefined {
   if (/^data:image\/(?:png|jpeg|gif|webp|svg\+xml)(?:;[^,]*)?,/i.test(src)) return { kind: 'picture', src, alt }
   if (src.startsWith('attachment:')) {
-    const name = src.slice('attachment:'.length)
+    let name = src.slice('attachment:'.length)
     let item = attachments.get(name)
-    try {
-      item ??= attachments.get(decodeURIComponent(name))
-    } catch {
-      return
+    if (!item) {
+      try {
+        name = decodeURIComponent(name)
+      } catch {
+        // A literal percent sign is valid in a name.
+      }
+      item = attachments.get(name)
     }
-    if (!item) return
+    if (!item) return { kind: 'missing', name }
     const data = item.type === 'image/svg+xml' ? ',' + encodeURIComponent(item.data.toWellFormed()) : ';base64,' + item.data
-    return { kind: 'picture', alt, src: 'data:' + item.type + data }
+    return { kind: 'picture', alt, name, src: 'data:' + item.type + data }
   }
   // Only relative image files. Never pass a notebook's URL or an absolute path to the file reader.
   if (/^[a-z][\w+.-]*:/i.test(src)) return

@@ -1,4 +1,4 @@
-import { notShown } from './notShown'
+import { notShown, sourceName } from './notShown'
 
 // Keep parsing on the reader's thread small. Padding an entire column to match one huge cell
 // would multiply the size of the input by the number of rows.
@@ -52,7 +52,7 @@ export function readHtml(html: string) {
       if (!notice && element && ['img', 'iframe', 'object', 'video', 'audio'].includes(tag)) {
         const kind = tag === 'img' ? 'image' : tag === 'video' || tag === 'audio' ? tag : 'embedded page'
         const src = element.getAttribute(tag === 'object' ? 'data' : 'src') || element.getElementsByTagName('source')[0]?.getAttribute('src')
-        notice = notShown(kind, src ?? '')
+        notice = notShown(kind, sourceName(src ?? ''))
       }
       descend = false
     } else if (node.nodeType === 3) text += node.nodeValue

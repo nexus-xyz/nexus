@@ -75,7 +75,9 @@ function PersonOnly({ session }: { session: string }) {
   const signs = useSigningInAgain()
   return (
     <Line>
-      <span className="text-pretty">This session runs on a personal plan, so only its owner can continue it. If it&apos;s yours, sign in to Nexus again.</span>
+      <span className="min-w-0 basis-80 text-pretty">
+        This session runs on a personal plan, so only its owner can continue it. {signs ? 'Continue in your browser. If nothing opened, cancel and try again.' : "If it's yours, sign in to Nexus again."}
+      </span>
       {running && (
         <Button size="sm" onClick={() => void stop(session)}>
           Stop
@@ -94,7 +96,7 @@ function PersonOnly({ session }: { session: string }) {
 }
 
 const Line = ({ children }: { children: ReactNode }) => (
-  <div role="status" className="animate-arrive flex min-h-12 items-center justify-center gap-3 rounded-lg bg-well px-4 py-2.5 text-center text-sm text-muted-foreground">
+  <div role="status" className="animate-arrive flex min-h-12 flex-wrap items-center justify-center gap-3 rounded-lg bg-well px-4 py-2.5 text-center text-sm text-muted-foreground">
     {children}
   </div>
 )
