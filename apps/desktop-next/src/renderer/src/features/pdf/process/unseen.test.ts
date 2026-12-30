@@ -11,7 +11,13 @@ function screen() {
     requestAnimationFrame: (call: FrameRequestCallback) => (calls.set(++last, call), last),
     cancelAnimationFrame: (id: number) => void calls.delete(id),
   }
-  return { on, draw: () => { for (const [id, call] of [...calls]) calls.delete(id), call(1) } }
+  const draw = () => {
+    for (const [id, call] of [...calls]) {
+      calls.delete(id)
+      call(1)
+    }
+  }
+  return { on, draw }
 }
 
 it('goes on without a picture that does not come, and once only', () => {
