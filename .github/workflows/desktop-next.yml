@@ -29,9 +29,6 @@ jobs:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: read
     outputs:
       passed: ${{ steps.proof.outputs.passed }}
     steps:
@@ -42,7 +39,6 @@ jobs:
       - id: proof
         working-directory: .github/scripts
         env:
-          CI_QUEUE_TOKEN: ${{ github.token }}
           # Include every check in works, not only the three jobs a release needs.
           CI_QUEUE_PROOF: |-
             desktop-next / types and lint
@@ -58,10 +54,17 @@ jobs:
             desktop-next / opens in time
         run: |
           python3 - <<'PY'
+          import json
           import os
-          from queue_proof import github_api, parse_proof, queue_ran
+          import urllib.request
+          from queue_proof import parse_proof, queue_ran
 
-          api = github_api(os.environ['CI_QUEUE_TOKEN'], os.environ['GITHUB_API_URL'])
+          # desktop.yml grants only contents: read, even for jobs that run only on push.
+          # Read the public runs without a token. A rate limit runs the checks like any other API error.
+          def api(path):
+              with urllib.request.urlopen(f"{os.environ['GITHUB_API_URL']}/{path}", timeout=10) as response:
+                  return json.load(response)
+
           answer = queue_ran(api, os.environ['GITHUB_REPOSITORY'], '.github/workflows/desktop.yml',
                              os.environ['GITHUB_SHA'], parse_proof(os.environ['CI_QUEUE_PROOF']))
           print(answer.why)
