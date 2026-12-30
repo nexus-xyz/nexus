@@ -264,6 +264,8 @@ export interface ScheduleCard {
   webhook: boolean;
   overlap: ScheduleOverlap;
   timeoutMinutes: number | null;
+  /** A local bot's trigger: its cron line and IANA zone, which say when it runs (`when` is unused then). */
+  cron?: { line: string; timezone: string };
 }
 
 /** A webhook's address and token, shown once when it is turned on or its token replaced. */

@@ -11,6 +11,8 @@ mod check_usage;
 mod model_alias;
 #[path = "orchestra/read_session_result.rs"]
 mod read_session_result;
+#[path = "orchestra/schedule_cron.rs"]
+mod schedule_cron;
 #[path = "orchestra/schedule_enable.rs"]
 mod schedule_enable;
 #[path = "orchestra/session_choice.rs"]
