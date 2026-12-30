@@ -119,6 +119,8 @@ function Footnote({ children, href, id, back }: { children: ReactNode; href: str
       id={id}
       data-streamdown="link"
       title={back ? 'Back to the text' : 'Go to the footnote'}
+      // The arrow alone says nothing to a screen reader.
+      aria-label={back ? 'Back to the text' : undefined}
       className={`${chip} text-info`}
       onClick={(e) => {
         const end = e.currentTarget.closest('.prose')?.querySelector<HTMLElement>('#' + CSS.escape(href.slice(1)))
