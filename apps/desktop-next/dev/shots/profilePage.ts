@@ -13,7 +13,17 @@ const profile = {
     await page.getByLabel('Link 1', { exact: true }).fill('https://example.com')
     await page.getByRole('button', { name: 'Save', exact: true }).click()
     await page.getByText('Saved', { exact: true }).waitFor()
+    if (!(await page.getByRole('region', { name: 'Title and links' }).getByText('Saved', { exact: true }).isVisible())) throw new Error('Saved outside Title and links')
     if (data.links.length !== 1) throw new Error('Link missing')
+  },
+}
+const invalid = {
+  path: '/settings?section=profile',
+  run: async (page: Page) => {
+    await page.getByLabel('Link 1', { exact: true }).fill('http://example.com')
+    await page.getByRole('button', { name: 'Save', exact: true }).click()
+    await page.getByText(/Not saved. Enter links/).waitFor()
+    if (!(await page.getByRole('region', { name: 'Title and links' }).getByText(/Not saved. Enter links/).isVisible())) throw new Error('Error outside Title and links')
   },
 }
 /** An MCP server goes into the catalog, and then its next version. The form is shown filled in. */
@@ -40,4 +50,4 @@ const publish = {
 }
 /** The list on the page. */
 const published = { ...publish, run: async (page: Page) => { await publish.run(page); await page.getByRole('button', { name: 'Publish version 2' }).click(); await page.getByRole('button', { name: 'Done' }).click(); await page.getByRole('button', { name: 'Share Weather MCP' }).click() } }
-export default { wide: profile, phone: { ...profile, size: [390, 844] }, publish, 'publish-phone': { ...publish, size: [390, 844] }, published } satisfies Shots
+export default { invalid, wide: profile, phone: { ...profile, size: [390, 844] }, publish, 'publish-phone': { ...publish, size: [390, 844] }, published } satisfies Shots
