@@ -44,7 +44,7 @@ export function Filmstrip({ film, view, select }: Row) {
   const label = (clip: (typeof scenes)[number]['clip'], width: number) =>
     width > 36 && <span data-scene onDoubleClick={() => select(clip)} className="mx-1 mb-1 truncate rounded-xs bg-background px-1.5 py-0.5 text-xs font-medium">{clip.name}</span>
   return (
-    <div ref={box} data-rows={many || undefined} onScroll={(e) => setTop(e.currentTarget.scrollTop)} className={cn('relative rounded-sm', many ? 'scroll-y max-h-20 overscroll-contain [scrollbar-width:none]' : 'h-16 overflow-hidden bg-muted')} role="group" aria-label="Scenes">
+    <div ref={box} data-rows={many || undefined} onScroll={(e) => setTop(e.currentTarget.scrollTop)} className={cn('relative rounded-sm', many ? 'scroll-y max-h-20 overscroll-y-contain [scrollbar-width:none]' : 'h-16 overflow-hidden bg-muted')} role="group" aria-label="Scenes">
       {many ? (
         <div className="relative" style={{ height: count * ROW }}>
           {scenes.map(({ clip, left, width, offset }) => (
