@@ -1774,15 +1774,21 @@ mod tests {
         env.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone())
     }
 
-    /// Claude's `--mcp-config=` argument as JSON. The only other argument pre-allows the built-in server's reads.
+    /// Claude's `--mcp-config=` argument as JSON. The only other argument pre-allows the tools of Nexus's own servers
+    /// (`nexus_workbench::nexus_tools`).
     fn claude_config(args: &[String]) -> Value {
         let [config, rest @ ..] = args else {
             panic!("no arguments")
         };
+        let nexus_tool = |tool: &str| {
+            ["mcp__nexus__", "mcp__nexus_app__", "mcp__nexus_browser__"]
+                .iter()
+                .any(|server| tool.starts_with(server))
+        };
         assert!(
             rest.iter().all(|arg| arg
                 .strip_prefix("--allowedTools=")
-                .is_some_and(|list| list.split(',').all(|tool| tool.starts_with("mcp__nexus__")))),
+                .is_some_and(|list| list.split(',').all(nexus_tool))),
             "{args:?}"
         );
         serde_json::from_str(config.strip_prefix("--mcp-config=").expect("flag")).expect("json")
