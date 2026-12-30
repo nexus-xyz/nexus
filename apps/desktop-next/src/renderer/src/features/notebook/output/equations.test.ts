@@ -6,7 +6,7 @@ import { unnumbered } from './equations'
 const draw = (tex: string) => katex.renderToString(unnumbered(tex), { displayMode: true, throwOnError: true, strict: 'ignore' })
 
 /** The words of the drawn formula, without the source that KaTeX keeps beside it. */
-const drawn = (tex: string) => draw(tex).replace(/<math[\s\S]*<\/math>/, '').replace(/<[^>]*>/g, '')
+const drawn = (tex: string) => draw(tex).replace(/<math[\s\S]*<\/math>/, '').split(/<[^>]*>/).join('')
 
 it.each(['eqnarray', 'eqnarray*'])('draws every column and row of an %s', (name) => {
   const html = drawn(`\\begin{${name}} \nx' &=& &p &+& q \\\\\ny' &=& - &r &+& s \\nonumber \\\\\n\\end{${name}}`)

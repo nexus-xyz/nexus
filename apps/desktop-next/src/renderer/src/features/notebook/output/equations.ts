@@ -18,6 +18,6 @@ function eqnarrays(tex: string) {
 export function unnumbered(tex: string) {
   return eqnarrays(tex).replace(/\\\\|\\label\{[^{}]*\}|\\(?:begin|end)\{(?:align|alignat|gather|equation)\}/g, (mark) => {
     if (mark.startsWith('\\label')) return ''
-    return mark.replace('}', '*}')
+    return mark.slice(0, -1) + '*}'
   })
 }
