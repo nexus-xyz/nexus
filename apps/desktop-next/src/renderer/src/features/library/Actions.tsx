@@ -65,6 +65,10 @@ function useActions(row: LibraryRow, open?: Open) {
         open?.close()
       },
     })
+  const copyText = () =>
+    void call('library.markdown', { id: row.id })
+      .then((text) => navigator.clipboard.writeText(text))
+      .then(() => notify('Copied the Markdown.', { tone: 'success' }), failed("Couldn't copy the Markdown."))
   const download = () =>
     void call('library.markdown', { id: row.id })
       .then((text) => call('app.saveText', { name: fileName(row.title, 'md'), text }))
@@ -80,6 +84,7 @@ function useActions(row: LibraryRow, open?: Open) {
       {row.own && <Item onSelect={() => setShows('share')}>Share…</Item>}
       {row.own && <Item onSelect={() => setShows('export')}>Export…</Item>}
       {row.own && <Item onSelect={() => setShows('versions')}>Version history…</Item>}
+      {!row.page && !row.revoked && <Item onSelect={copyText}>Copy as Markdown</Item>}
       {!row.page && !row.revoked && <Item onSelect={download}>Download Markdown…</Item>}
       {(manages || row.own) && <Line />}
       {manages && row.guests && <Item onSelect={() => openOverlay('share-outside', { id: row.id, title: row.title })}>Manage access…</Item>}

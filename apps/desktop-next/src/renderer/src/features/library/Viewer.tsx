@@ -16,12 +16,13 @@ import { Waiting } from './PageFrame'
 import { PageView } from './PageView'
 import { canRemix, Remix } from './Remix'
 import { ShareDialog } from './Share'
-import { SharedSession } from './SharedSession'
+import { Continue, SharedSession } from './SharedSession'
 import { usePointing } from './usePointing'
 
 const Back = ({ back }: { back(): void }) => (
-  <Button size="sm" variant="ghost" icon={ChevronLeft} onClick={back}>
-    Artifacts
+  <Button size="sm" variant="ghost" icon={ChevronLeft} aria-label="Artifacts" onClick={back}>
+    {/* On a phone the title needs the room. */}
+    <span className="max-sm:hidden">Artifacts</span>
   </Button>
 )
 
@@ -72,6 +73,7 @@ export function Viewer({ row, version: asked, editing, onVersion, onEditing, bac
             </Button>
           )}
           {canRemix(row) && <Remix share={row.id} />}
+          {!row.page && !row.revoked && <Continue id={row.id} outside={row.outside} />}
           {may && !editing && <EditButton onEdit={() => onEditing(true)} />}
           {row.own && (
             <Button size="sm" className="max-sm:hidden" onClick={() => setShare(true)}>
