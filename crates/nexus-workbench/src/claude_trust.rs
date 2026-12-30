@@ -72,7 +72,7 @@ use serde_json::Value;
 use crate::event::{Project, SessionAgent, StoredEvent, WbEvent};
 use crate::{Result, Workbench};
 
-mod own_clones;
+pub(crate) mod own_clones;
 mod text_files;
 
 use text_files::TextFiles;

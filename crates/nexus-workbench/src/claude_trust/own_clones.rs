@@ -17,52 +17,50 @@ use crate::{Result, Workbench};
 /// The end of a clone waits this long for Gateway at most. Without an answer the question stays.
 const WAIT: Duration = Duration::from_secs(4);
 
-impl Workbench {
-    /// Trusts the project when each of `clones`, which Nexus just made for it, is one of the organization's
-    /// repositories. Answers whether it did. An answer that the project has stays, and so does a "Don't trust" that the
-    /// person gave another copy of the same repository.
-    pub(crate) async fn trust_own_clones(&self, project: &str, clones: Vec<PathBuf>) -> Result<bool> {
-        let Some(gateway) = self.inner.host.bots_gateway() else {
+/// Trusts the project when each of `clones`, which Nexus just made for it, is one of the organization's
+/// repositories. Answers whether it did. An answer that the project has stays, and so does a "Don't trust" that the
+/// person gave another copy of the same repository.
+pub(crate) async fn trust(workbench: &Workbench, project: &str, clones: Vec<PathBuf>) -> Result<bool> {
+    let Some(gateway) = workbench.inner.host.bots_gateway() else {
+        return Ok(false);
+    };
+    let read = tokio::time::timeout(WAIT, gateway.get(nexus_client::projects::LINKED_REPOS)).await;
+    let Ok(Ok(linked)) = read else {
+        return Ok(false);
+    };
+    let owned = owned(&linked);
+    let (workbench, project) = (workbench.clone(), project.to_owned());
+    crate::api::blocking(move || {
+        let path = workbench.inner.host.tool_path();
+        let names: Option<BTreeSet<String>> = clones.iter().map(|clone| cloned_from(clone, &path)).collect();
+        let Some(names) = names.filter(|names| !names.is_empty() && names.is_subset(&owned)) else {
             return Ok(false);
         };
-        let read = tokio::time::timeout(WAIT, gateway.get(nexus_client::projects::LINKED_REPOS)).await;
-        let Ok(Ok(linked)) = read else {
+        if distrusts_a_copy(&workbench, &names)? {
             return Ok(false);
-        };
-        let owned = owned(&linked);
-        let (workbench, project) = (self.clone(), project.to_owned());
-        crate::api::blocking(move || {
-            let path = workbench.inner.host.tool_path();
-            let names: Option<BTreeSet<String>> = clones.iter().map(|clone| cloned_from(clone, &path)).collect();
-            let Some(names) = names.filter(|names| !names.is_empty() && names.is_subset(&owned)) else {
-                return Ok(false);
-            };
-            if workbench.distrusts_a_copy(&names)? {
-                return Ok(false);
-            }
-            workbench.trust_own_project(&project)
-        })
-        .await
-    }
-
-    /// Whether the person answered "Don't trust" for another project of one of these repositories.
-    fn distrusts_a_copy(&self, names: &BTreeSet<String>) -> Result<bool> {
-        let store = self.store();
-        for project in store.projects()? {
-            if store.claude_trust(&project.id)? != Some(false) {
-                continue;
-            }
-            let remotes = crate::git::remotes(Path::new(&project.path));
-            if remotes
-                .iter()
-                .filter_map(|url| github_name(url))
-                .any(|name| names.contains(&name))
-            {
-                return Ok(true);
-            }
         }
-        Ok(false)
+        workbench.trust_own_project(&project)
+    })
+    .await
+}
+
+/// Whether the person answered "Don't trust" for another project of one of these repositories.
+fn distrusts_a_copy(workbench: &Workbench, names: &BTreeSet<String>) -> Result<bool> {
+    let store = workbench.store();
+    for project in store.projects()? {
+        if store.claude_trust(&project.id)? != Some(false) {
+            continue;
+        }
+        let remotes = crate::git::remotes(Path::new(&project.path));
+        if remotes
+            .iter()
+            .filter_map(|url| github_name(url))
+            .any(|name| names.contains(&name))
+        {
+            return Ok(true);
+        }
     }
+    Ok(false)
 }
 
 /// The repository that git cloned to `clone`, by the address it took after the person's own settings.

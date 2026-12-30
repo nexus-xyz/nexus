@@ -98,10 +98,7 @@ impl Computer {
     async fn after_clone(&self, name: &str, url: &str) -> Option<bool> {
         let folder = self.clone(name, url);
         let project = self.project(&folder);
-        self.workbench
-            .trust_own_clones(&project, vec![folder])
-            .await
-            .expect("no error");
+        trust(&self.workbench, &project, vec![folder]).await.expect("no error");
         self.answer(&project)
     }
 }
@@ -135,10 +132,7 @@ async fn the_address_that_git_took_counts() {
     let more = "[url \"https://example.org/\"]\n\tinsteadOf = https://github.com/\n";
     std::fs::write(&config, text + more).expect("written");
     let project = computer.project(&folder);
-    assert_eq!(
-        computer.workbench.trust_own_clones(&project, vec![folder]).await,
-        Ok(false)
-    );
+    assert_eq!(trust(&computer.workbench, &project, vec![folder]).await, Ok(false));
     assert_eq!(computer.answer(&project), None);
 }
 
@@ -150,7 +144,7 @@ async fn a_project_of_several_repositories_needs_each_of_them() {
     for (folder, repositories, expected) in [("a", ours, Some(true)), ("b", mixed, None)] {
         let clones = repositories.map(|(at, name)| computer.clone(at, &format!("git@github.com:{name}.git")));
         let project = computer.project(&computer.root.path().join(folder));
-        let trusted = computer.workbench.trust_own_clones(&project, clones.to_vec()).await;
+        let trusted = trust(&computer.workbench, &project, clones.to_vec()).await;
         assert_eq!(trusted, Ok(expected.is_some()));
         assert_eq!(computer.answer(&project), expected, "{folder}");
     }
@@ -162,10 +156,7 @@ async fn dont_trust_stays_and_counts_for_a_new_copy() {
     let first = computer.clone("first", "https://github.com/acme/app");
     let project = computer.project(&first);
     computer.workbench.set_claude_trust(&project, false).expect("no");
-    assert_eq!(
-        computer.workbench.trust_own_clones(&project, vec![first]).await,
-        Ok(false)
-    );
+    assert_eq!(trust(&computer.workbench, &project, vec![first]).await, Ok(false));
     assert_eq!(computer.answer(&project), Some(false));
     assert_eq!(computer.after_clone("again", "git@github.com:acme/app.git").await, None);
     assert_eq!(

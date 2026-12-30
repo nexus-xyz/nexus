@@ -2192,7 +2192,7 @@ impl Api {
         let (dest, new) = cloned?;
         let (wb, folder) = (self.wb.clone(), dest.clone());
         let project = blocking(move || wb.add_project(&folder)).await?;
-        if new && let Err(error) = self.wb.trust_own_clones(&project.id, vec![dest]).await {
+        if new && let Err(error) = crate::claude_trust::own_clones::trust(&self.wb, &project.id, vec![dest]).await {
             eprintln!("nexus-workbench: could not say whether the new clone is the organization's: {error}");
         }
         Ok(project)

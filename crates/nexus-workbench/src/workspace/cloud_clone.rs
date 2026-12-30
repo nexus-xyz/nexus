@@ -366,7 +366,7 @@ impl Api {
         })
         .await?;
         if let Some(clones) = new
-            && let Err(error) = self.workbench().trust_own_clones(&project, clones).await
+            && let Err(error) = crate::claude_trust::own_clones::trust(self.workbench(), &project, clones).await
         {
             eprintln!("nexus-workbench: could not say whether the new clones are the organization's: {error}");
         }
