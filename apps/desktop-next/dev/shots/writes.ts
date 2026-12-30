@@ -483,6 +483,7 @@ export default {
     await click(page, 'Remove the seat of Kim Park')
     await see(page, /2 of 4 in use/)
     await click(page, 'Receipt')
+    await click(page, 'More options')
     await page.getByLabel('Promo or partner code').fill('SPRING20')
     await click(page, 'Redeem')
     await page.getByRole('textbox', { name: 'Promo or partner code' }).and(page.locator('[value=""]')).waitFor()

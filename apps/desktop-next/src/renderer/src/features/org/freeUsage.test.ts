@@ -27,10 +27,10 @@ describe('the free period', () => {
   })
   it('says the whole price before the person says yes', () => {
     const [keep, move, free] = choicesOf(trial(), plans)
-    expect(keep).toMatchObject({ action: 'Keep Teams Plus', price: '$5.00 × 10 seats = $50.00 a month · $2.00 of AI and 40 cloud hours per seat' })
+    expect(keep).toMatchObject({ action: 'Keep Teams Plus', totalUsd: 50, per: 'a month · $5.00 × 10 seats', aiUsd: 2, hours: 40 })
     expect(keep!.confirm).toContain('$50.00 a month. It starts on')
     expect(keep!.confirm).toContain('nothing is charged before')
-    expect(move).toMatchObject({ key: 'teams_pro', action: 'Move to Teams Pro', price: 'Billed per seat each month, 10 seats' })
+    expect(move).toMatchObject({ key: 'teams_pro', action: 'Move to Teams Pro', totalUsd: undefined, per: 'Billed per seat each month, 10 seats' })
     expect(free!.confirm).toBeUndefined()
     expect(chosenWords(trial({ choice: 'teams_plus' }), plans)).toMatch(/: Teams Plus, \$50\.00 a month$/)
   })

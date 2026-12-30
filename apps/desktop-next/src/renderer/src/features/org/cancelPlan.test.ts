@@ -2,7 +2,7 @@ import { expect, test } from 'vitest'
 import type { Billing, LivePlan } from '@shared/rest/billing'
 import { canCancel } from './cancelPlan'
 
-const live: LivePlan = { plan: 'teams_pro_v4', interval: 'month', seats: 3, ends: '', pending: null }
+const live: LivePlan = { plan: 'teams_pro_v4', interval: 'month', seats: 3, ends: '', renews: '', pending: null }
 const billing = (more: Partial<Billing>) => ({ cancels: 'company', live, ...more }) as Billing
 
 test('Cancel plan shows only for a plan that Nexus can cancel and that still renews', () => {

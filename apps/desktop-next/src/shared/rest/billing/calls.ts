@@ -3,18 +3,22 @@ import { MAX_LIMIT_USD } from '../billingRules'
 import { bool, list, num, obj, seg, str } from '../read'
 import type { Allowance, CardOnFile, LivePlan, PlanChange, Trial } from '../billing'
 
+/** A subscription in these states is paid again at the end of its period. */
+const RENEWS = ['active', 'trialing', 'past_due']
 const HOLDS = ['active', 'trialing', 'past_due', 'unpaid', 'incomplete', 'paused']
 function livePlan(value: unknown): LivePlan | null {
   const p = obj(value)
   if (!HOLDS.includes(str(p.status))) return null
   const pending = p.pendingChange ? obj(p.pendingChange) : null
+  const ends = str(p.cancelAt) || (p.cancelAtPeriodEnd === true ? str(p.currentPeriodEnd) : '')
   const off = obj(p.discount)
   const [percentOff, amountOff] = [num(off.percentOff) ?? 0, str(off.amountOff)]
   return {
     plan: str(p.plan),
     interval: p.interval === 'year' ? 'year' : 'month',
     seats: num(p.seats) ?? 0,
-    ends: str(p.cancelAt) || (p.cancelAtPeriodEnd === true ? str(p.currentPeriodEnd) : ''),
+    ends,
+    renews: !ends && RENEWS.includes(str(p.status)) ? str(p.currentPeriodEnd) : '',
     pending: pending && str(pending.plan) ? { plan: str(pending.plan), at: str(pending.at), interval: str(pending.interval), seats: num(pending.seats) ?? 0 } : null,
     ...((percentOff > 0 || Number(amountOff) > 0) && { discount: { percentOff, amountOff, currency: str(off.currency), endsAt: str(off.endsAt) } }),
   }
