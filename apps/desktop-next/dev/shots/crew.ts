@@ -114,11 +114,23 @@ export default {
       await page.getByRole('region', { name: 'Limits per route' }).getByRole('button', { name: 'Open the conversation' }).waitFor()
     },
   },
+  // The parts of the pane fold, and a folded one keeps its count and its button.
+  'agents-folded': {
+    ...lead,
+    run: async (page) => {
+      await page.getByRole('button', { name: /agents? running/ }).click()
+      const head = page.getByRole('region', { name: 'Agents' }).getByRole('button', { name: /^Agents/ })
+      await head.click()
+      assert.equal(await head.getAttribute('aria-expanded'), 'false')
+      await page.getByRole('tree', { name: 'Agents' }).waitFor({ state: 'detached' })
+      await page.getByRole('region', { name: 'Side chats' }).getByRole('button', { name: 'New side chat' }).waitFor()
+    },
+  },
   map: {
     ...lead,
     run: async (page) => {
       await page.getByRole('button', { name: /agents? running/ }).click()
-      await page.getByRole('button', { name: 'Show as a map' }).click()
+      await page.getByRole('radio', { name: 'Map' }).click()
       const map = page.getByRole('group', { name: 'Map of the agents' })
       await map.getByRole('button', { name: /Your session/ }).focus()
       await page.keyboard.press('ArrowDown')

@@ -280,6 +280,7 @@ it('reuses cached words and maps a selection after an emoji to the next letter',
     className = ''
     textContent = ''
     parent?: NodeStub
+    classList = { contains: (name: string) => this.className.split(' ').includes(name) }
     append(child: NodeStub) { this.children.push(child); child.parent = this }
     setAttribute() {}
     closest(selector: string): NodeStub | undefined {
@@ -299,7 +300,10 @@ it('reuses cached words and maps a selection after an emoji to the next letter',
   await book['scanning']
   const span = div.children[0]!.children[0]!
   expect(span.textContent).toBe('A😀B')
-  expect(book['markOf']({ parentElement: span } as unknown as Node, 3)).toEqual({ page: 0, glyph: 2 })
+  const word = { parentElement: span, parentNode: span, nodeType: 3 }
+  Object.assign(span, { firstChild: word })
+  vi.stubGlobal('Node', { TEXT_NODE: 3 })
+  expect(book['markOf'](word as unknown as Node, 3)).toEqual({ page: 0, glyph: 2 })
   expect(fake.render).not.toHaveBeenCalled()
   expect(fake.call).not.toHaveBeenCalled()
 })

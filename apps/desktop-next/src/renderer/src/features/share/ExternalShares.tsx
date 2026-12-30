@@ -149,6 +149,9 @@ function Title({ share, team }: { share: OutsideShare; team: string }) {
         {title}
       </button>
       <span className="text-xs text-muted-foreground">{[by, team, dayOf(at), code && 'Source references'].filter(Boolean).join(' · ')}</span>
+      <span className="text-xs text-muted-foreground @xl:hidden">
+        {opensTo(share)}{share.expiresAt && ` · Expires ${dayOf(share.expiresAt)}`}
+      </span>
       {(reports > 0 || requests > 0 || !active) && (
         <span className="mt-0.5 flex flex-wrap gap-1.5">
           {!active && <Badge>Turned off</Badge>}

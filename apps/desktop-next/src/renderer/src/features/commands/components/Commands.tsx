@@ -58,9 +58,11 @@ function List({ session }: { session: string }) {
 
   const removeDeclined = async () => {
     setAsking(false)
-    const gone = declined.map(({ id }) => id)
-    const results = await Promise.allSettled(gone.map((id) => closeTerminal(session, id)))
-    if (results.some(({ status }) => status === 'rejected')) failed("Couldn't remove every command")(new Error('Some are still there.'))
+    const ids = declined.map(({ id }) => id)
+    const results = await Promise.allSettled(ids.map((id) => closeTerminal(session, id)))
+    const gone = ids.filter((_, at) => results[at]!.status === 'fulfilled')
+    if (gone.length !== ids.length) failed("Couldn't remove every command")(new Error('Some are still there.'))
+    if (!gone.length) return
     notify(`${gone.length} ${gone.length === 1 ? 'command' : 'commands'} removed`, {
       action: {
         label: 'Undo',

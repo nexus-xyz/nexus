@@ -14,7 +14,7 @@ export function ProjectPicker({ picked, onChange }: { picked: readonly string[];
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <button type="button" aria-label={`Projects: ${text}`} className="transition-state flex h-8 items-center gap-2 rounded-control bg-field px-2.5 text-left text-sm ring-1 ring-ring-control ring-inset hover:ring-ring-control-hover">
+        <button type="button" aria-label={`Projects: ${text}`} className="transition-state flex h-8 items-center gap-2 rounded-control bg-control px-2.5 text-left text-sm shadow-raised hover:bg-control-hover">
           <span className={cn('min-w-0 flex-1 truncate', !picked.length && 'text-faint')}>{text}</span>
           <Icon icon={ChevronsUpDown} size={14} className="text-icon" />
         </button>

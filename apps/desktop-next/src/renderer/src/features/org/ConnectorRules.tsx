@@ -3,10 +3,12 @@ import { useState } from 'react'
 import { ConnectorActions } from '@/features/connector-actions'
 import { CardTitle, confirm, Loaded, Note, Row, SaveButton, Section } from '@/features/settings'
 import { useAccess } from '@/models/access'
+import { notify } from '@/models/notices'
 import { call } from '@/services/platform'
 import { Button, Select, Sheet, Switch } from '@/ui'
 import { ServiceGlyph } from '@/ui/ServiceMark'
 import type { Availability, ChatPolicy, Connection, Connector } from '@shared/rest/connections'
+import { RULE_MOVED } from '@shared/rest/connectorRules'
 import type { Team } from '@shared/rest/teams'
 import { opensToAll, orderedTeams, teamSummary } from './connectorTeams'
 import { canConnect, groupOf, GROUPS, inOrder, LEVELS, levelsFor } from './connectorWords'
@@ -91,7 +93,7 @@ export function ConnectorRulesPage() {
                 ))}
               </section>
               <Changes policy={data.chat} />
-              {shown && <Rule key={`${shown.rule.name}:${shown.rule.teams.join()}`} {...shown} allTeams={allTeams} policy={data.chat} close={() => (setOpen(undefined), backToTile(shown.rule.name))} />}
+              {shown && <Rule key={`${shown.rule.name}:${shown.rule.teams.join()}`} {...shown} read={accounts} allTeams={allTeams} policy={data.chat} close={() => (setOpen(undefined), backToTile(shown.rule.name))} />}
             </>
           )
         }}
@@ -132,7 +134,15 @@ function useChange(rule: Availability, name: string, list: Team[], known?: Conne
       title: `Change access to ${name}?`,
       body: `Now: ${short(rule.availability, rule.teams, list)}. After: ${short(availability, teams, list)}. ${opensToAll(rule.teams, availability, teams) ? `This opens it to every team in ${access.orgName}. ` : ''}${consequence({ ...rule, availability, teams, byDefault: false }, access.orgName, known)}`,
       action: 'Change',
-      run: () => call('connections.setRule', { base: rule, availability, teams }),
+      run: async () => {
+        try {
+          await call('connections.setRule', { base: rule, availability, teams })
+        } catch (error) {
+          if (!(error instanceof Error) || error.message !== RULE_MOVED) throw error
+          // Close this question and let Confirm refresh the drawer with the new rule.
+          notify(RULE_MOVED, { tone: 'error' })
+        }
+      },
     })
 }
 
@@ -179,7 +189,7 @@ function Line({ open, list, ...facts }: Facts & { open(): void; list: Team[] }) 
 }
 
 /** One connector's rules, beside the list, which stays where it was. */
-function Rule({ close, allTeams, ...facts }: Facts & { close(): void; allTeams: UseQueryResult<Team[]> }) {
+function Rule({ close, allTeams, read, ...facts }: Facts & { close(): void; allTeams: UseQueryResult<Team[]>; read: UseQueryResult<Connection[]> }) {
   const { rule, known, connector, accounts, mine, policy } = facts
   const access = useAccess()
   const [picked, setPicked] = useState(() => orderedTeams(rule.teams))
@@ -221,12 +231,20 @@ function Rule({ close, allTeams, ...facts }: Facts & { close(): void; allTeams: 
           </Row>
         </Section>
       )}
-      {/* The rule says that each person connects their own, so the one who reads it can do that here. */}
-      {on && known && mine && personalFor(known, access.can('connections.manage_own')) && (mine.length > 0 || canConnect(known) || !known.connects.includes('org')) && (
-        <AccountsOf scope="user" title={mine.length > 1 ? 'Your accounts' : 'Your account'} whose="your" connector={known} accounts={mine} shares={accounts.length > 0} open foot={`Only you use it.${rule.availability === 'available' ? ' Everyone else connects their own in Settings, under You.' : ''}`} />
-      )}
-      {known && ((rule.offered && known.connects.includes('org')) || accounts.length > 0) && (
-        <AccountsOf scope="org" title={`${access.orgName}'s account`} whose={`${access.orgName}'s`} connector={known} accounts={accounts} open={rule.offered} foot={rule.offered && rule.availability === 'enabled_for_all' && known.connects.includes('user') ? 'Used by people without their own account.' : undefined} />
+      {known && (
+        <Loaded query={read} what="the accounts" rows={1}>
+          {() => (
+            <>
+              {/* The rule says that each person connects their own, so the one who reads it can do that here. */}
+              {on && mine && personalFor(known, access.can('connections.manage_own')) && (mine.length > 0 || canConnect(known) || !known.connects.includes('org')) && (
+                <AccountsOf scope="user" title={mine.length > 1 ? 'Your accounts' : 'Your account'} whose="your" connector={known} accounts={mine} shares={accounts.length > 0} open foot={`Only you use it.${rule.availability === 'available' ? ' Everyone else connects their own in Settings, under You.' : ''}`} />
+              )}
+              {((rule.offered && known.connects.includes('org')) || accounts.length > 0) && (
+                <AccountsOf scope="org" title={`${access.orgName}'s account`} whose={`${access.orgName}'s`} connector={known} accounts={accounts} open={rule.offered} foot={rule.offered && rule.availability === 'enabled_for_all' && known.connects.includes('user') ? 'Used by people without their own account.' : undefined} />
+              )}
+            </>
+          )}
+        </Loaded>
       )}
       {/* What was allowed can be taken away from one that is off, too. */}
       {policy && ((on && rule.offered && known) || count > 0) && (
@@ -242,7 +260,7 @@ function Rule({ close, allTeams, ...facts }: Facts & { close(): void; allTeams: 
       {rule.offered && known && !known.connects.length && <Note>This connector uses your organization&apos;s setup, so there is no account to add here.</Note>}
       {known && (
         <Section title="Actions">
-          <ConnectorActions connector={known.id} />
+          <ConnectorActions connector={known.id} off={!on} />
         </Section>
       )}
     </Sheet>

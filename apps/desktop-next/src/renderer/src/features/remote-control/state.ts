@@ -17,7 +17,7 @@ declare module '@/models/registry' {
   }
 }
 
-export const useRemote = scopedStore<{ view: RemoteView | null; held: ReadonlySet<string> }>(() => ({ view: null, held: new Set() }))
+export const useRemote = scopedStore<{ view: RemoteView | null; failed: boolean; held: ReadonlySet<string> }>(() => ({ view: null, failed: false, held: new Set() }))
 
 const LOOKED_AT_MS = 3_000
 const AWAY_MS = 60_000
@@ -25,9 +25,13 @@ const AWAY_MS = 60_000
 /** The person put this question off for this run of the app. */
 export const hold = (key: string) => useRemote.setState(({ held }) => ({ held: new Set([...held, key]) }))
 
+// A background read must not replace a newer retry or an answer to a device.
+let revision = 0
+
 /** The newest answer, and what it asks. */
 export function take(view: RemoteView | null) {
-  useRemote.setState({ view })
+  revision++
+  useRemote.setState({ view, failed: false })
   useRemoteOn.setState({ on: !!view?.control?.available && !!view.control.enabled })
   askNext()
 }
@@ -35,7 +39,8 @@ export function take(view: RemoteView | null) {
 /** One question at a time, and never over another dialog: the person may be in the middle of something there. */
 export function askNext() {
   if (useOverlay.getState().open) return
-  const { view, held } = useRemote.getState()
+  const { view, held, failed } = useRemote.getState()
+  if (failed) return
   const question = nextQuestion(view, held)
   if (question) openOverlay('remote-question', { question })
 }
@@ -49,9 +54,18 @@ export async function readRemote(): Promise<RemoteView | null> {
     return null
   }
   const same = samePerson()
-  const view = await call('remote.view').catch(() => null)
-  if (same()) take(view)
-  return view
+  const at = ++revision
+  try {
+    const view = await call('remote.view')
+    if (same() && at === revision) take(canAsk() ? view : null)
+    return view
+  } catch {
+    if (same() && at === revision) {
+      if (canAsk()) useRemote.setState({ failed: true })
+      else take(null)
+    }
+    return null
+  }
 }
 
 /** From the start of the app's main window. */

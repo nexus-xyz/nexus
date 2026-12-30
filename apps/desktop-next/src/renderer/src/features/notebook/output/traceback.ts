@@ -25,6 +25,5 @@ export function traceback(shown: string, errorName: string) {
     from = line.index + line[0].length
   }
   if (from < start) runs.push({ text: stack.slice(from), className: from && runs.length < 1024 ? muted : '' })
-  if (message) runs.push({ text: message, className: 'text-destructive font-bold' })
-  return runs
+  return { runs, message }
 }

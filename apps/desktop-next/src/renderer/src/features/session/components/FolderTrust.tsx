@@ -23,7 +23,7 @@ export function useFolderTrust(project: string, agent: string, told: (words: str
     setError(undefined)
     call('local.trustFolder', { project, trusted }).then(
       () => {
-        told(trusted ? `Trusted. ${name} will use this project's settings from your next message.` : "Project settings stay off. In the project's sidebar menu, choose Trust and memory.")
+        told(trusted ? `Trusted. ${name} will use this project's settings from your next message.` : "Project settings stay off. In the project's sidebar menu, choose Trust project.")
         void client.invalidateQueries({ queryKey: ['folder', project] })
       },
       (failed: Error) => setError(failed.message),

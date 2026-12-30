@@ -14,7 +14,7 @@ pub type Rows = &'static [(&'static str, &'static str)];
 pub const AUTH_COMMANDS: Rows = &[
     (
         "login --url <core>",
-        "Sign in as you, in your organization: approve a one-time code in Nexus UI (--no-browser to only print the link)",
+        "Sign in as you, in your organization, in your browser (--no-browser to print a link and a one-time code, for example over SSH)",
     ),
     (
         "login --with-token",

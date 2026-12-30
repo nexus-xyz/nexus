@@ -30,9 +30,10 @@ env:
   # A push skips when a green merge queue run of this workflow on the same commit passed these (`job` or
   # `job :: step`), and the push changes neither the Rust cache key's inputs nor this file (.github/scripts/queue_proof.py).
   # When the push's last commits touch no path, the run on an earlier commit of the push counts (push_ran).
-  # A push needs both parts of the same queue run. Only the workbench job runs the other checks.
+  # Require all three test parts from one queue run. The image job also runs lint.
   CI_QUEUE_PROOF: |-
-    crates (workbench) :: cargo clippy
+    crates (image) :: cargo clippy
+    crates (image) :: cargo nextest
     crates (workbench) :: cargo nextest
     crates (other) :: cargo nextest
   CARGO_TERM_COLOR: always
@@ -78,7 +79,7 @@ jobs:
         run: python3 .github/scripts/ci_changed.py "$BASE"
 
   # Keep the job id for the Rust cache. Main fills it in one job, including both lint and test dependencies.
-  # Host tests and workbench integration tests take just under half the test time. Put lint on that runner too.
+  # Give the two slowest test binaries their own jobs. Run lint with image tests and browser tests with workbench.
   crates:
     name: crates (${{ matrix.part }})
     needs: changes
@@ -87,7 +88,7 @@ jobs:
       fail-fast: false
       matrix: >-
         ${{ fromJSON(github.event_name != 'push' && needs.changes.outputs.draft != 'true'
-          && '{"part":["workbench","other"]}' || '{"part":["all"]}') }}
+          && '{"part":["workbench","image","other"]}' || '{"part":["all"]}') }}
     # Boat (RUNNER_OPEN_M, 4 vCPU and 8 GB; RUNNER_OPEN_L while that variable is unset) for a push to main or a merge
     # group (reviewed code, as on main), or a pull request whose author and whoever started the run are both in
     # NEXUS_DEV_LOGINS. Everything else, and NEXUS_DEV_LOGINS or both sizes unset: ubuntu-latest. This picks a machine;
@@ -103,7 +104,7 @@ jobs:
       # Whether the browser tests run: the change touches nexus-protocol-client or a crate its browser test builds.
       # A decision that fails runs them too.
       - id: browser
-        if: ${{ matrix.part != 'other' && needs.changes.outputs.draft != 'true' }}
+        if: ${{ (matrix.part == 'workbench' || matrix.part == 'all') && needs.changes.outputs.draft != 'true' }}
         continue-on-error: true
         timeout-minutes: 5
         env:
@@ -132,7 +133,7 @@ jobs:
           tool: cargo-nextest@0.9.146,cargo-deny@0.20.2
       - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
         # For the protocol client's browser tests.
-        if: ${{ matrix.part != 'other' && needs.changes.outputs.draft != 'true' && steps.browser.outputs.run != 'false' }}
+        if: ${{ (matrix.part == 'workbench' || matrix.part == 'all') && needs.changes.outputs.draft != 'true' && steps.browser.outputs.run != 'false' }}
         with:
           tool: wasm-bindgen-cli@0.2.130
       # Caches ~/.cargo and target/. Saves on main only, so pull requests from forks only read it.
@@ -140,12 +141,12 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: cargo fmt
-        if: matrix.part != 'other'
+        if: (matrix.part == 'image' || matrix.part == 'all')
         run: cargo fmt --all -- --check
       # CI builds every crate with rust-toolchain.toml's toolchain, so that is the rust-version a crate can claim.
       # WIRE_CRATES can claim WIRE_RUST instead. The wire build checks that toolchain.
       - name: rust-version equals rust-toolchain.toml
-        if: ${{ matrix.part != 'other' && needs.changes.outputs.draft != 'true' }}
+        if: ${{ (matrix.part == 'image' || matrix.part == 'all') && needs.changes.outputs.draft != 'true' }}
         run: |
           channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
           metadata="$(cargo metadata --locked --no-deps --format-version 1)"
@@ -165,7 +166,7 @@ jobs:
           fi
       # Check whether the pull request touches the wire crates, their dependencies, or build files.
       - id: wire
-        if: ${{ matrix.part != 'other' && needs.changes.outputs.draft != 'true' && github.event_name == 'pull_request' }}
+        if: ${{ (matrix.part == 'image' || matrix.part == 'all') && needs.changes.outputs.draft != 'true' && github.event_name == 'pull_request' }}
         continue-on-error: true
         timeout-minutes: 5
         env:
@@ -176,7 +177,7 @@ jobs:
           python3 .github/scripts/ci_changed.py HEAD^1
       # Only an explicit run=false from the wire decision skips this build.
       - name: Wire crates build with their own rust-version
-        if: ${{ matrix.part != 'other' && needs.changes.outputs.draft != 'true' && steps.wire.outputs.run != 'false' }}
+        if: ${{ (matrix.part == 'image' || matrix.part == 'all') && needs.changes.outputs.draft != 'true' && steps.wire.outputs.run != 'false' }}
         run: |
           mapfile -t wire < <(cargo metadata --locked --no-deps --format-version 1 \
             | jq -r --arg wire "$WIRE_RUST" '.packages[] | select(.rust_version == $wire) | .name')
@@ -186,7 +187,7 @@ jobs:
           fi
       # --all-features turns on each crate's test fakes. crates/clippy.toml bans Command::new where it matters.
       - name: cargo clippy
-        if: matrix.part != 'other'
+        if: (matrix.part == 'image' || matrix.part == 'all')
         run: |
           read -r -a crates <<< "$CRATES"
           cargo clippy --locked "${crates[@]}" --all-targets --all-features -- -D warnings
@@ -194,7 +195,7 @@ jobs:
       # A run without a base, or a base without the file, gets `{}`, which the test passes. A base that cannot be
       # fetched fails the job: a check that did not run must not look green.
       - name: protocol.json on the base
-        if: ${{ matrix.part != 'workbench' && needs.changes.outputs.draft != 'true' }}
+        if: ${{ (matrix.part == 'other' || matrix.part == 'all') && needs.changes.outputs.draft != 'true' }}
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: |
@@ -225,18 +226,22 @@ jobs:
           NEXTEST_TEST_THREADS: "8"
           PART: ${{ matrix.part }}
         run: |
-          # Keep Cargo's package and feature selection identical. Only nextest splits the tests.
-          workbench='(binary_id(=nexus-workbench::it) | package(=nexus-host))'
+          # Cargo selects the same workspace and features. Build just the named test target where possible.
+          # nexus-client also has a target called it. Nextest selects the exact binary and its complement.
+          workbench='binary_id(=nexus-workbench::it)'
+          image='binary_id(=nexus-cloud::image)'
+          targets=()
           case "$PART" in
-            workbench) filter="$workbench" ;;
-            other) filter="not $workbench" ;;
+            workbench) targets=(--test it); filter="$workbench" ;;
+            image) targets=(--test image); filter="$image" ;;
+            other) filter="not ($workbench | $image)" ;;
             all) filter='all()' ;;
             *) exit 1 ;;
           esac
           read -r -a crates <<< "$CRATES"
-          cargo nextest run --locked "${crates[@]}" --all-features -E "$filter"
+          cargo nextest run --locked "${crates[@]}" --all-features "${targets[@]}" -E "$filter"
       - name: Browser tests
-        if: ${{ matrix.part != 'other' && needs.changes.outputs.draft != 'true' && steps.browser.outputs.run != 'false' }}
+        if: ${{ (matrix.part == 'workbench' || matrix.part == 'all') && needs.changes.outputs.draft != 'true' && steps.browser.outputs.run != 'false' }}
         # The protocol client over the browser's WebSocket, against its fake server. Chrome for Testing and its
         # driver come at one pinned version.
         env:
@@ -259,7 +264,7 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           PATH="$HOME/.cargo/bin:$PATH" crates/nexus-protocol-client/scripts/browser-test.sh
       - name: cargo deny (licenses and sources)
-        if: ${{ matrix.part != 'other' && needs.changes.outputs.draft != 'true' }}
+        if: ${{ (matrix.part == 'image' || matrix.part == 'all') && needs.changes.outputs.draft != 'true' }}
         run: cargo deny --locked check licenses sources
 
   # The required check reports even when no path matched. Never accept a missing part or a stale draft decision.

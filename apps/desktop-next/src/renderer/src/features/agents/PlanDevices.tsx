@@ -6,8 +6,9 @@ import { type Refusal, refusalIn, sessionsCount, StopRefused, StopSessions } fro
 import { Row, Section, Status } from '@/features/settings'
 import { dayOf } from '@/lib/format'
 import { lookAtPlans, useKept } from '@/models/cloudPlans'
+import { navigate } from '@/models/navigation'
 import { notify } from '@/models/notices'
-import { markStopped } from '@/models/sessions'
+import { knownSession, markStopped } from '@/models/sessions'
 import { call } from '@/services/platform'
 import { queryClient } from '@/services/query'
 import { Button, Dialog } from '@/ui'
@@ -50,7 +51,16 @@ function Remove({ device, all, close }: { device: PlanDevice; all: readonly Plan
       const { stopped, failed } = await call('planDevices.remove', { id: device.id, stopSessions: stops })
       markStopped(stopped)
       close()
-      if (failed.length) notify(`Couldn't stop ${sessionsCount(failed.length)}`, { tone: 'error', stays: true, description: 'The device is removed. Open the sessions that still run and stop them.' })
+      if (failed.length) {
+        const names = failed.map((id) => all.find((one) => one.id === id)?.title || knownSession(id)?.row.title || 'Untitled session')
+        const one = failed.length === 1 ? failed[0] : undefined
+        notify(`Couldn't stop ${sessionsCount(failed.length)}`, {
+          tone: 'error',
+          stays: true,
+          description: one ? `The device is removed. Check “${names[0]}”.` : `The device is removed. Check these sessions: ${names.join(', ')}.`,
+          action: one ? { label: 'Open session', run: () => navigate('session', { session: one }) } : undefined,
+        })
+      }
       // It can be this one.
       lookAtPlans(true)
     } catch (error) {

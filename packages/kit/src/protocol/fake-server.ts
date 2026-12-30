@@ -445,9 +445,9 @@ interface Prompt {
   questions?: PromptQuestion[];
 }
 
-/** Whether a request waits for a person, so it is also an open prompt. An app does `browser` and `window` by itself. */
+/** Whether a request waits for a person, so it is also an open prompt. An app does `browser`, `video` and `window` by itself. */
 function opensPrompt({ feature }: JsonObject): boolean {
-  return feature !== "browser" && feature !== "window";
+  return feature !== "browser" && feature !== "video" && feature !== "window";
 }
 
 /** The agents that take a person's message in the middle of a turn. */

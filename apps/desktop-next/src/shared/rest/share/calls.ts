@@ -64,6 +64,7 @@ export default defineRest<'share'>({
       blocked: blockedBy(rules, str(obj(me).role)),
       expiry: { maxDays: num(rule.maxDays), required: rule.required === true },
       domains: strings(obj(rules['artifacts.external.domains']).allow),
+      deniedDomains: strings(obj(rules['artifacts.external.domains']).deny),
       outsideMayContinue: rules['artifacts.external.continue'] !== false,
       teams: choices(teams, 'teams', 'slug'),
       people: choices(people, 'members', 'email'),

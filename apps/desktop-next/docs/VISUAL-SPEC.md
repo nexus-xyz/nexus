@@ -95,7 +95,7 @@ The tray frame is px 10, py 6, gap 8, r 16, bg `raised`, with the lift shadow.
 - Footer: gap 8, pt 12, top border, place line 12 `muted`.
 - Buttons: h 32, px 14, hover .88, pressed .72, disabled .5.
 - Title pattern: "Claude Code wants to run a command".
-- Buttons: "Allow" with "↵" at 11 px and 70%, "Allow for this session", "Deny", "Allow always…", "Deny with a reason…".
+- Buttons: "Allow" with "↵" at 11 px and 70%, with "Allow for this session" and the lasting rules in the menu beside it, and "Deny".
 - Notes: "Allows this exact request once.", "On this computer", "On a cloud machine", "Sending…". Tray buttons: "Review", "Close".
 
 ## Composer

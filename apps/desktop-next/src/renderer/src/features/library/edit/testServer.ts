@@ -11,11 +11,11 @@ export const away = () => Object.assign(new Error("Couldn't reach Nexus."), { st
 export class Server {
   parts: { id: number; seed: number; update: string }[] = []
   previews: { content: string; base: number }[] = []
-  readonly #editors = new Map<Draft, { off: boolean }>()
+  readonly #editors = new Map<Draft, { off: boolean; deaf: boolean }>()
   #next = 1
   constructor(readonly versions: string[]) {}
 
-  #tell = (event: DraftEvent) => this.#editors.forEach(({ off }, one) => off || one.receive(event))
+  #tell = (event: DraftEvent) => this.#editors.forEach(({ off, deaf }, one) => off || deaf || one.receive(event))
   async write(text: string): Promise<number> {
     this.versions.push(text)
     const version = this.versions.length
@@ -24,6 +24,12 @@ export class Server {
   }
   /** The cable of one editor. */
   cut = (one: Draft, off: boolean) => void (this.#editors.get(one)!.off = off)
+
+  /** The stream of an editor that began `deaf` opens. */
+  opens(one: Draft): void {
+    this.#editors.get(one)!.deaf = false
+    one.listens(true)
+  }
 
   for(line: { off: boolean }): DraftServer {
     const up = () => {
@@ -48,8 +54,8 @@ export class Server {
     }
   }
 
-  async edit({ keep, off = false, content, ...times }: Partial<Times> & { keep?: Keep; off?: boolean; content?: Content } = {}): Promise<Draft> {
-    const line = { off }
+  async edit({ keep, off = false, deaf = false, content, ...times }: Partial<Times> & { keep?: Keep; off?: boolean; deaf?: boolean; content?: Content } = {}): Promise<Draft> {
+    const line = { off, deaf }
     const one = new Draft(this.for(line), { name: 'Ana', color: 'blue' }, keep, { flush: 0, pause: 0, look: 0, lookBlind: 0, preview: 0, retry: 0, ...times }, content)
     this.#editors.set(one, line)
     open.push(one)

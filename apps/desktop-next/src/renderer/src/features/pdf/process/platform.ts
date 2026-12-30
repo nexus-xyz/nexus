@@ -23,9 +23,9 @@ export function connect(os: Platform['os'], send: (message: ToPane) => void) {
   setPlatform({
     os, kind: 'electron', has: {
       localEngine: false, folderPicker: false, revealInFolder: false, newWindow: false, ownTitleBar: false, glass: false,
-      signIn: false, withoutAccount: false, nexus: false, allowLogins: false, pointing: false, desktop: false,
+      signIn: false, withoutAccount: false, nexus: false, allowLogins: false, pointing: false, desktop: false, film: false,
     },
-    on: denied, onConnected: denied, core: denied, speech: denied, setZoom: denied,
+    on: denied, onConnected: denied, core: denied, speech: denied, setZoom: denied, film: denied,
     call: ((method: string, params: Record<string, unknown>) => {
       if (method === 'app.saveText' && typeof params.text === 'string') {
         const bytes = new TextEncoder().encode(params.text)

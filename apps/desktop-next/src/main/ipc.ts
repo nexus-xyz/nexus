@@ -4,7 +4,7 @@ import { mkdir } from 'node:fs/promises'
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, type IpcMainInvokeEvent } from 'electron'
 import { isAbsolute, join } from 'node:path'
 import { DOCUMENT } from '@shared/documents'
-import type { AppApi, AppMethod, DesktopState } from '@shared/contract'
+import type { AppApi, AppMethod, DesktopState, FilmApi } from '@shared/contract'
 import { creditNexus, creditsNexus } from './coAuthor'
 import { playCue } from './cue'
 import { isAway, openInEditor } from './editors'
@@ -63,7 +63,7 @@ let recognize: ReturnType<typeof pdfOcr> | undefined
 const cachedPdfs = () => (cache ??= policy().then(({ localSaving }) => pdfCache(join(app.getPath('userData'), 'pdf-cache'), undefined, localSaving)))
 const drafts = () => draftFiles(join(app.getPath('userData'), 'draft-files'))
 
-const handlers: Handlers = {
+const handlers: Handlers<Exclude<AppMethod, keyof FilmApi>> = {
   ...webHandlers,
   ...microphoneHandlers,
   ...contactsHandlers,

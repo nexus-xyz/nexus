@@ -465,15 +465,14 @@ export function Reader({ openOutside, source, path, file, forAgent, onAsk, quote
         <Dialog
           open
           onOpenChange={() => setLink(undefined)}
+          returnFocusOnCancel
           title="Open this link?"
+          cancel="Cancel"
           description={link}
           footer={
-            <>
-              <Button onClick={() => setLink(undefined)}>Cancel</Button>
-              <Button variant="primary" onClick={() => (setLink(undefined), void call('app.openExternal', { url: link }))}>
-                Open link
-              </Button>
-            </>
+            <Button variant="primary" onClick={() => (setLink(undefined), void call('app.openExternal', { url: link }))}>
+              Open link
+            </Button>
           }
         />
       )}

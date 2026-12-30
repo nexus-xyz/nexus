@@ -11,7 +11,7 @@ use crate::{
     orchestra,
 };
 
-const NEXUS_SERVERS: [&str; 3] = [BUILTIN, BROWSER, orchestra::SERVER];
+const NEXUS_SERVERS: [&str; 4] = [BUILTIN, BROWSER, crate::video_routing::NAME, orchestra::SERVER];
 
 pub(super) fn reserved_namespace(name: &str) -> bool {
     !NEXUS_SERVERS.contains(&name) && NEXUS_SERVERS.contains(&configured_server_name(name).replace('-', "_").as_str())

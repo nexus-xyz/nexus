@@ -1,0 +1,105 @@
+import { type KeyboardEvent, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useVirtualizer } from '@tanstack/react-virtual'
+import { keepFilePlace, placeOf } from '@/models/places'
+import { Button, EmptyState } from '@/ui'
+import { openNotebook } from '../read'
+import type { Notebook as Book } from '../notebook'
+import { Cell } from './Cell'
+import '../prose.css'
+
+export interface Props {
+  session: string
+  path: string
+  text: string
+  cut: boolean
+  showSource(): void
+  image(href: string): { path: string; type: string } | undefined
+}
+
+export function Notebook(props: Props) {
+  const { text, cut, showSource } = props
+  const opened = useMemo(() => (cut ? undefined : openNotebook(text)), [cut, text])
+  if (opened?.kind === 'notebook' && opened.notebook.cells.length) return <Cells {...props} book={opened.notebook} />
+  let title = "Couldn't read this notebook"
+  let description = "This file isn't a valid Jupyter notebook."
+  if (!opened) description = 'This notebook exceeds the 64 MB preview limit.'
+  else if (opened.kind === 'old-format') description = 'This notebook uses format ' + opened.version + '. Save it in format 4 with Jupyter to preview it here.'
+  else if (opened.kind === 'notebook') {
+    title = 'This notebook is empty'
+    description = 'There are no cells to show.'
+  } else if (opened.why === 'not-json') description = "This file doesn't contain valid JSON."
+  return <EmptyState className="h-full" title={title} description={description} action={<Button onClick={showSource}>Show source</Button>} />
+}
+
+const ESTIMATE = 132
+
+function Cells({ book: { cells, language }, session, path, image }: Props & { book: Book }) {
+  const scroller = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    // A slow file can arrive after the person has already moved back to the chat.
+    const active = document.activeElement
+    if (active === document.body || active?.closest('[role=tree], [data-files-pane], [data-file-view]')) {
+      scroller.current?.focus({ preventScroll: true })
+    }
+  }, [])
+  // Source and preview have different scroll positions. Store the cell and offset separately because heights vary.
+  const row = path + '\0cell'
+  const offset = path + '\0offset'
+  const [initial] = useState(() => {
+    const kept = placeOf(session).files
+    const index = Math.min(kept?.[row] ?? 0, cells.length - 1)
+    return { index, key: cells[index]!.key, offset: kept?.[offset] ?? 0 }
+  })
+  const anchor = useRef(initial)
+  const key = useCallback((index: number) => cells[index]!.key, [cells])
+  // eslint-disable-next-line react-hooks/incompatible-library
+  const list = useVirtualizer({
+    count: cells.length,
+    getScrollElement: () => scroller.current,
+    getItemKey: key,
+    estimateSize: () => ESTIMATE,
+    overscan: 3,
+    initialOffset: initial.index * ESTIMATE,
+  })
+  useLayoutEffect(() => {
+    // A file watch can insert cells above the one that was being read.
+    const was = anchor.current
+    const index = cells.findIndex((cell) => cell.key === was.key)
+    if (index < 0 || (!index && !was.offset)) return
+    // Wait for the overscan rows to replace their estimates with measured heights.
+    const frame = requestAnimationFrame(() => {
+      const start = list.getOffsetForIndex(index, 'start')
+      if (start) list.scrollToOffset(start[0] + was.offset)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [cells, list])
+  // Native scrolling stops at the estimated edge. The virtualizer follows the last rows as they are measured.
+  function move(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.target !== event.currentTarget || event.shiftKey || event.altKey || event.defaultPrevented) return
+    if (event.key === 'End') list.scrollToEnd()
+    else if (event.key === 'Home') list.scrollToOffset(0)
+    else return
+    event.preventDefault()
+  }
+  function remember() {
+    const top = scroller.current?.scrollTop ?? 0
+    const item = list.getVirtualItemForOffset(top)
+    if (!item) return
+    anchor.current = { index: item.index, key: String(item.key), offset: top - item.start }
+    keepFilePlace(session, row, item.index)
+    keepFilePlace(session, offset, top - item.start)
+  }
+  return (
+    <div tabIndex={0} data-notebook-code className="scroll-y h-full overflow-y-auto outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-focus" ref={scroller} onScroll={remember} onKeyDown={move} role="list" aria-label="Notebook cells">
+      <div className="relative mx-auto max-w-4xl" style={{ height: list.getTotalSize() }}>
+        {list.getVirtualItems().map((item) => (
+          <div key={item.key} ref={list.measureElement} data-index={item.index} role="listitem" aria-posinset={item.index + 1} aria-setsize={cells.length}
+            className="absolute inset-x-0 top-0 py-3 pr-9 pl-12"
+            style={{ transform: 'translateY(' + item.start + 'px)' }}>
+            <Cell cell={cells[item.index]!} language={language} session={session} image={image} />
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}

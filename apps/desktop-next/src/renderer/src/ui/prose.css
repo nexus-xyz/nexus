@@ -191,7 +191,7 @@
   transition: opacity var(--hover);
 }
 .prose [data-streamdown="code-block"] > div:has([data-streamdown="code-block-actions"]) {
-  background: var(--color-well);
+  background: linear-gradient(var(--color-well), var(--color-well)), var(--color-background);
 }
 .prose [data-streamdown="code-block"]:not(:hover, :focus-within) > :is([data-streamdown="code-block-header"], div:has(> button), div:has(> [data-streamdown="code-block-actions"])) {
   opacity: 0;
@@ -240,7 +240,7 @@
   height: 26px;
   padding: 0 4px 0 10px;
   border-radius: var(--radius-sm);
-  background: var(--color-well);
+  background: linear-gradient(var(--color-well), var(--color-well)), var(--color-background);
   font: 12px var(--font-mono);
   color: var(--color-faint);
   pointer-events: none;

@@ -4,6 +4,7 @@ import type { ErrorSeen } from '../errorReport'
 import type { SetupFound } from './setup'
 import type { Note } from '../pdfNotes'
 import type { ServerNotice } from '../serverNotice'
+import type { FilmApi, FilmEvents } from './film'
 import type { ContactsApi } from './contacts'
 import type { MicrophoneApi } from './microphone'
 import type { DesktopApi, DesktopEvents } from './desktop'
@@ -50,7 +51,7 @@ export interface Resumable {
 /** How the app looked whose place this one took. Only what the person had set. */
 export type EarlierLook = Partial<{ theme: 'light' | 'dark'; zoom: number; reduceMotion: boolean; pinPrompt: boolean; team: boolean }>
 
-export interface AppApi extends DesktopApi, ContactsApi, MicrophoneApi, WebApi {
+export interface AppApi extends DesktopApi, ContactsApi, MicrophoneApi, WebApi, FilmApi {
   'app.info': { params: void; result: AppInfo }
   /** Null: the person picked nothing. Empty: the folder is not one of these repositories. */
   'app.pickProjectFolder': { params: { repositories: string[] }; result: string | null }
@@ -122,7 +123,7 @@ export interface AppApi extends DesktopApi, ContactsApi, MicrophoneApi, WebApi {
   'app.pdf.reading': { params: { file: string }; result: unknown }
   'app.pdf.keepReading': { params: { file: string; reading: object }; result: void }
   /** The notes in a PDF, by the hash of its bytes (`key`, features/pdf/read/key.ts). `carried`: they were made in the file as it was before. */
-  'app.pdf.notes': { params: { key: string; id?: string; file: string }; result: { notes: Note[]; carried: boolean } }
+  'app.pdf.notes': { params: { key: string; id?: string; file: string }; result: { notes: Note[]; carried: boolean; damaged?: true } }
   /** False: they are here only for as long as the app is open. 'notes-only': they are saved, but not yet in the list that finds them when the file changes. */
   'app.pdf.keepNotes': { params: { key: string; id?: string; file: string; notes: readonly Note[] }; result: boolean | 'notes-only' }
   /** Which marks of other apps in a PDF were imported (their ids), and whether the person wanted none, as today's app keeps it. */
@@ -132,7 +133,7 @@ export interface AppApi extends DesktopApi, ContactsApi, MicrophoneApi, WebApi {
   'app.draftFile.sweep': { params: { scope: string; keep: string[] }; result: void }
 }
 
-export interface AppEvents extends DesktopEvents, WebEvents {
+export interface AppEvents extends DesktopEvents, WebEvents, FilmEvents {
   /** Something broke in main or in the host: `app.takeErrors` has it. */
   'app.errorSeen': null
   /** The computer woke from sleep. */

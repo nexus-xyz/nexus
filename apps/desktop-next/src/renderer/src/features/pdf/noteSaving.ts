@@ -47,7 +47,8 @@ export async function readNotes(of: FileNotes) {
   const file = writes.get(of.file)
   while (file?.pending.size) await Promise.allSettled(file.pending)
   const sent = file?.sent ?? 0
-  const { notes, carried } = await call('app.pdf.notes', of)
+  const { notes, carried, damaged } = await call('app.pdf.notes', of)
+  if (damaged) notify("Couldn't read all your notes. Nexus kept the damaged file.", { tone: 'error' })
   readSucceeded(of.file)
   return { of, notes: notes.flatMap(note => noteOf(note) ?? []), carried, sent }
 }
