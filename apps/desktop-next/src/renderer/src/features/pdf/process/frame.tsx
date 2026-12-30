@@ -7,6 +7,7 @@ import { Reader, type FrameSession } from '../components/Reader'
 import { capture, replay } from './input'
 import { connect } from './platform'
 import { fromPane, type Look, type Open, type ToPane } from './protocol'
+import { hurry } from './unseen'
 import { canRest, remember, type Live } from './visit'
 
 function apply(look: Look) {
@@ -19,7 +20,11 @@ function apply(look: Look) {
 }
 
 export function start(port: MessagePort, open: Open) {
-  const send = (message: ToPane) => port.postMessage(message)
+  const seen = hurry()
+  const send = (message: ToPane) => {
+    if (message.kind === 'drawn') seen()
+    port.postMessage(message)
+  }
   const bridge = connect(open.os, send)
   const source = { ...open.source, block: bridge.block }
   let currentLive: Live | undefined
