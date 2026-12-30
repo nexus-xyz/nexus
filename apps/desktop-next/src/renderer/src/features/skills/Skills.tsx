@@ -158,9 +158,8 @@ function Detail({ id, name, back, onRequest }: { id: string; name: string; back(
       hint={visible(skill.description)}
       action={<Actions skill={skill} version={version} back={back} edit={(content) => setEditing({ content, base: skill.version })} request={() => setAsking(version)} />}
     >
-      <div className="mb-3 flex min-h-7 items-center gap-3 text-sm text-muted-foreground">
-        {skill.versions.length > 1 ? <Select label="Version" value={String(version)} onValueChange={(v) => setPicked(Number(v))} options={skill.versions.map((v) => ({ value: String(v), label: made(v) }))} /> : made(version)}
-        <span className="flex-1" />
+      <div className="mb-3 flex min-h-7 flex-wrap items-center gap-3 text-sm text-muted-foreground">
+        {skill.versions.length > 1 ? <Select className="shrink-0" label="Version" value={String(version)} onValueChange={(v) => setPicked(Number(v))} options={skill.versions.map((v) => ({ value: String(v), label: made(v) }))} /> : made(version)}
         <Link name={skill.name} />
       </div>
       <Text key={version} id={id} version={version} />
@@ -180,14 +179,14 @@ function Link({ name }: { name: string }) {
   const { live } = useLive(name)
   if (!live) return null
   return (
-    <>
+    <span className="ml-auto flex items-center gap-3 whitespace-nowrap">
       <Badge tone="success">Published</Badge>
       {live.handle && (
         <button type="button" className="underline" onClick={() => web.openSite(`/${live.handle}/${live.slug}`)}>
           View on the web
         </button>
       )}
-    </>
+    </span>
   )
 }
 
