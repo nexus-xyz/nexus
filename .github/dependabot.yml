@@ -116,8 +116,9 @@ updates:
         patterns: ["*"]
 
   # eas-cli for mobile-release.yml, pinned with its whole dependency tree.
+  # It is outside .github/ because GitHub refuses Dependabot's npm changes to files there.
   - package-ecosystem: npm
-    directory: /.github/tools/eas-cli
+    directory: /tools/eas-cli
     schedule:
       interval: weekly
       day: monday

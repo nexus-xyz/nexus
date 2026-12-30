@@ -93,7 +93,7 @@ jobs:
         continue-on-error: true
         run: |
           status=0
-          for dir in apps/mobile apps/desktop-next .github/tools/eas-cli; do
+          for dir in apps/mobile apps/desktop-next tools/eas-cli; do
             (cd "$dir" && npm audit --omit=dev) || { echo "::warning::npm audit: findings in $dir"; status=1; }
           done
           exit "$status"
