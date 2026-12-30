@@ -392,7 +392,22 @@ const checks: Record<string, Check> = {
       await word(page, 'Poor connection')
       await shot('voice-poor')
       assert.equal(await pane(page).getByText(/Mic is on/).count(), 0)
-      await page.getByRole('button', { name: 'Switch to text?' }).click()
+      for (const button of [page.locator('[data-voice-mode]'), foot(page, 'Mute'), foot(page, 'Type'), foot(page, 'End')]) {
+        const fill = () => button.evaluate((el) => {
+          const style = getComputedStyle(el.hasAttribute('data-voice-mode') ? el : el.firstElementChild!)
+          return [style.backgroundColor, style.opacity]
+        })
+        await button.hover()
+        await button.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)))
+        const hover = await fill()
+        await page.mouse.down()
+        await button.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)))
+        assert.notDeepEqual(await fill(), hover, 'Press should look different from hover')
+        await page.mouse.move(0, 0)
+        await page.mouse.up()
+      }
+      await page.getByRole('button', { name: /Leave voice/ }).waitFor()
+      await page.getByRole('button', { name: 'End call and type' }).click()
       await pane(page).waitFor({ state: 'detached' })
       await until(async () => assert.ok(await box(page).evaluate((field) => field === document.activeElement)))
     },
@@ -417,8 +432,8 @@ const checks: Record<string, Check> = {
       const { page, shot } = lab
       await talk(lab)
       await word(page, "Can't hear you")
-      await page.getByRole('button', { name: 'Type instead' }).waitFor()
       await shot('voice-refused')
+      assert.ok(await page.getByRole('button', { name: 'End call and type' }).isVisible())
       assert.equal(await pane(page).getByText(/Mic is on/).count(), 0)
     },
   },
