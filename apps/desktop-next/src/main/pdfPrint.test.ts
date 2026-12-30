@@ -94,8 +94,8 @@ it('accepts only a private, scriptless window with no app access or way out', as
 })
 
 it.each([
-  { name: '../paper.pdf' }, { name: 'a\\b.pdf' }, { name: 'a\nb.pdf' }, { name: 'x'.repeat(256) + '.pdf' },
-  { name: 'notes' }, { name: 8 }, { id: '' }, { page: 2 }, { pages: 0 }, { pages: 1.5 }, { pages: 999999 },
+  { name: '../paper.pdf' }, { name: 'a\\b.pdf' }, { name: 'x'.repeat(256) + '.pdf' },
+  { name: 8 }, { id: '' }, { page: 2 }, { pages: 0 }, { pages: 1.5 }, { pages: 999999 },
   { width: NaN }, { width: '72' }, { height: -1 }, { height: 145 }, { data: new Uint8Array(25) },
   { data: image(301, 800) }, { data: image(199, 398) }, { data: image(350, 700) },
   { data: image(4500, 4500), width: 1080, height: 1080 },
@@ -325,9 +325,16 @@ it('gives each picture a full minute to decode, even when the book takes longer'
 })
 
 it.each([
+  ['notes', 'notes.pdf'],
+  ['a\nb.pdf', 'ab.pdf'],
+  ['a\u0000b.pdf', 'ab.pdf'],
+  ['ab\u202e.pdf', 'ab.pdf'],
+  ['a\u2066b.pdf', 'ab.pdf'],
+  ['ab\u200f.pdf', 'ab.pdf'],
+  ['soft\u00adhyphen.pdf', 'softhyphen.pdf'],
   ['می\u200cروم.pdf', 'میروم.pdf'],
   ['🧑\u200d🔬 & notes.pdf', '🧑🔬 &amp; notes.pdf'],
-])('prints a name with joiners and removes them from the job title: %s', async (name, title) => {
+])('removes control and format characters from the print title: %s', async (name, title) => {
   const adding = env.send({ ...sheet, name })
   expect(mock.create).toHaveBeenCalledOnce()
   expect(env.get('1').status).toBe(200)
@@ -335,7 +342,13 @@ it.each([
   expect(await env.html()).toContain(`<title>${title}</title>`)
 })
 
-it.each(['ab\u202e.pdf', 'a\u2066b.pdf', '\u200d.pdf'])('refuses a misleading or empty title: %s', async name => {
+it.each(['', '\u200f', '\u200d.pdf', '   .pdf'])('refuses an empty title: %s', async name => {
   expect(await env.send({ ...sheet, name })).toBe('failed')
   expect(mock.create).not.toHaveBeenCalled()
+})
+
+it('does not combine two different file names with the same clean title', async () => {
+  expect(await env.add({ pages: 2, name: 'ab.pdf' })).toBe('ready')
+  expect(await env.send({ ...sheet, pages: 2, page: 2, name: 'a\u200fb.pdf' })).toBe('failed')
+  expect(env.contents.print).not.toHaveBeenCalled()
 })
