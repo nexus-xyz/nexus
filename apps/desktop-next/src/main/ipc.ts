@@ -4,6 +4,7 @@ import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, type IpcMainIn
 import { isAbsolute, join } from 'node:path'
 import { DOCUMENT } from '@shared/documents'
 import type { AppApi, AppMethod, DesktopState, FilmApi } from '@shared/contract'
+import { allowFrame } from './artifactNet'
 import { creditNexus, creditsNexus } from './coAuthor'
 import { playCue } from './cue'
 import { isAway, openInEditor } from './editors'
@@ -156,6 +157,7 @@ const handlers: Handlers<Exclude<AppMethod, keyof FilmApi>> = {
     return saveFile(params, app.getPath('downloads'), (options) => holdPanel(() => (win ? dialog.showSaveDialog(win, options) : dialog.showSaveDialog(options))))
   },
   'app.pointInPage': ({ url }, { senderFrame }) => pointIn(senderFrame, url),
+  'app.allowFrame': ({ url }) => allowFrame(url),
   'app.takeCrash': () => takeCrash(),
   'app.takeErrors': () => takeErrors(),
   'app.earlierReports': () => earlierReports(),

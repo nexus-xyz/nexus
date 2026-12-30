@@ -37,10 +37,13 @@ fn refusal_words(code: CloudStartRefusal) -> &'static str {
     match code {
         AgentModelMismatch => "This model runs on a different agent. Pick that agent or choose another model.",
         AgentRetired => "This agent has been retired. Pick another agent.",
+        AgentSubscriptionsOff => "Your organization turned off personal plans. Pick Nexus credits in the model menu.",
         AgentsSecretRefused => "This sign-in can't start cloud sessions. Sign in to Nexus with your account.",
         AgentSessionToken => "An agent's sign-in can't start cloud sessions. Sign in to Nexus with your account.",
         AmbiguousLocalDevice => "Several of your computers can run this session. Pick one to continue.",
+        ArtifactNotFound => "This public session link is invalid, expired or no longer shared. Ask for a new link.",
         AssistantProofRefused => "The Assistant can't start this session. Start it from the Nexus app.",
+        AttachmentsUnsupported => "This Nexus can't take files with the first message. Remove them and try again.",
         BrowserNotReady => "The cloud machine's browser is still starting. Try again in a moment.",
         BudgetExceeded => "Your cloud budget or hours can't cover this start. Ask an admin for help.",
         CliTooOld => "Your Nexus CLI needs an update. Update it and try again.",
@@ -51,6 +54,7 @@ fn refusal_words(code: CloudStartRefusal) -> &'static str {
         CloudDailyStarts => "You reached today's limit of cloud starts. Try again tomorrow.",
         CloudFeatureUnsupported => "Your organization's cloud can't run this machine. Ask an admin for help.",
         CloudMachineLimit => "You reached your limit of cloud machines. Archive a cloud session first.",
+        CloudMisconfigured => "Your organization's cloud setup has a problem. Ask an admin for help.",
         CloudNotEnabled => "Cloud machines aren't turned on here yet. Ask an admin if you need one.",
         CloudProviderError => "The cloud machine couldn't start. Try again in a moment.",
         CloudRefused => "Nexus couldn't create the cloud machine. Try again or contact Nexus support.",
@@ -76,6 +80,7 @@ fn refusal_words(code: CloudStartRefusal) -> &'static str {
         Forbidden => "Your role can't use cloud machines. Ask an admin if you need one.",
         GatewayAccessDenied => "This Nexus doesn't serve your organization. Switch organizations and retry.",
         GithubConnectionRequired => "Connect GitHub in Nexus first, so the cloud can clone the project.",
+        GithubTokenNotAllowed => "A public session rerun can't use a forwarded GitHub token. Start it without one.",
         IdempotencyInProgress => "This start is already in progress. Wait a moment and check your sessions.",
         IdempotencyInterrupted => "The previous start was interrupted. Check your sessions before starting another.",
         IdempotencyKeyRequired => "Nexus could not identify this start request. Start a new session.",
@@ -88,9 +93,12 @@ fn refusal_words(code: CloudStartRefusal) -> &'static str {
             "Nexus could not identify your account from this request. Sign in again and retry."
         }
         InvalidAgent => "This agent can't run in the cloud. Pick another in the model menu.",
+        InvalidAppCreationId => "Nexus couldn't accept this start's message id. Start a new session.",
+        InvalidAttachments => "Some attached files aren't ready, aren't yours or are too many. Attach them again.",
         InvalidCredential => "Your Nexus sign-in is no longer valid. Sign in again to start the session.",
         InvalidDevice => "Nexus could not identify the computer you picked. Pick it again from your computers.",
         InvalidEffort => "This effort level can't run in the cloud. Pick another in the model menu.",
+        InvalidHostVersion => "Nexus couldn't read this app's host version. Update Nexus and try again.",
         InvalidIdempotencyKey => "Nexus couldn't accept this start request. Start a new session.",
         InvalidLocation => "Nexus can't use this location. Choose Cloud or one of your computers.",
         InvalidModel => "This model can't run in the cloud. Pick another in the model menu.",
@@ -119,6 +127,7 @@ fn refusal_words(code: CloudStartRefusal) -> &'static str {
         NoLocalComputer => "No computer is set up to run your local sessions. Open Nexus on one or choose Cloud.",
         NoRunnerProvider => "Your organization has no cloud runner configured. Ask an admin to set one up.",
         NotAMember => "You're not in this organization. Switch organizations or ask for an invite.",
+        NotConfigured => "Cloud starts aren't set up on this Nexus. Ask an admin for help.",
         NotFound => "The cloud start is unavailable. Pick another project or ask an admin.",
         NotInTeam => "You are not on the team selected for this session. Pick one of your teams.",
         NulInString => "The start contains an unsupported character. Edit the first message and try again.",
@@ -133,7 +142,20 @@ fn refusal_words(code: CloudStartRefusal) -> &'static str {
         PaymentPastDue => "Your organization's payment is past due. Ask an owner for help.",
         PersonOnly => "A cloud session needs your own Nexus sign-in. Sign in and try again.",
         PersonalConnectorsBlocked => "Your organization blocks personal GitHub connections. Ask an admin for access.",
+        PlanLoginAgentMismatch => "This agent can't run on the chosen plan login. Pick a matching login or agent.",
+        PlanLoginConfirmDevice => "Allow this device for plan logins in Nexus first, then try again.",
+        PlanLoginInvalid => "Nexus couldn't read the plan login choice. Pick the login again.",
+        PlanLoginMachine => "This machine belongs to a session on a personal plan login. Start a new machine.",
+        PlanLoginNeedsPlan => "A plan login needs a cloud session paid by your plan. Pick your plan as payer.",
+        PlanLoginNotFound => "Nexus can't find this plan login. Pick another login in the model menu.",
+        PlanLoginOtherStart => "This start was already sent with another plan login. Start a new session.",
+        PlanLoginOwnCloud => "Your organization runs its own cloud machines, so plan logins can't run here.",
+        PlanLoginPersonOnly => "Only your own Nexus sign-in can start on a plan login. Sign in and try again.",
+        PlanLoginReconnect => "Your plan login ended. Connect it again in Nexus, then retry.",
+        PlanLoginStartOnly => "A subsession uses a plan login only when its parent started on one. Clear it.",
+        PlanLoginsOff => "Plan logins are off right now. Pick Nexus credits in the model menu.",
         PortReserved => "This port is reserved on cloud machines. Ask an admin for help.",
+        PreparedMachineGone => "The machine prepared for this start is gone. Start the session again.",
         ProjectArchived => "This project is archived. Pick an active project to start a cloud session.",
         ProjectHasNoRepos => "This project has no repositories yet. Add one on its page first.",
         ProjectIdUnsupported => "Projects are off on this Nexus. Start from a repository instead.",
@@ -141,6 +163,7 @@ fn refusal_words(code: CloudStartRefusal) -> &'static str {
         ProxySignatureRequired => {
             "Nexus could not verify this request through the web app. Open Nexus again and retry."
         }
+        PublicSessionChanged => "The public session changed. Review its new prompt and model, then start again.",
         RateLimited => "You have made too many requests. Wait a moment and try again.",
         RepoAndProject => "Choose either a project or a repository to start this session.",
         RepoSetupUnavailable => "Nexus can't reach this repository. Check access for you and the Nexus GitHub App.",
@@ -154,6 +177,7 @@ fn refusal_words(code: CloudStartRefusal) -> &'static str {
         SandboxRestoring => "The cloud machine is restoring its saved disk. Wait a moment and try again.",
         SandboxSecuring => "The cloud machine is setting up its secure connection. Wait a moment and try again.",
         SandboxStarting => "The cloud machine is still starting. Wait a moment and try again.",
+        SignInRequired => "This start needs your own Nexus sign-in, not a key or an app. Sign in again.",
         SnapshotDataExpired => "This machine's saved disk is no longer available. Start a new cloud session.",
         SshHostKeyUnavailable => "The cloud machine's secure connection is not ready. Try again in a moment.",
         StartOptionsNeedCloud => "This start's options need the cloud. Choose Cloud or clear those options.",
@@ -217,5 +241,43 @@ mod refusal_tests {
             refuse("future_refusal"),
             "The cloud session could not start. Try again or contact Nexus support."
         );
+    }
+
+    #[test]
+    fn newer_gateway_codes_read_their_own_words_not_the_generic_refusal() {
+        let generic = start_refusal(400, Some("future_refusal"));
+        let codes = [
+            ("agent_subscriptions_off", 403),
+            ("artifact_not_found", 404),
+            ("attachments_unsupported", 400),
+            ("cloud_misconfigured", 503),
+            ("github_token_not_allowed", 400),
+            ("invalid_app_creation_id", 400),
+            ("invalid_attachments", 400),
+            ("invalid_host_version", 400),
+            ("not_configured", 503),
+            ("plan_login_agent_mismatch", 400),
+            ("plan_login_confirm_device", 403),
+            ("plan_login_invalid", 400),
+            ("plan_login_machine", 409),
+            ("plan_login_needs_plan", 400),
+            ("plan_login_not_found", 404),
+            ("plan_login_other_start", 409),
+            ("plan_login_own_cloud", 403),
+            ("plan_login_person_only", 403),
+            ("plan_login_reconnect", 409),
+            ("plan_login_start_only", 409),
+            ("plan_logins_off", 403),
+            ("prepared_machine_gone", 409),
+            ("public_session_changed", 409),
+            ("sign_in_required", 403),
+        ];
+        let mut seen = std::collections::BTreeSet::new();
+        for (code, status) in codes {
+            let words = start_refusal(status, Some(code));
+            assert_ne!(words, generic, "{code}");
+            assert_ne!(Some(words), refusal(status, ""), "{code} reads its status's words");
+            assert!(seen.insert(words), "{code} shares its words: {words}");
+        }
     }
 }

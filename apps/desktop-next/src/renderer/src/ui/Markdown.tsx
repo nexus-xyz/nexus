@@ -109,12 +109,40 @@ function Code({ children, node: _node, className, ...props }: ComponentProps<'co
   return <FileChip file={file}>{code}</FileChip>
 }
 
-function Link({ children, href }: ComponentProps<'a'> & { node?: unknown }) {
+// The parser names both ends of a footnote so.
+const FOOTNOTE = /^#user-content-fn(ref)?-/
+
+/** The number of a footnote, or the arrow back from it. The focus goes to the other end, and the text scrolls to it. */
+function Footnote({ children, href, id, back }: { children: ReactNode; href: string; id?: string; back: boolean }) {
+  return (
+    <button
+      type="button"
+      id={id}
+      data-streamdown="link"
+      title={back ? 'Back to the text' : 'Go to the footnote'}
+      // The arrow alone says nothing to a screen reader.
+      aria-label={back ? 'Back to the text' : undefined}
+      className={`${chip} text-info`}
+      onClick={(e) => {
+        const end = e.currentTarget.closest('.prose')?.querySelector<HTMLElement>('#' + CSS.escape(href.slice(1)))
+        // The note itself is no control.
+        if (end && !back) end.tabIndex = -1
+        end?.focus()
+      }}
+    >
+      {children}
+    </button>
+  )
+}
+
+function Link({ children, href, id }: ComponentProps<'a'> & { node?: unknown }) {
   const go = useContext(FileOpener)
   const mark = useContext(Marked)?.(href ?? '', children)
   const file = go && href ? fileReference(href) : undefined
   const [asked, setAsked] = useState(false)
   if (mark) return mark
+  const footnote = href && FOOTNOTE.exec(href)
+  if (footnote) return <Footnote href={href} id={id} back={!!footnote[1]}>{children}</Footnote>
   if (file) return <FileChip file={file}>{children}</FileChip>
   return (
     <External href={href ?? ''} asked={asked} setAsked={setAsked}>

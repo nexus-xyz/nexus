@@ -350,6 +350,8 @@ export function browserPlatform(): Platform {
     },
     // The made-up pages have the script in them (dev/fake/routes/library.ts): a browser puts none into a frame.
     'app.pointInPage': () => !!FAKE,
+    // A browser keeps its own rules for frames.
+    'app.allowFrame': () => true,
     'app.saveImage': ({ name, data }) => save(name, bytesOf(data)),
     'app.saveFile': ({ name, data }) => save(name, bytesOf(data)),
     'app.saveText': ({ name, text }) => save(name, text),
