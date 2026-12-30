@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest'
+import { MOST_POINTS, MOST_TEXT } from '@shared/pdfNotes'
 import { access } from './access'
-import { fromPane, fromReader, validAnswer } from './protocol'
+import { closingNotes, fromPane, fromReader, validAnswer } from './protocol'
 
 const invoke = vi.hoisted(() => vi.fn())
 vi.mock('@/services/platform', () => ({ call: invoke }))
@@ -8,6 +9,16 @@ const key = '4-' + 'a'.repeat(32)
 vi.mock('../read/alias', () => ({ cachedIdentity: async () => ({ key }) }))
 const source = { size: 12, width: 4, cut: false, bytes: new Uint8Array(4), sha256: 'abc', block: vi.fn() }
 const request = (method: string, params = {}) => ({ kind: 'call', id: 1, method, params })
+
+it('bounds the ink and card text in a closing handoff', () => {
+  const card = { id: 'one', hue: 'mint', created: 1, edited: 1, kind: { kind: 'spot', at: { page: 1, x: 2, y: 3 } } }
+  const text = 'x'.repeat(MOST_TEXT + 1)
+  const drafts = { kind: 'drafts', notes: [{ ...card, card: { text, offset: [0, 0], size: [150, 96] } }] }
+  expect(closingNotes(drafts)?.notes[0]?.card?.text).toHaveLength(MOST_TEXT)
+  const ink = { width: 1, strokes: [Array(MOST_POINTS / 2 + 1).fill([1, 1])] }
+  const drawn = { ...card, kind: { kind: 'ink', page: 1, ink } }
+  expect(closingNotes({ kind: 'drafts', notes: [drawn, { ...drawn, id: 'two' }] })).toBeUndefined()
+})
 
 it('refuses malformed reader messages before dispatch', () => {
   const dispatch = vi.fn()
@@ -26,6 +37,8 @@ it('refuses malformed reader messages before dispatch', () => {
   }
   expect(dispatch).not.toHaveBeenCalled()
   expect(fromReader({ kind: 'link', url: 'https://example.org' }, source)).toBe(true)
+  expect(validAnswer('app.pdf.keepNotes', 'notes-only')).toBe(true)
+  expect(validAnswer('app.pdf.keepNotes', 'anything')).toBe(false)
 })
 
 it('binds ranges, notes and reading positions to the open file', async () => {

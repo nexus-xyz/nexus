@@ -2,10 +2,11 @@ import type { ReaderProps } from '../components/Reader'
 import { brokeDown } from '@/models/errors'
 import { notify } from '@/models/notices'
 import { call, platform } from '@/services/platform'
+import { NOTE_READ_ERROR, readFailed } from '../noteSaving'
 import { access } from './access'
 import { capture, Held } from './input'
 import { Lifecycle, WAKE_NEAR_PX } from './lifecycle'
-import { fromReader, type Open, type ToPane, type ToReader, type Visit } from './protocol'
+import { closingNotes, fromReader, type Open, type ToPane, type ToReader, type Visit } from './protocol'
 
 const origin = 'app://pdf'
 const FRAME_KEEP_MS = 2_000
@@ -198,7 +199,9 @@ export class Pane {
       case 'stumbled': return brokeDown(new Error('PDF frame stumbled'), { caught: true })
       case 'pong': return this.life.pong()
       case 'link': return this.view.link(data.url)
-      case 'notice': return notify(data.title, { tone: data.tone })
+      case 'notice':
+        if (data.title === NOTE_READ_ERROR) return readFailed(this.props.file)
+        return notify(data.title, { tone: data.tone })
       case 'ask': return this.props.onAsk?.(data.words)
       case 'openOutside': return this.props.openOutside?.()
       // Only a frame that has the keyboard can hand keys on: they reach the app's shortcuts.
@@ -280,12 +283,18 @@ export class Pane {
       frame.hidden = true
       document.body.moveBefore(frame, null)
       const source = this.props.source
+      let received = false
       port.onmessage = ({ data }) => {
-        if (fromReader(data, source) && data.kind === 'call' && (data.method === 'app.pdf.keepNotes' || data.method === 'app.pdf.keepReading')) {
-          void this.request(data).catch(() => {})
+        const drafts = !received && closingNotes(data)
+        if (drafts) {
+          received = true
+          return this.request.finish(drafts)
         }
+        if (!fromReader(data, source) || data.kind !== 'call') return
+        if (data.method !== 'app.pdf.keepNotes' && data.method !== 'app.pdf.keepReading') return
+        void this.request(data).catch(() => {})
       }
-      const dispose = () => { port.close(); frame.remove() }
+      const dispose = () => { port.onmessage = null; port.close(); frame.remove() }
       port.addEventListener('close', dispose, { once: true })
       setTimeout(dispose, CLOSE_GRACE_MS)
     } else {

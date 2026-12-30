@@ -2,6 +2,7 @@ import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { fakeIndexWorker } from './read/fakeIndexWorker'
 import { Book } from './book'
+import * as keys from './read/key'
 import { FRESH } from './reading'
 import { cachedIndex, saveIndex, cachedScan, saveScan } from './cache'
 import { cachedIdentity, saveIdentity } from './read/alias'
@@ -63,6 +64,18 @@ afterEach(() => {
   book.close()
   vi.unstubAllGlobals()
   vi.clearAllMocks()
+})
+
+it('can retry a failed key lookup for the same open PDF', async () => {
+  const lookup = vi.spyOn(keys, 'keyOf').mockRejectedValueOnce(new Error('Unavailable'))
+  book.close()
+  try {
+    book = new Book(document.createElement('div'), Uint8Array.of(1), FRESH)
+    await expect(book.key).rejects.toThrow('Unavailable')
+    await expect(book.key).resolves.toMatch(/^1-/)
+  } finally {
+    lookup.mockRestore()
+  }
 })
 
 it('detaches the document and releases the viewer before closing the file', async () => {

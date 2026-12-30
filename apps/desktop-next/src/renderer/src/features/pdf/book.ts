@@ -154,7 +154,10 @@ export class Book {
   private keyed?: Promise<string>
   id?: string
   get key() {
-    return (this.keyed ??= this.bytes instanceof Uint8Array ? keyOf(this.bytes) : this.identify(this.bytes))
+    if (this.keyed) return this.keyed
+    const key = this.keyed = this.bytes instanceof Uint8Array ? keyOf(this.bytes) : this.identify(this.bytes)
+    void key.catch(() => { if (this.keyed === key) this.keyed = undefined })
+    return key
   }
 
   private async identify(source: PdfSource) {

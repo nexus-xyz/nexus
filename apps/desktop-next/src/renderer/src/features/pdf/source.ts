@@ -27,6 +27,15 @@ export class PdfSource {
   }
   get head() { return this.file?.bytes ?? new Uint8Array() }
 
+  /** A closing reader may still need the file's identity after its own queue stops. */
+  independent() {
+    const { file, stopped } = this
+    return () => {
+      if (!file) throw stopped ?? new Error('PDF closed')
+      return new PdfSource(file)
+    }
+  }
+
   onError(listener: (error: Error) => void) {
     if (this.stopped) listener(this.stopped)
     else this.listeners.add(listener)

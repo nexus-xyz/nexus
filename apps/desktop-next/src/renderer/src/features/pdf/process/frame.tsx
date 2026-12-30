@@ -6,7 +6,7 @@ import '@/ui/styles.css'
 import { Reader, type FrameSession } from '../components/Reader'
 import { capture, replay } from './input'
 import { connect } from './platform'
-import { fromPane, type Look, type Open, type ToPane } from './protocol'
+import { fromPane, type Drafts, type Look, type Open, type ToPane } from './protocol'
 import { canRest, remember, type Live } from './visit'
 
 function apply(look: Look) {
@@ -19,7 +19,7 @@ function apply(look: Look) {
 }
 
 export function start(port: MessagePort, open: Open) {
-  const send = (message: ToPane) => port.postMessage(message)
+  const send = (message: ToPane | Drafts) => port.postMessage(message)
   const bridge = connect(open.os, send)
   const source = { ...open.source, block: bridge.block }
   let currentLive: Live | undefined
@@ -140,9 +140,12 @@ export function start(port: MessagePort, open: Open) {
       case 'left':
         // What a pointer that leaves ends: a tooltip and the preview of a link close, and the reader can rest.
         return void [...document.querySelectorAll(':hover')].at(-1)?.dispatchEvent(new PointerEvent('pointerout', { bubbles: true }))
-      case 'end':
+      case 'end': {
+        const early = currentLive?.notebook.release()
+        if (early?.notes.length) send({ kind: 'drafts', ...early })
         root.unmount()
         return port.close()
+      }
       case 'input': {
         const pages = currentLive?.notebook.book.host
         if (!pages) return

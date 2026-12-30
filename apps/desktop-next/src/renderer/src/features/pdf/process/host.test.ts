@@ -1,11 +1,17 @@
 import { afterEach, expect, it, vi } from 'vitest'
+import { notify } from '@/models/notices'
 import { FRESH } from '../reading'
 import { Pane } from './host'
 import type { Open, ToReader } from './protocol'
 
 vi.mock('@/models/errors', () => ({ brokeDown: vi.fn() }))
 vi.mock('@/models/notices', () => ({ notify: vi.fn() }))
-vi.mock('@/services/platform', () => ({ platform: () => ({ os: 'mac' }), call: async () => new Uint8Array([1]) }))
+const { invoke, identity, key } = vi.hoisted(() => {
+  const key = '4-' + 'f'.repeat(32)
+  return { invoke: vi.fn(async (_method: string, _params: unknown): Promise<unknown> => new Uint8Array([1])), identity: vi.fn(async () => ({ key })), key }
+})
+vi.mock('../read/alias', () => ({ cachedIdentity: identity }))
+vi.mock('@/services/platform', () => ({ platform: () => ({ os: 'mac' }), call: invoke }))
 
 class ElementFake extends EventTarget {
   sandbox = new Set()
@@ -86,7 +92,99 @@ function setup() {
   }
   return { pane, frames, host, ports, pictures, park, view }
 }
-afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks(); invoke.mockReset(); identity.mockReset() })
+
+const card = { id: 'oak', kind: { kind: 'spot', at: { page: 1, x: 32, y: 95 } }, hue: 'mint', card: { text: 'Oak', offset: [0, 0], size: [150, 96] }, created: 1, edited: 1 }
+const drafts = { kind: 'drafts', notes: [card] }
+function closing() {
+  const { pane, ports, frames } = setup()
+  frames[0]!.isConnected = true
+  Object.assign(document, { body: { moveBefore: vi.fn() } })
+  const port = ports[0]!
+  return { pane, port, frame: frames[0]! }
+}
+
+it('accepts a final save after the timer save was already on its way', async () => {
+  const { pane, port } = closing()
+  pane.close()
+  for (const [id, text] of ['Oak', 'Oak tree'].entries()) {
+    port.receive({ kind: 'call', id: id + 1, method: 'app.pdf.keepNotes', params: { key, notes: [{ ...card, card: { ...card.card, text } }] } })
+  }
+  await vi.advanceTimersByTimeAsync(0)
+  expect(invoke).toHaveBeenCalledTimes(2)
+  expect(invoke).toHaveBeenLastCalledWith('app.pdf.keepNotes', expect.objectContaining({
+    notes: [expect.objectContaining({ card: expect.objectContaining({ text: 'Oak tree' }) })],
+  }))
+})
+
+it('identifies the file again after a temporary failure when the frame closes', async () => {
+  const { pane, port } = closing()
+  pane.close()
+  identity.mockRejectedValueOnce(new Error('Offline'))
+  invoke.mockResolvedValueOnce({ notes: [], carried: false }).mockResolvedValueOnce(true)
+  port.receive(drafts)
+  await vi.advanceTimersByTimeAsync(3100)
+  expect(invoke).toHaveBeenLastCalledWith('app.pdf.keepNotes', expect.objectContaining({ key, notes: [expect.objectContaining({ id: 'oak' })] }))
+})
+
+it('takes one bounded handoff only from the closing port and saves under the open file', async () => {
+  const { pane, port } = closing()
+  port.receive(drafts)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(invoke).not.toHaveBeenCalled()
+  pane.close()
+  port.receive({ ...drafts, kind: 'notes' })
+  port.receive({ ...drafts, key: 'another' })
+  port.receive({ ...drafts, id: 'another' })
+  port.receive({ ...drafts, notes: [] })
+  port.receive({ ...drafts, file: '/wrong.pdf' })
+  port.receive({ ...drafts, notes: Array(5001).fill(card) })
+  port.receive({ ...drafts, notes: [null] })
+  port.receive({ kind: 'call', method: 'app.pdf.notes', id: 1, params: { key } })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(invoke).not.toHaveBeenCalled()
+  invoke.mockResolvedValueOnce({ notes: [{ ...card, id: 'old' }], carried: false }).mockResolvedValueOnce(true)
+  port.receive(drafts)
+  port.receive({ ...drafts, notes: [{ ...card, id: 'duplicate' }] })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(invoke).toHaveBeenCalledTimes(2)
+  expect(invoke).toHaveBeenLastCalledWith('app.pdf.keepNotes', expect.objectContaining({
+    key, file: '/a.pdf', notes: [expect.objectContaining({ id: 'old' }), expect.objectContaining({ id: 'oak' })],
+  }))
+})
+
+it('keeps a closing card through failed reads beyond the lifetime of its frame', async () => {
+  const { pane, port, frame } = closing()
+  pane.close()
+  invoke.mockRejectedValueOnce(new Error()).mockRejectedValueOnce(new Error())
+    .mockResolvedValueOnce({ notes: [], carried: false }).mockResolvedValueOnce(true)
+  port.receive(drafts)
+  await vi.advanceTimersByTimeAsync(2100)
+  expect(frame.removed).toBe(true)
+  expect(invoke.mock.calls.every(([method]) => method === 'app.pdf.notes')).toBe(true)
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(invoke).toHaveBeenLastCalledWith('app.pdf.keepNotes', expect.objectContaining({ notes: [expect.objectContaining({ id: 'oak' })] }))
+  expect(notify).toHaveBeenCalledTimes(1)
+})
+
+it('leaves early words for the next reader if the closing file changed', async () => {
+  const { pane, port } = closing()
+  pane.close()
+  identity.mockRejectedValueOnce(Object.assign(new Error(), { kind: 'changed' }))
+  port.receive(drafts)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(invoke).not.toHaveBeenCalled()
+  expect(notify).not.toHaveBeenCalled()
+  const next = setup()
+  invoke.mockResolvedValueOnce({ notes: [], carried: false })
+  next.ports[0]!.receive({ kind: 'call', method: 'app.pdf.notes', id: 7, params: { key } })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(next.ports[0]!.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+    kind: 'answer', id: 7, ok: true, value: { notes: [expect.objectContaining({ id: 'oak' })], carried: true },
+  }))
+  next.pane.close()
+})
+
 
 it('holds the labelled picture and password until the replacement draws', async () => {
   const { pane, park, host, ports, frames, pictures } = setup()

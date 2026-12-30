@@ -2,7 +2,7 @@ import type { PdfQuote } from '@/models/pdf'
 import type { PdfHead } from '@/models/workbench/files'
 import type { Platform } from '@/services/platform'
 import type { AppMethod } from '@shared/contract'
-import { isNotesKey, noteOf, type Note } from '@shared/pdfNotes'
+import { bounded, isNotesKey, MOST_NOTES, noteOf, type Note } from '@shared/pdfNotes'
 import type { BookState } from '../book'
 import type { OcrLine } from '@shared/pdfOcr'
 import { validLines } from '@shared/pdfOcr'
@@ -113,6 +113,15 @@ export function accepts(method: unknown, p: Record<string, unknown>): method is 
   }
 }
 
+/** Only the closing port accepts these edits. The page supplies both the file and its identity. */
+export interface Drafts { kind: 'drafts'; notes: readonly Note[] }
+export function closingNotes(v: unknown): Drafts | undefined {
+  if (!object(v) || v.kind !== 'drafts' || Object.keys(v).length !== 2 ||
+    !Array.isArray(v.notes) || !v.notes.length || v.notes.length > MOST_NOTES) return
+  const valid = bounded(v.notes.flatMap(note => noteOf(note) ?? []))
+  if (valid.length === v.notes.length) return { kind: 'drafts', notes: valid }
+}
+
 export function fromReader(v: unknown, source: Pick<PdfHead, 'size' | 'width'>): v is ToPane {
   if (!object(v)) return false
   switch (v.kind) {
@@ -154,7 +163,8 @@ export function validAnswer(method: string, value: unknown) {
     case 'app.pdf.notes': return object(value) && notes(value.notes) && bool(value.carried)
     case 'app.pdf.imports': return object(value) && Array.isArray(value.imported) && value.imported.every(text) && bool(value.notNow)
     case 'app.pdf.ocr': return value === null || validLines(value)
-    case 'app.pdf.keepNotes': case 'app.saveFile': return bool(value)
+    case 'app.pdf.keepNotes': return bool(value) || value === 'notes-only'
+    case 'app.saveFile': return bool(value)
     default: return value === undefined
   }
 }

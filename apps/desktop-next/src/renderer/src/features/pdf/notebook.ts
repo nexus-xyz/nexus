@@ -9,7 +9,8 @@ import { LEAST_STEP, REACH, Stroke, touches } from './read/ink'
 import type { Box } from './read/glyphs'
 import { cachedMarks, saveMarks } from './cache'
 import type { PdfSource } from './source'
-import { idOf } from './read/key'
+import { idOf, keyOf, sourceIdentity } from './read/key'
+import { fileChanged, finishNotes, mergeNotes, readFailed, readNotes, retryAfter, takeNotes } from './noteSaving'
 import { inPageOrder, pointOf } from './read/notesList'
 import { glyphsUnder, type OtherMark, sameNote } from './read/marks'
 import { foldedRange, foldedStart, glyphsIn } from './read/pageIndex'
@@ -66,7 +67,17 @@ const withStrokes = (note: Note, change: (strokes: readonly (readonly Pair[])[])
       ? { ...note, edited: now(), card: { ...note.card, ink: { ...note.card.ink, strokes: change(note.card.ink.strokes) } } }
       : note
 
+function afterClose(bytes: Uint8Array | PdfSource, file: string) {
+  if (bytes instanceof Uint8Array) return async () => ({ key: await keyOf(bytes), id: idOf(bytes), file })
+  const reopen = bytes.independent()
+  return async () => {
+    const source = reopen()
+    try { return { ...await sourceIdentity(source), file } } finally { source.close() }
+  }
+}
+
 export class Notebook {
+  private readonly identify: ReturnType<typeof afterClose>
   readonly store = createStore<NotebookState>(() => ({ ready: false, notes: [], places: new Map(), lost: new Set(), hue: 'apricot', saved: true, undo: 0, redo: 0 }))
   private of?: { key: string; id?: string; file: string }
   private timer?: ReturnType<typeof setTimeout>
@@ -75,15 +86,19 @@ export class Notebook {
   /** What the last change was of: typing in one card is one step back. */
   private last?: string
   private gone = false
+  private opening?: ReturnType<typeof setTimeout>
 
   constructor(
     readonly book: Book,
     readonly bytes: Uint8Array | PdfSource,
     private readonly file: string,
     /** It was open a moment ago: nothing waits for its pages. */
-    private readonly again = false,
+    again = false,
   ) {
-    void this.open()
+    // The pages come first.
+    this.identify = afterClose(bytes, file)
+    if (again) void this.open()
+    else this.opening = setTimeout(() => void this.open(), 200)
   }
   get state() {
     return this.store.getState()
@@ -101,24 +116,59 @@ export class Notebook {
     this.set({ undo: past.length, redo: future.length, places: new Map(places) })
   }
 
+  private loading?: ReturnType<typeof readNotes>
+  private failures = 0
+  private dirty = false
+  private attempts = 0
+
   private async open() {
-    // The pages come first.
-    if (!this.again) await new Promise((done) => setTimeout(done, 200))
-    if (this.gone) return
-    const key = await this.book.key.catch(() => undefined)
-    if (!key || this.gone) return
-    this.of = { key, id: this.bytes instanceof Uint8Array ? idOf(this.bytes) : this.book.id, file: this.file }
-    const { notes, carried } = await call('app.pdf.notes', this.of).catch(() => ({ notes: [], carried: false }))
-    if (this.gone) return
-    // What was made in the meantime stays.
-    this.set({ ready: true, notes: bounded([...notes.flatMap((note) => noteOf(note) ?? []), ...this.state.notes]) })
-    // `past`: changes from before it was known where they go.
-    if (carried || this.past.length) this.save()
-    await this.settle()
-    await this.lookForOthers()
+    if (this.loading) return this.loading.catch(() => undefined)
+    clearTimeout(this.opening)
+    const loading = this.loading = this.book.key.then(key => readNotes({
+      key, id: this.bytes instanceof Uint8Array ? idOf(this.bytes) : this.book.id, file: this.file,
+    }))
+    try {
+      const { of, notes, carried } = await loading
+      if (this.gone) return
+      this.of = of
+      const waiting = takeNotes(this.file)
+      const saved = waiting ? mergeNotes(notes, waiting) : notes
+      // Undoing an early edit must not undo the notes that arrived from disk.
+      if (this.dirty) {
+        const known = new Set(this.state.notes.map(note => note.id))
+        const earlier = saved.filter(note => !known.has(note.id))
+        const addEarlier = (step: readonly Note[]) => mergeNotes(earlier, step)
+        this.past = this.past.map(addEarlier)
+        this.future = this.future.map(addEarlier)
+      }
+      this.set({ ready: true, saved: true, notes: mergeNotes(saved, this.state.notes) })
+      if (carried || waiting || this.dirty) this.save()
+      void this.settle().then(() => this.lookForOthers())
+    } catch (error) {
+      if (this.gone) return
+      if (this.dirty) this.set({ saved: false })
+      if (this.failures || !fileChanged(error)) readFailed(this.file)
+      this.opening = setTimeout(() => void this.open(), retryAfter(this.failures++))
+    } finally {
+      this.loading = undefined
+    }
   }
+
+  /** Only the enclosing page can save after the frame loses access to the PDF. */
+  release() {
+    if (this.of || !this.dirty || !this.state.notes.length) return
+    this.dirty = false
+    return { notes: this.state.notes }
+  }
+
   close() {
-    this.write()
+    if (this.gone) return
+    clearTimeout(this.opening)
+    clearTimeout(this.timer)
+    if (this.of) void this.write()
+    else if (this.dirty && this.state.notes.length) {
+      finishNotes(this.file, this.state.notes, this.identify, this.loading)
+    }
     this.gone = true
   }
 
@@ -240,18 +290,32 @@ export class Notebook {
   }
 
   private save() {
+    this.dirty = true
+    this.attempts = 0
+    if (!this.of && this.failures) this.set({ saved: false })
     clearTimeout(this.timer)
-    this.timer = setTimeout(() => this.write(), SAVE_AFTER)
+    this.timer = setTimeout(() => void this.write(), SAVE_AFTER)
   }
-  /** Now: before the window or the file goes. */
-  write() {
-    if (!this.timer || !this.of) return
+
+  /** An explicit save can also retry a failed read, but cannot pass a pending one. */
+  async write() {
+    if (this.gone || !this.dirty) return
     clearTimeout(this.timer)
-    this.timer = undefined
-    return call('app.pdf.keepNotes', { ...this.of, notes: this.state.notes }).then(
-      (saved) => this.set({ saved }),
-      () => this.set({ saved: false }),
-    )
+    if (!this.of) await this.open()
+    if (!this.of || this.gone || !this.dirty) return
+    clearTimeout(this.timer)
+    this.dirty = false
+    const notes = this.state.notes
+    const result = await call('app.pdf.keepNotes', { ...this.of, notes }).catch(() => false)
+    if (this.gone || this.state.notes !== notes) return
+    this.dirty = result === false
+    this.set({ saved: result !== false })
+    if (result !== true && this.attempts < 3) {
+      this.timer = setTimeout(() => {
+        this.dirty = true
+        void this.write()
+      }, retryAfter(this.attempts++))
+    }
   }
 
   // On the pages.
