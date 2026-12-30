@@ -2,6 +2,7 @@ import { Plus } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import { cn } from '@/lib/cn'
 import { startOn } from '@/models/agents'
+import { useSignInAgain } from '@/models/cloudPlans'
 import type { PlanAccount, PlanMaker } from '@/models/plans'
 import { Button, Collapse, IconButton, Skeleton } from '@/ui'
 import { LimitsWaiting } from '@/ui/Meter'
@@ -16,6 +17,7 @@ import { about, endedWords, isConnected, isHere, nameOf } from './words'
 export function PlanRow({ maker, connects, locked, cloudToo, manage }: { maker: PlanMaker; connects: Connects; /** The organization allows none: nothing can be connected. */ locked?: boolean; /** It runs here, from before they had an account. */ cloudToo?: boolean; manage?: Manages }) {
   const { agent, plan, name, accounts, missing, signsIn, adds, problem } = maker
   const next = nextStep(maker)
+  const signInAgain = useSignInAgain()
   const busy = connects.agent === agent
   const several = accounts.length > 1
   const connected = isConnected(maker)
@@ -42,7 +44,7 @@ export function PlanRow({ maker, connects, locked, cloudToo, manage }: { maker: 
   return (
     <li ref={row} data-anchor={`plan-${agent}`} aria-label={plan} className={several && !blocks ? 'pb-3' : undefined}>
       {blocks ? (
-        <Accounts maker={maker} manage={manage} cloudToo={cloudToo && can} connect={(one) => !one.connected && !one.off && can && signsIn && connect(one, several ? nameOf(maker, one) : plan)}>
+        <Accounts maker={maker} manage={manage} cloudToo={cloudToo && can} connect={(one) => !one.connected && !one.off && can && signsIn && !signInAgain && connect(one, several ? nameOf(maker, one) : plan)}>
           {next?.kind === 'install' && <InstallStep name={name} command={next.command} />}
           {more && <AddAccount plan={plan} add={() => connects.connect(maker)} />}
         </Accounts>

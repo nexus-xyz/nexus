@@ -46,6 +46,7 @@ function MyPlans({ allowed }: { allowed: boolean }) {
   const connects = useConnecting(makers)
   const signInAgain = useSignInAgain()
   const ownCloud = useOwnCloud()
+  const cloud = signedIn && !signInAgain && !ownCloud
   const engine = useConnection((s) => s.state)
   const statuses = useAgents((s) => s.agents)
   /** Those that run on no plan of their own. */
@@ -133,7 +134,7 @@ function MyPlans({ allowed }: { allowed: boolean }) {
         <LocalBanner />
       </div>
       {up && (
-        <Section title="Your plans" anchor="plans" foot={off ? "Your organization doesn't allow personal plans. An owner or admin can turn them on in General." : signedIn && ownCloud ? `Your sessions on this computer run on a connected plan. ${OWN_CLOUD}` : [runsWhere(makers, signedIn), signedIn && openWhen(makers, !platform().has.localEngine)].filter(Boolean).join(' ')}>
+        <Section title="Your plans" anchor="plans" foot={off ? "Your organization doesn't allow personal plans. An owner or admin can turn them on in General." : signedIn && ownCloud ? `Your sessions on this computer run on a connected plan. ${OWN_CLOUD}` : [runsWhere(makers, cloud), cloud && openWhen(makers, !platform().has.localEngine)].filter(Boolean).join(' ')}>
           {signInAgain && <SignInAgain />}
           <Allow />
           {waits && slow ? (
@@ -144,7 +145,7 @@ function MyPlans({ allowed }: { allowed: boolean }) {
             </Row>
           ) : (
             <ul aria-label="Your plans" className="divide-y divide-border">
-              {makers ? makers.map((maker) => <PlanRow key={maker.agent} maker={maker} connects={connects} locked={off} cloudToo={signedIn && !ownCloud && cloudToo.includes(maker.agent)} manage={manage} />) : [0, 1].map((one) => <PlanWaiting key={one} limits />)}
+              {makers ? makers.map((maker) => <PlanRow key={maker.agent} maker={maker} connects={connects} locked={off} cloudToo={cloud && cloudToo.includes(maker.agent)} manage={manage} />) : [0, 1].map((one) => <PlanWaiting key={one} limits />)}
             </ul>
           )}
         </Section>
