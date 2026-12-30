@@ -18,7 +18,7 @@ export function Identity() {
   const name = saved?.name ?? access.orgName
   const logo = saved?.logo ?? current?.logo
   const typed = draft?.trim() ?? ''
-  if (access.personal || !access.can('org.settings')) return <Row label={access.personal ? 'Personal' : name} lead={<Avatar name={name} src={logo} size={28} />} />
+  if (access.personal || !access.can('org.settings')) return <Row label={access.personal ? 'Personal' : name} lead={<Avatar name={name} src={logo} size={28} square />} />
   const update = (change: { name: string } | { imageUrl: null } | File) => save(async () => {
     try {
       if (change instanceof File && (change.size > 1024 * 1024 || !['image/jpeg', 'image/webp', 'image/png'].includes(change.type))) throw new Error()
@@ -35,7 +35,7 @@ export function Identity() {
         <Input className="w-56!" aria-label="Organization name" maxLength={80} disabled={busy} value={draft ?? name} onChange={(e) => setDraft(e.target.value)} />
         <SaveButton aria-label="Save organization name" changed={!!typed && typed !== name} disabled={busy} onClick={() => void update({ name: typed })} />
       </Row>
-      <Row label="Logo" lead={<Avatar name={name} src={logo} size={28} />} hint="PNG, JPEG or WebP up to 1 MB">
+      <Row label="Logo" lead={<Avatar name={name} src={logo} size={28} square />} hint="PNG, JPEG or WebP up to 1 MB">
         <input ref={file} type="file" className="hidden" accept="image/png,image/jpeg,image/webp" aria-label="Logo file" onChange={(e) => {
           const chosen = e.target.files?.[0]
           e.target.value = ''
