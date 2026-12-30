@@ -18,6 +18,15 @@ pub struct CloudTurn {
     pub text: String,
 }
 
+/// The seq of the last event in a page of history. None when history is off or empty.
+pub fn last_seq(page: &Value) -> Option<i64> {
+    if page.get("enabled").and_then(Value::as_bool) == Some(false) {
+        return None;
+    }
+    let events = page.get("events").and_then(Value::as_array)?;
+    events.iter().filter_map(|event| event.get("seq")?.as_i64()).max()
+}
+
 /// The last finished turn in a page of history. None when history is off, or no turn ended in the page.
 pub fn last_turn(page: &Value) -> Option<CloudTurn> {
     if page.get("enabled").and_then(Value::as_bool) == Some(false) {

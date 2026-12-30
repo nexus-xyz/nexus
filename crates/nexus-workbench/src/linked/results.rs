@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
+use super::loop_guard::{CloudSeen, Waited};
 use super::messages::SentMessage;
 use super::{Halt, OrchCode, OrchError, refuse};
 use crate::branch_changes::{BranchChanges, DiffStat, tests_line};
@@ -2284,6 +2285,13 @@ impl Workbench {
     /// timeout outside 1 s to [`Wait::MAX_TIMEOUT`], or an empty list (`bad_input`); a session that is not its direct
     /// child (`not_your_session`).
     pub async fn wait_children(&self, parent_id: &str, wait: Wait) -> Result<WaitAnswer, OrchError> {
+        let (answer, waited) = self.wait_uncounted(parent_id, wait).await?;
+        self.count_wait(parent_id, &answer, waited, &CloudSeen::default());
+        Ok(answer)
+    }
+
+    /// [`Workbench::wait_children`], not counted by the loop guard yet: the caller counts it.
+    pub(super) async fn wait_uncounted(&self, parent_id: &str, wait: Wait) -> Result<(WaitAnswer, Waited), OrchError> {
         if wait.timeout < Duration::from_secs(1) || wait.timeout > Wait::MAX_TIMEOUT {
             return refuse(
                 OrchCode::BadInput,
@@ -2375,31 +2383,8 @@ impl Workbench {
         {
             turn.restrict_setup(setup_authority.as_ref());
         }
-        let mut paused = false;
-        if !answer.superseded {
-            let marks = self.wait_marks(&baseline);
-            let mut trees = self.trees();
-            // A pause holds until the person writes: a later event does not lift it.
-            if !self.paused_in(&trees, &root) {
-                trees.entry(root.clone()).or_default().count_wait(
-                    parent_id,
-                    &baseline,
-                    marks,
-                    !answer.results.is_empty(),
-                );
-                paused = self.paused_in(&trees, &root);
-            }
-            if paused {
-                self.clear_tree_result_resumes(&root);
-            }
-        }
-        // The wait that reached the limit pauses the whole tree: every session in it shows the pause.
-        if paused {
-            self.emit_tree(&root);
-        } else {
-            self.emit_summary(parent_id);
-        }
-        Ok(answer)
+        let marks = self.wait_marks(&baseline);
+        Ok((answer, Waited { root, baseline, marks }))
     }
 
     /// Opens a wait of `parent_id` over `covered`. It replaces the parent's wait before it, which puts back what it

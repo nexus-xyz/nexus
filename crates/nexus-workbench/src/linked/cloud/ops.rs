@@ -11,6 +11,7 @@ use std::time::Duration;
 use super::history::{self, CloudTurn};
 use super::{CloudChild, CloudSession, CloudSessions, CloudState, NO_ARCHIVE, NO_CLOUD, refusal_error};
 use crate::event::ThreadStatus;
+use crate::linked::loop_guard::{CloudSeen, Marks, Waited};
 use crate::linked::results::cloud_ways::SUPERSEDED;
 use crate::linked::results::{
     ChildInfo, Children, FORGED, RESULTS_HEADER, ResultStatus, Running, SessionResult, Wait, WaitAnswer, WaitMode,
@@ -30,8 +31,18 @@ struct CloudView {
     child: CloudChild,
     session: CloudSession,
     turn: Option<CloudTurn>,
+    /// The seq of its last event. None: its machine sent none.
+    last_seq: Option<i64>,
     /// The turn end before the parent's last message to it. The child answers that message in a later turn.
     messaged_after: Option<i64>,
+}
+
+/// What a wait read of its cloud children.
+struct CloudWait {
+    /// Each unread result, and whether it is the session's end.
+    results: Vec<(SessionResult, bool)>,
+    running: Vec<Running>,
+    seen: CloudSeen,
 }
 
 impl CloudView {
@@ -121,21 +132,22 @@ impl Workbench {
 
     async fn cloud_view(&self, sessions: &dyn CloudSessions, child: CloudChild) -> Result<CloudView, OrchError> {
         let session = sessions.read(child.id.clone()).await.map_err(refusal_error)?;
-        let turn = match (session.machine_id(), &session.thread_id) {
+        let (turn, last_seq) = match (session.machine_id(), &session.thread_id) {
             (Some(machine), Some(thread)) => {
                 let page = sessions
                     .history(machine.to_string(), thread.clone())
                     .await
                     .map_err(refusal_error)?;
-                history::last_turn(&page)
+                (history::last_turn(&page), history::last_seq(&page))
             }
-            _ => None,
+            _ => (None, None),
         };
         let messaged_after = self.links().cloud_messaged_after(&child.id);
         Ok(CloudView {
             child,
             session,
             turn,
+            last_seq,
             messaged_after,
         })
     }
@@ -243,7 +255,8 @@ impl Workbench {
 
     /// [`Workbench::wait_children`] over local and cloud children. A wait that covers no cloud child is the local wait,
     /// unchanged. One that covers only cloud children reads them in Gateway every [`POLL`]. One that covers both runs
-    /// the two waits at once: `all` answers when both answer, `any` when the first does.
+    /// the two waits at once: `all` answers when both answer, `any` when the first brings a result. The loop guard counts
+    /// it as one wait.
     ///
     /// Refused as the local wait is, and with a session that is neither a local nor a cloud child
     /// (`not_your_session`).
@@ -280,17 +293,25 @@ impl Workbench {
             None => !self.reader().children(parent_id)?.is_empty(),
         };
         let deadline = tokio::time::Instant::now() + wait.timeout;
-        let cloud_wait = self.cloud_wait(parent_id, &cloud_ids, wait.mode, deadline);
+        let cloud_wait = self.cloud_wait(parent_id, &cloud_ids, wait.mode, deadline, false);
+        let root = self.root_of(&parent)?;
+        let cloud_only = || Waited {
+            root: root.clone(),
+            baseline: Marks::new(),
+            marks: Marks::new(),
+        };
         if !has_local {
             // A wait of its own, so a newer wait replaces it and its answer has a receipt to confirm.
             let (guard, _) = self.open_slot(parent_id, self.run_of(parent_id), cloud_ids.clone());
-            let (results, running) = cloud_wait.await?;
+            let cloud = cloud_wait.await?;
             let receipt = guard.receipt();
             guard.disarm();
-            let receipt = self.carry_cloud(parent_id, &receipt, &results).then_some(receipt);
-            return Ok(cloud_answer(receipt, results, running, deadline));
+            let receipt = self.carry_cloud(parent_id, &receipt, &cloud.results).then_some(receipt);
+            let answer = cloud_answer(receipt, cloud.results, cloud.running, deadline);
+            self.count_wait(parent_id, &answer, cloud_only(), &cloud.seen);
+            return Ok(answer);
         }
-        let local_wait = self.wait_children(
+        let local_wait = self.wait_uncounted(
             parent_id,
             Wait {
                 session_ids: local_ids,
@@ -300,54 +321,98 @@ impl Workbench {
         match wait.mode {
             WaitMode::All => {
                 let (local, cloud) = tokio::join!(local_wait, cloud_wait);
-                let (local, (results, running)) = (local?, cloud?);
-                // The cloud results ride on the local answer's receipt. A newer wait that replaced it put the local
-                // results back: this answer carries nothing.
-                if local.superseded || !self.carry_cloud(parent_id, &local.receipt, &results) {
-                    return Ok(superseded(local.receipt));
-                }
-                Ok(merge(local, results, running))
+                let ((local, waited), cloud) = (local?, cloud?);
+                Ok(self.answer_both(parent_id, local, waited, cloud, deadline))
             }
             WaitMode::Any => {
-                let cloud = {
+                let first = {
                     tokio::pin!(local_wait, cloud_wait);
                     tokio::select! {
                         biased;
-                        local = &mut local_wait => return local,
-                        cloud = &mut cloud_wait => cloud,
+                        local = &mut local_wait => Ok(local?),
+                        cloud = &mut cloud_wait => Err(cloud?),
                     }
                 };
-                // The local wait went away above and put back what it carried.
-                let (results, running) = cloud?;
-                let receipt =
-                    self.links()
-                        .carry_cloud_after_local(parent_id, self.run_of(parent_id), &cloud_ids, &results);
-                self.emit_summary(parent_id);
-                Ok(cloud_answer(receipt, results, running, deadline))
+                match first {
+                    Ok((local, waited)) if local.superseded || !local.results.is_empty() => {
+                        self.count_wait(parent_id, &local, waited, &CloudSeen::default());
+                        Ok(local)
+                    }
+                    Ok((local, waited)) => {
+                        // No local child brings a result now, but a cloud one still can: wait on for it. Children that
+                        // are blocked, and a wait that is over, are said at once, beside what the cloud children do.
+                        let until = if local.running.is_empty() && local.blocked.is_empty() {
+                            deadline
+                        } else {
+                            tokio::time::Instant::now()
+                        };
+                        let cloud = self
+                            .cloud_wait(parent_id, &cloud_ids, WaitMode::Any, until, true)
+                            .await?;
+                        Ok(self.answer_both(parent_id, local, waited, cloud, deadline))
+                    }
+                    Err(cloud) => {
+                        // The local wait went away above and put back what it carried.
+                        let run = self.run_of(parent_id);
+                        let receipt = self
+                            .links()
+                            .carry_cloud_after_local(parent_id, run, &cloud_ids, &cloud.results);
+                        let answer = cloud_answer(receipt, cloud.results, cloud.running, deadline);
+                        self.count_wait(parent_id, &answer, cloud_only(), &cloud.seen);
+                        Ok(answer)
+                    }
+                }
             }
         }
     }
 
+    /// The answer of a wait whose local and cloud halves have both answered, counted once. The cloud results ride on the
+    /// local answer's receipt. A newer wait that replaced it put the local results back: this answer carries nothing.
+    fn answer_both(
+        &self,
+        parent_id: &str,
+        local: WaitAnswer,
+        waited: Waited,
+        cloud: CloudWait,
+        deadline: tokio::time::Instant,
+    ) -> WaitAnswer {
+        if local.superseded || !self.carry_cloud(parent_id, &local.receipt, &cloud.results) {
+            return superseded(local.receipt);
+        }
+        let answer = merge(local, cloud.results, cloud.running, deadline);
+        self.count_wait(parent_id, &answer, waited, &cloud.seen);
+        answer
+    }
+
     /// Reads the cloud children `ids` until a result comes (`any`), every one has its result or rests (`all`), or the
-    /// deadline. It marks nothing read: the caller carries the results in its answer ([`Self::carry_cloud`]), and the
-    /// answer's receipt confirms them.
+    /// deadline. `alone`: no local child is left to wait for, so `any` ends too once none of them is at work. It marks
+    /// nothing read: the caller carries the results in its answer ([`Self::carry_cloud`]), and the answer's receipt
+    /// confirms them.
     async fn cloud_wait(
         &self,
         parent_id: &str,
         ids: &[String],
         mode: WaitMode,
         deadline: tokio::time::Instant,
-    ) -> Result<(Vec<(SessionResult, bool)>, Vec<Running>), OrchError> {
+        alone: bool,
+    ) -> Result<CloudWait, OrchError> {
         let sessions = self.sessions()?;
+        let mut seen = CloudSeen::default();
         loop {
+            seen.unread = false;
             let mut results = Vec::new();
             let mut running = Vec::new();
             for id in ids {
                 let child = self.cloud_child(parent_id, id)?.ok_or_else(|| not_yours(id))?;
                 let view = self.cloud_view(sessions.as_ref(), child).await?;
+                if let Some(seq) = view.last_seq {
+                    seen.first.entry(id.clone()).or_insert(seq);
+                    seen.last.insert(id.clone(), seq);
+                }
                 if let Some(result) = view.unread() {
                     results.push(result);
                 } else if view.running() {
+                    seen.unread |= view.last_seq.is_none();
                     running.push(Running {
                         session_id: id.clone(),
                         background: false,
@@ -356,11 +421,11 @@ impl Workbench {
                 }
             }
             let due = match mode {
-                WaitMode::Any => !results.is_empty(),
+                WaitMode::Any => !results.is_empty() || alone && running.is_empty(),
                 WaitMode::All => running.is_empty(),
             };
             if due || tokio::time::Instant::now() >= deadline {
-                return Ok((results, running));
+                return Ok(CloudWait { results, running, seen });
             }
             tokio::time::sleep_until(deadline.min(tokio::time::Instant::now() + POLL)).await;
         }
@@ -421,8 +486,14 @@ fn superseded(receipt: String) -> WaitAnswer {
 }
 
 /// The local answer with the cloud results and running children added. Its receipt confirms both.
-fn merge(mut local: WaitAnswer, results: Vec<(SessionResult, bool)>, running: Vec<Running>) -> WaitAnswer {
+fn merge(
+    mut local: WaitAnswer,
+    results: Vec<(SessionResult, bool)>,
+    running: Vec<Running>,
+    deadline: tokio::time::Instant,
+) -> WaitAnswer {
     local.results.extend(results.into_iter().map(|(result, _)| result));
+    local.timed_out |= local.results.is_empty() && !running.is_empty() && tokio::time::Instant::now() >= deadline;
     local.running.extend(running);
     local
 }
