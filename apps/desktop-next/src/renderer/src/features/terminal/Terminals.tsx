@@ -225,8 +225,11 @@ function Divider({ row, onDrag }: { row: boolean; onDrag(delta: number): void })
       tabIndex={0}
       aria-orientation={row ? 'vertical' : 'horizontal'}
       aria-label="Resize the terminals"
-      className={cn('shrink-0 bg-border', row ? 'w-px cursor-col-resize px-0 outline-offset-0' : 'h-px cursor-row-resize')}
-      style={{ touchAction: 'none' }}
+      className={cn(
+        'group/split relative z-10 flex shrink-0 touch-none items-center justify-center bg-border before:absolute',
+        row ? 'w-px cursor-col-resize before:inset-y-0 before:w-1.5' : 'h-px cursor-row-resize before:inset-x-0 before:h-1.5',
+      )}
+      onMouseDown={(e) => e.preventDefault()}
       onKeyDown={(e) => {
         const step = e.key === (row ? 'ArrowRight' : 'ArrowDown') ? 24 : e.key === (row ? 'ArrowLeft' : 'ArrowUp') ? -24 : 0
         if (!step) return
@@ -244,7 +247,9 @@ function Divider({ row, onDrag }: { row: boolean; onDrag(delta: number): void })
         last.current = now
       }}
       onLostPointerCapture={() => (last.current = null)}
-    />
+    >
+      <span aria-hidden className={cn('transition-state pointer-events-none shrink-0 rounded-full bg-grip opacity-0 group-hover/split:opacity-50 group-focus-visible/split:opacity-100 group-active/split:opacity-100', row ? 'h-full w-0.5' : 'h-0.5 w-full')} />
+    </div>
   )
 }
 

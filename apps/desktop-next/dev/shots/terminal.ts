@@ -30,7 +30,52 @@ async function readyToExit(page: Page) {
   return exit
 }
 
+async function grip(page: Page, right: boolean) {
+  await open(page)
+  await panel(page)
+    .getByRole('button', { name: right ? 'Split right' : 'Split down' })
+    .click()
+  const edge = page.getByRole('separator', { name: 'Resize the terminals', exact: true })
+  const box = (await edge.boundingBox())!
+  const x = box.x + box.width / 2
+  const y = box.y + box.height / 2
+  await page.mouse.move(x + (right ? 2 : 0), y + (right ? 0 : 2))
+  for (const by of [-2, 2]) {
+    const point = { x: x + (right ? by : 0), y: y + (right ? 0 : by) }
+    assert.ok(await edge.evaluate((node, p) => node === document.elementFromPoint(p.x, p.y), point), 'the divider misses a pointer two pixels from its centre')
+  }
+  await page.mouse.down()
+  await page.mouse.move(x + (right ? 18 : 0), y + (right ? 0 : 18))
+  await page.mouse.up()
+  const moved = (await edge.boundingBox())!
+  assert.ok(right ? moved.x > box.x : moved.y > box.y)
+}
+
 export default {
+  right: { ...at, run: (page) => grip(page, true) },
+  down: { ...at, run: (page) => grip(page, false) },
+  copy: {
+    ...at,
+    run: async (page) => {
+      await open(page)
+      await page.evaluate(() => {
+        navigator.clipboard.writeText = async (text) => void (document.body.dataset.copied = text)
+      })
+      const screen = panel(page).locator('.xterm')
+      const copy = page.getByRole('menuitem', { name: 'Copy', exact: true })
+      await screen.click({ button: 'right' })
+      assert.ok(await copy.isDisabled())
+      await page.keyboard.press('Escape')
+      const line = (await screen.getByText('git status').first().boundingBox())!
+      await page.mouse.click(line.x + 12, line.y + line.height / 2, { clickCount: 3 })
+      await page.mouse.click(line.x + 12, line.y + line.height / 2, { button: 'right' })
+      await copy.click()
+      await page.waitForFunction(() => document.body.dataset.copied?.includes('git status'))
+      await screen.click()
+      await screen.click({ button: 'right' })
+      assert.ok(await copy.isDisabled())
+    },
+  },
   open: { ...at, run: open },
   // The shell that opens under the next tab must not take the next arrow.
   tabs: {
@@ -151,7 +196,8 @@ export default {
       await page.locator('.xterm').first().click()
       await page.keyboard.press('Control+Shift+Backquote')
       await page.getByRole('button', { name: 'Restore the terminal' }).waitFor()
-      assert.equal(await tall(page), 800)
+      assert.ok((await tall(page)) > usual + 32)
+      assert.equal(await tall(page), await panel(page).evaluate((node) => node.parentElement!.clientHeight))
       await page.keyboard.press('Control+Backquote')
       await panel(page).waitFor({ state: 'detached' })
       await page.waitForFunction(() => !!document.activeElement?.closest('[data-composer]'))

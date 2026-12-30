@@ -21,6 +21,16 @@ export interface TerminalScreenProps {
   onRestart?(): void
 }
 
+/** Read the selection when the menu opens, not when the terminal last rendered. */
+function CopySelection({ screen }: { screen: Screen }) {
+  const text = screen.term.getSelection()
+  return (
+    <ContextMenuItem icon={Copy} disabled={!text} onSelect={() => void navigator.clipboard.writeText(text)}>
+      Copy
+    </ContextMenuItem>
+  )
+}
+
 /** One terminal's screen, with search and a menu. */
 export function TerminalScreen(props: TerminalScreenProps) {
   return <One key={`${props.session}/${props.terminal}`} {...props} />
@@ -74,7 +84,6 @@ function One({ session, terminal, readOnly = false, autoFocus, onFocus, onRestar
     [session, terminal, screen],
   )
 
-  const copy = () => void navigator.clipboard.writeText(screen.term.getSelection())
   const paste = () =>
     navigator.clipboard.readText().then(
       (text) => screen.term.paste(text),
@@ -99,9 +108,7 @@ function One({ session, terminal, readOnly = false, autoFocus, onFocus, onRestar
       <ContextMenu
         content={
           <>
-            <ContextMenuItem icon={Copy} onSelect={copy}>
-              Copy
-            </ContextMenuItem>
+            <CopySelection screen={screen} />
             <ContextMenuItem
               icon={MessageSquarePlus}
               keys={keyCaps(ADD_KEYS)}
