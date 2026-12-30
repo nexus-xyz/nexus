@@ -258,3 +258,4 @@ jobs:
           if [[ "$DESKTOP" == success ]]; then exit 0; fi
           if [[ "$DESKTOP" == skipped && "$RUN" == false ]]; then exit 0; fi
           exit 1
+# Rehearsal only.

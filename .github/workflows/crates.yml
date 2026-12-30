@@ -285,3 +285,4 @@ jobs:
           fi
           if [[ "$CRATES_RESULT" == success ]]; then exit 0; fi
           [[ "$CRATES_RESULT" == skipped && "$RUN" == false ]]
+# Rehearsal only.

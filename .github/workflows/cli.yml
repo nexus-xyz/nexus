@@ -175,3 +175,4 @@ jobs:
         run: >-
           cargo nextest run --locked -p nexus-cli --no-default-features --features grok --lib
           -E 'test(/^(agent_pty|codex_remote|claude_remote|antigravity_remote|grok_remote|session_log)::/)'
+# Rehearsal only.
