@@ -88,7 +88,7 @@ it('offers no mark that is empty', () => {
 })
 
 it('saves both ends of a highlight with more corners than one call can take', async () => {
-  const boxes = Array.from({ length: 60_193 }, (_, i) => [i % 300, 10, i % 300 + 1, 11] as const)
+  const boxes = Array.from({ length: 200_000 }, (_, i) => [i % 300, 10, i % 300 + 1, 11] as const)
   const bytes = await withMarks(book(false), [{ kind: 'highlight', page: 1, hue: 'ice', boxes }])
   const [mark] = await marksOf(bytes)
   if (mark?.kind !== 'highlight') throw new Error('Missing highlight')
