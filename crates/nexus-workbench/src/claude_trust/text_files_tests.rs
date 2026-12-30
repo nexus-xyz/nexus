@@ -31,7 +31,12 @@ fn a_file_points_to_the_projects_and_has_none_of_its_text() {
     ]);
     let all = TextFiles::of(dir.path());
     assert_eq!(all.left_out, 0);
-    let at = |name: &str| dir.path().join(".claude").join(name).display().to_string();
+    let at = |name: &str| {
+        let path = name
+            .split('/')
+            .fold(dir.path().join(".claude"), |path, part| path.join(part));
+        path.display().to_string()
+    };
     assert_eq!(
         all.files[Path::new("skills/release/SKILL.md")],
         format!(

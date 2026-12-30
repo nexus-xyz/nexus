@@ -10654,6 +10654,8 @@ fn exit_of(status: Option<std::process::ExitStatus>) -> (i32, Option<String>) {
 mod first_turn_tests;
 #[cfg(all(test, unix))]
 mod launch_steps_tests;
+#[cfg(test)]
+pub(crate) mod test_paths;
 
 #[cfg(all(test, unix))]
 mod local_run_tests;

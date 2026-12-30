@@ -131,7 +131,9 @@ pub fn locate(root: &Path, path: &str, touched: &[String], list: impl Fn(&Path) 
     }
     let mut found = crate::file_origin::roots(root, touched).into_iter().flat_map(|other| {
         let files = list(&other);
-        files.into_iter().filter(ends).map(move |file| other.join(file))
+        // Part by part: `other` is canonical, `\\?\C:\...` on Windows, where a `/` is no separator.
+        let at = move |file: String| file.split('/').fold(other.clone(), |path, part| path.join(part));
+        files.into_iter().filter(ends).map(at)
     });
     let first = found.next()?;
     found.next().is_none().then(|| first.to_string_lossy().into_owned())
@@ -147,7 +149,8 @@ fn slashed(file: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// `file`, an absolute path, as a path from `root` when it is in it; else as it is.
+/// `file`, an absolute path, as a path from `root` with `/` between its parts when it is in it, as [`crate::files::list`]
+/// writes it; else as it is.
 fn from_root(root: &Path, file: &str) -> String {
     let inside = |root: &Path| {
         Path::new(file)
@@ -157,7 +160,10 @@ fn from_root(root: &Path, file: &str) -> String {
     };
     inside(root)
         .or_else(|| root.canonicalize().ok().and_then(|root| inside(&root)))
-        .map_or_else(|| file.to_string(), |relative| relative.to_string_lossy().into_owned())
+        .map_or_else(
+            || file.to_string(),
+            |relative| slashed(&relative.to_string_lossy()).into_owned(),
+        )
 }
 
 /// Where a click opens `path`. `local`: the session runs on this computer, so the system app can open its files.
