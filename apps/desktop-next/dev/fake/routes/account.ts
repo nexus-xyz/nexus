@@ -35,11 +35,13 @@ export default {
     if (orgs(world).length === 0) return { user }
     const org = orgs(world).find(({ id }) => id === here(world).id)!
     const member = org.role === 'member'
+    // `rest.admin`: an admin, who changes billing only when an owner allowed it (routes/billing.ts).
+    const admin = !member && !!world.rest?.admin
     return {
       tenant: org,
       user,
-      role: org.role,
-      permissions: member ? ['connections.manage_own'] : ['org.billing', 'org.settings', 'org.transfer', 'spend.read_all', 'referrals.read', 'provider_keys.manage', 'repositories.manage', 'review.configure', 'policy.manage', 'members.manage', 'members.invite', 'teams.manage', 'chat_apps.manage', 'connections.manage_own', 'skills.promote', 'skills.approve_org', 'audit.export', 'artifacts.manage_all', 'artifacts.manage_external', 'synced_sessions.manage_policy'],
+      role: admin ? 'admin' : org.role,
+      permissions: member ? ['connections.manage_own'] : ['org.billing', 'org.settings', 'org.transfer', 'spend.read_all', 'referrals.read', 'provider_keys.manage', 'repositories.manage', 'review.configure', 'policy.manage', 'members.manage', 'members.invite', 'teams.manage', 'chat_apps.manage', 'connections.manage_own', 'skills.promote', 'skills.approve_org', 'audit.export', 'artifacts.manage_all', 'artifacts.manage_external', 'synced_sessions.manage_policy'].filter((one) => !admin || one !== 'org.billing'),
       features: part(world, 'features', () => ({ bots: true, agentSessionAudit: true })),
       teams: [{ id: 't_platform', slug: 'platform', name: 'Platform', role: 'lead' }, { id: 't_core', slug: 'core', name: 'Core', role: 'member', parentId: 't_platform' }],
       team: { slug: 'core' },

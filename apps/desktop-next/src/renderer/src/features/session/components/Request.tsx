@@ -1,5 +1,6 @@
 import type { Ref } from 'react'
 import { showHidden } from '@shared/links'
+import { cn } from '@/lib/cn'
 import { toolKind } from '@/lib/toolWords'
 import { commandOf, isCommand, isShownRun } from '../approval'
 import { Diff } from './EditBody'
@@ -16,7 +17,7 @@ export const requestText = (agent: string | null | undefined, tool: string, inpu
  * Everything the call would do, in one part that scrolls: nothing is cut, and nothing scrolls inside it. The card
  * allows only once the end of it was in view.
  */
-export function Request({ agent, tool, input, region }: { agent?: string | null; tool: string; input: Record<string, unknown>; region?: Ref<HTMLDivElement> }) {
+export function Request({ agent, tool, input, region, withCopy }: { agent?: string | null; tool: string; input: Record<string, unknown>; region?: Ref<HTMLDivElement>; withCopy?: boolean }) {
   const kind = toolKind(tool)
   // A write without a body has nothing to draw: then its input says so.
   const edits = (kind === 'edit' || kind === 'write') && CHANGE.some((key) => key in input)
@@ -24,7 +25,7 @@ export function Request({ agent, tool, input, region }: { agent?: string | null;
   const main = isCommand(tool) ? undefined : [...(isShownRun(tool) ? ['command'] : []), 'file_path', 'url', 'query'].find((key) => typeof input[key] === 'string')
   const rest = isCommand(tool) ? [] : Object.entries(input).filter(([key]) => key !== main && !(edits && CHANGE.includes(key)))
   return (
-    <div ref={region} tabIndex={0} role="region" aria-label="The full request" data-request className="selectable flex min-h-9 flex-col gap-2 overflow-y-auto rounded-control border border-border bg-well px-3 py-2 font-mono text-sm leading-5 text-foreground outline-none focus-visible:ring-1 focus-visible:ring-focus">
+    <div ref={region} tabIndex={0} role="region" aria-label="The full request" data-request className={cn('selectable flex min-h-9 flex-col gap-2 overflow-y-auto rounded-control border border-border bg-well px-3 py-2 font-mono text-sm leading-5 text-foreground outline-none focus-visible:ring-1 focus-visible:ring-focus', withCopy && 'pr-9')}>
       {(main || isCommand(tool)) && <pre className="font-mono break-words whitespace-pre-wrap">{showHidden(main ? said(input[main]) : requestText(agent, tool, input))}</pre>}
       {edits && <Diff input={input} whole />}
       {rest.length > 0 && (

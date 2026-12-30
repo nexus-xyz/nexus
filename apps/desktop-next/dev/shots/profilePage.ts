@@ -50,4 +50,13 @@ const publish = {
 }
 /** The list on the page. */
 const published = { ...publish, run: async (page: Page) => { await publish.run(page); await page.getByRole('button', { name: 'Publish version 2' }).click(); await page.getByRole('button', { name: 'Done' }).click(); await page.getByRole('button', { name: 'Share Weather MCP' }).click() } }
-export default { invalid, wide: profile, phone: { ...profile, size: [390, 844] }, publish, 'publish-phone': { ...publish, size: [390, 844] }, published } satisfies Shots
+/** A page that everyone can see has a way to it. */
+const shown = {
+  path: '/settings?section=appearance',
+  run: async (page: Page) => {
+    await page.route('**/v1/profile', (route) => route.fulfill({ json: { public: true, shown: true, title: 'Designer', links: [] } }))
+    await page.evaluate(() => (location.hash = '#/settings?section=profile'))
+    await page.getByRole('button', { name: 'View', exact: true }).waitFor()
+  },
+}
+export default { invalid, shown, 'shown-phone': { ...shown, size: [390, 844] }, wide: profile, phone: { ...profile, size: [390, 844] }, publish, 'publish-phone': { ...publish, size: [390, 844] }, published } satisfies Shots

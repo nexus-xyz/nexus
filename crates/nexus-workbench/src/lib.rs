@@ -3014,6 +3014,8 @@ impl Workbench {
         }
         // Inbox messages that waited when Nexus closed go out now, with no new send (`linked::inbox`).
         self.poke_all_inboxes();
+        // This computer's sessions go in Gateway's directory, and its mail comes in, when the mesh is on (`linked::mesh`).
+        linked::mesh::start(self);
         // A turn the restart cut goes on by itself, where the host asks for it (`restart_resume`).
         self.resume_cut_turns();
         Ok(())

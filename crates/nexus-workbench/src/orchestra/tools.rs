@@ -585,9 +585,16 @@ pub(crate) async fn call(
                 .map(|status| json!({"session_id": target, "message_id": message_id, "status": status}))
         }),
         LIST if args.get("all").is_some_and(|v| !v.is_boolean()) => Err(bad("all must be a boolean.")),
-        LIST if args.get("all").and_then(Value::as_bool) == Some(true) => workbench
-            .list_sessions_all(caller)
-            .map(|sessions| json!({"sessions":sessions})),
+        LIST if args.get("all").and_then(Value::as_bool) == Some(true) => {
+            workbench.list_sessions_all(caller).and_then(|sessions| {
+                let mut answer = json!({"sessions": sessions});
+                let elsewhere = workbench.list_sessions_elsewhere(caller)?;
+                if !elsewhere.is_empty() {
+                    answer["elsewhere"] = json!(elsewhere);
+                }
+                Ok(answer)
+            })
+        }
         LIST => workbench
             .list_children_everywhere(caller)
             .await

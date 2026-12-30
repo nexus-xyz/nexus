@@ -8,6 +8,7 @@ import { call } from '@/services/platform'
 import { Badge, Button, EmptyState, Select, Switch, Textarea } from '@/ui'
 import type { ReviewChoices } from '@shared/rest/repoReview'
 import { ReviewMore, useReviewFields } from './ReviewMore'
+import { whoFixes } from './reviewWarnings'
 
 export function ReviewSettings({ repo, back }: { repo: string; back(): void }) {
   const queryKey = ['repository-review', repo]
@@ -26,6 +27,13 @@ export function ReviewSettings({ repo, back }: { repo: string; back(): void }) {
           const locked = !edit || save.busy
           return (
             <>
+              {state.warnings.length > 0 && (
+                <Section title="Saved, but not running">
+                  {state.warnings.map((warning) => (
+                    <Row key={warning.text} label={warning.text} hint={whoFixes(warning, { owner: edit, admin: access.can('policy.manage') })} />
+                  ))}
+                </Section>
+              )}
               <Section title="Review" hint={state.headline}>
                 <Row label="Automatic reviews">
                   <Switch label="Automatic reviews" disabled={locked} checked={config.enabled} onCheckedChange={(enabled) => setDraft({ ...draft, enabled })} />

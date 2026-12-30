@@ -50,6 +50,8 @@ const USAGE: &str = "Usage: nexus-host <command>
                            Linux, a launchd agent on macOS. It runs <root>/current, so
                            an update does not rewrite it. install restarts a running host;
                            with --keep-running it leaves it, and the service runs the next.
+  project-copy             Clone a project and run its setup on a machine that belongs to nobody, from the order
+                           on standard input. Nexus saves that machine for the project's next sessions.
   version                  The version.
   git-credential <get|store|erase>
                            Git's credential helper for a cloud session's push: Gateway's
@@ -119,6 +121,11 @@ fn main() {
             let paths = Paths::from_env(&home());
             let action = args.get(1).map(String::as_str).unwrap_or("");
             runtime.block_on(nexus_host::git_push::credential(&paths, action))
+        }
+        // Gateway's own, on a machine whose disk it then saves.
+        nexus_host::project_copy::COMMAND => {
+            let home = home();
+            runtime.block_on(nexus_host::project_copy::command(&Paths::from_env(&home), home))
         }
         // The host's own: Codex on the ChatGPT login of a cloud machine's session.
         nexus_host::codex_login::COMMAND => match runtime.block_on(nexus_host::codex_login::command(&args[1..])) {

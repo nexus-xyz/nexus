@@ -6,12 +6,15 @@ import { agentName } from '@/lib/format'
 import { folded } from '@/lib/folded'
 import { call } from '@/services/platform'
 import { AgentMark, Button, EmptyState } from '@/ui'
-import type { ActiveDay, ArtifactUsage, PullRequestFigures, PullRequests, SessionCounts, UsageDay } from '@shared/rest/analytics'
-import { count, day, estimateOf, usd } from './format'
-import { Bars, daysOf, everyDay, type Fact, Facts, RangeSelect, useView } from './usageDays'
+import type { ActiveDay, ArtifactUsage, PullRequestFigures, PullRequests, SessionCounts, SessionDay } from '@shared/rest/analytics'
+import { count, day, estimateOf, usd, utcDay } from './format'
+import { type Bar, Bars, daysOf, everyDay, type Fact, Facts, Legend, RangeSelect, useAsked, useView } from './usageDays'
 import { Export } from './UsageExport'
+import { artifactsCsv, AUDIENCES, cloudCsv } from './usageFiles'
+import type { Part } from './usageGroups'
 import { hours, percent, spell } from './usageWords'
 import { outcomeDone, outcomeRest, runningCount } from './tableFolds'
+import { costSource } from './runWords'
 
 // Usage › Coding agents, Cloud and Artifacts: counts from the same addresses that the desktop app and the website read.
 
@@ -30,27 +33,48 @@ function Counted<T>({ query, what, children }: { query: UseQueryResult<T | null>
 }
 
 /** A figure by day, and the figures of all days under it. */
-const ByDay = ({ title, days, say, none, facts, foot, extra }: { extra?: ReactNode; title: string; days: UsageDay[]; say(n: number): string; none: string; facts: (Fact | null | false)[]; foot?: string }) => (
+const ByDay = ({ title, days, say, none, facts, foot, extra, parts }: { extra?: ReactNode; title: string; days: Bar[]; say(n: number): string; none: string; facts: (Fact | null | false)[]; foot?: string; /** The names of the bars' colors. */ parts?: readonly Part[] }) => (
   <Section
     title={title}
     action={
-      <>
+      <div className="flex items-center gap-2">
         {extra}
         <RangeSelect />
-      </>
-    } foot={[foot, 'Days are in UTC.'].filter(Boolean).join(' ')}>
+      </div>
+    }
+    foot={[foot, 'Days are in UTC.'].filter(Boolean).join(' ')}
+  >
     {days.length > 0 && (
       <div className="py-4">
-        <Bars days={days.map((d) => ({ date: d.date, value: d.count }))} say={say} none={none} />
+        <Bars days={days} say={say} none={none} />
+        {parts && days.some((d) => d.value) && <Legend parts={parts} />}
       </div>
     )}
     <Facts facts={facts} />
   </Section>
 )
 
+/** How a day's sessions ended. The colors of a result, so they say the same as its badge. */
+const ENDS = [
+  { key: 'succeeded', label: 'Succeeded', tone: 'bg-success' },
+  { key: 'failed', label: 'Failed', tone: 'bg-failed' },
+  { key: 'interrupted', label: 'Interrupted', tone: 'bg-waiting' },
+  { key: 'lost', label: 'Lost', tone: 'bg-icon' },
+] as const
+const RUNNING: Part = { key: 'running', label: 'No result yet', tone: 'bg-track' }
+const endsOf = (d: SessionDay): Bar => {
+  if (!d.ended || !d.count) return { date: d.date, value: d.count }
+  const known = ENDS.map((one) => ({ ...one, value: d.ended![one.key] }))
+  const open = d.count - known.reduce((sum, one) => sum + one.value, 0)
+  return { date: d.date, value: d.count, parts: [...known, { ...RUNNING, value: open }].filter((one) => one.value > 0) }
+}
+/** Whether the days reach into the last 24 hours: a session of today can still end, and one with no word is lost after a day. */
+const stillMoves = (to: string) => Date.parse(to) + 2 * 86_400_000 > Date.now()
+
 const some = (n: number, one: string, more = `${one}s`) => `${count(n)} ${n === 1 ? one : more}`
 
 export function UsageAgents() {
+  useAsked()
   const usage = useAgentUsage()
   const range = useView((s) => s.range)
   const plans = useQuery({ queryKey: ['usage', 'own-plans', range], queryFn: () => call('analytics.ownPlans', daysOf(range)) })
@@ -61,7 +85,9 @@ export function UsageAgents() {
           {u.own && <Note>You see your own sessions. Owners and admins see the whole organization&apos;s.</Note>}
           <ByDay
             title="Sessions"
-            days={u.days}
+            days={u.days.map(endsOf)}
+            parts={u.days.some((d) => d.ended) ? [...ENDS, RUNNING] : undefined}
+            foot={[u.since && `Counted from ${utcDay(u.since)}.`, stillMoves(daysOf(range).to) && 'Results of the last 24 hours can still change.'].filter(Boolean).join(' ')}
             say={(n) => some(n, 'session')}
             none="No sessions in this period."
             facts={[
@@ -85,9 +111,10 @@ export function UsageAgents() {
             <Section
               title="Personal subscriptions"
               hint={u.own ? 'What your agents ran on your own Claude or ChatGPT plan.' : "What agents ran on people's own Claude or ChatGPT plans."}
-              foot={`An estimate at list prices. You aren't charged for it.${plans.data.unpriced > 0 && plans.data.estimateUsd !== null ? ` It covers ${count(plans.data.calls - plans.data.unpriced)} of ${some(plans.data.calls, 'call')}: ${plans.data.unpriced === 1 ? '1 has' : `${count(plans.data.unpriced)} have`} no list price.` : ''}`}
+              foot={`An estimate. You aren't charged for it.${plans.data.unpriced > 0 && plans.data.estimateUsd !== null ? ` It covers ${count(plans.data.calls - plans.data.unpriced)} of ${some(plans.data.calls, 'call')}: ${plans.data.unpriced === 1 ? '1 has' : `${count(plans.data.unpriced)} have`} no list price.` : ''}`}
             >
               <Table
+                figures
                 label="Personal plan usage by agent"
                 rows={plans.data.agents}
                 rowKey={(g) => g.key}
@@ -105,6 +132,7 @@ export function UsageAgents() {
                   },
                   { head: 'Calls', end: true, cell: (g) => count(g.calls) },
                   { head: 'Tokens in / out', end: true, wide: true, cell: (g) => `${known(g.inputTokens, count)} / ${known(g.outputTokens, count)}` },
+                  { head: 'Cost from', wide: 'very', cell: (g) => costSource(g.key) },
                   { head: 'Estimated cost', end: true, cell: (g) => known(g.estimateUsd, estimateOf) },
                 ]}
               />
@@ -132,11 +160,13 @@ function Pulls() {
     ['Merged', (g) => known(g.merged, count)],
     ['Lines added', (g) => lines(g.added, '+')],
     ['Lines removed', (g) => lines(g.removed, '−')],
+    ['With GitHub figures', (g) => known(g.measured, count)],
   ]
   return (
     <Section title="Pull requests" foot="Lines and merges are counted in repositories with the Nexus GitHub app.">
       <Facts facts={figures.map(([name, say]) => [name, say(pulls.data!)] as const)} />
       <Table<PullRequests['agents'][number]>
+        figures
         label="Pull requests by agent"
         rows={pulls.data.agents}
         rowKey={(g) => g.key}
@@ -183,6 +213,7 @@ export function ActivePeople() {
               )}
               {open && (
                 <Table
+                  figures
                   label="Active people by day"
                   rows={[...u!.days].reverse()}
                   rowKey={(d) => d.date}
@@ -228,6 +259,7 @@ const Agent = ({ of }: { of: string }) => (
 function Outcomes({ label, head, rows }: { label: string; head: string; rows: (SessionCounts & { key: string; name: ReactNode })[] }) {
   return (
     <Table
+      figures
       label={label}
       rows={rows}
       rowKey={(g) => g.key}
@@ -242,6 +274,7 @@ function Outcomes({ label, head, rows }: { label: string; head: string; rows: (S
               <span className="hidden text-xs text-muted-foreground @max-3xl:block">
                 <span className="hidden @max-xl:inline">{outcomeDone(g)} · </span>
                 {outcomeRest(g)}
+                <span className="hidden @max-xl:inline"> · Median {known(g.medianMs, spell)}</span>
               </span>
             </>
           ),
@@ -253,7 +286,7 @@ function Outcomes({ label, head, rows }: { label: string; head: string; rows: (S
         { head: 'Lost', end: true, wide: 'very', cell: (g) => count(g.lost) },
         { head: 'Running', end: true, wide: 'very', cell: (g) => count(runningCount(g)) },
         { head: 'Success rate', end: true, cell: (g) => known(g.success, percent) },
-        { head: 'Median', end: true, cell: (g) => known(g.medianMs, spell) },
+        { head: 'Median', end: true, wide: true, cell: (g) => known(g.medianMs, spell) },
       ]}
     />
   )
@@ -283,6 +316,7 @@ function useCloudSpend(groupBy: 'person' | 'team') {
 }
 
 export function UsageCloud() {
+  useAsked()
   const range = useView((s) => s.range)
   const nameOf = useNames()
   const usage = useQuery({ queryKey: ['usage', 'cloud', range], queryFn: () => call('analytics.cloud', daysOf(range)) })
@@ -296,18 +330,20 @@ export function UsageCloud() {
         const cost = new Map((money?.groups ?? []).map((g) => [g.key, g]))
         // Who ran machines, then who only has spend: sandboxes of reviews and fixes are charged and have no hours.
         const alone = (money?.groups ?? []).filter((g) => !u.people.some((p) => p.userId === g.key))
-        const people = [...u.people.map((p) => ({ ...p, name: nameOf(p.userId) })), ...alone.map((g) => ({ userId: g.key, sessions: null, hours: null, name: g.key === 'unassigned' ? 'Other cloud use' : nameOf(g.key) }))]
+        const people = [...u.people.map((p) => ({ ...p, name: nameOf(p.userId) })), ...alone.map((g) => ({ userId: g.key, sessions: null, hours: null, planHours: null, name: g.key === 'unassigned' ? 'Other cloud use' : nameOf(g.key) }))]
         return (
           <>
             <ByDay
               title="Machine hours"
-              days={u.days}
+              extra={<Export name="cloud-usage" make={() => cloudCsv(u, people.map((p) => ({ ...p, spentUsd: money ? (cost.get(p.userId)?.spentUsd ?? 0) : null })), money ?? null, teams ?? null)} />}
+              foot={u.since && `Hours are counted from ${utcDay(u.since)}.`}
+              days={u.days.map(countOf)}
               say={hours}
               none="No cloud machines ran in this period."
               facts={[
                 !!money && ['Cloud spend', usd(money.spentUsd)],
                 u.sessions !== null && ['Machines started', count(u.sessions)],
-                u.hours !== null && ['Machine hours', hours(u.hours)],
+                u.hours !== null && ['Machine hours', hours(u.hours), !!u.planHours && `${hours(u.planHours)} from the plan`],
                 !!u.plan && u.plan !== 'unavailable' && ['Plan hours this month', `${count(Math.round(u.plan.used * 10) / 10)} of ${hours(u.plan.included)}`, u.plan.resetsAt && `Resets ${day(u.plan.resetsAt)}`],
               ]}
             />
@@ -321,8 +357,9 @@ export function UsageCloud() {
               </Section>
             )}
             {people.length > 0 && (
-              <Section title="By person" action={money && <Export name="cloud" params={{ what: 'analytics/usage', from, to, groupBy: 'person', product: CLOUD }} />} foot={alone.length > 0 && 'Reviews and fix runs are charged here too, and have no machine hours.'}>
+              <Section title="By person" action={money && <Export name="cloud" params={{ what: 'analytics/usage', from, to, product: CLOUD }} />} foot={alone.length > 0 && 'Reviews and fix runs are charged here too, and have no machine hours.'}>
                 <Table
+                  figures
                   label="Cloud use by person"
                   rows={people.slice(0, MOST)}
                   rowKey={(p) => p.userId}
@@ -334,12 +371,13 @@ export function UsageCloud() {
                       cell: (p) => (
                         <>
                           {p.name}
-                          <span className="hidden text-xs text-muted-foreground @max-xl:block">{folded([['Machines started', known(p.sessions, count)]])}</span>
+                          <span className="hidden text-xs text-muted-foreground @max-xl:block">{folded([['Machines started', known(p.sessions, count)], ...(u.planHours ? ([['From the plan', known(p.planHours, hours)]] as const) : [])])}</span>
                         </>
                       ),
                     },
                     { head: 'Machines started', end: true, wide: true, cell: (p) => known(p.sessions, count) },
                     { head: 'Machine hours', end: true, cell: (p) => known(p.hours, hours) },
+                    ...(u.planHours ? [{ head: 'From the plan', end: true, wide: true, cell: (p: (typeof people)[number]) => known(p.planHours, hours) }] : []),
                     ...(money ? [{ head: 'Spend', end: true, cell: (p: (typeof people)[number]) => usd(cost.get(p.userId)?.spentUsd ?? 0) }] : []),
                   ]}
                 />
@@ -349,6 +387,7 @@ export function UsageCloud() {
             {!!teams?.groups.length && (
               <Section title="By team">
                 <Table
+                  figures
                   label="Cloud spend by team"
                   rows={teams.groups}
                   rowKey={(g) => g.key}
@@ -367,9 +406,32 @@ export function UsageCloud() {
   )
 }
 
-const AUDIENCES: Record<string, string> = { org: 'Organization', teams: 'Teams', people: 'Named people', external: 'External people', public: 'Public link' }
+const countOf = (d: { date: string; count: number | null }): Bar => ({ date: d.date, value: d.count })
+
+const VIEWERS = [
+  { key: 'member', label: 'In the organization', tone: 'bg-chart-1' },
+  { key: 'external', label: 'Outside, by name', tone: 'bg-chart-2' },
+  { key: 'public', label: 'Public link', tone: 'bg-chart-3' },
+] as const
+
+/** How often pages and shares were opened. Nothing where the server does not count it. */
+function Views({ days }: { days: ArtifactUsage['views'] }) {
+  if (!days.some((d) => d.by)) return null
+  const first = days.find((d) => d.by)!.date
+  const sum = (key: (typeof VIEWERS)[number]['key']) => days.reduce((all, d) => all + (d.by?.[key] ?? 0), 0)
+  return (
+    <Section title="Views" foot={[first !== days[0]!.date && `Counted from ${utcDay(first)}.`, 'Opening a page again within 30 minutes counts once. Days are in UTC.'].filter(Boolean).join(' ')}>
+      <div className="py-4">
+        <Bars days={days.map((d) => ({ date: d.date, value: d.by && VIEWERS.reduce((all, one) => all + d.by![one.key], 0), parts: d.by ? VIEWERS.map((one) => ({ ...one, value: d.by![one.key] })).filter((one) => one.value > 0) : undefined }))} say={(n) => some(n, 'view')} none="Nothing was opened in this period." />
+        <Legend parts={VIEWERS} />
+      </div>
+      <Facts facts={VIEWERS.map((one) => [one.label, count(sum(one.key))] as const)} />
+    </Section>
+  )
+}
 
 export function UsageArtifacts() {
+  useAsked()
   const range = useView((s) => s.range)
   const nameOf = useNames()
   const usage = useQuery({ queryKey: ['usage', 'artifacts', range], queryFn: () => call('analytics.artifacts', daysOf(range)) })
@@ -380,7 +442,7 @@ export function UsageArtifacts() {
           <ByDay
             title="Shares"
             extra={<Export name="artifacts" make={() => artifactsCsv(u, nameOf)} />}
-            days={u.days}
+            days={u.days.map(countOf)}
             say={(n) => some(n, 'share')}
             none="Nothing was shared in this period."
             facts={[
@@ -391,8 +453,11 @@ export function UsageArtifacts() {
               u.reports !== null && ['Reports', count(u.reports)],
               u.opens !== null && ['External opens', count(u.opens)],
               u.requests !== null && ['Access requests', count(u.requests)],
+              !!u.made && ['Pages created', count(u.made.pages)],
+              !!u.made && ['Page versions', count(u.made.versions)],
             ]}
           />
+          <Views days={u.views} />
           {u.audiences.some((one) => one.count > 0) && (
             <Section title="By audience">
               {u.audiences.map((one) => (
@@ -415,21 +480,4 @@ export function UsageArtifacts() {
       )}
     </Counted>
   )
-}
-
-/** Every figure on the page, as one file. A name a spreadsheet would read as a formula is held as text. */
-export function artifactsCsv(u: ArtifactUsage, nameOf: (id: string) => string) {
-  const cell = (value: string | number) => {
-    const text = typeof value === 'string' && /^[=+\-@\t\r]/.test(value) ? `'${value}` : String(value)
-    return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
-  }
-  const figures: [string, number | null][] = [['Shares', u.shared], ['Pages', u.pages], ['Sessions', u.sessions === null ? null : u.sessions + (u.chats ?? 0)], ['Readers outside', u.readers], ['External opens', u.opens], ['Access requests', u.requests], ['Reports', u.reports]]
-  const rows: (string | number)[][] = [
-    ['figure', 'name', 'count'],
-    ...figures.filter(([, n]) => n !== null).map(([name, n]) => ['Total', name, n!]),
-    ...u.audiences.map((one) => ['Audience', AUDIENCES[one.key] ?? one.key, one.count]),
-    ...u.authors.map((one) => ['Author', nameOf(one.userId), one.count]),
-    ...u.days.map((one) => ['Shares by day', one.date, one.count ?? '']),
-  ]
-  return rows.map((row) => row.map(cell).join(',')).join('\r\n') + '\r\n'
 }

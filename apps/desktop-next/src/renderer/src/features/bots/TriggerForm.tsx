@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useId, useState } from 'react'
 import type { UseQueryResult } from '@tanstack/react-query'
 import type { Named, TriggerRequest } from '@shared/rest/bots'
 import { now } from '@/services/core'
@@ -24,6 +24,7 @@ interface Props {
 
 /** What wakes the bot, and what it does then. */
 export function TriggerForm({ start, editing, projects, cap, close, save }: Props) {
+  const form = useId()
   const [initial] = useState(() => (typeof start === 'string' ? emptyDraft(start) : start))
   const [draft, setDraft] = useState(initial)
   const dirty = JSON.stringify(draft) !== JSON.stringify(initial)
@@ -63,13 +64,20 @@ export function TriggerForm({ start, editing, projects, cap, close, save }: Prop
           <Button disabled={saving} onClick={close}>
             Cancel
           </Button>
-          <Button variant="primary" loading={saving} onClick={() => void submit()}>
+          <Button variant="primary" loading={saving} type="submit" form={form}>
             {saving ? 'Saving…' : editing ? 'Save' : 'Add trigger'}
           </Button>
         </>
       }
     >
-      <div className="flex flex-col gap-5">
+      <form
+        id={form}
+        className="flex flex-col gap-5"
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (!saving) void submit()
+        }}
+      >
         {draft.kind === 'schedule' && <Schedule draft={draft.schedule} cap={cap} onChange={(schedule) => change({ ...draft, schedule })} />}
         {draft.kind === 'github' && (
           <>
@@ -96,7 +104,7 @@ export function TriggerForm({ start, editing, projects, cap, close, save }: Prop
         <FieldLabel label="Trigger instructions">
           <Textarea value={draft.prompt} maxLength={PROMPT_MAX} placeholder="What should the bot do when this happens?" onChange={(event) => change({ ...draft, prompt: event.target.value })} />
         </FieldLabel>
-      </div>
+      </form>
     </Sheet>
   )
 }

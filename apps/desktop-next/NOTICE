@@ -8,8 +8,6 @@ Other companies' marks (src/renderer/src/ui/assets/marks, and opencode in src/re
   Google's Gemini mark also identifies the Antigravity agent.
   Each logo is a trademark of its owner. No license of this project covers these logos, and their use here does not
   mean that the owner sponsors or endorses this product.
-  The drawings are the ones that the GPUI app ships (apps/desktop/assets/marks in this repository), except those of
-  Amazon, IBM, inclusionAI, Moonshot AI, Tencent and Thinking Machines.
 
   Anthropic, Google Gemini, DeepSeek, Meta, Mistral AI, Qwen and NVIDIA marks
     The drawings are simple-icons 16.35 icons (CC0-1.0). CC0 does not cover the trademarks. The full text is below.
@@ -47,9 +45,8 @@ Other companies' marks (src/renderer/src/ui/assets/marks, and opencode in src/re
 
 Services' marks (src/renderer/src/ui/assets/services)
 
-  The app uses these logos to name the services that connectors reach. The drawings are the ones that the GPUI app ships
-  (apps/desktop/assets/connectors in this repository). Each logo is a trademark of its owner. No license of this project
-  covers these logos, and their use here does not mean that the owner sponsors or endorses this product.
+  The app uses these logos to name the services that connectors reach. Each logo is a trademark of its owner.
+  No license of this project covers these logos, and their use here does not mean that the owner sponsors or endorses this product.
   They are simple-icons 16.35 icons (CC0-1.0), some with a wider canvas, except the ones below. CC0 does not cover the
   trademarks. The full text is below.
 

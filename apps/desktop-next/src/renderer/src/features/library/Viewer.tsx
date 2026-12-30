@@ -11,6 +11,7 @@ import { usePage, useThreads } from './api'
 import { CommentsButton } from './CommentsButton'
 import { EditButton, mayEdit, PageEdit } from './Editing'
 import type { Units } from './exports'
+import { noteCanvas, useOpened } from './opened'
 import { Waiting } from './PageFrame'
 import { PageView } from './PageView'
 import { canRemix, Remix } from './Remix'
@@ -35,12 +36,15 @@ export function Viewer({ row, version: asked, editing, onVersion, onEditing, bac
   const [units, setUnits] = useState<Units>()
   const session = useMakerOf(row.key)
   // 0: the latest. An address can name a version that is not there.
-  const version = row.own && Number.isInteger(asked) && asked > 0 && asked < row.version ? asked : 0
+  const may = !!page && mayEdit(row)
+  /** A design and a deck are edited where they are. Any other page is edited as text, in place of the page. */
+  const canvas = useOpened((all) => !!all[page ?? '']?.canvas)
+  const version = !editing && row.own && Number.isInteger(asked) && asked > 0 && asked < row.version ? asked : 0
   const shown: Open = { version: version || row.version, units, close: back, onVersion }
-  if (editing && page && mayEdit(row))
+  if (editing && may && !canvas)
     return (
       <Page title={row.title} fill actions={<Back back={back} />}>
-        <PageEdit page={page} title={row.title} format={row.format} onDone={() => onEditing(false)} />
+        <PageEdit page={page} title={row.title} format={row.format} onCanvas={(kind) => noteCanvas(page, kind)} onDone={() => onEditing(false)} />
       </Page>
     )
   return (
@@ -51,7 +55,7 @@ export function Viewer({ row, version: asked, editing, onVersion, onEditing, bac
         <>
           <Back back={back} />
           {/* A phone has no room for the versions and Share: both are in the ⋯ too. */}
-          {row.own && row.version > 1 && (
+          {row.own && row.version > 1 && !editing && (
             <Select className="max-sm:hidden" label="Version" value={String(version)} onValueChange={(v) => onVersion(Number(v))} options={[{ value: '0', label: `Latest (v${row.version})` }, ...Array.from({ length: row.version - 1 }, (_, i) => ({ value: String(row.version - 1 - i), label: `Version ${row.version - 1 - i}` }))]} />
           )}
           {!comments.none && <CommentsButton threads={comments.threads} open={open} onOpen={(on) => (setOpen(on), on || setPointing(false))} />}
@@ -68,7 +72,7 @@ export function Viewer({ row, version: asked, editing, onVersion, onEditing, bac
             </Button>
           )}
           {canRemix(row) && <Remix share={row.id} />}
-          {mayEdit(row) && <EditButton onEdit={() => onEditing(true)} />}
+          {may && !editing && <EditButton onEdit={() => onEditing(true)} />}
           {row.own && (
             <Button size="sm" className="max-sm:hidden" onClick={() => setShare(true)}>
               Share
@@ -78,7 +82,7 @@ export function Viewer({ row, version: asked, editing, onVersion, onEditing, bac
         </>
       }
     >
-      {row.page ? <PageView at={{ kind: row.own ? 'page' : 'share', id: row.id, title: row.title, version, latest: row.version }} page={page} comments={comments} open={open} onOpen={setOpen} pointing={pointing} onPointing={setPointing} asks={{ onUnits: setUnits }} /> : <SharedSession id={row.id} />}
+      {row.page ? <PageView at={{ kind: row.own ? 'page' : 'share', id: row.id, title: row.title, version, latest: row.version }} page={page} comments={comments} open={open} onOpen={setOpen} pointing={pointing} onPointing={setPointing} asks={{ onUnits: setUnits }} edit={may ? { format: row.format, on: editing, set: onEditing } : undefined} /> : <SharedSession id={row.id} />}
       {share && <ShareDialog page={exported(row, shown)} close={() => setShare(false)} />}
     </Page>
   )

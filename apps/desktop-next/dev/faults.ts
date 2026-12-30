@@ -4,6 +4,7 @@ import { startFake } from './fake/server'
 import { buildPage } from './page'
 import { hashOf, inSession } from './hash'
 import { typedTests } from './typed'
+import { canvasTests } from './canvas-editing'
 import { editingTests } from './editing'
 
 // `npm run faults`: what must hold when something breaks. The real page on the fake, with one named call delayed, lost
@@ -118,7 +119,7 @@ interface Opening {
 }
 
 /** Their world: `default` for a test that is not here. */
-const worlds: Record<string, string> = { 'typed words: to a bot': 'bots', 'typed words in a slow start': 'slow-start', 'slow cloud start on a plan': 'slow-start-plan', 'slow cloud start that keeps what waited': 'slow-start-keeps', 'slow cloud start that can be ended': 'slow-start-ends', 'slow cloud start': 'slow-start', 'older cloud machine': 'older-machine' }
+const worlds: Record<string, string> = { 'typed words: to a bot': 'bots', 'typed words in a slow start': 'slow-start', 'slow cloud start on a plan': 'slow-start-plan', 'slow cloud start that keeps what waited': 'slow-start-keeps', 'slow cloud start that can be ended': 'slow-start-ends', 'slow cloud start': 'slow-start', 'older cloud machine': 'older-machine', 'canvas editing': 'canvases' }
 const worldOf = (name: string) => Object.entries(worlds).find(([start]) => name.startsWith(start))?.[1] ?? 'default'
 
 const box = (page: Page) => page.locator('main textarea[data-composer]:not([inert] *)')
@@ -1497,7 +1498,7 @@ Object.assign(tests, {
   },
 } satisfies typeof tests)
 
-Object.assign(tests, typedTests({ box, go }), editingTests({ go }))
+Object.assign(tests, typedTests({ box, go }), editingTests({ go }), canvasTests({ go }))
 
 const asked = process.argv.slice(2).join(' ')
 const jobs = Object.entries(tests).filter(([name]) => name.includes(asked))

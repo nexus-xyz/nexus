@@ -68,11 +68,20 @@ function Vault({ view, openLog }: { view: VaultView; openLog(): void }) {
  * the service's to say, by its own clock: it refuses a late answer in words. */
 function Request({ ask, place }: { ask: LoginAsk; place: number }) {
   const [length, setLength] = useState<'once' | 'until'>('once')
-  const { save, status, busy, error } = useSave(['nexus', 'vault'])
+  const { save, busy } = useSave(['nexus', 'vault'])
   const until = length === 'until' ? ask.until : null
   const aim = useAim(`${JSON.stringify(ask)} ${place} ${length}`)
   const may = platform().has.allowLogins
-  const approve = () => void save(async () => notify(decidedText(ask, await call('nexus.allowLogin', { id: ask.id, until: until !== null }), until)))
+  // Keep the answer visible even when the refreshed list no longer includes this request.
+  const refused = (action: 'approve' | 'decline') => (error: unknown): never => {
+    failed(`Couldn't ${action} the request for ${ask.name}`)(error)
+    throw error
+  }
+  const approve = () => void save(async () => {
+    const decision = await call('nexus.allowLogin', { id: ask.id, until: until !== null }).catch(refused('approve'))
+    notify(decidedText(ask, decision, until))
+  })
+  const decline = () => void save(() => call('nexus.declineLogin', { id: ask.id }).catch(refused('decline')), `Declined. Nexus will not use ${ask.name}.`)
   return (
     <Row
       label={`Use ${ask.name} on ${ask.site}`}
@@ -80,9 +89,8 @@ function Request({ ask, place }: { ask: LoginAsk; place: number }) {
         <span key={line} className="block whitespace-pre-wrap">{line}</span>
       ))}
     >
-      {error && status}
       {may && ask.until && <Select label={`How long Nexus may use ${ask.name}`} disabled={busy} value={length} onValueChange={(next: 'once' | 'until') => setLength(next)} options={[{ value: 'once', label: 'Once' }, { value: 'until', label: allowedText({ kind: 'until', until: ask.until }) }]} />}
-      <Button size="sm" disabled={busy} aria-label={`Decline ${ask.name} on ${ask.site}`} onClick={() => void save(() => call('nexus.declineLogin', { id: ask.id }), `Declined. Nexus will not use ${ask.name}.`)}>
+      <Button size="sm" disabled={busy} aria-label={`Decline ${ask.name} on ${ask.site}`} onClick={decline}>
         Decline
       </Button>
       {may && (

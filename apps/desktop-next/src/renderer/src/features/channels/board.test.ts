@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { boardUrl, parseFrame, readMessage } from '@shared/rest/board'
+import { boardUrl } from '@shared/rest/board'
+import { readMessage } from '@shared/rest/board/calls'
+import { parseFrame } from '@shared/rest/board/frame'
 import { mentionAt, readable, roomName } from './text'
 import { byPriority, heard, markRead, muteKey, ringing } from './unread'
 

@@ -35,7 +35,22 @@ async function sheet(page: Page) {
   await last.scrollIntoViewIfNeeded()
 }
 
+async function cancel(page: Page) {
+  const button = page.getByRole('button', { name: /^Change the shortcut of New session/ })
+  const error = page.getByRole('alert').filter({ hasText: 'so the shortcut' })
+  for (const escape of [true, false]) {
+    await button.click()
+    await page.keyboard.press('a')
+    await error.waitFor()
+    if (escape) await page.keyboard.press('Escape')
+    else await page.getByLabel('Search shortcuts').click()
+    if (await error.isVisible()) throw new Error('An error stayed after recording stopped')
+  }
+}
+
 export default {
+  cancel: { path, run: cancel },
+  'cancel-phone': { path, size: [390, 844], run: cancel },
   add: { path, run: add },
   'add-phone': { path, size: [390, 844], run: add },
   record: { path, run: record },

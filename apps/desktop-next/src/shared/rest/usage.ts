@@ -20,6 +20,12 @@ export interface Group {
   inputTokens: number
   outputTokens: number
   failed: number
+  /** Failed and blocked calls, of those that ended either way. Null: none did. */
+  errorRate: number | null
+  /** A team: its level, such as `department`. */
+  level?: string
+  /** A team or an API key that is gone: what it spent stays. */
+  gone?: 'Deleted' | 'Revoked'
   /** A team: what its `team` filter takes, whether teams are under it, and whether this is its own spend beside theirs. */
   slug?: string
   hasChildren?: boolean
@@ -36,9 +42,11 @@ export interface Report {
   stoppedUsd: number
   /** The product the report was held to. An older Gateway ignores the parameter and names none. */
   product?: string
+  /** The team that the report by team is under, and the teams over it, the highest first. */
+  under?: { name: string; path: { slug: string; name: string }[] }
   groups: Group[]
   /** `by`: the day's spend of each group, by its key. */
-  days: { date: string; spentUsd: number; by?: Record<string, number> }[]
+  days: { date: string; spentUsd: number; calls: number; by?: Record<string, number> }[]
 }
 export interface Call {
   id: string
@@ -66,9 +74,12 @@ export interface Call {
 export interface PersonBudget {
   userId: string
   name: string
+  email: string
   limitUsd: number | null
   spentUsd: number
   atLimit: boolean
+  /** What is left before their own limit stops a call. Null: no limit. */
+  remainingUsd: number | null
   /** Held for calls in flight. */
   reservedUsd: number
   /** `own`, `default` or `none`: where the limit comes from. */
@@ -91,6 +102,7 @@ export interface Budgets {
 export interface CallsOf {
   status?: string
   model?: string
+  provider?: string
   person?: string
   product?: string
   team?: string
@@ -102,7 +114,7 @@ export interface CallsOf {
 declare module './api' {
   interface RestApi {
     'usage.spend': { params: void; result: Spend }
-    'usage.report': { params: { from: string; to: string; groupBy: 'team' | 'person' | 'model' | 'product' | 'key'; team?: string; under?: string; depth?: 1; product?: string }; result: Report }
+    'usage.report': { params: { from: string; to: string; groupBy: 'team' | 'person' | 'model' | 'provider' | 'product' | 'key'; team?: string; under?: string; depth?: 1; /** Only the caller's own calls. */ person?: 'me'; product?: string }; result: Report }
     /** Gateway's CSV of the report or of the calls, whole (100,000 rows at most). */
     'usage.calls': { params: { cursor?: string; limit?: number } & CallsOf; result: { calls: Call[]; nextCursor: string } }
     /** null: no call has this id. */

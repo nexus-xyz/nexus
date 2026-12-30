@@ -85,16 +85,21 @@ function One({ entry, mark }: { entry: Entry; mark: Marking }) {
     if (!entry.read) void mark([entry], 'read')
     if (entry.target) go(entry.target)
   }
+  const title = entry.count > 1 ? `${entry.title} (${entry.count})` : entry.title
+  const words = cn('min-w-0 flex-1 py-1.5 text-left text-sm wrap-anywhere', entry.read ? 'text-secondary' : 'font-medium text-foreground')
   return (
-    <li className={cn(pageRow, 'group/item min-h-10')}>
+    <li className={cn(pageRow, 'group/item relative min-h-10')}>
       <Dot on={!entry.read} />
       <EntryMark entry={entry} />
-      <button type="button" onClick={open} className={cn('min-w-0 flex-1 py-1.5 text-left text-sm wrap-anywhere', entry.read ? 'text-secondary' : 'font-medium text-foreground')}>
-        {entry.title}
-        {entry.count > 1 && ` (${entry.count})`}
-        {!entry.read && <span className="sr-only">, unread</span>}
-      </button>
-      <span className="transition-state flex opacity-0 group-focus-within/item:opacity-100 group-hover/item:opacity-100 [@media(hover:none)]:opacity-100">
+      {entry.read && !entry.target ? (
+        <span className={words}>{title}</span>
+      ) : (
+        <button type="button" onClick={open} className={cn(words, 'after:absolute after:inset-0 after:rounded-control')}>
+          {title}
+          {!entry.read && <span className="sr-only">, unread</span>}
+        </button>
+      )}
+      <span className="transition-state relative flex opacity-0 group-focus-within/item:opacity-100 group-hover/item:opacity-100 [@media(hover:none)]:opacity-100">
         {!entry.read && <IconButton size="sm" icon={Check} label="Mark read" onClick={() => void mark([entry], 'read')} />}
         <Button size="sm" variant="ghost" onClick={() => void mark([entry], 'done')}>
           Done

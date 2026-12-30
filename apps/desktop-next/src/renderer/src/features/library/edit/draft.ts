@@ -142,6 +142,13 @@ export class Draft {
     return this.doc.getMap('meta')
   }
 
+  /** Whether a version holds the text as it is. */
+  async saved(): Promise<boolean> {
+    return !this.dirty && !this.saving && (await shaOf(this.text)) === this.#meta.get('baseSha')
+  }
+  /** Shows the text to readers now, and not in a moment. */
+  show = () => this.server.preview(this.text, this.base)
+
   /** Resolves once the text is there. */
   start(): Promise<void> {
     const { look, lookBlind } = this.#times
@@ -302,7 +309,7 @@ export class Draft {
     }
     await this.#version(latest)
     // The person sees what the server does not take, and can change it.
-    if (refused) this.#type(mergeText(refused.onto, refused.text, this.text))
+    if (refused) this.type(mergeText(refused.onto, refused.text, this.text))
     // A draft can hold edits of somebody who closed before a pause. Whoever comes next saves them.
     const { doc } = this
     const dirty = (await shaOf(this.text)) !== this.#meta.get('baseSha')
@@ -335,8 +342,9 @@ export class Draft {
   }
 
   /** Makes the text this one, as if typed. */
-  #type(next: string): void {
+  type(next: string): void {
     const now = this.text
+    if (now === next) return
     let from = 0
     while (from < now.length && now[from] === next[from]) from++
     let end = 0

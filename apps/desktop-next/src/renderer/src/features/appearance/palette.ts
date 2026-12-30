@@ -64,6 +64,8 @@ const catalog: Record<string, string> = {
   'nx-code-well': 'code', 'nx-hover': 'hover', 'nx-control-on': 'selected', 'nx-line': 'hairline', 'nx-icon': 'icon',
   'nx-fg': 'text', 'nx-fg-muted': 'text-2', 'nx-fg-faint': 'text-3', 'nx-primary': 'primary', 'nx-on-primary': 'on-primary',
 }
+/** The colours this app draws for each catalog token it shows (`main` → `background`, for `--color-background`). */
+export const catalogColours: Readonly<Record<string, readonly string[]>> = Object.fromEntries(Object.entries(catalog).map(([token, name]) => [name, PAINTS[token] ?? []]))
 const modes = ['light', 'dark'] as const
 const hex = /^#[\da-f]{6}([\da-f]{2})?$/
 

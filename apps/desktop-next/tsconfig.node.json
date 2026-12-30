@@ -28,6 +28,7 @@
     "package.json",
     "dev/**/*",
     "src/renderer/src/models/workbench/bytes.ts",
+    "src/renderer/src/features/library/edit/markup.ts",
     "src/renderer/src/features/pdf/read/anchor.ts",
     "src/renderer/src/features/pdf/read/blocks.ts",
     "src/renderer/src/features/pdf/read/cite.ts",

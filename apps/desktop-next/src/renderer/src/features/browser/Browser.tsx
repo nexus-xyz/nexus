@@ -195,7 +195,7 @@ function Address({ url, onOpen }: { url: string; onOpen(address: string): Promis
         const { currentTarget } = event
         void onOpen(currentTarget.value).then((opened) => opened && currentTarget.blur())
       }}
-      className="transition-state mx-1 h-7 min-w-0 flex-1 rounded-sm bg-field px-2.5 ring-1 ring-ring-control ring-inset text-sm text-foreground outline-none placeholder:text-faint focus:ring-ring-control-hover"
+      className="transition-state mx-1 h-7 min-w-0 flex-1 rounded-sm bg-field px-2.5 ring-1 ring-ring-control ring-inset text-sm text-foreground outline-none placeholder:text-faint hover:ring-ring-control-hover focus:shadow-field focus:ring-ring-field"
     />
   )
 }
@@ -205,7 +205,7 @@ function Start({ session, closed, onOpen }: { session: string; closed: number; o
   const servers = useServers(session, true)
   const away = (useSessionRow(session)?.where.kind ?? 'local') !== 'local'
   return (
-    <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 overflow-y-auto px-6 py-10">
+    <div className="absolute inset-0 flex flex-col items-center justify-center-safe gap-4 overflow-y-auto px-6 py-10">
       <EmptyState className="p-0!" icon={Globe} title="Open a page" description="Sign-ins here are separate from your own browser. The agent can only use a page after you allow it." />
       {away && <p className="max-w-80 text-center text-xs text-muted-foreground">This browser runs on this computer, so it can&apos;t open local servers on the session&apos;s machine.</p>}
       {servers.length > 0 && (

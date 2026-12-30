@@ -1,4 +1,5 @@
 import { list, obj, str, strings } from '../rest/read'
+import type { RoutineProposal } from './routines'
 
 // What Nexus adds to an answer, read strictly: a part that does not fit is left out, never guessed. The rules are those
 // of the desktop app (crates/nexus-assistant/src/agent_cards.rs, agent_remembered.rs, agent_watches.rs).
@@ -80,6 +81,7 @@ export type NexusCard =
   | { type: 'link'; text: string; url: string }
   | { type: 'replies'; replies: readonly string[] }
   | { type: 'watch'; proposal: Record<string, unknown>; text: string }
+  | { type: 'routine'; proposal: RoutineProposal; text: string }
 
 export const CARD_ID = /^card_[0-9a-f]{32}$/
 const HOLD_ID = /^hold_[0-9a-f]{32}$/

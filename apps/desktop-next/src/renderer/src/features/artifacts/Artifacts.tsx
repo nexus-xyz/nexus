@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { ChevronDown, ChevronLeft, ChevronRight, LibraryBig } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { Actions, canRemix, CommentsButton, EditButton, exported, mayEdit, PageEdit, PageView, Remix, ShareDialog, SharedSession, type Units, useLibrary, usePage, usePointing, useThreads, Waiting } from '@/features/library'
+import { Actions, canRemix, CommentsButton, EditButton, exported, mayEdit, PageEdit, PageView, Remix, noteCanvas, ShareDialog, SharedSession, type Units, useLibrary, useOpened, usePage, usePointing, useThreads, Waiting } from '@/features/library'
 import { setMaximized, usePane } from '@/models/pane'
 import { useLive, useWhole } from '@/models/sessions'
 import { editArtifact, pageKey, showArtifacts, showVersion, useArtifact } from '@/models/workbench/artifacts'
@@ -54,17 +54,21 @@ function Opened({ session, open, made, reading }: { session: string; open: strin
   const [pointing, setPointing] = usePointing(!!about && !comments.none, () => setAsides(true))
   const [share, setShare] = useState(false)
   const [units, setUnits] = useState<Units>()
-  const { version = 0, editing } = useArtifact(session)
+  const { version: asked = 0, editing } = useArtifact(session)
 
   const title = page.data?.title || listed?.title || mine?.title || 'Nexus page'
   const latest = page.data?.version ?? listed?.version ?? 0
   const own = !!id && (!!listed?.own || !!mine || comments.owner)
-  const shown = version || latest
   // A page that no list has yet acts as one of the person's own: Gateway still decides.
   const row: LibraryRow | undefined = listed ?? (id ? { key: open, id, own, page: true, pageId: id, title, format: page.data?.format ?? 'html', version: latest, by: '', mine: own, outside: false, revoked: false, audience: '', reach: 'you', link: '', viewerUrl: '', updatedAt: '' } : undefined)
   // Not before its format is known: a whiteboard is no text.
   const edits = !!about && !!row && !!(listed || page.data) && mayEdit({ ...row, own })
-  if (edits && editing) return <PageEdit page={about} title={title} format={row.format} onDone={() => editArtifact(session, false)} />
+  // A design and a deck are edited where they are.
+  const canvas = useOpened((all) => !!all[about ?? '']?.canvas)
+  if (edits && editing && !canvas) return <PageEdit page={about} title={title} format={row.format} onCanvas={(kind) => noteCanvas(about, kind)} onDone={() => editArtifact(session, false)} />
+  const edited = edits && !!editing
+  const version = edited ? 0 : asked
+  const shown = version || latest
   const now = { version: shown, units, close: () => showArtifacts(session), onVersion: (to: number) => showVersion(session, to || undefined) }
   const older = step(shown, latest, -1)
   const newer = step(shown, latest, 1)
@@ -95,7 +99,7 @@ function Opened({ session, open, made, reading }: { session: string; open: strin
             </MenuContent>
           </Menu>
           <span className="flex-1" />
-          {id && latest > 1 && (
+          {id && latest > 1 && !edited && (
             <span className="flex shrink-0 items-center text-xs text-muted-foreground">
               <IconButton size="sm" icon={ChevronLeft} label={older === undefined ? 'This is the first version' : 'Older version'} disabled={older === undefined} onClick={() => showVersion(session, older)} />
               <span className="tabular-nums @max-md:sr-only">
@@ -106,7 +110,7 @@ function Opened({ session, open, made, reading }: { session: string; open: strin
           )}
           {!comments.none && <CommentsButton threads={comments.threads} open={asides} onOpen={(on) => (setAsides(on), on || setPointing(false))} />}
           {row && <Actions row={row} open={now} />}
-          {edits && <EditButton onEdit={() => editArtifact(session, true)} />}
+          {edits && !edited && <EditButton onEdit={() => editArtifact(session, true)} />}
           {own && (
             <Button size="sm" onClick={() => setShare(true)}>
               Share
@@ -121,7 +125,7 @@ function Opened({ session, open, made, reading }: { session: string; open: strin
         ) : (id ? page.isPending : library.isPending) || !row ? (
           <Waiting />
         ) : (
-          <PageView at={{ kind: id ? 'page' : 'share', id: row.id, title, version, latest }} page={about} comments={comments} session={mine ? session : undefined} open={asides} onOpen={setAsides} pointing={pointing} onPointing={setPointing} asks={{ onUnits: setUnits, onCanvas: () => startsFull(open) && setMaximized(session, true), onFull: () => setMaximized(session, !usePane.getState().max[session]), onEscape: () => setMaximized(session, false) }} />
+          <PageView at={{ kind: id ? 'page' : 'share', id: row.id, title, version, latest }} page={about} comments={comments} session={mine ? session : undefined} open={asides} onOpen={setAsides} pointing={pointing} onPointing={setPointing} asks={{ onUnits: setUnits, onCanvas: () => startsFull(open) && setMaximized(session, true), onFull: () => setMaximized(session, !usePane.getState().max[session]), onEscape: () => setMaximized(session, false) }} edit={edits ? { format: row.format, on: edited, set: (on) => editArtifact(session, on) } : undefined} />
         )}
       </div>
       {share && row && <ShareDialog page={exported(row, now)} close={() => setShare(false)} />}

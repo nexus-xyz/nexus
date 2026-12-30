@@ -80,6 +80,18 @@ const tools = (name: string, then: (page: Page, panel: Locator) => Promise<unkno
   },
 })
 
+const asksOwner = async (page: Page) => {
+  await page.getByText('You have a seat').waitFor()
+  await page.getByRole('button', { name: 'Ask an owner' }).click()
+  await page.getByText("Sent to the owners' inboxes.").waitFor()
+}
+const backs = (said: string) => async (page: Page) => {
+  await page.getByText(said, { exact: false }).waitFor()
+  await page.getByRole('region', { name: 'Balance' }).waitFor()
+  const left = await page.evaluate(() => location.href)
+  if (/checkout|session_id|secret|confirmed/.test(left)) throw new Error(`The address keeps ${left}`)
+}
+
 export default {
   // Gateway fails every read: each page says it once.
   ...Object.fromEntries(
@@ -736,8 +748,8 @@ export default {
     world: 'member',
     path: '/settings?section=usage',
     run: async (page) => {
-      await page.getByText('$41.80').waitFor()
-      await page.getByText('You spent $58.20 of your $100.00 limit this month.').waitFor()
+      await page.getByText('$58.20').waitFor()
+      await page.getByText('$41.80 left for you this month', { exact: false }).waitFor()
       for (const name of ['Spend breakdown', 'Biggest changes', 'Active people']) if (await page.getByRole('region', { name }).count()) throw new Error(`A member sees ${name}`)
       // Only the page's own tabs: the bar at the left edge has one named Artifacts too.
       const tabs = page.getByRole('tablist').filter({ hasText: 'Usage' })
@@ -782,7 +794,7 @@ export default {
       await page.getByRole('option', { name: 'By team' }).click()
       await page.getByRole('button', { name: 'People of Platform' }).click()
       await page.getByRole('button', { name: 'Calls of Ana Lima' }).click()
-      await page.getByRole('button', { name: 'Clear the filter on Team: Platform' }).waitFor()
+      await page.getByRole('combobox', { name: 'Team' }).getByText('Platform').waitFor()
       const find = page.getByRole('textbox', { name: 'Find a call by ID' })
       await find.fill('call_nope')
       await find.press('Enter')
@@ -802,7 +814,11 @@ export default {
   },
   'usage-agents': at('usage-agents', 'Personal subscriptions', { size: [1280, 1500] }),
   'usage-cloud': at('usage-cloud', 'Former member', { size: [1280, 1500] }),
-  'usage-artifacts': at('usage-artifacts', 'Top authors'),
+  'usage-artifacts': at('usage-artifacts', 'Top authors', { size: [1280, 1500] }),
+  'usage-artifacts-phone': { ...at('usage-artifacts', 'Top authors'), size: [390, 1700] },
+  'usage-agents-phone': { ...at('usage-agents', 'Personal subscriptions'), size: [390, 1500] },
+  'usage-tall': at('usage', 'Spend breakdown', { size: [1280, 1500] }),
+  'usage-tall-phone': { ...at('usage', 'Spend breakdown'), size: [390, 1700] },
   'usage-cloud-phone': { ...at('usage-cloud', 'By person'), size: [390, 780] },
   'usage-uncounted': { ...at('usage-cloud', 'Not available'), world: 'uncounted', refused: '404' },
   /** An earlier month, with the figures of the website's overview. */
@@ -820,7 +836,56 @@ export default {
     run: async (page) => {
       await page.getByRole('combobox', { name: 'Group by' }).click()
       await page.getByRole('option', { name: 'By team' }).click()
-      await page.getByText('Platform itself').waitFor()
+      await page.getByRole('table', { name: 'Spend by team' }).getByText('Platform itself').waitFor()
+      await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: 'Engineering' }).waitFor()
+    },
+  },
+  /** An old link: chosen days, by team, the person's own calls. The bar of a day says each part. */
+  'usage-asked': {
+    path: '/settings?section=usage&from=2026-12-12&to=2026-12-20&by=team&person=me',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Clear the filter on Only you' }).waitFor()
+      await page.getByRole('table', { name: 'Spend by team' }).getByText('Deleted').waitFor()
+      if (page.url().includes('from=')) throw new Error('The address still asks')
+      await page.getByRole('button', { name: /Dec 15 .*See its calls/ }).hover()
+      await page.getByRole('tooltip').getByText('Platform').waitFor()
+    },
+  },
+  'usage-choose': {
+    path: '/settings?section=usage',
+    run: async (page) => {
+      await page.getByRole('combobox', { name: 'Time range' }).click()
+      await page.getByRole('option', { name: 'Choose days…' }).click()
+      await page.getByLabel('First day').fill('2026-12-23')
+      await page.getByLabel('Last day').fill('2026-12-20')
+      await page.getByText('The first day is after the last one.').waitFor()
+    },
+  },
+  /** One call, opened by its address, with the ways to the ones beside it. */
+  'usage-call': {
+    path: '/settings?section=usage-calls&call=call_3',
+    run: async (page) => {
+      await page.getByText('4 of 6').waitFor()
+      await page.keyboard.press('j')
+      await page.getByText('5 of 6').waitFor()
+      await page.getByText('The limit that stopped it').waitFor()
+    },
+  },
+  'usage-call-phone': { path: '/settings?section=usage-calls&call=call_3', size: [390, 844], run: (page) => page.getByText('4 of 6').waitFor() },
+  /** A file that stopped at the server's row limit offers its next part. */
+  'usage-export-part': {
+    path: '/settings?section=usage-calls',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Export' }).click()
+      await page.getByRole('menuitem', { name: 'JSON Lines' }).click()
+      await page.getByRole('button', { name: 'Export part 2' }).waitFor()
+    },
+  },
+  'usage-runs-asked': {
+    path: '/settings?section=usage-calls&view=sessions&agent=codex&via=subscription',
+    run: async (page) => {
+      await page.getByRole('table', { name: 'Agent sessions' }).getByText('Sam Example').waitFor()
+      if (await page.getByRole('table', { name: 'Agent sessions' }).getByText('Kim Park').count()) throw new Error('The filter is not used')
     },
   },
   'usage-limits': at('budgets', 'Default per person'),
@@ -897,6 +962,39 @@ export default {
   /** The whole page at once: the balance panel, pay as you go beside the cards, the receipts. */
   'billing-overview': at('billing', 'Receipts', { size: [1280, 1700] }),
   'billing-overview-narrow': at('billing', 'Receipts', { size: [760, 2100] }),
+  /** Who may not change billing: whose it is, the seats, and nothing that fails. */
+  'billing-member': { ...at('billing', "You have a seat"), world: 'member', refused: '403', run: asksOwner },
+  'billing-member-phone': { ...at('billing', "You have a seat"), world: 'member', refused: '403', size: [390, 780] },
+  'billing-member-free': { ...at('billing', 'You have a seat'), world: 'free-period-member' },
+  /** An admin gives seats out. */
+  'billing-admin': {
+    world: 'billing-admin',
+    path: '/settings?section=billing',
+    refused: '403',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Remove the seat of Ana Lima' }).click()
+      await page.getByRole('button', { name: 'Give a seat to Kim Park' }).click()
+      await page.getByRole('button', { name: 'Remove the seat of Kim Park' }).waitFor()
+      if (await page.getByRole('button', { name: /^Buy/ }).count()) throw new Error('An admin who may not pay sees Buy')
+    },
+  },
+  /** An admin whom an owner allowed has the whole page. */
+  'billing-manager': { ...at('billing', 'Receipts'), world: 'billing-manager', run: async (page) => page.getByRole('button', { name: 'Buy $25' }).waitFor() },
+  /** Back from Stripe: it says so, and nothing of it stays in the address. */
+  'billing-back': { path: '/settings?section=billing&checkout=credits&session_id=cs_1', run: backs('Back from Stripe. The credits show here') },
+  'billing-back-phone': { path: '/settings?section=billing&checkout=credits_cancelled', size: [390, 780], run: backs('You left without paying. Nothing was charged.') },
+  'billing-back-bank': { path: '/settings?section=billing&confirmed=1&redirect_status=failed&payment_intent_client_secret=x', run: backs("Your bank didn't confirm the payment.") },
+  /** The phone app of the App Store opened it: nothing to buy. */
+  'billing-phone-app': {
+    path: '/settings?section=usage',
+    run: async (page) => {
+      await page.evaluate(() => (document.cookie = 'nexus.app-client=ios'))
+      await page.getByRole('tab', { name: 'Billing', exact: true }).click()
+      await page.getByRole('region', { name: 'Receipts' }).waitFor()
+      if (await page.getByText('An owner changes').count()) throw new Error('An owner is sent to an owner')
+      for (const name of [/^Buy/, /Stripe/, /^Pay/]) if (await page.getByRole('button', { name }).count()) throw new Error(`Something to buy: ${name}`)
+    },
+  },
   /** The page of a server that takes no payments. */
   'billing-off': { ...at('billing', "Billing isn't on yet"), world: 'billing-off', refused: '503' },
   /** What pay as you go costs is said before it is on. */
