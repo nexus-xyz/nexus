@@ -80,7 +80,7 @@ export class Notebook implements Holder {
   constructor(
     readonly book: Book,
     readonly bytes: Uint8Array,
-    private readonly file: string,
+    readonly file: string,
   ) {
     // The pages come first.
     this.opening = setTimeout(() => void this.open(), 200)

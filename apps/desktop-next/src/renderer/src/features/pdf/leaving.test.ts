@@ -183,6 +183,19 @@ it('tries once more for a write under way that is then refused', async () => {
   expect(state.failed).toBe(0)
 })
 
+it('does not send the old list of a closed tab over a tab that has the file open again', async () => {
+  disk.save.mockReturnValueOnce(false)
+  const first = await open()
+  card(first)
+  first.close()
+  await settle()
+  await open()
+  const state = leave()
+  await settle()
+  expect(disk.save).toHaveBeenCalledTimes(1)
+  expect(state.failed).toBe(1)
+})
+
 it('says when a note starts to wait and when none waits any more', async () => {
   const notebook = await open()
   disk.waiting = []

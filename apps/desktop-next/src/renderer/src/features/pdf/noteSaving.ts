@@ -25,7 +25,7 @@ export function mergeNotes(saved: readonly Note[], local: readonly Note[]) {
 }
 
 /** An open notebook. `file` is set while something of it waits, or did not reach the disk. */
-export interface Holder { readonly waiting?: string; leave(): Promise<string | undefined> }
+export interface Holder { readonly file: string; readonly waiting?: string; leave(): Promise<string | undefined> }
 export const holders = new Set<Holder>()
 const pending = new Set<Promise<unknown>>()
 /** The last notes sent of each file that are not on disk yet, also of a tab that is gone. */
@@ -44,11 +44,16 @@ export function keepNotes(params: Params<'app.pdf.keepNotes'>) {
 }
 
 beforeLeaving(async () => {
-  const left = await Promise.all([...holders].map((one) => one.leave()))
+  const leave = () => Promise.all([...holders].map((one) => one.leave()))
+  await leave()
   await Promise.all([...waiting.values()].map((draft) => draft.finish()))
   await Promise.allSettled(pending)
-  // Once more for what was refused: the disk may be back, and the tab that sent it may be gone.
-  await Promise.all([...unkept.values()].map((params) => keepNotes(params).catch(() => false)))
+  // Once more: a write that was under way and was refused has made its tab wait again.
+  const left = await leave()
+  // Once more for what a closed tab sent and the disk refused. An open tab holds newer notes of its file than these.
+  const open = new Set([...holders].map((one) => one.file))
+  const closed = [...unkept.values()].filter(({ file }) => !open.has(file))
+  await Promise.all(closed.map((params) => keepNotes(params).catch(() => false)))
   const drafts = [...waiting].flatMap(([file, draft]) => (draft.kept ? [] : [file]))
   return new Set([...left.filter((file) => file !== undefined), ...unkept.keys(), ...drafts]).size
 })
