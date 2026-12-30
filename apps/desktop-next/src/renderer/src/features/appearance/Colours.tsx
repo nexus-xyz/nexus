@@ -5,7 +5,7 @@ import { call } from '@/services/platform'
 import { Button, Select } from '@/ui'
 import type { Choices, Palette } from '@shared/rest/colours'
 import { BUILT_IN } from './builtIn'
-import { chosenPalette } from './chosenPalette'
+import { chosenPalette, nexusColours } from './chosenPalette'
 import { manifest, readPalette, refusal } from './palette'
 import { askBeforeWearing } from './themeLayout'
 
@@ -15,11 +15,12 @@ export function Colours() {
   const file = useRef<HTMLInputElement>(null)
   const { data } = useQuery({ queryKey, queryFn: () => call('colours.read') })
   const save = useSave()
+  const nexusHere = nexusColours((s) => s.on === true)
   useEffect(() => {
-    if (!data) return
+    if (!data || nexusHere) return
     // As it came, layout too: apply() checks it again each time, and wears it only when the rules accept it.
     chosenPalette.put('current', [...BUILT_IN, ...data.imported].find((entry) => entry.id === data.selected)?.theme)
-  }, [data])
+  }, [data, nexusHere])
   const [preview, setPreview] = useState<Palette>()
   const [error, setError] = useState('')
   if (!data) return <Section title="Color themes" anchor="colours"><Row label={data === null ? 'Color themes are unavailable' : 'Loading themes…'} /></Section>
@@ -30,6 +31,8 @@ export function Colours() {
   // Answers whether the theme was saved: a failed save shows in the row.
   const wear = (selected: string, imported: Choices['imported']) => save.save(async () => {
     const result = await call('colours.save', { selected, imported, version: data.version })
+    // A choice of the person's: this device wears it again.
+    nexusColours.put('on', undefined)
     cache.setQueryData(queryKey, result)
     setPreview(undefined)
   })
@@ -54,8 +57,9 @@ export function Colours() {
   return (
     <Section title="Color themes" anchor="colours" action={save.status} foot={error || (refused && `Couldn't use this theme, so Nexus colors are shown. ${refused}`) || (data.imported.length >= 8 ? 'Remove a theme before importing another.' : undefined)}>
       <Row label="Colors">
-        <Select label="Colors" value={themes.find(({ id }) => id === data.selected)?.id ?? 'nexus'} disabled={save.busy} onValueChange={(id) => change(id)}
+        <Select label="Colors" value={(!nexusHere && themes.find(({ id }) => id === data.selected)?.id) || 'nexus'} disabled={save.busy} onValueChange={(id) => change(id)}
           options={[{ value: 'nexus', label: 'Nexus' }, ...themes.map(({ id, theme }) => ({ value: id, label: theme.name }))]} />
+
         <input ref={file} type="file" accept=".json" className="hidden" aria-label="Theme file" onChange={(e) => {
           const chosen = e.target.files?.[0]
           e.target.value = ''

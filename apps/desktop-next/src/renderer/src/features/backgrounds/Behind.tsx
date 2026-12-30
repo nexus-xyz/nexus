@@ -10,7 +10,7 @@ const THROUGH: Record<Strength, number> = { faint: 0.45, normal: 0.85, bold: 1 }
 /** The art thins out behind the message box: 30% in the middle of the page, all of it from an oval on. */
 const OVAL = [30, 41, 65, 89, 100].map((share, at) => `color-mix(in srgb, black ${share}%, transparent) ${at * 25}%`).join(', ')
 
-export function Behind({ art, strength, motion }: { art: Art; strength: Strength; motion: boolean }) {
+export function Behind({ art, strength, motion, coloured }: { art: Art; strength: Strength; motion: boolean; coloured: boolean }) {
   // Behind all of the window, the sidebar's card too: not in the page, which slides when the sidebar goes.
   const [room] = useState(() => {
     const box = document.createElement('div')
@@ -23,6 +23,7 @@ export function Behind({ art, strength, motion }: { art: Art; strength: Strength
   const reduced = useReduced()
   const moving = useLookedAt() && motion && !reduced
   const now = useRef(moving)
+  const colourNow = useRef(coloured)
 
   useLayoutEffect(() => {
     const page = document.querySelector('main')
@@ -43,7 +44,7 @@ export function Behind({ art, strength, motion }: { art: Art; strength: Strength
   useEffect(() => {
     // The one before stays until this one is there.
     const was = drawing.current
-    const one = draw(layer.current!, art, now.current, () => was?.stop())
+    const one = draw(layer.current!, art, now.current, colourNow.current, () => was?.stop())
     drawing.current = one
     return () => was?.stop()
   }, [art])
@@ -52,6 +53,11 @@ export function Behind({ art, strength, motion }: { art: Art; strength: Strength
     now.current = moving
     drawing.current?.move(moving)
   }, [moving, art])
+  useEffect(() => {
+    if (colourNow.current === coloured) return
+    colourNow.current = coloured
+    drawing.current?.colour(coloured)
+  }, [coloured])
 
   return createPortal(<div ref={layer} data-moving={moving} className="absolute inset-0 text-foreground" style={{ opacity: THROUGH[strength] }} />, room)
 }

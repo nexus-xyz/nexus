@@ -1,4 +1,5 @@
 export { ArtBehind } from './ArtBehind'
 export { BackgroundButton } from './BackgroundButton'
+export { chooseDefault as restoreBackground } from './choice'
 export { dots } from './draw'
 export { useReduced } from './motion'

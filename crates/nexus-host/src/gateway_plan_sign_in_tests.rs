@@ -416,3 +416,26 @@ async fn a_token_account_starts_with_the_sign_in_it_has_right_before() {
         }
     }
 }
+
+/// Every value that Nexus gives an agent's run is known to the host, whatever its name is. The first answer counts too:
+/// what it gave may be on the machine already.
+#[tokio::test]
+async fn a_start_teaches_the_host_what_nexus_gave() {
+    const URL: &str = "postgres://app:synthetic-part-one@db.invalid/x";
+    let answer = |value: &str| {
+        (
+            200,
+            json!({ "env": { "DATABASE_URL": value, "PLAIN_NAME": "synthetic-plain-two" } }),
+        )
+    };
+    let answers = vec![answer("synthetic-earlier-three"), answer(URL)];
+    let (gateway, _) = gateway_with_secrets(answers, |_| {}).await;
+    let (dir, host, gateway) = machine_on(gateway, Duration::from_millis(300));
+    let launch = host.launch(request(&gateway, dir.path(), Via::Nexus)).await;
+    let env = launch.expect("launched").spawn.env;
+    assert_eq!(env.get("DATABASE_URL").map(String::as_str), Some(URL));
+    let page =
+        json!({ "content": format!("a {URL} b synthetic-plain-two c synthetic-earlier-three d synthetic-part-one") });
+    let clean = host.redact_mcp_body(page).await.expect("an answer");
+    assert_eq!(clean["content"], "a [redacted] b [redacted] c [redacted] d [redacted]");
+}

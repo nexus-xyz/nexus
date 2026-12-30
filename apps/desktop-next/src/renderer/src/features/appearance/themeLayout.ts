@@ -1,4 +1,4 @@
-import { isDefaultInterface } from '@/models/defaultInterface'
+import { defaultInterface } from '@/models/surface'
 import { kept } from '@/models/kept'
 import { useNavigation } from '@/models/navigation'
 import { dropAbout, notify } from '@/models/notices'
@@ -43,7 +43,7 @@ export function arrangementOf({ tools, places }: CheckedLayout): Arrangement {
  * rules answer at once, so a later theme can never be overtaken by an earlier one's answer.
  */
 export function wearLayout(theme: unknown) {
-  const checked = isDefaultInterface() ? null : checkLayout(theme)
+  const checked = defaultInterface ? null : checkLayout(theme)
   setThemeArrangement(checked && arrangementOf(checked))
 }
 
@@ -100,7 +100,7 @@ const nameOf = (theme: unknown) => String((theme as { name?: unknown } | null)?.
  * the notice answers nothing.
  */
 export function offerPage(theme: unknown) {
-  const notice = isDefaultInterface() ? null : pageNotice(nameOf(theme), theme, answerOf, 'synced')
+  const notice = defaultInterface ? null : pageNotice(nameOf(theme), theme, answerOf, 'synced')
   if (notice?.decision !== 'offer') return dropAbout(NOTICE)
   const { page, host } = notice
   notify(`${page.name} suggests ${host}.`, {
