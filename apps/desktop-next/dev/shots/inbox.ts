@@ -56,7 +56,45 @@ const broken = (to: string, status: number, see: (page: Page) => Promise<unknown
   },
 })
 
+// A failed read is not a session that finished without a message.
+function unread(view: 'card' | 'review', recover = false) {
+  return {
+    world: 'inbox',
+    path: '/inbox',
+    run: async (page: Page) => {
+      let down = true
+      await page.routeWebSocket(/\/engine$/, (socket) => {
+        const server = socket.connectToServer()
+        socket.onMessage((frame) => {
+          const { id, call, args } = JSON.parse(String(frame)) as { id: number; call?: string; args?: { session?: string } }
+          if (!down || call !== 'listSessionEvents' || args?.session !== 'cs_1_start') return server.send(frame)
+          socket.send(JSON.stringify({ id, error: { type: 'api_error', code: 'internal_error', message: 'Try later.' } }))
+        })
+      })
+      await unseen(page)
+      const item = card(page, 'Shorter first run')
+      const inList = view === 'card'
+      if (inList) await item.evaluate((row) => row.scrollIntoView({ block: 'center' }))
+      else await page.getByRole('button', { name: 'Review “Shorter first run”' }).press('Enter')
+      const area = inList ? item : page.getByRole('main')
+      await area.getByText("Couldn't load the result.").waitFor()
+      assert.equal(await area.getByRole('button', { name: /^Done/ }).count(), 0)
+      const retry = area.getByRole('button', { name: /Try again/ })
+      await retry.waitFor()
+      if (!recover) return
+      down = false
+      await retry.click()
+      if (inList) await item.getByRole('button', { name: 'Ship: Shorter first run' }).waitFor()
+      else await page.getByText('One screen for the account', { exact: false }).first().waitFor()
+    },
+  }
+}
+
 export default {
+  'card-error': unread('card'),
+  'review-error': unread('review'),
+  'card-retry': unread('card', true),
+  'review-retry': unread('review', true),
   you: morning(),
   'you-fold': morning(undefined, { size: [1280, 800] }),
   'you-narrow': morning(undefined, { size: [820, 1300] }),
