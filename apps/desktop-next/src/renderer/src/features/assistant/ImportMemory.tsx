@@ -129,6 +129,9 @@ function Review({ found, from, room, back, close }: { found: Prepared; from: str
           <Button className="mr-auto" disabled={busy} onClick={back}>
             Back
           </Button>
+          <Button disabled={busy} onClick={close}>
+            Cancel
+          </Button>
           <Button variant="primary" loading={busy} disabled={!chosen.length || !!(wrong && wrong !== error)} onClick={() => void add()}>
             {chosen.length ? `Import ${chosen.length} ${chosen.length === 1 ? 'note' : 'notes'}` : 'Import'}
           </Button>
