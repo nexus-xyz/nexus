@@ -83,9 +83,10 @@ fn workbench(mode: &str) -> (Workbench, Arc<crate::Live>) {
 /// The id of the one ask open in the session.
 fn open_ask(live: &crate::Live) -> String {
     let state = live.state();
-    assert_eq!(state.nexus_asks.len(), 1, "one ask of Nexus's");
-    let id = state.nexus_asks.keys().next().expect("an ask").clone();
-    let asked = state.pending.get(&id).expect("the ask is an open approval");
+    assert_eq!(state.pending.len(), 1, "one open approval");
+    let (id, asked) = state.pending.iter().next().expect("an ask");
+    let id = id.clone();
+    assert!(asked.nexus.is_some(), "an ask of Nexus's");
     assert_eq!(asked.tool, "mcp__nexus_app__create_bot");
     assert!(!asked.deny_only, "the person can allow it");
     id
@@ -234,7 +235,6 @@ async fn a_call_that_ends_closes_its_ask() {
         live.state().pending.is_empty(),
         "the agent's call ended, so the ask is gone"
     );
-    assert!(live.state().nexus_asks.is_empty());
     assert!(matches!(
         approvals(&wb).last(),
         Some(WbEvent::ApprovalResolved {

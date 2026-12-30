@@ -1650,6 +1650,26 @@ impl Workbench {
         Ok(self.mode_ceiling(&self.ancestors(&record)?))
     }
 
+    /// The mode a session's tools run in now: its own mode in force, never above the sessions it was started under.
+    pub(crate) fn effective_mode(&self, record: &ThreadRecord) -> Result<PermissionMode, OrchError> {
+        let mode = self.mode_in_force(record);
+        Ok(self
+            .mode_ceiling_of(&record.summary.id)?
+            .map_or(mode, |ceiling| mode.lower(ceiling)))
+    }
+
+    /// Runs Nexus's gate for a call of `tool` of `server` by the session `session`, in the mode in force now: Ok when
+    /// the call may run. An ask waits for the person's answer ([`crate::tool_policy::ask`]).
+    pub async fn gate_tool(
+        &self,
+        session: &str,
+        server: crate::tool_policy::Server,
+        tool: &str,
+        input: &serde_json::Value,
+    ) -> Result<(), OrchError> {
+        crate::tool_policy::ask::gate(self, session, server, tool, input).await
+    }
+
     /// Checks the effective mode before an agent changes a session or a schedule.
     pub(crate) fn check_plan_mutation(&self, caller: &ThreadRecord, action: &str) -> Result<PermissionMode, OrchError> {
         let mode = self.mode_in_force(caller);

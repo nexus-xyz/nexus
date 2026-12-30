@@ -61,7 +61,6 @@ pub(crate) fn live_of(
             pid: None,
             pending: HashMap::new(),
             app_work: HashMap::new(),
-            nexus_asks: HashMap::new(),
             terminal_review_due: HashMap::new(),
             turns: VecDeque::new(),
             background: HashSet::new(),

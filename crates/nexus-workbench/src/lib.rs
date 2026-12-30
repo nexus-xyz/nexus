@@ -1410,6 +1410,8 @@ struct Asked {
     at: i64,
     /// A tool that waits for an app ([`ui_prompts`]): where its answer goes. None: the agent itself asks.
     ui: Option<tokio::sync::oneshot::Sender<ui_prompts::UiAnswer>>,
+    /// Nexus's own ask about one of its tools ([`tool_policy::ask`]): its call gets the answer, not the agent.
+    nexus: Option<tool_policy::ask::NexusAsk>,
 }
 
 struct LiveState {
@@ -1419,8 +1421,6 @@ struct LiveState {
     pending: HashMap<String, Asked>,
     /// What the agent waits for an app to do by itself, by id (`ui_prompts.rs`).
     app_work: HashMap<String, tokio::sync::oneshot::Sender<ui_prompts::UiAnswer>>,
-    /// The asks Nexus opened for its own tools, by request id; each one is in `pending` too ([`tool_policy::ask`]).
-    nexus_asks: HashMap<String, tool_policy::ask::NexusAsk>,
     /// Claude terminal calls with a one-time answer that leaves review to the terminal, by tool use ID.
     terminal_review_due: HashMap<String, terminal::DeferredReview>,
     /// The number of the message that started this run, until it has its turn. The run is registered before that, and
@@ -1828,15 +1828,11 @@ struct Inner {
     /// The person turned Remote control on or off here: the presence goes out again now, not at the next heartbeat.
     presence_wake: tokio::sync::Notify,
     /// The tools of Nexus's own servers that the person allowed for a session, by session id ([`tool_policy::ask`]).
-    tool_grants: Mutex<HashMap<String, HashSet<(tool_policy::Server, String)>>>,
+    tool_grants: tool_policy::ask::Grants,
     /// The last decision on a phone's pairing this computer failed to send, while it retries.
     pairing_send: Mutex<Option<session_sync::control::PairingFailure>>,
-    /// When each thread last got a notice for a phone command whose sender did not verify: at most one in
-    /// `control_loop::UNVERIFIED_NOTICE_EVERY`.
-    control_notices: Mutex<HashMap<String, tokio::time::Instant>>,
-    /// The failed inbox reads in a row, and when the last one failed: the next read waits
-    /// (`control_loop::lease_retry`), so a device Gateway does not trust is not asked about every pass.
-    control_read_failed: Mutex<Option<(tokio::time::Instant, u32)>>,
+    /// What the command pass keeps between passes ([`session_sync::control_loop::PassMemory`]).
+    control_pass: session_sync::control_loop::PassMemory,
     store: Arc<Mutex<Store>>,
     /// Reads that must not wait for the store's lock (the log replayed on open, scope checks on every event).
     reader: Reader,
@@ -2735,10 +2731,9 @@ impl Workbench {
                 control_streams: std::sync::atomic::AtomicUsize::new(0),
                 computer_presence: Mutex::new(None),
                 presence_wake: tokio::sync::Notify::new(),
-                tool_grants: Mutex::new(HashMap::new()),
+                tool_grants: Default::default(),
                 pairing_send: Mutex::new(None),
-                control_notices: Mutex::new(HashMap::new()),
-                control_read_failed: Mutex::new(None),
+                control_pass: Default::default(),
                 reader,
                 store,
                 host,
@@ -6858,7 +6853,6 @@ impl Workbench {
                 pid: None,
                 pending: HashMap::new(),
                 app_work: HashMap::new(),
-                nexus_asks: HashMap::new(),
                 terminal_review_due: HashMap::new(),
                 turns: VecDeque::new(),
                 background: HashSet::new(),
@@ -8147,6 +8141,7 @@ impl Workbench {
                         tool_use_id: tool_use_id.clone(),
                         at: now_ms(),
                         ui: None,
+                        nexus: None,
                     };
                     // A one-time answer carries no permission rules.
                     let unasked = !asked.deny_only
@@ -9039,7 +9034,6 @@ impl Workbench {
             );
             let had_turn = state.has_open_turn();
             state.app_work.clear();
-            state.nexus_asks.clear();
             (
                 state.turns.drain(..).collect::<Vec<_>>(),
                 had_turn,
@@ -9423,11 +9417,7 @@ impl Workbench {
         mut remember: Option<Value>,
         answers: Option<Map<String, Value>>,
     ) -> Result<()> {
-        if let Some(answered) = self.answer_as_permission(thread_id, request_id, decision) {
-            return answered;
-        }
-        // Nexus's own ask about one of its tools: the call that waits gets the answer, not the agent.
-        if let Some(answered) = self.close_nexus_ask(thread_id, request_id, decision) {
+        if let Some(answered) = tool_policy::ask::answer_call(self, thread_id, request_id, decision) {
             return answered;
         }
         // The agent stopped before the answer came: its request ended with it, and the next message resumes the
@@ -9579,22 +9569,19 @@ impl Workbench {
     }
 
     /// Allows each waiting ask that the workbench answers in `mode`, the session's new mode
-    /// ([`driver::answers_ask`]). The answer applies to this call alone. Nexus's own asks follow its gate in `mode`
-    /// ([`tool_policy::dispatch_gate`]): a tool that runs now is allowed once, and one that is refused now is denied.
+    /// ([`driver::answers_ask`]). The answer applies to this call alone. Nexus's own asks follow its gate in `mode`.
     fn allow_pending(&self, thread_id: &str, live: &Live, mode: PermissionMode) -> Result<()> {
-        let own = Self::nexus_asks_in(live, mode);
         let requests: Vec<String> = {
             let mut state = live.state();
             let LiveState {
                 pending,
                 terminal_review_due,
                 grant,
-                nexus_asks,
                 ..
             } = &mut *state;
             pending
                 .iter()
-                .filter(|(id, _)| !nexus_asks.contains_key(*id))
+                .filter(|(_, asked)| asked.nexus.is_none())
                 .filter(|(_, asked)| {
                     driver::answers_ask(live.agent, mode, &asked.tool)
                         || terminal::defer_review(terminal_review_due, grant.as_ref(), live.agent, mode, asked)
@@ -9605,17 +9592,7 @@ impl Workbench {
         for request_id in requests {
             self.approve(thread_id, &request_id, Decision::Allow, None, None, None)?;
         }
-        for (request_id, gate) in own {
-            let decision = match gate {
-                tool_policy::Gate::Run => Decision::Allow,
-                tool_policy::Gate::Refuse(_) => Decision::Deny,
-                tool_policy::Gate::Ask => continue,
-            };
-            if let Some(closed) = self.close_nexus_ask(thread_id, &request_id, decision) {
-                closed?;
-            }
-        }
-        Ok(())
+        tool_policy::ask::settle(self, thread_id, live, mode)
     }
 
     /// The raw suggestion `index` of the approval `request_id`, from the log.
