@@ -493,7 +493,7 @@ export default {
     world: 'machines-slept',
     path: '/session/cs_deploy',
     run: async (page) => {
-      const allow = page.getByRole('button', { name: /^Allow (Ctrl|⌘)/ })
+      const allow = page.getByRole('button', { name: /^Allow( (Ctrl|⌘).*)?$/ })
       await allow.waitFor()
     },
   },

@@ -1,6 +1,6 @@
 import type { Row } from '@/models/sessions'
 import { cn } from '@/lib/cn'
-import { askedOf, serviceOf, toolDetail, toolTarget, toolWords } from '@/lib/toolWords'
+import { askedOf, isOwnCall, serviceOf, toolDetail, toolTarget, toolWords } from '@/lib/toolWords'
 import { useCalm } from '@/lib/useCalm'
 import { Swap } from '@/ui'
 import { CallLogo } from './CallLogo'
@@ -10,7 +10,7 @@ const LEAST = 400
 
 /** What a call that runs says, as text that compares: its service, its words and what it is about, a line each. */
 export const liveCall = (words: string, about = '', service = '') => [service, words, about].join('\n')
-export const callNow = ({ name, input }: Extract<Row, { kind: 'tool' }>, whole = false) => liveCall(toolWords(name, input).now, (whole ? toolDetail : toolTarget)(askedOf(name, input)), serviceOf(name, input))
+export const callNow = ({ name, input }: Extract<Row, { kind: 'tool' }>, whole = false) => liveCall(toolWords(name, input).now, (whole ? toolDetail : toolTarget)(askedOf(name, input)), isOwnCall(name, input) ? '' : serviceOf(name, input))
 
 /** The call that runs (`liveCall`). The next one takes its place: logo and words fade and slide as one. `at-once`: it is news for the person. */
 export function LiveCall({ call, atOnce, still, className }: { call: string; atOnce?: boolean; still?: boolean; className?: string }) {

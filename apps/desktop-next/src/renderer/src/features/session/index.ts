@@ -1,7 +1,7 @@
 export { SessionView } from './SessionView'
 export { ConnectLine } from './components/NexusCards'
 export { SessionHeader } from './components/SessionHeader'
-export { commandOf, folderOf } from './approval'
+export { commandOf, folderOf } from './request'
 export { forPerson } from './prompts'
 export { useSessionLogin } from './login'
 export { questionsOf, receipt } from './questions'

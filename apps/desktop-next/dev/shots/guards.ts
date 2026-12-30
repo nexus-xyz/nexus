@@ -43,35 +43,19 @@ export default {
       await wants(page).waitFor({ state: 'detached' })
     },
   },
-  // The answered line goes away, and the next one comes up under the same double click.
-  'next-line': {
+  // The answered row gets small, and the next one moves up under the same double click.
+  'next-row': {
     path: '/session/cs_images',
     run: async (page) => {
       await ask(page, 'two requests')
-      const lines = page.getByRole('group', { name: '2 commands need permission' })
-      await lines.waitFor()
-      await wants(page).waitFor()
-      // Both closed: each line has its own Allow.
-      await lines.getByRole('button', { expanded: true }).click()
-      const open = page.getByRole('button', { expanded: true }).filter({ hasText: /git push|npm publish/ })
-      if (await open.count()) await open.click()
-      const allow = page.getByRole('button', { name: 'Allow', exact: true })
-      await page.waitForFunction(() => Array.from(document.querySelectorAll('button')).filter((one) => one.textContent === 'Allow').length === 2)
+      const allow = page.getByRole('log').getByRole('button', { name: 'Allow', exact: true })
+      await allow.nth(1).waitFor()
       await page.waitForTimeout(800)
-      await page.evaluate(() => {
-        const watch = new MutationObserver(() => {
-          const left = Array.from(document.querySelectorAll('button')).filter((one) => one.textContent === 'Allow')
-          if (left.length !== 1 || document.body.innerText.includes('Sending…')) return
-          watch.disconnect()
-          document.body.dataset.pressed = 'yes'
-          left[0]!.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }))
-        })
-        watch.observe(document.body, { subtree: true, childList: true, characterData: true })
-      })
-      await press(allow.first())
-      await page.locator('body[data-pressed=yes]').waitFor()
-      await page.waitForTimeout(300)
-      assert.equal(await page.getByRole('button', { name: 'Allow', exact: true }).count(), 1, 'one double click allowed two commands')
+      const at = (await allow.first().boundingBox())!
+      await page.mouse.dblclick(at.x + at.width / 2, at.y + at.height / 2, { delay: 60 })
+      await page.waitForFunction(() => Array.from(document.querySelectorAll('[role=log] button')).filter((one) => one.textContent === 'Allow').length < 2)
+      await page.waitForTimeout(700)
+      assert.equal(await allow.count(), 1, 'one double click allowed two commands')
     },
   },
 } satisfies Shots

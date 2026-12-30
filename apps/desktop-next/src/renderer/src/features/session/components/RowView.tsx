@@ -8,7 +8,6 @@ import { splitRefs } from '@/lib/artifactRefs'
 import { useFoundAt } from '../find'
 import { setFold, useOpened } from '../foldState'
 import { splitSent } from '../sent'
-import { SentFiles, StartFiles } from './SentFiles'
 import { discardMessage, readBack, retryMessage, type Row, sendMessage, type Silent, takeBack, useLive } from '@/models/sessions'
 import { navigate } from '@/models/navigation'
 import { openTool } from '@/models/pane'
@@ -26,24 +25,27 @@ import { cn } from '@/lib/cn'
 import { segments } from '@/lib/quote'
 import { useAfterDraw } from '@/lib/useAfterDraw'
 import { compact, duration, estimateOf, exactTime, modelName, timeOfDay } from '@/lib/format'
-import { Button, Collapse, Details } from '@/ui'
+import { Button, Collapse, Details, Swap } from '@/ui'
 import { FileChip, Markdown } from '@/ui/Markdown'
 import { mentions } from '@/lib/fileLinks'
 import { GETS_STARTED, STEP } from '@shared/nexus-agent/words'
 import { CitedAnswer, quotesPages } from '@/features/pdf'
 import { serviceNamed } from '@/lib/toolWords'
-import { CallLogo } from './CallLogo'
-import { StepRow } from './StepRow'
-import { ToolCall } from './ToolCall'
+import { CallPicture } from './CallLogo'
+import { CardRow, StepRow, UNDER } from './StepRow'
 import { startedOf } from '../subsessions'
 import { writtenPage } from '@/lib/writtenPage'
 import { Made } from './Made'
 import { OnItsWay } from './OnItsWay'
 import { CopyButton, MessageActions, TurnActions, Versions } from './Actions'
 
+/** Not needed while every card is folded. Its place has the height of a row until it is here. */
+const ToolCall = part(() => import('./ToolCall').then((m) => m.ToolCall), 'first')
 const CallCard = part(() => import('./CallCard').then((m) => m.CallCard))
 const NexusCards = part(() => import('./NexusCards').then((m) => m.NexusCards))
 const StartedRow = part<{ row: ToolRow; session: string }>(() => import('./Subsession').then((m) => m.StartedRow))
+const SentFiles = part(() => import('./SentFiles').then((m) => m.SentFiles), 'first')
+const StartFiles = part(() => import('./SentFiles').then((m) => m.StartFiles), 'first')
 const EditMessage = part(() => import('./EditMessage').then((m) => m.EditMessage))
 const TrustNote = part<{ session: string; text: string }>(() => import('./TrustNote').then((m) => m.TrustNote))
 const SilentStep = part<{ row: Extract<Row, { kind: 'note' }>; silent: Silent; session: string }>(() => import('./SilentStep').then((m) => m.SilentStep))
@@ -57,7 +59,7 @@ function Offered({ session }: { session: string }) {
 }
 
 /** One row of the transcript. A row that did not change is the same object, so it does not draw again. */
-export const RowView = memo(function RowView({ row, session, latest }: { row: Row; session: string; latest?: boolean }) {
+export const RowView = memo(function RowView({ row, session, latest, live }: { row: Row; session: string; latest?: boolean; /** Its card is still being worked on. */ live?: boolean }) {
   switch (row.kind) {
     case 'user':
       return <UserMessage row={row} session={session} />
@@ -75,7 +77,7 @@ export const RowView = memo(function RowView({ row, session, latest }: { row: Ro
         </div>
       )
     case 'thinking':
-      return <Thinking id={row.key} text={row.text} ms={row.ms} />
+      return <Thinking id={row.key} text={row.text} ms={row.ms} now={live && row.streaming} />
     case 'tool':
       if (row.name === STEP) return <Step row={row} />
       if (startedOf(row))
@@ -131,23 +133,23 @@ function Step({ row }: { row: Extract<Row, { kind: 'tool' }> }) {
   const line = String(row.input.description ?? '')
   const service = serviceNamed(line)
   return (
-    <p className="flex items-start gap-2 py-0.5 text-muted-foreground">
-      {service && (
-        <span className="flex h-[1lh] items-center">
-          <CallLogo service={service} />
-        </span>
-      )}
-      <span className={cn('min-w-0', row.state === 'running' && 'shimmer')}>{showHidden(line)}</span>
-    </p>
+    <CardRow picture={<CallPicture of={service ? `@${service}` : 'other'} />} run={row.state === 'running' ? 'running' : row.state === 'done' ? 'done' : 'over'}>
+      <span className="selectable min-w-0 break-words text-foreground">{showHidden(line)}</span>
+    </CardRow>
   )
 }
 
 /** A tool call, and under it the page that it published. */
 function Call({ row, session }: { row: Extract<Row, { kind: 'tool' }>; session: string }) {
   const page = useMemo(() => writtenPage(row), [row])
+  const line = (
+    <Suspense fallback={<div className="h-9" />}>
+      <ToolCall row={row} session={session} />
+    </Suspense>
+  )
   return (
     <>
-      <ToolCall row={row} session={session} />
+      {page ? <div className="mb-2 rounded-lg bg-well p-1 shadow-panel">{line}</div> : line}
       {page && <PageCard session={session} id={page.id} title={page.title && showHidden(page.title)} />}
     </>
   )
@@ -220,7 +222,7 @@ function UserMessage({ row, session }: { row: Extract<Row, { kind: 'user' }>; se
     )
   return (
     <div className="group/message flex flex-col items-end gap-1">
-      {key === FIRST && sending ? <StartFiles session={session} /> : <SentFiles session={session} images={images} files={sent.files} sending={!!sending} />}
+      <Suspense>{key === FIRST && sending ? <StartFiles session={session} /> : (images.length > 0 || sent.files.length > 0) && <SentFiles session={session} images={images} files={sent.files} sending={!!sending} />}</Suspense>
       {said.refs.length > 0 && (
         <div className="flex max-w-[80%] justify-end">
           <Refs refs={said.refs} />
@@ -309,7 +311,7 @@ function Inbox({ row: { from, relation, text, state, session } }: { row: { from:
   )
 }
 
-function Thinking({ id, text, ms }: { id: string; text: string; ms?: number }) {
+function Thinking({ id, text, ms, now }: { id: string; text: string; ms?: number; now?: boolean }) {
   const [open, setOpen] = useState(false)
   const found = useFoundAt(id)
   const [seen, setSeen] = useState<number>()
@@ -319,10 +321,12 @@ function Thinking({ id, text, ms }: { id: string; text: string; ms?: number }) {
   }
   return (
     <div>
-      <StepRow row={id} open={open} onPress={() => setOpen(!open)}>
-        {thoughtLabel(ms)}
-      </StepRow>
-      <Collapse open={open} room="at-once" className="selectable py-1 text-sm leading-5 whitespace-pre-wrap text-muted-foreground">
+      <CardRow picture={<CallPicture of="thought" />} open={open} onPress={() => setOpen(!open)}>
+        <Swap of={!!now} soft>
+          <span className={now ? 'shimmer' : undefined}>{now ? 'Thinking' : thoughtLabel(ms)}</span>
+        </Swap>
+      </CardRow>
+      <Collapse open={open} room="at-once" className={cn(UNDER, 'selectable pb-2 text-sm leading-5 whitespace-pre-wrap text-muted-foreground')}>
         {text}
       </Collapse>
     </div>

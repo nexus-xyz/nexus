@@ -1,11 +1,12 @@
 import type { Control } from './control'
-import { id } from './data'
+import { FOR_SESSION, id } from './data'
 
 // The agent of the fakes. It reads what passes between the app and the server, and works on each turn that starts
 // there. What the person writes picks what it does:
 //   "permission" asks to run a command · "question" asks one · "fail" ends with an error · "stream" answers at length
 //   "plan" shows a plan and waits · "long command" asks to run many lines · "two requests" asks for two at once
 //   "secret" asks for a password in the app · "private question" asks two questions, one with a private answer
+//   "left for the release" works through services, a command and an edit, and asks to post a message
 // Anything else reads a file, edits it and answers.
 
 interface Turn {
@@ -13,8 +14,8 @@ interface Turn {
   turn: string
   prompt: string
   stopped: boolean
-  /** Goes on when the person answers. */
-  answered?: (decision: string) => void
+  /** What goes on when the person answers, by request. */
+  answered?: Map<string, (decision: string) => void>
 }
 
 const ANSWER = `I looked at the code and made a small change.
@@ -66,6 +67,14 @@ const CALLS: [name: string, input: object][] = [
   ['mcp__notes__search', { query: 'release checklist' }],
   ['mcp__linear__save_issue', { title: 'Read the rows in parts' }],
 ]
+
+const ROWS = Array.from({ length: 48 }, (_, n) => ` ✓ import/rows.test.ts > case ${n + 1} (${2 + (n % 7)} ms)`).join('\n')
+const RELEASE = `Two things were left, and one of them is done.
+
+- **The import stopped at 4,000 rows.** It reads them in parts now, and all 48 tests pass. The change is in \`src/import/rows.ts\`.
+- **The notes for 2.4 are not written.** Kim asked for them in #releases, so I said there that the import is fixed.
+
+I could not read the errors in Sentry. Nothing else in the milestone is open.`
 
 export class Agent {
   readonly #turns = new Map<string, Turn>()
@@ -134,7 +143,8 @@ export class Agent {
     if (asked.call === 'createSession' || asked.call === 'sendSessionMessage') this.#active.add(session)
     else if (asked.call === 'interruptSession' && turn) turn.stopped = true
     else if (asked.call === 'answerSessionPrompt') {
-      if (turn?.answered) turn.answered(asked.args.decision as string)
+      const goOn = turn?.answered?.get(asked.args.requestId as string)
+      if (goOn) goOn(asked.args.decision as string)
       // A prompt that the world came with: its turn goes on.
       else void this.#goOn(session, asked.args.decision as string)
     }
@@ -183,6 +193,16 @@ export class Agent {
       const quick = /quick/i.test(prompt)
       for (let n = 0; n < (quick ? 60 : CALLS.length); n++) steps.push(() => this.#tool(turn, ...CALLS[n % CALLS.length]!, 'Done', quick ? 80 : 900))
       steps.push(() => this.#stream(turn, 'All of it is done.', 24))
+    } else if (/left for the release/i.test(prompt)) {
+      const file = 'src/import/rows.ts'
+      const issues = ['The import stops at 4,000 rows', 'Write the notes for 2.4', 'Close the milestone'].map((title, n) => ({ id: `WEB-${214 + n}`, title }))
+      steps.push(() => this.#tool(turn, 'mcp__linear__list_issues', { query: 'release 2.4' }, JSON.stringify({ issues }), 1_100))
+      steps.push(() => this.#tool(turn, 'mcp__github__list_pull_requests', { query: 'milestone 2.4' }, '[1,2,3,4,5,6]', 1_300))
+      steps.push(() => this.#tool(turn, 'mcp__sentry__search_issues', { query: 'import' }, 'Error: Connection timed out', 1_200, true))
+      steps.push(() => this.#tool(turn, 'Edit', { file_path: file, old_string: 'const rows = await readAll(file)\nreturn save(rows.slice(0, 4000))', new_string: 'for await (const part of readParts(file, 1000)) {\n  await save(part)\n  progress(part.length)\n}' }, 'The file was updated.', 700))
+      steps.push(() => this.#tool(turn, 'Bash', { command: 'npm test -- import' }, `${ROWS}\n\n Tests  48 passed (48)`, 1_700))
+      steps.push(() => this.#permission(turn, { channel: '#releases', text: 'The import is fixed for 2.4' }, [FOR_SESSION], 'mcp__claude_ai_Slack__slack_send_message', '{"ok":true}'))
+      steps.push(() => this.#stream(turn, RELEASE, 45))
     } else if (/a table/i.test(prompt)) steps.push(() => this.#stream(turn, TABLE, 4))
     else if (/formula/i.test(prompt)) steps.push(() => this.#stream(turn, FORMULA, 4))
     else {
@@ -211,32 +231,34 @@ export class Agent {
     if (this.#turns.get(session) === turn) this.#turns.delete(session)
   }
 
-  async #tool(turn: Turn, name: string, input: object, output: string, ms = 900) {
+  async #tool(turn: Turn, name: string, input: object, output: string, ms = 900, isError = false) {
     const call = id('tool')
     await this.control.emit(turn.session, { kind: 'tool', id: call, name, input, parent: null }, turn.turn)
     await this.#wait(ms)
-    if (!turn.stopped) await this.control.emit(turn.session, { kind: 'toolResult', id: call, output, isError: false, truncated: false, parent: null }, turn.turn)
+    if (!turn.stopped) await this.control.emit(turn.session, { kind: 'toolResult', id: call, output, isError, truncated: false, parent: null }, turn.turn)
   }
 
   async #ask(turn: Turn, call: string, tool: string, input: object, suggestions: object[] = []): Promise<string> {
-    const answer = new Promise<string>((resolve) => (turn.answered = resolve))
+    const request = id('rq')
+    const waits = (turn.answered ??= new Map())
+    const answer = new Promise<string>((resolve) => void waits.set(request, resolve))
     // As the engine logs it: the call, then what it asks of the person. A command has logged its call already.
     if (tool === 'AskUserQuestion') await this.control.emit(turn.session, { kind: 'tool', id: call, name: tool, input, parent: null }, turn.turn)
-    await this.control.emit(turn.session, { kind: 'approval', requestId: id('rq'), toolUseId: call, tool, input, description: null, suggestions }, turn.turn)
+    await this.control.emit(turn.session, { kind: 'approval', requestId: request, toolUseId: call, tool, input, description: null, suggestions }, turn.turn)
     const decision = await answer
-    turn.answered = undefined
+    waits.delete(request)
     return decision
   }
 
-  async #permission(turn: Turn, command = 'npm install && npm test', suggestions: object[] = []) {
+  async #permission(turn: Turn, asked: string | object = 'npm install && npm test', suggestions: object[] = [], name = 'Bash', output = 'added 3 packages\n\n Tests  48 passed (48)') {
     const call = id('tool')
-    const input = { command }
-    await this.control.emit(turn.session, { kind: 'tool', id: call, name: 'Bash', input, parent: null }, turn.turn)
+    const input = typeof asked === 'string' ? { command: asked } : asked
+    await this.control.emit(turn.session, { kind: 'tool', id: call, name, input, parent: null }, turn.turn)
     if (this.#sides.has(turn.session)) return this.control.emit(turn.session, { kind: 'toolResult', id: call, output: `denied: ${ONLY_READS}`, isError: true, truncated: false, parent: null }, turn.turn)
-    const decision = await this.#ask(turn, call, 'Bash', input, suggestions)
+    const decision = await this.#ask(turn, call, name, input, suggestions)
     await this.#wait(900)
     const denied = decision === 'deny'
-    if (!turn.stopped) await this.control.emit(turn.session, { kind: 'toolResult', id: call, output: denied ? 'The person said no.' : 'added 3 packages\n\n Tests  48 passed (48)', isError: denied, truncated: false, parent: null }, turn.turn)
+    if (!turn.stopped) await this.control.emit(turn.session, { kind: 'toolResult', id: call, output: denied ? 'The person said no.' : output, isError: denied, truncated: false, parent: null }, turn.turn)
   }
 
   /** Writes text as a model does: a few characters at a time. */

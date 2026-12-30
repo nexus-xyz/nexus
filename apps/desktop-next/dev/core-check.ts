@@ -62,7 +62,7 @@ const say = async (text: string) => {
 }
 // A click that was on its way when the card came up allows nothing, so this one aims first, as a person does.
 const allow = async () => {
-  const button = page.getByRole('group', { name: /wants to run/ }).getByRole('button', { name: /^Allow Ctrl|^Allow ⌘/ })
+  const button = page.getByRole('group', { name: /wants to run/ }).getByRole('button', { name: /^Allow( (Ctrl|⌘).*)?$/ })
   await button.waitFor()
   await page.waitForTimeout(1000)
   await button.click()
@@ -279,7 +279,7 @@ const steps: Record<string, () => Promise<unknown>> = {
     const card = page.getByRole('group', { name: /wants to run a command in a terminal/ })
     await card.waitFor()
     await page.waitForTimeout(1000)
-    await card.getByRole('button', { name: /^Allow Ctrl|^Allow ⌘/ }).click()
+    await card.getByRole('button', { name: /^Allow( (Ctrl|⌘).*)?$/ }).click()
     await page.getByText(/^Worked for/).last().waitFor()
     await tool('Commands')
     await pane.getByRole('tab', { name: /History/ }).click()

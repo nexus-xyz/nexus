@@ -279,7 +279,7 @@ export function settingsSteps({ page, home, project, say, worktree, until }: { p
       const message = log.getByText('after the oven is hot', { exact: true })
       await message.waitFor()
       const session = await hashOf(page)
-      await log.getByText('Setting up the worktree').waitFor()
+      await log.getByText('Setting up the worktree').first().waitFor()
       await log.getByRole('button', { name: 'Stop setup' }).waitFor()
       await page.screenshot({ path: 'out/smoke/setup.png' })
       assert.ok(!existsSync(join(worktree(), 'ready')), 'the page waited for the script')

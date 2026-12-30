@@ -157,7 +157,7 @@ export default {
       await page.getByRole('button', { name: /^Explored/ }).click()
       const read = page.getByRole('button', { name: /^Read/ }).first()
       await read.click()
-      await read.locator('xpath=..').locator('pre').waitFor()
+      await read.locator('xpath=../..').locator('pre').waitFor()
       await page.locator('main').getByRole('button', { name: /^Edited/ }).click()
       await page.locator('.group\\/message').first().hover()
     },
@@ -185,7 +185,7 @@ export default {
       await page.keyboard.press('F3')
       await page.getByRole('textbox', { name: 'Find in this session' }).fill('redirect')
       await page.getByRole('button', { name: 'Where to find' }).click()
-      await page.getByRole('menuitem', { name: 'Thinking' }).click()
+      await page.getByRole('menuitemcheckbox', { name: 'Thinking' }).click()
       // The match is in a thought that was folded: it opens to show it.
       await page.getByText('The redirect probably loses').waitFor()
     },

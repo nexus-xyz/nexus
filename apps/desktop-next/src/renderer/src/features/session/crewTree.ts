@@ -35,7 +35,11 @@ export interface AgentNode {
 
 type ToolRow = Extract<Row, { kind: 'tool' }>
 const isTask = (row: Row): row is ToolRow => row.kind === 'tool' && (row.name === 'Task' || row.name === 'Agent')
-export const stepLine = (row: ToolRow) => `${toolWords(row.name, row.input).done} ${toolDetail(askedOf(row.name, row.input))}`.trim()
+export const stepLine = (row: ToolRow) => {
+  const { by, done } = toolWords(row.name, row.input)
+  // No logo stands beside it, so it names the service.
+  return `${by && !done.startsWith(by) ? `${by} · ` : ''}${done} ${toolDetail(askedOf(row.name, row.input))}`.trim()
+}
 const TASK_STATE: Partial<Record<ToolRow['state'], CardState>> = { running: 'running', waiting: 'needs', failed: 'failed', stopped: 'stopped', denied: 'stopped' }
 const said = (value: unknown) => (typeof value === 'string' && value ? value : undefined)
 

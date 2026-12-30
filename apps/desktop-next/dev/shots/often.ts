@@ -209,12 +209,11 @@ export default {
     size: [900, 440],
     run: async (page) => {
       await say(page, 'two requests')
-      const group = page.getByRole('group', { name: '2 commands need permission' })
-      await group.waitFor()
+      // They ask in their rows, and nothing takes the little room that the conversation has.
+      const allows = page.getByRole('log').getByRole('button', { name: 'Allow', exact: true })
+      await allows.nth(1).waitFor()
       await page.waitForTimeout(400)
-      assert.equal(await page.getByRole('button', { name: /^Allow( Ctrl.*)?$/ }).count(), 0, 'a card opened by itself in a low window')
-      await group.getByRole('button', { name: /npm publish/ }).click()
-      await page.getByRole('button', { name: /^Allow( Ctrl.*)?$/ }).waitFor()
+      assert.equal(await page.locator('[data-prompts]').getByText('npm publish').count(), 0, 'a card opened by itself in a low window')
     },
   },
   'answer-refused': {
