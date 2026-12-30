@@ -10,11 +10,12 @@ export const useBotProjects = () => useLists((s) => s.projects).filter(({ server
 /** `picked` may hold projects that this person cannot see: they stay as they are. */
 export function ProjectPicker({ picked, onChange }: { picked: readonly string[]; onChange(picked: string[]): void }) {
   const projects = useBotProjects()
+  const text = worksIn(projects.filter(({ id }) => picked.includes(id)).map((one) => one.name))
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <button type="button" aria-label="Projects" className="transition-state flex h-8 items-center gap-2 rounded-control bg-field px-2.5 text-left text-sm ring-1 ring-ring-control ring-inset hover:ring-ring-control-hover">
-          <span className={cn('min-w-0 flex-1 truncate', !picked.length && 'text-faint')}>{worksIn(projects.filter(({ id }) => picked.includes(id)).map((one) => one.name))}</span>
+        <button type="button" aria-label={`Projects: ${text}`} className="transition-state flex h-8 items-center gap-2 rounded-control bg-field px-2.5 text-left text-sm ring-1 ring-ring-control ring-inset hover:ring-ring-control-hover">
+          <span className={cn('min-w-0 flex-1 truncate', !picked.length && 'text-faint')}>{text}</span>
           <Icon icon={ChevronsUpDown} size={14} className="text-icon" />
         </button>
       </PopoverTrigger>

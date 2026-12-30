@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { Bot } from '@shared/rest/bots'
 import { samePerson, scopedStore } from '@/models/scope'
 import { call } from '@/services/platform'
-import { Button, Dialog, Input, Select, Textarea } from '@/ui'
+import { Button, Dialog, FieldLabel, Input, Select, Textarea } from '@/ui'
 import { keep } from '../api'
 import { ProjectPicker, useBotProjects } from '../ProjectPicker'
 import { NAME_MAX, refusalLine } from '../rules/bots'
@@ -98,15 +98,13 @@ export function EditBot({ bot, close }: { bot: Bot; close(): void }) {
       }
     >
       {!bot.nexus && (
-        <label className="flex flex-col gap-1.5 text-sm font-medium text-foreground">
-          Name
+        <FieldLabel label="Name">
           <Input maxLength={NAME_MAX} value={typed.name} onChange={(event) => set({ name: event.target.value })} />
-        </label>
+        </FieldLabel>
       )}
-      <label className="flex flex-col gap-1.5 text-sm font-medium text-foreground">
-        Instructions
+      <FieldLabel label="Instructions">
         <Textarea rows={8} value={typed.job} onChange={(event) => set({ job: event.target.value })} />
-      </label>
+      </FieldLabel>
       {(projects.length > 0 || typed.projects.length > 0) && (
         <div className="flex flex-col gap-1.5">
           <span className="text-sm font-medium text-foreground">Projects</span>
