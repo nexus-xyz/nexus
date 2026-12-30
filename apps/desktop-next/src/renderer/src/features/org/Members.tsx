@@ -66,7 +66,7 @@ export function Members() {
                         <PersonAvatar person={m.userId} name={m.name || m.email} size={24} />
                         <div className="min-w-0">
                           <div className="truncate" title={m.name || m.email}>{m.name || m.email || 'Someone'}</div>
-                          <div className="truncate text-xs text-muted-foreground">
+                          <div className="text-xs text-muted-foreground">
                             {/* A narrow table has no Role column, so that what a person does fits on one line. */}
                             <span className="hidden capitalize @max-xl:inline">{m.role} · </span>
                             {[m.name ? m.email : '', m.userId === access.userId ? 'you' : ''].filter(Boolean).join(' · ')}
@@ -104,7 +104,7 @@ export function Members() {
 function Activity({ live, watch }: { live?: Live; watch?: string }) {
   if (!live) return null
   return (
-    <span className={`inline-flex flex-wrap items-center gap-1.5 ${live.status === 'active' ? 'text-foreground' : 'text-faint'}`}>
+    <span className={`inline-flex items-center gap-1.5 @max-xl:flex-wrap ${live.status === 'active' ? 'text-foreground' : 'text-faint'}`}>
       <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
         {live.running && <span aria-hidden className="size-1.5 rounded-full bg-success" />}
         {live.text}
