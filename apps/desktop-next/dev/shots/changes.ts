@@ -23,7 +23,32 @@ const unpushed = async (page: Page) => {
   await page.getByRole('button', { name: 'Open PR', exact: true }).first().waitFor()
 }
 
+/** Closing the card and opening it again must not offer a second push. */
+async function pushing(page: Page) {
+  let pushes = 0
+  await page.routeWebSocket(/\/engine$/, (socket) => {
+    const server = socket.connectToServer()
+    socket.onMessage((message) => {
+      if (JSON.parse(String(message)).call === 'runSessionGit') pushes++
+      else server.send(message)
+    })
+  })
+  await page.reload()
+  const chip = page.getByRole('button', { name: 'Pull request #12, open' })
+  const push = page.getByRole('dialog').getByRole('button', { name: 'Push changes' })
+  await chip.click()
+  await page.getByRole('dialog').getByText('1 failed · 1 running · 1 passed').waitFor()
+  await push.click()
+  await push.and(page.locator(':disabled')).waitFor()
+  await page.keyboard.press('Escape')
+  await chip.click()
+  await push.waitFor()
+  if (await push.isEnabled() || pushes !== 1) throw new Error('The card lost track of the pending push')
+}
+
 export default {
+  pushing: { ...at, run: pushing },
+  'pushing-phone': { ...at, size: [390, 844], run: pushing },
   unified: { ...at, run: open },
   split: {
     ...at,
