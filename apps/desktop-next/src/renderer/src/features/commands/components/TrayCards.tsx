@@ -4,11 +4,11 @@ import { showHidden } from '@shared/links'
 import type { Terminal } from '@shared/nexus-kit/protocol/types'
 import { notify } from '@/models/notices'
 import { openTool } from '@/models/pane'
-import { declineCommand, lineOfCommand, runCommand, statusOf, useEdits } from '@/models/workbench/commands'
+import { declineCommand, lineOfCommand, runCommand, statusOf, useEdits, useSending } from '@/models/workbench/commands'
 import { cn } from '@/lib/cn'
 import { Badge, Button, Chevron, Icon, IconButton, RunDown } from '@/ui'
 import { useAim } from '@/ui/aim'
-import { RequestActions, RequestText } from './Request'
+import { Decline, RequestActions, RequestText } from './Request'
 
 /** How long a finished command stays. */
 const SHOW = 5000
@@ -70,6 +70,8 @@ function Waiting({ session, waiting }: { session: string; waiting: readonly Term
   const [busy, setBusy] = useState(false)
   const [folded, setFolded] = useState(false)
   const edits = useEdits()
+  const sending = useSending()
+  const pending = waiting.some((one) => sending[one.id])
   // "Run all" only when everything it would run is on screen.
   const seen = waiting.every((one) => {
     const edit = edits[one.id]
@@ -78,7 +80,7 @@ function Waiting({ session, waiting }: { session: string; waiting: readonly Term
   // A row can move when its neighbours change, even when its own command stays the same.
   const place = JSON.stringify([folded, busy, waiting.map((one) => [one.id, one.command, edits[one.id], opened[one.id]])])
   const grouped = waiting.length > 1
-  const aim = useAim(place, seen && !folded && !busy)
+  const aim = useAim(place, seen && !folded && !busy && !pending)
   const all = async (answer: typeof runCommand) => {
     setBusy(true)
     // The list the person saw: what comes meanwhile is not answered.
@@ -102,11 +104,11 @@ function Waiting({ session, waiting }: { session: string; waiting: readonly Term
           !folded &&
           grouped && (
             <>
-              <Button size="sm" variant="ghost" onClick={() => void all(declineCommand)}>
+              <Button size="sm" variant="ghost" disabled={pending} onClick={() => void all(declineCommand)}>
                 Decline all
               </Button>
               {seen && (
-                <Button size="sm" variant="primary" {...aim(() => void all(runCommand))}>
+                <Button size="sm" variant="primary" disabled={pending} {...aim(() => void all(runCommand))}>
                   Run all
                 </Button>
               )}
@@ -141,9 +143,7 @@ function Waiting({ session, waiting }: { session: string; waiting: readonly Term
                     <RequestActions session={session} command={one} open={false} place={place} grouped={grouped} />
                   ) : (
                     <div className="flex shrink-0 gap-1.5">
-                      <Button size="sm" variant="ghost" onClick={() => void declineCommand(session, one)}>
-                        Decline
-                      </Button>
+                      <Decline session={session} command={one} />
                       <Button size="sm" variant={grouped ? 'secondary' : 'primary'} onClick={() => setOpened({ ...opened, [one.id]: true })}>
                         Review
                       </Button>
