@@ -9,7 +9,7 @@ import type { LibraryRow } from '@shared/rest/library'
 import { Actions, exported, type Open } from './Actions'
 import { usePage, useThreads } from './api'
 import { CommentsButton } from './CommentsButton'
-import { EditButton, mayEdit, PageEdit } from './Editing'
+import { EditButton, inPlace, mayEdit, PageEdit } from './Editing'
 import type { Units } from './exports'
 import { noteCanvas, useOpened } from './opened'
 import { Waiting } from './PageFrame'
@@ -38,7 +38,7 @@ export function Viewer({ row, version: asked, editing, onVersion, onEditing, bac
   // 0: the latest. An address can name a version that is not there.
   const may = !!page && mayEdit(row)
   /** A design and a deck are edited where they are. Any other page is edited as text, in place of the page. */
-  const canvas = useOpened((all) => !!all[page ?? '']?.canvas) && row.format !== 'board'
+  const canvas = useOpened((all) => !!all[page ?? '']?.canvas) && inPlace(row.format)
   const version = !editing && row.own && Number.isInteger(asked) && asked > 0 && asked < row.version ? asked : 0
   const shown: Open = { version: version || row.version, units, close: back, onVersion }
   if (editing && may && !canvas)

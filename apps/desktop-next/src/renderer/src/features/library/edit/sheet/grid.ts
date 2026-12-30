@@ -45,6 +45,15 @@ export class Grid {
   readonly #heard = new Set<() => void>()
   #computed?: { sheet: Sheet; values: ComputedSheet }
 
+  #focus = () => {}
+  /** Gives the keys to the grid. */
+  focus = () => this.#focus()
+  /** Surface.tsx says how. */
+  onFocus(focus: () => void) {
+    this.#focus = focus
+    return () => void (this.#focus = () => {})
+  }
+
   subscribe = (heard: () => void) => (this.#heard.add(heard), () => void this.#heard.delete(heard))
   #set(next: Partial<State>) {
     this.state = { ...this.state, ...next }

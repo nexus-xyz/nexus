@@ -112,9 +112,10 @@ export function MenuSub({ label, icon, children }: { label: string; icon?: IconT
 }
 
 /** A choice that shows a check when on. Use a group of them for one-of-many (theme, model). */
-export function MenuCheckItem({ children, checked, mark, detail, hint, disabled, onSelect }: { children: ReactNode; checked: boolean; mark?: ReactNode; detail?: ReactNode; hint?: string; disabled?: boolean; onSelect(): void }) {
+export function MenuCheckItem({ children, checked, mark, detail, hint, disabled, movesFocus, onSelect }: { children: ReactNode; checked: boolean; mark?: ReactNode; detail?: ReactNode; hint?: string; disabled?: boolean } & Pick<MenuItemProps, 'movesFocus'> & { onSelect(): void }) {
+  const select = useSelect(onSelect, movesFocus)
   return (
-    <M.CheckboxItem checked={checked} disabled={disabled} onSelect={onSelect} className={cn(menuItem, !!detail && 'py-1.5')}>
+    <M.CheckboxItem checked={checked} disabled={disabled} onSelect={select} className={cn(menuItem, !!detail && 'py-1.5')}>
       <Label mark={mark} detail={detail}>
         {children}
       </Label>

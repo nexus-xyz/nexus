@@ -1,5 +1,5 @@
 import { ChevronDown } from 'lucide-react'
-import { type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { cn } from '@/lib/cn'
 import { Icon, Menu, MenuCheckItem, MenuContent, MenuTrigger } from '@/ui'
 import { alignsRight, columnName, formatCellValue, inkOn, inputOf, isError, SHEET_LIMITS, type SheetTab } from '@shared/nexus-kit/sheet'
@@ -54,8 +54,6 @@ function columnAt({ lefts, columns }: Places, x: number): number {
   return low
 }
 
-const tint = 'inset 0 0 0 100vmax color-mix(in srgb, var(--color-info) 10%, transparent)'
-
 /** One cell. `wide`: how far its words may run on, when the cells after it are empty. */
 function Cell({ grid, at, left, top, width, wide, peers, below, children }: { grid: Grid; at: Point; left: number; top: number; width: number; wide?: number; peers: readonly Peer[]; below: boolean; children?: ReactNode }) {
   const { tab, area, state } = grid
@@ -64,19 +62,9 @@ function Cell({ grid, at, left, top, width, wide, peers, below, children }: { gr
   const { format = {} } = cell ?? {}
   const active = at.row === state.at.row && at.column === state.at.column
   const selected = within(area, at)
-  const edges: string[] = []
-  if (active) edges.push('inset 0 0 0 2px var(--color-info)')
-  let named: Peer | undefined
-  for (const peer of peers) {
-    if (!within(peer.area, at)) continue
-    if (at.row === peer.area.top) edges.push(`inset 0 2px ${peer.color}`)
-    if (at.row === peer.area.bottom) edges.push(`inset 0 -2px ${peer.color}`)
-    if (at.column === peer.area.left) edges.push(`inset 2px 0 ${peer.color}`)
-    if (at.column === peer.area.right) edges.push(`inset -2px 0 ${peer.color}`)
-    if (at.row === peer.area.top && at.column === peer.area.left) named = peer
-  }
-  if (selected && !active) edges.push(tint)
-  const style: CSSProperties = { left, top, width, height: ROW, ...(format.background && { backgroundColor: format.background }), ...(edges.length && { boxShadow: edges.join(', ') }) }
+  const others = peers.filter((peer) => within(peer.area, at))
+  const named = others.find(({ area: { top: first, left: start } }) => at.row === first && at.column === start)
+  const style: CSSProperties = { left, top, width, height: ROW, ...(format.background && { backgroundColor: format.background }) }
   const color = format.color ?? (format.background && inkOn(format.background))
   const words = formatCellValue(value, format)
   return (
@@ -91,6 +79,10 @@ function Cell({ grid, at, left, top, width, wide, peers, below, children }: { gr
       className={cn('absolute flex items-center border-r border-b border-border px-1.5 text-sm', wide !== undefined && 'border-r-transparent', named && 'z-1')}
       style={style}
     >
+      {selected && <span className={cn('pointer-events-none absolute inset-0', active ? 'border-2 border-info' : 'bg-info/10')} />}
+      {others.map(({ id, area: { top: first, left: start, bottom, right }, color: hue }) => (
+        <span key={id} className={cn('pointer-events-none absolute inset-0', at.row === first && 'border-t-2', at.row === bottom && 'border-b-2', at.column === start && 'border-l-2', at.column === right && 'border-r-2')} style={{ borderColor: hue }} />
+      ))}
       {words && (
         <span
           className={cn(
@@ -119,7 +111,7 @@ function Cell({ grid, at, left, top, width, wide, peers, below, children }: { gr
 }
 
 /** Where words are typed: in the cell, or over the grid. */
-function useTyping(grid: Grid, boxRef: RefObject<HTMLDivElement | null>, bar: boolean) {
+function typingIn(grid: Grid, bar: boolean) {
   return {
     onChange: (event: { target: HTMLTextAreaElement }) => grid.type(event.target.value, bar),
     onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -133,13 +125,13 @@ function useTyping(grid: Grid, boxRef: RefObject<HTMLDivElement | null>, bar: bo
       }
       if (!grid.typingKey({ key: event.key, shift: event.shiftKey })) return
       event.preventDefault()
-      boxRef.current?.focus({ preventScroll: true })
+      grid.focus()
     },
     onBlur: () => grid.leave(),
   }
 }
 
-function Typing({ grid, boxRef, width }: { grid: Grid; boxRef: RefObject<HTMLDivElement | null>; width: number }) {
+function Typing({ grid, width }: { grid: Grid; width: number }) {
   const fieldRef = useRef<HTMLTextAreaElement>(null)
   // Before the browser puts a letter in that takes several keys, such as an accent.
   useLayoutEffect(() => {
@@ -154,7 +146,7 @@ function Typing({ grid, boxRef, width }: { grid: Grid; boxRef: RefObject<HTMLDiv
       value={grid.state.typing?.text ?? ''}
       rows={1}
       spellCheck={false}
-      {...useTyping(grid, boxRef, false)}
+      {...typingIn(grid, false)}
       className="selectable absolute top-0 left-0 z-30 field-sizing-content max-h-48 resize-none bg-background px-1.5 py-1 text-sm leading-5 text-foreground shadow-pop ring-2 ring-info outline-none"
       style={{ minWidth: width, minHeight: ROW, maxWidth: Math.max(width, 420) }}
     />
@@ -162,9 +154,9 @@ function Typing({ grid, boxRef, width }: { grid: Grid; boxRef: RefObject<HTMLDiv
 }
 
 /** What is selected, and what its cell holds: the formula, and not what it comes to. */
-function Contents({ grid, boxRef }: { grid: Grid; boxRef: RefObject<HTMLDivElement | null> }) {
+function Contents({ grid }: { grid: Grid }) {
   const { typing, at } = grid.state
-  const typed = useTyping(grid, boxRef, true)
+  const typed = typingIn(grid, true)
   return (
     <div className="flex min-h-8 shrink-0 items-start border-b border-border text-sm">
       <span aria-label="Selected cells" className="w-24 shrink-0 truncate border-r border-border px-3 py-1.5 leading-5 text-muted-foreground tabular-nums">
@@ -192,7 +184,7 @@ function Edge({ column, width, onDrag, onDone }: { column: number; width: number
     from.now = Math.min(SHEET_LIMITS.maxWidth, Math.max(SHEET_LIMITS.minWidth, width + event.clientX - from.x))
     onDrag(from.now)
   }
-  const end = (keep: boolean) => () => {
+  const end = (keep: boolean) => {
     const from = fromRef.current
     fromRef.current = undefined
     if (from) onDone(keep && from.now !== width ? from.now : undefined)
@@ -209,8 +201,8 @@ function Edge({ column, width, onDrag, onDone }: { column: number; width: number
         fromRef.current = { x: event.clientX, now: width }
       }}
       onPointerMove={move}
-      onPointerUp={end(true)}
-      onPointerCancel={end(false)}
+      onPointerUp={() => end(true)}
+      onPointerCancel={() => end(false)}
     />
   )
 }
@@ -231,7 +223,7 @@ export function Surface({ grid, onSave }: { grid: Grid; onSave(): void }) {
 
   useEffect(() => {
     const box = boxRef.current!
-    grid.focus = () => box.focus({ preventScroll: true })
+    const leave = grid.onFocus(() => box.focus({ preventScroll: true }))
     const sizes = new ResizeObserver(() => setView((was) => ({ ...was, w: box.clientWidth, h: box.clientHeight })))
     sizes.observe(box)
     const clip = (event: ClipboardEvent) => {
@@ -248,7 +240,7 @@ export function Surface({ grid, onSave }: { grid: Grid; onSave(): void }) {
     return () => {
       sizes.disconnect()
       all.forEach((name) => document.removeEventListener(name, clip))
-      grid.focus = () => {}
+      leave()
     }
   }, [grid])
 
@@ -292,11 +284,13 @@ export function Surface({ grid, onSave }: { grid: Grid; onSave(): void }) {
     if (event.button !== 0 || event.pointerType === 'touch' || event.target instanceof HTMLTextAreaElement) return
     const found = under(event)
     if (!found.inside) return
+    // The button of a list selects its cell by itself, as it opens.
+    if ((event.target as Element).closest('[data-list]')) return
     event.preventDefault()
     grid.leave()
     choose(found, event.shiftKey)
     grid.focus()
-    if (found.on === 'all' || (event.target as Element).closest('[data-list]')) return
+    if (found.on === 'all') return
     pullRef.current = found.on
     event.currentTarget.setPointerCapture(event.pointerId)
   }
@@ -307,7 +301,7 @@ export function Surface({ grid, onSave }: { grid: Grid; onSave(): void }) {
     if (pull === 'cells' ? place.row !== to.row || place.column !== to.column : place[pull] !== to[pull]) choose({ inside: true, on: pull, place }, true)
   }
   const click = (event: { target: EventTarget; nativeEvent: Event; clientX: number; clientY: number }) => {
-    if ((event.nativeEvent as globalThis.PointerEvent).pointerType !== 'touch' || event.target instanceof HTMLTextAreaElement) return
+    if ((event.nativeEvent as globalThis.PointerEvent).pointerType !== 'touch' || event.target instanceof HTMLTextAreaElement || (event.target as Element).closest('[data-list]')) return
     const found = under(event)
     const name = addressOf(found.place)
     const again = tapRef.current.name === name && Date.now() - tapRef.current.at < AGAIN
@@ -362,7 +356,7 @@ export function Surface({ grid, onSave }: { grid: Grid; onSave(): void }) {
               </MenuContent>
             </Menu>
           )}
-          {active && typing && !typing.bar && <Typing grid={grid} boxRef={boxRef} width={width} />}
+          {active && typing && !typing.bar && <Typing grid={grid} width={width} />}
         </Cell>,
       )
     }
@@ -404,7 +398,7 @@ export function Surface({ grid, onSave }: { grid: Grid; onSave(): void }) {
 
   return (
     <div className="flex h-full flex-col">
-      <Contents grid={grid} boxRef={boxRef} />
+      <Contents grid={grid} />
       <div
         ref={boxRef}
         role="grid"

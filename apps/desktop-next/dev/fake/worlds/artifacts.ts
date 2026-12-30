@@ -14,6 +14,7 @@ export default {
     sessions: [
       session('cs_pages', 'Show the November spend', { project: 'pr_web', minutes: 3 }, [
         ...turn('Draw how a new person starts, as a board.', page('mcp__nexus__createPage', 'pag_board', 'Onboarding flow', 1), text('The board has one screen, with the three steps.')),
+        ...turn('Put the costs of each team in a sheet.', page('mcp__nexus__createPage', 'pag_sheet', 'Team costs', 1), text('The sheet has one row for each team, and the total.')),
         ...turn('Make a dashboard of the November spend.', page('mcp__nexus__createPage', 'pag_art_3', 'Spend dashboard', 1), text('The dashboard shows the spend by week.')),
         ...turn('Mark the highest week.', page('mcp__nexus__writePageVersion', 'pag_art_3', 'Spend dashboard', 4), text('The highest week is blue now.')),
       ]),
