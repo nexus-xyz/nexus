@@ -381,7 +381,7 @@ export function Composer({ draft, session, placeholder, brief, busy, blocked, wh
             onBlur={() => setWord(undefined)}
             onKeyDown={press}
             onPaste={paste}
-            className={cn('selectable row-start-1 field-sizing-content max-h-[clamp(38px,25vh,240px)] w-full resize-none bg-transparent py-2 text-box text-foreground outline-none placeholder:text-faint focus-visible:shadow-none focus-visible:outline-none', PHONE_FIELD, stacked ? 'col-span-full px-2.5' : 'col-start-2 mb-1 px-1.5', tall && 'min-h-[calc(2lh+16px)]', invite === 'Speak now' && 'placeholder:text-foreground')}
+            className={cn('selectable row-start-1 field-sizing-content max-h-[clamp(38px,25vh,240px)] phone:max-h-[calc(var(--seen-height,100dvh)*0.3)] w-full resize-none bg-transparent py-2 text-box text-foreground outline-none placeholder:text-faint focus-visible:shadow-none focus-visible:outline-none', PHONE_FIELD, stacked ? 'col-span-full px-2.5' : 'col-start-2 mb-1 px-1.5', tall && 'min-h-[calc(2lh+16px)]', invite === 'Speak now' && 'placeholder:text-foreground')}
           />
           <div className={cn('col-start-1 flex pb-2 pl-0.5 phone:-ml-1.5 phone:pb-1.5', stacked ? 'row-start-2' : 'row-start-1')}>
             {!nexus && (

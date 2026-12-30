@@ -150,7 +150,7 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
               change(event.target.value)
             }}
             onKeyDown={press}
-            className={cn('selectable mb-1 field-sizing-content max-h-[clamp(38px,25vh,240px)] min-w-0 flex-1 resize-none bg-transparent px-2.5 py-2 text-base leading-normal text-foreground outline-none placeholder:text-faint focus-visible:shadow-none focus-visible:outline-none', PHONE_FIELD, 'phone:mb-0 phone:basis-full', invite === 'Speak now' && 'placeholder:text-foreground')}
+            className={cn('selectable mb-1 field-sizing-content max-h-[clamp(38px,25vh,240px)] phone:max-h-[calc(var(--seen-height,100dvh)*0.3)] min-w-0 flex-1 resize-none bg-transparent px-2.5 py-2 text-base leading-normal text-foreground outline-none placeholder:text-faint focus-visible:shadow-none focus-visible:outline-none', PHONE_FIELD, 'phone:mb-0 phone:basis-full', invite === 'Speak now' && 'placeholder:text-foreground')}
           />
           <Tools className="mb-1.5 phone:ml-auto">
             <Dictate field={draft} disabled={!!no} />
