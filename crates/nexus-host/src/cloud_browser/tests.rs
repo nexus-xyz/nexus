@@ -678,6 +678,19 @@ while True:
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
 }
 
+/// A browser that closed before the first call, as one that stops at start can, fails that call at once (#4162).
+#[tokio::test]
+async fn a_call_to_a_closed_browser_fails_at_once() {
+    let devtools = super::devtools::Devtools::over_pipes(tokio::io::sink(), tokio::io::empty());
+    while devtools.open() {
+        tokio::task::yield_now().await;
+    }
+    let answer = devtools
+        .call_within(std::time::Duration::from_secs(5), None, "Browser.getVersion", json!({}))
+        .await;
+    assert_eq!(answer, Err(super::devtools::CLOSED.to_string()));
+}
+
 /// The real Chromium of this computer answers over its pipes and opens no DevTools port: Chromium writes
 /// `DevToolsActivePort` to its profile only when it listens on one. CI runners may have no browser, or one without a
 /// usable sandbox, so run it by hand: `cargo nextest run -p nexus-host --run-ignored only real_chromium`.
