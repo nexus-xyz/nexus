@@ -143,3 +143,11 @@ it('keeps the text after a less-than sign', () => {
   expect(cell).toContain('The next paragraph.')
   expect(cell.replaceAll('<wbr/>', '')).toContain('total += i;')
 })
+
+it('leads from a footnote to its note and back, never to the link dialog', () => {
+  const cell = prose('Words.[^a] Again.[^a]\n\n[^a]: The note.')
+  expect(cell).not.toContain('title="#')
+  for (const id of ['user-content-fn-a', 'user-content-fnref-a', 'user-content-fnref-a-2']) expect(cell.split(`id="${id}"`)).toHaveLength(2)
+  expect(cell.match(/title="Go to the footnote"/g)).toHaveLength(2)
+  expect(cell.match(/title="Back to the text"/g)).toHaveLength(2)
+})
