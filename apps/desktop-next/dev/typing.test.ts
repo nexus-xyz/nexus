@@ -143,6 +143,16 @@ describe('the cursor', () => {
     expect(await where()).toBe('TEXTAREA')
   })
 
+  it('does not go back to a button that was left before it went away', async () => {
+    await box().click()
+    await card('<button id="allow">Allow</button>')
+    await page.click('#allow')
+    await page.click('p')
+    await card('')
+    await settled()
+    expect(await where()).toBe('BODY')
+  })
+
   it('stays away after a press beside every field, and a letter brings it back', async () => {
     await box().click()
     await page.click('p')
