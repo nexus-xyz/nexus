@@ -12,6 +12,8 @@ interface Props {
   className?: string
   /** It takes the room that is left in a row, and cuts what is too long, as a line of text does. */
   line?: boolean
+  /** It blurs a little on the way: for a few words that say how something goes on. */
+  soft?: boolean
 }
 
 export class Swap extends Component<Props> {
@@ -49,8 +51,10 @@ export class Swap extends Component<Props> {
     box.querySelectorAll('[data-ghost]').forEach((one) => one.remove())
     const travels = motion('move', box).duration > 0
     now.getAnimations().forEach((one) => one.cancel())
-    now.animate([{ opacity: 0, ...(travels && { translate: '0 4px' }) }, { opacity: 1 }], motion('swap', box))
-    const out = motion('swap-out', box)
+    const soft = travels && this.props.soft
+    const blur = soft && { filter: 'blur(4px)' }
+    now.animate([{ opacity: 0, ...(travels && { translate: '0 4px' }), ...blur }, { opacity: 1, ...(blur && { filter: 'blur(0px)' }) }], motion(soft ? 'blend' : 'swap', box))
+    const out = motion(soft ? 'blend' : 'swap-out', box)
     if (!out.duration) return
     was.dataset.ghost = ''
     was.setAttribute('aria-hidden', 'true')
@@ -60,7 +64,7 @@ export class Swap extends Component<Props> {
     was.style.pointerEvents = 'none'
     box.append(was)
     const gone = () => was.remove()
-    was.animate([{ opacity: 1 }, { opacity: 0, translate: '0 -4px' }], { ...out, fill: 'forwards' }).finished.then(gone, gone)
+    was.animate([{ opacity: 1 }, { opacity: 0, translate: '0 -4px', ...blur }], { ...out, fill: 'forwards' }).finished.then(gone, gone)
   }
   override render() {
     const { line, className, children } = this.props

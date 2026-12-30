@@ -49,3 +49,9 @@ it('retries opening the PDF store after a failure', async () => {
   await expect(invoke('app.pdf.reading', { file: '/book.pdf' })).resolves.toBeNull()
   expect(policy).toHaveBeenCalledTimes(2)
 })
+
+it('registers app calls with Electron and leaves film calls unavailable', () => {
+  const channels = [...routes.keys()]
+  expect(channels).toContain('app.info')
+  expect(channels.filter((channel) => channel.startsWith('app.film.'))).toEqual([])
+})

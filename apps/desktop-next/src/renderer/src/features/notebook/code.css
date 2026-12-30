@@ -1,0 +1,51 @@
+/* CodeLines and Markdown fences both set these properties inline. Override only the side that
+   falls below 4.5:1 on the code well. Shiki writes hex in upper case in Chromium. */
+[data-notebook-code] span[style*="--sdm-c: #d73a49" i] { --sdm-c: #cf222e !important; }
+[data-notebook-code] span[style*="--sdm-c: #e36209" i] { --sdm-c: #953800 !important; }
+[data-notebook-code] span[style*="--sdm-c: #22863a" i] { --sdm-c: #116329 !important; }
+[data-notebook-code] span[style*="--sdm-c: #6a737d" i] { --sdm-c: #59636e !important; }
+[data-notebook-code] span[style*="--shiki-dark: #6a737d" i] { --shiki-dark: #8b949e !important; }
+
+/* Shiki pairs carriage returns and ignored files with backgrounds the app does not draw. */
+[data-notebook-code] span[style*="--sdm-c: #fafbfc" i] { --sdm-c: var(--color-foreground) !important; }
+[data-notebook-code] span[style*="--sdm-c: #f6f8fa" i] { --sdm-c: var(--color-foreground) !important; }
+[data-notebook-code] span[style*="--shiki-dark: #24292e" i] { --shiki-dark: var(--color-foreground) !important; }
+[data-notebook-code] span[style*="--shiki-dark: #2f363d" i] { --shiki-dark: var(--color-foreground) !important; }
+
+[data-notebook-code] ::selection {
+  color: var(--color-foreground);
+}
+
+[data-whole-code] {
+  container-type: inline-size;
+}
+
+/* Draw the measured indent without letting the hanging indent shift tab stops. */
+[data-whole-code] .code-lines > span {
+  --indent: min(var(--leading-space, 0ch), max(18cqi, 100cqi - 40ch));
+  --hang: min(calc(var(--indent) + 2ch), 24cqi);
+  position: relative;
+  tab-size: 4;
+  overflow: clip;
+  padding-left: var(--hang);
+  text-indent: calc(var(--indent) - var(--hang));
+}
+
+/* Keep the original spaces and tabs in the selection without adding their width twice. */
+[data-whole-code] .code-lines > span > .whitespace-pre {
+  font-size: 0;
+  line-height: 0;
+  tab-size: 0;
+}
+
+/* A small elbow at each continuation. Its paint adds nothing to copied or spoken code. */
+[data-whole-code] .code-lines > span::before {
+  content: "";
+  position: absolute;
+  inset: 1lh auto 0 calc(var(--hang) - 1.5ch);
+  opacity: 0.55;
+  width: 0.8ch;
+  background:
+    linear-gradient(transparent 28%, var(--color-faint) 28% 58%, transparent 58%) 0 0 / 1px 1lh repeat-y,
+    linear-gradient(var(--color-faint) 1px, transparent 1px) 0 0.58lh / 100% 1lh repeat-y;
+}

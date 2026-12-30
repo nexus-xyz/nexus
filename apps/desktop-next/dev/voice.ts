@@ -10,6 +10,7 @@ import { type Phrase, type Speech, SPEECH_TOKEN, voiceFile } from './fake/speech
 import { launch, needScreen } from './launch'
 import { buildPage } from './page'
 import { hashOf } from './hash'
+import { still } from './still'
 
 // `npx tsx dev/voice.ts [browser|electron] [words of a check's name]`: dictation and voice calls, with a microphone that
 // plays a sound file and a speech service that knows its sounds (dev/fake/speech.ts). In a browser, and in the real
@@ -402,10 +403,10 @@ const checks: Record<string, Check> = {
           return [style.backgroundColor, style.opacity]
         })
         await button.hover()
-        await button.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)))
+        await still(button)
         const hover = await fill()
         await page.mouse.down()
-        await button.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)))
+        await still(button)
         assert.notDeepEqual(await fill(), hover, 'Press should look different from hover')
         await page.mouse.move(0, 0)
         await page.mouse.up()

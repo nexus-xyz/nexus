@@ -54,7 +54,7 @@ export function SetupCard({ bot, proposal }: { bot: Bot; proposal: Proposal }) {
             <span className="flex h-5 shrink-0 items-center">
               <Icon icon={ScrollText} size={14} className="text-icon" />
             </span>
-            <p aria-label="Instructions" className="selectable scroll-y max-h-60 min-w-0 flex-1 break-words whitespace-pre-wrap text-secondary">{showHidden(change.instructions)}</p>
+            <p aria-label="Instructions" className="selectable min-w-0 flex-1 break-words whitespace-pre-wrap text-secondary">{showHidden(change.instructions)}</p>
           </div>
         )}
         <div className="flex min-h-7 items-center justify-end gap-2.5">

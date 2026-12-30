@@ -36,9 +36,18 @@ export function preview(text: string, steps: number, tail = false) {
   return { shown, more: remaining > STEP ? 'Show more' : remaining ? 'Show all' : undefined }
 }
 
-function lines(shown: string, errorName?: string) {
-  const runs = errorName === undefined ? terminal(shown) : traceback(shown, errorName)
-  return runs.map(({ text, className }, i) => className ? <span key={i} className={className}>{text}</span> : text)
+function lines(shown: string, muted?: boolean, errorName?: string) {
+  const { runs, message } = errorName === undefined ? { runs: terminal(shown), message: '' } : traceback(shown, errorName)
+  return (
+    <div className={'selectable font-mono text-sm leading-5 ' + (muted ? 'text-muted-foreground' : 'text-foreground')}>
+      {runs.length > 0 && (
+        <pre className="scroll-edges-x overflow-x-auto whitespace-pre">
+          {runs.map(({ text, className }, i) => className ? <span key={i} className={className}>{text}</span> : text)}
+        </pre>
+      )}
+      {message && <pre className="whitespace-pre-wrap wrap-anywhere"><span className="text-destructive font-bold">{message}</span></pre>}
+    </div>
+  )
 }
 
 export function Text({ text, errorName, muted, markdown }: { text: string; errorName?: string; muted?: boolean; markdown?: boolean }) {
@@ -47,11 +56,7 @@ export function Text({ text, errorName, muted, markdown }: { text: string; error
   const { shown, more } = preview(text, steps, errorName !== undefined)
   return (
     <>
-      {markdown ? <Markdown text={shown} /> : (
-        <pre className={'selectable scroll-edges-x overflow-x-auto font-mono text-sm leading-5 whitespace-pre ' + (muted ? 'text-muted-foreground' : 'text-foreground')}>
-          {lines(shown, errorName)}
-        </pre>
-      )}
+      {markdown ? <Markdown text={shown} /> : lines(shown, muted, errorName)}
       {more && <Button size="sm" variant="ghost" onClick={() => setExpanded({ text, steps: steps + 1 })}>{more}</Button>}
       {steps > 0 && <Button size="sm" variant="ghost" onClick={() => setExpanded(undefined)}>Show less</Button>}
     </>

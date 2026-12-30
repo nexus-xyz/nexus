@@ -279,3 +279,32 @@ it('preserves an unread damaged file before accepting a direct save', async () =
   expect(await readFile(join(folder, aside!), 'utf8')).toBe('{')
   expect((await open().notes(book)).notes).toEqual(kinds)
 })
+
+it.each(['cut', 'partial', 'healthy'])('reports a kept original once across two windows (%s)', async damage => {
+  const { own, open } = await start()
+  const files = open()
+  await files.keepNotes(book, kinds)
+  const whole = await readFile(fileOf(own), 'utf8')
+  const text = damage === 'cut' ? whole.slice(0, whole.length / 2)
+    : damage === 'partial' ? JSON.stringify({ notes: [kinds[0], null] }) : whole
+  await writeFile(fileOf(own), text)
+  const results = await Promise.all([files.notes(book), files.notes(book)])
+  const kept = damage === 'healthy' ? kinds : damage === 'partial' ? [kinds[0]] : []
+  expect(results[0]).toEqual({ notes: kept, carried: false, ...(damage !== 'healthy' && { damaged: true }) })
+  expect(results[1]).toEqual({ notes: kept, carried: false })
+  expect(await open().notes(book)).toEqual(results[1])
+  const folder = join(own, 'pdf-notes')
+  const backups = (await readdir(folder)).filter(name => name.startsWith(key + '.aside-'))
+  expect(backups).toHaveLength(damage === 'healthy' ? 0 : 1)
+  if (backups[0]) expect(await readFile(join(folder, backups[0]), 'utf8')).toBe(text)
+})
+
+it('reports damage found by an early save on the next read only', async () => {
+  const { own, open } = await start()
+  const files = open()
+  await mkdir(join(own, 'pdf-notes'), { recursive: true })
+  await writeFile(fileOf(own), '{')
+  expect(await files.keepNotes(book, kinds)).toBe(true)
+  expect(await files.notes(book)).toEqual({ notes: kinds, carried: false, damaged: true })
+  expect(await files.notes(book)).toEqual({ notes: kinds, carried: false })
+})

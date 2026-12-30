@@ -40,7 +40,7 @@ export function Review({ card, cards }: { card: Card; cards: readonly Card[] }) 
         <div className="no-drag ml-auto flex items-center gap-2 max-sm:gap-1">
           {sides.length > 1 && <Segmented<Side> size="sm" label="What to look at" value={side!} onValueChange={setPicked} options={sides.map((value) => ({ value, label: SIDES[value] }))} />}
           <Button size="sm" variant="ghost" aria-label="Open session" onClick={() => open(card)}>
-            Open<span className="max-sm:hidden"> session</span>
+            <span>Open<span className="max-sm:hidden"> session</span></span>
           </Button>
           {cards.length > 1 && (
             <span className="flex items-center text-sm text-faint tabular-nums">

@@ -1,3 +1,5 @@
+import { notShown } from './notShown'
+
 // Keep parsing on the reader's thread small. Padding an entire column to match one huge cell
 // would multiply the size of the input by the number of rows.
 const LIMIT = 128 * 1024
@@ -5,15 +7,18 @@ const ROWS = 2_000
 const skip = new Set(['script', 'style', 'template', 'noscript', 'head', 'title', 'iframe', 'object', 'video', 'audio'])
 const blocks = new Set(['p', 'br', 'li', 'div', 'table', 'tr', 'pre', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'])
 
-// Only text leaves the detached document. An empty wrapper is silent. Media without words
-// returns undefined so the caller can explain that the content is unavailable.
+// Only text leaves the detached document. Keep the notice separate from searchable text.
 export function words(html: string): string | undefined {
+  return readHtml(html).text
+}
+
+export function readHtml(html: string) {
   const body = new DOMParser().parseFromString(html.slice(0, LIMIT), 'text/html').body
   const lines: string[] = []
   const table: string[][] = []
   let row: string[] | undefined
   let count = 0
-  let media = false
+  let notice: string | undefined
   let text = ''
 
   function flush() {
@@ -44,7 +49,11 @@ export function words(html: string): string | undefined {
       if (html.length > LIMIT) break
       descend = false
     } else if (!leaving && (skip.has(tag) || tag === 'img')) {
-      if (['img', 'iframe', 'object', 'video', 'audio'].includes(tag)) media = true
+      if (!notice && element && ['img', 'iframe', 'object', 'video', 'audio'].includes(tag)) {
+        const kind = tag === 'img' ? 'image' : tag === 'video' || tag === 'audio' ? tag : 'embedded page'
+        const src = element.getAttribute(tag === 'object' ? 'data' : 'src') || element.getElementsByTagName('source')[0]?.getAttribute('src')
+        notice = notShown(kind, src ?? '')
+      }
       descend = false
     } else if (node.nodeType === 3) text += node.nodeValue
     else if (tag === 'tr') {
@@ -76,5 +85,5 @@ export function words(html: string): string | undefined {
   flush()
   if (html.length > LIMIT) lines.unshift(count > ROWS ? 'Only the first 2,000 table rows and part of this output are shown.' : 'Only the first part of this output is shown.')
   else if (count > ROWS) lines.unshift('Showing the first 2,000 of ' + count.toLocaleString('en-US') + ' table rows in this output.')
-  return lines.join('\n') || (media ? undefined : '')
+  return { text: lines.join('\n') || (notice ? undefined : ''), notice }
 }

@@ -244,7 +244,7 @@ export function ActivePeople() {
   )
 }
 
-const ROUTES: Record<string, string> = { nexus: 'Nexus Gateway', subscription: 'Personal subscription', ori: 'Ori' }
+const ROUTES: Record<string, string> = { nexus: 'Nexus', subscription: 'Personal subscription', ori: 'Ori' }
 const known = (n: number | null, say: (n: number) => string) => (n === null ? '–' : say(n))
 
 const Agent = ({ of }: { of: string }) => (

@@ -9,7 +9,7 @@ import { connectPlan } from '@/models/plans'
 import { OWN_CLOUD } from '@shared/planLogins'
 import { navigate } from '@/models/navigation'
 import { keyCaps } from '@/models/keys'
-import { useBudget } from '@/models/budget'
+import { type Budget, useBudget } from '@/models/budget'
 import { cn } from '@/lib/cn'
 import { agentName } from '@/lib/format'
 import { useTick } from '@/lib/useTick'
@@ -56,6 +56,11 @@ export function Panel({ at, agent, model, effort, fast, provider, account, sessi
   const views = [...(pins.length ? [PINS] : []), ...accounts.map(({ key }) => key), ...connect.map(({ key }) => key)]
   const view = viewed && views.includes(viewed) ? viewed : views.includes(current) ? current : NEXUS
   const shown = accounts.find(({ key }) => key === view)
+  const payer = accounts.find((one) => one.key === NEXUS && !one.why && !one.ownKey && !one.ends)
+  const budget = useBudget(!!payer)
+  // A disabled query can still have a cached budget. It applies only to the account that spends it.
+  const budgetOf = (one: Account | undefined) => (one && one === payer ? budget : undefined)
+  const isSpent = (one: Account) => !!usedUp(one, now, budgetOf(one))
   const joining = connect.find(({ key }) => key === view)
   const used = `${current}/${agent}/${model}`
 
@@ -149,7 +154,7 @@ export function Panel({ at, agent, model, effort, fast, provider, account, sessi
   return (
     <div className="@container flex h-96 min-h-0 shrink flex-col">
       <div className="grid min-h-0 flex-1 grid-cols-[52px_minmax(0,1fr)]">
-        <Rail id={id} pins={pins.length > 0} accounts={accounts} connect={connect} view={search ? '' : view} current={current} active={zone === 'rail'} spent={(one) => isSpent(one, now)} hintOf={(one) => hintOf(one, now)} onView={(key) => (show(key), setZone('models'))} onConnect={goConnect} />
+        <Rail id={id} pins={pins.length > 0} accounts={accounts} connect={connect} view={search ? '' : view} current={current} active={zone === 'rail'} spent={isSpent} hintOf={(one) => hintOf(one, isSpent(one))} onView={(key) => (show(key), setZone('models'))} onConnect={goConnect} />
         <div className="flex min-h-0 min-w-0 flex-col">
           <SearchRow
             autoFocus
@@ -173,7 +178,7 @@ export function Panel({ at, agent, model, effort, fast, provider, account, sessi
             <NeedsAccount what="models" look="plain" className="m-auto max-w-72" />
           ) : (
             <>
-              {!search && <Head account={shown} spent={isSpent(shown, now)} says={[whole, goes].filter(Boolean).join(' ')} />}
+              {!search && <Head account={shown} budget={budgetOf(shown)} now={now} says={[whole, goes].filter(Boolean).join(' ')} />}
               <div ref={body} className="flex min-h-0 flex-1 flex-col">
                 <PickerList id={id} aria-label="Models" onMouseDown={(e) => e.target !== e.currentTarget && e.preventDefault()} aria-busy={reading && rows.length === 0} resting={zone !== 'models'} className={cn('flex-1', !search && 'pt-0')}>
                   {rows.length === 0 && (reading ? <Reading /> : <div className="m-auto flex max-w-60 flex-col items-center gap-3 px-2 py-3 text-center text-sm text-pretty text-muted-foreground"><p>{search ? 'No model matches.' : (whole ?? (shown?.agent ? `${agentName(shown.agent)} chooses its own model.` : 'There is no provider key for these agents yet. An admin can add one in Settings.'))}</p>{bare && <Button size="sm" onClick={() => pickBare() && onClose()}>Use this account</Button>}</div>)}
@@ -248,24 +253,27 @@ export function Panel({ at, agent, model, effort, fast, provider, account, sessi
   )
 }
 
-const isSpent = (account: Account | undefined, now: number) => !!account && !!leftOf(account.limits, now)?.spent
+function usedUp(account: Account, now: number, budget?: Budget) {
+  if (budget?.spent) return budget.resets ? `Used up until ${budget.resets}` : 'Used up. Ask an admin about your budget.'
+  const plan = leftOf(account.limits, now)
+  return plan?.spent ? plan.text : undefined
+}
+
 /** "ana@acme.com · Claude Max", and "Used up" when a pick there would stop at once. */
-const hintOf = (account: Account, now: number) => [account.name, account.about, account.why ?? (isSpent(account, now) && 'Used up')].filter(Boolean).join(' · ')
+const hintOf = (account: Account, spent: boolean) => [account.name, account.about, account.why ?? (spent && 'Used up')].filter(Boolean).join(' · ')
 
 /** Whose models these are, and what is left to pay with. Without an account: the pins. */
-function Head({ account, spent, says }: { account: Account | undefined; spent: boolean; /** Why nothing can be picked, or what comes of a pick. */ says: string }): ReactNode {
-  const onBudget = account?.key === NEXUS && !account.why && !account.ownKey && !account.ends
-  const budget = useBudget(onBudget)
-  // Another part of the page may have read it already.
-  const about = onBudget && budget ? `${budget.figure} ${budget.rest}` : account?.about
+function Head({ account, budget, now, says }: { account: Account | undefined; budget?: Budget; now: number; /** Why nothing can be picked, or what comes of a pick. */ says: string }): ReactNode {
+  const about = budget ? `${budget.figure} ${budget.rest}` : account?.about
+  const spent = account && usedUp(account, now, budget)
   return (
     <div className="flex shrink-0 flex-col gap-1 px-3.5 pt-2.5 pb-1.5 text-xs text-muted-foreground">
-      <p className="flex h-5 min-w-0 items-center gap-2.5">
+      <p className="flex min-h-5 min-w-0 flex-wrap items-center gap-x-2.5">
         <span className="flex size-4 shrink-0 items-center justify-center text-icon">{account && !account.ownKey ? <AgentMark of={account.agent ?? 'nexus'} /> : <Icon icon={account ? KeyRound : Star} />}</span>
         <CutName className="text-sm font-medium text-foreground">{account?.name ?? 'Pinned'}</CutName>
-        <span className="ml-auto shrink-0">
+        <span className="ml-auto text-right text-pretty">
           {about ?? 'Press a number to pick one'}
-          {spent && <span className="text-destructive"> · Used up</span>}
+          {spent && <span className="text-destructive"> · {spent}</span>}
         </span>
       </p>
       {says && <p className="pl-6.5 text-pretty">{says}</p>}

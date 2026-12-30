@@ -23,7 +23,8 @@ export function mergeNotes(saved: readonly Note[], local: readonly Note[]) {
 }
 
 export async function readNotes(of: FileNotes) {
-  const { notes, carried } = await call('app.pdf.notes', of)
+  const { notes, carried, damaged } = await call('app.pdf.notes', of)
+  if (damaged) notify("Couldn't read all your notes. Nexus kept the damaged file.", { tone: 'error' })
   warned.delete(of.file)
   return { of, notes: notes.flatMap(note => noteOf(note) ?? []), carried }
 }

@@ -212,9 +212,9 @@ export default {
       const group = page.getByRole('group', { name: '2 commands need permission' })
       await group.waitFor()
       await page.waitForTimeout(400)
-      assert.equal(await page.getByText('Deny with a reason').count(), 0, 'a card opened by itself in a low window')
+      assert.equal(await page.getByRole('button', { name: /^Allow( Ctrl.*)?$/ }).count(), 0, 'a card opened by itself in a low window')
       await group.getByRole('button', { name: /npm publish/ }).click()
-      await page.getByText('Deny with a reason').waitFor()
+      await page.getByRole('button', { name: /^Allow( Ctrl.*)?$/ }).waitFor()
     },
   },
   'answer-refused': {

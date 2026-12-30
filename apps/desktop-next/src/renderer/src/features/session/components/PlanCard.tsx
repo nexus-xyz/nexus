@@ -106,7 +106,7 @@ export function PlanCard({ session, prompt, more, agent }: CardProps) {
       <div tabIndex={0} role="region" aria-label="The plan" className="scroll-y min-h-24 rounded-control border border-border bg-well px-3.5 py-3 [@media(max-height:760px)]:min-h-10">
         {plan.trim() ? <Markdown text={showHidden(plan)} /> : <p className="text-sm text-muted-foreground">The agent sent an empty plan.</p>}
       </div>
-      <Reason label="Send changes" always placeholder="Or say what to change in the plan" disabled={sent} armed={armed} onSend={(message) => void answer('deny', { message })} />
+      <Reason label="Send changes" placeholder="Or say what to change in the plan" disabled={sent} armed={armed} onSend={(message) => void answer('deny', { message })} />
     </Card>
   )
 }
