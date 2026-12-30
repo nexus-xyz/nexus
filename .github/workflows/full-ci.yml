@@ -10,7 +10,7 @@
 #
 # On a draft, each call cancels the lint run of the same workflow, and a later push cancels the call. On a ready pull
 # request, a call has a concurrency group of its own, because the run it would cancel reports the required check. A
-# later push does not cancel that call: it runs to its end. Adding the label again does.
+# later push does not cancel that call: it runs to its end.
 name: full-ci
 
 on:
@@ -18,6 +18,12 @@ on:
     types: [labeled]
 
 permissions: {}
+
+# Adding the `full-ci` label again replaces the run it started before. Any other label gets a group of its own, so it
+# cancels nothing.
+concurrency:
+  group: full-ci-${{ github.event.label.name == 'full-ci' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   crates:
