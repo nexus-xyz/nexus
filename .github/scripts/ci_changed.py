@@ -13,8 +13,8 @@ the push changes neither the Rust cache key's inputs nor the workflow file (queu
 `before`. When the push's last commits touch no path, the queue's run on an earlier commit of the push counts. It does
 not with CI_CARGO_CLOSURE, since a closure is read from one tree.
 
-The patterns come from $CI_PATHS, one or more per line, as fnmatch globs: `*` also crosses `/`, so `apps/desktop/**`
-matches every file under apps/desktop. $CI_CARGO_CLOSURE lists Cargo package folders separated by whitespace.
+The patterns come from $CI_PATHS, one or more per line, as fnmatch globs: `*` also crosses `/`, so `apps/cli/**`
+matches every file under apps/cli. $CI_CARGO_CLOSURE lists Cargo package folders separated by whitespace.
 Those folders and their local dependency folders (cargo_closure.py) join the patterns.
 The script fetches BASE when the checkout lacks it.
 

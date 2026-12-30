@@ -32,6 +32,30 @@ pub fn utf8_line_editing(master: &dyn MasterPty) -> std::io::Result<()> {
     Ok(())
 }
 
+/// cmd running `command` as typed at its prompt, on Windows, and the variable `(name, value)` that carries the command.
+/// Add the variable to the program's environment.
+///
+/// portable-pty quotes each argument for the C runtime, and cmd does not read that quoting: it keeps each `\"` (#3856).
+/// So the command line names only the variable. cmd expands it, then starts a second cmd with `/D /S /C "<command>"`
+/// written as is, as `std::os::windows::process::CommandExt::raw_arg` would. Carets keep the first cmd from acting on
+/// the command's quotes, `&`, `|` and parentheses. The second cmd expands the command's `%VAR%`s once, as a prompt does.
+#[cfg(windows)]
+pub(crate) fn cmd(command: &str) -> (portable_pty::CommandBuilder, (String, String)) {
+    const VAR: &str = "NEXUS_TERMINAL_COMMAND";
+    let comspec = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into());
+    let mut line = format!("\"{comspec}\" /D /S /C ");
+    for c in format!("\"{command}\"").chars() {
+        if matches!(c, '^' | '&' | '|' | '<' | '>' | '(' | ')' | '"') {
+            line.push('^');
+        }
+        line.push(c);
+    }
+    let mut builder = portable_pty::CommandBuilder::new(&comspec);
+    // `/V:OFF`: delayed expansion would read the command's `!`s, which the carets do not escape.
+    builder.args(["/D", "/V:OFF", "/S", "/C", &format!("%{VAR}%")]);
+    (builder, (VAR.into(), line))
+}
+
 #[cfg(all(test, any(target_os = "linux", target_vendor = "apple")))]
 mod tests {
     use super::*;

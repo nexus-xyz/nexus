@@ -276,14 +276,11 @@ pub(super) fn start(
         #[cfg(windows)]
         let _ = shell;
         #[cfg(windows)]
-        let command = {
-            if state.info.interactive {
-                CommandBuilder::new_default_prog()
-            } else {
-                let mut command = CommandBuilder::new(std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into()));
-                command.args(["/D", "/S", "/C", state.info.command.as_str()]);
-                command
-            }
+        let (command, typed) = if state.info.interactive {
+            (CommandBuilder::new_default_prog(), None)
+        } else {
+            let (command, typed) = crate::pty::cmd(&state.info.command);
+            (command, Some(typed))
         };
         let sandbox_agent = sandbox_agent.filter(|_| state.info.agent_written || state.info.agent_opened);
         let cwd = &state.info.cwd;
@@ -294,6 +291,8 @@ pub(super) fn start(
             &entry.thread,
             send_token,
         );
+        #[cfg(windows)]
+        let env = env.into_iter().chain(typed).collect();
         let (command, sandboxed) = match sandbox_agent {
             Some(agent) => protect(command, cwd, env, agent, &entry.thread)?,
             None => (with_env(command, std::path::Path::new(cwd), env), false),

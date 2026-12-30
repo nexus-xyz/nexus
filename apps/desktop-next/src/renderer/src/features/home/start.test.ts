@@ -57,7 +57,7 @@ it('sends what was sent before the lists were in, when it is clear where', () =>
   // It goes where they saw it go, and never to another one, however likely.
   expect([goes('b', 'b'), goes('b', 'a', { last: 'a' }), goes('b', undefined)]).toEqual([true, false, false])
   // None was shown. The one they mean without saying it: of the address, the last one, where they worked, the only one.
-  expect([goes(undefined, 'a', { asked: 'a', last: 'b' }), goes(undefined, 'b', { last: 'b', recent: 'a' }), goes(undefined, 'b', { recent: 'b' }), goes(undefined, 'a', {}, [{ id: 'a' }]), goes(undefined, undefined, {}, [])]).toEqual([true, true, true, true, true])
+  expect([goes(undefined, 'a', { asked: 'a', last: 'b' }), goes(undefined, 'b', { last: 'b', recent: 'a' }), goes(undefined, 'b', { recent: 'b' }), goes(undefined, 'a', {}, [{ id: 'a' }]), goes(undefined, undefined, {}, []), goes(undefined, undefined, { last: 'none' })]).toEqual([true, true, true, true, true, true])
   // Another one stands in for one that is gone, or the first of many: that is for them to say.
   expect([goes(undefined, 'b', { asked: 'gone', last: 'b' }), goes(undefined, 'a', { last: 'gone', recent: 'a' }), goes(undefined, 'a')]).toEqual([false, false, false])
 })

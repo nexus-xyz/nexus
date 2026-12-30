@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use super::pager_tests::{THREAD, workbench};
+use super::run_fixture::{THREAD, workbench};
 use crate::Workbench;
 use crate::lease::{Claim, Reserve, Work};
 

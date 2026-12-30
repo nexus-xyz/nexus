@@ -474,6 +474,18 @@ const tests: Record<string, (stage: Stage) => Promise<void>> = {
     await go(page, '/')
     await holds(page, '')
   },
+  async 'a start before the projects are in waits for those of this computer, also when its engine takes long'({ wire, open }) {
+    // On a device that kept nothing yet. After 4 s New session goes on with the cloud's list alone.
+    await wire.leave('local')
+    const page = await open('/')
+    await say(page, 'Bake the bread')
+    await page.waitForTimeout(6_000)
+    is('starts', wire.sent('createSession').length, 0)
+    await holds(page, 'Bake the bread')
+    wire.back('local')
+    await until(() => wire.sent('createSession').length === 1)
+    is('its project', wire.sent('createSession')[0]!.args!.project, 'pr_app')
+  },
   async 'a start that fails says why on its page, keeps every word, and goes again'({ wire, open }) {
     const page = await open('/')
     // The refusal itself comes late: the page's own reads use up a delay of anything before it.

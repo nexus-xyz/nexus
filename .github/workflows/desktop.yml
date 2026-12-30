@@ -32,9 +32,10 @@ on:
       - packages/kit/scripts/run-ts.mjs
       - packages/kit/src/protocol/**
       - packages/kit/src/idempotency-key.ts
-      - apps/desktop/packaging/**
+      - apps/desktop/packaging/install/**
       - apps/desktop-next/packaging/install/**
       - apps/desktop-next/packaging/notice/**
+      - apps/desktop-next/packaging/mac/*.py
       - apps/desktop-next/packaging/linux/install.sh
       - .github/workflows/desktop.yml
       - .github/scripts/ci_changed.py
@@ -91,7 +92,7 @@ jobs:
           CI_CARGO_CLOSURE: crates/nexus-host
           CI_PATHS: >-
             Cargo.toml apps/*/Cargo.toml crates/*/Cargo.toml Cargo.lock VERSION rust-toolchain.toml .cargo/**
-            .config/nextest.toml build/version.rs crates/clippy.toml crates/nexus-browser/src/page.js
+            .config/nextest.toml build/version.rs crates/clippy.toml
             apps/cli/tests/fixtures/interfaces/antigravity-usage.json
             apps/desktop-next/src/host/carry/copy.ts packages/kit/src/fixtures/served-requests.json
             packages/kit/package.json packages/kit/scripts/agent-control.ts packages/kit/scripts/second-client.ts
@@ -99,11 +100,11 @@ jobs:
             .github/workflows/desktop.yml .github/scripts/ci_changed.py .github/scripts/cargo_closure.py .github/scripts/queue_proof.py
           CI_QUEUE_PROOF: |-
             desktop (ubuntu-latest) :: cargo clippy
-            desktop (macos-latest) lint :: cargo clippy
-            desktop (windows-latest) lint :: cargo clippy
-            desktop (windows-latest) lint :: cargo clippy nexus-workbench tests (Windows)
-            desktop (macos-latest) :: cargo nextest
-            desktop (windows-latest) :: cargo nextest
+            desktop (macos-latest) :: cargo clippy
+            desktop (windows-latest) :: cargo clippy
+            desktop (windows-latest) :: cargo clippy nexus-workbench tests (Windows)
+            desktop (macos-latest) tests :: cargo nextest
+            desktop (windows-latest) tests :: cargo nextest
           CI_QUEUE_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
           CI_DRAFT_TOKEN: ${{ github.event.pull_request.draft && github.token || '' }}
         run: python3 .github/scripts/ci_changed.py "$BASE"
@@ -111,7 +112,7 @@ jobs:
         env:
           CI_PATHS: >-
             apps/desktop-next/packaging/install/** apps/desktop-next/packaging/linux/install.sh
-            apps/desktop/packaging/install/** apps/desktop/packaging/linux/install.sh
+            apps/desktop/packaging/install/**
             .github/workflows/desktop.yml .github/scripts/ci_changed.py .github/scripts/queue_proof.py
           CI_QUEUE_PROOF: |-
             desktop (ubuntu-latest) :: installer tests
@@ -122,8 +123,7 @@ jobs:
       - id: scripts
         env:
           CI_PATHS: >-
-            apps/desktop/packaging/*.py apps/desktop-next/packaging/notice/**
-            apps/desktop/packaging/move-feed-back.sh apps/desktop/packaging/linux/nfpm.yaml
+            apps/desktop-next/packaging/notice/** apps/desktop-next/packaging/mac/*.py
             .github/workflows/desktop.yml .github/scripts/ci_changed.py .github/scripts/queue_proof.py
           CI_QUEUE_PROOF: "changes :: Packaging script tests"
           CI_QUEUE_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
@@ -137,10 +137,9 @@ jobs:
       # This runner already has Python. A Python-only change needs no matrix.
       - name: Packaging script tests
         if: ${{ steps.scripts.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
-        run: >-
-          python3 -m unittest apps/desktop/packaging/test_above_stable.py apps/desktop/packaging/test_feed.py
-          apps/desktop-next/packaging/notice/test_notice.py apps/desktop/packaging/homebrew/test_render.py
-          apps/desktop/packaging/linux/test_packages.py
+        run: |
+          python3 -m unittest apps/desktop-next/packaging/notice/test_notice.py
+          python3 -m unittest discover -s apps/desktop-next/packaging/mac
 
   # The Electron app's checks, only when it changed. A decision that did not come (empty) runs them.
   desktop-next:
@@ -152,7 +151,7 @@ jobs:
       draft: ${{ needs.changes.outputs.draft }}
 
   desktop:
-    name: desktop (${{ matrix.os }})${{ matrix.lane == 'lint' && ' lint' || '' }}
+    name: desktop (${{ matrix.os }})${{ matrix.lane == 'tests' && ' tests' || '' }}
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     strategy:
@@ -211,7 +210,7 @@ jobs:
         run: cargo nextest run --locked -p nexus-host -p nexus-desktop-core --profile desktop
       # The one-line installers, against a local fake feed. Each runner tests the script for its own system.
       - name: installer tests
-        if: matrix.lane != 'lint' && needs.changes.outputs.install != 'false' && needs.changes.outputs.draft != 'true'
+        if: matrix.lane != 'tests' && needs.changes.outputs.install != 'false' && needs.changes.outputs.draft != 'true'
         run: node --test apps/desktop-next/packaging/install/install.test.mjs
 
   # The one desktop check the main ruleset requires. A matrix job that `if:` skips reports one check under its

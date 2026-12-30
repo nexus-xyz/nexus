@@ -3,7 +3,7 @@
 # The downloads bucket gives its identity to this file on main only, so the caller publishes through this workflow.
 # The caller signs the files. This workflow checks every name, hash and signature again, sets the tag, uploads the files,
 # and moves the feed. `next` is the action: `release`, `back`, `switch` or `off`.
-# For today's GPUI app (apps/desktop), it writes only `next` in `latest.json`: the switch, and its end.
+# For existing GPUI installations, it writes only `next` in `latest.json`: the switch, and its end.
 # That app gets no more releases. See apps/desktop-next/docs/RELEASE.md.
 name: release
 

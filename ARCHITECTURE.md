@@ -75,6 +75,7 @@ flowchart LR
 | `plugins` | A plugin template and an example plugin. A plugin is one MCP server with a manifest. |
 | `docs` | The OpenAPI contract, the plugin docs and the guides. |
 | `build` | `build/version.rs`, the version string that build scripts share. |
+| `tools/eas-cli` | The pinned `eas-cli` that the iOS release job installs (`.github/workflows/mobile-release.yml`). |
 | `.github` | CI workflows, the leak gate, scripts and the issue and pull request templates. |
 
 ### Rust crates
