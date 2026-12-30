@@ -167,8 +167,8 @@ function List({ session }: { session: string }) {
         <Dialog
           open
           onOpenChange={() => setAsking(false)}
-          title={`Delete ${declined.length} ${declined.length === 1 ? 'command' : 'commands'} from History?`}
-          description="This clears the list of past commands. The agent's permissions don't change."
+          title={`Delete ${declined.length} declined ${declined.length === 1 ? 'command' : 'commands'}?`}
+          description="Other commands stay in History. The agent's permissions don't change."
           footer={
             <>
               <Button onClick={() => setAsking(false)}>
