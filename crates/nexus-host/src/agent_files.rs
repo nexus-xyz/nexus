@@ -68,7 +68,7 @@
 //!   `config.toml` (`$CODEX_HOME`, else `~/.codex`) gets a `-c mcp_servers.<name>.env_vars=[…]` override with its own
 //!   names first and the two after: the file is never written, and the person's other settings stay as they are. A
 //!   server with a URL gets nothing (its `env_vars` is an error in Codex), and a server in a project's own
-//!   `.codex/config.toml` is not read.
+//!   `.codex/config.toml` is not read. The app relay's built-in `nexus` server names the two in its own `env_vars`.
 //! - Antigravity runs on the person's Google plan only, which a cloud machine refuses ([`AgentFiles::launch_refusal`]),
 //!   so it never runs a native session.
 //! - OpenCode takes its servers through ACP. The app relay puts the fence in the built-in server's launcher

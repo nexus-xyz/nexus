@@ -41,7 +41,7 @@ const change = (value: unknown): PlanChange => {
 }
 
 const money = (value: unknown) => `$${(num(value) ?? 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}`
-/** What a redeemed code gave (GPUI billing/redeem.rs `gift`), in one line. */
+/** What a redeemed code gave, in one line. */
 export function gift(answer: unknown): string {
   const a = obj(answer)
   const p = a.promo ? obj(a.promo) : null
@@ -67,6 +67,8 @@ export default defineRest<'billing'>({
     const a = obj(await rest.get('/v1/billing'))
     const [credits, free, topup, after, due] = [a.credits, a.freeStart, a.autoTopup, a.afterTheFact, a.pastDue].map((v) => (v ? obj(v) : null))
     return {
+      // A server from before billing managers answers owners only, and says nothing.
+      manages: a.canManageBilling === undefined ? 'pricing' in a : bool(a.canManageBilling),
       testMode: a.mode === 'test',
       credits: credits ? { purchasedUsd: num(credits.purchasedUsd) ?? 0, remainingUsd: num(credits.remainingUsd) ?? 0 } : null,
       promotionalUsd: num(a.promotionalCreditUsd) ?? 0,

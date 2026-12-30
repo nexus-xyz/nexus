@@ -5,6 +5,7 @@ import { samePerson, scopedStore } from '@/models/scope'
 import { call } from '@/services/platform'
 import { queryClient } from '@/services/query'
 import { answeredWith, runsChanged, startBots } from '../api'
+import { needsComputer } from '../rules/pays'
 import { live, sessionOf } from '../rules/runs'
 import { endedIn } from '../rules/steps'
 import { canStartFresh, canStop, partOf, placeOf } from '../rules/turns'
@@ -231,7 +232,8 @@ export async function sendTo(bot: string, chat: string, text: string) {
     if (run) changeRuns(bot, (runs) => (runs.some(({ id }) => id === run.id) ? runs : [run, ...runs]))
     chatRead(bot)
     runsChanged(bot)
-    if (queryClient.getQueryData<Bot>(['bot', bot])?.pays === 'plan') startBots(false)
+    const current = queryClient.getQueryData<Bot>(['bot', bot])
+    if (current && needsComputer(current)) startBots(false)
   } catch (error) {
     // Gateway said no: nothing began, and the next try is a new message.
     const status = answeredWith(error) ?? 0

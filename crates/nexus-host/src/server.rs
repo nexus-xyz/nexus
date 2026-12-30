@@ -108,6 +108,8 @@ pub struct Hub {
     moves: broadcast::Sender<Moved>,
     /// How many apps are connected ([`Hub::app_joined`]).
     apps: watch::Sender<usize>,
+    /// How many of the version 1 clients are Nexus Desktop ([`Hub::desktop_joined`]).
+    desktops: watch::Sender<usize>,
     /// The app asked its own service to stop ([`Hub::ask_stop`]).
     stop: Arc<tokio::sync::Notify>,
     /// The commands of the app in this program that carry what the person typed.
@@ -141,7 +143,7 @@ impl Drop for NamedApp {
     }
 }
 
-/// An app's connection, counted until it is dropped ([`Hub::app_joined`]).
+/// An app's connection, counted until it is dropped ([`Hub::app_joined`], [`Hub::desktop_joined`]).
 pub(crate) struct AppHere(watch::Sender<usize>);
 
 impl Drop for AppHere {
@@ -311,7 +313,8 @@ pub struct Heartbeat {
     pub agent_idle_since: Option<i64>,
     /// Unix ms: the person's last call. None if there was none since the host started.
     pub interacted_at: Option<i64>,
-    /// Unix ms: when the machine's next scheduled run is due. None when no schedule is on and timed.
+    /// Unix ms: when the machine's next scheduled run is due, or its next session continues at its limit's reset. None
+    /// when neither waits for a time.
     pub next_run_at: Option<i64>,
     /// Unix ms: until when the person or an agent asked to keep the machine awake. None when nothing holds it. An
     /// agent's request that does not count (its switch is off, or the machine limit) is left out.
@@ -345,6 +348,7 @@ impl Hub {
             agents: crate::v2::agents::Agents::default(),
             moves: broadcast::channel(PUSH_QUEUE).0,
             apps: watch::Sender::new(0),
+            desktops: watch::Sender::new(0),
             stop: Arc::new(tokio::sync::Notify::new()),
             typed: crate::typed_input::TypedInputs::default(),
             session_apps: crate::session_apps::SessionApps::default(),
@@ -402,6 +406,17 @@ impl Hub {
 
     pub(crate) fn app_here(&self) -> bool {
         *self.apps.borrow() > 0
+    }
+
+    /// Nexus Desktop connected, to any host. It answers an agent's note writes. A phone and Gateway's own stream connect
+    /// as clients too, and answer none.
+    pub(crate) fn desktop_joined(&self) -> AppHere {
+        self.desktops.send_modify(|desktops| *desktops += 1);
+        AppHere(self.desktops.clone())
+    }
+
+    pub(crate) fn desktop_here(&self) -> bool {
+        *self.desktops.borrow() > 0
     }
 
     /// The app asked its own service to stop (`host_stop`). Kept until [`Hub::stop_asked`] hears it.
@@ -1436,9 +1451,9 @@ impl Server {
     /// holds it item by item.
     pub fn heartbeat(&self) -> Result<Heartbeat, String> {
         let workbench = self.api.workbench();
-        let next_run_at = workbench.next_schedule_at();
         let awake = workbench.machine_awake();
         let now = now_ms();
+        let next_run_at = workbench.next_wake_at(now);
         // A host that cannot read its sessions cannot tell that nothing runs: it says busy rather than let a command
         // be cut. Without a report Gateway would sleep the machine once the host is silent for long enough.
         let threads = match workbench.threads() {
@@ -1700,6 +1715,8 @@ struct Subscription {
     authority: Option<(String, String)>,
     /// Set for an app on its own service, until it leaves.
     app: Option<AppHere>,
+    /// Set for Nexus Desktop, until it leaves.
+    desktop: Option<AppHere>,
     /// An app that named itself: its id, its place in the count until it leaves, and the pushes for it alone.
     named: Option<(String, NamedApp, AppPushes)>,
 }
@@ -1793,6 +1810,9 @@ where
         active,
         authority,
         app: is_app.then(|| server.hub.app_joined()),
+        // On a cloud machine, only Desktop says this feature. A Desktop from before it counts as away: it takes the
+        // notes that waited when it connects.
+        desktop: active.then(|| server.hub.desktop_joined()),
         named: hello.hello.app.filter(|app| !app.is_empty()).map(|app| {
             let (guard, pushes) = server.hub.named_app(&app);
             (app, guard, pushes)
@@ -1858,6 +1878,14 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for WriteDeadline<S> {
     }
 }
 
+/// One frame may be as large as a message: a client sends each call in one frame. Gateway takes a page of 16 MiB, whose
+/// JSON is larger than the 16 MiB that a frame has otherwise.
+pub(crate) fn socket_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
+    let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
+    let message = config.max_message_size;
+    config.max_frame_size(message)
+}
+
 /// One client, from the upgrade until it leaves (or the host stops, or it stops reading for [`WRITE_STALL`]).
 pub async fn connection<S>(stream: S, server: Arc<Server>, stop: watch::Receiver<bool>)
 where
@@ -1876,7 +1904,7 @@ where
     // (in `--port` mode any local user can connect).
     let Ok(Ok(ws)) = tokio::time::timeout(
         HELLO_TIMEOUT,
-        tokio_tungstenite::accept_hdr_async(stream, refuse_browsers),
+        tokio_tungstenite::accept_hdr_async_with_config(stream, refuse_browsers, Some(socket_config())),
     )
     .await
     else {
@@ -1911,6 +1939,7 @@ pub async fn serve_socket<S>(
         active,
         mut authority,
         app: _app,
+        desktop: _desktop,
         named,
     } = match hello {
         Ok(pushes) => pushes,
@@ -2535,6 +2564,56 @@ pub(crate) mod tests {
         assert!(server.hub.app_here());
         drop(older);
         assert!(!server.hub.app_here());
+    }
+
+    /// A phone and Gateway's own stream answer no note write. While only they are connected, the note waits on the cloud
+    /// machine, as with no client at all. Desktop still gets it.
+    #[tokio::test]
+    async fn a_note_waits_while_only_a_phone_and_gateway_are_connected() {
+        use nexus_workbench::secret_files::ACTIVE_FEATURE;
+        let server = local_service(false);
+        let dir = tempfile::tempdir().expect("a folder");
+        let signed_in: crate::app_relay::Current = Arc::new(|| ("gw|acme".into(), "me".into()));
+        let relay = crate::app_relay::AppRelay::bind(server.hub.clone(), signed_in).expect("relay");
+        relay.keep_memory(Arc::new(crate::memory_queue::MemoryQueue::new(
+            dir.path().join("memory-queue.json"),
+            dir.path().join("memory-copy"),
+            Arc::new(|_: &str| None),
+        )));
+        let token = relay.grant("t1", "gw|acme", "ns_1", "me");
+        let write = |text: &'static str| {
+            let (address, token) = (relay.address(), token.clone());
+            nexus_task::spawn_blocking(move || {
+                nexus_workbench::memory::relay_write(&address, &token, "remember", &json!({ "text": text }))
+            })
+        };
+        let greet = async |peer: Peer, features: Value| {
+            let packet = json!({"hello": {"token": "", "protocol": PROTOCOL, "clientFeatures": features}});
+            let mut input = futures::stream::iter([Ok(Message::text(packet.to_string()))]);
+            hello(&mut input, &server, peer).await.expect("hello")
+        };
+
+        let mut phone = greet(Peer::Relayed, json!([])).await;
+        let _gateway = greet(Peer::Gateway, json!([RAW_FEATURE])).await;
+        let kept = write("Waits").await.expect("answered");
+        assert_ne!(kept["isError"], true, "{kept}");
+        assert!(kept.to_string().contains("Kept on this machine"), "{kept}");
+        assert!(phone.pushes.try_recv().is_err(), "the phone is not asked");
+
+        let mut desktop = greet(Peer::Relayed, json!([ACTIVE_FEATURE])).await;
+        let saved = write("Goes");
+        let push = desktop.pushes.recv().await.expect("the call");
+        let push: Value = serde_json::from_str(&push).expect("json");
+        assert_eq!(push["event"], nexus_workbench::app_socket::CALL_EVENT);
+        let result = json!({"content": [{"type": "text", "text": "saved"}], "isError": false});
+        relay
+            .answered(&json!({"id": push["payload"]["id"], "reply": {"jsonrpc": "2.0", "id": 1, "result": result}}))
+            .expect("answered");
+        assert_eq!(saved.await.expect("answered"), result);
+        // Desktop leaves, and the phone stays.
+        drop(desktop);
+        let kept = write("Waits too").await.expect("answered");
+        assert!(kept.to_string().contains("Kept on this machine"), "{kept}");
     }
 
     #[tokio::test]

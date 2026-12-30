@@ -12,7 +12,7 @@ export type LocalState =
   /** There is no engine here, or only one that is too old. */
   | 'no-engine'
   | 'starting'
-  /** The GPUI app runs these sessions in its own process. */
+  /** The older app runs these sessions in its own process. */
   | 'held-by-gpui'
   | 'ready'
   /** The connection dropped, and the host connects again. */

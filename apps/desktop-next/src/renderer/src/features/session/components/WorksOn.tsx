@@ -19,8 +19,8 @@ const Read = ({ session }: { session: string }) => <Branch session={session} nam
 function Branch({ session, name, own }: { session: string; name: string | null | undefined; own?: boolean }) {
   if (!name) return null
   return (
-    <Tooltip label={own ? 'Works in a separate folder, on this branch' : 'Works in the project’s folder, on this branch'}>
-      <Chip spare icon={own ? FolderGit2 : GitBranch} aria-label={`Branch ${name}`} onClick={() => openTool(session, 'changes')}>
+    <Tooltip label={`${name} · ${own ? 'Works in a separate folder' : 'Works in the project’s folder'}`}>
+      <Chip spare title={undefined} icon={own ? FolderGit2 : GitBranch} aria-label={`Branch ${name}`} onClick={() => openTool(session, 'changes')}>
         {name}
       </Chip>
     </Tooltip>

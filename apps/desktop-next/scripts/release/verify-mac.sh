@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Is everything in a Mac release signed by us, notarized and stapled? Of the final files, as a person gets them.
+# Is the app in a Mac release signed by us, notarized and stapled, in the disk image and in the .zip? Of the final files,
+# as a person gets them. The disk image itself is not signed (packaging/mac/pack.sh).
 #
 #   verify-mac.sh <folder with one .dmg and one .zip> <the signing identity: "Developer ID Application: … (TEAM)">
 set -euo pipefail
@@ -29,7 +30,8 @@ app() {
   # Every program in it, the engine too: the system refuses one that is not hardened.
   while IFS= read -r one; do
     signed "$one" "${one#"$app/"}"
-    codesign --display --verbose=2 "$one" 2>&1 | grep -qE 'flags=0x[0-9a-f]+\([a-z,-]*runtime' || stop "${one#"$app/"} is without the hardened runtime."
+    # Read all of the output. With grep -q, codesign can get SIGPIPE after a match.
+    codesign --display --verbose=2 "$one" 2>&1 | grep -E 'flags=0x[0-9a-f]+\([a-z,-]*runtime' > /dev/null || stop "${one#"$app/"} is without the hardened runtime."
   done < <(find "$app" -type f -perm +111 -exec sh -c 'file -b "$1" | grep -q "Mach-O.*executable" && echo "$1"' _ {} \;)
   # The one that takes the place of today's app reads what that app kept in the keychain. A Mac asks for no password only
   # when the program meets the rule that today's app wrote on each entry: its id, and our team.
@@ -46,12 +48,12 @@ app() {
 
 dmg=("$folder"/*.dmg) zip=("$folder"/*.zip)
 [[ ${#dmg[@]} = 1 && ${#zip[@]} = 1 ]] || stop "One .dmg and one .zip are needed."
-signed "${dmg[0]}" 'The disk image'
-xcrun stapler validate "${dmg[0]}"
-spctl --assess --type open --context context:primary-signature --verbose=2 "${dmg[0]}"
+# Signed, but not known to Apple, is the one state that a Mac could refuse.
+says="$(codesign --display "${dmg[0]}" 2>&1)" && stop 'The disk image is signed. Only the app in it is.'
+grep -q 'not signed at all' <<< "$says" || stop "The disk image could not be read: $says"
 disk="$(hdiutil attach -nobrowse -readonly -mountpoint "$work/dmg" "${dmg[0]}" | awk '/^\/dev\// && !one { one = $1 } END { print one }')"
 [[ -n "$disk" ]] || stop "The disk image names no device."
 app "$work/dmg"/*.app
 ditto -x -k "${zip[0]}" "$work/zip"
 app "$work/zip"/*.app
-echo "✓ The app, its engine, the disk image and the update are signed by $team, notarized and stapled."
+echo "✓ The app and its engine are signed by $team, notarized and stapled, in the disk image and in the update."

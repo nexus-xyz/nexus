@@ -98,7 +98,7 @@ export function NewProject({ close }: OverlayProps<'new-project'>) {
       // Escape in a search with words empties it, and the window stays.
       onEscape={(event) => event.target instanceof HTMLInputElement && event.target.matches('[data-repo-search]') && event.target.value && event.preventDefault()}
       title={made ? `${name.trim()} was created` : 'New project'}
-      description={made ? "The project was created, but something wasn't saved. Try again to finish the rest." : undefined}
+      description={made ? 'Try again to save only the items listed below.' : undefined}
       className={made ? undefined : 'w-[min(640px,calc(100vw-32px))]'}
       footer={
         <>
@@ -116,7 +116,8 @@ export function NewProject({ close }: OverlayProps<'new-project'>) {
     >
       <form onSubmit={(event) => void submit(event)} onKeyDown={keys} className="flex flex-col gap-3 max-sm:flex-1">
         {half?.error && (
-          <p role="alert" className="text-sm text-destructive">
+          <p role="alert" className="text-sm text-destructive [overflow-wrap:anywhere]">
+            {made && <span className="block">Not saved: {half.left.map((step) => (step.kind === 'repo' ? step.repo.name : step.kind === 'person' ? step.person.name : 'Description')).join(', ')}</span>}
             {half.error}
           </p>
         )}

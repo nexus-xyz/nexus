@@ -3,7 +3,7 @@ import { Call, CANT_HEAR, type Command, ECHO_TAIL, RETRY, type Reply, SILENT, ST
 import { APPROVED, ASK_AGAIN, type Card, CONFIRM, LEFT, readBack } from './cards'
 
 // The rules alone, without the session's views.
-vi.mock('@/features/session', () => import('../session/approval'))
+vi.mock('@/features/session', () => import('../session/request'))
 
 // The call on a made-up clock: the commands stand in for the ears, the voice and the timers.
 

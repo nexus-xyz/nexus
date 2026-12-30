@@ -96,6 +96,13 @@ const tiny = typeof matchMedia === 'function' ? matchMedia('(max-width: 679px)')
 const useFold = deviceStore(() => ({ tiny: tiny?.matches ?? false, open: false }))
 tiny?.addEventListener('change', ({ matches }) => useFold.setState({ tiny: matches, open: false }))
 
+/** A phone: a small window that is pressed with a finger. The `phone` variant of ui/tokens.css says the same. */
+const phone = typeof matchMedia === 'function' ? matchMedia('(max-width: 679px) and (pointer: coarse)') : undefined
+const usePhoneNow = deviceStore(() => ({ is: phone?.matches ?? false }))
+phone?.addEventListener('change', ({ matches }) => usePhoneNow.setState({ is: matches }))
+export const usePhone = () => usePhoneNow((s) => s.is)
+export const isPhone = () => usePhoneNow.getState().is
+
 export function useSidebarShown(): boolean {
   const chosen = useSettings((s) => s.sidebar)
   const fold = useFold()

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { GatewayError } from '../gateway'
 import type { Rest } from './api'
-import analytics, { type AgentUsage, type CloudUsage, type PlanUsage } from './analytics'
+import analytics, { type AgentUsage, type CloudUsage, type ExportedFile, type PlanUsage } from './analytics'
 
 const span = { from: '2026-12-01', to: '2026-12-24' }
 const read = <T>(name: string, answer: object | (() => Promise<never>)) => analytics[name]!(span, { get: async () => (typeof answer === 'function' ? answer() : answer) } as unknown as Rest) as Promise<T | null>
@@ -34,5 +34,27 @@ describe('how much was used', () => {
     expect(await plan('included')).toEqual({ used: 4, included: 20, resetsAt: 'x' })
     expect(await plan('unavailable')).toBe('unavailable')
     expect(await plan('no_hours')).toBeNull()
+  })
+})
+
+describe('a file', () => {
+  const file = (text: string, format: 'csv' | 'jsonl', audit: () => Promise<object> = async () => ({})) =>
+    analytics['analytics.export']!({ what: 'spend/calls', format, ...span }, { get: async (path: string) => (path.startsWith('/v1/audit') ? audit() : text) } as unknown as Rest) as Promise<ExportedFile>
+  const cut = { family: 'spend_calls', format: 'csv', complete: false, nextCursor: 'c2', range: span }
+  const long = 'x\n'.repeat(100_001)
+
+  it('says in its last line what asks for the rest', async () => {
+    expect((await file(`{"id":1}\n${JSON.stringify({ manifest: cut })}\n`, 'jsonl')).next).toEqual({ cursor: 'c2', ...span })
+    expect(await file(`{"manifest":{"complete":true,"nextCursor":null}}\n`, 'jsonl')).not.toHaveProperty('next')
+  })
+  it('of CSV is whole below the row limit, and the audit log says it above', async () => {
+    const never = () => Promise.reject(new Error('not asked'))
+    expect(await file('id\n1\n', 'csv', never)).toEqual({ text: 'id\n1\n' })
+    const log = async () => ({ events: [{ metadata: { manifest: { ...cut, family: 'usage' } } }, { metadata: { manifest: cut } }] })
+    expect((await file(long, 'csv', log)).next?.cursor).toBe('c2')
+  })
+  it('is not called whole when nothing says so', async () => {
+    expect((await file(long, 'csv', () => Promise.reject(new Error('no')))).unsure).toBe(true)
+    expect((await file('{"id":1}\n', 'jsonl')).unsure).toBe(true)
   })
 })

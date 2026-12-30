@@ -9,9 +9,17 @@ const PLANS: Record<string, string> = { claude: 'Claude plan', codex: 'ChatGPT p
 /** The launcher of each agent the `nexus` command starts, and its word for "go on with this one". */
 const LAUNCHERS: Record<string, [string, string]> = { claude: ['claude', '--resume'], codex: ['codex', 'resume'], antigravity: ['agy', '--conversation'] }
 const PLAIN = /^[A-Za-z0-9._-]+$/
-const capital = (word: string) => word.charAt(0).toUpperCase() + word.slice(1)
+export const PRODUCTS: Record<string, string> = { core: 'API', agents: 'Coding agents', chat: 'Chat' }
+export const capital = (word: string) => word.charAt(0).toUpperCase() + word.slice(1)
 
 export const runAgent = (agent: string) => (agentName(agent) === 'The agent' ? agent : agentName(agent))
+
+const FUNDED: Record<string, string> = { own_key: 'Own key', nexus_key: "Nexus's key", nexus_subsidy: 'Free start', nexus_credit: 'Credits', nexus_card: 'Card, after the call', nexus_invoiced: 'Invoice', org: 'The organization' }
+/** What a call was paid from. A word that is not known here is shown as it is. */
+export const fundedBy = (word: string) => FUNDED[word] ?? (word || 'The organization')
+
+/** Where the cost of an agent on a person's own plan comes from. Only some agents report what they used. */
+export const costSource = (agent: string) => ({ claude: 'Reported by the agent', codex: 'List price' })[agent] ?? 'Estimate'
 
 /** Who paid. */
 export function payer(run: Pick<AgentRun, 'agent' | 'via' | 'access'>): string {

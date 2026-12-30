@@ -20,7 +20,7 @@ use crate::session_owner::Maker;
 use crate::store::{InboxKind, InboxRow, ThreadRecord};
 use crate::{SendContext, Workbench};
 
-const UNAVAILABLE: &str = "That session is unavailable for messages in this account.";
+pub(crate) const UNAVAILABLE: &str = "That session is unavailable for messages in this account.";
 
 /// The subscriptions, in memory: they end with the app. A result they caught waits in its subscriber's inbox as a
 /// `subscription` note (`store::inbox_notes`), so it survives a restart.
@@ -30,11 +30,14 @@ pub(crate) struct Subscriptions {
     /// person ([`crate::sign_ins`]).
     principals: Vec<(String, Option<String>)>,
     by_target: HashMap<String, HashMap<String, i64>>,
+    /// The session mesh's directory and mail tokens: the signed-in person's too ([`super::mesh`]).
+    pub(super) mesh: super::mesh::Mesh,
 }
 
 impl Subscriptions {
     /// Follows a sign-in change to `current`: the subscriptions stay while one of their sign-ins is `current` or in
-    /// `background`, which only the same person's switch keeps. Else they all go.
+    /// `background`, which only the same person's switch keeps. Else they all go. The mesh's state is the current
+    /// sign-in's alone: any change of it starts the mesh over ([`super::mesh::Mesh::after_sign_in`]).
     fn follow(&mut self, current: (String, Option<String>), background: &[(String, String)]) {
         let held = |(scope, identity): &(String, Option<String>)| {
             identity
@@ -44,6 +47,7 @@ impl Subscriptions {
         if self.principals.first() == Some(&current) {
             return;
         }
+        self.mesh = self.mesh.after_sign_in();
         let kept = self
             .principals
             .iter()
@@ -152,7 +156,7 @@ pub(super) fn has_folder(workbench: &Workbench, target: &ThreadRecord) -> Result
 }
 
 impl Workbench {
-    fn subscriptions(&self) -> std::sync::MutexGuard<'_, Subscriptions> {
+    pub(super) fn subscriptions(&self) -> std::sync::MutexGuard<'_, Subscriptions> {
         let principal = (self.config().scope, self.inner.host.session_choice_identity());
         // Read before the lock: it takes no other.
         let background = self.inner.host.background_sign_ins();
@@ -216,6 +220,19 @@ impl Workbench {
         let gate = self.creation_gate(&super::halts::message_gate(target_id));
         let _gate = gate.lock().await;
         let caller = self.orchestrating_parent(caller_id)?;
+        // Not a session here: one elsewhere, through Gateway's mail relay, when the session mesh is on (`mesh`).
+        if self.reader().thread(target_id)?.is_none() && super::mesh::mesh_gateway(self).await.is_some() {
+            if text.trim_start().starts_with(RESULTS_HEADER) {
+                return refuse(OrchCode::BadInput, FORGED);
+            }
+            super::mesh::relay_mail(self, &caller, target_id, text).await?;
+            return Ok(SentMessage {
+                message_id: None,
+                status: MessageStatus::Queued,
+                interrupted: false,
+                repeat: None,
+            });
+        }
         let target = self.other_session(&caller, target_id)?;
         self.allow_nexus(&caller, target.summary.agent)?;
         if let Some(row) = self.inbox_repeat(caller_id, target_id, key)? {
@@ -248,8 +265,38 @@ impl Workbench {
             return self.child_reach(&parent, &child);
         }
         let caller = self.orchestrating_parent(caller_id)?;
+        // A session elsewhere in the directory (`mesh`): the caller's own checks; Gateway makes the rest.
+        if self.reader().thread(target_id)?.is_none() && super::mesh::directory_entry(self, target_id).is_some() {
+            if let Some(limit) = self.tree_limit(&caller) {
+                return refuse(OrchCode::ProjectUntrusted, limit);
+            }
+            return self.peer_caller_checks(&caller);
+        }
         let target = self.other_session(&caller, target_id)?;
         self.peer_reach(&caller, &target)
+    }
+
+    /// The sessions elsewhere that `caller_id` may message (`list_sessions` with `all`, its `elsewhere`): the
+    /// directory as last read, none while the session mesh is off (`mesh`).
+    pub fn list_sessions_elsewhere(&self, caller_id: &str) -> Result<Vec<super::mesh::DirectoryEntry>, OrchError> {
+        let caller = self.orchestrating_parent(caller_id)?;
+        Ok(super::mesh::directory_for(self, &caller))
+    }
+
+    /// A peer message's checks on its caller alone: Plan only, and a halt.
+    pub(crate) fn peer_caller_checks(&self, caller: &ThreadRecord) -> Result<(), OrchError> {
+        let mut chain = vec![caller.clone()];
+        chain.extend(self.ancestors(caller)?);
+        if self.mode_ceiling(&chain) == Some(crate::PermissionMode::Plan) {
+            return refuse(
+                OrchCode::PlanMode,
+                "A session in Plan only can't message other sessions.",
+            );
+        }
+        if let Some(halt) = Halt::of(caller) {
+            return refuse(OrchCode::Halted, super::halts::refusal(halt));
+        }
+        Ok(())
     }
 
     /// A send's checks on a caller and a peer that [`Workbench::other_session`] admitted: Plan only, a halt, a
@@ -363,6 +410,13 @@ impl Workbench {
             } else {
                 refuse(OrchCode::NotYourSession, "That session is no longer a direct child.")
             };
+        }
+        if self.reader().thread(target_id)?.is_none() && super::mesh::directory_entry(self, target_id).is_some() {
+            return refuse(
+                OrchCode::BadInput,
+                "A subscription follows a session on this computer. That session runs elsewhere: message it and ask \
+                 it to message this session when it finishes.",
+            );
         }
         let target = self.other_session(&caller, target_id)?;
         let waiting = self.reader().notes_waiting(caller_id, InboxKind::Subscription)?;

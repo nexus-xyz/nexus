@@ -23,7 +23,32 @@ const unpushed = async (page: Page) => {
   await page.getByRole('button', { name: 'Open PR', exact: true }).first().waitFor()
 }
 
+/** Closing the card and opening it again must not offer a second push. */
+async function pushing(page: Page) {
+  let pushes = 0
+  await page.routeWebSocket(/\/engine$/, (socket) => {
+    const server = socket.connectToServer()
+    socket.onMessage((message) => {
+      if (JSON.parse(String(message)).call === 'runSessionGit') pushes++
+      else server.send(message)
+    })
+  })
+  await page.reload()
+  const chip = page.getByRole('button', { name: 'Pull request #12, open' })
+  const push = page.getByRole('dialog').getByRole('button', { name: 'Push changes' })
+  await chip.click()
+  await page.getByRole('dialog').getByText('1 failed · 1 running · 1 passed').waitFor()
+  await push.click()
+  await push.and(page.locator(':disabled')).waitFor()
+  await page.keyboard.press('Escape')
+  await chip.click()
+  await push.waitFor()
+  if (await push.isEnabled() || pushes !== 1) throw new Error('The card lost track of the pending push')
+}
+
 export default {
+  pushing: { ...at, run: pushing },
+  'pushing-phone': { ...at, size: [390, 844], run: pushing },
   unified: { ...at, run: open },
   split: {
     ...at,
@@ -170,6 +195,42 @@ export default {
       await page.getByRole('button', { name: 'Show the side pane' }).click()
       await page.getByRole('button', { name: 'Run git init' }).click()
       await page.getByRole('complementary', { name: 'Session tools' }).getByRole('button', { name: /^Branch / }).waitFor()
+    },
+  },
+  'commit-edit': {
+    ...at,
+    run: async (page) => {
+      let resume!: () => void
+      const held = new Promise<void>((resolve) => { resume = resolve })
+      await page.routeWebSocket(/\/engine$/, (socket) => {
+        const server = socket.connectToServer()
+        socket.onMessage(async (frame) => {
+          if (JSON.parse(String(frame)).call === 'runSessionGit') await held
+          server.send(frame)
+        })
+      })
+      await page.reload()
+      const field = await write(page)
+      await field.fill('Keep the redirect')
+      const commit = page.getByRole('button', { name: 'Commit', exact: true })
+      await commit.click()
+      await commit.locator('svg').waitFor()
+      await field.fill('Test the redirect')
+      resume()
+      await page.getByText('Committed on main.').waitFor()
+      if ((await field.inputValue()) !== 'Test the redirect') throw new Error('The commit cleared the next message.')
+    },
+  },
+  'push-rejected': {
+    ...at,
+    path: '/session/cs_busy',
+    run: async (page) => {
+      const field = await write(page)
+      await field.fill('Add a dark theme')
+      await page.getByRole('button', { name: 'More ways to commit' }).click()
+      await page.getByRole('menuitem', { name: /Commit & push/ }).click()
+      await page.getByText(/non-fast-forward/).waitFor()
+      await page.getByText(/^Committed, but couldn't push/).waitFor()
     },
   },
   committed: {

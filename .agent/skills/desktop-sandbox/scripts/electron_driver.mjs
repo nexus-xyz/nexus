@@ -42,7 +42,7 @@ function playwright() {
   }
 }
 
-/** `ctrl-a`, `shift-tab`, `cmd-k` as the GPUI driver takes them, or Playwright's own `Control+a`. */
+/** Accept `ctrl-a`, `shift-tab`, `cmd-k` or Playwright's own `Control+a`. */
 export function keyOf(word) {
   if (word.includes('+')) return word
   const names = { ctrl: 'Control', control: 'Control', alt: 'Alt', shift: 'Shift', cmd: 'Meta', meta: 'Meta', super: 'Meta' }

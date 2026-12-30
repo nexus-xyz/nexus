@@ -48,6 +48,10 @@ export function renameDraft(from: string, to: string) {
 export const onDraft = (key: string, listener: (text: string, here: boolean) => void) =>
   drafts.subscribe((now, was) => now[key] !== was[key] && by !== 'typing' && listener(now[key] ?? '', by === 'here'))
 
+/** Hears what the person types in the box of `key`, and nothing that came there another way. */
+export const onTyped = (key: string, listener: (text: string) => void) =>
+  drafts.subscribe((now, was) => now[key] !== was[key] && by === 'typing' && listener(now[key] ?? ''))
+
 /** Whether the box of `key` holds just `text`. */
 /** Whether something is typed there. For what shows no box. */
 export const useDraft = (key: string) => drafts((all) => !!all[key]?.trim())

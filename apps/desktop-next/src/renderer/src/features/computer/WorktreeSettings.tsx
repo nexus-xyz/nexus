@@ -65,7 +65,7 @@ function Fields({ now, data }: { now: WorktreeSettings; data: DesktopData }) {
     <>
       <FolderRow anchor="worktrees" label="Worktree folder" now={folder} usual={data.usualFolders.worktrees} change="folder" />
       <FolderRow anchor="reviews" label="Review folder" now={reviews} usual={data.usualFolders.reviews} change="reviews" />
-      <Prefix key={now.branchPrefix} saved={now.branchPrefix} />
+      <Prefix saved={now.branchPrefix} />
     </>
   )
 }
@@ -102,14 +102,17 @@ function FolderRow({ label, anchor, now, usual, change }: { label: string; ancho
 
 function Prefix({ saved }: { saved: string }) {
   const save = useChange()
-  const [typed, setTyped] = useState(saved)
-  const prefix = typed.trim()
-  const send = () => prefix !== saved && !save.busy && void save.change({ worktrees: { branchPrefix: prefix } })
+  const [typed, setTyped] = useState<string>()
+  const prefix = (typed ?? saved).trim()
+  const send = async () => {
+    if (prefix === saved || save.busy) return
+    if (await save.change({ worktrees: { branchPrefix: prefix } })) setTyped((now) => now === typed ? undefined : now)
+  }
   return (
     <Row label="Branch name prefix" anchor="branch-names" hint={<>Example: <span className="font-hint break-all">{prefix}fix-the-login-bug</span></>}>
       {save.status}
       <SaveButton changed={prefix !== saved} disabled={save.busy} onClick={send} />
-      <Input aria-label="Branch name prefix" value={typed} placeholder="None" spellCheck={false} onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && send()} className="w-40 font-hint" />
+      <Input aria-label="Branch name prefix" value={typed ?? saved} placeholder="None" spellCheck={false} onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && send()} className="w-40 font-hint" />
     </Row>
   )
 }

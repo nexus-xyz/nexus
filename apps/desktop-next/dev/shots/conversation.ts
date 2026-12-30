@@ -87,7 +87,7 @@ export default {
     world: 'conversation',
     path: '/session/cs_cut',
     run: async (page) => {
-      await page.getByText('Paused when Nexus closed · Your organization\'s key').waitFor()
+      await page.getByText('Paused when Nexus closed · Billed to your organization\'s key').waitFor()
       await page.getByRole('button', { name: 'Resume', exact: true }).waitFor()
       if (await page.getByRole('button', { name: 'Continue', exact: true }).count()) throw new Error('Continue shows beside Resume')
     },

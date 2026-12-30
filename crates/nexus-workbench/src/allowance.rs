@@ -1,6 +1,6 @@
 //! The plan allowance by a Code composer: who pays for the session (Nexus Gateway or the person's Claude or ChatGPT
 //! plan), how much of that plan's tightest shared limit is left, and when that is low enough to warn. The Nexus app's
-//! `plan-allowance-model.ts`, `plan-allowance.tsx` and `plan-usage.ts` hold the same rules; Nexus GPUI reads them here.
+//! `plan-allowance-model.ts`, `plan-allowance.tsx` and `plan-usage.ts` hold the same rules; the desktop app reads them here.
 
 use chrono::TimeZone;
 

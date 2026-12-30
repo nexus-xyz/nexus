@@ -1,5 +1,4 @@
-// Quoting an answer in a message. A port of crates/nexus-session-types/src/cite.rs and
-// crates/nexus-desktop-transcript/src/stacked_replies.rs.
+// Quoting an answer in a message (crates/nexus-session-types/src/cite.rs).
 
 export const QUOTE_MAX = 8_000
 

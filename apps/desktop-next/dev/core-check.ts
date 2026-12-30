@@ -62,7 +62,7 @@ const say = async (text: string) => {
 }
 // A click that was on its way when the card came up allows nothing, so this one aims first, as a person does.
 const allow = async () => {
-  const button = page.getByRole('group', { name: /wants to run/ }).getByRole('button', { name: /^Allow Ctrl|^Allow ⌘/ })
+  const button = page.getByRole('group', { name: /wants to run/ }).getByRole('button', { name: /^Allow( (Ctrl|⌘).*)?$/ })
   await button.waitFor()
   await page.waitForTimeout(1000)
   await button.click()
@@ -279,7 +279,7 @@ const steps: Record<string, () => Promise<unknown>> = {
     const card = page.getByRole('group', { name: /wants to run a command in a terminal/ })
     await card.waitFor()
     await page.waitForTimeout(1000)
-    await card.getByRole('button', { name: /^Allow Ctrl|^Allow ⌘/ }).click()
+    await card.getByRole('button', { name: /^Allow( (Ctrl|⌘).*)?$/ }).click()
     await page.getByText(/^Worked for/).last().waitFor()
     await tool('Commands')
     await pane.getByRole('tab', { name: /History/ }).click()
@@ -400,9 +400,9 @@ const steps: Record<string, () => Promise<unknown>> = {
     await page.reload()
     await page.getByRole('log').first().waitFor()
     const chats = page.getByRole('region', { name: 'Side chats' })
-    await chats.getByRole('button', { name: /use a tool|Side chat/ }).first().or(side.locator('textarea')).first().waitFor()
+    await chats.getByRole('button', { name: /use a tool|Side chat(?!s)/ }).first().or(side.locator('textarea')).first().waitFor()
     assert.equal(await page.getByRole('navigation', { name: 'Sessions' }).getByRole('button', { name: /^Side chat/ }).count(), 0, 'a side chat is in the list of sessions')
-    if (!(await side.locator('textarea').count())) await chats.getByRole('button', { name: /use a tool|Side chat/ }).first().click()
+    if (!(await side.locator('textarea').count())) await chats.getByRole('button', { name: /use a tool|Side chat(?!s)/ }).first().click()
     await until(async () => (await side.locator('textarea').inputValue()) === 'not sent yet', 'what was typed in the side chat is gone')
     await side.getByRole('button', { name: 'Close' }).click()
     await page.getByRole('button', { name: /^Permissions: / }).first().click()

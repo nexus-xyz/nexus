@@ -3,7 +3,7 @@ import { openTool } from '@/models/pane'
 import { tools } from '@/models/registry'
 import { pageKey, showArtifact } from '@/models/workbench/artifacts'
 
-// A design, a deck or a board that the person opened starts over the whole session, as in the GPUI app. Once for each
+// A design, a deck or a board that the person opened starts over the whole session, as in the desktop app. Once for each
 // page: leaving that stays left. What the agent opens by itself never does.
 const byHand = new Set<string>()
 const begun = new Set<string>()

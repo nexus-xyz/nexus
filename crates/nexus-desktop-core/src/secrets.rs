@@ -9,7 +9,7 @@ use keyring::{Entry, Error};
 pub const SERVICE: &str = "xyz.nexus.desktop";
 
 /// The own service and the old one to copy from: on macOS, an older Nexus install's service (or `named`) with
-/// `-gpui` added, copying from it; elsewhere that service itself, with nothing to copy.
+/// the app's suffix added, copying from it; elsewhere that service itself, with nothing to copy.
 pub fn keychain_services(named: Option<&str>, macos: bool) -> (String, Option<String>) {
     let old = named.filter(|named| !named.is_empty()).unwrap_or(SERVICE);
     if macos {
@@ -36,7 +36,7 @@ pub const BROKEN: &str =
 #[derive(Debug, Clone)]
 pub enum Vault {
     Os,
-    /// Nexus GPUI's keychain: its own items, each read once per launch and held (src/own_keychain.rs).
+    /// The desktop app's keychain: its own items, each read once per launch and held (src/own_keychain.rs).
     Own(std::sync::Arc<crate::own_keychain::OwnKeychain>),
     /// A JSON file in the config folder, readable by its owner only. Never asks the person for anything: the Linux
     /// Secret Service asks for a password when its keyring is locked or missing, and a fresh install often has neither.

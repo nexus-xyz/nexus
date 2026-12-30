@@ -18,7 +18,7 @@ const confirm = async (page: Page, action: string | RegExp) => {
   await page.getByRole('dialog').waitFor({ state: 'hidden' })
 }
 // Views stay in the page hidden, with the same words.
-const see = (page: Page, text: string | RegExp) => page.getByText(text).filter({ visible: true }).first().waitFor()
+const see = (scope: Page | Locator, text: string | RegExp) => scope.getByText(text).filter({ visible: true }).first().waitFor()
 /** One of the things behind a skill's "...". */
 const more = async (page: Page, name: string) => {
   await click(page, /^More for/)
@@ -35,7 +35,44 @@ const referred = async (page: Page, title: string) => {
   assert.equal(await page.locator('textarea[data-composer]').filter({ visible: true }).inputValue(), '')
 }
 
+const sharing = (keyboard: boolean) => write('general', async (page) => {
+  const dialog = page.getByRole('dialog')
+  const access = page.getByRole('combobox', { name: 'External access' })
+  if (keyboard) {
+    await access.press('Enter')
+    await page.getByRole('option', { name: 'Specific people' }).press('Enter')
+  } else {
+    await choose(page, 'External access', 'Specific people')
+  }
+  await dialog.waitFor()
+  assert.match(await dialog.innerText(), /Now: Anyone with the link[.\s]+After: Specific people/)
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'hidden' })
+  assert.equal(await access.innerText(), 'Anyone with the link')
+  await page.getByLabel('Allowed email domains', { exact: true }).fill('@Example.org, partner.test')
+  const save = page.getByRole('button', { name: 'Save: Allowed email domains' })
+  if (keyboard) await save.press('Enter')
+  else await save.click()
+  await dialog.waitFor()
+  assert.match(await dialog.innerText(), /Now: Any domain[.\s]+After: example.org, partner.test/)
+})
+
 export default {
+  'sharing-question': sharing(false),
+  'sharing-keyboard': sharing(true),
+  'sync-nothing': write('general', async (page) => {
+    await choose(page, "What leaves a person's computer", 'Nothing')
+    await confirm(page, 'Save')
+    const row = page.getByRole('region', { name: 'Synced sessions' })
+    await row.getByText('Nothing', { exact: true }).waitFor()
+    assert.match(await row.innerText(), /Only usage numbers sync/)
+  }),
+  'stop-bots': write('bot-rules', async (page) => {
+    await page.getByRole('switch', { name: 'Personal bots' }).click()
+    const dialog = page.getByRole('dialog')
+    await dialog.waitFor()
+    assert.match(await dialog.innerText(), /Nexus/)
+  }),
   setup: write('bring-setup', async (page) => {
     await click(page, /^Import \d/)
     await see(page, 'changelog-draft: imported as a skill')
@@ -84,8 +121,36 @@ export default {
   appearance: write('appearance', async (page) => {
     await page.getByRole('radio', { name: 'Fit window' }).click()
     await page.locator(':root[data-width=fit]').waitFor()
-    await page.getByRole('switch', { name: 'Reduce motion' }).click()
+    const motion = page.getByRole('switch', { name: 'Reduce motion' })
+    const sounds = page.getByRole('switch', { name: 'Sounds' })
+    await motion.click()
     await page.locator(':root[data-reduce-motion]').waitFor()
+    assert.equal(await sounds.isChecked(), false, 'Reduced motion silences sounds')
+    assert.ok(await sounds.isDisabled())
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    assert.ok(await sounds.isDisabled())
+    await motion.click()
+    await sounds.and(page.locator(':enabled')).waitFor()
+    assert.ok(await sounds.isChecked(), 'The saved sound preference returns')
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await sounds.and(page.locator(':disabled')).waitFor()
+    assert.equal(await sounds.isChecked(), false)
+    await motion.click()
+    await sounds.scrollIntoViewIfNeeded()
+  }),
+  'conversation-width': write('appearance', async (page) => {
+    await page.getByRole('radio', { name: 'Custom' }).click()
+    await page.getByRole('slider', { name: 'Share of the window' }).fill('100')
+    const line = page.getByText(/In this window: column/)
+    await line.scrollIntoViewIfNeeded()
+    const size = page.viewportSize()!
+    if (size.width === 390) {
+      assert.match(await line.innerText(), /column 342 px/)
+      await page.setViewportSize({ ...size, width: 500 })
+      await page.getByText(/column 452 px/).waitFor()
+      await page.setViewportSize(size)
+      await page.getByText(/column 342 px/).waitFor()
+    }
   }),
   devices: write('cloud-machines', async (page) => {
     await choose(page, 'Your computer for cloud sessions', 'Build box')
@@ -131,8 +196,8 @@ export default {
     await click(page, 'triage')
     await click(page, 'Reject…')
     await page.getByLabel('Reason').fill('It sends issue text elsewhere.')
-    await click(page, 'Confirm')
-    await see(page, 'Refused')
+    await click(page, 'Reject request')
+    await see(page, 'Rejected')
   }) },
   catalog: write('catalog', async (page) => {
     await click(page, 'Review kit')
@@ -147,6 +212,7 @@ export default {
     await confirm(page, 'Save')
     // A second edit after the first: the version moved.
     await choose(page, 'Automated reviews', 'Comment only')
+    await see(page.getByRole('dialog'), /After: Comment only/)
     await confirm(page, 'Save')
     await choose(page, 'Automated reviews', 'Approve and request changes')
     await confirm(page, 'Save')
@@ -156,10 +222,12 @@ export default {
     await confirm(page, 'Save')
     await page.getByLabel('Maximum expiry for public links, in days').fill('7')
     await click(page, 'Save: link expiry')
+    await see(page.getByRole('dialog'), /Now: 30 days. After: 7 days/)
     await confirm(page, 'Save')
     await page.getByRole('switch', { name: 'Require an expiry for public links' }).click()
     await confirm(page, 'Save')
     await choose(page, 'Search model', 'Claude Sonnet 5.6')
+    await see(page.getByRole('dialog'), /After: Claude Sonnet 5.6/)
     await confirm(page, 'Save')
     await page.getByRole('combobox', { name: 'Search model' }).filter({ hasText: 'Sonnet' }).waitFor()
     await page.getByRole('switch', { name: 'Web search' }).click()
@@ -220,7 +288,7 @@ export default {
     run: async (page) => {
       await click(page, 'Actions for Launch plan')
       await page.getByRole('menuitem', { name: 'Add to a session…' }).click()
-      await click(page.getByRole('dialog'), 'New session')
+      await page.getByRole('option', { name: 'New session', exact: true }).first().click()
       await referred(page, 'Launch plan')
       await see(page, /^Launch plan \(.*\)\.md$/)
     },
@@ -231,13 +299,13 @@ export default {
       await click(page, 'Actions for Spend dashboard')
       await page.getByRole('menuitem', { name: 'Add to a session…' }).click()
       await page.getByLabel('Search sessions').fill('date library')
-      await click(page.getByRole('dialog'), 'Pick a date library')
+      await page.getByRole('option', { name: 'Pick a date library' }).click()
       await referred(page, 'Spend dashboard')
       await see(page, /^Spend dashboard \(.*\)\.txt$/)
     },
   },
   teams: write('teams', async (page) => {
-    await click(page, 'Cancel new@example.com')
+    await click(page, 'Cancel invite of new@example.com')
     await confirm(page, 'Cancel in every team')
     await see(page, 'No one pending')
     await click(page, 'New team')
@@ -478,7 +546,7 @@ export default {
     await see(page, /is ready/)
     await click(page, 'Revoke')
     await confirm(page, 'Revoke key')
-    await click(page, /^Sign out the other/)
+    await click(page, 'Sign out “laptop”')
     await confirm(page, 'Sign out')
   }),
   notifications: write('notifications', async (page) => {
@@ -503,6 +571,33 @@ export default {
     await choose(page, 'Sleep after', '2 hours')
     await see(page, 'Saved')
   }),
+  'local-history': write('local-sessions', async (page) => {
+    const toggle = page.getByRole('switch', { name: 'Show Claude Code and Codex conversations' })
+    const conversation = page.getByText('Why is the build slow?')
+    await conversation.waitFor()
+    await toggle.click()
+    await conversation.waitFor({ state: 'detached' })
+    assert.equal(await toggle.isChecked(), false)
+    await toggle.press('Space')
+    await conversation.waitFor()
+    assert.equal(await toggle.isChecked(), true)
+  }),
+  'older-history': {
+    world: 'engine-old',
+    path: '/settings?section=privacy',
+    run: async (page) => {
+      await see(page, 'Show Claude Code')
+      await see(page, 'Update Nexus on this computer')
+    },
+  },
+  'older-servers': {
+    world: 'engine-old',
+    path: '/settings?section=mcp',
+    run: async (page) => {
+      await see(page, 'Update Nexus on this computer')
+      await see(page, 'sentry')
+    },
+  },
   privacy: write('privacy', async (page) => {
     await page.getByRole('switch', { name: "Show when I'm online" }).click()
     await see(page, 'Saved')
@@ -557,7 +652,7 @@ export default {
       await sheet.getByRole('button', { name: 'Editor: what Platform can do' }).waitFor()
       // Someone outside only reads, at the version that shows when it is held there.
       await add('jo@partner.test')
-      await see(page, 'Outside Acme')
+      await see(page, /^External/)
       await sheet.getByRole('switch', { name: 'Always show the latest version' }).click()
       await see(page, 'Viewers see version 4. Editors always see the latest.')
       await again()

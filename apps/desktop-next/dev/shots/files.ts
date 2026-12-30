@@ -40,7 +40,19 @@ export default {
       await page.locator('.cm-content').click()
       await page.keyboard.press('Control+f')
       await page.keyboard.type('next')
-      assert.equal(await page.getByRole('textbox', { name: 'Find in this file' }).inputValue(), 'next')
+      const find = page.getByRole('textbox', { name: 'Find in this file' })
+      assert.equal(await find.inputValue(), 'next')
+      await find.fill('import')
+      await page.locator('.cm-searchMatch').first().waitFor()
+      const bar = await find.evaluate((field) => {
+        const { left, right, bottom } = field.parentElement!.parentElement!.getBoundingClientRect()
+        return { left, right, bottom }
+      })
+      const editor = await page.locator('.cm-editor').boundingBox()
+      const line = await page.locator('.cm-line').first().boundingBox()
+      assert.ok(editor && bar.left > editor.x && bar.right < editor.x + editor.width, 'Keep the find bar inside the editor')
+      assert.ok(line && line.y >= bar.bottom, 'Keep the first line clear of the find bar')
+      await find.fill('next')
     },
   },
   /** Go to file leaves the cursor in the file, and Ctrl+W there closes its tab and keeps the pane. */
@@ -53,7 +65,7 @@ export default {
       await page.getByRole('button', { name: 'Search in the text of files' }).click()
       await page.keyboard.type('x')
       assert.equal(await page.getByRole('textbox', { name: 'Search in files' }).inputValue(), 'x')
-      await page.getByRole('button', { name: 'Find files by name' }).click()
+      await page.getByRole('button', { name: 'Search in the text of files', pressed: true }).click()
       await page.getByRole('textbox', { name: 'Filter files' }).fill('')
       await page.keyboard.press('Control+p')
       await page.getByRole('combobox', { name: 'File name' }).fill('login.ts')
@@ -251,6 +263,14 @@ export default {
       const [box, mark] = await Promise.all([card.locator('.scroll-y').boundingBox(), card.locator('.bg-selected').boundingBox()])
       const off = mark!.y + mark!.height / 2 - (box!.y + box!.height / 2)
       if (Math.abs(off) > 20) throw new Error(`The named line is ${off} px from the middle`)
+    },
+  },
+  missing: {
+    world: 'workbench',
+    path: '/session/cs_names',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'src/auth/gone.ts', exact: true }).click()
+      await page.getByText('File not found', { exact: true }).waitFor()
     },
   },
   'peek-picture': {

@@ -24,8 +24,8 @@ contributor's own address is theirs to publish. Use your GitHub noreply address 
 CONTRIBUTING.md).
 
 The same job runs `cargo deny --locked check advisories` (`deny.toml`), which fails on a crate RustSec flags or
-a yanked crate. It also runs `npm audit --omit=dev` in `apps/mobile` and `.github/tools/eas-cli`, as a warning
-only.
+a yanked crate. It also runs `npm audit --omit=dev` in `apps/mobile`, `apps/desktop-next` and `tools/eas-cli`,
+as a warning only.
 
 A finding names the tool, the rule, the file and the line. It never prints the matched value.
 

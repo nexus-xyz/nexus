@@ -619,6 +619,21 @@ pub fn earliest_run<'a>(schedules: impl IntoIterator<Item = &'a Schedule>) -> Op
         .min()
 }
 
+/// The furthest reset a cloud machine reports, in ms. Gateway refuses a whole heartbeat whose next run is more than 8
+/// days away, and the two clocks may differ: an hour less.
+const CONTINUE_AHEAD_MS: i64 = (8 * 24 - 1) * 60 * 60_000;
+
+/// When the next of the sessions in `resets` (their ids and reset times) continues. One whose time is long past holds
+/// back no later one, and one too far off to report is left out until it is nearer.
+fn next_continue(resets: &[(String, i64)], now: i64) -> Option<i64> {
+    let late = crate::lease::SCHEDULE_LATE.as_millis() as i64;
+    resets
+        .iter()
+        .map(|(_, resets_at)| resets_at.saturating_add(crate::RESET_GRACE_MS))
+        .filter(|at| (now - late..=now + CONTINUE_AHEAD_MS).contains(at))
+        .min()
+}
+
 /// The session id a run for `slot` gets: a second start of the same run finds the first's session.
 fn run_request_id(schedule_id: &str, slot: i64) -> String {
     uuid::Uuid::new_v5(
@@ -660,12 +675,16 @@ impl Workbench {
             .collect())
     }
 
-    /// When the signed-in organization's next timed run on this machine is due (epoch milliseconds), if any. A cloud
-    /// machine's heartbeat sends it, so Gateway wakes the machine for it ([`earliest_run`]).
-    pub fn next_schedule_at(&self) -> Option<i64> {
+    /// When the signed-in organization's next work that starts by itself on this machine is due (epoch milliseconds),
+    /// if any: a timed run ([`earliest_run`]), or a session that continues when its plan's limit resets. A cloud
+    /// machine's heartbeat sends it, so Gateway wakes the machine for it.
+    pub fn next_wake_at(&self, now: i64) -> Option<i64> {
         let scope = self.config().scope;
-        let schedules = self.store().schedules(&scope).ok()?;
-        earliest_run(schedules.iter().map(|(_, schedule)| schedule))
+        let store = self.store();
+        let schedules = store.schedules(&scope).unwrap_or_default();
+        let run = earliest_run(schedules.iter().map(|(_, schedule)| schedule));
+        let resets = store.scheduled_continues(&scope).unwrap_or_default();
+        run.into_iter().chain(next_continue(&resets, now)).min()
     }
 
     /// Whether the signed-in organization has work here that starts with no person: a schedule that is on and has a

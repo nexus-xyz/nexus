@@ -4,7 +4,7 @@ import { fold } from './pageIndex'
 
 // An answer cites a PDF as [p.N: "exact words"], N the printed page. Each is looked up before it is shown as checked,
 // and never moved to another page: a citation that is one page off stays unchecked. The rules and the numbers are
-// the GPUI app's (nexus #2915, pdf_citation_check.rs).
+// the desktop app's (nexus #2915).
 
 /** How much of a quote's words must be alike, over the whole of it. */
 const NEAR = 0.8

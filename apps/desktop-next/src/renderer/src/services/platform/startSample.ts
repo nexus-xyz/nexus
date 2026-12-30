@@ -7,7 +7,15 @@ const waiting = new Map<string, StartRequest[]>([
   ['cs_asks', [{ id: 'start_load', title: 'Run the load test', prompt: 'Run the load test against staging.', agent: 'codex', model: null, workspace: 'website', location: 'cloud', canRemember: false }]],
 ])
 
-export const requestsSample = (session: string) => [...(waiting.get(session) ?? [])]
+// Fail the first read and its automatic retry, then let the person try again.
+let failures = new URLSearchParams(location.search).has('retryStart') ? 2 : 0
+export function requestsSample(session: string) {
+  if (failures > 0 && waiting.has(session)) {
+    failures--
+    throw new Error('Could not read the waiting request.')
+  }
+  return [...(waiting.get(session) ?? [])]
+}
 
 export function answerSample(session: string, request: string) {
   const left = waiting.get(session) ?? []

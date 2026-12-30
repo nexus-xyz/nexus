@@ -45,7 +45,7 @@ export function Connections() {
               const mine = (id: string) => listed.filter((a) => a.connector === id && a.scope !== 'org')
               const shared = (id: string) => listed.filter((a) => a.connector === id && a.scope === 'org')
               const placed = inOrder(all.map((c) => ({ name: c.name, connector: c, accounts: listed.filter((a) => a.connector === c.id), shelf: shelfOf(c, mine(c.id), own, shared(c.id).length > 0) })).filter((one) => one.shelf))
-              if (!placed.length) return [<EmptyState key="none" title="No connectors are available" description="Ask your administrator to make a connector available, then refresh this page." />, <CustomMcp key="custom-mcp" />]
+              if (!placed.length) return [<EmptyState key="none" title="No connectors are available" description="Ask your administrator to make a connector available, then refresh this page." action={<RefreshConnectors busy={catalog.isFetching || accounts.isFetching} />} />, <CustomMcp key="custom-mcp" />]
               const seen = placed.map((one) => one.connector)
               const places = new Set(placed.map((one) => tabOf(one.shelf!)))
               const shelves = SHELVES.map((shelf) => ({ ...shelf, list: placed.filter((one) => one.shelf === shelf.id && filters.shows(one.connector, tabOf(shelf.id), seen, places)).map((one) => one.connector) })).filter((shelf) => shelf.list.length)
@@ -75,7 +75,8 @@ export function Connections() {
 
 type Opened = { id: string; form?: boolean }
 
-const personalFor = (connector: Connector, own: boolean) => own && connector.connects.includes('user') && connector.offered && connector.usable === 'yes'
+/** Whether the person can add an account of their own. */
+export const personalFor = (connector: Connector, own: boolean) => own && connector.connects.includes('user') && connector.offered && connector.usable === 'yes'
 
 function One({ connector, accounts, shared, own, open }: { connector: Connector; accounts: Connection[]; shared: Connection[]; own: boolean; open(what: Opened): void }) {
   const access = useAccess()
@@ -122,6 +123,7 @@ function Details({ typing = false, connector, accounts, shared, own, close }: { 
   return (
     <Sheet open onOpenChange={(open) => !open && close()} title={connector.name} mark={<ServiceGlyph id={connector.id} name={connector.name} drawn={connector.drawn} />} description={connector.purpose || undefined} className={DRAWER}>
       {!connector.offered && <Note>{connector.name} is in preview and not available here yet. Your accounts are saved but not used.</Note>}
+      {connector.offered && connector.usable === 'unknown' && <Note tone="warning">Couldn&apos;t check whether you can use {connector.name}. Close this panel and select Refresh in Connectors.</Note>}
       {held && <Note>{asked(held, access.orgName, access.teams)}</Note>}
       {((own && accounts.length > 0) || shared.length > 0 || personal) && (
         <Section title="Accounts" action={connect.status}>
@@ -154,19 +156,19 @@ function AgentWrites() {
   const queryKey = ['connections', 'agentWrites']
   const query = useQuery({ queryKey, queryFn: () => call('connections.agentWrites') })
   const save = useSave(queryKey)
-  const policy = query.data
-  if (query.isPending) return null
   const label = 'Allow changes without asking in Nexus'
   return (
-    <Section title="What your agents may write" action={save.status}>
-      {policy ? (
-        <Row label={label} hint={!policy.enabled ? 'Confirm each change in Nexus.' : policy.waiting
-          ? 'Takes effect when your organization allows changes.'
-          : 'Your agents can make changes your organization allows. An agent may still ask first.'}>
-          <Switch label={label} checked={policy.enabled} disabled={save.busy}
-            onCheckedChange={(enabled) => void save.save(() => call('connections.setAgentWrites', { enabled }))} />
-        </Row>
-      ) : <Row label="Agent write settings are unavailable" />}
+    <Section title="Write approvals" anchor="agent-writes" action={save.status}>
+      <Loaded query={query} what="your write settings" rows={1}>
+        {(policy) => policy ? (
+          <Row label={label} hint={!policy.enabled ? 'Confirm each change in Nexus.' : policy.waiting
+            ? 'Takes effect when your organization allows changes.'
+            : 'Your agents can make changes your organization allows. An agent may still ask first.'}>
+            <Switch label={label} checked={policy.enabled} disabled={save.busy}
+              onCheckedChange={(enabled) => void save.save(() => call('connections.setAgentWrites', { enabled }))} />
+          </Row>
+        ) : <Row label="Agent write settings are unavailable" />}
+      </Loaded>
     </Section>
   )
 }

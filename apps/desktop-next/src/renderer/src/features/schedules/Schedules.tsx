@@ -53,7 +53,7 @@ export function Schedules() {
   )
 }
 
-const FullAccess = () => <span className="text-xs whitespace-nowrap text-warning">{modeWords(NEVER_ASKS)}</span>
+const FullAccess = () => <span className="block text-xs text-warning">{modeWords(NEVER_ASKS)}</span>
 
 function Line({ schedule }: { schedule: Schedule }) {
   const { text, tone } = stateOf(schedule)
@@ -65,11 +65,11 @@ function Line({ schedule }: { schedule: Schedule }) {
       hint={
         <>
           {schedule.newer ? 'Made by a newer Nexus' : timesOf(schedule.when)}
+          {schedule.mode === NEVER_ASKS && <FullAccess />}
           {last && last.status !== 'started' && <span className="block text-destructive">Last run: {runOf(last)}</span>}
         </>
       }
     >
-      {schedule.mode === NEVER_ASKS && <FullAccess />}
       <Status tone={tone}>{text}</Status>
       {/* One that an agent added is turned on where all of it shows. */}
       {can(schedule).toggle && !(schedule.waitsForPerson && !schedule.enabled) && <Toggle schedule={schedule} />}

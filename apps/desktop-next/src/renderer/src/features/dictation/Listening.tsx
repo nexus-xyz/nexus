@@ -27,13 +27,18 @@ export function Listening({ onStop }: { onStop(): void }) {
     window.addEventListener('keydown', press, true)
     return () => window.removeEventListener('keydown', press, true)
   }, [])
-  const pill = (
+  const meter = (
+    <span className="flex items-center gap-2">
+      <Voice starting={starting} />
+      <Timer />
+    </span>
+  )
+  return (
     <span role="group" data-listening={starting ? 'starting' : 'ready'} aria-label={starting ? 'Starting to listen' : 'Listening'} className="flex h-7 w-47 shrink-0 items-center justify-end gap-2">
       <span role="status" className="sr-only">
         {starting ? 'Starting…' : 'Speak now'}
       </span>
-      <Voice starting={starting} />
-      <Timer />
+      {microphone ? <Tooltip label={`Listening on ${microphone}`}>{meter}</Tooltip> : meter}
       <Tooltip label="Stop dictating" shortcut={keyCaps('Escape')}>
         <button type="button" data-morph aria-label="Stop dictating" onClick={onStop} className="transition-state press flex size-7 shrink-0 items-center justify-center rounded-tool bg-strong hover:opacity-85">
           <Square aria-hidden className="size-2.5 fill-current text-background" strokeWidth={3} />
@@ -41,7 +46,6 @@ export function Listening({ onStop }: { onStop(): void }) {
       </Tooltip>
     </span>
   )
-  return microphone ? <Tooltip label={`Listening on ${microphone}`}>{pill}</Tooltip> : pill
 }
 
 const WIDTH = 112
@@ -110,11 +114,17 @@ export function Noted({ within }: { within(): Element | null }) {
   useEffect(() => setPlace(within()), [])
   if (!note || !place) return null
   // A web page cannot open the settings of the computer, and the browser asks for the microphone in its own way.
-  const link = note.link === 'allow' && !platform().has.desktop ? undefined : note.link
-  const follow = () => (note.link === 'allow' ? void openSettings('privacy') : useDictation.setState({ menu: field }))
+  const inBrowser = note.link === 'allow' && !platform().has.desktop
+  const link = inBrowser ? undefined : note.link
+  const follow = () => {
+    if (note.link === 'allow') return void openSettings('privacy')
+    // The device menu replaces the listening controls when dictation stops.
+    stop()
+    useDictation.setState({ menu: field })
+  }
   return createPortal(
     <Pill role="status" data-dictation-note className={cn('self-center', field === 'home' ? 'mt-2' : 'order-first mb-2')}>
-      <span className="min-w-0">{note.words}</span>
+      <span className="min-w-0">{note.words}{inBrowser && ". Allow it in your browser's site settings."}</span>
       {link && (
         <Button size="sm" variant="ghost" onClick={follow}>
           {LINKS[link]}

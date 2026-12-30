@@ -49,7 +49,7 @@ export default defineRest<'planStart'>({
         if (before === null) throw new GatewayError(error.message, error.status, NONE_STARTED, error.body)
         if (str(before)) return { id: before }
       }
-      const why = error instanceof GatewayError && error.code === SESSION_STOPPED ? 'You stopped the cloud sessions on your plans while this one was starting. Send your message again to start a new one.' : refusalOf(error, agent)
+      const why = error instanceof GatewayError && error.code === SESSION_STOPPED ? 'You stopped the cloud sessions on your plans while this one was starting. Try again to start a new one.' : refusalOf(error, agent)
       // The rest of it says whether the same start may be sent again.
       throw why && error instanceof GatewayError ? new GatewayError(why, error.status, error.code, error.body) : error
     })

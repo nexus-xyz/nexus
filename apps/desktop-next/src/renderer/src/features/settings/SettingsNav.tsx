@@ -206,7 +206,7 @@ function NavPlace({ place: { row, label, pages }, selected, signedIn, onClick }:
       label={label}
       selected={selected}
       onClick={onClick}
-      className={cn('h-7.5! text-sm!', locked && 'opacity-65')}
+      className={cn('text-sm!', signs.length ? 'h-auto! min-h-7.5 py-1 [&>.fade-end]:whitespace-normal!' : 'h-7.5!', locked && !selected && 'text-muted-foreground')}
       trailing={locked ? <span className="shrink-0 text-xs text-faint">Sign in</span> : signs.map((one) => <Sign key={one.id} use={one.useSign!} />)}
     />
   )

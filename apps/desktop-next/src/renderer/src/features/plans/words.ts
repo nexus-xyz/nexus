@@ -25,8 +25,8 @@ export function about(maker: PlanMaker): string {
 }
 
 /**
- * Where a connected plan runs sessions. The cloud is named only for the plans that the server takes there now. Today's app
- * runs Claude and ChatGPT plans in the cloud (nexus: nexus-desktop-pages/src/cloud.rs, "Claude sessions on Cloud run on your own Claude plan").
+ * Where a connected plan runs sessions. The cloud is named only for the plans that the server takes there now. The app
+ * runs Claude and ChatGPT plans in the cloud.
  */
 export function runsWhere(makers: readonly Pick<PlanMaker, 'plan' | 'onlyHere'>[] | undefined, signedIn: boolean): string {
   if (!signedIn || !makers) return 'Your sessions run on a connected plan.'

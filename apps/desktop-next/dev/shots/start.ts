@@ -443,11 +443,21 @@ export default {
   },
   // In a session: the account that it runs as.
   'plan-session': { world: 'accounts-four', path: '/session/cs_codex', run: (page) => page.getByRole('button', { name: /^Your ChatGPT plan. Week: 30% used, resets / }).click() },
-  // Little is left of the plan: said over the message box, until the person closes it.
+  // Little is left of the plan: before a session only the ring in the tray says it.
   low: {
     world: 'accounts-low',
-    run: (page) => page.getByRole('status').filter({ hasText: /^94% of your Claude weekly limit is used\. It resets / }).getByRole('button', { name: 'View usage' }).waitFor(),
+    run: async (page) => {
+      await page.getByRole('button', { name: /Week: 94% used/ }).waitFor()
+      await page.getByText(/^Off in this project: /).waitFor()
+      if (await page.getByText(/of your Claude weekly limit is used/).count()) throw new Error('The low plan is said twice')
+    },
   },
+  // Nothing is left: now it is said under the message box too.
+  'used-up': {
+    world: 'accounts-limit',
+    run: (page) => page.getByRole('status').filter({ hasText: /^Your Claude 5-hour limit is used up\. It resets / }).getByRole('button', { name: 'View usage' }).waitFor(),
+  },
+  // In a session it is said over the message box, until the person closes it.
   'low-session': {
     world: 'accounts-low',
     path: '/session/cs_low',
@@ -511,6 +521,29 @@ export default {
       await page.getByRole('radio', { name: 'Meadow' }).click()
       await page.keyboard.press('Escape')
       await page.locator('html[data-art=meadow] canvas:not(.opacity-0)').waitFor()
+    },
+  },
+  // Meadow in its own colours: the choice is on Meadow, and only there.
+  'meadow-coloured': {
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Background' }).click()
+      await page.getByRole('radio', { name: 'Horizon' }).click()
+      if (await page.getByRole('switch', { name: 'Coloured' }).count()) throw new Error('Horizon offers colours')
+      await page.getByRole('radio', { name: 'Meadow' }).click()
+      await page.getByRole('switch', { name: 'Coloured' }).click()
+      await page.keyboard.press('Escape')
+      await page.locator('html[data-art=meadow] canvas:not(.opacity-0)').waitFor()
+      // The worker paints it in the new colours.
+      await page.waitForTimeout(500)
+    },
+  },
+  'meadow-picker': {
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Background' }).click()
+      await page.getByRole('radio', { name: 'Meadow' }).click()
+      await page.getByRole('switch', { name: 'Coloured' }).click()
+      await page.locator('html[data-art=meadow] canvas:not(.opacity-0)').waitFor()
+      await page.waitForTimeout(500)
     },
   },
   // It moves only while the person looks at this window, and None leaves nothing behind.

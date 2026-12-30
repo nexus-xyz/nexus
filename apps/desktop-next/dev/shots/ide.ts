@@ -188,6 +188,9 @@ export default {
       await page.keyboard.press('Enter')
       await page.waitForURL(/session/)
       await page.getByRole('region', { name: 'Editor' }).getByText('login.ts').first().waitFor()
+      const line = page.getByRole('log').getByRole('status').filter({ hasText: 'Thinking' })
+      await line.waitFor({ state: 'attached' })
+      assert.ok(await line.evaluate((node) => node.clientWidth > 0 && node.scrollWidth <= node.clientWidth), 'the activity overlaps the time')
     },
   },
   filter: { ...at, run: async (page) => { await open(page); await page.getByRole('textbox', { name: 'Filter files' }).fill('log'); await page.getByRole('treeitem', { name: /^login\.ts/ }).waitFor() } },

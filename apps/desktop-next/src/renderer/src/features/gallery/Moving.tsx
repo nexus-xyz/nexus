@@ -1,6 +1,7 @@
 import { type ReactNode, useState } from 'react'
 import { Bot, Check, Copy, Pin, Sparkles, SquareTerminal } from 'lucide-react'
-import { AgentMark, AnimatedList, Badge, Button, Chevron, Collapse, HoverCard, Icon, IconButton, ListRow, Loaded, PickerLabel, PickerList, PickerRow, Popover, PopoverContent, PopoverTrigger, ProjectIcon, ROW_TEXT, RunDown, SearchRow, Segmented, Skeleton, StatusMark, Swap, Switch } from '@/ui'
+import { AgentMark, AnimatedList, Badge, Button, Chevron, Collapse, Grows, HoverCard, HoverCardFrame, HoverCardTitle, Icon, IconButton, ListRow, Loaded, MarkStack, PickerLabel, PickerList, PickerRow, Popover, PopoverContent, PopoverTrigger, ProjectIcon, ROW_TEXT, RunDown, RunMark, SearchRow, Segmented, Skeleton, StatusMark, Swap, Switch } from '@/ui'
+import { ServiceGlyph } from '@/ui/ServiceMark'
 import { agentName } from '@/lib/format'
 
 // What moves, driven by the play control: each beat changes every part once.
@@ -18,6 +19,7 @@ const ORDERS = [
   ['Add a dark theme', 'Fix the login redirect', 'Refactor the settings page', 'Migrate the build'],
   ['Add a dark theme', 'Fix the login redirect', 'Migrate the build'],
 ]
+const SERVICES = ['Linear', 'GitHub', 'Slack', 'Sentry']
 const VIEWS = ['unified', 'split', 'file'] as const
 
 export function Moving({ beat }: { beat: number }) {
@@ -78,6 +80,24 @@ export function Moving({ beat }: { beat: number }) {
           <IconButton icon={Sparkles} label="Reads again" busy={on} />
         </div>
       </Box>
+      <Box title="Grows · MarkStack · RunMark">
+        <Grows of={beat % 4} className="rounded-md bg-card p-1 shadow-panel">
+          <div className="flex h-8 items-center gap-2.5 px-2 text-sm">
+            <MarkStack marks={SERVICES.slice(0, 1 + (beat % 4)).map((id) => ({ id, mark: <ServiceGlyph id={id} name={id} size="size-3" /> }))} />
+            <Swap of={beat % 4} line soft>
+              Used {1 + (beat % 4)} {beat % 4 ? 'services' : 'service'}
+            </Swap>
+            <Chevron end open className="text-faint" />
+          </div>
+          {SERVICES.slice(0, 1 + (beat % 4)).map((id, at) => (
+            <div key={id} className="animate-fade flex h-7 items-center gap-2.5 px-2.5 text-sm">
+              <ServiceGlyph id={id} name={id} size="size-3.5" />
+              <span className="flex-1">{id}</span>
+              <RunMark run={at < beat % 4 ? 'done' : 'running'} />
+            </div>
+          ))}
+        </Grows>
+      </Box>
       <Box title="Loaded · RunDown">
         <Loaded ready={on} placeholder={<Skeleton width="70%" className="my-1" />}>
           <span className="text-sm">What was read</span>
@@ -129,9 +149,32 @@ export function Pickers() {
             <Segmented size="sm" label="Model" value={picked} onValueChange={setPicked} options={MODELS.map(({ id, name }) => ({ value: id, label: name }))} />
           </div>
         </div>
-        <HoverCard card={() => 'What a row says when the pointer rests on it.'}>
-          <span className="text-sm text-muted-foreground">Rest here</span>
-        </HoverCard>
+        <div className="flex flex-col gap-2">
+          <HoverCard card={() => 'What a row says when the pointer rests on it.'}>
+            <span className="text-sm text-muted-foreground">Rest here</span>
+          </HoverCard>
+          {/* The next one opens at once, in the first one's place. */}
+          <HoverCard
+            className=""
+            card={() => (
+              <HoverCardFrame
+                head={<HoverCardTitle age="2h">Refactor the settings page</HoverCardTitle>}
+                foot={
+                  <>
+                    <span className="text-faint">Checked just now</span>
+                    <Button size="sm">Open pull request</Button>
+                  </>
+                }
+              >
+                {Array.from({ length: 24 }, (_, i) => (
+                  <p key={i}>A line of the body, which scrolls between the head and the foot.</p>
+                ))}
+              </HoverCardFrame>
+            )}
+          >
+            <span className="text-sm text-muted-foreground">And here, for a card with a head and a foot</span>
+          </HoverCard>
+        </div>
       </div>
     </section>
   )

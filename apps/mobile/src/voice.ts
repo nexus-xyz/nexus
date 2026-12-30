@@ -14,8 +14,8 @@ export type { VoiceState };
  * Gateway's, `voice-gateway.ts`, or expo-speech). The tests give it fakes.
  *
  * An answer is said as it streams: each sentence goes to the voice as soon as it is written (`voice-sentences.ts`),
- * and the caption shows only the words the voice has begun. A refusal or a failed ask is one short line, said and
- * shown as the problem line; its detail is in the thread.
+ * and the thread shows only the words the voice has begun. A refusal or a failed ask is one short line, said aloud;
+ * its detail is in the thread.
  */
 
 /** The build turns voice mode on with `EXPO_PUBLIC_NEXUS_AGENT_VOICE=on`. */
@@ -27,17 +27,6 @@ export const voiceOn = (flag: string | undefined) => flag?.trim().toLowerCase() 
  * Nexus speaks, because voice mode listens only after a press.
  */
 export const SPEAKING_AUDIO = { playsInSilentMode: true, allowsRecording: false, interruptionMode: "doNotMix" } as const;
-
-/** The one word under the mark (A25). */
-export const VOICE_WORD: Record<VoiceState, string> = {
-  ready: "Ready",
-  listening: "Listening",
-  thinking: "Thinking",
-  speaking: "Speaking",
-  interrupted: "Interrupted",
-  "needs-you": "Needs you",
-  "cant-hear": "Can't hear you",
-};
 
 /**
  * A17's six voices. The phone does not say how a voice sounds, so each one is the phone's best voice at its own pitch
@@ -241,18 +230,20 @@ export const YIELD_MS = 600;
 /** The level each spoken word pulses to. */
 export const WORD_LEVEL = 0.75;
 
-const HEARD_NOTHING = "I didn't hear anything. Tap Talk and try again.";
+export const HEARD_NOTHING = "I didn't hear anything. Tap the mic and try again.";
 export const DENIED = "Nexus can't use the microphone or speech recognition. Allow both in Settings.";
-const PROBLEMS: Record<string, string> = {
+export const NETWORK = "The phone's speech service did not answer. Try again, or type instead.";
+/** What the recognizer's errors say, by its error code. */
+export const PROBLEMS: Record<string, string> = {
   "no-speech": HEARD_NOTHING,
   "speech-timeout": HEARD_NOTHING,
   "not-allowed": DENIED,
-  "language-not-supported": "This phone can't turn speech into words in your language yet. Tap Type.",
-  "service-not-allowed": "Speech recognition is off on this phone. Turn on dictation in Settings, or tap Type.",
-  network: "The phone's speech service did not answer. Try again, or tap Type.",
-  interrupted: "Something else took the microphone. Tap Talk to try again.",
+  "language-not-supported": "This phone can't turn speech into words in your language yet. Type instead.",
+  "service-not-allowed": "Speech recognition is off on this phone. Turn on dictation in Settings, or type instead.",
+  network: NETWORK,
+  interrupted: "Something else took the microphone. Tap the mic to try again.",
 };
-const FAILED = "That didn't work. Tap Talk to try again, or tap Type.";
+export const FAILED = "That didn't work. Tap the mic to try again, or type instead.";
 
 /** The microphone's volume (-2 to 10) as a level, 0 to 1. */
 export const levelOf = (volume: number) => Math.min(1, Math.max(0, volume / 10));

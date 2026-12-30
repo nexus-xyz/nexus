@@ -1,6 +1,7 @@
 import type { EventBody } from '../nexus-kit/protocol/types'
 import { list, num, obj, str, strings } from '../rest/read'
 import { cardsOf, consentOf, holdOf, type NexusCard, rememberedOf, safeUrl, seenOf, type Write, writeOf } from './cards'
+import { proposalOf } from './routines'
 
 // What Nexus answered, as the events a session's transcript is made of. `nexusCard` and `nexusSources` are ours: the
 // core protocol has no words for them.
@@ -61,6 +62,7 @@ export function saidOf(messages: unknown, id: string): Said {
         const notes = message.topic === 'memory' && message.state === 'remembered' ? rememberedOf([message.note]) : []
         if (hold) card({ type: 'held', text: words, hold })
         else if (notes.length) card({ type: 'remembered', notes })
+        else if (message.topic === 'routines' && message.state === 'proposed' && proposalOf(message.routine)) card({ type: 'routine', proposal: proposalOf(message.routine)!, text: words })
         else if (message.topic === 'watches' && message.state === 'proposed' && message.watch) card({ type: 'watch', proposal: obj(message.watch), text: words })
         else text(words)
         break

@@ -17,14 +17,14 @@ export function EditBody({ row: { input, output, state } }: { row: ToolRow }) {
 }
 
 /** `whole`: every line in full, for a request that the person has to read before it runs. */
-export function Diff({ input, whole }: { input: Record<string, unknown>; whole?: boolean }) {
+export function Diff({ input, whole, inRow }: { input: Record<string, unknown>; whole?: boolean; inRow?: boolean }) {
   const edits = Array.isArray(input.edits) ? (input.edits as Record<string, unknown>[]) : [input]
   const lines = edits.flatMap((edit) => diffRows(text(edit.old_string), text(edit.new_string) || text(edit.content)))
   if (whole)
     return (
       <div className="text-xs leading-[18px]">
         {lines.map((line, at) => (
-          <Line key={at} line={line} whole />
+          <Line key={at} line={line} whole inRow={inRow} />
         ))}
       </div>
     )
@@ -54,9 +54,9 @@ export function DiffLines({ input, most }: { input: Record<string, unknown>; mos
 }
 
 const TONE = { '+': 'bg-success/10 text-foreground', '-': 'bg-destructive/10 text-foreground', ' ': 'text-muted-foreground' }
-const Line = ({ line: { sign, text }, whole }: { line: DiffLine; whole?: boolean }) => (
-  <div className={cn('flex', whole ? 'break-words whitespace-pre-wrap' : 'pr-3 pl-1 whitespace-pre', TONE[sign])}>
-    <span aria-hidden={sign === ' ' || undefined} className={cn('w-5 shrink-0 text-center select-none', whole && 'w-4 text-left', sign === '+' ? 'text-success' : sign === '-' ? 'text-destructive' : 'text-faint')}>
+const Line = ({ line: { sign, text }, whole, inRow }: { line: DiffLine; whole?: boolean; inRow?: boolean }) => (
+  <div className={cn('flex', whole ? 'break-words whitespace-pre-wrap' : 'pr-3 pl-1 whitespace-pre', inRow && 'py-px pr-2 pl-0.5', TONE[sign])}>
+    <span aria-hidden={sign === ' ' || undefined} className={cn('w-5 shrink-0 text-center select-none', whole && (inRow ? 'mr-3 w-4!' : 'w-4 text-left'), sign === '+' ? 'text-success' : sign === '-' ? 'text-destructive' : 'text-faint')}>
       {sign === '-' ? '−' : sign}
     </span>
     {whole ? <span className="min-w-0">{showHidden(text) || ' '}</span> : text || ' '}

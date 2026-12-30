@@ -186,9 +186,19 @@ pub(crate) fn prepare_exact(spec: &Spawn) -> std::process::Command {
 
 fn pipe_command(spec: &Spawn, program: &Path, before: &[OsString]) -> std::process::Command {
     let mut command = self::command(program);
+    command.args(before);
+    #[cfg(windows)]
+    if is_cmd(program) {
+        // cmd reads its own command line, not a C runtime's quoting: `\"` would reach the script as written.
+        for arg in &spec.args {
+            std::os::windows::process::CommandExt::raw_arg(&mut command, arg);
+        }
+    } else {
+        command.args(&spec.args);
+    }
+    #[cfg(not(windows))]
+    command.args(&spec.args);
     command
-        .args(before)
-        .args(&spec.args)
         .env_clear()
         .envs(&spec.env)
         .current_dir(&spec.cwd)
@@ -198,6 +208,16 @@ fn pipe_command(spec: &Spawn, program: &Path, before: &[OsString]) -> std::proce
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     command
+}
+
+/// `cmd` or `cmd.exe`, by name or at a path.
+#[cfg(windows)]
+fn is_cmd(program: &Path) -> bool {
+    let named = |part: Option<&OsStr>, name: &str| {
+        part.and_then(OsStr::to_str)
+            .is_some_and(|part| part.eq_ignore_ascii_case(name))
+    };
+    named(program.file_stem(), "cmd") && (program.extension().is_none() || named(program.extension(), "exe"))
 }
 
 /// Starts `command`, which [`prepare`] built for `spec`.
@@ -229,9 +249,14 @@ fn start_command(spec: &Spawn, command: std::process::Command) -> std::io::Resul
     let mut command = tokio::process::Command::from(command);
     command.kill_on_drop(true);
     command.spawn().map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound && !spec.cwd.is_dir() {
+        // Windows says "The directory name is invalid" (ERROR_DIRECTORY) for a missing folder.
+        let folder_gone = matches!(
+            error.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        );
+        if folder_gone && !spec.cwd.is_dir() {
             std::io::Error::new(
-                error.kind(),
+                std::io::ErrorKind::NotFound,
                 format!("The folder {} does not exist.", spec.cwd.display()),
             )
         } else {
@@ -505,13 +530,17 @@ pub(crate) mod tests {
     }
 
     /// A session whose folder was deleted names the folder, not the agent that is still installed.
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_missing_folder_is_named_as_the_folder() {
         let gone = std::env::temp_dir().join(format!("nexus-no-such-folder-{}", std::process::id()));
+        let (program, flag) = if cfg!(windows) {
+            ("cmd", "/C")
+        } else {
+            ("/bin/sh", "-c")
+        };
         let spawn = Spawn {
-            program: PathBuf::from("/bin/sh"),
-            args: vec!["-c".into(), "true".into()],
+            program: PathBuf::from(program),
+            args: vec![flag.into(), "exit 0".into()],
             env: HashMap::new(),
             cwd: gone.clone(),
         };

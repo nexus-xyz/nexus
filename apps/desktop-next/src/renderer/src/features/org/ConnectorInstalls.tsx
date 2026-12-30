@@ -20,7 +20,7 @@ export function WorkspaceInstalls({ vendor, anchor }: { vendor: Vendor; anchor: 
       const url = await call('integrations.start', { vendor })
       web.openUrl(url)
     })}>Connect</Button>} foot={start.error && "Couldn't start the installation. Try again."}>
-      {!query.data && <Row label={query.isPending ? 'Loading workspaces…' : 'Workspace connections are unavailable'} />}
+      {!query.data && <Reading what="workspaces" query={query} />}
       {query.data?.length === 0 && <Row label="No workspaces connected" />}
       {query.data?.map(({ id, name, pending }) => (
         <Row key={id} lead={<ServiceMark id={vendor} name={vendor} />} label={name || title} hint={pending ? 'Finish confirmation in the install tab.' : 'Connected'}>
@@ -39,11 +39,21 @@ export function WorkspaceInstalls({ vendor, anchor }: { vendor: Vendor; anchor: 
 
 const queryKey = ['integrations', 'grants']
 export function AutomationGrants() {
-  const { data, isPending } = useQuery({ queryKey, queryFn: () => call('integrations.grants') })
+  const query = useQuery({ queryKey, queryFn: () => call('integrations.grants') })
   return (
     <Section title="Bots and automations" anchor="grants">
-      {data ? <Choices data={data} /> : <Row label={isPending ? 'Loading permissions…' : 'Permissions are unavailable'} />}
+      {query.data ? <Choices data={query.data} /> : <Reading what="permissions" query={query} />}
     </Section>
+  )
+}
+
+/** These reads can return null when the service does not answer. */
+function Reading({ what, query }: { what: string; query: { isPending: boolean; isFetching: boolean; refetch(): Promise<unknown> } }) {
+  if (query.isPending) return <Row label={`Loading ${what}…`} />
+  return (
+    <Row label={`Couldn't load the ${what}`}>
+      <Button size="sm" loading={query.isFetching} onClick={() => void query.refetch()}>Try again</Button>
+    </Row>
   )
 }
 

@@ -51,6 +51,7 @@ const SERVICE = [
   'GET /agent/intro',
   'GET /agent/routines',
   'POST /agent/routines',
+  'GET /agent/routines/*',
   'DELETE /agent/routines/*',
   'POST /agent/intro/seen',
 ]

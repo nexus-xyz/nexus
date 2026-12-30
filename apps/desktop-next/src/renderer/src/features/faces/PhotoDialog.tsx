@@ -61,7 +61,7 @@ export function PhotoDialog({ close }: { close(): void }) {
               Save
             </Button>
           ) : (
-            <Button variant="primary" disabled={!!busy} onClick={() => file.current?.click()}>
+            <Button variant="primary" data-autofocus disabled={!!busy} onClick={() => file.current?.click()}>
               Choose photo
             </Button>
           )}

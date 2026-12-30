@@ -7,10 +7,10 @@ import { isInPlace } from './paths'
 import { deleteOrgToken, deleteToken, getOrgToken, getToken, setOrgToken, setToken, takeOrgTokens } from './tokens'
 import { log, toMain } from './log'
 import { type Answer, browserPage, listen, type Listener } from './browserSignIn'
-import { forgetAccount, keepAccount, keepLastOrg, keepSignedIn, keepWithout, keptAccount, keptWithout, lastOrg, type Without } from './lastAccount'
+import { forgetAccount, keepAccount, keepLastOrg, keepWithout, keptAccount, keptWithout, lastOrg, type Without } from './lastAccount'
 
 // Sign-in in the browser (browserSignIn.ts). A server that does not have it yet gives a code to type there, as for
-// `nexus auth login` and GPUI (crates/nexus-client/src/device.rs).
+// `nexus auth login` and the desktop app (crates/nexus-client/src/device.rs).
 
 /** Nexus's own desktop app. A server that records the app refuses an id that it does not know. */
 const DESKTOP_CLIENT_ID = process.env.NEXUS_DESKTOP_CLIENT_ID || 'nxc_desktop'
@@ -225,9 +225,7 @@ export class Auth {
       void next.post('/v1/auth/logout', {}).catch(() => {})
       throw new Error('Sign-in cancelled.')
     }
-    const state = await this.take(next, account)
-    keepSignedIn(next.base)
-    return state
+    return this.take(next, account)
   }
 
   private async inBrowser(anon: Gateway, listener: Listener, mine: number): Promise<AuthState> {
@@ -331,9 +329,7 @@ export class Auth {
       throw error
     })
     if (mine !== this.attempt) throw new Error('Sign-in cancelled.')
-    const state = await this.take(next, account)
-    keepSignedIn(next.base)
-    return state
+    return this.take(next, account)
   }
 
   device?: (d: DeviceCode) => void

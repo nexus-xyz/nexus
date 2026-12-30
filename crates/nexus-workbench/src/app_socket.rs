@@ -8,8 +8,7 @@
 //! [`crate::secret_request::TOOLS`], or none for the browser), and one MCP JSON-RPC message. The reply is the
 //! message's JSON-RPC answer.
 //!
-//! - [`serve`] and [`read_request`]: the server's loop and its read of one request. Nexus GPUI (src/app_socket.rs)
-//!   serves with them.
+//! - [`serve`] and [`read_request`]: the server's loop and its read of one request. The desktop app serves with them.
 //! - [`Grants`]: the credentials, one per agent run, scoped to the session, the organization and the sign-in.
 //! - [`relay`]: the client side, which the built-in server uses (`mcp::relay_to_app`).
 //! - [`Relayed`]: a call the background service (nexus-host's `app_relay`) passes to the app over its connection.
@@ -121,12 +120,20 @@ pub fn read_request(stream: &TcpStream) -> Result<Value, String> {
 
 /// Sends one request to the app's socket, and returns the reply's line, waiting at most `wait` for it.
 pub fn relay(address: &SocketAddr, request: &Value, wait: Duration) -> Result<String, String> {
+    read_reply(&send_request(address, request, wait)?)
+}
+
+pub(crate) fn send_request(address: &SocketAddr, request: &Value, wait: Duration) -> Result<TcpStream, String> {
     let mut stream = TcpStream::connect_timeout(address, Duration::from_secs(3)).map_err(|error| error.to_string())?;
     stream.set_read_timeout(Some(wait)).map_err(|error| error.to_string())?;
     stream
         .set_write_timeout(Some(Duration::from_secs(3)))
         .map_err(|error| error.to_string())?;
     writeln!(stream, "{request}").map_err(|error| error.to_string())?;
+    Ok(stream)
+}
+
+pub(crate) fn read_reply(stream: &TcpStream) -> Result<String, String> {
     let mut reply = String::new();
     let read = BufReader::new(stream.take(20 * 1024 * 1024))
         .read_line(&mut reply)
@@ -153,13 +160,14 @@ pub struct Grant {
 #[derive(Debug)]
 enum Holder {
     SignedIn(Grant),
+    Video(Grant),
     Local { run: String },
 }
 
 impl Holder {
     fn run(&self) -> &str {
         match self {
-            Self::SignedIn(grant) => &grant.run,
+            Self::SignedIn(grant) | Self::Video(grant) => &grant.run,
             Self::Local { run } => run,
         }
     }
@@ -181,7 +189,20 @@ impl Grants {
         token
     }
 
-    /// A new credential for `grant` that starts `servers` through the launcher (`nexus-desktop-mcp`'s `launch`), and
+    /// Video credentials cannot call other servers, and other servers cannot call Video.
+    pub fn add_video(&mut self, grant: Grant) -> String {
+        let token = uuid::Uuid::new_v4().to_string();
+        self.grants.insert(token.clone(), Holder::Video(grant));
+        token
+    }
+
+    pub fn has_video(&self, session: &str) -> bool {
+        self.grants
+            .values()
+            .any(|holder| matches!(holder, Holder::Video(grant) if grant.thread == session))
+    }
+
+    /// A new credential for `grant` that starts `servers` through the launcher, and
     /// does nothing else.
     pub fn add_launch(&mut self, grant: Grant, servers: Launchables) -> String {
         let token = self.add(grant);
@@ -224,13 +245,21 @@ impl Grants {
         let message = &input["message"];
         let launching = input["tools"] == LAUNCH_TOOLS;
         let local = matches!(self.grants.get(token), Some(Holder::Local { .. }));
-        let signed_in = self.authorize_held(token, holds);
+        let signed_in = self.authorize_held(token, &holds);
         let may_launch = self.launches.contains_key(token);
         if launching && may_launch && (local || signed_in.is_some()) {
             return Checked::Answered(self.launch(token, message));
         }
         match signed_in {
-            Some(grant) if !launching && !may_launch => Checked::Call(grant),
+            _ if input["tools"] == crate::video_routing::FEATURE
+                && let Some(Holder::Video(grant)) = self.grants.get(token)
+                && holds(&grant.scope, &grant.sign_in) =>
+            {
+                Checked::Call(grant.clone())
+            }
+            Some(grant) if !launching && !may_launch && input["tools"] != crate::video_routing::FEATURE => {
+                Checked::Call(grant)
+            }
             _ => Checked::Answered(json!({"jsonrpc": "2.0", "id": message["id"],
                 "error": {"code": -32001, "message": INVALID}})),
         }
@@ -265,7 +294,7 @@ impl Grants {
             .grants
             .drain()
             .filter_map(|(_, holder)| match holder {
-                Holder::SignedIn(grant) => Some(grant.run),
+                Holder::SignedIn(grant) | Holder::Video(grant) => Some(grant.run),
                 Holder::Local { .. } => None,
             })
             .collect();

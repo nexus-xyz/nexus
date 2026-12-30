@@ -1,5 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query'
 import { type ComponentProps, lazy, type ReactNode, Suspense, useEffect, useState } from 'react'
+import { useShown } from '@/features/agent-window'
 import { Onboarding, useStep } from '@/features/onboarding'
 import { Away, NoOrganization, SignIn } from '@/features/sign-in'
 import { useAccount, useStanding } from '@/models/account'
@@ -19,6 +20,8 @@ import { Shell } from './Shell'
 
 // Here when the app is idle: nothing has a notice to show before that, or it shows a moment later.
 const Toaster = part<ComponentProps<typeof ToasterType>>(() => import('@/ui/Toast').then((m) => m.Toaster))
+// An agent's interface change on show: it comes with the first one.
+const InterfacePreview = part(() => import('@/features/agent-window/InterfacePreview').then((m) => m.InterfacePreview))
 const Stage = whole(part<{ children: ReactNode }>(() => import('@/features/stage').then((m) => m.Stage)))
 const AskNexus = lazy(() => import('@/features/ask').then((m) => ({ default: m.AskNexus })))
 // It is a lazy one itself, and React draws no lazy one whose content is another.
@@ -28,6 +31,7 @@ setPictures((url) => call('app.picture', { url }))
 
 export function App() {
   const notices = useNotices()
+  const previewing = useShown((state) => !!state.shown)
   // From the first notice on: the last one leaves by itself.
   const [noticed, setNoticed] = useState(false)
   if (notices.length > 0 && !noticed) setNoticed(true)
@@ -48,6 +52,7 @@ export function App() {
           <Main />
           <OverlayHost />
           <Suspense>{noticed && <Toaster items={notices} onDismiss={dismissNotice} />}</Suspense>
+          <Suspense>{previewing && <InterfacePreview />}</Suspense>
         </TooltipProvider>
       </QueryClientProvider>
     </Broken>

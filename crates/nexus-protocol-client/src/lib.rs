@@ -14,7 +14,7 @@
 //! | Where | Transport | Runtime |
 //! | --- | --- | --- |
 //! | Native | [`transport::TokioTransport`], or `UnixTransport` for the engine on this computer | [`TokioRuntime`] |
-//! | Browser | [`transport::BrowserTransport`] | the app's executor (GPUI's, in `nexus-desktop-protocol`) |
+//! | Browser | [`transport::BrowserTransport`] | the app's executor |
 //! | Tests | [`transport::pair`] | the test's own clock |
 
 mod client;

@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { Wallet } from 'lucide-react'
+import { Check, Wallet } from 'lucide-react'
 import type { Bot, BotChange } from '@shared/rest/bots'
 import { Chip } from '@/features/composer'
 import { ModelPicker, type Picked } from '@/features/model-picker'
@@ -8,7 +8,7 @@ import { notify } from '@/models/notices'
 import { call } from '@/services/platform'
 import { cn } from '@/lib/cn'
 import { dollarsOf } from '@/lib/format'
-import { Popover, PopoverContent, PopoverTrigger } from '@/ui'
+import { Icon, Popover, PopoverContent, PopoverTrigger } from '@/ui'
 import { agentOf, BOT_AGENTS } from '../rules/bots'
 import { paysFor, type PaysFor } from '../rules/pays'
 import { type Offered, planLocked, useOffered, usePayer, usePlanRow, usePays } from './pay'
@@ -26,12 +26,13 @@ export const changeOf = ({ agent, model, effort, fast, payer }: Picked): BotChan
 
 export function BotModel({ bot, unpaid, onPick, words }: { bot: Runs; /** Nobody pays yet. */ unpaid?: boolean; onPick(change: BotChange, offered: Offered | undefined): void; words?: string }) {
   const { offered, project } = useOffered(bot.agent, bot.model, bot.projects)
-  const { org, plansAllowed } = usePayer()
-  const pays = paysFor(bot, org, plansAllowed)
+  const { org, plansAllowed, chatgpt } = usePayer()
+  const pays = paysFor(bot, org, plansAllowed, chatgpt)
   const pick = (picked: Picked) => {
     const change = changeOf(picked)
     // The picker lists the plans that a session can run on. A bot takes fewer.
-    const locked = change.pays === 'plan' && planLocked(paysFor({ ...bot, agent: change.agent ?? bot.agent, pays: 'credits' }, org, plansAllowed))
+    const checkPlan = change.pays === 'plan' || (change.agent && !change.pays && bot.pays === 'plan')
+    const locked = checkPlan && planLocked(paysFor({ ...bot, agent: change.agent ?? bot.agent, pays: 'credits' }, org, plansAllowed, chatgpt), plansAllowed, picked.account)
     if (locked) notify('This bot can’t run on that plan', { description: locked })
     else onPick(change, offered)
   }
@@ -92,13 +93,24 @@ function Payers({ pays, title, onPick, disabled }: { pays: PaysFor; title: strin
             aria-checked={row.payer === pays.payer}
             disabled={row.off || disabled}
             onClick={() => row.payer !== pays.payer && onPick(row.value)}
-            className={cn('transition-state flex flex-col gap-0.5 rounded-control px-2.5 py-2 text-left ring-inset hover:bg-hover disabled:hover:bg-transparent', row.payer === pays.payer ? 'bg-selected' : 'ring-1 ring-ring-control', row.off && 'text-faint')}
+            className={cn(
+              'transition-state flex flex-col gap-0.5 rounded-control px-2.5 py-2 text-left ring-1 ring-ring-control ring-inset enabled:hover:bg-hover aria-checked:bg-selected',
+              row.off && 'text-faint',
+            )}
           >
-            <span className="text-sm font-medium">{row.name}</span>
+            <span className="flex items-center justify-between gap-2 text-sm font-medium">
+              {row.name}
+              {row.payer === pays.payer && <Icon icon={Check} size={14} className="shrink-0 text-foreground" />}
+            </span>
             {row.detail && <span className="text-xs text-pretty text-muted-foreground">{row.detail}</span>}
           </button>
         ))}
       </div>
+      {pays.agent === 'codex' && pays.payer === 'plan' && plan && !plan.off && (
+        <button type="button" className="focus-ring self-start rounded-sm text-xs font-medium text-secondary hover:text-foreground" disabled={disabled} onClick={() => onPick('plan')}>
+          Authorize the current ChatGPT login
+        </button>
+      )}
       <p className="text-xs text-pretty text-muted-foreground">Applies to all future runs of this bot, including scheduled ones.</p>
       <div className="-mx-1 flex gap-1 border-t border-border pt-2">
         {[

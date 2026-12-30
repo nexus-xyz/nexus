@@ -23,9 +23,10 @@ function Leaves({ sheet, quick }: { sheet?: boolean; quick?: boolean }) {
   return <span ref={mark} hidden />
 }
 
+// Each portal paints its shade after the previous panel and before its own.
 function Shade({ quick }: { quick?: boolean }) {
   return (
-    <D.Overlay className={cn(quick ? 'animate-quick' : 'animate-fade', 'no-drag fixed inset-0 z-40 bg-scrim')}>
+    <D.Overlay className={cn(quick ? 'animate-quick' : 'animate-fade', 'no-drag fixed inset-0 z-50 bg-scrim')}>
       <Leaves quick />
     </D.Overlay>
   )
@@ -50,15 +51,52 @@ interface ModalProps {
   onEscape?(event: KeyboardEvent): void
 }
 
+interface DialogProps extends ModalProps {
+  /** Escape and Cancel return to the opener. An action such as Open closes the dialog itself. */
+  returnFocusOnCancel?: boolean
+}
+
+// These controlled dialogs have no Radix Trigger. Save focusable parents before a virtual
+// row goes away so the keyboard can still return to the surrounding preview.
+function rememberOpener() {
+  const opener = document.activeElement
+  if (!(opener instanceof HTMLElement) || opener === document.body) return
+  const targets = [opener]
+  for (let parent = opener.parentElement; parent; parent = parent.parentElement) {
+    if (parent.hasAttribute('tabindex')) targets.push(parent)
+  }
+  return { opener, targets, cancelled: false }
+}
+
 /** A question, or a short form. Esc and a press beside it are a way out too. */
-export function Dialog({ open, onOpenChange, title, mark, description, children, footer, cancel, className, full, onEscape }: ModalProps) {
+export function Dialog({ open, onOpenChange, title, mark, description, children, footer, cancel, className, full, onEscape, returnFocusOnCancel }: DialogProps) {
   const container = usePortalContainer()
+  const origin = useRef<ReturnType<typeof rememberOpener>>(undefined)
+  function beforeOpen(event: Event) {
+    origin.current = rememberOpener()
+    focusOwn(event)
+  }
+  function change(next: boolean) {
+    if (origin.current) origin.current.cancelled = !next
+    onOpenChange(next)
+  }
+  function afterClose(event: Event) {
+    stayWhereTheyAre(event)
+    const from = origin.current
+    if (event.defaultPrevented || !from || (!from.cancelled && from.opener.isConnected)) return
+    for (const target of from.targets) {
+      if (!target.isConnected) continue
+      target.focus({ preventScroll: true })
+      if (document.activeElement === target) return
+    }
+  }
   return (
-    <D.Root open={open} onOpenChange={onOpenChange}>
+    <D.Root open={open} onOpenChange={returnFocusOnCancel ? change : onOpenChange}>
       <D.Portal container={container}>
         <Shade />
         <D.Content
-          onCloseAutoFocus={stayWhereTheyAre}
+          onOpenAutoFocus={returnFocusOnCancel ? beforeOpen : focusOwn}
+          onCloseAutoFocus={returnFocusOnCancel ? afterClose : stayWhereTheyAre}
           onEscapeKeyDown={onEscape}
           data-rises
           className={cn('animate-pop no-drag fixed inset-0 z-50 m-auto flex h-fit max-h-[calc(100vh-32px)] w-[min(440px,calc(100vw-32px))] flex-col rounded-lg bg-menu floats shadow-pop ring-1 ring-ring-menu outline-none', className, full && 'max-sm:h-dvh max-sm:max-h-none max-sm:w-full max-sm:rounded-none')}
@@ -78,7 +116,7 @@ export function Dialog({ open, onOpenChange, title, mark, description, children,
           {/* The room above it: what fills the box to its edges, and what scrolls in it, start at the same line. */}
           <div className={cn('scroll-y -mt-1 flex min-h-0 flex-col gap-4 px-5 pb-5 empty:hidden', full && 'max-sm:flex-1')}><Comes>{children}</Comes></div>
           {footer && (
-            <div className="flex shrink-0 items-center justify-end gap-2 border-t border-border px-5 py-3">
+            <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3">
               {cancel && (
                 <D.Close asChild>
                   <Button>{cancel}</Button>
@@ -120,13 +158,20 @@ export function Modal({ title, onClose, children, className }: { title: string; 
 }
 
 /** A panel that slides in from the right edge (settings sections, details). */
-export function Sheet({ open, onOpenChange, title, mark, description, children, footer, className }: ModalProps) {
+export function Sheet({ open, onOpenChange, title, mark, description, children, footer, className, requireExplicitClose }: ModalProps & { requireExplicitClose?: boolean }) {
   const container = usePortalContainer()
+  const guard = requireExplicitClose ? (event: Event) => event.preventDefault() : undefined
   return (
     <D.Root open={open} onOpenChange={onOpenChange}>
       <D.Portal container={container}>
         <Shade />
-        <D.Content onCloseAutoFocus={stayWhereTheyAre} className={cn('animate-sheet no-drag fixed top-2 right-2 bottom-2 z-50 flex w-[min(420px,calc(100vw-32px))] flex-col rounded-lg bg-menu floats shadow-pop ring-1 ring-ring-menu outline-none', className)}>
+        <D.Content
+          onOpenAutoFocus={focusOwn}
+          onCloseAutoFocus={stayWhereTheyAre}
+          onEscapeKeyDown={guard}
+          onInteractOutside={guard}
+          className={cn('animate-sheet no-drag fixed top-2 right-2 bottom-2 z-50 flex w-[min(420px,calc(100vw-32px))] flex-col rounded-lg bg-menu floats shadow-pop ring-1 ring-ring-menu outline-none', className)}
+        >
           <div className="flex h-head shrink-0 items-center gap-2 border-b border-border pr-2 pl-4">
             {mark}
             <D.Title className="min-w-0 flex-1 truncate text-base font-semibold text-foreground">{title}</D.Title>

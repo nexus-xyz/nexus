@@ -6,7 +6,7 @@ import { cardOf, Relay, type Shown } from './relay'
 import { type Answer, AnswerStream, BRIEF } from './stream'
 
 // The rules alone, without the session's views.
-vi.mock('@/features/session', () => import('../session/approval'))
+vi.mock('@/features/session', () => import('../session/request'))
 
 // ---- An answer, sentence by sentence (./stream.ts)
 

@@ -125,7 +125,7 @@ export async function getToken(gateway: string): Promise<string | null> {
 export const setToken = (gateway: string, token: string) => write(gateway, token)
 
 /**
- * This computer's device key for `gateway` (./deviceKey.ts), beside its sign-in and under the GPUI app's name for it.
+ * This computer's device key for `gateway` (./deviceKey.ts), beside its sign-in and under the desktop app's name for it.
  * A sign-out keeps it: the computer stays the same device for Gateway, and needs no new approval.
  */
 const deviceAccount = (gateway: string) => `${gateway}#e2e-device`

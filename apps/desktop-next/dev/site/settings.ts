@@ -159,19 +159,51 @@ export async function settings(tools: Parameters<typeof eachOf>[0]) {
     }),
     () => each('settings: what is the website’s opens a tab, and this one keeps its place', async (_site, context, page) => {
       await opened(page, 'acme')
-      // On the website this page's address is a part of Preferences, so it is reached by a click.
-      await page.goto('/app/acme/settings/preferences')
-      await page.getByRole('button', { name: /^Notifications/ }).click()
-      const push = page.getByRole('button', { name: /Push notifications in this browser/ })
-      await push.waitFor()
-      const tab = context.waitForEvent('page')
-      await push.click()
-      is('the tab', path(await tab), '/app/acme/settings/preferences?view=website#web-push')
       await page.goto('/app/acme/usage')
       const billing = context.waitForEvent('page')
       await page.getByRole('tab', { name: 'Billing' }).click()
-      is('the tab', path(await billing), '/app/acme/settings/billing?view=website')
+      is('the tab', path(await billing), '/app/acme/settings/billing')
       is('this tab', path(page), '/app/acme/usage')
+    }),
+    () => each('settings: push in this browser is a switch on the page, also from its old address', async (_site, _context, page) => {
+      await opened(page, 'acme')
+      await page.goto('/app/acme/settings/preferences#web-push')
+      const push = page.getByRole('switch', { name: 'Push in this browser' })
+      await push.waitFor()
+      if (!process.env.SHOTS) return
+      await mkdir(out, { recursive: true })
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme })
+        await push.scrollIntoViewIfNeeded()
+        await page.waitForTimeout(400)
+        await page.screenshot({ path: join(out, `push-${colorScheme}.png`) })
+      }
+    }),
+    () => each('settings: empty skills only offers imports the browser can do', async (_site, _context, page) => {
+      await opened(page, 'acme')
+      await page.route('**/v1/skills', (route) => route.fulfill({ json: { skills: [] } }))
+      await page.goto('/app/acme/skills')
+      await page.getByText('No skills yet').waitFor()
+      await page.getByRole('button', { name: 'Import a file…' }).waitFor()
+      if (process.env.SHOTS) {
+        for (const width of [1280, 390]) {
+          await page.setViewportSize({ width, height: 844 })
+          for (const colorScheme of ['light', 'dark'] as const) {
+            await page.emulateMedia({ colorScheme })
+            await page.screenshot({ path: join(out, `skills-${width}-${colorScheme}.png`), animations: 'disabled' })
+          }
+        }
+      }
+      is('desktop import', await page.getByRole('button', { name: 'Import settings' }).count(), 0)
+    }),
+    () => each('settings: a link to one skill and to one repository opens it, and Back leaves the list', async (_site, _context, page) => {
+      await opened(page, 'acme')
+      for (const [address, one, list] of [['/skills#skl_1', 'release-notes', 'Your skills'], ['/settings/repositories#acme%2Fwebsite', 'acme/website', 'Repositories']] as const) {
+        await page.goto(`/app/acme${address}`)
+        await page.getByRole('heading', { name: one }).waitFor()
+        await page.locator('main').getByRole('button', { name: list, exact: true }).click()
+        await page.getByRole('heading', { name: one }).waitFor({ state: 'detached' })
+      }
     }),
     () => each('settings: the Dark theme is shown dark on a light page', async (_site, _context, page) => {
       await opened(page, 'acme')
@@ -188,6 +220,39 @@ export async function settings(tools: Parameters<typeof eachOf>[0]) {
       await page.getByRole('menuitem', { name: 'Customer terms' }).waitFor()
       if (process.env.SHOTS) await page.screenshot({ path: join(out, 'home-unpaid.png') })
     }, { world: 'unpaid' }),
+    () => each('settings: personal plans wait and retry before showing where plans connect', async (_site, _context, page) => {
+      await opened(page, 'acme')
+      let release!: () => void
+      const wait = new Promise<void>((resolve) => { release = resolve })
+      await page.route('**/v1/plan-logins', async (route) => {
+        await wait
+        await route.fulfill({ status: 400, json: { error: { message: 'Unavailable' } } })
+      })
+      await page.goto('/app/acme/settings/subscriptions')
+      const plans = page.getByRole('region', { name: 'Your plans' })
+      await plans.waitFor()
+      const picture = async (state: string) => {
+        if (!process.env.SHOTS) return
+        for (const width of [1280, 390]) {
+          await page.setViewportSize({ width, height: 844 })
+          for (const colorScheme of ['light', 'dark'] as const) {
+            await page.emulateMedia({ colorScheme })
+            await page.screenshot({ path: join(out, `plans-read-${state}-${width}-${colorScheme}.png`) })
+          }
+        }
+      }
+      const empty = plans.getByText('Plans connect in the desktop app for now')
+      const early = await empty.count()
+      await picture('waiting')
+      release()
+      const retry = plans.getByRole('button', { name: 'Try again' })
+      await retry.waitFor()
+      await picture('failed')
+      is('no empty state during loading', early, 0)
+      await page.unroute('**/v1/plan-logins')
+      await retry.click()
+      await empty.waitFor()
+    }),
     () => each('settings: a server without plan logins says where plans connect for now', async (_site, _context, page) => {
       await opened(page, 'acme')
       await page.goto('/app/acme/settings/subscriptions')

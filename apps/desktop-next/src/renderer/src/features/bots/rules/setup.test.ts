@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { PreviewTrigger, Trigger } from '@shared/rest/bots'
-import { linesOf, previewWords, recentNewBots, setupRefusal, undoable } from './setup'
+import { linesOf, previewOf, previewWords, recentNewBots, setupRefusal, undoable } from './setup'
 
 const trigger = (more: Partial<Trigger>): Trigger => ({ id: 'new0', kind: 'time', prompt: 'Go', enabled: true, allowedSenders: [], ...more })
 const names = { every: [], channels: [{ id: 'C1', name: 'support' }], teams: [] }
@@ -35,6 +35,19 @@ describe('when the proposed triggers would fire', () => {
   const event = (index: number, events: [string, string][], reason?: PreviewTrigger['reason']): PreviewTrigger => ({ index, kind: 'github', nextRuns: [], events: events.map(([at, summary]) => ({ at: Date.parse(at), summary })), reason })
   const words = (triggers: PreviewTrigger[], added: number[], zone = 'America/Sao_Paulo') => previewWords({ triggers }, added, zone, now)
 
+  it('replaces an unzoned preview without changing explicit zones or the proposal', () => {
+    const local = trigger({ schedule: { cron: '0 9 * * 1-5', timezone: '' } })
+    const tokyo = trigger({ schedule: { cron: '0 8 * * *', timezone: 'Asia/Tokyo' } })
+    const change = { add: [local, tokyo], remove: [], connect: [], more: false }
+    const preview = { triggers: [time(0, '2026-12-22T09:00:00Z')] }
+    const proposal = { change, preview, state: 'open' } as const
+    const request = previewOf(proposal, 'America/Sao_Paulo')
+    expect(request.preview).toBeUndefined()
+    expect(request.change.add.map((one) => one.schedule?.timezone)).toEqual(['America/Sao_Paulo', 'Asia/Tokyo'])
+    expect(local.schedule?.timezone).toBe('')
+    expect(previewOf({ ...proposal, change: { ...change, add: [tokyo] } }, 'UTC').preview).toBe(preview)
+    expect(previewOf({ ...proposal, state: 'applied' }, 'UTC').preview).toBe(preview)
+  })
   it('shows the next runs in the person’s zone, the soonest first', () => {
     const runs = ['2026-12-23T12:00:00Z', '2026-12-21T12:30:00Z', '2026-12-22T12:00:00Z', '2026-12-24T12:00:00Z']
     expect(words([time(0, ...runs)], [0])?.next).toEqual(['Today 09:30', 'Tue, Dec 22, 09:00', 'Wed, Dec 23, 09:00'])
@@ -44,7 +57,7 @@ describe('when the proposed triggers would fire', () => {
     const matches = words([event(1, [['2026-12-20T12:00:00Z', 'Older']]), event(2, [['2026-12-21T11:00:00Z', 'Newest']])], [1, 2], 'UTC')
     expect(matches).toEqual({ next: [], recent: [{ when: 'Today 11:00', summary: 'Newest' }, { when: 'Sun, Dec 20, 12:00', summary: 'Older' }], none: undefined })
     expect(words([event(0, [], 'no_recent_events')], [0])?.none).toBe('No matching events in the last 7 days')
-    expect(words([event(0, [], 'events_not_kept')], [0])?.none).toBe("Nexus doesn't keep these events yet")
+    expect(words([event(0, [], 'events_not_kept')], [0])?.none).toBe("Can't show past events. The trigger still works.")
     expect(words([event(0, [], 'unknown')], [0])?.none).toBe('No recent events to show')
     expect(words([event(0, [])], [0])?.none).toBe('No recent events to show')
   })

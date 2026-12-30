@@ -32,7 +32,7 @@ let reads: string[]
 let given: string[]
 let logins: object | undefined
 beforeEach(() => {
-  bots = [{ id: 'bot_1', ownerKind: 'person', pays: 'plan', runsOn: 'cloud' }]
+  bots = [{ id: 'bot_1', agent: 'claude-code', ownerKind: 'person', pays: 'plan', runsOn: 'cloud' }]
   runs = []
   answers = []
   asked = []
@@ -130,6 +130,12 @@ it('says when the plan is used up, and that nothing is connected', async () => {
   await plans.bots.look()
   expect(asked[1]!.body.agents).toEqual([])
 })
+it('does not claim a Codex run with the computer’s Claude login', async () => {
+  const { plans } = await app()
+  bots = [{ id: 'bot_codex', agent: 'codex', ownerKind: 'person', pays: 'plan', runsOn: 'cloud' }]
+  await plans.bots.start(true)
+  expect(asked).toHaveLength(0)
+})
 it('leaves a server alone that starts no such runs, and asks nothing while no bot is on the plan', async () => {
   const { plans } = await app()
   answers = [new GatewayError('off', 503, 'bot_runs_off', null)]
@@ -137,7 +143,7 @@ it('leaves a server alone that starts no such runs, and asks nothing while no bo
   await plans.bots.look()
   expect(asked).toHaveLength(1)
   const next = await app()
-  bots = [{ id: 'bot_1', ownerKind: 'company', pays: 'plan', runsOn: 'cloud' }, { id: 'bot_2', ownerKind: 'person', pays: 'credits', runsOn: 'cloud' }]
+  bots = [{ id: 'bot_1', agent: 'claude-code', ownerKind: 'company', pays: 'plan', runsOn: 'cloud' }, { id: 'bot_2', agent: 'claude-code', ownerKind: 'person', pays: 'credits', runsOn: 'cloud' }]
   await next.plans.bots.start(true)
   expect(asked).toHaveLength(1)
 })

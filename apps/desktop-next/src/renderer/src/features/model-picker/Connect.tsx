@@ -1,5 +1,6 @@
+import { ExternalLink } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { GiveToken, TokenCommand } from '@/features/plans'
+import { GiveToken, PlanCode, TokenCommand } from '@/features/plans'
 import { openSignIn } from '@/models/agents'
 import { cancelPlan, connectPlan, pastePlan, sendPlanCode, takeCopiedPlan, usePlans } from '@/models/plans'
 import { AgentMark, Button, Input, Spinner } from '@/ui'
@@ -30,54 +31,62 @@ export function Connect({ agent, plan, account, onDone }: Props) {
     if (now && code.trim()) sendPlanCode(now.id, code.trim())
     setCode('')
   }
+  const page = link && (
+    <Button size="sm" icon={ExternalLink} onClick={() => openSignIn(link)}>
+      Open page
+    </Button>
+  )
+  const quit = (
+    <Button size="sm" variant="ghost" onClick={() => cancelPlan(agent)}>
+      Cancel
+    </Button>
+  )
   return (
-    <div className="m-auto flex w-full max-w-64 flex-col items-center gap-3 px-3 text-center text-sm">
-      <AgentMark of={agent} size={24} />
-      {runs ? (
-        <>
-          <p role="status" className="text-pretty text-foreground">
-            {now.code ? 'Type this code on the page that opened:' : now.state === 'reading' ? 'Loading your plan…' : now.state === 'waiting' ? 'Approve it in your browser.' : `Opening ${plan}…`}
-          </p>
-          {now.code ? <p className="selectable font-mono text-md text-foreground">{now.code}</p> : <Spinner />}
-          {now.code && <p className="text-xs text-pretty text-muted-foreground">Only approve this code if you started this sign-in yourself.</p>}
-          {now.takesCode && (
-            <form className="flex w-full gap-1.5" onSubmit={(event) => (event.preventDefault(), send())}>
-              <Input aria-label="Code from the page" placeholder="Code from the page" autoComplete="off" value={code} onChange={(event) => setCode(event.target.value)} />
-              <Button type="submit" disabled={!code.trim()}>
-                Send
-              </Button>
-            </form>
-          )}
-          <div className="flex gap-1.5">
-            {link && (
-              <Button size="sm" onClick={() => openSignIn(link)}>
-                Open the page again
+    <div className="scroll-y flex min-h-0 flex-1 flex-col">
+      <div className={`m-auto flex w-full shrink-0 flex-col items-center gap-3 p-3 text-center text-sm ${runs && now.code ? 'max-w-80' : 'max-w-64'}`}>
+        {runs && now.code ? (
+          <PlanCode key={now.code + now.id} plan={plan} code={now.code} endsAt={now.codeEndsAt} page={page} quit={quit} />
+        ) : runs ? (
+          <>
+            <AgentMark of={agent} size={24} />
+            <p role="status" className="text-pretty text-foreground">
+              {now.state === 'reading' ? 'Checking your plan…' : now.state === 'waiting' ? 'Continue in your browser' : `Opening ${plan}…`}
+            </p>
+            <Spinner />
+            <div className="flex flex-wrap justify-center gap-1.5">
+              {page}
+              {quit}
+            </div>
+          </>
+        ) : (
+          <>
+            <AgentMark of={agent} size={24} />
+            <p role={now ? 'alert' : undefined} className="text-pretty text-muted-foreground">
+              {now?.why ?? `Use your ${plan} plan for your sessions. You sign in with ${plan}, not with Nexus.`}
+            </p>
+            {now?.byCopy ? (
+              <>
+                <div className="w-full text-left">
+                  <TokenCommand />
+                </div>
+                {pastePlan() ? <GiveToken /> : <Button onClick={takeCopiedPlan}>I copied the token</Button>}
+              </>
+            ) : (
+              <Button onClick={() => void connectPlan(agent, { account })}>
+                {now ? 'Try again' : `Connect ${plan}`}
               </Button>
             )}
-            <Button size="sm" variant="ghost" onClick={() => cancelPlan(agent)}>
-              Cancel
+          </>
+        )}
+        {runs && now.takesCode && (
+          <form className="flex w-full gap-1.5" onSubmit={(event) => (event.preventDefault(), send())}>
+            <Input aria-label="Code from the page" placeholder="Paste code" autoComplete="off" value={code} onChange={(event) => setCode(event.target.value)} />
+            <Button type="submit" disabled={!code.trim()}>
+              Send
             </Button>
-          </div>
-        </>
-      ) : (
-        <>
-          <p role={now ? 'alert' : undefined} className="text-pretty text-muted-foreground">
-            {now?.why ?? `Use your ${plan} plan for your sessions. You sign in with ${plan}, not with Nexus.`}
-          </p>
-          {now?.byCopy ? (
-            <>
-              <div className="w-full text-left">
-                <TokenCommand />
-              </div>
-              {pastePlan() ? <GiveToken /> : <Button onClick={takeCopiedPlan}>I copied the token</Button>}
-            </>
-          ) : (
-            <Button onClick={() => void connectPlan(agent, { account })}>
-              {now ? 'Try again' : `Connect ${plan}`}
-            </Button>
-          )}
-        </>
-      )}
+          </form>
+        )}
+      </div>
     </div>
   )
 }

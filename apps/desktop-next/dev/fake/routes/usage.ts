@@ -12,7 +12,7 @@ const read = (body: unknown) => {
   const b = body as { monthlyUsdDecimal?: string }
   return b.monthlyUsdDecimal ? Number(b.monthlyUsdDecimal) : null
 }
-const GROUPS: Record<string, string[]> = { team: ['Platform', 'Core', 'No team'], person: ['Sam Example', 'Ana Lima', 'Kim Park'], model: ['claude-opus-5-6', 'claude-sonnet-5-6', 'gpt-5-codex'], product: ['Chat', 'Code', 'API'], key: ['CI (nxs_4f2a)', 'Laptop (nxs_91bc)', 'No key'] }
+const GROUPS: Record<string, string[]> = { team: ['Platform', 'Core', 'No team'], person: ['Sam Example', 'Ana Lima', 'Kim Park'], model: ['claude-opus-5-6', 'claude-sonnet-5-6', 'gpt-5-codex', 'boat/standard'], provider: ['Anthropic', 'OpenAI', 'Own servers'], product: ['Chat', 'Code', 'API'], key: ['CI (nxs_4f2a)', 'Laptop (nxs_91bc)', 'No key'] }
 
 /** Gateway's own list: another is refused. */
 const GROUP_BYS = ['team', 'person', 'model', 'provider', 'product', 'key', 'day', 'hour']
@@ -30,14 +30,15 @@ const call = (n: number) => ({
   model: 'claude-opus-5-6',
   provider: 'anthropic',
   product: 'agents',
+  teamId: n % 3 ? 'team_platform' : null,
   userId: people[n % 3]!.userId,
   agentSessionId: n % 2 ? 'cs_search' : 'cs_login',
-  chatSessionId: null,
+  chatSessionId: n % 6 === 3 ? 'cs_login' : null,
   inputTokens: 1200 * ((n % 6) + 1),
   outputTokens: 300,
   costUsd: n % 6 === 4 ? '0.000000' : '0.042',
   reservedUsd: '0.100000',
-  fundedBy: 'org',
+  fundedBy: n % 6 === 1 ? 'nexus_credit' : 'own_key',
 })
 
 export default {
@@ -49,7 +50,7 @@ export default {
   },
   'GET /v1/analytics/usage': ({ query }) => {
     // The teams under Platform.
-    if (query.get('under') === 'Platform') return { totals: { spentUsd: 250, calls: 3000, callsByStatus: {} }, groups: [{ key: 'Infra', slug: 'infra', label: 'Infra', calls: 2000, spentUsd: 180, share: 0.72 }, { key: 'Platform', label: 'Platform', direct: true, calls: 1000, spentUsd: 70, share: 0.28 }], series: [] }
+    if (query.get('under') === 'Platform') return { under: { id: 't_platform', slug: 'Platform', name: 'Platform', level: 'team', path: [{ id: 't_eng', slug: 'engineering', name: 'Engineering' }] }, totals: { spentUsd: 250, calls: 3000, callsByStatus: { failed: 24 } }, groups: [{ key: 'Infra', slug: 'infra', label: 'Infra', level: 'team', calls: 2000, spentUsd: 180, share: 0.72, callsByStatus: { failed: 20 }, errorRate: 0.01 }, { key: 'Platform', label: 'Platform', direct: true, calls: 1000, spentUsd: 70, share: 0.28, callsByStatus: { failed: 4 }, errorRate: 0.004 }], series: ['2026-12-20', '2026-12-21', '2026-12-22'].map((date, i) => ({ date, calls: 900, spentUsd: 80 + i * 5, groups: { Infra: 60 + i * 5, Platform: 20 } })) }
     // Held to cloud machines' spend: the report names the product.
     if (query.get('product') === 'cloud/compute') {
       const team = query.get('groupBy') === 'team'
@@ -60,17 +61,20 @@ export default {
     const past = (query.get('to') ?? '9') < new Date().toISOString().slice(0, 10)
     const k = past ? 0.8 : 1
     // A model's group is keyed by its catalog id, and each day says what each model cost.
-    const modelKey = (label: string) => `${label.startsWith('gpt') ? 'openai' : 'anthropic'}/${label}`
+    const modelKey = (label: string) => label.startsWith('boat/') ? label : `${label.startsWith('gpt') ? 'openai' : 'anthropic'}/${label}`
     const byModel = (query.get('groupBy') ?? 'model') === 'model'
+    const labels = GROUPS[query.get('groupBy') ?? 'model'] ?? []
+    const keyOf = (label: string) => (label === 'No team' ? 'unassigned' : byModel ? modelKey(label) : label)
+    const shares = labels.length > 3 ? [0.56, 0.25, 0.1, 0.09] : [0.62, 0.28, 0.1]
     const report = {
     ...refuseGroup(query.get('groupBy')),
     totals: { spentUsd: 401.8 * k, calls: Math.round(5210 * k), inputTokens: 8_200_000, outputTokens: 1_100_000, callsByStatus: { failed: 12, refused: 3 }, overspendPrevented: { calls: 3, amountUsd: 4.2 * k, amountUsdDecimal: (4.2 * k).toFixed(6) } },
-    groups: (GROUPS[query.get('groupBy') ?? 'model'] ?? []).map((label, i) => ({ key: label === 'No team' ? 'unassigned' : byModel ? modelKey(label) : label, label, calls: 3000 - i * 900, spentUsd: (250 - i * 90) * (past && i === 0 ? 0.6 : 1), share: [0.62, 0.28, 0.1][i], inputTokens: 5_000_000 - i * 1_500_000, outputTokens: 700_000 - i * 200_000, callsByStatus: { failed: i === 0 ? 9 : 1 } })),
+    groups: labels.map((label, i) => ({ key: keyOf(label), label, calls: Math.round(5210 * k * shares[i]!), spentUsd: 401.8 * k * shares[i]! * (past && i === 0 ? 0.6 : 1), share: shares[i], inputTokens: Math.round(8_200_000 * shares[i]!), outputTokens: Math.round(1_100_000 * shares[i]!), callsByStatus: { failed: i === 0 ? 9 : 1 }, errorRate: i === 0 ? 0.0042 : 0.001, ...(query.get('groupBy') === 'team' && label !== 'No team' && { level: i ? 'department' : 'team', hasChildren: true }), ...(label === 'Core' && { deleted: true }), ...(label.startsWith('Laptop') && { revoked: true }) })),
     // One day of each of the two months before, so that they are offered.
     series: [...['2026-10-12', '2026-11-05'].map((date) => ({ date, spentUsd: 120 })), ...Array.from({ length: 14 }, (_, i) => ({ date: `2026-12-${String(i + 10).padStart(2, '0')}`, spentUsd: 10 + ((i * 7) % 30) }))].filter((d) => d.date >= (query.get('from') ?? '') && d.date <= (query.get('to') ?? '9'))
-      .map((d) => ({ ...d, ...(byModel && { groups: Object.fromEntries(GROUPS.model!.map((label, i) => [modelKey(label), d.spentUsd * [0.62, 0.28, 0.1][i]!])) }) })),
+      .map((d) => ({ ...d, calls: Math.round(d.spentUsd * 13), groups: Object.fromEntries(labels.map((label, i) => [keyOf(label), d.spentUsd * shares[i]!])) })),
     // One team's people, keyed by who they are.
-    ...(query.get('team') && { groups: people.map((p, i) => ({ key: p.userId, label: p.name, spentUsd: p.spentUsd, calls: 900 - i * 250, share: [0.53, 0.22, 0.25][i] ?? 0 })) }),
+    ...(query.get('team') && { groups: people.map((p, i) => ({ key: p.userId, errorRate: 0.002, label: p.name, spentUsd: p.spentUsd, calls: 900 - i * 250, share: [0.53, 0.22, 0.25][i] ?? 0 })) }),
     }
     return report
   },
@@ -79,7 +83,8 @@ export default {
     return new Bytes(Buffer.from('key,calls,spentUsd\n'), 'text/csv; charset=utf-8')
   },
   'GET /v1/spend/calls/export.csv': () => new Bytes(Buffer.from('id,at,status,costUsd\ncall_0,2026-12-23T10:00:00Z,settled,0.042\n'), 'text/csv; charset=utf-8'),
-  'GET /v1/spend/calls/export.jsonl': () => new Bytes(Buffer.from('{"id":"call_0"}\n'), 'application/x-ndjson; charset=utf-8'),
+  // The first file stops at the row limit, and its last line says what asks for the rest.
+  'GET /v1/spend/calls/export.jsonl': ({ query }) => new Bytes(Buffer.from(`{"id":"call_0"}\n${JSON.stringify({ manifest: { family: 'spend_calls', format: 'jsonl', rows: 1, range: { from: query.get('from'), to: query.get('to') }, complete: !!query.get('cursor'), nextCursor: query.get('cursor') ? null : 'part2' } })}\n`), 'application/x-ndjson; charset=utf-8'),
   'GET /v1/analytics/usage/export.jsonl': () => new Bytes(Buffer.from('{"key":"a"}\n'), 'application/x-ndjson; charset=utf-8'),
   'GET /v1/agents/sessions/export.csv': () => new Bytes(Buffer.from('id,agent\ncs_login,claude\n'), 'text/csv; charset=utf-8'),
   'GET /v1/agents/sessions/export.jsonl': () => new Bytes(Buffer.from('{"id":"cs_login"}\n'), 'application/x-ndjson; charset=utf-8'),
@@ -105,7 +110,7 @@ export default {
       personDefault: b.person === null ? null : { monthlyUsd: b.person },
       people: people.map((p) => {
         const limit = p.userId in b.own ? b.own[p.userId] : b.person
-        return { ...p, limitUsd: limit, atLimit: limit != null && p.spentUsd >= limit, reservedUsd: 0, source: p.userId in b.own ? 'own' : limit === null ? 'none' : 'default', role: p.userId === 'u_ana' ? 'admin' : 'member', limitManager: b.managers.includes(p.userId) }
+        return { ...p, limitUsd: limit, email: `${p.userId.slice(2)}@acme.example`, remainingUsd: limit == null ? null : Math.max(0, limit - p.spentUsd), atLimit: limit != null && p.spentUsd >= limit, reservedUsd: 0, source: p.userId in b.own ? 'own' : limit === null ? 'none' : 'default', role: p.userId === 'u_ana' ? 'admin' : 'member', limitManager: b.managers.includes(p.userId) }
       }),
     }
   },

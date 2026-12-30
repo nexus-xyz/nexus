@@ -1,6 +1,6 @@
 //! The steps behind Code's keys for the composer's chips: Mod+Shift+M steps the
 //! model, Mod+Shift+E the effort, Mod+Alt+Shift+A the permission mode. Each step wraps round. The model's list is the
-//! organization's default, then the newest model of each family (`splitModels` in `models.tsx`). Nexus GPUI calls
+//! organization's default, then the newest model of each family (`splitModels` in `models.tsx`). The desktop app calls
 //! these; the Nexus app keeps its TypeScript copy, and the tests here are its tests.
 
 use crate::event::{Effort, PermissionMode, SessionAgent};

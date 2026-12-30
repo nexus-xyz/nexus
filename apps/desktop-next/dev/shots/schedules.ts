@@ -10,6 +10,7 @@ const main = (page: Page) => page.getByRole('main')
 const edit = async (page: Page) => {
   await main(page).getByRole('button', { name: 'Edit' }).click()
   await dialog(page).getByRole('combobox', { name: 'Billing' }).getByText("Your organization's key").waitFor()
+  assert.ok(await dialog(page).getByRole('textbox', { name: /^Message/ }).evaluate((field) => field === document.activeElement), 'Edit opens with focus on the message')
 }
 const EXAMPLE = 'Every Friday, update the packages and open a pull request'
 /** The conversation of a new one is ready to send. */
@@ -90,6 +91,7 @@ export default {
     },
   },
   form: { ...at('sch_review'), run: edit },
+  'form-phone': { ...at('sch_review'), size: [390, 844], run: edit },
   'form-more': {
     ...at('sch_review'),
     size: [1280, 1200],

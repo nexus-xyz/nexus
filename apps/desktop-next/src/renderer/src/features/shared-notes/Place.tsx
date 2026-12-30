@@ -21,6 +21,7 @@ export function Place({ label, value, choices, onPick }: { label: string; value:
         label={label}
         className="max-w-64"
         value={value.value}
+        placeholder="Choose a place"
         options={[...all.map(({ value, label }) => ({ value, label })), ...(platform().has.folderPicker ? [{ value: PICK, label: 'Choose a folder…' }] : [])]}
         onValueChange={(next) => void pick(next)}
       />

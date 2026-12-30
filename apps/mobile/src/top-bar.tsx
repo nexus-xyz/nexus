@@ -13,7 +13,8 @@ export const BAR_HEIGHT = 56;
  * them so what scrolls up under the status bar stays out of the way. `center` is centered on the screen, kept
  * `centerInset` from each edge so it never runs under the sides. On Android it starts after the left control, as
  * Material 3's top app bar sets its title, and runs to the right control, or to the edge when there is none. A control
- * in the middle (the mode switch) sets `centered`, and is centered on Android too.
+ * in the middle (the mode switch) sets `centered`, and is centered on Android too. `fade`: the ground the screen
+ * fades to, when not the screen's (an incognito chat's).
  */
 export function TopBar({
   left,
@@ -21,18 +22,20 @@ export function TopBar({
   right,
   centerInset = 64,
   centered,
+  fade,
 }: {
   left?: ReactNode;
   center?: ReactNode;
   right?: ReactNode;
   centerInset?: number;
   centered?: boolean;
+  fade?: string;
 }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   return (
     <View pointerEvents="box-none" style={[styles.bar, { paddingTop: insets.top }]}>
-      <EdgeFade color={theme.screen} edge="top" style={[StyleSheet.absoluteFill, { bottom: -20 }]} />
+      <EdgeFade color={fade ?? theme.screen} edge="top" style={[StyleSheet.absoluteFill, { bottom: -20 }]} />
       <View pointerEvents="box-none" style={styles.row}>
         {left}
         <View pointerEvents="box-none" style={styles.spacer} />

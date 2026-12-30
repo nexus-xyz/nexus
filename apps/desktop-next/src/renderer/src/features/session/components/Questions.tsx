@@ -28,6 +28,11 @@ function OnePress({ session, prompt, more, agent, one }: CardProps & { one: Ques
   }
   const buttons = one.options.length <= 4 && one.options.every(({ label, description }) => !description && label.length <= SHORT)
   const field = useRef<HTMLInputElement>(null)
+  const reply = useRef<HTMLButtonElement>(null)
+  const cancel = () => {
+    setOwn(undefined)
+    requestAnimationFrame(() => reply.current?.focus())
+  }
   return (
     <Card
       agent={agent}
@@ -41,15 +46,18 @@ function OnePress({ session, prompt, more, agent, one }: CardProps & { one: Ques
             <Button size="sm" variant="ghost" disabled={sent} onClick={() => void answer('deny', { message: 'The person skipped the question.' })}>
               Skip
             </Button>
-            <Button size="sm" variant="ghost" disabled={sent} onClick={() => (setOwn(''), requestAnimationFrame(() => field.current?.focus()))}>
+            <Button ref={reply} size="sm" variant="ghost" disabled={sent} onClick={() => (setOwn(''), requestAnimationFrame(() => field.current?.focus()))}>
               Reply
             </Button>
-            {buttons &&
-              one.options.toReversed().map(({ label }) => (
-                <Button key={label} size="sm" disabled={sent} {...aim(() => send(label))}>
-                  {showHidden(label)}
-                </Button>
-              ))}
+            {buttons && (
+              <span className="flex flex-row-reverse flex-wrap-reverse justify-end gap-2">
+                {one.options.toReversed().map(({ label }) => (
+                  <Button key={label} size="sm" disabled={sent} {...aim(() => send(label))}>
+                    {showHidden(label)}
+                  </Button>
+                ))}
+              </span>
+            )}
           </>
         )
       }
@@ -66,7 +74,7 @@ function OnePress({ session, prompt, more, agent, one }: CardProps & { one: Ques
       )}
       {own !== undefined && (
         <form
-          className="flex gap-2"
+          className="flex flex-wrap gap-2"
           onSubmit={(event) => {
             event.preventDefault()
             if (own.trim() && !sent) send(own.trim())
@@ -80,13 +88,17 @@ function OnePress({ session, prompt, more, agent, one }: CardProps & { one: Ques
             disabled={sent}
             onChange={(event) => setOwn(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key !== 'Escape' || own) return
+              if (event.key !== 'Escape' || own || event.nativeEvent.isComposing) return
+              event.preventDefault()
               event.stopPropagation()
-              setOwn(undefined)
+              cancel()
             }}
-            className="min-w-0 flex-1"
+            className="w-full"
           />
-          <Button type="submit" variant="primary" disabled={sent || !own.trim()}>
+          <Button type="button" size="sm" variant="ghost" disabled={sent} onClick={cancel}>
+            Cancel
+          </Button>
+          <Button type="submit" size="sm" variant="primary" disabled={sent || !own.trim()}>
             Send
           </Button>
         </form>
@@ -136,6 +148,7 @@ function Whole({ session, prompt, more, agent }: CardProps) {
   useEffect(() => {
     if (!keys.current) return
     keys.current = false
+    element.current?.querySelector('[role=tab][aria-selected=true]')?.scrollIntoView({ block: 'nearest' })
     ;(element.current?.querySelector<HTMLElement>('[data-first]') ?? element.current)?.focus({ preventScroll: true })
   }, [step])
   const go = (to: number) => {
@@ -177,7 +190,7 @@ function Whole({ session, prompt, more, agent }: CardProps) {
       error={error}
       more={more}
       footer={
-        <>
+        <span className={page ? 'flex flex-row-reverse flex-wrap-reverse justify-end gap-2' : 'contents'}>
           <Button size={page ? 'sm' : undefined} variant={page ? 'ghost' : undefined} disabled={sent} onClick={() => void answer('deny', { message: 'The person skipped the question.' })}>
             Skip
           </Button>
@@ -186,19 +199,19 @@ function Whole({ session, prompt, more, agent }: CardProps) {
               {several && !review ? 'Next' : 'Submit answer'}
             </Button>
           )}
-        </>
+        </span>
       }
     >
       {several && (
-        <div role="tablist" aria-label="Questions" className="scroll-x -ml-1 flex shrink-0 gap-1">
+        <div role="tablist" aria-label="Questions" className="scroll-y -ml-1 flex max-h-24 shrink-0 flex-wrap gap-1">
           {[...questions.map(({ header }, at) => header ?? `Question ${at + 1}`), 'Review'].map((name, at) => (
-            <button key={at} type="button" role="tab" aria-selected={at === step} onClick={() => setStep(at)} className={cn('transition-state h-7 shrink-0 rounded-sm px-2.5 text-sm hover:bg-hover', at === step ? 'bg-selected text-foreground' : 'text-muted-foreground')}>
+            <button key={at} type="button" role="tab" aria-selected={at === step} onClick={() => setStep(at)} className={cn('transition-state min-h-7 max-w-full shrink-0 rounded-sm px-2.5 text-sm wrap-anywhere hover:bg-hover', at === step ? 'bg-selected text-foreground' : 'text-muted-foreground')}>
               {name}
             </button>
           ))}
         </div>
       )}
-      <div className="scroll-y -mx-1 min-h-0 px-1 pb-0.5">
+      <div className="scroll-y -mx-1 -mt-0.5 min-h-0 px-1 py-0.5">
         {questions.length === 0 && <p className="text-sm text-muted-foreground">Couldn&apos;t show this question. Skip it and the agent can ask again.</p>}
         {review &&
           questions.map((one, at) => (

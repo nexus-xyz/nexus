@@ -237,6 +237,9 @@ export function settingsSteps({ page, home, project, say, worktree, until }: { p
       await command.getByRole('textbox', { name: 'Name' }).fill('Test')
       await command.getByRole('textbox', { name: 'Command' }).fill('npm test')
       await command.getByRole('textbox', { name: 'Shortcut' }).press('Control+Alt+t')
+      // Each system writes the keys its own way.
+      const keys = await command.getByRole('textbox', { name: 'Shortcut' }).inputValue()
+      assert.match(keys, /T$/)
       await command.getByRole('button', { name: 'Save' }).click()
       await main.getByText('npm test', { exact: true }).waitFor()
       await main.getByRole('switch', { name: 'Pinned' }).click()
@@ -249,7 +252,7 @@ export function settingsSteps({ page, home, project, say, worktree, until }: { p
       assert.equal(await main.getByRole('textbox', { name: 'Setup script' }).inputValue(), 'echo ready')
       await main.getByText('npm test', { exact: true }).waitFor()
       await main.getByRole('button', { name: 'Edit Test' }).click()
-      assert.equal(await page.getByRole('dialog').getByRole('textbox', { name: 'Shortcut' }).inputValue(), 'Mod+Alt+T')
+      assert.equal(await page.getByRole('dialog').getByRole('textbox', { name: 'Shortcut' }).inputValue(), keys)
       await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
       assert.equal(await main.getByRole('switch', { name: 'Pinned' }).isChecked(), true)
       // An archived project leaves the list and can come back.
@@ -276,7 +279,7 @@ export function settingsSteps({ page, home, project, say, worktree, until }: { p
       const message = log.getByText('after the oven is hot', { exact: true })
       await message.waitFor()
       const session = await hashOf(page)
-      await log.getByText('Setting up the worktree').waitFor()
+      await log.getByText('Setting up the worktree').first().waitFor()
       await log.getByRole('button', { name: 'Stop setup' }).waitFor()
       await page.screenshot({ path: 'out/smoke/setup.png' })
       assert.ok(!existsSync(join(worktree(), 'ready')), 'the page waited for the script')

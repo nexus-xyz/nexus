@@ -396,6 +396,9 @@ mod tests {
         fs::create_dir(&trust).expect("non-file trust fixture");
         assert!(limited.check(&cwd, Some(&profile)).is_err());
         fs::write(cwd.join(".muse"), "{}").expect("non-directory settings fixture");
+        // Unix cannot look for a file inside a file (ENOTDIR), so the session folder cannot be checked. Windows says the
+        // path is not found: a `.muse` file holds no hooks, and the check goes on to the hooks in the parent folder.
+        #[cfg(unix)]
         assert!(
             limited
                 .check(&cwd, Some(&profile))

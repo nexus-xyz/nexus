@@ -3,6 +3,7 @@ import { KeyRound } from 'lucide-react'
 import { showHidden } from '@shared/links'
 import { useServerOf, useSessionRow } from '@/models/sessions'
 import { plainError } from '@/lib/errorWords'
+import { useMachine } from '@/features/cloud-machines'
 import { useTick } from '@/lib/useTick'
 import { now } from '@/services/core'
 import { call, platform } from '@/services/platform'
@@ -20,7 +21,8 @@ export function ActiveSecretsButton({ session }: { session: string }) {
 }
 
 function Holding({ session, cloud }: { session: string; cloud: boolean }) {
-  const { held, gone } = useActiveSecrets(session, cloud)
+  const machine = useMachine(session)
+  const { held, gone } = useActiveSecrets(session, cloud, !cloud || (machine?.state === 'ready' && machine.online !== false))
   const [open, setOpen] = useState(false)
   const [asked, setAsked] = useState<string[]>([])
   const [error, setError] = useState<string>()
@@ -60,16 +62,16 @@ function Holding({ session, cloud }: { session: string; cloud: boolean }) {
             </Button>
           )}
         </div>
-        {error && (
-          <p role="alert" className="px-2 pb-1.5 text-destructive">
-            {error}
-          </p>
-        )}
         <AnimatedList as="ul" className="scroll-y flex max-h-80 flex-col">
           {secrets.map((one) => (
             <Secret key={one.id} secret={one} now={time} busy={busy([one])} onRevoke={() => revoke([one])} />
           ))}
         </AnimatedList>
+        {error && (
+          <p role="alert" className="px-2 pt-1.5 pb-1 text-destructive">
+            {error}
+          </p>
+        )}
       </PopoverContent>
     </Popover>
   )

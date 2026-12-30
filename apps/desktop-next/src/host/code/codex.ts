@@ -5,8 +5,8 @@ import { delimiter, join } from 'node:path'
 import type { SuggestProblem } from '@shared/contract/code'
 import { personPath, programPath } from './programs'
 
-// The next few words of code, by the person's own ChatGPT plan through the Codex that is installed here (GPUI
-// file_view/completion). Each asks a Codex of its own, in an empty folder, that keeps nothing and has no tool: what it
+// The next few words of code, by the person's own ChatGPT plan through the Codex that is installed here.
+// Each asks a Codex of its own, in an empty folder, that keeps nothing and has no tool: what it
 // starts with is read back first, and anything it does beside answering ends it.
 
 const MODEL = 'gpt-6-luna'

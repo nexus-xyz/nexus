@@ -6,10 +6,13 @@ import { toggleShowAll, useArrangement } from '@/models/sessions'
 import { AnimatedList } from '@/ui'
 import { asksYou } from '../rows'
 
-/** Under a list that is cut, or was: the rest of it. */
-export const ShowMore = ({ group, hidden }: { group: string; hidden: number }) => {
+/** Whether a list has a "Show more" or "Show less" under it. `all`: the person asked to see all of it. */
+export const showsMore = ({ hidden, cut }: { hidden: number; cut: boolean }, all: boolean) => hidden > 0 || (all && cut)
+
+/** Under a list that is cut, or would be: the rest of it. */
+export const ShowMore = ({ group, hidden, cut }: { group: string; hidden: number; cut: boolean }) => {
   const all = useArrangement((s) => s.showAll.includes(group))
-  if (hidden === 0 && !all) return null
+  if (!showsMore({ hidden, cut }, all)) return null
   return (
     <button type="button" onClick={() => toggleShowAll(group)} className="transition-state flex h-line w-full items-center rounded-control pl-8 text-sm text-faint hover:bg-hover hover:text-foreground">
       {hidden > 0 ? `Show ${hidden} more` : 'Show less'}

@@ -592,7 +592,10 @@ pub fn add_review_worktree(
         git(repo, &["rev-parse", "--verify", &format!("{commit}^{{commit}}")])
             .map_err(|_| format!("The reviewed commit {commit} is no longer in this repository."))?
     } else {
-        git_fetch(repo, &["--", "origin", &format!("+{source}:{tracking}")], FETCH_SILENCE)
+        // `--no-prune`: with the person's `fetch.prune` on, git deletes a tracking ref that an earlier review fetched,
+        // as no branch of the remote matches it, and leaves nothing to check out.
+        let refspec = format!("+{source}:{tracking}");
+        git_fetch(repo, &["--no-prune", "--", "origin", &refspec], FETCH_SILENCE)
             .map_err(|error| format!("Could not fetch {} {}: {error}", host.request(), host.reference(number)))?;
         let head = git(repo, &["rev-parse", &tracking])?;
         // Offline or a base that is gone: the copy of it already here, if any, is enough for the diff.
@@ -3084,6 +3087,8 @@ mod tests {
         run(&root, &["init", "--quiet", "--bare", &remote.to_string_lossy()]);
         run(&repo, &["remote", "add", "origin", &remote.to_string_lossy()]);
         run(&repo, &["push", "--quiet", "origin", "main"]);
+        // Many people prune on each fetch. A second review of #7 must still find its head.
+        run(&repo, &["config", "fetch.prune", "true"]);
         // Someone's pull request #7: a commit GitHub keeps at refs/pull/7/head, on no branch here.
         run(&repo, &["switch", "--quiet", "-c", "theirs"]);
         commit(&repo, "their change");

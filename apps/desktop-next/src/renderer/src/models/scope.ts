@@ -3,7 +3,7 @@ import { queryClient } from '@/services/query'
 
 // State that belongs to one signed-in person in one organization ("scoped" state). A switch or a sign-out makes every
 // scoped store from its initializer again and clears the query cache, in one step. Nothing is reset field by field,
-// so a new field can't be forgotten (the GPUI `leave_org` bug class).
+// so a new field can't be forgotten.
 
 /** `first`: see `resetScope`. `moved`: the same person went to another organization of theirs. */
 type Reset = (first: boolean, moved: boolean) => void

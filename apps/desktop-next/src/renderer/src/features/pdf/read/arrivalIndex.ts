@@ -4,7 +4,7 @@ import { cachedIndex, cachedMarks, saveIndex, saveMarks } from '../cache'
 import { pageText } from './glyphs'
 import { keyOf } from './key'
 import { marksIn, type OtherMark } from './marks'
-import { INDEX_FORMAT, indexPage, type PageIndex } from './pageIndex'
+import { INDEX_FORMAT, indexForReader, type PageIndex } from './pageIndex'
 
 const alias = (sha256: string) => ({ key: 'sha-' + sha256, part: 'alias' as const, version: INDEX_FORMAT })
 
@@ -39,7 +39,7 @@ export async function indexPdf(bytes: Uint8Array, sha256: string, signal: AbortS
           await idle()
           const text = pageText(content, page.getViewport({ scale: 1 }), measure)
           await idle()
-          pages.push(indexPage(text.glyphs))
+          pages.push(indexForReader(text))
           page.cleanup()
         }
         await idle()
@@ -49,7 +49,7 @@ export async function indexPdf(bytes: Uint8Array, sha256: string, signal: AbortS
         const marks: OtherMark[] = []
         for (let n = 1; n <= pdf.numPages; n++) {
           await idle()
-          marks.push(...await marksIn(pdf, () => signal.aborted, { from: n, to: n }))
+          for (const mark of await marksIn(pdf, () => signal.aborted, { from: n, to: n })) marks.push(mark)
         }
         await idle()
         await saveMarks(key, marks)

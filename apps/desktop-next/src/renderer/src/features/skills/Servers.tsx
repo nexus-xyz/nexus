@@ -35,7 +35,7 @@ export type Values = ReturnType<typeof useValues>
 export function ServerOffer({ offer: { server, was, same }, values, lead, out }: { offer: Offered; values: Values; lead?: ReactNode; /** It is left out. */ out?: boolean }) {
   const remote = server.runs.kind === 'url'
   return (
-    <>
+    <div>
       <Row
         lead={lead}
         label={server.name}
@@ -47,14 +47,16 @@ export function ServerOffer({ offer: { server, was, same }, values, lead, out }:
           </>
         }
       />
-      {!same &&
-        !out &&
-        server.secrets?.map(({ name }) => (
-          <FormRow key={name} label={`${remote ? 'Header' : 'Environment variable'} ${name}`}>
-            {(id) => <Input id={id} ref={values.field(server.name, name)} type="password" autoComplete="off" spellCheck={false} placeholder="Paste the value" />}
-          </FormRow>
-        ))}
-    </>
+      {!same && !out && !!server.secrets?.length && (
+        <div className={lead ? 'pl-8' : undefined}>
+          {server.secrets.map(({ name }) => (
+            <FormRow key={name} label={`${remote ? 'Header' : 'Environment variable'} ${name}`}>
+              {(id) => <Input id={id} ref={values.field(server.name, name)} type="password" autoComplete="off" spellCheck={false} placeholder="Paste the value" />}
+            </FormRow>
+          ))}
+        </div>
+      )}
+    </div>
   )
 }
 export const VALUES = "Values are saved in this computer's credential store. They never go to Nexus or the publisher. You can leave one empty and add it later in MCP servers."
