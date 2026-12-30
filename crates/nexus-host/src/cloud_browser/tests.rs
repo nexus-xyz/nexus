@@ -662,7 +662,13 @@ async fn real_chromium_answers_over_pipes_and_opens_no_port() {
         ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
             .into_iter()
             .filter_map(std::env::var_os)
-            .map(|folder| std::path::Path::new(&folder).join("Google/Chrome/Application/chrome.exe"))
+            .flat_map(|folder| {
+                [
+                    "Google/Chrome/Application/chrome.exe",
+                    "Microsoft/Edge/Application/msedge.exe",
+                ]
+                .map(|inner| std::path::Path::new(&folder).join(inner))
+            })
             .find(|candidate| candidate.is_file())
     })
     .expect("a browser: set NEXUS_BROWSER");

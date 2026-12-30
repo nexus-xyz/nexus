@@ -16,7 +16,8 @@
 //! tells whether a shell runs a program.
 //!
 //! [`start_time`] tells a living owner from a dead one whose pid was reused. On Linux, [`term_on_parent_death`] makes
-//! a harness get SIGTERM when its owner ends, a crash included.
+//! a harness get SIGTERM when its owner ends, a crash included. On Windows, [`inheritable`] lets a child get a
+//! handle by number, such as a pipe end named on its command line.
 
 #[cfg(any(test, windows))]
 mod children;
