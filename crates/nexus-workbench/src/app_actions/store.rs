@@ -1,7 +1,13 @@
 //! The store-backed actions. Each calls the [`Workbench`] function the app's own `wb_*` command calls, so the app
 //! sees the change through its usual event, and each change returns the steps that undo it.
 
+mod read_marks;
+mod stop;
+
 use serde_json::{Map, Value, json};
+
+pub(super) use read_marks::session_mark_read;
+pub(super) use stop::session_stop;
 
 use super::{MAX_ITEMS, Outcome, Step, Targets};
 use crate::linked::{OrchCode, OrchError};

@@ -2,6 +2,7 @@ import { Gateway } from '../../gateway'
 import { defineRest } from '../api'
 import type { Audience, Choice, PagePin, Sharing } from '../pages'
 import { bool, list, num, obj, query, seg, str, strings, type Obj } from '../read'
+import { readersOf } from '../share/readers'
 
 /** Which audiences the organization's rules turn off for `role`, in GPUI's words (sharing.rs, library_share.rs). `pages`: links for everyone to a page have a rule of their own. */
 export function blockedBy(settings: Obj, role: string, pages = false): Sharing['blocked'] {
@@ -55,6 +56,10 @@ export default defineRest<'pages'>({
     ])
     const rule = obj(obj(settings)['artifacts.external.expiry'])
     const [user, tenant] = [obj(obj(me).user), obj(obj(me).tenant)]
+    const active = list(obj(shares).artifacts).filter((s) => s.status === 'active')
+    // With the rest, so that nothing moves when they come. Without them the person can still change who has access.
+    const outside = active.filter((s) => ['external', 'public'].includes(str(obj(s.audience).kind))).map(({ id: share }) => str(share))
+    const readers = new Map(await Promise.all(outside.map(async (share) => [share, await rest.get(`/v1/artifacts/${seg(share)}/access`).then(readersOf, () => null)] as const)))
     return {
       me: { name: str(user.name) || str(user.email), email: str(user.email) },
       org: str(tenant.kind) === 'personal' ? '' : str(tenant.name) || 'your organization',
@@ -63,8 +68,7 @@ export default defineRest<'pages'>({
       expiry: { maxDays: num(rule.maxDays), required: rule.required === true },
       teams: choices(teams, 'teams', 'slug'),
       people: choices(people, 'members', 'email'),
-      shares: list(obj(shares).artifacts)
-        .filter((s) => s.status === 'active')
+      shares: active
         .map((s) => {
           const audience = obj(s.audience)
           return {
@@ -76,15 +80,17 @@ export default defineRest<'pages'>({
             version: num(s.pageVersion) ?? 0,
             link: str(s.publicUrl) || str(s.viewerUrl) || str(s.url),
             expiresAt: str(s.expiresAt),
+            ...(readers.has(str(s.id)) && { readers: readers.get(str(s.id)) }),
             at: str(s.createdAt),
           }
         })
         .sort((a, b) => b.at.localeCompare(a.at)),
     }
   },
-  'pages.setAccess': async ({ id, create, end }, rest) => {
+  'pages.setAccess': async ({ id, create, end, people }, rest) => {
     // The new links first: if one can't be made, or an old one can't be ended, nobody loses access by it.
     for (const body of create) await rest.post(`/v1/pages/${seg(id)}/share`, body)
+    if (people) await rest.post(`/v1/artifacts/${seg(people.id)}/access`, { grant: people.grant, remove: people.remove })
     for (const old of end) await rest.delete(`/v1/artifacts/${seg(old)}`)
   },
   'pages.versions': async ({ id }, rest) =>

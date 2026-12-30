@@ -155,8 +155,10 @@ jobs:
     name: website files
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # A job's own defaults replace the workflow's, so this names the folder again.
     defaults:
       run:
+        working-directory: apps/desktop-next
         shell: bash
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -194,8 +196,10 @@ jobs:
     concurrency:
       group: desktop-next-web-addresses
       cancel-in-progress: false
+    # A job's own defaults replace the workflow's, so this names the folder again.
     defaults:
       run:
+        working-directory: apps/desktop-next
         shell: bash
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0

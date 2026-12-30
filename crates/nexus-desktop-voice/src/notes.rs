@@ -53,6 +53,11 @@ impl Notes {
         self.rest = rest;
     }
 
+    /// The place has steps to report (a Code session), so a long wait reads as work, not thought.
+    pub fn has_steps(&self) -> bool {
+        self.reading.is_some()
+    }
+
     /// The person asked a turn at `now`: say the rest, say the step, or relay it. Every turn ends the offer of the
     /// rest, and drops a note not said.
     pub fn asked(&mut self, words: &str, now: i64) -> Reply {

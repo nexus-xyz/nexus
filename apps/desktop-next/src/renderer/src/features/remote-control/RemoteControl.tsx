@@ -1,11 +1,11 @@
 import { useState } from 'react'
-import type { RemoteController, RemoteLink, RemoteView } from '@shared/contract'
+import type { RemoteController, RemoteLink, RemoteShown, RemoteView } from '@shared/contract'
 import { Row, Section, Status } from '@/features/settings'
 import { signIn } from '@/models/account'
 import { setPrefs, useDesktop } from '@/models/desktop'
 import { platform } from '@/services/platform'
-import { Button, Spinner, Switch } from '@/ui'
-import { answerDevice, requestApproval, sameNetwork, turnOff, turnOn } from './act'
+import { Button, Input, Spinner, Switch } from '@/ui'
+import { answerDevice, approveDevice, confirmApprover, requestApproval, sameNetwork, trustGateway, turnOff, turnOn } from './act'
 import { ago, nameOf, STORED } from './questions'
 import { useRemote } from './state'
 
@@ -23,13 +23,36 @@ const REASONS: Record<string, string> = {
   device_approval_required: 'approve this device from one of your trusted devices',
 }
 
-/** One line for the link that phones reach this computer by. */
-export function linkLine(link: RemoteLink | undefined): { tone: 'good' | 'waiting' | 'bad' | 'quiet'; text: string } {
+/** What this computer's trust setup waits for from the person here. Null: nothing. */
+export type Step = { kind: 'opt-in' } | { kind: 'confirm'; approver: RemoteShown }
+export function stepOf(view: RemoteView): Step | null {
+  const setup = view.setup
+  if (!setup || setup.followed !== 'approvals') return null
+  // Gateway vouches for the person's devices once they agree here: then there is no approver to confirm.
+  if (setup.offered === 'gateway') return { kind: 'opt-in' }
+  const { approver } = setup
+  return approver.state === 'unconfirmed' ? { kind: 'confirm', approver: { id: approver.id, name: approver.name, code: approver.code } } : null
+}
+
+/** Why phones can't reach this computer, when its trust setup is the cause. The engine says only "network" then. */
+function setupReason(view: RemoteView): string | undefined {
+  const step = stepOf(view)
+  if (step?.kind === 'confirm') return "confirm this computer's approver by its code"
+  if (step?.kind === 'opt-in') return 'choose how your devices are trusted'
+  if (view.setup?.approver.state === 'untrusted') return REASONS.revoked
+  return undefined
+}
+
+/** One line for the link that phones reach this computer by. `setup`: the reason when the trust setup is the cause. */
+export function linkLine(link: RemoteLink | undefined, setup?: string): { tone: 'good' | 'waiting' | 'bad' | 'quiet'; text: string } {
   if (!link || link.state === 'off') return { tone: 'quiet', text: 'Off' }
   if (link.state === 'connecting') return { tone: 'waiting', text: 'Connecting…' }
-  if (link.state === 'error') return { tone: 'bad', text: `Can't be reached: ${REASONS[link.reason] ?? "Nexus can't be reached"}` }
+  if (link.state === 'error') return { tone: 'bad', text: `Can't be reached: ${(link.reason === 'network' && setup) || (REASONS[link.reason] ?? "Nexus can't be reached")}` }
   return { tone: 'good', text: link.phones === 0 ? 'Ready' : link.phones === 1 ? 'Ready · 1 phone connected' : `Ready · ${link.phones} phones connected` }
 }
+
+/** The trust this computer follows: Gateway's only once the person agreed here. */
+const trustOf = (view: RemoteView) => view.setup?.followed ?? view.device.trust
 
 /** The switch's line: other devices connect only while it is on (devices/gateway_trust.rs `control_detail`). */
 function detail(view: RemoteView, on: boolean): string {
@@ -38,7 +61,7 @@ function detail(view: RemoteView, on: boolean): string {
   return on || view.control?.endToEnd === true ? words : `${words} ${STORED}`
 }
 function whatItDoes(view: RemoteView, on: boolean): string {
-  if (view.device.trust === 'gateway') return on ? 'Devices signed in to your account can start and continue sessions on this computer. Turn off to stop them.' : 'Turn on to let devices signed in to your account start and continue sessions on this computer.'
+  if (trustOf(view) === 'gateway') return on ? 'Devices signed in to your account can start and continue sessions on this computer. Turn off to stop them.' : 'Turn on to let devices signed in to your account start and continue sessions on this computer.'
   return on ? 'Your trusted devices can start and continue sessions on this computer. Commands stay encrypted.' : 'Turn on to let all your trusted devices start and continue sessions on this computer. Commands stay encrypted.'
 }
 
@@ -106,16 +129,19 @@ function Switches({ view }: { view: RemoteView }) {
   const { busy, act, said } = useAct()
   const control = view.control
   const on = !!control?.enabled
-  const link = linkLine(control?.link)
+  const link = linkLine(control?.link, setupReason(view))
   // On since before servers kept sessions: phones reach this computer only once the person agrees to that.
   const older = on && control?.consent !== true && control?.endToEnd === false
   // Until this computer is one of the person's devices, there is no Remote control to turn on.
   const setUp = view.device.state !== 'trusted' && !control?.available
+  const step = stepOf(view)
+  const stepRow = step && <TrustStep step={step} busy={busy === 'step'} disabled={!!busy} act={(run) => void act('step', run)()} />
   return (
     <Section
       foot={on ? 'On your phone, open Nexus and sign in with the same account. This computer shows up there.' : undefined}
     >
       {setUp && <SetUp view={view} busy={busy === 'setup'} request={act('setup', requestApproval)} />}
+      {!on && stepRow}
       <Row anchor="remote-control" label="Remote control" hint={control?.available ? detail(view, on) : undefined} lock={control && !control.available ? (control.reason ?? true) : undefined}>
         {busy === 'switch' && <Spinner size={14} />}
         <Switch label="Remote control" checked={on} disabled={!control?.available || !!busy} onCheckedChange={(next) => void act('switch', () => (next ? turnOn(view) : turnOff()))()} />
@@ -128,10 +154,11 @@ function Switches({ view }: { view: RemoteView }) {
         </Row>
       )}
       {on && !older && (
-        <Row label="Connection" hint={control?.presence ?? control?.pairing}>
+        <Row label="Connection" hint={step ? undefined : (control?.presence ?? control?.pairing)}>
           <Status tone={link.tone}>{link.text}</Status>
         </Row>
       )}
+      {on && stepRow}
       {on && <KeepAwake />}
       {on && (
         <Row anchor="same-network" label="Faster on the same network" hint="Phones on this computer's network connect to it directly. When that fails, they use the encrypted relay.">
@@ -173,12 +200,76 @@ function SetUp({ view, busy, request }: { view: RemoteView; busy: boolean; reque
   )
 }
 
+/** What the trust setup waits for (`stepOf`), with the press that does it. */
+function TrustStep({ step, busy, disabled, act }: { step: Step; busy: boolean; disabled: boolean; act(run: () => Promise<unknown>): void }) {
+  if (step.kind === 'opt-in') {
+    return (
+      <Row
+        anchor="remote-trust"
+        label="Trust the devices you sign in on"
+        hint="Nexus can vouch for each device you sign in on with this account. Then your phone can control this computer without codes to compare. Until you choose this, you approve each new device here."
+      >
+        <Button variant="primary" loading={busy} disabled={disabled} onClick={() => act(trustGateway)}>
+          Trust signed-in devices
+        </Button>
+      </Row>
+    )
+  }
+  const { approver } = step
+  const name = approver.name || 'The device'
+  return (
+    <Row
+      anchor="remote-approver"
+      label={`Confirm the code of ${approver.name || 'the device that approved this computer'}`}
+      hint={`${name} approved this computer. Check that ${approver.name || 'it'} shows this code in Nexus. Your phone reaches this computer only after you confirm. If the code is different, don't confirm.`}
+    >
+      <span className="font-mono text-sm tabular-nums">{grouped(approver.code)}</span>
+      <Button variant="primary" loading={busy} disabled={disabled} onClick={() => act(() => confirmApprover(approver.id))}>
+        Confirm
+      </Button>
+    </Row>
+  )
+}
+
+/** Under approvals, a new phone waits until a trusted device approves it by the code the phone shows. */
+function ApproveDevice({ busy, disabled, act }: { busy: boolean; disabled: boolean; act(run: () => Promise<unknown>): void }) {
+  const [code, setCode] = useState('')
+  const [approved, setApproved] = useState('')
+  const approve = () =>
+    act(async () => {
+      setApproved('')
+      const name = await approveDevice(code)
+      setCode('')
+      setApproved(name || 'The device')
+    })
+  return (
+    <Row anchor="remote-approve" label="Approve a new device" hint={approved ? `${approved} is approved.` : 'Sign in to Nexus on it with the same account. Then type the code it shows.'}>
+      <Input
+        aria-label="Code of the new device"
+        className="w-48 font-mono"
+        placeholder="XXXX XXXX XXXX XXXX"
+        value={code}
+        spellCheck={false}
+        autoComplete="off"
+        onChange={(event) => setCode(event.target.value)}
+        onKeyDown={(event) => event.key === 'Enter' && code.trim() && !disabled && approve()}
+      />
+      <Button loading={busy} disabled={disabled || !code.trim()} onClick={approve}>
+        Approve
+      </Button>
+    </Row>
+  )
+}
+
 function Devices({ view }: { view: RemoteView }) {
   const { busy, act, said } = useAct()
   const asks = view.control?.asks ?? []
   const controllers = view.control?.controllers ?? []
+  // Only a trusted computer whose own approval this person confirmed can approve another device.
+  const approves = trustOf(view) === 'approvals' && (view.setup?.approver.state === 'root' || view.setup?.approver.state === 'confirmed')
   return (
     <Section title="Devices that can control this computer" anchor="remote-devices">
+      {approves && <ApproveDevice busy={busy === 'approve'} disabled={!!busy} act={(run) => void act('approve', run)()} />}
       {asks.map((ask) => (
         <Row key={`ask-${ask.deviceId}`} label={nameOf(ask)} hint={`Asked ${ago(ask.askedAt)} to control this computer`}>
           <Button disabled={!!busy} onClick={() => void act(ask.deviceId, () => answerDevice(ask.deviceId, 'decline'))()}>
@@ -192,7 +283,7 @@ function Devices({ view }: { view: RemoteView }) {
       {controllers.map((one) => (
         <Controller key={one.deviceId} one={one} name={view.names[one.deviceId]} busy={busy === one.deviceId} disabled={!!busy} answer={(answer) => void act(one.deviceId, () => answerDevice(one.deviceId, answer))()} />
       ))}
-      {asks.length === 0 && controllers.length === 0 && <Row label="No other device can control this computer yet" hint="Sign in to Nexus on your phone with the same account." />}
+      {asks.length === 0 && controllers.length === 0 && <Row label="No other device can control this computer yet" hint={approves ? 'Sign in to Nexus on your phone with the same account. Then approve it above with the code it shows.' : 'Sign in to Nexus on your phone with the same account.'} />}
       {said}
     </Section>
   )

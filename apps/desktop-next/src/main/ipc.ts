@@ -67,6 +67,7 @@ const handlers: Handlers = {
   ...contactsHandlers,
   'app.keepStorage': (_params, { sender }) => sender.session.flushStorageData(),
   'app.leaveDefaultInterface': () => leaveDefaultInterface(pageWindows()),
+  'app.restoreDefaultInterface': () => sendAll('app.restoreDefaultInterface', null),
   'app.draftFile.keep': ({ scope, id, data }) => drafts().keep(scope, id, data),
   'app.draftFile.read': ({ scope, id }) => drafts().read(scope, id),
   'app.draftFile.drop': ({ scope, id }) => drafts().drop(scope, id),

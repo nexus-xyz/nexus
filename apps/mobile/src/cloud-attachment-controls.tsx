@@ -107,9 +107,12 @@ export function CloudAttachmentTray({ attachments, disabled }: { attachments: At
   </>;
 }
 
-export function CloudAttachButton({ attachments, disabled, row }: { attachments: Attachments; disabled?: boolean; row?: boolean }) {
+/** `shown` and `onShown` let the screen open the sheet from another place too. */
+export function CloudAttachButton({ attachments, disabled, row, shown, onShown }: { attachments: Attachments; disabled?: boolean; row?: boolean; shown?: boolean; onShown?: (shown: boolean) => void }) {
   const theme = useTheme();
-  const [open, setOpen] = useState(false);
+  const [own, setOwn] = useState(false);
+  const open = shown ?? own;
+  const setOpen = onShown ?? setOwn;
   const locked = disabled || attachments.preparing;
   const show = () => { haptic("tap"); Keyboard.dismiss(); setOpen(true); };
   const options = [...attachFrom(theme), { value: "files" as const, label: "Files", leading: <Icon name="file" size={18} color={theme.foreground} /> }];

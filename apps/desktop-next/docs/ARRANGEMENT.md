@@ -80,7 +80,7 @@ Not in a registry, so no layout reaches them: the cards that ask (questions, app
 
 ## The way back
 
-**Restore default interface** (`restoreDefaultInterface` in `models/interface.ts`) is the fixed command `interface.restore`, a row in Settings › Appearance, and an item of the app's View menu, which no theme reaches. The menu runs it in every window. It calls `setArrangement(null)`, wears the Nexus colors and takes the background away. Again does nothing more.
+**Restore default interface** (`restoreDefaultInterface` in `models/interface.ts`) is the fixed command `interface.restore`, a row in Settings › Appearance, and an item of the app's View menu, which no theme reaches. All three restore every open window: main pushes `app.restoreDefaultInterface` to each, and each runs `restoreHere`. That calls `setArrangement(null)`, wears the Nexus colors and takes the background away. Again does nothing more. A feature that keeps its own look adds what it puts back with `onRestore(fn)`.
 
 It deletes nothing. Imported themes and the one the account chose stay in the account: this device wears the Nexus colors until the person chooses colors again in Settings. Another device keeps its colors.
 

@@ -17,6 +17,8 @@ export interface LibraryRow {
   outside: boolean
   revoked: boolean
   audience: string
+  /** A link that lets people outside the organization in. */
+  guests?: true
   /** The same in one of four. */
   reach: 'you' | 'some' | 'org' | 'link'
   link: string
@@ -68,6 +70,8 @@ declare module './api' {
     'library.lists': { params: void; result: LibraryData }
     /** The next part of one of the lists. */
     'library.more': { params: { list: keyof LibraryData; next: string }; result: LibraryList }
+    /** One share by its id, listed or not. Null: this person has no way to it. */
+    'library.share': { params: { id: string }; result: LibraryRow | null }
     /** Null: there is none, and asking again changes nothing. */
     'library.preview': { params: { page: string; version: number; format: string; outside: boolean }; result: Preview | null }
     'library.frame': { params: { kind: 'share' | 'page'; id: string; version?: number }; result: { url: string; title: string } }
@@ -78,7 +82,7 @@ declare module './api' {
 }
 
 export default defineLater<'library'>(
-  { 'library.lists': true, 'library.more': true, 'library.preview': true, 'library.frame': true, 'library.markdown': true, 'library.stopSharing': true, 'library.deletePage': true },
+  { 'library.lists': true, 'library.more': true, 'library.share': true, 'library.preview': true, 'library.frame': true, 'library.markdown': true, 'library.stopSharing': true, 'library.deletePage': true },
   // Only its pages need these, so they load with the first call.
   async () => (await import('./library/calls')).default,
 )

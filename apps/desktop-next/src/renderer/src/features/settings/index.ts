@@ -1,6 +1,7 @@
 export * from './parts'
 export { SHARED, useFailure } from './failure'
 export { useWeb } from './web'
+export { useLinked } from './useLinked'
 export { Page, pageRow, WaitingLines } from './Page'
 /** The names the first pages used. */
 export { Section as SettingGroup, Row as SettingRow } from './parts'

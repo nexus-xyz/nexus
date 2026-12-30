@@ -7,7 +7,10 @@ const background = vi.hoisted(() => vi.fn())
 vi.mock('@/features/backgrounds', () => ({ restoreBackground: background }))
 
 beforeAll(async () => {
-  setPlatform({ os: 'linux', has: {} } as never)
+  // Main with this one window: Restore asks it, and it pushes Restore back (everyWindow.test.ts has two).
+  const heard: (() => void)[] = []
+  setPlatform({ os: 'linux', has: {}, call: async () => heard.forEach((listener) => listener()) } as never)
+  heard.push((await import('@/models/interface')).restoreHere)
   await import('./register')
 })
 

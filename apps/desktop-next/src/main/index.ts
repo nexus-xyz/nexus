@@ -155,9 +155,10 @@ function start() {
       },
       quit: () => void quit(),
     }
-    // With no window open, one comes for it: what it changes on this device is kept.
-    const everywhere = (command: string) => (appWindows().length ? sendAll('app.menu', command) : actions.command(command))
-    Menu.setApplicationMenu(buildMenu({ newWindow: actions.newWindow, command: actions.command, everywhere, updates: actions.update, record: recordNow, stopRecording, recordStart: () => void recordStart(restart) }))
+    // The same push as `app.restoreDefaultInterface` from a page. With no window open, one comes and runs the command,
+    // which asks for that push: what it changes on this device is kept.
+    const restoreInterface = () => (appWindows().length ? sendAll('app.restoreDefaultInterface', null) : actions.command('interface.restore'))
+    Menu.setApplicationMenu(buildMenu({ newWindow: actions.newWindow, command: actions.command, restoreInterface, updates: actions.update, record: recordNow, stopRecording, recordStart: () => void recordStart(restart) }))
     startPanel(tellState)
     startUpdates(() => {
       tellState()
