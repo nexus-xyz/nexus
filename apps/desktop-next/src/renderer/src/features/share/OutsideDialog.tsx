@@ -32,13 +32,19 @@ export function OutsideDialog({ id, title, close }: OverlayProps<'share-outside'
   }
   return (
     <Dialog open onOpenChange={(open) => !open && close()} title={title ?? row?.title ?? 'Shared artifact'} description={row ? (row.revoked ? 'This link was turned off.' : row.audience) : undefined}>
-      <Readers id={id} />
+      {share.isError && !row && (
+        <div className="flex items-center gap-2">
+          <p role="alert" className="min-w-0 flex-1 text-sm text-destructive">Couldn&apos;t load this link.</p>
+          <Button size="sm" loading={share.isFetching} onClick={() => void share.refetch()}>Try again</Button>
+        </div>
+      )}
+      {row === null ? <p role="status" className="text-sm text-muted-foreground">This link is unavailable.</p> : <Readers id={id} />}
       {problem && (
         <p role="alert" className="text-sm text-destructive">
           {problem}
         </p>
       )}
-      {!row?.revoked && (
+      {row !== null && !row?.revoked && (
         <div className="flex flex-wrap gap-2">
           <Button disabled={!row} onClick={() => (close(), navigate('library', { open: id }))}>
             Open

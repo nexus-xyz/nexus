@@ -222,6 +222,11 @@ const checks: Record<string, Check> = {
       await page.locator('[data-dictation-note]').getByText("Nexus can't use the microphone").waitFor()
       assert.equal(await page.locator('[data-dictation-note] button').count(), 0, 'a web page cannot open the system settings')
       await shot('dictation-refused')
+      await page.setViewportSize({ width: 390, height: 844 })
+      await shot('dictation-refused-phone')
+      const note = page.locator('[data-dictation-note]')
+      assert.match(await note.innerText(), /browser's site settings/)
+      assert.ok(await note.evaluate((el) => el.scrollWidth <= el.clientWidth))
     },
   },
   'voice: a spoken turn goes to the session, and the answer is said as it comes': {
