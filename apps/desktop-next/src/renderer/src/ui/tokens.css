@@ -725,6 +725,8 @@
     min-height: 40px;
     min-width: 40px;
   }
+  /* A cut equation can look complete. Keep its thumb visible before hover. */
+  :where([data-notebook-code] .prose .katex-display, [data-notebook-latex])::-webkit-scrollbar-thumb:horizontal,
   :is(:hover, :focus-visible)::-webkit-scrollbar-thumb {
     background: var(--scrollbar-thumb) padding-box;
   }

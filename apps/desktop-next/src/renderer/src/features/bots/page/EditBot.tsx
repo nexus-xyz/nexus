@@ -12,6 +12,8 @@ import { TrustPicker } from '../TrustPicker'
 import { useProjectNames } from './projectNames'
 
 type Refusal = { status?: number; code?: string | null; message: string }
+const reveal = (message: HTMLElement | null) => message?.scrollIntoView?.({ block: 'nearest' })
+
 const VISIBILITY = [
   { value: 'projects', label: 'Project members' },
   { value: 'private', label: 'Only me' },
@@ -124,12 +126,12 @@ export function EditBot({ bot, close }: { bot: Bot; close(): void }) {
         </div>
       )}
       {asked && (
-        <p role="alert" className="text-sm font-medium text-foreground">
+        <p ref={reveal} role="alert" className="text-sm font-medium text-foreground">
           {asked}
         </p>
       )}
       {clash && (
-        <div role="alert" className="flex flex-col items-start gap-2 rounded-md bg-card p-3 text-sm ring-1 ring-ring-panel">
+        <div ref={reveal} role="alert" className="flex flex-col items-start gap-2 rounded-md bg-card p-3 text-sm ring-1 ring-ring-panel">
           <p className="text-foreground">Someone else changed this bot while you were editing.</p>
           {clash.fields.map((field) => (
             <p key={field} className="selectable scroll-y max-h-32 w-full break-words whitespace-pre-wrap text-muted-foreground">
@@ -148,7 +150,7 @@ export function EditBot({ bot, close }: { bot: Bot; close(): void }) {
         </div>
       )}
       {refusal && (
-        <p role="alert" className="text-sm text-destructive">
+        <p ref={reveal} role="alert" className="text-sm text-destructive">
           {refusal}
         </p>
       )}

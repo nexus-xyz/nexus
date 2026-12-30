@@ -3,13 +3,14 @@ import { useAim } from '@/ui/aim'
 import { showHidden } from '@shared/links'
 import type { RemoteController, RemoteLink, RemoteShown, RemoteView } from '@shared/contract'
 import { Row, Section, Status } from '@/features/settings'
-import { signIn } from '@/models/account'
+import { signIn, useAccount } from '@/models/account'
+import { useConnection } from '@/models/connection'
 import { setPrefs, useDesktop } from '@/models/desktop'
 import { platform } from '@/services/platform'
 import { Button, Input, Spinner, Switch } from '@/ui'
 import { answerDevice, approveDevice, confirmApprover, requestApproval, sameNetwork, trustGateway, turnOff, turnOn } from './act'
 import { ago, nameOf, STORED } from './questions'
-import { useRemote } from './state'
+import { readRemote, useRemote } from './state'
 
 // Settings › Remote control.
 // The window reads the state on its own (./state.ts).
@@ -71,7 +72,12 @@ const grouped = (code: string) => code.replace(/(.{4})(?=.)/g, '$1 ')
 
 export function RemoteControl() {
   const view = useRemote((s) => s.view)
-  if (!view) {
+  const failed = useRemote((s) => s.failed)
+  const account = useAccount((s) => s.auth.status)
+  const engine = useConnection((s) => s.state)
+  if (account === 'signed-out') return <Blocked why="signed-out" />
+  if (engine !== 'ready' && engine !== 'starting') return <Blocked why="engine" />
+  if (!view && !failed) {
     return (
       <Section>
         <Row label="Remote control">
@@ -80,11 +86,26 @@ export function RemoteControl() {
       </Section>
     )
   }
-  if (view.blocked) return <Blocked why={view.blocked} />
   return (
     <>
-      <Switches view={view} />
-      {view.control?.enabled && <Devices view={view} />}
+      {failed && (
+        <Section>
+          <Row label={view ? "Couldn't refresh Remote control" : "Couldn't load Remote control"}>
+            <Button size="sm" onClick={() => void readRemote()}>Try again</Button>
+          </Row>
+        </Section>
+      )}
+      {/* A missed refresh keeps the typed code, but the controls wait for a current answer. */}
+      {view && (
+        <fieldset disabled={failed} className="min-w-0">
+          {view.blocked ? <Blocked why={view.blocked} /> : (
+            <>
+              <Switches view={view} />
+              {view.control?.enabled && <Devices view={view} />}
+            </>
+          )}
+        </fieldset>
+      )}
     </>
   )
 }
@@ -291,7 +312,8 @@ function Devices({ view }: { view: RemoteView }) {
 
 /** Give each device a fresh press when its row moves or becomes available again. */
 function Allow({ position, primary, busy, disabled, run }: { position: string; primary?: boolean; busy: boolean; disabled: boolean; run(): void }) {
-  const aim = useAim(position, !disabled)
+  const failed = useRemote((s) => s.failed)
+  const aim = useAim(position, !disabled && !failed)
   return <Button size="sm" variant={primary ? 'primary' : 'secondary'} loading={busy} disabled={disabled} {...aim(run)}>Allow</Button>
 }
 

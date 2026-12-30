@@ -299,8 +299,8 @@ async function play(page: Page, name: string, scene: Scene, theme: string, glass
     // Gone, and back where it was. One Escape too many leaves Settings.
     if (await page.evaluate<boolean>(OPEN)) await page.keyboard.press('Escape')
     await page.mouse.move(640, 5)
-    // Keep both waits when resetting the scene or waiting for the first press to fetch the pull request details.
-    if (scene.only || scene.before || name === 'pull request') await still(page)
+    // Keep both waits when resetting the scene.
+    if (scene.only || scene.before) await still(page)
     if (scene.only) await page.evaluate((to) => void (location.hash = to), go)
     if (name === 'icon button') await button(/ sidebar$/)(page).click()
     if (name === 'sidebar tab') await page.getByRole('tab', { name: 'Work' }).click()

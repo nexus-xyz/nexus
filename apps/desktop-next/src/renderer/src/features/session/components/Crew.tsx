@@ -11,9 +11,11 @@ import { failed } from '@/models/notices'
 import { now } from '@/services/core'
 import { useTick } from '@/lib/useTick'
 import { agentName, duration, modelName } from '@/lib/format'
+import { cn } from '@/lib/cn'
 import { Button, Icon, IconButton, Spinner } from '@/ui'
 import { type AgentNode, flat, linesOf, stepLine } from '../crewTree'
 import { goTo } from '../find'
+import { type Hue, hueOf, huesOf, RAIL } from '../hues'
 import { forPerson, isPlan, isSecret } from '../prompts'
 import { isQuestion } from '../questions'
 import { live } from '../subsessions'
@@ -21,6 +23,7 @@ import { AgentMark, AgentStatus, stateWord } from './AgentStatus'
 import { CrewMap } from './CrewMap'
 import { Requests } from './Permission'
 import { stopCrew } from './CrewLine'
+import { Section } from './Section'
 
 /** Waiting cards pinned on top of the list. */
 const WAITING = 2
@@ -28,13 +31,23 @@ const WAITING = 2
 const span = (node: AgentNode) => (node.from ? duration(Math.max(0, (node.to ? Date.parse(node.to) : now()) - Date.parse(node.from))) : undefined)
 const meta = (node: AgentNode) => [node.kind === 'session' && node.agent && agentName(node.agent), node.role, !!node.steps && (node.steps === 1 ? '1 step' : `${node.steps} steps`), node.cost && `$${node.cost.toFixed(2)}`, span(node)].filter(Boolean).join(' · ')
 
-/** The agents as a list, a map or one agent's detail. */
-export function Crew({ session, root }: { session: string; root: AgentNode }) {
-  const [view, setView] = useState<'list' | 'map'>('list')
+export type CrewView = 'list' | 'map'
+
+/** What the agents do, for the head of their section: what runs and what waits on the person. */
+export function crewSummary(root: AgentNode) {
+  const all = flat(root)
+  const running = all.filter((node) => node.state === 'running').length
+  const needs = all.filter((node) => node.state === 'needs').length
+  return [running > 0 && `${running} running`, needs > 0 && `${needs} need${needs === 1 ? 's' : ''} you`].filter(Boolean).join(' · ') || undefined
+}
+
+/** The agents as a list, a map or one agent's detail. The pane's switch picks the list or the map. */
+export function Crew({ session, root, view, onView }: { session: string; root: AgentNode; view: CrewView; onView(view: CrewView): void }) {
   const [detail, setDetail] = useState<string>()
   const [picked, setPicked] = useState(root.id)
   useTick(1000)
   const all = flat(root)
+  const hues = huesOf(root)
   const shown = all.find((node) => node.id === detail)
   const panel = useRef<HTMLDivElement>(null)
   const restore = useRef(false)
@@ -43,10 +56,10 @@ export function Crew({ session, root }: { session: string; root: AgentNode }) {
     restore.current = false
     panel.current?.querySelector<HTMLElement>('[data-node][tabindex="0"]')?.focus()
   }, [view, detail])
-  const switchTo = (next: 'list' | 'map', keyboard: boolean) => {
+  const switchTo = (next: CrewView, keyboard: boolean) => {
     restore.current = keyboard
     setDetail(undefined)
-    setView(next)
+    onView(next)
   }
   if (shown)
     return <Detail node={shown} root={session} back={(keyboard) => switchTo(view, keyboard)} />
@@ -62,27 +75,19 @@ export function Crew({ session, root }: { session: string; root: AgentNode }) {
           switchTo('list', true)
         }}
       >
-        <Button size="sm" variant="ghost" icon={ChevronLeft} className="self-start" onClick={(e) => switchTo('list', e.detail === 0)}>
-          Back to Agents
-        </Button>
-        <CrewMap root={root} selected={picked} onSelect={setPicked} onOpen={(id) => (setPicked(id), setDetail(id))} />
+        <CrewMap root={root} hues={hues} selected={picked} onSelect={setPicked} onOpen={(id) => (setPicked(id), setDetail(id))} />
       </div>
     )
   return (
     <div ref={panel} className="flex flex-col gap-2">
       <Waiting root={root} />
-      {root.children.length > 0 && (
-        <Button size="sm" variant="ghost" className="self-end font-normal text-muted-foreground hover:text-foreground" onClick={(e) => switchTo('map', e.detail === 0)}>
-          Show as a map
-        </Button>
-      )}
-      <Tree root={root} picked={picked} pick={setPicked} open={setDetail} />
+      <Tree root={root} hues={hues} picked={picked} pick={setPicked} open={setDetail} />
       {root.children.length === 0 && <p className="px-3 text-xs text-faint">Sub-agents and subsessions show here when the main agent starts them.</p>}
     </div>
   )
 }
 
-function Tree({ root, picked, pick, open }: { root: AgentNode; picked: string; pick(id: string): void; open(id: string): void }) {
+function Tree({ root, hues, picked, pick, open }: { root: AgentNode; hues: ReadonlyMap<string, Hue>; picked: string; pick(id: string): void; open(id: string): void }) {
   const [folded, setFolded] = useState<ReadonlySet<string>>(new Set())
   const [peek, setPeek] = useState<string>()
   const list = useRef<HTMLUListElement>(null)
@@ -126,6 +131,8 @@ function Tree({ root, picked, pick, open }: { root: AgentNode; picked: string; p
               onClick={() => open(node.id)}
               className="focus-ring transition-state flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-hover"
             >
+              {/* Its colour, as on the map. */}
+              <span aria-hidden className={cn('w-1 shrink-0 self-stretch rounded-full', RAIL[hueOf(hues, node.id)])} />
               <AgentMark node={node} />
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="truncate text-sm text-foreground">{node.name}</span>
@@ -270,11 +277,13 @@ export function CrewCommands({ session }: { session: string }) {
   const here = useSessionRow(session)?.where.kind === 'local' && platform().has.desktop
   const servers = useServers(session, here)
   if (running.length === 0 && servers.length === 0) return terminals.isLoading ? <Spinner size={14} className="mx-auto text-faint" /> : null
+  const stoppable = running.filter((one) => !one.record && !one.stopping)
+  const longest = Math.max(0, ...running.map((one) => now() - Date.parse(one.createdAt)))
+  const stopAll = () => void Promise.all(stoppable.map((one) => changeTerminal(session, one.id, { kind: 'stop' }))).catch(failed("Couldn't stop the commands"))
   return (
     <>
     {servers.length > 0 && (
-      <section aria-label="Servers" className="flex flex-col gap-1">
-        <h3 className="px-3 text-xs text-muted-foreground">Servers</h3>
+      <Section session={session} id="servers" name="Servers" count={servers.length}>
         {servers.map(({ url, title }) => (
           <button key={url} type="button" onClick={() => (openTool(session, 'browser'), void openAddress(session, url, true))} title="Open in Browser" className="focus-ring flex min-w-0 items-center gap-2 rounded-md px-3 py-1.5 text-left hover:bg-hover">
             <Icon icon={Globe} size={14} className="text-faint" />
@@ -282,11 +291,21 @@ export function CrewCommands({ session }: { session: string }) {
             <span className="min-w-0 truncate text-xs text-muted-foreground">{title}</span>
           </button>
         ))}
-      </section>
+      </Section>
     )}
     {running.length > 0 && (
-    <section aria-label="Commands" className="flex flex-col gap-1">
-      <h3 className="px-3 text-xs text-muted-foreground">Commands</h3>
+    <Section
+      session={session}
+      id="commands"
+      name="Commands"
+      count={running.length}
+      summary={`${running.length} running · longest ${duration(longest)}`}
+      action={stoppable.length > 1 && (
+        <Button size="sm" variant="ghost" className="font-normal text-muted-foreground hover:text-foreground" onClick={stopAll}>
+          Stop all
+        </Button>
+      )}
+    >
       {(all ? running : running.slice(0, SHOWN)).map((one) => (
         <div key={one.id} className="flex items-center gap-2 rounded-md pr-1 hover:bg-hover">
           <button type="button" onClick={() => openTool(session, 'commands')} className="focus-ring flex min-w-0 flex-1 items-center gap-2 rounded-md px-3 py-1.5 text-left">
@@ -301,7 +320,7 @@ export function CrewCommands({ session }: { session: string }) {
           {all ? 'Fewer commands' : `${running.length - SHOWN} more commands`}
         </Button>
       )}
-    </section>
+    </Section>
     )}
     </>
   )

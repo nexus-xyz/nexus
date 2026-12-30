@@ -51,6 +51,7 @@
     "src/main/**/*",
     "src/host/**/*",
     "src/preload/**/*",
+    "src/film/**/*",
     "src/shared/**/*"
   ]
 }

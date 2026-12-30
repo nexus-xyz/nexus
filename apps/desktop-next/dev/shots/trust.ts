@@ -1,3 +1,4 @@
+import { still } from '../still'
 import type { Shots } from './shots'
 
 export default {
@@ -9,7 +10,7 @@ export default {
       const button = page.getByRole('button', { name: 'Trust this folder?' })
       await button.waitFor()
       // It fades in.
-      await button.evaluate((one) => Promise.all(one.getAnimations().map((each) => each.finished)))
+      await still(button)
     },
   },
   // Put aside, nothing is answered: a shield in the bar still asks.

@@ -25,6 +25,7 @@ pub mod artifacts;
 pub mod audit;
 pub mod billing;
 pub mod bots;
+pub mod browser_sign_in;
 pub mod budgets;
 pub mod byo;
 pub mod catalog;

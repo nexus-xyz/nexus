@@ -165,6 +165,7 @@ function External({ children, href, asked, setAsked }: { children: ReactNode; hr
         <Dialog
           open
           onOpenChange={setAsked}
+          returnFocusOnCancel
           title="Open this link?"
           cancel="Cancel"
           description={href}

@@ -265,6 +265,12 @@ describe('after the engine is killed and goes on by itself', () => {
     // Words that used to mean something mean nothing beside a kind.
     expect(read({ kind: 'notice', text: 'Nexus closed while this session was working.', noticeKind: { type: 'moved' } }).rows).toMatchObject([{ kind: 'note', cut: undefined }])
   })
+
+  it('keeps the silent command a notice tells of on its row', () => {
+    const silent = { kind: 'notice', text: 'No output from "cargo test" (cmd-1) for 15 min.', noticeKind: { type: 'silent', id: 'cmd-1', name: 'cargo test', minutes: 15, delivered: true } }
+    expect(read(silent).rows).toMatchObject([{ kind: 'note', silent: { id: 'cmd-1', minutes: 15 } }])
+    expect(read({ kind: 'notice', text: 'Compacted the conversation.' }).rows[0]).not.toHaveProperty('silent')
+  })
 })
 
 it('shows a voice call as a card, and an older one as its line', () => {

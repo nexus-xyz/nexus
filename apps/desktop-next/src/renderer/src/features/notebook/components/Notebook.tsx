@@ -5,7 +5,6 @@ import { Button, EmptyState } from '@/ui'
 import { openNotebook } from '../read'
 import type { Notebook as Book } from '../notebook'
 import { Cell } from './Cell'
-import '../code.css'
 import '../prose.css'
 
 export interface Props {

@@ -41,8 +41,21 @@ export function pdfFiles(own: string, todays: string, saving: boolean) {
   }
   /** Where nothing may be written, for as long as the app is open. */
   const unsaved = new Map<string, readonly Note[]>()
+  // An early save can move a damaged file aside before the first read.
+  const damaged = new Set<string>()
   const mineIn = join(own, 'pdf-notes')
   const theirsIn = join(todays, 'pdf-notes')
+  // Only the older app's files are optional. An unreadable file here might be overwritten by the next save.
+  const notesIn = (folder: string, key: string, mend = false) => folder === mineIn
+    ? readNotes(folder, key, mend && saving ? () => damaged.add(key) : undefined)
+    : readNotes(folder, key).catch(() => undefined)
+  async function rememberPath({ key, id, file }: NotesFor) {
+    const list = join(mineIn, 'paths.json')
+    const paths = await readPaths(mineIn, true)
+    if (Object.hasOwn(paths, file) && paths[file]?.key === key && (!id || paths[file]?.id === id)) return
+    const all = [...Object.entries(paths).filter(([path]) => path !== file), [file, { key, at: seconds(), ...(id && { id }) }] as const]
+    await writeWhole(list, JSON.stringify(Object.fromEntries(all.sort(([, a], [, b]) => (a?.at ?? 0) - (b?.at ?? 0)).slice(-PATHS))))
+  }
   return {
     async reading(file: unknown): Promise<unknown> {
       if (!isPath(file)) return null
@@ -62,30 +75,36 @@ export function pdfFiles(own: string, todays: string, saving: boolean) {
     },
 
     /** `carried`: they are of the file as it was before, so each passage has to be found again. */
-    async notes(of: NotesFor): Promise<{ notes: Note[]; carried: boolean }> {
+    async notes(of: NotesFor): Promise<{ notes: Note[]; carried: boolean; damaged?: true }> {
       const { key, id, file } = asked(of)
       if (!key || !file) return { notes: [], carried: false }
-      const waiting = unsaved.get(key)
-      if (waiting) return { notes: [...waiting], carried: false }
       return inTurn(async () => {
+        const answer = (notes: Note[], carried: boolean) =>
+          damaged.delete(key) ? { notes, carried, damaged: true as const } : { notes, carried }
+        const waiting = unsaved.get(key)
+        if (waiting) return answer([...waiting], saving)
         for (const folder of [mineIn, theirsIn]) {
-          const found = await readNotes(folder, key, folder === mineIn && saving)
-          if (found) return { notes: found, carried: false }
+          const found = await notesIn(folder, key, true)
+          if (found) {
+            // Repair a missing path on reopen, but a bad list must not hide notes found by key.
+            if (saving && folder === mineIn) await rememberPath({ key, id, file }).catch(() => {})
+            return answer(found, false)
+          }
         }
         for (const folder of [mineIn, theirsIn]) {
-          const paths = await readPaths(folder)
+          const paths = folder === mineIn ? await readPaths(folder, saving) : await readPaths(folder).catch((): Paths => ({}))
           const before = Object.hasOwn(paths, file) ? paths[file] : undefined
           const same = id ? Object.values(paths).filter((one) => one?.id === id && one.key !== key).sort((a, b) => b.at - a.at)[0] : undefined
           for (const one of [before, same]) {
-            const found = one && isNotesKey(one.key) && one.key !== key ? await readNotes(folder, one.key, false) : undefined
-            if (found?.length) return { notes: found, carried: true }
+            const found = one && isNotesKey(one.key) && one.key !== key ? await notesIn(folder, one.key) : undefined
+            if (found?.length) return answer(found, true)
           }
         }
-        return { notes: [], carried: false }
+        return answer([], false)
       })
     },
     /** Answers whether they are there after a restart. */
-    async keepNotes(of: NotesFor, some: unknown): Promise<boolean> {
+    async keepNotes(of: NotesFor, some: unknown): Promise<boolean | 'notes-only'> {
       const { key, id, file } = asked(of)
       if (!key || !file || !Array.isArray(some)) return false
       const notes = bounded(some.flatMap((one) => noteOf(one) ?? []))
@@ -94,17 +113,19 @@ export function pdfFiles(own: string, todays: string, saving: boolean) {
         return false
       }
       return inTurn(async () => {
-        const at = join(mineIn, `${key}.json`)
-        // Notes that are all deleted leave no file, unless today's app would bring them back.
-        if (!notes.length && !(await readNotes(theirsIn, key, false))) await rm(at, { force: true })
-        else await writeWhole(at, notesText(key, notes))
-        const list = join(mineIn, 'paths.json')
-        const paths = await readPaths(mineIn)
-        // A list that could not be read is kept too, never written over.
-        if (!Object.keys(paths).length) await aside(list)
-        const all = [...Object.entries(paths).filter(([path]) => path !== file), [file, { key, at: seconds(), ...(id && { id }) }] as const]
-        await writeWhole(list, JSON.stringify(Object.fromEntries(all.sort(([, a], [, b]) => (a?.at ?? 0) - (b?.at ?? 0)).slice(-PATHS))))
-        return true
+        try {
+          // A last save can arrive before this process has opened the file. Preserve damaged originals too.
+          await notesIn(mineIn, key, true)
+          const at = join(mineIn, `${key}.json`)
+          // Notes that are all deleted leave no file, unless today's app would bring them back.
+          if (!notes.length && !(await readNotes(theirsIn, key).catch(() => []))) await rm(at, { force: true })
+          else await writeWhole(at, notesText(key, notes))
+        } catch {
+          unsaved.set(key, notes)
+          return false
+        }
+        unsaved.delete(key)
+        return rememberPath({ key, id, file }).then(() => true, () => 'notes-only' as const)
       }).catch(() => false)
     },
 
@@ -140,15 +161,11 @@ const seconds = () => Math.floor(Date.now() / 1000)
 const asked = (of: NotesFor | undefined) => ({ key: isNotesKey(of?.key) ? of.key : undefined, id: isId(of?.id) ? of.id : undefined, file: isPath(of?.file) ? of.file : undefined })
 const notesText = (key: string, notes: readonly Note[]) => JSON.stringify({ version: VERSION, key, notes })
 
-/** Undefined: there are none. With `mend`, a file that does not read whole is moved aside, and what did read is written again. */
-async function readNotes(folder: string, key: string, mend: boolean): Promise<Note[] | undefined> {
+/** Undefined: there are none. Call `preserved` only after the damaged original is safe. */
+async function readNotes(folder: string, key: string, preserved?: () => void): Promise<Note[] | undefined> {
   const at = join(folder, `${key}.json`)
-  let text: string
-  try {
-    text = await readFile(at, 'utf8')
-  } catch {
-    return
-  }
+  const text = await optionalFile(at)
+  if (text === undefined) return
   let kept: unknown[] | undefined
   try {
     const all = JSON.parse(text) as { version?: unknown; notes?: unknown }
@@ -157,30 +174,49 @@ async function readNotes(folder: string, key: string, mend: boolean): Promise<No
     // Cut short, or no such file.
   }
   if (!kept) {
-    if (mend) await aside(at)
+    if (preserved) {
+      await aside(at)
+      preserved()
+    }
     return
   }
   const notes = kept.flatMap((one) => noteOf(one) ?? [])
-  if (mend && notes.length < kept.length && (await aside(at))) await writeWhole(at, notesText(key, notes)).catch(() => {})
+  if (preserved && notes.length < kept.length) {
+    await aside(at)
+    preserved()
+    await writeWhole(at, notesText(key, notes)).catch(() => {})
+  }
   return bounded(notes)
 }
-async function readPaths(folder: string): Promise<Paths> {
+async function optionalFile(path: string) {
   try {
-    const all: unknown = JSON.parse(await readFile(join(folder, 'paths.json'), 'utf8'))
-    return all && typeof all === 'object' && !Array.isArray(all) ? (all as Paths) : {}
-  } catch {
-    return {}
+    return await readFile(path, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    return undefined
   }
 }
-/** Moves what could not be read out of the way, for good. */
-async function aside(path: string): Promise<boolean> {
+async function readPaths(folder: string, mend = false): Promise<Paths> {
+  const at = join(folder, 'paths.json')
+  const text = await optionalFile(at)
+  if (text === undefined) return {}
+  try {
+    const all: unknown = JSON.parse(text)
+    if (all && typeof all === 'object' && !Array.isArray(all)) return all as Paths
+  } catch {
+    // Preserve the original before starting another list.
+  }
+  if (mend) await aside(at)
+  return {}
+}
+/** Never replace a damaged file if its backup failed. */
+async function aside(path: string): Promise<void> {
   const name = join(dirname(path), `${basename(path, '.json')}.aside-${seconds()}`)
   for (let n = 0; n < 100; n++) {
     const to = `${name}${n ? `-${n}` : ''}.json`
-    if (await readFile(to).then(() => true, () => false)) continue
-    return rename(path, to).then(() => true, () => false)
+    if ((await optionalFile(to)) === undefined) return rename(path, to)
   }
-  return false
+  throw new Error('Could not preserve damaged PDF notes')
 }
 
 /** Whole or not at all: a crash while writing leaves what was there. Only this user of the computer may read it. */

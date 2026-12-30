@@ -25,6 +25,8 @@ export interface Powers {
   allowLogins: boolean
   /** A part of an open doc or site can be pressed, to comment on it (`app.pointInPage`). */
   pointing: boolean
+  /** Films of a session's folder play in the app (`app.film.*`). */
+  film: boolean
   /** The installed app: its tray, global shortcut, notifications and updates (`app.desktop.*`). */
   desktop: boolean
 }
@@ -45,6 +47,8 @@ export interface Platform {
   core(server: CoreServerName): Transport
   /** A connection to the speech service. The page gives sound and hears words; the address, with its token, stays out of its hands. */
   speech(tell: (news: SpeechNews) => void): Promise<SpeechLine>
+  /** A port to the clock of the session's film (`ToFilm`, `FromFilm`). Null: there is none. */
+  film(session: string): Promise<MessagePort | null>
   /** The website only: the person pasted Claude's token, which stays in this browser. It is in no contract, so no window of the desktop app can hold one. */
   pastePlan?(text: string): Promise<void>
   /** The app's own zoom, 0.5 to 2. */

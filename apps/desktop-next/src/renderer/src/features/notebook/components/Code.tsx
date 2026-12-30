@@ -3,6 +3,7 @@ import type { HighlightResult } from 'streamdown/core'
 import { Button } from '@/ui/Button'
 import { coloured, highlighter } from '@/ui/highlighter'
 import { preview } from '../output/Text'
+import '../code.css'
 
 export function indent(line: string) {
   let n = 0
@@ -19,7 +20,7 @@ function breaks(text: string, budget: { left: number }) {
   if (!budget.left) return text
   const parts: ReactNode[] = []
   let start = 0
-  for (const match of text.matchAll(/[(,./_]/g)) {
+  for (const match of text.matchAll(/[(,./]/g)) {
     const end = match.index + 1
     parts.push(text.slice(start, end), <wbr key={end} />)
     start = end

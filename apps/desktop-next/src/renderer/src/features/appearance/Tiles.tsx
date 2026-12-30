@@ -48,7 +48,7 @@ export function Tiles<V extends string>({ label, value, options, low, onPick }: 
             onClick={() => onPick(one.value)}
             className="transition-state group/tile flex min-w-0 flex-col rounded-md text-center outline-none"
           >
-            <span className={cn('transition-state block rounded-md p-[3px] ring-inset group-focus-visible/tile:ring-2 group-focus-visible/tile:ring-focus', picked ? 'ring-2 ring-strong' : 'ring-0')}>
+            <span className={cn('transition-state block rounded-md p-[3px] ring-inset group-focus-visible/tile:outline-2 group-focus-visible/tile:outline-offset-1 group-focus-visible/tile:outline-focus', picked ? 'ring-2 ring-strong' : 'ring-0')}>
               <span className={cn('relative flex overflow-hidden rounded-control ring-1 ring-ring-control group-hover/tile:ring-ring-control-hover', low ? 'h-16' : 'h-27')}>{one.picture}</span>
             </span>
             <span className={cn('block pt-1.5 text-sm text-balance', picked ? 'font-medium text-foreground' : 'text-muted-foreground group-hover/tile:text-foreground')}>{one.label}</span>
