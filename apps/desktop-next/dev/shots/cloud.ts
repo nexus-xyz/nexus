@@ -53,7 +53,42 @@ async function notesGo(page: Page) {
   return sent
 }
 
+function machinePanel(state: 'failed' | 'gone' | 'error' | 'retry') {
+  return {
+    path: '/session/cs_deploy',
+    refused: '500',
+    run: async (page: Page) => {
+      let down = state === 'error' || state === 'retry'
+      await page.route('**/v1/cloud/machines', (route) => {
+        if (down) return route.fulfill({ status: 500, json: { error: { message: 'Try later.' } } })
+        if (state === 'retry') return route.continue()
+        return route.fulfill({ json: { machines: [{ id: 'cm_cs_deploy', sessionId: 'cs_deploy', state }] } })
+      })
+      await page.reload()
+      await page.getByRole('button', { name: 'Cloud', exact: true }).click()
+      const panel = page.getByRole('dialog')
+      if (!down) {
+        await panel.getByText(state === 'gone' ? /machine was deleted/ : /machine stopped working/).waitFor()
+        assert.equal(await panel.getByText(/once it's running/).count(), 0)
+        return
+      }
+      await panel.getByText("Couldn't load the machine.").waitFor()
+      const retry = panel.getByRole('button', { name: 'Try again' })
+      await retry.waitFor()
+      if (state === 'retry') {
+        down = false
+        await retry.click()
+        await panel.getByRole('button', { name: 'View desktop' }).waitFor()
+      }
+    },
+  }
+}
+
 export default {
+  'panel-failed': machinePanel('failed'),
+  'panel-gone': machinePanel('gone'),
+  'panel-error': machinePanel('error'),
+  'panel-retry': machinePanel('retry'),
   'start-notes': { world: 'notes-to-cloud', path: '/?project=pr_docs', run: notesGo },
   // They go once, only the ones that agents share for this project, and none stays in what the app keeps of the start.
   'start-notes-sent': {
