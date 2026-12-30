@@ -7,7 +7,7 @@ import { visible } from '@/lib/visible'
 import { useAccess } from '@/models/access'
 import { navigate, replaceRoute, useNavigation } from '@/models/navigation'
 import { notify } from '@/models/notices'
-import { call } from '@/services/platform'
+import { call, platform } from '@/services/platform'
 import { Badge, Button, EmptyState, IconButton, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Select, Textarea } from '@/ui'
 import type { LibrarySkill, SkillDetail } from '@shared/rest/catalog'
 import { PublishSkill } from './PublishSkill'
@@ -40,6 +40,7 @@ export function PromotionRequests() {
 type Open = { id: string; name: string } | { draft: string } | null
 
 function Yours({ onRequest }: { onRequest(id: string): void }) {
+  const local = platform().has.localEngine
   const skills = useQuery({ queryKey: ['skills', 'mine'], queryFn: () => call('catalog.mine') })
   // A Gateway without the catalog answers this with an error: there is then nothing to publish to.
   const published = useQuery({ queryKey: ['skills', 'published'], queryFn: () => call('catalog.published'), retry: false })
@@ -86,10 +87,12 @@ function Yours({ onRequest }: { onRequest(id: string): void }) {
               </Row>
             ))}
             {all.length === 0 && (
-              <Row label="No skills yet" hint="Write one, import a SKILL.md file, or import the skills you already use.">
-                <Button size="sm" onClick={() => navigate('settings', { section: 'bring-setup' })}>
-                  Import settings
-                </Button>
+              <Row label="No skills yet" hint={local ? 'Write one, import a SKILL.md file, or import the skills you already use.' : 'Write one, or import a SKILL.md file.'}>
+                {local && (
+                  <Button size="sm" onClick={() => navigate('settings', { section: 'bring-setup' })}>
+                    Import settings
+                  </Button>
+                )}
               </Row>
             )}
           </Section>
