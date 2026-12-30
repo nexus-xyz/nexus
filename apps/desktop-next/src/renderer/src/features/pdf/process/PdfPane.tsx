@@ -7,13 +7,16 @@ import { Pane, warmReader } from './host'
 
 const Reader = lazy(() => import('../components/Reader').then(m => ({ default: m.Reader })))
 
+/** A browser has no frame to isolate. The dev server's page may not frame `app://pdf`, and its build flag is false in a built app. */
+const inPage = () => import.meta.env.DEV || platform().kind === 'browser'
+
 export function prepareReader() {
-  if (platform().kind === 'browser') void import('../components/Reader').catch(() => {})
+  if (inPage()) void import('../components/Reader').catch(() => {})
   else if (location.origin === 'app://nexus') warmReader()
 }
 
 export function PdfPane(props: ReaderProps) {
-  if (platform().kind === 'browser') return <Reader {...props} />
+  if (inPage()) return <Reader {...props} />
   return <DesktopPane key={JSON.stringify([props.file, props.source.sha256])} {...props} />
 }
 
