@@ -58,9 +58,9 @@ export function keepCursor(): () => void {
   // What is still there once it has lost the focus to nothing was left, so its going away is no business of the cursor.
   const leave = ({ target, relatedTarget }: FocusEvent) => {
     if (relatedTarget) return
-    // A removal says it has lost the focus too, while it is still there: look once it is done.
+    // A removal says it has lost the focus too, while it is still there: look once it is done. Hiding takes it as well.
     queueMicrotask(() => {
-      if (last === target && document.activeElement === document.body && usable(target as HTMLElement)) last = undefined
+      if (last === target && document.activeElement === document.body && usable(target as HTMLElement) && (target as HTMLElement).checkVisibility({ visibilityProperty: true })) last = undefined
     })
   }
   const back = () => {
