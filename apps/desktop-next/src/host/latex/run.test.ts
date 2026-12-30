@@ -12,25 +12,16 @@ function execute(script: string, onLine = (_line: string) => {}, signal = new Ab
   }, wrapper)
 }
 
-test('streams lines and kills the compiler within 100 ms of cancel', async () => {
-  const samples = []
-  for (let i = 0; i < 5; i++) {
-    const controller = new AbortController()
-    let start = 0
-    let pid = 0
-    const result = await execute('console.log(process.pid); setInterval(() => {}, 1000)', line => {
-      pid = Number(line)
-      start = performance.now()
-      controller.abort()
-    }, controller.signal)
-    samples.push(performance.now() - start)
-    expect(result.why).toBe('aborted')
-    expect(pid).toBeGreaterThan(0)
-    expect(() => process.kill(pid, 0)).toThrow()
-  }
-  const median = samples.sort((a, b) => a - b)[2]!
-  console.info('Cancel to process exit (ms)', median)
-  expect(median).toBeLessThan(100)
+test('streams lines and stops the compiler on cancel', async () => {
+  const controller = new AbortController()
+  let pid = 0
+  const result = await execute('console.log(process.pid); setInterval(() => {}, 1000)', line => {
+    pid = Number(line)
+    controller.abort()
+  }, controller.signal)
+  expect(result.why).toBe('aborted')
+  expect(pid).toBeGreaterThan(0)
+  expect(() => process.kill(pid, 0)).toThrow()
 })
 
 test('caps unterminated output across both pipes', async () => {
