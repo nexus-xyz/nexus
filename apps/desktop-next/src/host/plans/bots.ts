@@ -176,8 +176,8 @@ function computerId(): string {
   return id
 }
 
-/** The person's own bots that run on their plan, by id. */
-const onPlan = async (gateway: Gateway) => list(await gateway.get('/v1/bots'), 'bots').flatMap((bot) => (bot.ownerKind === 'person' && bot.pays === 'plan' && bot.runsOn === 'cloud' ? [str(bot.id)] : []))
+/** Only Claude runs need this computer. Gateway holds the ChatGPT login. */
+const onPlan = async (gateway: Gateway) => list(await gateway.get('/v1/bots'), 'bots').flatMap((bot) => ((bot.agent === AGENT || bot.agent === 'claude') && bot.ownerKind === 'person' && bot.pays === 'plan' && bot.runsOn === 'cloud' ? [str(bot.id)] : []))
 
 /** Whether a run of the person's own bots says that it waits for their computer or their plan. The budget pays for none of those any more. */
 async function waits(gateway: Gateway, mine: readonly string[]): Promise<boolean> {

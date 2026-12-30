@@ -31,7 +31,8 @@ export function BotModel({ bot, unpaid, onPick, words }: { bot: Runs; /** Nobody
   const pick = (picked: Picked) => {
     const change = changeOf(picked)
     // The picker lists the plans that a session can run on. A bot takes fewer.
-    const locked = change.pays === 'plan' && planLocked(paysFor({ ...bot, agent: change.agent ?? bot.agent, pays: 'credits' }, org, plansAllowed))
+    const checkPlan = change.pays === 'plan' || (change.agent && !change.pays && bot.pays === 'plan')
+    const locked = checkPlan && planLocked(paysFor({ ...bot, agent: change.agent ?? bot.agent, pays: 'credits' }, org, plansAllowed), plansAllowed, picked.account)
     if (locked) notify('This bot can’t run on that plan', { description: locked })
     else onPick(change, offered)
   }

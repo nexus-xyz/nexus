@@ -4,7 +4,7 @@ import type { Bot } from '@shared/rest/bots'
 import { Button, Tooltip } from '@/ui'
 import { runNow, runsQuery, startBots, useActing } from '../api'
 import { resumeBlocked } from '../rules/bots'
-import { PLAN_WAITS } from '../rules/pays'
+import { needsComputer, PLAN_WAITS } from '../rules/pays'
 import { live } from '../rules/runs'
 import { usePays } from './pay'
 
@@ -18,7 +18,7 @@ export function RunButton({ bot, held, compact }: { bot: Bot; held?: string; com
   const why = held ?? (bot.paused ? (resumeBlocked(bot.pausedReason) ?? 'Resume it to run it.') : undefined)
   const press = () => {
     const paid = pays && `Billing: ${pays.payer === 'plan' ? pays.plan : pays.budget}.`
-    if (pays?.payer === 'plan') return runNow(bot, `${paid} ${PLAN_WAITS}`, 'Run queued').then(() => startBots(false))
+    if (pays?.payer === 'plan' && needsComputer(bot)) return runNow(bot, `${paid} ${PLAN_WAITS}`, 'Run queued').then(() => startBots(false))
     return behind ? runNow(bot, [`It starts after the run under way.`, paid].filter(Boolean).join(' '), 'Run queued') : runNow(bot, paid)
   }
   const button = (
