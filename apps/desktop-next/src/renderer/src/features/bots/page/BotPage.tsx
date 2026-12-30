@@ -57,14 +57,14 @@ function Head({ bot, tab }: { bot: Bot; tab: Tab }) {
   const acting = useActing((s) => !!s[bot.id])
   const blocked = bot.paused ? resumeBlocked(bot.pausedReason) : undefined
   const pause = (
-    <Button size="sm" variant="ghost" icon={bot.paused ? Play : Pause} disabled={acting || !!blocked} onClick={() => void pauseBot(bot, !bot.paused)}>
+    <Button size="sm" variant="ghost" className="@max-[560px]:size-7 @max-[560px]:px-0" icon={bot.paused ? Play : Pause} disabled={acting || !!blocked} onClick={() => void pauseBot(bot, !bot.paused)}>
       <span className="@max-[560px]:sr-only">{bot.paused ? 'Resume' : 'Pause'}</span>
     </Button>
   )
   return (
     <div className="@container shrink-0">
       <ViewBar border>
-        <BotMark bot={bot} size={20} className="text-foreground" />
+        <BotMark bot={bot} size={20} className="text-foreground @max-[560px]:hidden" />
         <div className="flex min-w-0 flex-1 items-center gap-2">
           {renaming ? (
             <span className="no-drag w-60">
@@ -86,7 +86,7 @@ function Head({ bot, tab }: { bot: Bot; tab: Tab }) {
           <span className="flex @max-[640px]:hidden">
             <PageTabs bot={bot.id} tab={tab} />
           </span>
-          {canChange(bot, admin) && <RunButton bot={bot} />}
+          {canChange(bot, admin) && <RunButton bot={bot} compact />}
           {canChange(bot, admin) &&
             (blocked ? (
               <Tooltip label={blocked}>

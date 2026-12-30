@@ -9,7 +9,7 @@ import { live } from '../rules/runs'
 import { usePays } from './pay'
 
 /** Starts one run now. Its tooltip and the notice say who pays for it. */
-export function RunButton({ bot, held }: { bot: Bot; held?: string }) {
+export function RunButton({ bot, held, compact }: { bot: Bot; held?: string; compact?: boolean }) {
   const pays = usePays(bot)
   const acting = useActing((s) => !!s[bot.id])
   // A bot does one thing at a time, so behind another run this one waits.
@@ -22,11 +22,11 @@ export function RunButton({ bot, held }: { bot: Bot; held?: string }) {
     return behind ? runNow(bot, [`It starts after the run under way.`, paid].filter(Boolean).join(' '), 'Run queued') : runNow(bot, paid)
   }
   const button = (
-    <Button size="sm" variant="ghost" icon={Zap} disabled={acting || !!why} onClick={() => void press()}>
-      Run now
+    <Button size="sm" variant="ghost" className={compact ? '@max-[560px]:size-7 @max-[560px]:px-0' : undefined} icon={Zap} disabled={acting || !!why} onClick={() => void press()}>
+      <span className={compact ? '@max-[560px]:sr-only' : undefined}>Run now</span>
     </Button>
   )
-  const label = why ?? payer
+  const label = why ?? (compact ? ['Run now', payer].filter(Boolean).join(' · ') : payer)
   if (!label) return button
   return (
     <Tooltip label={label}>
