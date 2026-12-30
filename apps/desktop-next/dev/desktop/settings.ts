@@ -173,6 +173,19 @@ export const settings: Checks = {
     assert.equal(await pull(), 1, 'pull requests: every change')
   },
 
+  'settings: a global shortcut search and recording errors': async ({ page }) => {
+    await section(page, 'shortcuts')
+    await page.getByLabel('Search shortcuts').fill('Global shortcut')
+    const change = page.getByRole('button', { name: 'Change the shortcut of Ask Nexus,' })
+    await change.click()
+    await page.keyboard.press('a')
+    const refusal = page.getByText(/together with another key/)
+    await refusal.waitFor()
+    assert.equal(await page.getByText(/No shortcut matches/).count(), 0)
+    assert.ok(await refusal.evaluate((el) => el.matches('[role=alert]')))
+    await page.keyboard.press('Escape')
+    await refusal.waitFor({ state: 'hidden' })
+  },
   'settings: a shortcut is changed, used, refused, reset and kept; Ask Nexus turns on and off': async ({ app, page }) => {
     const second = await newWindow(app, page)
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().sort((a, b) => a.id - b.id)[0]!.focus())
