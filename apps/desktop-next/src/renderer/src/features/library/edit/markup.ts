@@ -443,6 +443,15 @@ function slidesIn(source: string): Range[] {
   return found.filter((one) => !found.some((other) => other.from < one.from && one.to <= other.to)).sort((a, b) => a.from - b.from)
 }
 
+/** It has comments in it at most, and no tag. */
+function onlyWords(text: string): boolean {
+  for (let at = text.indexOf('<'); at >= 0; at = text.indexOf('<', at)) {
+    const end = text.startsWith('<!--', at) ? text.indexOf('-->', at + 4) : -1
+    if (end < 0) return false
+    at = end + 3
+  }
+  return true
+}
 /** The source in pieces, with its slides in their new order. Only slides that stand side by side change places. */
 function inOrder(source: string, moves: readonly Move[], refuse: (why: string) => void): Range[] {
   const slides = slidesIn(source)
@@ -451,7 +460,7 @@ function inOrder(source: string, moves: readonly Move[], refuse: (why: string) =
   const rows = new Map(
     slides.map(({ from }, n) => {
       const last = slides[n - 1]
-      if (last && !/^(?:[^<]|<!--[\s\S]*?-->)*$/.test(source.slice(last.to, from))) row++
+      if (last && !onlyWords(source.slice(last.to, from))) row++
       return [from, row]
     }),
   )

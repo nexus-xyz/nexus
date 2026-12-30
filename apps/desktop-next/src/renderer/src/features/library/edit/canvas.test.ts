@@ -137,9 +137,9 @@ it('loads again when somebody adds a part, and goes on from there', async () => 
   const early = ana.page().change('h1', { text: 'Too early' })
   ana.does(early)
   await met(server, ana.draft, ben.draft)
-  await soon(120)
+  // The new page is there before the editor has read it: only then is it live.
+  await expect.poll(() => ana.page().on && ben.page().on && ana.page().words()).toEqual(['Title', 'Words', 'Go'])
   expect(ana.state.loads.length).toBeGreaterThan(0)
-  expect(ana.page().words()).toEqual(['Title', 'Words', 'Go'])
   ana.does(ana.page().change('button', { text: 'Start' }))
   await met(server, ana.draft, ben.draft)
   expect(ben.draft.text).toContain('<button>Start</button>')
