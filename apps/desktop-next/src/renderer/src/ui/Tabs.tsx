@@ -1,7 +1,8 @@
 import * as T from '@radix-ui/react-tabs'
-import { type ComponentProps, createContext, Fragment, type KeyboardEvent, type ReactNode, useContext, useRef } from 'react'
+import { type ComponentProps, createContext, Fragment, type KeyboardEvent, type ReactNode, useContext, useLayoutEffect, useRef } from 'react'
 import { cn } from '@/lib/cn'
 import { Highlight } from './Highlight'
+import { scrollForTab, tabsFit } from './tabScroll'
 
 // Tabs, and a choice of a few that looks the same. The raised one slides to the next. Arrow keys move between them.
 
@@ -24,9 +25,27 @@ export function Tabs({ panels = false, ...props }: ComponentProps<typeof T.Root>
 export const TabsContent = T.Content
 
 /** `bar`: tabs that are a bar themselves, such as on top of a pane. No track, and a fill behind the picked one. */
-export function TabsList({ children, bar, className }: { children: ReactNode; bar?: boolean; className?: string }) {
+export function TabsList({ children, bar, scrollTo, className }: { children: ReactNode; bar?: boolean; scrollTo?: string; className?: string }) {
+  const box = useRef<HTMLDivElement>(null)
+  // Only the selected tab changes the scroll position. Arrow keys can explore the others.
+  useLayoutEffect(() => {
+    const list = box.current
+    if (!list || !scrollTo) return
+    const place = () => {
+      const tab = list.querySelector<HTMLElement>('[role=tab][data-state=active]')
+      if (!tab) return
+      const max = Math.max(0, list.scrollWidth - list.clientWidth)
+      list.toggleAttribute('data-fits', tabsFit(list.scrollWidth, list.clientWidth))
+      list.scrollLeft = scrollForTab({ left: tab.offsetLeft, width: tab.offsetWidth, view: list.clientWidth, max })
+    }
+    place()
+    const sized = new ResizeObserver(place)
+    sized.observe(list)
+    for (const tab of list.querySelectorAll('[role=tab]')) sized.observe(tab)
+    return () => sized.disconnect()
+  }, [scrollTo])
   return (
-    <T.List className={cn(track, bar && 'bg-transparent! p-0! shadow-none!', className)}>
+    <T.List ref={box} className={cn(track, bar && 'bg-transparent! p-0! shadow-none!', scrollTo && 'scroll-x scroll-edges-x max-w-full [&>[role=tab]]:shrink-0', className)}>
       <Highlight of='[role="tab"][data-state="active"]' look={bar ? 'rounded-control bg-selected' : raised} />
       {children}
     </T.List>
