@@ -49,12 +49,15 @@ function OnePress({ session, prompt, more, agent, one }: CardProps & { one: Ques
             <Button ref={reply} size="sm" variant="ghost" disabled={sent} onClick={() => (setOwn(''), requestAnimationFrame(() => field.current?.focus()))}>
               Reply
             </Button>
-            {buttons &&
-              one.options.toReversed().map(({ label }) => (
-                <Button key={label} size="sm" disabled={sent} {...aim(() => send(label))}>
-                  {showHidden(label)}
-                </Button>
-              ))}
+            {buttons && (
+              <span className="flex flex-row-reverse flex-wrap-reverse justify-end gap-2">
+                {one.options.toReversed().map(({ label }) => (
+                  <Button key={label} size="sm" disabled={sent} {...aim(() => send(label))}>
+                    {showHidden(label)}
+                  </Button>
+                ))}
+              </span>
+            )}
           </>
         )
       }
@@ -187,7 +190,7 @@ function Whole({ session, prompt, more, agent }: CardProps) {
       error={error}
       more={more}
       footer={
-        <>
+        <span className={page ? 'flex flex-row-reverse flex-wrap-reverse justify-end gap-2' : 'contents'}>
           <Button size={page ? 'sm' : undefined} variant={page ? 'ghost' : undefined} disabled={sent} onClick={() => void answer('deny', { message: 'The person skipped the question.' })}>
             Skip
           </Button>
@@ -196,7 +199,7 @@ function Whole({ session, prompt, more, agent }: CardProps) {
               {several && !review ? 'Next' : 'Submit answer'}
             </Button>
           )}
-        </>
+        </span>
       }
     >
       {several && (
@@ -208,7 +211,7 @@ function Whole({ session, prompt, more, agent }: CardProps) {
           ))}
         </div>
       )}
-      <div className="scroll-y -mx-1 min-h-0 px-1 pb-0.5">
+      <div className="scroll-y -mx-1 -mt-0.5 min-h-0 px-1 py-0.5">
         {questions.length === 0 && <p className="text-sm text-muted-foreground">Couldn&apos;t show this question. Skip it and the agent can ask again.</p>}
         {review &&
           questions.map((one, at) => (

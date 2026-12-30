@@ -143,6 +143,27 @@ describe('the cursor', () => {
     expect(await where()).toBe('TEXTAREA')
   })
 
+  // Hiding takes the focus too, with the button still there: it was not left.
+  it.each(['display: none', 'visibility: hidden'])('goes back from a button that had the cursor, hidden with %s and then removed', async (style) => {
+    await box().click()
+    await card('<button id="allow">Allow</button>')
+    await page.click('#allow')
+    await page.evaluate((css) => document.querySelector('#allow')!.setAttribute('style', css), style)
+    await settled()
+    await card('')
+    await settled()
+    expect(await where()).toBe('TEXTAREA')
+  })
+  it('does not go back to a button that was left before it went away', async () => {
+    await box().click()
+    await card('<button id="allow">Allow</button>')
+    await page.click('#allow')
+    await page.click('p')
+    await card('')
+    await settled()
+    expect(await where()).toBe('BODY')
+  })
+
   it('stays away after a press beside every field, and a letter brings it back', async () => {
     await box().click()
     await page.click('p')

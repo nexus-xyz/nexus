@@ -2,7 +2,7 @@ import { expect, test, vi } from 'vitest'
 import { type Card, readBack, tierOf, verbOf } from './cards'
 
 // The rules alone, without the session's views.
-vi.mock('@/features/session', () => import('../session/approval'))
+vi.mock('@/features/session', () => import('../session/request'))
 
 const card = (tool: string, input: Card['input'], summary: string): Card => ({ request: 'req-1', tool, input, summary })
 const bash = (command: string) => card('Bash', { command }, command)

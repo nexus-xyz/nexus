@@ -484,9 +484,9 @@ const tests: Record<string, (stage: Stage) => Promise<void>> = {
     await page.getByRole('tab', { name: 'Agents' }).click()
     const tree = page.getByRole('tree', { name: 'Agents' })
     await tree.getByText('Your session').waitFor()
-    is('steps before all is here', await tree.getByText(/\d steps/).count(), 0)
+    is('steps before all is here', await tree.getByTitle(/\d steps/).count(), 0)
     line.release()
-    await tree.getByText('802 steps').waitFor()
+    await tree.getByTitle(/\b802 steps\b/).waitFor()
   },
   async 'the top, and a message picked from the list, are reached'({ line, open }) {
     line.hold()

@@ -27,9 +27,9 @@ use crate::style::{
 };
 use crate::usage_signals;
 use crate::{
-    Context, VERSION, agent_routes, agent_share, agents, apps, artifacts, audit, billing, budgets, chat, completion,
-    connections, design_systems, exports, jobs, machines, mcp, members, models, notices, notifications, org, pages,
-    routines, search, service_accounts, skills, slack, spend, teams, tokens, update,
+    Context, VERSION, agent_routes, agent_share, agents, apps, artifacts, audit, billing, browser_sign_in, budgets,
+    chat, completion, connections, design_systems, exports, jobs, machines, mcp, members, models, notices,
+    notifications, org, pages, routines, search, service_accounts, skills, slack, spend, teams, tokens, update,
 };
 
 /// Every Gateway client the CLI makes: idempotent, retried writes, `x-nexus-client: cli/<version>` and
@@ -1395,7 +1395,197 @@ fn with_org(mut config: Config, tenant: Option<&Value>) -> Config {
     config
 }
 
-/// `nexus auth login`: a code from Gateway, Nexus UI's approval page, and polls until a member approves it.
+/// The end of a sign-in in the browser: the token kept, this computer registered, and who signed in.
+fn signed_in(
+    granted: &Value,
+    url: &str,
+    ui: &str,
+    args: &Args,
+    ctx: &Context,
+    style: &Style,
+    json: bool,
+) -> Result<i32> {
+    let token = js_string(granted.get("access_token"));
+    let saved = with_org(
+        Config {
+            url: url.to_string(),
+            api_key: Some(token),
+            kind: Some("cli".into()),
+            ..Config::default()
+        },
+        granted.get("tenant"),
+    );
+    save_login(ctx, args, &saved)?;
+    // A person signed in: under Gateway's device trust, or as the person's first device under
+    // approvals, this computer registers now, as the desktop app does. A failure here never fails the
+    // sign-in.
+    let had_key = crate::device_key::kept_in(ctx, url).is_some();
+    let registered = crate::this_computer::register(
+        &cli_client_with_timeout(url, saved.api_key.as_deref(), Duration::from_secs(30)),
+        ctx,
+        url,
+        &crate::devices::device_name(ctx),
+        crate::session_log::allow_local_cache(),
+        true,
+    );
+    // What Gateway said holds for the next runs, which then ask nothing until it changes.
+    if saved.api_key.is_some() {
+        crate::this_computer::note(ctx, url, &registered);
+    }
+    let this_computer = match &registered {
+        Ok(registered) => registered.registration.name(),
+        Err(_) => "failed",
+    };
+    let user = granted.get("user").cloned().unwrap_or(Value::Null);
+    let tenant = granted.get("tenant").cloned().unwrap_or(Value::Null);
+    let who = s(&user, "email")
+        .map(String::from)
+        .unwrap_or_else(|| js_string(user.get("id")));
+    let org = s(&tenant, "slug")
+        .map(String::from)
+        .unwrap_or_else(|| js_string(tenant.get("name")));
+    let config_path = ctx.config_path.display().to_string();
+    if json {
+        ctx.io.out(&pretty(&obj(vec![
+            ("url", Some(json!(url))),
+            ("org", granted.get("tenant").cloned()),
+            ("user", granted.get("user").cloned()),
+            ("role", granted.get("role").cloned()),
+            ("expiresAt", granted.get("expires_at").cloned()),
+            ("configPath", Some(json!(config_path))),
+            ("thisComputer", Some(json!(this_computer))),
+        ])));
+        return Ok(0);
+    }
+    let until = s(granted, "expires_at")
+        .filter(|at| !at.is_empty())
+        .map(|at| format!(", until {}", at.chars().take(10).collect::<String>()))
+        .unwrap_or_default();
+    ctx.io.out(&format!(
+        "{} Signed in to {} as {} {}",
+        style.ok,
+        style.bold(&org),
+        style.bold(&who),
+        style.dim(&format!("({})", js_string(granted.get("role"))))
+    ));
+    ctx.io.out("");
+    for line in pairs(
+        style,
+        &[
+            kv("Gateway", url),
+            kv("Token", format!("saved to {config_path}{until}")),
+            kv(
+                "Nexus UI",
+                crate::artifacts::ui_link(
+                    &Config {
+                        ui_url: Some(ui.to_string()),
+                        ..saved.clone()
+                    },
+                    "",
+                ),
+            ),
+        ],
+    ) {
+        ctx.io.out(&line);
+    }
+    ctx.io.out("");
+    if let Some(line) = crate::this_computer::sign_in_line(style, &registered, had_key) {
+        ctx.io.out(&line);
+        // Under Gateway's trust the phone can reach this computer now: the person is asked to enable
+        // Remote control, and a yes makes this computer start sessions for the phone.
+        let trusted = matches!(
+            &registered,
+            Ok(crate::this_computer::Registered {
+                registration: crate::this_computer::Registration::Trusted { trust, .. },
+                ..
+            }) if !trust.waits_for_opt_in()
+        ) || matches!(
+            &registered,
+            Ok(crate::this_computer::Registered {
+                registration: crate::this_computer::Registration::FirstDevice,
+                ..
+            })
+        );
+        if trusted {
+            ctx.io.out("");
+            crate::remote_control::after_sign_in(ctx, &saved, &|line| ctx.io.out(&style.dim(line)));
+        }
+        ctx.io.out("");
+    }
+    ctx.io.out(&format!(
+        "{} Next: {} lists the products on this Gateway.",
+        style.arrow,
+        style.cyan("nexus help")
+    ));
+    Ok(0)
+}
+
+/// The sign-in that needs no code, when the browser is on this computer and this Gateway has it
+/// (`browser_sign_in.rs`). `None`: it does not work here, so the person approves a code.
+fn browser_login(
+    core: &Client,
+    url: &str,
+    ui: &str,
+    args: &Args,
+    ctx: &Context,
+    style: &Style,
+    json: bool,
+) -> Option<Result<i32>> {
+    if args.has("no-browser") || !browser_sign_in::browser_is_here(&ctx.env, std::env::consts::OS) {
+        return None;
+    }
+    // A Gateway that does not answer says so when it is asked for a code.
+    let page = browser_sign_in::page(&core.get("/").ok()?, url)?;
+    let host = ctx.hostname.as_deref().unwrap_or("this machine");
+    let waiting =
+        browser_sign_in::Waiting::start(&page, &format!("nexus CLI on {host}"), device::CLI_CLIENT_ID).ok()?;
+    if !ctx.io.open_url(&waiting.url) {
+        return None;
+    }
+    let info = |line: String| if json { ctx.io.err(&line) } else { ctx.io.out(&line) };
+    info(format!("{} Continue in your browser to sign in.", style.info));
+    info(format!("  {} {}", style.arrow, style.cyan(&waiting.url)));
+    info(format!(
+        "  {}",
+        style.dim("Is your browser on another computer? Stop this and run `nexus auth login --no-browser`.")
+    ));
+    ctx.io.progress(Some("Waiting for your browser…"));
+    let answer = waiting.answer(browser_sign_in::TIME);
+    ctx.io.progress(None);
+    let Some(answer) = answer else {
+        return Some(Err(CliError::hint(
+            "The sign-in was not finished in the browser.",
+            "Run `nexus auth login` again to start over.",
+        )
+        .into()));
+    };
+    let done = format!("{ui}/device/authorize/done?app=cli");
+    let mut again = 2;
+    let granted = loop {
+        match core.post(device::TOKEN_PATH, answer.body.clone()) {
+            // A dropped connection does not end a sign-in that the person just made.
+            Err(Error::Transport(_)) if again > 0 => {}
+            Err(Error::Core(error)) if matches!(error.status, 502..=504) && again > 0 => {}
+            result => break result,
+        }
+        again -= 1;
+        std::thread::sleep(Duration::from_secs(1));
+    };
+    Some(match granted {
+        Ok(granted) => {
+            // First: the end can ask the person something in the terminal, and the tab does not wait for that.
+            answer.end(&done);
+            signed_in(&granted, url, ui, args, ctx, style, json)
+        }
+        Err(error) => {
+            answer.end(&format!("{done}&failed=1"));
+            Err(error)
+        }
+    })
+}
+
+/// `nexus auth login`: the browser's answer on this computer ([`browser_login`]), else a code from Gateway, Nexus UI's
+/// approval page, and polls until a member approves it.
 fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, json: bool) -> Result<i32> {
     let core = Client::new(ClientOptions {
         api_key: None,
@@ -1405,6 +1595,9 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
         timeout: Duration::from_secs(120),
         ..ClientOptions::new(url)
     });
+    if let Some(result) = browser_login(&core, url, ui, args, ctx, style, json) {
+        return result;
+    }
     let info = |line: String| if json { ctx.io.err(&line) } else { ctx.io.out(&line) };
     let host = ctx.hostname.clone().unwrap_or_else(|| "this machine".into());
     let started = core.post(
@@ -1448,119 +1641,7 @@ fn device_login(url: &str, ui: &str, args: &Args, ctx: &Context, style: &Style, 
             match device::classify(polled, interval, Instant::now() > deadline) {
                 Poll::Granted(granted) => {
                     ctx.io.progress(None);
-                    let token = js_string(granted.get("access_token"));
-                    let saved = with_org(
-                        Config {
-                            url: url.to_string(),
-                            api_key: Some(token),
-                            kind: Some("cli".into()),
-                            ..Config::default()
-                        },
-                        granted.get("tenant"),
-                    );
-                    save_login(ctx, args, &saved)?;
-                    // A person signed in: under Gateway's device trust, or as the person's first device under
-                    // approvals, this computer registers now, as the desktop app does. A failure here never fails the
-                    // sign-in.
-                    let had_key = crate::device_key::kept_in(ctx, url).is_some();
-                    let registered = crate::this_computer::register(
-                        &cli_client_with_timeout(url, saved.api_key.as_deref(), Duration::from_secs(30)),
-                        ctx,
-                        url,
-                        &crate::devices::device_name(ctx),
-                        crate::session_log::allow_local_cache(),
-                        true,
-                    );
-                    // What Gateway said holds for the next runs, which then ask nothing until it changes.
-                    if saved.api_key.is_some() {
-                        crate::this_computer::note(ctx, url, &registered);
-                    }
-                    let this_computer = match &registered {
-                        Ok(registered) => registered.registration.name(),
-                        Err(_) => "failed",
-                    };
-                    let user = granted.get("user").cloned().unwrap_or(Value::Null);
-                    let tenant = granted.get("tenant").cloned().unwrap_or(Value::Null);
-                    let who = s(&user, "email")
-                        .map(String::from)
-                        .unwrap_or_else(|| js_string(user.get("id")));
-                    let org = s(&tenant, "slug")
-                        .map(String::from)
-                        .unwrap_or_else(|| js_string(tenant.get("name")));
-                    let config_path = ctx.config_path.display().to_string();
-                    if json {
-                        ctx.io.out(&pretty(&obj(vec![
-                            ("url", Some(json!(url))),
-                            ("org", granted.get("tenant").cloned()),
-                            ("user", granted.get("user").cloned()),
-                            ("role", granted.get("role").cloned()),
-                            ("expiresAt", granted.get("expires_at").cloned()),
-                            ("configPath", Some(json!(config_path))),
-                            ("thisComputer", Some(json!(this_computer))),
-                        ])));
-                        return Ok(0);
-                    }
-                    let until = s(&granted, "expires_at")
-                        .filter(|at| !at.is_empty())
-                        .map(|at| format!(", until {}", at.chars().take(10).collect::<String>()))
-                        .unwrap_or_default();
-                    ctx.io.out(&format!(
-                        "{} Signed in to {} as {} {}",
-                        style.ok,
-                        style.bold(&org),
-                        style.bold(&who),
-                        style.dim(&format!("({})", js_string(granted.get("role"))))
-                    ));
-                    ctx.io.out("");
-                    for line in pairs(
-                        style,
-                        &[
-                            kv("Gateway", url),
-                            kv("Token", format!("saved to {config_path}{until}")),
-                            kv(
-                                "Nexus UI",
-                                crate::artifacts::ui_link(
-                                    &Config {
-                                        ui_url: Some(ui.to_string()),
-                                        ..saved.clone()
-                                    },
-                                    "",
-                                ),
-                            ),
-                        ],
-                    ) {
-                        ctx.io.out(&line);
-                    }
-                    ctx.io.out("");
-                    if let Some(line) = crate::this_computer::sign_in_line(style, &registered, had_key) {
-                        ctx.io.out(&line);
-                        // Under Gateway's trust the phone can reach this computer now: the person is asked to enable
-                        // Remote control, and a yes makes this computer start sessions for the phone.
-                        let trusted = matches!(
-                            &registered,
-                            Ok(crate::this_computer::Registered {
-                                registration: crate::this_computer::Registration::Trusted { trust, .. },
-                                ..
-                            }) if !trust.waits_for_opt_in()
-                        ) || matches!(
-                            &registered,
-                            Ok(crate::this_computer::Registered {
-                                registration: crate::this_computer::Registration::FirstDevice,
-                                ..
-                            })
-                        );
-                        if trusted {
-                            ctx.io.out("");
-                            crate::remote_control::after_sign_in(ctx, &saved, &|line| ctx.io.out(&style.dim(line)));
-                        }
-                        ctx.io.out("");
-                    }
-                    ctx.io.out(&format!(
-                        "{} Next: {} lists the products on this Gateway.",
-                        style.arrow,
-                        style.cyan("nexus help")
-                    ));
-                    return Ok(0);
+                    return signed_in(&granted, url, ui, args, ctx, style, json);
                 }
                 Poll::SlowDown(next) => interval = next,
                 Poll::Denied => {

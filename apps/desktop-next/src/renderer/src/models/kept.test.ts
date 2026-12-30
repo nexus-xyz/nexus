@@ -336,3 +336,13 @@ describe('before the page leaves the app for good', () => {
     expect(await leave()).toEqual([])
   })
 })
+
+it('erases unreadable old drafts as well when local saving is disabled', async () => {
+  const first = await open()
+  first.type('old', 'private')
+  const key = [...disk.keys()].find((key) => key.endsWith('/draft/old'))!
+  disk.set(key, '"incomplete')
+  saving = false
+  await open()
+  expect(disk.has(key)).toBe(false)
+})

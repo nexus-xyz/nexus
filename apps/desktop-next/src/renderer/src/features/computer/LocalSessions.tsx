@@ -17,22 +17,22 @@ export function LocalSessions() {
   const [all, setAll] = useState(false)
   if (on === undefined) return setting.isError ? <Loaded query={setting} what="your conversations">{() => null}</Loaded> : <Waiting what="your conversations" />
   const label = 'Show Claude Code and Codex conversations'
-  if (!on)
-    return (
-      <Section anchor="history" foot="Nothing leaves this computer. Nexus only reads the titles and folders.">
-        {canChange ? <SwitchRow label={label} {...(lock && { lock })} on={false} change={(localHistory) => ({ localHistory })} /> : <Row label="Local conversation history is off" />}
-      </Section>
-    )
+  const foot = 'Nothing leaves this computer. Nexus only reads the titles and folders.'
   return (
     <>
-      <Loaded query={conversations} what="your conversations">
+      {(canChange || !on) && (
+        <Section anchor="history" foot={foot}>
+          {canChange ? <SwitchRow label={label} {...(lock && { lock })} on={on} change={(localHistory) => ({ localHistory })} /> : <Row label="Local conversation history is off" />}
+        </Section>
+      )}
+      {on && <Loaded query={conversations} what="your conversations">
         {(history) => {
           const found = history.filter((one) => `${one.title} ${one.folder}`.toLowerCase().includes(query.toLowerCase()))
           const shown = all || query ? found : found.slice(0, 10)
           return (
             <>
               <PageSearch label="Search conversations" value={query} onChange={(e) => setQuery(e.target.value)} />
-              <Section anchor="history" foot="Nothing leaves this computer. Nexus only reads the titles and folders.">
+              <Section anchor={canChange ? undefined : 'history'} foot={canChange ? undefined : foot}>
                 {shown.map((one) => (
                   <Row key={`${one.agent}${one.id}`} label={one.title || 'Untitled'} hint={`${one.folder || 'Unknown folder'} · ${age(one.at, Date.now())}`}>
                     <Badge>{one.agent === 'claude' ? 'Claude Code' : 'Codex'}</Badge>
@@ -55,7 +55,7 @@ export function LocalSessions() {
             </>
           )
         }}
-      </Loaded>
+      </Loaded>}
     </>
   )
 }

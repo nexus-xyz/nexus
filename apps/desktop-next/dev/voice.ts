@@ -10,6 +10,7 @@ import { type Phrase, type Speech, SPEECH_TOKEN, voiceFile } from './fake/speech
 import { launch, needScreen } from './launch'
 import { buildPage } from './page'
 import { hashOf } from './hash'
+import { still } from './still'
 
 // `npx tsx dev/voice.ts [browser|electron] [words of a check's name]`: dictation and voice calls, with a microphone that
 // plays a sound file and a speech service that knows its sounds (dev/fake/speech.ts). In a browser, and in the real
@@ -221,6 +222,11 @@ const checks: Record<string, Check> = {
       await page.locator('[data-dictation-note]').getByText("Nexus can't use the microphone").waitFor()
       assert.equal(await page.locator('[data-dictation-note] button').count(), 0, 'a web page cannot open the system settings')
       await shot('dictation-refused')
+      await page.setViewportSize({ width: 390, height: 844 })
+      await shot('dictation-refused-phone')
+      const note = page.locator('[data-dictation-note]')
+      assert.match(await note.innerText(), /browser's site settings/)
+      assert.ok(await note.evaluate((el) => el.scrollWidth <= el.clientWidth))
     },
   },
   'voice: a spoken turn goes to the session, and the answer is said as it comes': {
@@ -402,10 +408,10 @@ const checks: Record<string, Check> = {
           return [style.backgroundColor, style.opacity]
         })
         await button.hover()
-        await button.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)))
+        await still(button)
         const hover = await fill()
         await page.mouse.down()
-        await button.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)))
+        await still(button)
         assert.notDeepEqual(await fill(), hover, 'Press should look different from hover')
         await page.mouse.move(0, 0)
         await page.mouse.up()

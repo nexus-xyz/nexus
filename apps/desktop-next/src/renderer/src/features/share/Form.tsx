@@ -34,8 +34,9 @@ export function Form({ session, sharing, ends, busy, answers, run }: { session: 
   // Only describe complete addresses while typing. The full input still decides whether Share is available.
   const complete = choice.typed.replace(/[^\s,;]+$/, '').trim()
   const status = typing && audience === 'external' && !sends ? (complete ? askOf({ ...choice, typed: complete }, sharing) : '') : ask
-  const say = sends
-    ? `${whoOf({ audience: sends.audience, teams: sends.teams ?? [], people: sends.people ?? [] }, sharing)} will be able to open it.`
+  const who = sends && whoOf({ audience: sends.audience, teams: sends.teams ?? [], people: sends.people ?? [] }, sharing)
+  const say = who
+    ? audience === 'external' ? `Share with: ${who}` : `${who} will be able to open it.`
     : audience && typeof status === 'string' ? status : ''
 
   return (
@@ -80,7 +81,7 @@ export function Form({ session, sharing, ends, busy, answers, run }: { session: 
       {audience === 'external' && (
         <div className="flex flex-col gap-1.5">
           <Textarea aria-label="Email addresses" placeholder="name@company.com, other@company.com" rows={2} className="min-h-14" value={choice.typed} onFocus={() => setTyping(true)} onBlur={() => setTyping(false)} onChange={(e) => set({ typed: e.target.value })} />
-          {domains.length > 0 && <p className="text-xs text-muted-foreground">Allowed: {domains.join(', ')}</p>}
+          {domains.length > 0 && <p className="text-xs text-muted-foreground">Allowed domains: {domains.join(', ')}</p>}
         </div>
       )}
       {audience === 'public' && (

@@ -8,6 +8,9 @@ const ORDER: readonly Hue[] = ['iris', 'ice', 'apricot', 'mint', 'orchid']
 /** The strip at an agent's start. */
 export const RAIL: Record<Hue, string> = { iris: 'bg-note-iris', ice: 'bg-note-ice', apricot: 'bg-note-apricot', mint: 'bg-note-mint', orchid: 'bg-note-orchid' }
 
+/** Its colour for a drawing in `currentColor`, such as its activity. */
+export const INK: Record<Hue, string> = { iris: 'text-note-iris', ice: 'text-note-ice', apricot: 'text-note-apricot', mint: 'text-note-mint', orchid: 'text-note-orchid' }
+
 /** The colours given, by session: an agent keeps its colour while the app runs, and one that comes later takes the next. */
 const given = new Map<string, Map<string, Hue>>()
 

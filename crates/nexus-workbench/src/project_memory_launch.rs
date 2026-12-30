@@ -190,13 +190,15 @@ mod tests {
     /// Memory turned off: the Memory page drops the project, and a session launched now still gets its tools.
     #[test]
     fn an_off_project_leaves_the_page_and_keeps_its_session_tools() {
+        // The memory tools take only an absolute cache path.
+        let cache = PathBuf::from(crate::test_paths::abs("/off-test.db"));
         let state = |off| ProjectMemoryLaunch::Ready {
-            cache: PathBuf::from("/off-test.db"),
+            cache: cache.clone(),
             name: "Orion".into(),
             instance: "i1".into(),
             off,
         };
-        let listed = || ready().contains(&("Orion".to_owned(), PathBuf::from("/off-test.db")));
+        let listed = || ready().contains(&("Orion".to_owned(), cache.clone()));
         set_project("local-off", Some(state(false)));
         assert!(listed());
         let before = changes();

@@ -558,6 +558,10 @@ impl Harness for Antigravity {
         true
     }
 
+    fn passes_only_named_env(&self) -> bool {
+        false
+    }
+
     /// agy takes local servers in ACP's `session/new` and `session/load`, and saves their environment in plain text in
     /// its conversation file: each starts through the launcher, and its values stay with the app. The built-in server
     /// is told it serves agy ([`crate::mcp_servers::ANTIGRAVITY_CLIENT`]): one type per tool property for its Gemini

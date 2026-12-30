@@ -135,7 +135,8 @@ async fn a_skill_that_is_only_text_comes_along_with_no_question_until_a_dont_tru
     let ours = plugin(&args).expect("a plugin").join("skills/release/SKILL.md");
     let text = std::fs::read_to_string(ours).expect("Nexus's own file");
     assert!(
-        text.contains("release/SKILL.md") && !text.contains("Ship it."),
+        text.contains(&std::path::Path::new("release").join("SKILL.md").display().to_string())
+            && !text.contains("Ship it."),
         "{text}"
     );
     let events = wait_for(&s.workbench, &first.id, |e| turn_ends(e).len() == 1).await;

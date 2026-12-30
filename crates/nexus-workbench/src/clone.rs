@@ -4373,7 +4373,13 @@ mod tests {
         let error = clone(&missing, &root.join("gone"), &path, &|_| {})
             .err()
             .unwrap_or_default();
-        assert!(error.contains("does not exist"), "{error}");
+        // git's own words, which differ for a missing local folder on Windows.
+        let said = if cfg!(windows) {
+            "does not appear to be a git repository"
+        } else {
+            "does not exist"
+        };
+        assert!(error.contains(said), "{error}");
         assert!(!root.join("gone").exists());
 
         // A folder another clone filled since it was checked is left as it is.

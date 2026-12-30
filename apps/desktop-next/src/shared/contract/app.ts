@@ -113,6 +113,12 @@ export interface AppApi extends DesktopApi, ContactsApi, MicrophoneApi, WebApi, 
   'app.draftFile.drop': { params: { scope: string; id: string }; result: void }
   /** A HEIC or HEIF picture as a JPEG, which the page can show and agents can read. Null: this computer can't read it. */
   'app.jpegOf': { params: { data: ArrayBuffer }; result: ArrayBuffer | null }
+  /** One picture at a time, with dimensions in points. On the last page, ready means every picture decoded.
+   * Only finish shows the system dialog. Cancel discards the job until then. */
+  'app.pdf.print': {
+    params: { id: string; kind: 'page'; name: string; page: number; pages: number; width: number; height: number; data: Uint8Array } | { id: string; kind: 'finish' | 'cancel' }
+    result: 'ready' | 'printed' | 'canceled' | 'failed'
+  }
   /** Recomputable data for one PDF, keyed by its bytes and the reader's format version. */
   'app.pdf.cacheGet': { params: PdfCacheEntry; result: Uint8Array | null }
   'app.pdf.cachePut': { params: PdfCacheEntry & { bytes: Uint8Array }; result: void }

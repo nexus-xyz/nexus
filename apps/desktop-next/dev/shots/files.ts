@@ -40,7 +40,19 @@ export default {
       await page.locator('.cm-content').click()
       await page.keyboard.press('Control+f')
       await page.keyboard.type('next')
-      assert.equal(await page.getByRole('textbox', { name: 'Find in this file' }).inputValue(), 'next')
+      const find = page.getByRole('textbox', { name: 'Find in this file' })
+      assert.equal(await find.inputValue(), 'next')
+      await find.fill('import')
+      await page.locator('.cm-searchMatch').first().waitFor()
+      const bar = await find.evaluate((field) => {
+        const { left, right, bottom } = field.parentElement!.parentElement!.getBoundingClientRect()
+        return { left, right, bottom }
+      })
+      const editor = await page.locator('.cm-editor').boundingBox()
+      const line = await page.locator('.cm-line').first().boundingBox()
+      assert.ok(editor && bar.left > editor.x && bar.right < editor.x + editor.width, 'Keep the find bar inside the editor')
+      assert.ok(line && line.y >= bar.bottom, 'Keep the first line clear of the find bar')
+      await find.fill('next')
     },
   },
   /** Go to file leaves the cursor in the file, and Ctrl+W there closes its tab and keeps the pane. */

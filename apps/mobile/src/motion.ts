@@ -139,6 +139,30 @@ export const CALL = {
   dots: { attack: 60, release: 220, grow: 0.7, pulse: 1200, stagger: 200, low: 0.3 },
 } as const;
 
+/**
+ * Incognito on and off (`incognito-chat.tsx`), on the timings every Nexus app shares. On, about 540 ms: the button
+ * fills, and a darker ground spreads out from the button's centre over 480 ms. The greeting leaves, the composer's
+ * edge turns dashed, the glyph's ring comes, then its hat and glasses, the title and the facts 40 ms apart. The header
+ * pill drops in, and the footnote comes last. Off, about 340 ms: the ground closes back into the button, the incognito
+ * parts leave together, and the greeting returns last. Each part runs from where it is, so a second tap mid-way turns it
+ * around. Departures ease in (`CALL.quiet`). Under Reduce Motion the switch is instant.
+ */
+export const INCOGNITO = {
+  arrive: Easing.bezier(0.32, 0.72, 0, 1),
+  close: Easing.bezier(0.4, 0, 0.2, 1),
+  wipe: { in: 480, out: 340 },
+  button: { in: { at: 0, run: 150 }, out: { at: 0, run: 150 } },
+  greeting: { in: { at: 0, run: 150 }, out: { at: 120, run: 220 }, rise: 8 },
+  edge: { in: { at: 80, run: 260 }, out: { at: 0, run: 200 } },
+  glyph: { in: { at: 120, run: 260 }, out: { at: 0, run: 150 } },
+  hat: { in: { at: 180, run: 220 }, out: { at: 0, run: 150 }, rise: 3 },
+  glasses: { in: { at: 260, run: 220 }, out: { at: 0, run: 150 }, rise: 4 },
+  title: { in: { at: 160, run: 260 }, out: { at: 0, run: 150 }, rise: 6 },
+  facts: { in: { at: 200, run: 240 }, out: { at: 0, run: 150 }, stagger: 40, rise: 4 },
+  pill: { in: { at: 160, run: 220 }, out: { at: 0, run: 150 }, rise: 6 },
+  note: { in: { at: 320, run: 220 }, out: { at: 0, run: 120 } },
+} as const;
+
 /** Timing options for Reanimated, following the system's Reduce Motion. */
 export const timing = (duration: number, easing = EASE) => ({ duration, easing, reduceMotion: ReduceMotion.System });
 

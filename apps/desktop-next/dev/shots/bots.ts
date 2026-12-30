@@ -79,7 +79,7 @@ const because = async (on: Page, code: string) => {
 const CANT_PAY = "Your plan can't pay for this agent in the cloud. Choose who pays."
 /** Gateway takes no bot that a plan pays for. */
 const cantPay = (on: Page) =>
-  on.route('**/v1/bots{,/bot_shepherd}', (route) => (route.request().postData()?.includes('"pays":"plan"') ? route.fulfill({ status: 422, json: { error: { code: 'plan_agent_unsupported', message: "Your plan can't pay for this bot. Set pays to credits." } } }) : route.fallback()))
+  on.route('**/v1/bots{,/bot_shepherd,/bot_deps}', (route) => (route.request().postData()?.includes('"pays":"plan"') ? route.fulfill({ status: 422, json: { error: { code: 'plan_agent_unsupported', message: "Your plan can't pay for this bot. Set pays to credits." } } }) : route.fallback()))
 
 export default {
   sidebar: { world, path: '/', run: (on) => row(on, 'Shepherd, needs input').waitFor() },
@@ -208,6 +208,21 @@ export default {
       await on.getByRole('radio', { name: /^Claude plan/, checked: true }).waitFor()
     },
   },
+  'plan-chatgpt': {
+    world: 'bots-chatgpt',
+    path: page('bot_deps'),
+    run: async (on) => {
+      await on.getByRole('button', { name: /^Billed to/ }).click()
+      const saved = on.waitForResponse((response) => response.url().endsWith('/v1/bots/bot_deps') && response.request().method() === 'PATCH')
+      await on.getByRole('radio', { name: /^ChatGPT plan/ }).click()
+      assert.deepEqual((await saved).request().postDataJSON(), { pays: 'plan' })
+      await on.getByRole('radio', { name: /^ChatGPT plan/, checked: true }).waitFor()
+      const approval = on.waitForResponse((response) => response.url().endsWith('/v1/bots/bot_deps') && response.request().method() === 'PATCH')
+      await on.getByRole('button', { name: 'Authorize the current ChatGPT login' }).click()
+      assert.deepEqual((await approval).request().postDataJSON(), { pays: 'plan' })
+      await on.getByText('ChatGPT login authorized for this bot').waitFor()
+    },
+  },
   // Nobody picked who pays: the plan does, as it does for a session, and the dialog has no billing choice.
   'plan-first': {
     world: 'bots-plan',
@@ -275,6 +290,18 @@ export default {
       await on.getByRole('button', { name: 'Create bot' }).click()
       await on.getByRole('dialog').getByText(CANT_PAY).waitFor()
       await on.getByRole('dialog').getByRole('button', { name: /^Use .* budget$/ }).waitFor()
+    },
+  },
+  'plan-chatgpt-refused': {
+    world: 'bots-chatgpt',
+    refused: '422',
+    path: page('bot_deps'),
+    run: async (on) => {
+      await cantPay(on)
+      await on.getByRole('button', { name: /^Billed to/ }).click()
+      await on.getByRole('radio', { name: /^ChatGPT plan/ }).click()
+      await on.getByText(CANT_PAY).waitFor()
+      await on.getByRole('radio', { name: /budget/, checked: true }).waitFor()
     },
   },
   'plan-refused-change': {

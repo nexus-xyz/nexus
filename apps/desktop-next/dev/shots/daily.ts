@@ -121,7 +121,8 @@ export default {
       await page.getByText('All 48 tests pass.').waitFor()
       const to = page.getByRole('button', { name: 'Go to the end' })
       const left = () => log(page).evaluate((view) => view.scrollHeight - view.clientHeight - view.scrollTop)
-      assert.equal(await to.count(), 0, 'the button is there at the end')
+      // Not while its first rows are still measured.
+      await to.waitFor({ state: 'detached' })
       await say(page, 'And then this')
       await page.waitForFunction(() => { const view = document.querySelector('[role=log]')!; return view.scrollHeight - view.clientHeight - view.scrollTop < 48 })
       await log(page).hover()
@@ -210,19 +211,19 @@ export default {
       await page.getByText("Cannot find module './next'").first().waitFor()
       await page.waitForTimeout(300)
       await page.screenshot({ path: 'out/shots/daily/fix-it-offered.png' })
-      await page.getByRole('button', { name: 'Ask the agent to fix it' }).click()
+      await page.getByRole('button', { name: 'Ask to fix' }).click()
       await page.getByText('This step failed: Ran npm run build').waitFor()
-      assert.equal(await page.getByRole('button', { name: 'Ask the agent to fix it' }).count(), 0)
+      assert.equal(await page.getByRole('button', { name: 'Ask to fix' }).count(), 0)
     },
   },
   background: {
     world: 'odd',
     path: '/session/cs_command',
     run: async (page) => {
-      await log(page).getByText('Running', { exact: true }).waitFor()
-      await log(page).getByText('npm run test:watch').waitFor()
+      await log(page).getByText('Running', { exact: true }).first().waitFor()
+      await log(page).getByText('npm run test:watch').first().waitFor()
       await page.getByRole('button', { name: 'Move to background' }).waitFor()
-      const command = log(page).getByText('npm run test:watch')
+      const command = log(page).getByRole('button').getByText('npm run test:watch').last()
       assert.ok(await command.evaluate((node) => node.clientWidth >= node.scrollWidth), 'the background action cuts off the command')
     },
   },
@@ -277,7 +278,9 @@ export default {
     path: '/session/cs_order',
     run: async (page) => {
       await page.getByRole('group', { name: 'Claude Code has a question' }).getByText('Keep the pictures?').waitFor()
-      assert.equal(await page.getByRole('group', { name: /wants to run a command/ }).count(), 0)
+      // The request before it is asked in its own row, and not over the composer too.
+      await log(page).getByRole('button', { name: 'Allow', exact: true }).waitFor()
+      assert.equal(await page.locator('[data-prompts]').getByRole('button', { name: /^Allow/ }).count(), 0)
     },
   },
   'fork-busy': {

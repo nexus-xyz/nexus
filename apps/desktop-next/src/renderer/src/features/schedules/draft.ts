@@ -79,29 +79,31 @@ export function draftOf(schedule: Schedule, prompt: string): Draft {
 const whole = (text: string) => (/^\d{1,6}$/.test(text.trim()) ? Number(text) : NaN)
 const within = (value: number, least: number, most: number) => value >= least && value <= most
 
-function timesOf({ kind, every, unit, days, at }: Draft): ScheduleTimes | string {
+type Problem = { field: keyof Draft; message: string }
+
+function timesOf({ kind, every, unit, days, at }: Draft): ScheduleTimes | Problem {
   if (kind === 'manual') return { kind }
   if (kind === 'interval') {
     const minutes = whole(every) * UNITS[unit]
-    return within(minutes, 10, 7 * UNITS.days) ? { kind, minutes } : 'Pick a time between 10 minutes and 7 days.'
+    return within(minutes, 10, 7 * UNITS.days) ? { kind, minutes } : { field: 'every', message: 'Pick a time between 10 minutes and 7 days.' }
   }
-  if (!days.length) return 'Pick at least one day.'
+  if (!days.length) return { field: 'days', message: 'Pick at least one day.' }
   const [, hour, minute] = /^(\d{1,2}):(\d{2})$/.exec(at.trim()) ?? []
-  if (!hour || Number(hour) > 23 || Number(minute) > 59) return 'Write the time as 09:00.'
+  if (!hour || Number(hour) > 23 || Number(minute) > 59) return { field: 'at', message: 'Write the time as 09:00.' }
   return { kind, days: [...days].sort((a, b) => a - b), minute: Number(hour) * 60 + Number(minute) }
 }
 
 /** What the draft asks for, or what to fix first. */
-export function requestOf(draft: Draft): ScheduleChange | string {
-  if (!draft.project) return 'Pick a project.'
+export function requestOf(draft: Draft): ScheduleChange | Problem {
+  if (!draft.project) return { field: 'project', message: 'Pick a project.' }
   const prompt = draft.prompt.trim()
-  if (!prompt) return 'Write the message that each run starts with.'
+  if (!prompt) return { field: 'prompt', message: 'Write the message that each run starts with.' }
   const when = timesOf(draft)
-  if (typeof when === 'string') return when
+  if ('field' in when) return when
   const runsPerDay = whole(draft.runsPerDay)
-  if (!within(runsPerDay, 1, 48)) return 'Maximum runs per day must be from 1 to 48.'
+  if (!within(runsPerDay, 1, 48)) return { field: 'runsPerDay', message: 'Maximum runs per day must be from 1 to 48.' }
   const timeoutMinutes = draft.timeout.trim() ? whole(draft.timeout) : 0
-  if (!within(timeoutMinutes, 0, 1440)) return 'Stop after must be from 1 to 1440 minutes.'
+  if (!within(timeoutMinutes, 0, 1440)) return { field: 'timeout', message: 'Stop after must be from 1 to 1440 minutes.' }
   return {
     project: draft.project,
     prompt,

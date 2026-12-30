@@ -35,9 +35,8 @@ const look = EditorView.theme({
   '.cm-completionMatchedText': { textDecoration: 'none', fontWeight: '600' },
   '.cm-tooltip.cm-completionInfo': { padding: '8px 12px', maxWidth: '360px', overflow: 'auto', maxHeight: '240px' },
   '.cm-activeLine': { backgroundColor: 'var(--color-hover)' },
-  '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection': { backgroundColor: 'var(--selection) !important' },
-  // The find bar floats over the text (editorFind.ts), so the panel itself takes no room.
-  '.cm-panels': { backgroundColor: 'transparent', color: 'var(--color-foreground)', border: 'none', position: 'static' },
+  '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection': { backgroundColor: 'var(--color-code-selection) !important' },
+  '.cm-panels': { backgroundColor: 'transparent', color: 'var(--color-foreground)', border: 'none' },
   '.cm-panels-top': { borderBottom: 'none' },
   '.cm-searchMatch': { backgroundColor: 'var(--color-selected)' },
 })

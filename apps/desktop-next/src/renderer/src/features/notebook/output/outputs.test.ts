@@ -57,8 +57,9 @@ it.each([256, 257])('bounds the exception search for a name of length %i', (leng
   const name = 'x'.repeat(length)
   const trace = name + ': first line\nlast line'
   const html = render({ kind: 'error', name, message: 'first line\nlast line', trace })
-  const summary = length === 256 ? trace : 'last line'
-  expect(html).toContain('<span class="text-destructive font-bold">' + summary + '</span>')
+  expect(html).toContain('<span class="text-destructive font-bold">' + trace + '</span>')
+  // Past the bound no line is found, so the notebook's own words stand above the trace.
+  expect(html.includes('data-notice')).toBe(length === 257)
 })
 
 it('reads tracebacks from the end within the same line and expansion bounds', () => {
@@ -118,6 +119,12 @@ it.each(['', '<div>Growing</div>', '<iframe></iframe>'])('explains interactive c
   expect(html).toContain('Interactive content')
   expect(html).not.toContain('bad()')
   expect(html.match(/<p\b/g)).toHaveLength(1)
+})
+
+it('says that a JavaScript output is interactive, after its own words', () => {
+  const html = render({ kind: 'unsupported', type: 'application/javascript', plain: 'A chart of sales' })
+  expect(html).toMatch(/A chart of sales.*Interactive content/s)
+  expect(html).not.toContain('show this output')
 })
 
 it('stays quiet for empty wrappers, styles, scripts and comments', () => {
@@ -216,4 +223,31 @@ it('renders a bounded name as text and strips controls and direction changes aft
   const output = show('folder/' + 'x'.repeat(4000) + '.svg')
   expect(output).toContain('.svg”')
   expect(output).not.toContain('x'.repeat(81))
+})
+
+it('says where a link goes, as text, without a user name or password', () => {
+  expect(words('<p><a href="https://user:secret@example.com/r?q=1">report</a> and <a href="mailto:team@example.com">write</a></p>'))
+    .toBe('report (https://example.com/r?q=1) and write (mailto:team@example.com)')
+})
+
+it('shows no address for a script, data, in-page or relative link, or one with no words', () => {
+  expect(words('<p><a href=" JavaScript:bad()">a</a> <a href="data:text/html,x">b</a> <a href="#top">c</a> <a href="/d">d</a> <a>e</a><a href="https://example.com/"><img src="x.png"/></a></p>'))
+    .toBe('a b c d e')
+})
+
+it('does not repeat an address that the words already are', () => {
+  expect(words('<p><a href="https://example.com/">https://example.com</a> <a href="https://example.com/a">example.com/a</a> <a href="mailto:team@example.com">team@example.com</a></p>'))
+    .toBe('https://example.com example.com/a team@example.com')
+})
+
+it('cuts a long address and lets no direction character reorder it', () => {
+  const read = words('<p>\u202e<a href="https://example.com/' + 'a'.repeat(500) + '\u202ez">re\u2066port</a></p>')!
+  expect(read).toMatch(/^report \(https:\/\/example\.com\/a+…[a%E280AEz]+\)$/)
+  expect(read.length).toBeLessThan(140)
+})
+
+it('keeps table columns lined up by putting the addresses after the last one', () => {
+  const row = (name: string, n: number) => '<tr><td><a href="https://example.com/' + n + '">' + name + '</a></td><td>' + n + '</td></tr>'
+  expect(words('<table><tr><th>name</th><th>n</th></tr>' + row('a', 1) + row('longer', 2) + '</table>'))
+    .toBe('name    n\na       1  (https://example.com/1)\nlonger  2  (https://example.com/2)')
 })

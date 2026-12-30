@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 import type { Prompt } from '@/models/sessions'
-import { AIMING, ARMING, commandOf, folderOf, lineOf, mayAllow, mayClick, needsLabel, placeLine } from './approval'
+import { AIMING, ARMING, mayAllow, mayClick } from './approval'
+import { commandOf, folderOf, lineOf, needsLabel, placeLine } from './request'
 import { windowCameUp } from '@/ui/aim'
 
 const prompt = (tool: string, input: Record<string, unknown>) => ({ requestId: tool, kind: 'permission', summary: 'Do it', options: [], ask: { id: 't', tool, input } }) as unknown as Prompt

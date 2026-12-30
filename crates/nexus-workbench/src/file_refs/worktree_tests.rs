@@ -30,13 +30,13 @@ impl Worktrees {
 
     /// Write `path` in `tree`; answers its absolute path.
     fn at(&self, tree: &str, path: &str) -> String {
-        let file = self.root(tree).join(path);
+        let file = path.split('/').fold(self.root(tree), |file, part| file.join(part));
         std::fs::create_dir_all(file.parent().expect("a parent")).expect("make its folder");
         std::fs::write(&file, tree).expect("write the file");
         file.to_string_lossy().into_owned()
     }
 
-    /// The files under `folder`, as paths from it.
+    /// The files under `folder`, as paths from it with `/` between their parts, as `files::list` gives them.
     fn list(folder: &Path) -> Vec<String> {
         fn walk(base: &Path, folder: &Path, out: &mut Vec<String>) {
             for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
@@ -48,7 +48,7 @@ impl Worktrees {
                         path.strip_prefix(base)
                             .expect("under base")
                             .to_string_lossy()
-                            .into_owned(),
+                            .replace('\\', "/"),
                     );
                 }
             }
@@ -92,7 +92,12 @@ fn the_copy_the_agent_read_wins_over_the_same_path_in_the_session_folder() {
         Some("src/same.rs".into())
     );
     // The agent read the session's copy last: it opens.
-    let own = trees.root("a").join("src/same.rs").to_string_lossy().into_owned();
+    let own = trees
+        .root("a")
+        .join("src")
+        .join("same.rs")
+        .to_string_lossy()
+        .into_owned();
     assert_eq!(
         locate(&root, "same.rs", &[own, read], Worktrees::list),
         Some("src/same.rs".into())

@@ -30,7 +30,7 @@ function fakeBase(origin: string): string {
 }
 
 /** What the site or the fake answers. The installed app's own calls are not here: ask `has.desktop` first. */
-type Own = { [M in Method as M extends `app.${'desktop' | 'web' | 'film'}.${string}` ? never : M extends `${'app' | 'auth' | 'code' | 'host' | 'local' | 'plans' | 'project' | 'remote' | 'secrets'}.${string}` ? M : never]: (params: Api[M]['params']) => Promise<Api[M]['result']> | Api[M]['result'] }
+type Own = { [M in Method as M extends `app.${'desktop' | 'web' | 'film'}.${string}` ? never : M extends `${'app' | 'auth' | 'code' | 'host' | 'latex' | 'local' | 'plans' | 'project' | 'remote' | 'secrets'}.${string}` ? M : never]: (params: Api[M]['params']) => Promise<Api[M]['result']> | Api[M]['result'] }
 const remote = async () => {
   const { remoteNowhere, remoteSample } = await import('./remoteSample')
   return FAKE ? remoteSample : remoteNowhere
@@ -282,6 +282,14 @@ export function browserPlatform(): Platform {
     'code.format': async () => [],
     'code.suggestCheck': () => null,
     'code.suggest': async () => ({ text: JSON.stringify({ insert: "session.destroy(user, { reason: 'left' })" }) }),
+    'latex.open': async (params) => (await import('./latexSample')).open(params, emit),
+    'latex.keep': async (params) => (await import('./latexSample')).keep(params, emit),
+    'latex.close': async (params) => (await import('./latexSample')).close(params, emit),
+    'latex.compile': async (params) => (await import('./latexSample')).compile(params, emit),
+    'latex.cancel': async (params) => (await import('./latexSample')).cancel(params, emit),
+    'latex.pdf': async (params) => (await import('./latexSample')).pdf(params, emit),
+    'latex.toPdf': async (params) => (await import('./latexSample')).toPdf(params, emit),
+    'latex.toSource': async (params) => (await import('./latexSample')).toSource(params, emit),
     // The folder of the project that New session starts in.
     'project.folder': () => '~/code/website',
     'project.files': async () => (await import('./projectSample')).files(),
@@ -304,6 +312,7 @@ export function browserPlatform(): Platform {
     'app.draftFile.drop': async (params) => (await import('./draftFiles')).dropKept(params),
     // Safari draws HEIC itself (features/composer/files.ts); other browsers have no way to.
     'app.jpegOf': () => null,
+    'app.pdf.print': () => 'failed',
     // It takes only what is an hour old, so it can wait until the page has nothing else to do.
     'app.draftFile.sweep': async (params) => {
       await new Promise((resolve) => requestIdleCallback(resolve))

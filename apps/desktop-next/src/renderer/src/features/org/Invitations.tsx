@@ -136,7 +136,7 @@ export function Invite() {
         }}
       >
         <Input aria-label="Emails, separated by commas" placeholder="Emails, separated by commas" value={emails} onChange={(e) => setEmails(e.target.value)} className="min-w-52 flex-1" />
-        <Select label="Role" value={role} onValueChange={setRole} options={ROLES} className="min-w-28" />
+        <Select label="Role" value={role} onValueChange={setRole} options={ROLES} className="min-w-28!" />
         <Button type="submit" variant="primary" loading={!!sending} disabled={!typed.length}>
           {typed.length > 1 ? 'Send invites' : 'Send invite'}
         </Button>
@@ -237,7 +237,7 @@ export function NotJoined({ members }: { members: ReadonlySet<string> }) {
     <Section title={`Not joined yet · ${people.length}`} hint="Added to a team by email. They join it when they accept." anchor="not-joined">
       {canSend && left.length > 0 && (
         <Row label="Invite them as">
-          <Select label="Invite as" value={role} onValueChange={setRole} options={ROLES} className="min-w-28" />
+          <Select label="Invite as" value={role} onValueChange={setRole} options={ROLES} className="min-w-28!" />
           <Button size="sm" loading={!!sending && sending.length > 1} disabled={!!sending} onClick={() => void send(left.map((one) => one.email), role, { ask: true })}>
             Invite all ({left.length})
           </Button>

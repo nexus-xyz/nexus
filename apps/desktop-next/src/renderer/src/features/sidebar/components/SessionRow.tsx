@@ -4,14 +4,14 @@ import { movedInGroup, type SidebarRow } from '@shared/view-models'
 import { EntryContextMenu, EntryItems } from '@/features/menus'
 import { troubleOf, useWatches } from '@/models/pullWatch'
 import { navigate } from '@/models/navigation'
-import { isStart, listsOf, orderSessions, readAhead, toggleFamily, updateSession, useLists, useSessionRow, useSidebar } from '@/models/sessions'
+import { fileSessions, isStart, listsOf, orderSessions, readAhead, toggleFamily, updateSession, useLists, useSessionRow, useSidebar } from '@/models/sessions'
 import { part } from '@/models/registry'
 import { wakeText } from '@/models/snooze'
 import { now } from '@/services/core'
 import { cn } from '@/lib/cn'
 import { CloudMark } from '@/features/cloud-machines'
 import { AgentMark, Badge, Checkbox, Chevron, HoverCard, Icon, IconButton, ListRow, Menu, MenuContent, MenuTrigger, ROW_TEXT, smallHit, StatusMark } from '@/ui'
-import { dropTarget, endDrag, startDrag, useDropMark } from '../drag'
+import { draggedSessions, dropTarget, endDrag, startDrag, takesSession, useDropMark } from '../drag'
 import { onScreen, selectTo, toggle, useSelect } from '../select'
 import { asksYou, isNews } from '../rows'
 import { DropMark } from './DropMark'
@@ -83,12 +83,24 @@ export const SessionRow = memo(function SessionRow({ row, indent, plain, letter,
     if (pick && (selecting || event.metaKey || event.ctrlKey)) return toggle(id)
     navigate('session', { session: id })
   }
+  // A session from its own group moves beside this one; one from another group that this group takes is filed here and
+  // lands beside it in the same drop, without a stop on the group's head first.
   const move = dropTarget(
     id,
-    (drag, after) => (group && drag.kind === 'session' && drag.from === group && drag.id !== id ? (after ? 'after' : 'before') : undefined),
     (drag, after) => {
-      const rows = listsOf(useSidebar.getState().rail.work).find(({ key }) => key === group)?.rows
-      const order = rows && movedInGroup(rows, [drag.id!], id, after)
+      if (!group || drag.kind !== 'session' || drag.id === id) return
+      if (drag.from !== group) {
+        const target = useSidebar.getState().rail.work.groups.find(({ key }) => key === group)
+        if (!target || !takesSession(target, drag.id!)) return
+      }
+      return after ? 'after' : 'before'
+    },
+    (drag, after) => {
+      const target = listsOf(useSidebar.getState().rail.work).find(({ key }) => key === group)
+      if (!target) return
+      const moved = drag.from === group ? [drag.id!] : draggedSessions(drag)
+      if (drag.from !== group) fileSessions(moved, target.kind === 'section' ? target.id : undefined)
+      const order = movedInGroup(target.rows, moved, id, after)
       if (order) orderSessions(group!, order)
     },
   )

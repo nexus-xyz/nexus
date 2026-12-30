@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import type { Page } from 'playwright-core'
+import { still } from '../still'
 import bots from './bots'
 import pdf from './pdf'
 import type { Shots } from './shots'
@@ -22,7 +23,7 @@ const child = {
   run: async (page: Page) => {
     const row = page.getByRole('list', { name: 'Subsessions' }).getByRole('button').first()
     await row.hover()
-    await row.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)))
+    await still(row)
     assert.match(await row.evaluate((el) => getComputedStyle(el).backgroundColor), /^rgb\(/)
   },
 }

@@ -131,7 +131,7 @@ function ReadOnly() {
         <>
           <Section
             title={TITLE}
-            foot={FOOT}
+            foot="To add or change a server here, update Nexus on this computer."
             anchor="servers"
             action={
               <Button size="sm" loading={data.isFetching} onClick={() => void data.refetch()}>

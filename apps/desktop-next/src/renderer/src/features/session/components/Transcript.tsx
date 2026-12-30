@@ -8,24 +8,23 @@ import { cn } from '@/lib/cn'
 import { Button, glideFrom, IconButton, Skeleton } from '@/ui'
 import { travels } from '@/ui/motion'
 import { anyOf, goTo, later, mark, moved, onJump, patternOf, useTarget } from '../find'
-import { fold, type Item, sameItem } from '../folds'
+import { fold, type Item, sameItem, type StepRow, withThoughts } from '../folds'
 import { useEditing } from '../editing'
 import { reveal, useOpened } from '../foldState'
 import { useSettings } from '@/models/settings'
 import { Cite } from './Cite'
-import { AgentGroup } from './AgentGroup'
-import { FoldRow } from './FoldRow'
 import { rowsAhead } from '../ahead'
 import { heightOf } from '../height'
 import { LANE } from '../lane'
 import { NowLine } from './NowLine'
 import { RowView } from './RowView'
+import { StepsCard } from './StepsCard'
 import { Minimap } from './Minimap'
 import { marksOf, tailOf, withTail } from '../minimap'
 import { useBegins } from '../begins'
-import { startedOf } from '../subsessions'
 import { withoutWaiting } from '../conversation'
 
+const AgentGroup = part(() => import('./AgentGroup').then((m) => m.AgentGroup), 'first')
 const StartLine = part<{ session: string }>(() => import('./StartLine').then((m) => m.StartLine))
 
 /** The heights that rows had in the sessions that were open last, by key: one that opens again is right at once. */
@@ -53,13 +52,22 @@ export function Transcript({ session }: { session: string }) {
   const from = useLive(session, (s) => s.from)
   const failed = useLive(session, (s) => !!s.stuck)
   const scroller = useRef<HTMLDivElement>(null)
-  const { open, all } = useOpened(session)
+  const own = useOpened(session)
+  // Cards that would have folded by themselves while the person read further up. They stay as they are until then.
+  const [kept, setKept] = useState<ReadonlySet<string>>(() => new Set())
+  const opened = useMemo(() => (kept.size ? { ...own, open: new Set([...own.open, ...kept]) } : own), [own, kept])
   // Folding 1,000 rows takes longer than a token may: what streams is its own line after what is folded already.
-  const streams = rows.length > settled.length && rows.slice(settled.length).some(({ kind }) => kind !== 'user')
-  const folded = useMemo(() => fold(settled, open, all, busy && !streams), [settled, open, all, busy, streams])
-  const items = useMemo(() => (rows.length === settled.length ? folded : [...folded, ...rows.slice(settled.length).map((row): Item => ({ kind: 'row', key: row.key, row, depth: 0 }))]), [folded, rows, settled])
+  const streamed = rows.slice(settled.length)
+  const answers = streamed.some(({ kind }) => kind !== 'user' && kind !== 'thinking')
+  const folded = useMemo(() => fold(settled, opened, busy && !answers), [settled, opened, busy, answers])
+  const items = useMemo(() => {
+    const streamed = rows.slice(settled.length)
+    if (!streamed.length) return folded
+    const thinks = streamed.every((row): row is StepRow => row.kind === 'thinking')
+    return thinks ? withThoughts(folded, streamed, opened) : [...folded, ...streamed.map((row): Item => ({ kind: 'row', key: row.key, row }))]
+  }, [folded, opened, rows, settled])
   // The list measures again when this changes, so it changes with the keys and not with the words.
-  const tail = rows.slice(settled.length).map(({ key }) => key).join('\n')
+  const tail = items.slice(folded.length).map(({ key }) => key).join('\n')
   const keyOf = useMemo(() => {
     const after = tail ? tail.split('\n') : []
     return (at: number) => folded[at]?.key ?? after[at - folded.length] ?? 'now'
@@ -72,12 +80,22 @@ export function Transcript({ session }: { session: string }) {
     for (const { key } of items) seen.add(key)
   }
   const [atEnd, setAtEnd] = useState(true)
+  // What the person reads does not fold away under them. Back at the end, it does.
+  const last = items.at(-1)
+  const liveCard = last?.kind === 'steps' && last.live ? last.key : undefined
+  const [wasLive, setWasLive] = useState(liveCard)
+  if (wasLive !== liveCard) {
+    setWasLive(liveCard)
+    if (wasLive && !atEnd) setKept(new Set([...kept, wasLive]))
+  }
+  if (atEnd && kept.size) setKept(new Set())
   const begins = useBegins(session)
   const count = items.length + (busy || begins ? 1 : 0)
   // What came in since the person left the end.
   const newest = rows.at(-1)?.key
   // A visible command already offers its own action. Only a folded one needs it on the working line.
-  const showsLast = items.at(-1)?.key === newest
+  const showsLast = last?.kind === 'steps' ? (last.open || last.rows.length === 1) && last.rows.at(-1)?.key === newest : last?.key === newest
+  const saysWaits = last?.kind === 'steps' && last.live && last.rows.some(({ kind }) => kind === 'tool')
   const [readTo, setReadTo] = useState(newest)
   if (atEnd && readTo !== newest) setReadTo(newest)
   // Counted from the end, for older rows come in too.
@@ -157,7 +175,7 @@ export function Transcript({ session }: { session: string }) {
     getScrollElement: () => scroller.current,
     estimateSize: (at) => {
       const item = items[at]
-      return heights?.get(keyOf(at)) ?? (item?.kind === 'row' ? heightOf(item.row, column.current) : 28) + gapBefore(items[at - 1], item)
+      return heights?.get(keyOf(at)) ?? guessOf(item, column.current) + gapBefore(items[at - 1], item)
     },
     getItemKey: keyOf,
     rangeExtractor: near,
@@ -236,7 +254,7 @@ export function Transcript({ session }: { session: string }) {
   // A press that opens or closes something: the rows it moves go from where they were on the screen, as one block. The
   // list places them at once, in a draw or two; each time, what moved goes on from there.
   const pressed = useRef<{ places: Map<unknown, number>; at: number }>(null)
-  const press = () => (pressed.current = { places: new Map(list.getVirtualItems().map(({ key, start }) => [key, start - scroller.current!.scrollTop])), at: performance.now() })
+  const press = ({ target }: { target: EventTarget }) => (pressed.current = target instanceof Element && target.closest('[data-header]') ? null : { places: new Map(list.getVirtualItems().map(({ key, start }) => [key, start - scroller.current!.scrollTop])), at: performance.now() })
   const glide = useCallback(() => {
     const [now, view] = [pressed.current, scroller.current]
     if (!now || !view) return
@@ -412,7 +430,7 @@ export function Transcript({ session }: { session: string }) {
   }, [wanted, session])
   // Find, or "jump to a message": open what hides the row, go there, then mark the words once it is in the page.
   const target = useTarget((s) => (s.session === session ? s.target : undefined))
-  const at = target ? items.findIndex((item) => item.key === target.key || (item.kind === 'agents' && item.rows.some((row) => row.key === target.key))) : -1
+  const at = target ? items.findIndex((item) => item.key === target.key || (item.kind === 'agents' && item.rows.some((row) => row.key === target.key)) || (item.kind === 'steps' && (item.open || item.rows.length === 1) && item.rows.findIndex((row) => row.key === target.key) >= item.from)) : -1
   useEffect(() => {
     if (target !== useTarget.getState().target) return
     if (!target?.key || at >= 0) return
@@ -433,7 +451,11 @@ export function Transcript({ session }: { session: string }) {
     // A slow computer draws the row, or its words, a moment later.
     let tries = 30
     const timer = setInterval(() => {
-      const row = scroller.current?.querySelector(`[data-index="${at}"]`) ?? null
+      const line = scroller.current?.querySelector(`[data-index="${at}"]`) ?? null
+      // A step is a part of its card, which can be taller than the screen.
+      const step = line?.querySelector(`[data-step="${CSS.escape(target!.key)}"]`)
+      if (step && tries === 30) step.scrollIntoView({ block: 'nearest' })
+      const row = step ?? line
       const found = mark(row, target!.pattern, target!.nth) || (tries < 26 && !!target!.otherwise && mark(row, target!.otherwise))
       if (found || !target!.pattern || --tries === 0) clearInterval(timer)
     }, 60)
@@ -467,8 +489,8 @@ export function Transcript({ session }: { session: string }) {
     [session, list, items, from],
   )
   // A message the person sends brings them to the end, wherever they read.
-  const last = rows.at(-1)
-  const sent = last?.kind === 'user' && last.sending ? last.key : undefined
+  const newestRow = rows.at(-1)
+  const sent = newestRow?.kind === 'user' && newestRow.sending ? newestRow.key : undefined
   useEffect(() => {
     if (sent) list.scrollToEnd()
   }, [list, sent])
@@ -516,7 +538,7 @@ export function Transcript({ session }: { session: string }) {
             const item = items[index]
             return (
               <div key={key} data-index={index} ref={list.measureElement} className={cn('transition-state absolute inset-x-6 top-0', editedAt >= 0 && index > editedAt && 'opacity-40')} style={{ paddingTop: gapBefore(items[index - 1], item) }}>
-                <Line id={String(key)} item={item} session={session} seen={seen} begins={!busy && begins} latest={!busy && index === items.length - 1} showsLast={!item && showsLast} />
+                <Line id={String(key)} item={item} session={session} seen={seen} begins={!busy && begins} latest={!busy && index === items.length - 1} showsLast={!item && showsLast} saysWaits={!item && saysWaits} />
               </div>
             )
           })}
@@ -553,18 +575,18 @@ export function Transcript({ session }: { session: string }) {
 
 /** One line. The list draws on every scroll and every token, and a line only when what it shows changed. */
 const Line = memo(
-  function Line({ id, item, session, seen, begins, latest, showsLast }: { id: string; item?: Item; session: string; seen: Set<string>; begins: boolean; latest: boolean; showsLast: boolean }) {
+  function Line({ id, item, session, seen, begins, latest, showsLast, saysWaits }: { id: string; item?: Item; session: string; seen: Set<string>; begins: boolean; latest: boolean; showsLast: boolean; saysWaits: boolean }) {
     return (
       <Arrive id={id} seen={seen}>
         {!item ? (
-          begins ? <Suspense fallback={<div className="h-7" />}><StartLine session={session} /></Suspense> : <NowLine session={session} showsLast={showsLast} />
+          begins ? <Suspense fallback={<div className="h-7" />}><StartLine session={session} /></Suspense> : <NowLine session={session} showsLast={showsLast} saysWaits={saysWaits} />
         ) : (
-          <Depth depth={item.depth}>{item.kind === 'row' ? <RowView row={item.row} session={session} latest={latest} /> : item.kind === 'agents' ? <AgentGroup rows={item.rows} session={session} /> : <FoldRow session={session} item={item} />}</Depth>
+          item.kind === 'row' ? <RowView row={item.row} session={session} latest={latest} /> : item.kind === 'agents' ? <Suspense><AgentGroup rows={item.rows} session={session} /></Suspense> : <StepsCard session={session} item={item} />
         )}
       </Arrive>
     )
   },
-  (was, now) => was.id === now.id && was.session === now.session && was.latest === now.latest && was.seen === now.seen && was.begins === now.begins && was.showsLast === now.showsLast && sameItem(was.item, now.item),
+  (was, now) => was.id === now.id && was.session === now.session && was.latest === now.latest && was.seen === now.seen && was.begins === now.begins && was.showsLast === now.showsLast && was.saysWaits === now.saysWaits && sameItem(was.item, now.item),
 )
 
 /** A scroll this long after what the person did is still theirs, in ms: a wheel and a key glide. */
@@ -589,24 +611,18 @@ export function gapBefore(before: Item | undefined, item: Item | undefined): num
   // A message starts a turn, and has more air above it. Under it is the room of its own buttons.
   if (row?.kind === 'user' && !row.midTurn) return 28
   if (before.kind === 'row' && before.row.kind === 'user') return 0
-  // A subsession's card stands a little apart.
-  const card = (one: Item) => one.kind === 'row' && one.row.kind === 'tool' && !!startedOf(one.row)
   // The last line, which says what the agent does now, goes with its steps.
-  if (!item) return step(before) ? 2 : 14
-  if (step(item) && step(before)) return card(item) || card(before) ? 8 : 2
+  if (!item) return step(before) ? 6 : 14
+  if (step(item) && step(before)) return 8
   return 14
 }
 
-/** A step inside an open card: its chevron stands under the first letter of the card's words. */
-export function Depth({ depth, children }: { depth: number; children: ReactNode }) {
-  if (depth === 0) return children
-  return <div className={depth === 2 ? 'pl-10' : 'pl-5'}>{children}</div>
-}
+/** How tall a line will be, before it was on the screen. */
+const guessOf = (item: Item | undefined, width: number) => (item?.kind === 'row' ? heightOf(item.row, width) : item?.kind === 'agents' ? 10 + 40 * Math.min(item.rows.length, 5) : item?.kind === 'steps' ? (item.rows.length === 1 && !item.live ? 44 : 44 + (item.open ? 9 + 36 * (item.rows.length - item.from) + (item.from ? 28 : 0) : 0)) : 28)
 
 /** A new row comes in once. A row that scrolls back into the page does not. */
 function Arrive({ id, seen, children }: { id: string; seen: Set<string>; children: ReactNode }) {
-  // A fold that takes the place of its first step changes into it there (StepRow).
-  const [isNew] = useState(() => !seen.has(id) && !seen.has(id.replace(/^card:/, '')))
+  const [isNew] = useState(() => !seen.has(id))
   useEffect(() => void seen.add(id), [seen, id])
   return <div className={isNew ? 'animate-arrive' : undefined}>{children}</div>
 }

@@ -69,7 +69,7 @@ export const Card = memo(function Card({ row, canvas, when, unmarked, index, sty
       <div className="flex h-14 shrink-0 items-start gap-1 pt-2.5 pl-0.5">
         <div className="min-w-0 flex-1">
           {/* The whole card opens it. The mark and the ⋯ stand over that. */}
-          <button type="button" data-open="" aria-disabled={row.revoked || undefined} onClick={open} title={row.title} dir="auto" className="block w-full truncate text-left text-sm font-medium text-foreground outline-none after:absolute after:inset-0 after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-focus aria-disabled:text-muted-foreground">
+          <button type="button" data-open="" aria-disabled={row.revoked || undefined} onClick={open} title={row.by && row.by !== 'You' ? `${row.title} · ${row.by}` : row.title} dir="auto" className="block w-full truncate text-left text-sm font-medium text-foreground outline-none after:absolute after:inset-0 after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-focus aria-disabled:text-muted-foreground">
             {row.title}
           </button>
           {rest && (

@@ -114,7 +114,8 @@ export function Noted({ within }: { within(): Element | null }) {
   useEffect(() => setPlace(within()), [])
   if (!note || !place) return null
   // A web page cannot open the settings of the computer, and the browser asks for the microphone in its own way.
-  const link = note.link === 'allow' && !platform().has.desktop ? undefined : note.link
+  const inBrowser = note.link === 'allow' && !platform().has.desktop
+  const link = inBrowser ? undefined : note.link
   const follow = () => {
     if (note.link === 'allow') return void openSettings('privacy')
     // The device menu replaces the listening controls when dictation stops.
@@ -123,7 +124,7 @@ export function Noted({ within }: { within(): Element | null }) {
   }
   return createPortal(
     <Pill role="status" data-dictation-note className={cn('self-center', field === 'home' ? 'mt-2' : 'order-first mb-2')}>
-      <span className="min-w-0">{note.words}</span>
+      <span className="min-w-0">{note.words}{inBrowser && ". Allow it in your browser's site settings."}</span>
       {link && (
         <Button size="sm" variant="ghost" onClick={follow}>
           {LINKS[link]}

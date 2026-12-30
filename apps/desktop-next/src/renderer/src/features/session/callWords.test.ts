@@ -14,6 +14,6 @@ describe('the words of a call that runs', () => {
     const long = `echo ${'x'.repeat(100)}`
     expect(callNow(call('Bash', { command: long })).split('\n')[2]).toHaveLength(91)
     expect(callNow(call('Bash', { command: long }), true)).toBe(liveCall('Running', long))
-    expect(callNow(call('mcp__claude_ai_Linear__list_issues', {})).split('\n').slice(0, 2)).toEqual(['Linear', 'Linear · List issues'])
+    expect(callNow(call('mcp__claude_ai_Linear__list_issues', {})).split('\n').slice(0, 2)).toEqual(['Linear', 'Listing issues'])
   })
 })

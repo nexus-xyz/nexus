@@ -104,11 +104,13 @@ function People({ page: { id, version }, sharing }: { page: Exported; sharing: S
     if (who.toLowerCase() === me.email.toLowerCase() || members.some((one) => one.kind === kind && one.id === who)) return
     void save(withMember(access, kind, who, 'view'))
   }
+  const suggestions = suggest(typed, sharing, access)
   const addTyped = () => {
     const names = typed.split(/[,;]/).filter((one) => one.trim())
     let wanted = access
     for (const name of names) {
       const who = whoIs(name, sharing)
+      if (!who && names.length === 1 && suggestions.length) return setProblem('Pick a name from the list.')
       if (!who) return setProblem(`No one${org && ` at ${org}`} is named “${name.trim()}”. Type an email address to add someone else.`)
       if (who.kind === 'external' && sharing.blocked.external) return setProblem(sharing.blocked.external)
       if (who.id.toLowerCase() !== me.email.toLowerCase() && !wanted.members.some((one) => one.kind === who.kind && one.id === who.id)) wanted = withMember(wanted, who.kind, who.id, 'view')
@@ -145,7 +147,7 @@ function People({ page: { id, version }, sharing }: { page: Exported; sharing: S
           addTyped()
         }}
       />
-      {suggest(typed, sharing, access).map(({ kind, id: who, label }) => (
+      {suggestions.map(({ kind, id: who, label }) => (
         <button key={`${kind}:${who}`} disabled={busy} type="button" className="transition-state -mx-2 rounded-control px-2 text-left hover:bg-hover active:bg-pressed" onClick={() => add(kind, who)}>
           <Person team={kind === 'teams'} name={label} detail={kind === 'teams' ? 'Team' : who} email={kind === 'teams' ? undefined : who} />
         </button>

@@ -20,6 +20,8 @@ export interface PopoverContentProps {
   need?: number
   /** A width or a padding here takes the place of the usual one. */
   className?: string
+  /** A press or a focus elsewhere, just before it closes. Escape does not count. */
+  onInteractOutside?(): void
 }
 
 export function PopoverContent(props: PopoverContentProps) {

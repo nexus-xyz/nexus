@@ -11,8 +11,11 @@ import { startedOf } from '../subsessions'
 import { callNow, LiveCall, liveCall } from './LiveCall'
 import { canLeave, ToBackground } from './ToBackground'
 
-/** What the agent does right now: "Reading · 0:12  Esc to stop". */
-export function NowLine({ session, showsLast }: { session: string; showsLast: boolean }) {
+/**
+ * What the agent does right now: "Reading · 0:12  Esc to stop". `showsLast`: the step that runs is on the screen above.
+ * `saysWaits`: its card says when it waits for the person.
+ */
+export function NowLine({ session, showsLast, saysWaits }: { session: string; showsLast: boolean; saysWaits: boolean }) {
   // A request is only counted on the row. It waits for the person as much as a prompt does.
   const requests = (useSessionRow(session)?.details?.openRequests ?? 0) > 0
   const waits = useLive(session, (s) => requests || s.prompts.length > 0)
@@ -30,16 +33,21 @@ export function NowLine({ session, showsLast }: { session: string; showsLast: bo
   // Keep the expandable step. Announce the call without drawing it twice.
   const repeated = useLive(session, ({ rows, status }) => {
     const last = rows.at(-1)
-    return showsLast && !lost(status) && last?.kind === 'tool' && last.state === 'running' && last.name !== STEP && last.name !== 'Setup' && last.name !== 'AskUserQuestion' && !startedOf(last)
+    return showsLast && !lost(status) && ((last?.kind === 'thinking' && !!last.streaming) || (last?.kind === 'tool' && last.state === 'running' && last.name !== 'AskUserQuestion' && !startedOf(last)))
   })
-  const quiet = repeated && !waits && !stopping
+  const asks = useLive(session, ({ rows }) => {
+    const last = rows.at(-1)
+    return saysWaits && last?.kind === 'tool' && last.state === 'waiting'
+  })
+  // Then only the clock shows here.
+  const quiet = !stopping && (waits ? asks : repeated)
   useTick(1000)
   if (said && !waits && !stopping) return <div className="h-7" />
   return (
     <div className="flex min-h-7 items-center gap-x-2 @max-[400px]:flex-wrap">
-      {waits ? <StatusMark mark="you" className="mr-0.5 -ml-5" /> : !quiet && <Spinner size={12} className="-ml-5 shrink-0" />}
-      <div role="status" className={quiet ? 'sr-only' : 'flex min-w-0 @max-[400px]:flex-1'}>
-        <LiveCall call={waits ? liveCall('Waiting for you') : stopping ? liveCall('Stopping…') : call} atOnce={waits || stopping} still={waits} className={cn('gap-2', waits && 'text-foreground')} />
+      {quiet ? null : waits ? <StatusMark mark="you" className="mr-0.5 -ml-5" /> : <Spinner size={12} className="-ml-5 shrink-0" />}
+      <div role="status" className={quiet ? 'sr-only' : 'flex min-w-0 animate-fade @max-[400px]:flex-1'}>
+        <LiveCall key={String(quiet)} call={waits ? liveCall('Waiting for you') : stopping ? liveCall('Stopping…') : call} atOnce={waits || stopping} still={waits} className={cn('gap-2', waits && 'text-foreground')} />
       </div>
       {slow && !showsLast && !waits && !stopping && (
         <div className="shrink-0 empty:hidden @max-[400px]:order-last @max-[400px]:w-full">

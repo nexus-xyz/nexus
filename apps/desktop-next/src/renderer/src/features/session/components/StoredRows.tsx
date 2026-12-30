@@ -5,19 +5,19 @@ import { fold } from '../folds'
 import { useOpened } from '../foldState'
 import { Stored } from '../stored'
 import { AgentGroup } from './AgentGroup'
-import { FoldRow } from './FoldRow'
 import { Said, RowView } from './RowView'
-import { Depth, gapBefore } from './Transcript'
+import { StepsCard } from './StepsCard'
+import { gapBefore } from './Transcript'
 
 /** The rows of a stored log as a session draws them, to read and to open, in another view. Nothing in them writes to the session. */
 export function StoredRows({ rows, session, busy }: { rows: readonly Row[]; session: string; busy: boolean }) {
-  const { open, all } = useOpened(session)
-  const items = useMemo(() => fold(rows, open, all, busy), [rows, open, all, busy])
+  const opened = useOpened(session)
+  const items = useMemo(() => fold(rows, opened, busy), [rows, opened, busy])
   return (
     <Stored.Provider value>
       {items.map((item, at) => (
         <div key={item.key} style={{ paddingTop: gapBefore(items[at - 1], item) }}>
-          <Depth depth={item.depth}>{item.kind === 'row' ? <One row={item.row} session={session} /> : item.kind === 'agents' ? <AgentGroup rows={item.rows} session={session} /> : <FoldRow session={session} item={item} />}</Depth>
+          {item.kind === 'row' ? <One row={item.row} session={session} /> : item.kind === 'agents' ? <AgentGroup rows={item.rows} session={session} /> : <StepsCard session={session} item={item} />}
         </div>
       ))}
     </Stored.Provider>

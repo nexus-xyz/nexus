@@ -281,10 +281,16 @@ export const Facts = ({ facts }: { facts: readonly (Fact | null | false)[] }) =>
   const known = facts.filter((one): one is Fact => !!one)
   if (!known.length) return null
   return (
-    <dl className="-mx-4 flex flex-wrap overflow-hidden rounded-b-md">
+    <dl
+      className={cn(
+        '-mx-4 grid overflow-hidden rounded-b-md',
+        // More than six figures need a second row even in a full-width card. Leave room for at least two there.
+        known.length > 6 ? 'grid-cols-[repeat(auto-fit,minmax(clamp(20%,--spacing(32),100%),1fr))]' : 'grid-cols-[repeat(auto-fit,minmax(min(100%,--spacing(32)),1fr))]',
+      )}
+    >
       {known.map(([label, value, beside]) => (
-        // The rule before the first in a line falls outside the card.
-        <div key={label} className="-ml-px min-w-32 flex-1 border-l border-border px-4 py-3">
+        // The first row and column hide their outer rules at the edge of the card.
+        <div key={label} className="-mt-px -ml-px border-t border-l border-border px-4 py-3">
           <dt className="text-hint text-muted-foreground">{label}</dt>
           <dd className="mt-0.5 flex flex-wrap items-baseline gap-x-2">
             <span className="font-mono text-title text-foreground tabular-nums">{value}</span>

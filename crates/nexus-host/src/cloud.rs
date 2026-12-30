@@ -71,6 +71,17 @@ use crate::server::{Heartbeat, Server};
 
 /// How often the host sends its heartbeat.
 pub const HEARTBEAT: Duration = Duration::from_secs(60);
+/// The first wait after a heartbeat that did not reach Gateway ([`next_beat`]).
+const LOST_BEAT: Duration = Duration::from_secs(5);
+
+/// How long the host waits before its next heartbeat, after `lost` in a row that did not reach Gateway. Gateway sleeps
+/// a machine by the last report it got, so the first lost one goes again soon. Each wait is twice the one before.
+pub fn next_beat(lost: u32) -> Duration {
+    match lost {
+        0 => HEARTBEAT,
+        lost => LOST_BEAT.saturating_mul(1 << (lost - 1).min(8)).min(HEARTBEAT),
+    }
+}
 
 /// The cgroup v2 memory events of the host's own group, and the kernel's counters for the whole system.
 pub const MEMORY_EVENTS: &str = "/sys/fs/cgroup/memory.events";
@@ -361,14 +372,15 @@ pub struct Sources {
 }
 
 /// Sends one heartbeat, if this is a cloud machine with a Nexus key. The files are read each time: Gateway may write
-/// them after the host started. An error is only logged: the next minute tries again.
-pub async fn beat(server: &Server, sources: &Sources) {
+/// them after the host started. An error is only logged. False when Gateway was not reached or failed: the next one goes
+/// sooner ([`next_beat`]).
+pub async fn beat(server: &Server, sources: &Sources) -> bool {
     let Some(file) = CloudFile::load(&sources.cloud) else {
-        return;
+        return true;
     };
     let Some(credentials) = Credentials::load(&sources.credentials) else {
         eprintln!("nexus-host: a cloud machine without its Nexus key; no heartbeat");
-        return;
+        return true;
     };
     let gateway = file
         .gateway_url
@@ -379,7 +391,7 @@ pub async fn beat(server: &Server, sources: &Sources) {
         Ok(beat) => beat,
         Err(error) => {
             eprintln!("nexus-host: heartbeat: {error}");
-            return;
+            return true;
         }
     };
     let client = Client::new(crate::gateway::client_options(
@@ -407,8 +419,14 @@ pub async fn beat(server: &Server, sources: &Sources) {
     }
     match answer {
         // The answer carries the person's keep-awake settings; an older Gateway's has none.
-        Ok(answer) => server.apply_heartbeat_answer(&answer),
-        Err(error) => eprintln!("nexus-host: heartbeat: {error}"),
+        Ok(answer) => {
+            server.apply_heartbeat_answer(&answer);
+            true
+        }
+        Err(error) => {
+            eprintln!("nexus-host: heartbeat: {error}");
+            !is_outage(&error)
+        }
     }
 }
 
@@ -959,6 +977,13 @@ mod tests {
             nexus_client::Error::Transport(_) => 0,
         });
         (answer, tries)
+    }
+
+    #[test]
+    fn a_lost_heartbeat_goes_again_soon_and_a_long_outage_slows_down() {
+        let waits: Vec<u64> = (0..=6).map(|lost| next_beat(lost).as_secs()).collect();
+        assert_eq!(waits, [60, 5, 10, 20, 40, 60, 60]);
+        assert_eq!(next_beat(u32::MAX), HEARTBEAT);
     }
 
     #[tokio::test(start_paused = true)]

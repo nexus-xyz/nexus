@@ -5,6 +5,7 @@ import { platform } from '@/services/platform'
 import { navigate } from '@/models/navigation'
 import { openTool } from '@/models/pane'
 import { useLive, useSessionRow, useWhole } from '@/models/sessions'
+import { askedOf, toolDetail, toolWords } from '@/lib/toolWords'
 import { offers } from '@/models/workbench/server'
 import { changeTerminal, isCommand, isOpen, useTerminals } from '@/models/workbench/terminals'
 import { failed } from '@/models/notices'
@@ -12,15 +13,16 @@ import { now } from '@/services/core'
 import { useTick } from '@/lib/useTick'
 import { agentName, duration, modelName } from '@/lib/format'
 import { cn } from '@/lib/cn'
-import { Button, Icon, IconButton, Spinner } from '@/ui'
-import { type AgentNode, flat, linesOf, stepLine } from '../crewTree'
+import { AnimatedList, Button, Icon, IconButton, Spinner, Swap } from '@/ui'
+import { type AgentNode, doing, flat, linesOf, stepLine, tally } from '../crewTree'
 import { goTo } from '../find'
-import { type Hue, hueOf, huesOf, RAIL } from '../hues'
+import { type Hue, hueOf, huesOf } from '../hues'
 import { forPerson, isPlan, isSecret } from '../prompts'
 import { isQuestion } from '../questions'
 import { live } from '../subsessions'
-import { AgentMark, AgentStatus, stateWord } from './AgentStatus'
+import { AgentMark, stateWord } from './AgentStatus'
 import { CrewMap } from './CrewMap'
+import { Pulse } from './Pulse'
 import { Requests } from './Permission'
 import { stopCrew } from './CrewLine'
 import { Section } from './Section'
@@ -33,13 +35,16 @@ const meta = (node: AgentNode) => [node.kind === 'session' && node.agent && agen
 
 export type CrewView = 'list' | 'map'
 
-/** What the agents do, for the head of their section: what runs and what waits on the person. */
-export function crewSummary(root: AgentNode) {
-  const all = flat(root)
-  const running = all.filter((node) => node.state === 'running').length
-  const needs = all.filter((node) => node.state === 'needs').length
-  return [running > 0 && `${running} running`, needs > 0 && `${needs} need${needs === 1 ? 's' : ''} you`].filter(Boolean).join(' · ') || undefined
+/** What the agents do, for the head of their section: what wants a look first, then what works and what is done. */
+export function crewSummary(root: AgentNode, at = now()) {
+  const { look, working, done } = tally(root, at)
+  const words = [look > 0 && `${look} need${look === 1 ? 's' : ''} you`, working > 0 && `${working} working`, done > 0 && `${done} done`].filter(Boolean).join(' · ')
+  // The words count up and down in place.
+  return words ? <Swap of={words}>{words}</Swap> : undefined
 }
+
+/** The model it runs on, or for a subsession without one its agent. */
+const modelOf = (node: AgentNode) => (node.model ? modelName(node.model) : node.kind === 'session' && node.agent ? agentName(node.agent) : undefined)
 
 /** The agents as a list, a map or one agent's detail. The pane's switch picks the list or the map. */
 export function Crew({ session, root, view, onView }: { session: string; root: AgentNode; view: CrewView; onView(view: CrewView): void }) {
@@ -90,7 +95,7 @@ export function Crew({ session, root, view, onView }: { session: string; root: A
 function Tree({ root, hues, picked, pick, open }: { root: AgentNode; hues: ReadonlyMap<string, Hue>; picked: string; pick(id: string): void; open(id: string): void }) {
   const [folded, setFolded] = useState<ReadonlySet<string>>(new Set())
   const [peek, setPeek] = useState<string>()
-  const list = useRef<HTMLUListElement>(null)
+  const list = useRef<HTMLDivElement>(null)
   const lines = linesOf(root, folded)
   const at = Math.max(0, lines.findIndex(({ node }) => node.id === picked))
   const go = (to: number) => {
@@ -113,9 +118,15 @@ function Tree({ root, hues, picked, pick, open }: { root: AgentNode; hues: Reado
     else return
     event.preventDefault()
   }
+  const time = now()
   return (
-    <ul ref={list} role="tree" aria-label="Agents" onKeyDown={press} className="flex flex-col">
-      {lines.map(({ node, depth }, i) => (
+    <div ref={list}>
+    {/* A helper that starts drops in under the agent that started it; one that goes leaves softly. */}
+    <AnimatedList as="ul" role="tree" aria-label="Agents" onKeyDown={press} className="flex flex-col">
+      {lines.map(({ node, depth }, i) => {
+        const say = doing(node, time)
+        const model = modelOf(node)
+        return (
         <li key={node.id} role="none">
           <div className="flex items-stretch" style={{ paddingLeft: Math.max(0, depth - 1) * 14 }}>
             {depth > 0 && <span aria-hidden className="ml-2 w-2.5 shrink-0 border-l border-border" />}
@@ -129,31 +140,36 @@ function Tree({ root, hues, picked, pick, open }: { root: AgentNode; hues: Reado
               tabIndex={i === at ? 0 : -1}
               onFocus={() => pick(node.id)}
               onClick={() => open(node.id)}
-              className="focus-ring transition-state flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-hover"
+              title={meta(node)}
+              className="focus-ring transition-state flex min-w-0 flex-1 items-center gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-hover"
             >
-              {/* Its colour, as on the map. */}
-              <span aria-hidden className={cn('w-1 shrink-0 self-stretch rounded-full', RAIL[hueOf(hues, node.id)])} />
               <AgentMark node={node} />
               <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate text-sm text-foreground">{node.name}</span>
-                <span className="truncate text-xs text-faint">{meta(node)}</span>
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="truncate text-sm text-foreground">{node.name}</span>
+                  {model && <span className="shrink-0 rounded-sm px-1 text-xs text-muted-foreground ring-1 ring-border ring-inset">{model}</span>}
+                </span>
+                {/* What it does now, in a few words. One state takes the other's place in the same row. */}
+                <Swap of={say.words} line soft className={cn('text-xs', say.look ? 'text-foreground' : 'text-faint')}>
+                  <span className="truncate">{say.words}</span>
+                </Swap>
               </span>
-              {/* A mark says what runs and what is done; words are for what wants a look. */}
-              <AgentStatus node={node} />
+              {/* How busy it was lately, in its colour as on the map. Once it rests: how long it took. */}
+              {node.state === 'running' && node.beats.length > 0 ? <Pulse beats={node.beats} at={time} hue={hueOf(hues, node.id)} /> : <span className="shrink-0 text-xs text-faint tabular-nums">{span(node)}</span>}
             </button>
             {node.children.length > 0 && <IconButton size="sm" tabIndex={-1} icon={folded.has(node.id) ? ChevronRight : ChevronDown} label={folded.has(node.id) ? `Show what ${node.name} started` : `Hide what ${node.name} started`} onClick={() => fold(node.id, !folded.has(node.id))} />}
           </div>
           {peek === node.id && (
             <div className="flex" style={{ paddingLeft: Math.max(0, depth - 1) * 14 }}>
               {depth > 0 && <span aria-hidden className="ml-2 w-2.5 shrink-0 border-l border-border" />}
-              <ul className="animate-fade min-w-0 flex-1 pb-1.5 pl-6.5 text-xs text-muted-foreground">
-                {node.latest.length === 0 ? <li>Nothing yet.</li> : node.latest.slice(-3).map((step, n) => <li key={n} className="truncate font-mono">{step}</li>)}
-              </ul>
+              <Peek node={node} />
             </div>
           )}
         </li>
-      ))}
-    </ul>
+        )
+      })}
+    </AnimatedList>
+    </div>
   )
 }
 
@@ -194,13 +210,33 @@ function Need({ node }: { node: AgentNode }) {
   )
 }
 
-function Detail({ node, root, back }: { node: AgentNode; root: string; back(keyboard: boolean): void }) {
+function useSteps(node: AgentNode) {
   const rows = useLive(node.session, (s) => s.rows)
-  const counted = useWhole(node.session, node.kind === 'session') === 'whole'
-  const own = node.kind === 'session' ? rows.filter((row) => row.kind === 'tool').map(stepLine) : node.latest
+  const state = useWhole(node.session, node.kind === 'session')
+  if (node.kind !== 'session') return { own: node.latest, empty: 'Nothing yet.', count: node.steps }
+  const own = rows.filter((row) => row.kind === 'tool').map((row) => {
+    if (row.state !== 'waiting' && row.state !== 'denied' && row.state !== 'running') return stepLine(row)
+    const words = toolWords(row.name, row.input)
+    return `${row.state === 'running' ? words.now : words.verb} ${toolDetail(askedOf(row.name, row.input))}`.trim()
+  })
+  const empty = state === 'reading' ? 'Loading…' : state === 'failed' ? "Couldn't load the steps." : 'Nothing yet.'
+  return { own, empty, count: state === 'whole' ? own.length : undefined }
+}
+
+function Peek({ node }: { node: AgentNode }) {
+  const { own, empty } = useSteps(node)
+  return (
+    <ul className="animate-fade min-w-0 flex-1 pb-1.5 pl-6.5 text-xs text-muted-foreground">
+      {own.length === 0 ? <li>{empty}</li> : own.slice(-3).map((step, n) => <li key={n} className="truncate font-mono">{step}</li>)}
+    </ul>
+  )
+}
+
+function Detail({ node, root, back }: { node: AgentNode; root: string; back(keyboard: boolean): void }) {
+  const { own, empty, count } = useSteps(node)
   const facts: [string, string | number | undefined][] = [
     ['Status', stateWord(node)],
-    ['Steps', node.kind === 'session' ? (counted ? own.length : undefined) : node.steps],
+    ['Steps', count],
     ['Elapsed', span(node)],
     ['Model', node.model && modelName(node.model)],
     ['Cost', node.cost && `$${node.cost.toFixed(2)}`],
@@ -234,7 +270,7 @@ function Detail({ node, root, back }: { node: AgentNode; root: string; back(keyb
       </dl>
       <h4 className="px-2 text-xs text-muted-foreground">Latest</h4>
       {own.length === 0 ? (
-        <p className="px-2 text-sm text-faint">Nothing yet.</p>
+        <p className="px-2 text-sm text-faint">{empty}</p>
       ) : (
         <ul className="flex flex-col gap-0.5 px-2 font-mono text-xs text-muted-foreground">
           {own.slice(-8).map((step, n) => (

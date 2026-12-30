@@ -31,6 +31,11 @@ export function joinProjects(projects: readonly ListedProject[], shared: readonl
   return { candidates, aliases, visible: aliases.size ? projects.filter(({ id }) => !aliases.has(id)) : projects }
 }
 
+/** Trust belongs to a local folder. A possible match that still has its own sidebar row stays separate. */
+export function localFolders(project: string, { projects, joined }: { projects: readonly ListedProject[]; joined: ReturnType<typeof joinProjects> }) {
+  return projects.filter(({ id, server }) => server === 'local' && (id === project || joined.aliases.get(id) === project))
+}
+
 /** Keep the original arrangement on disk. A project's own drag order takes precedence over its folders' orders. */
 export function together(a: Arrangement, aliases: ReadonlyMap<string, string>): Arrangement {
   if (!aliases.size) return a

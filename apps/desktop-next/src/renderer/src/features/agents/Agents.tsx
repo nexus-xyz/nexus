@@ -189,7 +189,7 @@ function TerminalSetup() {
   const [agent, setAgent] = useState<'claude' | 'codex'>()
   const gateway = useSignedIn()?.gateway
   return (
-    <Section title="Set up any terminal" foot="The test request uses Nexus Gateway and may incur a charge.">
+    <Section title="Set up any terminal" anchor="terminal" foot="The test request goes through Nexus and may cost money.">
       {(['claude', 'codex'] as const).map((id) => (
         <Fragment key={id}>
           <Row label={id === 'claude' ? 'Claude Code' : 'Codex'} lead={<AgentMark of={id} />}>
@@ -214,7 +214,7 @@ function Commands({ agent, gateway }: { agent: 'claude' | 'codex'; gateway?: str
       ? 'nexus claude --api --model claude-haiku-5-5 -p "Reply with the single word pong"'
       : 'nexus codex --api exec -m gpt-6-luna --skip-git-repo-check "Reply with the single word pong"'],
     [`Look for ${agent} in your spending`, 'nexus spend'],
-    ['Start through Nexus Gateway', `nexus ${agent} --api`],
+    ['Start through Nexus', `nexus ${agent} --api`],
     ['Go back to your usual settings', agent],
   ]
   if (origin.startsWith('https://') && !origin.includes("'")) steps.unshift(['Install Nexus with Node.js 22.6 or later', `curl -fsSL '${origin}/install.sh' | bash`])

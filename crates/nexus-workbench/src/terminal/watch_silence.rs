@@ -1,16 +1,22 @@
 //! Silent watched commands. A watched command that never exits, such as a deadlocked test, sends no exit notice, so
 //! its session waits forever. Once it has printed nothing for [`WATCH_SILENCE`], the session gets one notice that the
-//! command may be hung. The notice takes a wake-up slot only when the budget has room; without room it is not sent.
+//! command may be hung, with its last line of output. The notice takes a wake-up slot only when the budget has room;
+//! without room it is not sent.
 
 use std::time::Duration;
 
-use super::super::leftover::named_command;
+use super::super::Output;
 use super::{Terminals, notice_name};
+use crate::agent_login::strip_ansi;
+use crate::event::{self, SilentNotice, WbEvent};
 use crate::steered_notices::NoticeKind;
 use crate::{WatchNoticeLimit, Workbench};
 
 /// How long a running watched command prints nothing before its session is told it may be hung.
 pub const WATCH_SILENCE: Duration = Duration::from_secs(15 * 60);
+
+/// How many of a command's last bytes are searched for its last line.
+const TAIL_BYTES: usize = 4 * 1024;
 
 /// A silent watched command whose session gets a notice.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,14 +25,28 @@ pub(crate) struct Silent {
     pub(crate) id: String,
     /// The name the agent saw, cleaned for a sentence; its id when it had none.
     pub(crate) name: String,
+    /// Its last line of output, cleaned as its name is. None: no line, or private output.
+    pub(crate) last: Option<String>,
 }
 
-/// What the notice says between the command and its minutes.
-const SILENT_FOR: &str = " has printed nothing for ";
-/// What ends the notice, after its minutes.
-const MAY_BE_HUNG: &str = " min; it may be hung. Check it with terminal_read, or stop it with terminal_stop.";
+impl Silent {
+    /// The notice's kind: what an app reads instead of its words.
+    fn kind(&self, silent_for: Duration, delivered: bool) -> event::NoticeKind {
+        event::NoticeKind::Silent(SilentNotice {
+            id: self.id.clone(),
+            name: if self.name == self.id {
+                String::new()
+            } else {
+                self.name.clone()
+            },
+            minutes: silent_for.as_secs() / 60,
+            last: self.last.clone(),
+            delivered,
+        })
+    }
+}
 
-/// The notice for a silent watched command. [`silent_notice`] reads it back.
+/// The notice for a silent watched command.
 pub(crate) fn silence_notice(silent: &Silent, silent_for: Duration) -> String {
     let minutes = silent_for.as_secs() / 60;
     let name = if silent.name == silent.id {
@@ -34,38 +54,46 @@ pub(crate) fn silence_notice(silent: &Silent, silent_for: Duration) -> String {
     } else {
         format!("\"{}\" ({})", silent.name, silent.id)
     };
-    format!("The watched command {name}{SILENT_FOR}{minutes}{MAY_BE_HUNG}")
+    let mut text = format!("No output from {name} for {minutes} min.");
+    if let Some(last) = &silent.last {
+        text.push_str(&format!(" Last line: \"{last}\"."));
+        if prompts(last) {
+            text.push_str(" It may be waiting for input.");
+        }
+    }
+    text.push_str(" If it's hung, stop it with terminal_stop. If not, check it with terminal_read.");
+    text
+}
+
+/// Whether a line of output looks like a prompt or a pager waiting for a key.
+fn prompts(line: &str) -> bool {
+    const ENDS: [&str; 7] = [":", "?", "(END)", "[y/N]", "[Y/n]", "(y/n)", ">"];
+    let line = line.trim();
+    ENDS.iter().any(|end| line.ends_with(end))
+}
+
+/// The last line a command printed that is not blank, without terminal escapes and cleaned as its name is
+/// ([`notice_name`]). Only its last [`TAIL_BYTES`] are read.
+fn last_line(output: &Output) -> Option<String> {
+    let skip = output.bytes.len().saturating_sub(TAIL_BYTES);
+    let tail: Vec<u8> = output.bytes.iter().skip(skip).copied().collect();
+    let tail = String::from_utf8_lossy(&tail);
+    tail.split('\n')
+        .rev()
+        .map(|line| notice_name(&strip_ansi(line)))
+        .find(|line| !line.is_empty())
 }
 
 /// What follows the notice in the row for one the agent could not take.
 const NOT_TOLD: &str = " The agent was not told: ";
 
-/// A silent watched command's notice, read back from the transcript's `Notice` row, as [`super::WatchNotice`] is.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SilentNotice {
-    /// The command's execution id.
-    pub id: String,
-    /// The name the agent saw; empty when it had none.
-    pub name: String,
-    /// How long it had printed nothing.
-    pub minutes: u64,
-    /// False for the row that says the agent was not told.
-    pub delivered: bool,
-}
-
-/// Reads a notice written by [`silence_notice`], or its row when the agent was not told; None for any other text.
-pub fn silent_notice(text: &str) -> Option<SilentNotice> {
-    let (name, id, after) = named_command(text.trim().strip_prefix("The watched command ")?)?;
-    let (minutes, end) = after.strip_prefix(SILENT_FOR)?.split_once(MAY_BE_HUNG)?;
-    if !end.is_empty() && !end.starts_with(NOT_TOLD) {
-        return None;
+/// A silent watched command's notice, read back from its transcript row: by its kind, or for a row logged before it
+/// had one, by its words ([`event::notice::legacy`]). None for any other row.
+pub fn silent_notice(row: &WbEvent) -> Option<SilentNotice> {
+    match row.notice_kind()? {
+        event::NoticeKind::Silent(notice) => Some(notice),
+        _ => None,
     }
-    Some(SilentNotice {
-        id: id.to_string(),
-        name: name.to_string(),
-        minutes: minutes.parse().ok()?,
-        delivered: end.is_empty(),
-    })
 }
 
 impl Terminals {
@@ -95,10 +123,13 @@ impl Terminals {
                 "" => state.info.id.clone(),
                 name => name.to_string(),
             };
+            // The agent cannot read a private command's output, so its notice does not quote it.
+            let last = (!state.info.private).then(|| last_line(&state.output)).flatten();
             found.push(Silent {
                 thread: entry.thread.clone(),
                 id: state.info.id.clone(),
                 name,
+                last,
             });
         }
         found.retain(|silent| {
@@ -123,14 +154,17 @@ impl Workbench {
                 continue;
             }
             let text = silence_notice(&silent, silent_for);
-            if let Err(error) = self.deliver_notice(&silent.thread, &text, NoticeKind::Watch, None) {
+            let row = Some(silent.kind(silent_for, true));
+            if let Err(error) = self.deliver_notice(&silent.thread, &text, NoticeKind::Watch, row) {
                 eprintln!(
                     "nexus-workbench: {}: the silence notice of watched command {} was not sent: {error}",
                     silent.thread, silent.id
                 );
                 self.note_watch(
                     &silent.thread,
-                    crate::event::WbEvent::notice(format!("{text}{NOT_TOLD}{error}")),
+                    silent
+                        .kind(silent_for, false)
+                        .notice(format!("{text}{NOT_TOLD}{error}")),
                 );
             }
         }
@@ -141,44 +175,77 @@ impl Workbench {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_app_reads_the_notice_back() {
-        let notice = |id: &str, name: &str| {
-            let silent = Silent {
-                thread: "t".into(),
-                id: id.into(),
-                name: name.into(),
-            };
-            silence_notice(&silent, WATCH_SILENCE)
-        };
-        let read = |name: &str, delivered| SilentNotice {
+    fn silent(name: &str, last: Option<&str>) -> Silent {
+        Silent {
+            thread: "t".into(),
             id: "cmd-1".into(),
             name: name.into(),
-            minutes: 15,
-            delivered,
-        };
+            last: last.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn the_notice_quotes_the_last_line_and_says_when_it_may_wait_for_input() {
         assert_eq!(
-            notice("cmd-1", "cargo test"),
-            "The watched command \"cargo test\" (cmd-1) has printed nothing for 15 min; it may be hung. Check it with \
-             terminal_read, or stop it with terminal_stop."
+            silence_notice(&silent("cargo test", Some("Continue? [y/N]")), WATCH_SILENCE),
+            "No output from \"cargo test\" (cmd-1) for 15 min. Last line: \"Continue? [y/N]\". It may be waiting for \
+             input. If it's hung, stop it with terminal_stop. If not, check it with terminal_read."
         );
         assert_eq!(
-            silent_notice(&notice("cmd-1", "cargo test")),
-            Some(read("cargo test", true))
+            silence_notice(&silent("cargo test", Some("Compiling nexus")), WATCH_SILENCE),
+            "No output from \"cargo test\" (cmd-1) for 15 min. Last line: \"Compiling nexus\". If it's hung, stop it \
+             with terminal_stop. If not, check it with terminal_read."
         );
         assert_eq!(
-            silent_notice(&notice("cmd-1", "cmd-1")),
-            Some(read("", true)),
-            "no name"
+            silence_notice(&silent("cmd-1", None), WATCH_SILENCE),
+            "No output from cmd-1 for 15 min. If it's hung, stop it with terminal_stop. If not, check it with \
+             terminal_read.",
+            "no name and no line"
         );
-        let untold = format!("{}{NOT_TOLD}the session is halted", notice("cmd-1", "cargo test"));
-        assert_eq!(silent_notice(&untold), Some(read("cargo test", false)));
+    }
+
+    #[test]
+    fn a_prompt_or_a_pager_looks_like_it_waits_for_input() {
+        for line in [
+            "Password:",
+            "Overwrite? ",
+            "(END)",
+            "Proceed [y/N]",
+            "Go on [Y/n]",
+            "ok (y/n)",
+            ">>> ",
+        ] {
+            assert!(prompts(line), "{line}");
+        }
+        for line in ["Compiling nexus v0.1.0", "test a ... ok", "50%"] {
+            assert!(!prompts(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_last_line_is_the_last_one_printed_that_is_not_blank() {
+        let mut output = Output::default();
+        output.push(b"first\r\n\x1b[1mContinue? \"y\"\x1b[0m\r\n  \r\n");
+        assert_eq!(last_line(&output).as_deref(), Some("Continue? 'y'"));
+        assert_eq!(last_line(&Output::default()), None);
+    }
+
+    #[test]
+    fn the_app_reads_the_notice_back_by_its_kind() {
+        let notice = silent("cargo test", Some("Continue? [y/N]"));
+        let row = notice.kind(WATCH_SILENCE, false).notice("Reworded.");
         assert_eq!(
-            silent_notice(
-                "The watched command \"cargo test\" (cmd-1) was stopped. Read its output with terminal_read."
-            ),
-            None
+            silent_notice(&row),
+            Some(SilentNotice {
+                id: "cmd-1".into(),
+                name: "cargo test".into(),
+                minutes: 15,
+                last: Some("Continue? [y/N]".into()),
+                delivered: false,
+            })
         );
-        assert_eq!(silent_notice("Compacted the conversation."), None);
+        let unnamed = silent("cmd-1", None).kind(WATCH_SILENCE, true);
+        assert!(matches!(unnamed, event::NoticeKind::Silent(SilentNotice { ref name, .. }) if name.is_empty()));
+        assert_eq!(silent_notice(&WbEvent::notice("Compacted the conversation.")), None);
     }
 }

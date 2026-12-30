@@ -142,7 +142,7 @@ export default {
     run: async (page) => {
       await openModels(page)
       await page.getByRole('tab', { name: /^Nexus/ }).click()
-      await page.getByText('There is no provider key for these agents yet.').waitFor()
+      await page.getByText('There is no provider key yet.').waitFor()
     },
   },
   connect: {

@@ -571,32 +571,47 @@ mod tests {
         assert_eq!(worktree_script(None, true), None);
     }
 
+    /// The script in the shell the product runs: `/bin/sh` on Unix, `cmd` on Windows.
     fn sh(script: &str) -> Spawn {
         shell(script, &std::env::temp_dir(), &std::env::temp_dir(), &Shell::sh())
+    }
+
+    /// `unix` on Unix and `windows` on Windows. cmd has no loop that sleeps less than a second, so the Windows scripts
+    /// wait and loop in PowerShell.
+    fn script(unix: &str, windows: &str) -> Spawn {
+        sh(if cfg!(windows) { windows } else { unix })
+    }
+
+    /// Output with Unix line ends: cmd and PowerShell end each line with `\r\n`.
+    fn lf(text: &str) -> String {
+        text.replace("\r\n", "\n")
     }
 
     #[tokio::test]
     async fn streams_both_outputs_and_reports_the_exit() {
         let mut flushed = Vec::new();
         let outcome = run(
-            &sh("echo one; echo two >&2; exit 4"),
+            &script("echo one; echo two >&2; exit 4", "echo one& (echo two)1>&2& exit 4"),
             SILENCE,
             std::future::pending(),
             |out| flushed.push(out),
         )
         .await;
-        let all = flushed.concat() + &outcome.rest;
+        let all = lf(&(flushed.concat() + &outcome.rest));
         assert!(all.contains("one\n") && all.contains("two\n"), "{all:?}");
         assert_eq!((outcome.status, outcome.exit_code), (SetupStatus::Failed, Some(4)));
 
-        let outcome = run(&sh("true"), SILENCE, std::future::pending(), |_| {}).await;
+        let outcome = run(&script("true", "exit 0"), SILENCE, std::future::pending(), |_| {}).await;
         assert_eq!((outcome.status, outcome.exit_code), (SetupStatus::Done, Some(0)));
     }
 
     #[tokio::test]
     async fn a_process_left_printing_does_not_hold_the_end_back() {
         // The shell exits at once; its background child prints every 50 ms for 6 s.
-        let script = sh("(for i in $(seq 1 120); do echo tick; sleep 0.05; done) & exit 0");
+        let script = script(
+            "(for i in $(seq 1 120); do echo tick; sleep 0.05; done) & exit 0",
+            "start /b powershell -NoProfile -Command \"1..120 | % { 'tick'; Start-Sleep -Milliseconds 50 }\"& exit 0",
+        );
         // The login-shell lookup in `sh` stays outside the timer.
         let started = Instant::now();
         let outcome = run(&script, SILENCE, std::future::pending(), |_| {}).await;
@@ -622,7 +637,19 @@ mod tests {
 
         /// Shell that blocks until the gate is open.
         fn wait(&self) -> String {
-            format!("while [ ! -e '{}' ]; do sleep 0.02; done", self.0.display())
+            if cfg!(windows) {
+                format!("powershell -NoProfile -Command \"{}\"", self.powershell_wait())
+            } else {
+                format!("while [ ! -e '{}' ]; do sleep 0.02; done", self.0.display())
+            }
+        }
+
+        /// The PowerShell statement that blocks until the gate is open.
+        fn powershell_wait(&self) -> String {
+            format!(
+                "while (!(Test-Path '{}')) {{ Start-Sleep -Milliseconds 20 }}",
+                self.0.display()
+            )
         }
 
         fn open(&self) {
@@ -641,8 +668,12 @@ mod tests {
         let gate = Gate::new("hands-over");
         let mut flushed = Vec::new();
         // 'late' is only printed once 'early' has reached flush, so it must have been handed over while running.
+        let wait = gate.wait();
         let outcome = run(
-            &sh(&format!("echo early; {}; echo late", gate.wait())),
+            &script(
+                &format!("echo early; {wait}; echo late"),
+                &format!("echo early& {wait}& echo late"),
+            ),
             GATE_DEADLINE,
             std::future::pending(),
             |out| {
@@ -658,28 +689,37 @@ mod tests {
             SetupStatus::Done,
             "'early' was not handed over while the script ran"
         );
-        assert_eq!(flushed.first().map(String::as_str), Some("early\n"));
-        assert_eq!(flushed.concat() + &outcome.rest, "early\nlate\n");
+        assert_eq!(flushed.first().map(|out| lf(out)).as_deref(), Some("early\n"));
+        assert_eq!(lf(&(flushed.concat() + &outcome.rest)), "early\nlate\n");
     }
 
     #[tokio::test]
     async fn keeps_handing_output_over_after_the_first_tick() {
         // 'late' prints after the first tick and well before the exit, so a later tick hands it over, not the exit.
+        // On Windows, `ping -n 3` waits about 2 s and `ping -n 4` about 3 s.
         let mut flushed = Vec::new();
         let outcome = run(
-            &sh("echo early; sleep 1.5; echo late; sleep 2.5"),
+            &script(
+                "echo early; sleep 1.5; echo late; sleep 2.5",
+                "echo early& ping -n 3 127.0.0.1 >nul& echo late& ping -n 4 127.0.0.1 >nul",
+            ),
             SILENCE,
             std::future::pending(),
             |out| flushed.push(out),
         )
         .await;
-        assert_eq!(flushed.concat(), "early\nlate\n");
+        assert_eq!(lf(&flushed.concat()), "early\nlate\n");
         assert_eq!(outcome.rest, "");
+    }
+
+    /// Prints "begun", then waits 30 s.
+    fn begun_then_30_s() -> Spawn {
+        script("echo begun; sleep 30", "echo begun& ping -n 31 127.0.0.1 >nul")
     }
 
     #[tokio::test]
     async fn stops_a_script_that_runs_too_long() {
-        let script = sh("echo begun; sleep 30");
+        let script = begun_then_30_s();
         // The login-shell lookup in `sh` stays outside the timer.
         let started = Instant::now();
         let mut flushed = Vec::new();
@@ -694,21 +734,25 @@ mod tests {
 
     #[tokio::test]
     async fn a_script_that_keeps_printing_runs_past_the_silence_limit() {
-        // 3 s of output, a line each 0.1 s, against a 1 s silence limit.
-        let script = sh("i=0; while [ $i -lt 30 ]; do echo tick; sleep 0.1; i=$((i+1)); done; echo finished");
+        // A line each 0.1 s, for 3 s on Unix against a 1 s silence limit. On Windows, PowerShell can take more than a
+        // second to start, so it prints for 6 s against a 2 s limit.
+        let (script, silence) = if cfg!(windows) {
+            let script = "echo tick& powershell -NoProfile -Command \"1..60 | % { 'tick'; Start-Sleep -Milliseconds 100 }; 'finished'\"";
+            (sh(script), Duration::from_secs(2))
+        } else {
+            let script = "i=0; while [ $i -lt 30 ]; do echo tick; sleep 0.1; i=$((i+1)); done; echo finished";
+            (sh(script), Duration::from_secs(1))
+        };
         let mut flushed = Vec::new();
-        let outcome = run_until_silent(&script, Duration::from_secs(1), std::future::pending(), |out| {
-            flushed.push(out)
-        })
-        .await;
+        let outcome = run_until_silent(&script, silence, std::future::pending(), |out| flushed.push(out)).await;
         assert_eq!(outcome.status, SetupStatus::Done, "{flushed:?}");
-        assert!(outcome.duration > Duration::from_secs(1));
-        assert!((flushed.concat() + &outcome.rest).ends_with("finished\n"));
+        assert!(outcome.duration > silence);
+        assert!(lf(&(flushed.concat() + &outcome.rest)).ends_with("finished\n"));
     }
 
     #[tokio::test]
     async fn a_silent_script_is_stopped_after_the_silence_limit() {
-        let script = sh("echo begun; sleep 30");
+        let script = begun_then_30_s();
         let started = Instant::now();
         let outcome = run_until_silent(&script, Duration::from_millis(300), std::future::pending(), |_| {}).await;
         assert_eq!(outcome.status, SetupStatus::TimedOut);
@@ -719,8 +763,13 @@ mod tests {
     async fn stop_ends_the_script_and_what_it_started() {
         let marker = std::env::temp_dir().join(format!("nexus-setup-stop-{}", std::process::id()));
         let _ = std::fs::remove_file(&marker);
-        let script = format!("echo begun; (sleep 1; touch '{}') & sleep 30", marker.display());
-        let script = sh(&script);
+        let script = script(
+            &format!("echo begun; (sleep 1; touch '{}') & sleep 30", marker.display()),
+            &format!(
+                "echo begun& start /b cmd /d /c \"ping -n 2 127.0.0.1 >nul& type nul >{}\"& ping -n 31 127.0.0.1 >nul",
+                marker.display()
+            ),
+        );
         // The login-shell lookup in `sh` stays outside the timer.
         let started = Instant::now();
         let mut flushed = Vec::new();
@@ -741,7 +790,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_missing_shell_fails_without_running() {
-        let mut spawn = sh("true");
+        let mut spawn = script("true", "exit 0");
         spawn.program = PathBuf::from("/nonexistent/shell");
         let outcome = run(&spawn, SILENCE, std::future::pending(), |_| {}).await;
         assert_eq!((outcome.status, outcome.exit_code), (SetupStatus::Failed, None));
@@ -771,7 +820,13 @@ mod tests {
     #[tokio::test]
     async fn a_long_progress_bar_neither_hangs_nor_fills_the_log() {
         let outcome = run(
-            &sh("i=0; while [ $i -lt 20000 ]; do printf '\\r[%05d]' $i; i=$((i+1)); done; echo; echo done"),
+            &script(
+                "i=0; while [ $i -lt 20000 ]; do printf '\\r[%05d]' $i; i=$((i+1)); done; echo; echo done",
+                &format!(
+                    "powershell -NoProfile -Command \"{}; [Console]::Out.WriteLine(); 'done'\"",
+                    bar(20000)
+                ),
+            ),
             SILENCE,
             std::future::pending(),
             |_| {},
@@ -779,7 +834,12 @@ mod tests {
         .await;
         assert_eq!(outcome.status, SetupStatus::Done);
         assert!(outcome.rest.contains("KiB of output left out"), "{}", outcome.rest);
-        assert!(outcome.rest.ends_with("done\n"), "{}", outcome.rest);
+        assert!(lf(&outcome.rest).ends_with("done\n"), "{}", outcome.rest);
+    }
+
+    /// The PowerShell statement that draws a bar `steps` times over itself with `\r`, with no newline.
+    fn bar(steps: u32) -> String {
+        format!("for ($i = 0; $i -lt {steps}; $i++) {{ [Console]::Out.Write(([char]13 + '[{{0:d5}}]') -f $i) }}")
     }
 
     /// The bar shows while the script still runs: a piece is flushed before the script ends, not only at its newline.
@@ -787,10 +847,17 @@ mod tests {
     async fn a_bar_with_no_newline_shows_before_the_script_ends() {
         let gate = Gate::new("bar");
         // The script ends only once a piece of the bar has reached flush.
-        let script = sh(&format!(
-            "i=0; while [ $i -lt 2000 ]; do printf '\\r[%05d]' $i; i=$((i+1)); done; {}; echo done",
-            gate.wait()
-        ));
+        let script = script(
+            &format!(
+                "i=0; while [ $i -lt 2000 ]; do printf '\\r[%05d]' $i; i=$((i+1)); done; {}; echo done",
+                gate.wait()
+            ),
+            &format!(
+                "powershell -NoProfile -Command \"{}; {}; 'done'\"",
+                bar(2000),
+                gate.powershell_wait()
+            ),
+        );
         let mut flushed = Vec::new();
         let outcome = run(&script, GATE_DEADLINE, std::future::pending(), |out| {
             if out.contains('[') {
@@ -810,7 +877,7 @@ mod tests {
             "{flushed:?}"
         );
         assert!(
-            (flushed.concat() + &outcome.rest).ends_with("done\n"),
+            lf(&(flushed.concat() + &outcome.rest)).ends_with("done\n"),
             "{flushed:?} {:?}",
             outcome.rest
         );
