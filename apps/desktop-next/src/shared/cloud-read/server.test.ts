@@ -126,7 +126,7 @@ it('turns the messages of a chat into turns', async () => {
   })
   await client.call('listSessions', {})
   const { events, head } = await client.call('listSessionEvents', { session: 'c' })
-  expect(events.map(({ event }) => event.kind)).toEqual(['turnStart', 'user', 'notice', 'tool', 'toolResult', 'text', 'turnEnd', 'turnStart', 'user', 'error', 'turnEnd', 'turnStart', 'user', 'turnEnd'])
+  expect(events.map(({ event }) => event.kind)).toEqual(['user', 'turnStart', 'notice', 'tool', 'toolResult', 'text', 'turnEnd', 'user', 'turnStart', 'error', 'turnEnd', 'user', 'turnStart', 'turnEnd'])
   expect(events.filter(({ event }) => event.kind === 'turnEnd').map(({ event }) => [event.status, event.durationMs, event.error])).toEqual([['completed', 2000, null], ['error', 1000, 'No credit.'], ['interrupted', 0, null]])
   expect(events.map(({ seq }) => seq)).toEqual(events.map((_, n) => n + 1))
   expect(head).toBe(events.length)

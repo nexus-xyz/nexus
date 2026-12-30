@@ -56,8 +56,9 @@ export function eventsOfChat(messages: readonly Obj[]): StoredEvent[] {
       end('interrupted')
       at = str(message.createdAt)
       turn = { id: `turn_${id}`, at }
-      add(event('turnStart', { turnId: turn.id }))
+      // The message goes first, as an engine logs it: one after the start is a message that waits.
       add(event('user', { text: str(message.content) }))
+      add(event('turnStart', { turnId: turn.id }))
       const files = list(message.attachments).map((file) => str(file.name) || str(file.kind) || 'a file')
       if (files.length) add(event('notice', { text: `Attached: ${files.join(', ')}` }))
       continue

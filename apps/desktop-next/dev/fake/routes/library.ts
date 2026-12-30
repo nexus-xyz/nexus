@@ -11,7 +11,7 @@ import { chatShare, endChatShare } from './chat'
 const BORN = Date.now()
 const ago = (hours: number) => new Date(START + Date.now() - BORN - hours * 3_600_000).toISOString()
 const share = (id: string, title: string, hours: number, extra: object = {}) => ({ id, kind: 'page', pageId: `pag_${id}`, pageFormat: 'html', title, author: { name: 'Ana Lima', email: 'ana@example.com' }, mine: false, external: false, status: 'active', audience: { kind: 'org' }, createdAt: ago(hours), ...extra })
-const withMe = () => [share('art_1', 'Launch plan', 3, { pageFormat: 'md', pageRole: 'edit' }), share('art_2', 'Why sign-up is slow', 40, { kind: 'chat', version: 3, pageId: undefined, pageFormat: undefined })]
+const withMe = () => [share('art_1', 'Launch plan', 3, { pageFormat: 'md', pageRole: 'edit' }), share('art_2', 'Why sign-up is slow', 40, { kind: 'chat', version: 3, pageId: undefined, pageFormat: undefined, messages: [{ id: 'm1', role: 'user', content: 'why does sign-up take 8 seconds?', createdAt: ago(41) }, { id: 'm2', role: 'assistant', status: 'complete', content: 'The welcome email is sent before the reply. Send it after.\n\n```ts\nawait reply(res)\nvoid send(email)\n```', createdAt: ago(41) }] })]
 const byMe = () => [share('art_3', 'Spend dashboard', 8, { mine: true, author: { name: 'Sam Example' }, publicUrl: 'https://nexus.example/a/tok', audience: { kind: 'public' } })]
 /** A colleague's link for people outside: Gateway reads it by its id and lists it for nobody else. */
 const unlisted = (world: World) => part(world, 'unlisted', () => [share('art_9', 'Press kit', 30, { variant: 'member', author: { name: 'Jonas Weber' }, audience: { kind: 'external', people: ['kim@partner.example'] } })])
@@ -232,6 +232,13 @@ export default {
     if (known) return known
     if (!params.id?.endsWith('.md')) throw new Refused(404, 'not_found', 'Not found.')
     return '# Why sign-up is slow\n\n**You:** why does sign-up take 8 seconds?\n\n**Nexus:** the welcome email is sent before the reply. Send it after.\n\n```ts\nawait reply(res)\nvoid send(email)\n```'
+  },
+  'GET /v1/artifacts/:id/attachments/:attachment': () => new Bytes(readFileSync(new URL('../posters/survey.webp', import.meta.url)), 'image/webp'),
+  'POST /v1/artifacts/:id/continue': ({ world, params }) => {
+    const from = part(world, 'sharedWithMe', withMe).find((one) => one.id === params.id) as { allowContinue?: boolean } | undefined
+    if (!from) throw new Refused(404, 'not_found', 'Not found.')
+    if (!from.allowContinue) throw new Refused(403, 'continue_not_allowed', 'Its author does not let readers continue it.')
+    return { id: emptyChat(world), org: { name: 'Acme', current: true }, orgCreated: false }
   },
   'DELETE /v1/artifacts/:id': ({ world, params }) => {
     endChatShare(world, params.id)

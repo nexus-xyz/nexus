@@ -7,6 +7,7 @@ import { Stored } from '../stored'
 import { AgentGroup } from './AgentGroup'
 import { FoldRow } from './FoldRow'
 import { Said, RowView } from './RowView'
+import { SentFiles } from './SentFiles'
 import { Depth, gapBefore } from './Transcript'
 
 /** The rows of a stored log as a session draws them, to read and to open, in another view. Nothing in them writes to the session. */
@@ -26,7 +27,14 @@ export function StoredRows({ rows, session, busy }: { rows: readonly Row[]; sess
 
 /** A message and the end of a turn have buttons in a session, which belong to it. */
 function One({ row, session }: { row: Row; session: string }) {
-  if (row.kind === 'user' && !row.from) return <div className="flex flex-col items-end gap-1"><Said body={row.text} session={session} id={row.key} /></div>
+  if (row.kind === 'user' && !row.from) {
+    return (
+      <div className="flex flex-col items-end gap-1 pb-3">
+        <SentFiles images={row.images} files={[]} />
+        {row.text && <Said body={row.text} session={session} id={row.key} />}
+      </div>
+    )
+  }
   if (row.kind !== 'end') return <RowView row={row} session={session} />
   const failed = row.status === 'error' || row.status === 'failed'
   return (

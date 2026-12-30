@@ -16,7 +16,7 @@ import { Waiting } from './PageFrame'
 import { PageView } from './PageView'
 import { canRemix, Remix } from './Remix'
 import { ShareDialog } from './Share'
-import { SharedSession } from './SharedSession'
+import { Continue, SharedSession } from './SharedSession'
 import { usePointing } from './usePointing'
 
 const Back = ({ back }: { back(): void }) => (
@@ -72,6 +72,7 @@ export function Viewer({ row, version: asked, editing, onVersion, onEditing, bac
             </Button>
           )}
           {canRemix(row) && <Remix share={row.id} />}
+          {!row.page && !row.revoked && <Continue id={row.id} outside={row.outside} />}
           {may && !editing && <EditButton onEdit={() => onEditing(true)} />}
           {row.own && (
             <Button size="sm" className="max-sm:hidden" onClick={() => setShare(true)}>
