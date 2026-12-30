@@ -57,6 +57,12 @@ impl crate::Host for Switched {
     fn own_key_pays(&self, _: SessionAgent) -> futures::future::BoxFuture<'static, bool> {
         Box::pin(async { true })
     }
+    fn kept_sign_ins(&self) -> Option<&dyn crate::sign_ins::KeptSignIns> {
+        Some(self)
+    }
+}
+
+impl crate::sign_ins::KeptSignIns for Switched {
     fn background_sign_ins(&self) -> Vec<(String, String)> {
         self.0.lock().expect("kept").clone()
     }

@@ -1124,7 +1124,7 @@ impl Server {
             let workbench = self.api.workbench();
             workbench.set_scope(&body.scope);
             // A sign-in kept for no run goes at once.
-            workbench.release_sign_ins();
+            nexus_workbench::sign_ins::release(workbench);
             self.begin_work();
             Ok(())
         })
@@ -1375,7 +1375,7 @@ impl Server {
         // no agent started with it runs.
         status["liveScopes"] = json!(self.api.workbench().live_scopes());
         // How many agents run in each of them (`{"<gateway>|<org>": 2}`), for the "2 running" next to an organization.
-        status["liveRuns"] = json!(self.api.workbench().live_runs_by_scope());
+        status["liveRuns"] = json!(nexus_workbench::sign_ins::live_runs_by_scope(self.api.workbench()));
         status["idleSince"] = json!(
             self.hub
                 .activity

@@ -497,7 +497,8 @@ impl Workbench {
         let record = self.record(parent)?;
         // The parent's own organization and sign-in, which may not be the ones shown: the child is filed there.
         let signed_in = |record: &crate::store::ThreadRecord| {
-            self.in_run_scope(&record.scope) && self.holds_sign_in(record.scope.scope(), identity.as_deref())
+            crate::sign_ins::in_run_scope(self, &record.scope)
+                && crate::sign_ins::holds_sign_in(self, record.scope.scope(), identity.as_deref())
         };
         if !self.holds_grant(parent, grant) || !signed_in(&record) {
             return Err(cancelled());

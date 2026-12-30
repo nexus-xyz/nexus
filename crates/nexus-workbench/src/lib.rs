@@ -239,7 +239,7 @@ pub mod shell_pty;
 pub mod shown_turns;
 pub mod side_chat;
 pub mod sign_in_wait;
-mod sign_ins;
+pub mod sign_ins;
 pub mod signed_out;
 pub mod snooze;
 pub mod source_host;
@@ -497,13 +497,10 @@ pub trait Host: Send + Sync + 'static {
     fn session_choice_identity(&self) -> Option<String> {
         None
     }
-    /// The earlier sign-ins of the person signed in now that the host keeps while runs started under them go on: each
-    /// one's scope (`<gateway>|<org>`) and identity ([`sign_ins`]). Empty, the default: only the current one counts.
-    fn background_sign_ins(&self) -> Vec<(String, String)> {
-        Vec::new()
+    /// The sign-ins it keeps for runs after a switch of organization ([`sign_ins`]). None: only the current one counts.
+    fn kept_sign_ins(&self) -> Option<&dyn sign_ins::KeptSignIns> {
+        None
     }
-    /// The runs that go on now, by scope and identity: the host lets go of each background sign-in no run holds.
-    fn runs_hold(&self, _live: &[(String, String)]) {}
     /// Whether the account signed in here is a person's, as on their own computer. A server's or a cloud machine's is not.
     fn signs_in_a_person(&self) -> bool {
         false
@@ -515,12 +512,6 @@ pub trait Host: Send + Sync + 'static {
     }
     /// Publish local ACP events while the trusted account is stable. The callback only sends events.
     fn with_local_acp_publication(&self, _f: &mut dyn FnMut(&str, acp_profile::LocalScope)) -> Result<()> {
-        Err(local_acp::LOCAL_ONLY.into())
-    }
-    /// [`Host::with_local_acp_owner`] for a run of `scope` that goes on under a sign-in that its person switched away
-    /// from, while the host keeps it for that run ([`Host::background_sign_ins`]): run once with that sign-in's owner.
-    /// The default, and with no such sign-in: refused, so only the current account counts.
-    fn with_kept_local_acp_owner(&self, _scope: &str, _f: &mut dyn FnMut(acp_profile::LocalScope)) -> Result<()> {
         Err(local_acp::LOCAL_ONLY.into())
     }
     /// A credential fingerprint for recovery, captured at launch. Never return a credential or a mutable account name.
@@ -623,13 +614,6 @@ pub trait Host: Send + Sync + 'static {
     fn bots_gateway(&self) -> Option<nexus_client::Client> {
         None
     }
-    /// [`Host::bots_gateway`] with the sign-in of `scope` (`<gateway>|<org>`), for a run of that organization: the
-    /// current sign-in when it is `scope`'s, else the one kept for it ([`Host::background_sign_ins`]), else None. Never
-    /// another organization's. `shown`: `scope` is the organization the workbench shows. The default, for a host that
-    /// keeps no background sign-in: the current client, and only for the organization shown.
-    fn bots_gateway_for(&self, _scope: &str, shown: bool) -> Option<nexus_client::Client> {
-        shown.then(|| self.bots_gateway()).flatten()
-    }
     /// Gateway with the person's sign-in, for the pushes to their phones ([`phone_push`]). By default the bot tools'
     /// client, which is that sign-in on every host that has one.
     fn phone_push_gateway(&self) -> Option<nexus_client::Client> {
@@ -650,11 +634,6 @@ pub trait Host: Send + Sync + 'static {
     /// this host starts no cloud subsessions.
     fn cloud_sessions(&self) -> Option<Arc<dyn linked::cloud::CloudSessions>> {
         None
-    }
-    /// [`Host::cloud_sessions`] with the sign-in of `scope`, for a cloud child of a run of that organization, as
-    /// [`Host::bots_gateway_for`] picks it: never another organization's.
-    fn cloud_sessions_for(&self, _scope: &str, shown: bool) -> Option<Arc<dyn linked::cloud::CloudSessions>> {
-        shown.then(|| self.cloud_sessions()).flatten()
     }
     /// Whether this computer is a cloud machine that Gateway started.
     fn on_cloud_machine(&self) -> bool {
@@ -2738,11 +2717,7 @@ impl Workbench {
         } else {
             terminal::Terminals::default()
         };
-        terminals.context_with(
-            &config.scope,
-            host.session_choice_identity(),
-            host.background_sign_ins(),
-        );
+        sign_ins::terminal_context(&terminals, &config.scope, &*host);
         let workbench = Workbench {
             inner: Arc::new(Inner {
                 #[cfg(all(test, unix))]
@@ -2933,11 +2908,7 @@ impl Workbench {
                 &current
             }
         };
-        // The commands of an organization the person switched away from go on while its runs do.
-        let host = &self.inner.host;
-        self.inner
-            .terminals
-            .context_with(scope, host.session_choice_identity(), host.background_sign_ins());
+        sign_ins::terminal_context(&self.inner.terminals, scope, &*self.inner.host);
         if let Some(scope) = updated_scope {
             self.inner
                 .config
@@ -6867,7 +6838,7 @@ impl Workbench {
             created: Mutex::default(),
             timers: Mutex::default(),
             // A run in an organization the person switched away from acts as that organization's sign-in.
-            identity: self.identity_for_scope(record.scope.scope()),
+            identity: sign_ins::identity_for_scope(self, record.scope.scope()),
             agent,
             via: record.summary.via,
             saved_provider: record.summary.provider.is_some(),

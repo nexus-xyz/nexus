@@ -156,7 +156,7 @@ fn run(
     // Every action, setup ones too, changes the app the person sees now, in the organization shown: a run of an
     // organization they switched away from never acts there.
     if let Ok(record) = workbench.record(caller)
-        && workbench.in_run_scope(&record.scope)
+        && crate::sign_ins::in_run_scope(workbench, &record.scope)
         && !workbench.in_scope(&record.scope)
     {
         return Err(OrchError::new(OrchCode::OrgMismatch, SWITCHED_AWAY));

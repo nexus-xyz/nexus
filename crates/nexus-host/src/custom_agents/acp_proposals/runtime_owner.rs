@@ -428,8 +428,8 @@ impl<A: Access> Adapter<A> {
     }
 
     /// The owner of an agent of `scope` that goes on under a sign-in its person switched away from, while that sign-in
-    /// holds ([`nexus_workbench::Host::with_kept_local_acp_owner`]). The account bound now counts too while it is not
-    /// current yet, or no longer: a switch binds the next one only after Gateway said whose it is.
+    /// holds ([`nexus_workbench::sign_ins::KeptSignIns::with_kept_local_acp_owner`]). The account bound now counts too
+    /// while it is not current yet, or no longer: a switch binds the next one only after Gateway said whose it is.
     pub fn with_kept_owner<T>(&self, scope: &str, action: impl FnOnce(LocalScope) -> T) -> Result<T, String> {
         let installation = self.checked_installation()?;
         let _authority = self.setup.account_switch.read().map_err(|_| LOCAL_ONLY)?;

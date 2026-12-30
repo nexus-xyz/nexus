@@ -288,8 +288,8 @@ impl History<'_> {
             result = Err(AccessError::Owner(error));
         }
         // A run of an organization the person switched away from goes on under that organization's sign-in, while
-        // the host keeps it for the run ([`crate::Host::with_kept_local_acp_owner`]). Only a run's own calls: a list
-        // or a start is always the current account's.
+        // the host keeps it for the run ([`crate::sign_ins::KeptSignIns::with_kept_local_acp_owner`]). Only a run's own
+        // calls: a list or a start is always the current account's.
         if let (Some((expected, _)), Some(operation)) = (expected, operation.take())
             && let Some(kept) = self.with_kept_owner(expected, operation)
         {
@@ -307,18 +307,15 @@ impl History<'_> {
     ) -> Option<std::result::Result<T, AccessError>> {
         let mut operation = Some(operation);
         let mut result = None;
-        let kept = self
-            .0
-            .inner
-            .host
-            .with_kept_local_acp_owner(expected.workbench(), &mut |owner| {
-                let scope = HistoryScope::new(expected.workbench(), owner.installation, owner.user);
-                if scope.as_ref() == Ok(expected)
-                    && let Some(operation) = operation.take()
-                {
-                    result = Some(operation(owner, expected.clone()));
-                }
-            });
+        let host = &*self.0.inner.host;
+        let kept = crate::sign_ins::with_kept_local_acp_owner(host, expected.workbench(), &mut |owner| {
+            let scope = HistoryScope::new(expected.workbench(), owner.installation, owner.user);
+            if scope.as_ref() == Ok(expected)
+                && let Some(operation) = operation.take()
+            {
+                result = Some(operation(owner, expected.clone()));
+            }
+        });
         kept.ok().and(result)
     }
 

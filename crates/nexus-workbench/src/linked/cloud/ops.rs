@@ -105,9 +105,9 @@ impl CloudView {
 
 impl Workbench {
     /// Gateway's session routes for the cloud children of `parent`, with the sign-in of the parent's own organization,
-    /// which may not be the one shown ([`Workbench::cloud_sessions_in`]).
+    /// which may not be the one shown ([`crate::sign_ins::cloud_sessions_in`]).
     fn sessions(&self, parent: &ThreadRecord) -> Result<std::sync::Arc<dyn CloudSessions>, OrchError> {
-        self.cloud_sessions_in(parent.scope.scope())
+        crate::sign_ins::cloud_sessions_in(self, parent.scope.scope())
             .ok_or_else(|| OrchError::new(OrchCode::Failed, NO_CLOUD))
     }
 

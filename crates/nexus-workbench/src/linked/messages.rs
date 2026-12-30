@@ -159,7 +159,7 @@ impl Workbench {
     pub(super) fn subscriptions(&self) -> std::sync::MutexGuard<'_, Subscriptions> {
         let principal = (self.config().scope, self.inner.host.session_choice_identity());
         // Read before the lock: it takes no other.
-        let background = self.inner.host.background_sign_ins();
+        let background = crate::sign_ins::background(&*self.inner.host);
         let mut subs = self.inner.subscriptions.lock().unwrap_or_else(|p| p.into_inner());
         subs.follow(principal, &background);
         subs
@@ -622,7 +622,7 @@ impl Workbench {
             return Ok(false);
         };
         // The organization shown, or one the person switched away from while its runs go on, with that one's sign-in.
-        if !self.in_run_scope(&owner) {
+        if !crate::sign_ins::in_run_scope(self, &owner) {
             return Ok(false);
         }
         if self.inner.host.signs_in_a_person() && *owner.maker() != Maker::Anyone {
@@ -631,14 +631,16 @@ impl Workbench {
         if let Some(mine) = self.synced_for_me(id)? {
             return Ok(mine);
         }
-        let Some(active_identity) = self.identity_for_scope(owner.scope()) else {
+        let Some(active_identity) = crate::sign_ins::identity_for_scope(self, owner.scope()) else {
             return Ok(false);
         };
         // A current run speaks for itself. A session that is not running has the account of its last
         // signed-in run (`store::reach`), or the person an earlier version synced it for when that run says no person;
         // one with neither stays unreachable.
         if let Some(live) = self.live(id) {
-            return Ok(live.identity.as_ref() == Some(&active_identity) && self.in_run_scope(&live.scope));
+            return Ok(
+                live.identity.as_ref() == Some(&active_identity) && crate::sign_ins::in_run_scope(self, &live.scope)
+            );
         }
         crate::work_owner::ran_by(self, id, owner.scope(), &active_identity)
     }
@@ -657,7 +659,7 @@ impl Workbench {
         let archived = target.as_ref().is_some_and(|record| record.summary.archived);
         let target = target.filter(|record| {
             record.scope.scope() == caller.scope.scope()
-                && self.in_run_scope(&record.scope)
+                && crate::sign_ins::in_run_scope(self, &record.scope)
                 && record.summary.orchestration
                 && !record.summary.side_chat
         });

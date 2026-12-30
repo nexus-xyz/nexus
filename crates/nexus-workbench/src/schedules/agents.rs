@@ -38,7 +38,7 @@ impl Workbench {
     pub(super) fn schedule_caller(&self, caller: &str) -> Result<crate::store::ThreadRecord, OrchError> {
         self.reader()
             .thread(caller)?
-            .filter(|record| self.in_run_scope(&record.scope))
+            .filter(|record| crate::sign_ins::in_run_scope(self, &record.scope))
             .ok_or_else(|| {
                 OrchError::new(
                     OrchCode::OrgMismatch,

@@ -646,7 +646,7 @@ impl Workbench {
         };
         // The run's own sign-in, the one of its organization: a switch to another organization of the same person
         // keeps its tools.
-        let choice_identity = self.identity_for_scope(record.scope.scope());
+        let choice_identity = crate::sign_ins::identity_for_scope(self, record.scope.scope());
         let grant = {
             let mut state = live.state();
             let Some(grant) = state.grant.as_mut() else {

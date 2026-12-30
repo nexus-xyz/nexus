@@ -30,10 +30,10 @@ fn waiting(workbench: &Workbench, id: &str) -> Result<bool> {
             return Ok(false);
         }
         // An organization the person switched away from goes on under its own sign-in while the host keeps it.
-        if !workbench.in_run_scope(&record.scope) {
+        if !crate::sign_ins::in_run_scope(workbench, &record.scope) {
             return Ok(true);
         }
-        let Some(active) = workbench.identity_for_scope(record.scope.scope()) else {
+        let Some(active) = crate::sign_ins::identity_for_scope(workbench, record.scope.scope()) else {
             return Ok(true);
         };
         if ran_by(workbench, &id, &record.scope, &active)? {

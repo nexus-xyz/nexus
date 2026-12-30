@@ -101,6 +101,15 @@ impl FakeDesktop {
     }
 }
 
+impl crate::sign_ins::KeptSignIns for FakeDesktop {
+    fn with_kept_local_acp_owner(&self, scope: &str, f: &mut dyn FnMut(LocalScope)) -> Result<()> {
+        let kept = *self.4.lock().expect("fake kept sign-in");
+        let (_, owner) = kept.filter(|(of, _)| *of == scope).ok_or("No sign-in kept")?;
+        f(owner);
+        Ok(())
+    }
+}
+
 impl Host for FakeDesktop {
     fn with_local_acp_owner(&self, f: &mut dyn FnMut(&str, LocalScope)) -> Result<()> {
         self.with_owner_after(&self.1, f)
@@ -110,11 +119,8 @@ impl Host for FakeDesktop {
         self.with_owner_after(&self.2, publish)
     }
 
-    fn with_kept_local_acp_owner(&self, scope: &str, f: &mut dyn FnMut(LocalScope)) -> Result<()> {
-        let kept = *self.4.lock().expect("fake kept sign-in");
-        let (_, owner) = kept.filter(|(of, _)| *of == scope).ok_or("No sign-in kept")?;
-        f(owner);
-        Ok(())
+    fn kept_sign_ins(&self) -> Option<&dyn crate::sign_ins::KeptSignIns> {
+        Some(self)
     }
 
     fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, Result<Launch>> {

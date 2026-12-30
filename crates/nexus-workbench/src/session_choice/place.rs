@@ -130,9 +130,9 @@ impl Workbench {
     }
 
     /// [`Workbench::offers_cloud`] for a parent of `scope`, with that organization's own sign-in, which may not be the
-    /// one shown ([`Workbench::cloud_sessions_in`]).
+    /// one shown ([`crate::sign_ins::cloud_sessions_in`]).
     pub(crate) fn offers_cloud_in(&self, scope: &str) -> bool {
-        self.cloud_sessions_in(scope).is_some()
+        crate::sign_ins::cloud_sessions_in(self, scope).is_some()
     }
 }
 

@@ -21,6 +21,7 @@ use nexus_workbench::event::{
 };
 use nexus_workbench::plans::PlanUsage;
 use nexus_workbench::process::{self, Spawn};
+use nexus_workbench::sign_ins::KeptSignIns;
 use nexus_workbench::store::Store;
 use nexus_workbench::{
     Config, Emit, Host, Launch, LaunchRequest, Limits, NewThread, OrchCode, OrchError, ProcessEnd, StartChild,
@@ -174,8 +175,8 @@ impl Host for TestHost {
     fn session_choice_identity(&self) -> Option<String> {
         self.choice_identity.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
-    fn background_sign_ins(&self) -> Vec<(String, String)> {
-        self.background.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    fn kept_sign_ins(&self) -> Option<&dyn KeptSignIns> {
+        Some(self)
     }
     fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
         self.cloud.lock().unwrap_or_else(|p| p.into_inner()).clone()
@@ -381,6 +382,12 @@ impl Host for TestHost {
         if events_changed {
             self.events_changed.notify_waiters();
         }
+    }
+}
+
+impl KeptSignIns for TestHost {
+    fn background_sign_ins(&self) -> Vec<(String, String)> {
+        self.background.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 }
 

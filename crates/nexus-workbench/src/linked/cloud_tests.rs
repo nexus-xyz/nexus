@@ -146,7 +146,7 @@ impl TestHost {
     }
 }
 
-impl Host for TestHost {
+impl crate::sign_ins::KeptSignIns for TestHost {
     fn background_sign_ins(&self) -> Vec<(String, String)> {
         self.kept()
     }
@@ -157,6 +157,12 @@ impl Host for TestHost {
         let kept = self.kept().iter().any(|(of, _)| of == scope);
         let gateway = self.gateway.clone().filter(|_| kept)?;
         Some(Arc::new(gateway) as Arc<dyn CloudSessions>)
+    }
+}
+
+impl Host for TestHost {
+    fn kept_sign_ins(&self) -> Option<&dyn crate::sign_ins::KeptSignIns> {
+        Some(self)
     }
     fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, crate::Result<Launch>> {
         Box::pin(async { Err("no local agents in this test".into()) })

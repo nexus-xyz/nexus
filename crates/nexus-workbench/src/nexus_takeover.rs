@@ -200,7 +200,7 @@ async fn change(
             || (back.is_some() && record.summary.dormant())
             // A session of an organization the person switched away from gets its agent back there too: the change
             // is this computer's, and its next run starts on that organization's kept sign-in.
-            || !workbench.in_run_scope(&record.scope);
+            || !crate::sign_ins::in_run_scope(workbench, &record.scope);
         if changed || !store.keeps_plan_back()? {
             return Err("The session changed. Try again.".into());
         }

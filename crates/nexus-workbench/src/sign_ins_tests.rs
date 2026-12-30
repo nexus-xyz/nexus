@@ -23,8 +23,8 @@ impl Host for Switching {
     fn session_choice_identity(&self) -> Option<String> {
         self.current.lock().expect("sign-in").clone()
     }
-    fn background_sign_ins(&self) -> Vec<(String, String)> {
-        self.background.lock().expect("kept").clone()
+    fn kept_sign_ins(&self) -> Option<&dyn KeptSignIns> {
+        Some(self)
     }
     fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, crate::Result<Launch>> {
         Box::pin(async { Err("no process".into()) })
@@ -35,6 +35,12 @@ impl Host for Switching {
     fn emit(&self, _: Emit) {}
     fn price(&self, _: &str, _: &Usage) -> Option<f64> {
         None
+    }
+}
+
+impl KeptSignIns for Switching {
+    fn background_sign_ins(&self) -> Vec<(String, String)> {
+        self.background.lock().expect("kept").clone()
     }
 }
 
@@ -67,10 +73,10 @@ fn switch_keeping(host: &Switching, wb: &Workbench) {
 fn a_sign_in_kept_after_a_switch_still_holds_in_its_organization() {
     let (host, wb) = bench();
     switch_keeping(&host, &wb);
-    assert!(wb.holds_sign_in("gw|a", Some("a1")));
-    assert!(wb.holds_sign_in("gw|b", Some("b1")));
-    assert!(!wb.holds_sign_in("gw|b", Some("a1")));
-    assert_eq!(wb.identity_for_scope("gw|a").as_deref(), Some("a1"));
+    assert!(holds_sign_in(&wb, "gw|a", Some("a1")));
+    assert!(holds_sign_in(&wb, "gw|b", Some("b1")));
+    assert!(!holds_sign_in(&wb, "gw|b", Some("a1")));
+    assert_eq!(identity_for_scope(&wb, "gw|a").as_deref(), Some("a1"));
 }
 
 #[test]
@@ -81,8 +87,8 @@ fn a_sign_in_dropped_by_the_host_no_longer_holds() {
     host.background.lock().expect("kept").clear();
     *host.current.lock().expect("sign-in") = Some("c1".into());
     wb.set_scope("gw|b");
-    assert!(!wb.holds_sign_in("gw|a", Some("a1")));
-    assert!(!wb.holds_scope("gw|a"));
+    assert!(!holds_sign_in(&wb, "gw|a", Some("a1")));
+    assert!(!holds_scope(&wb, "gw|a"));
 }
 
 /// An agent that says nothing.
@@ -115,10 +121,10 @@ fn a_run_of_the_organization_left_keeps_its_crew_tools_while_its_sign_in_is_kept
     let (live, _input) = crate::test_live::live_in(Box::new(Silent), "gw|a");
     wb.inner.live.lock().expect("runs").insert("run-a".into(), live);
     switch_keeping(&host, &wb);
-    assert!(wb.caller_signed_in("run-a", Some("a1")));
-    assert!(!wb.caller_signed_in("run-b", Some("a1")), "no run of its own");
+    assert!(caller_signed_in(&wb, "run-a", Some("a1")));
+    assert!(!caller_signed_in(&wb, "run-b", Some("a1")), "no run of its own");
     host.background.lock().expect("kept").clear();
-    assert!(!wb.caller_signed_in("run-a", Some("a1")));
+    assert!(!caller_signed_in(&wb, "run-a", Some("a1")));
 }
 
 /// The "1 running" beside the organization left: its agent at work counts, and the one that waits for a message does not.
@@ -130,7 +136,7 @@ fn the_organization_left_counts_its_agents_at_work() {
     run(&wb, "asks", "gw|a", ThreadStatus::Approval);
     run(&wb, "waits", "gw|a", ThreadStatus::Idle);
     switch_keeping(&host, &wb);
-    assert_eq!(wb.live_runs_by_scope(), BTreeMap::from([("gw|a".to_owned(), 2)]));
+    assert_eq!(live_runs_by_scope(&wb), BTreeMap::from([("gw|a".to_owned(), 2)]));
 }
 
 /// Another person signs in: the agents of the one before count nowhere, also while they stop.
@@ -142,7 +148,7 @@ fn another_persons_sign_in_counts_no_agent_of_the_one_before() {
     host.background.lock().expect("kept").clear();
     *host.current.lock().expect("sign-in") = Some("c1".into());
     wb.set_scope("gw|b");
-    assert_eq!(wb.live_runs_by_scope(), BTreeMap::new());
+    assert_eq!(live_runs_by_scope(&wb), BTreeMap::new());
 }
 
 #[test]
@@ -152,8 +158,8 @@ fn a_session_of_the_organization_left_is_its_runs_while_the_sign_in_is_kept() {
     let beas = SessionOwner::new("gw|a", Maker::Person("Bea".into()));
     switch_keeping(&host, &wb);
     assert!(!wb.in_scope(&adas), "the person sees the organization shown only");
-    assert!(wb.in_run_scope(&adas));
-    assert!(!wb.in_run_scope(&beas));
+    assert!(in_run_scope(&wb, &adas));
+    assert!(!in_run_scope(&wb, &beas));
     host.background.lock().expect("kept").clear();
-    assert!(!wb.in_run_scope(&adas));
+    assert!(!in_run_scope(&wb, &adas));
 }

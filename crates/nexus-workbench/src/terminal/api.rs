@@ -37,7 +37,7 @@ impl Workbench {
             Ok(Some(record)) => record.scope.scope().to_owned(),
             _ => self.config().scope,
         };
-        let identity = self.identity_for_scope(&scope);
+        let identity = crate::sign_ins::identity_for_scope(self, &scope);
         self.terminal_context();
         let attempted_command = args["command"].as_str().map(String::from);
         let result = self.terminal_call(thread, op, args, human, valid).await;
@@ -49,7 +49,7 @@ impl Workbench {
         {
             self.inner.terminals.note_routing_failure(thread, &command, error);
         }
-        if !self.holds_sign_in(&scope, identity.as_deref()) {
+        if !crate::sign_ins::holds_sign_in(self, &scope, identity.as_deref()) {
             return Err("terminal_not_found".into());
         }
         result
@@ -57,12 +57,7 @@ impl Workbench {
 
     /// Tells the terminals which sign-ins hold now: the current one, and the background ones ([`crate::sign_ins`]).
     pub(crate) fn terminal_context(&self) {
-        let scope = self.config().scope;
-        let host = &self.inner.host;
-        let background = host.background_sign_ins();
-        self.inner
-            .terminals
-            .context_with(&scope, host.session_choice_identity(), background);
+        crate::sign_ins::terminal_context(&self.inner.terminals, &self.config().scope, &*self.inner.host);
     }
 
     /// Whether a command started here carries the commit trailer hook ([`crate::Host::marks_commits`]). Agents run
@@ -91,7 +86,7 @@ impl Workbench {
         // ([`crate::sign_ins`]). The person acts only in the one shown.
         let allowed = match human {
             true => self.in_scope(&record.scope),
-            false => self.in_run_scope(&record.scope),
+            false => crate::sign_ins::in_run_scope(self, &record.scope),
         };
         if !allowed {
             return Err("terminal_not_found".into());
@@ -278,7 +273,7 @@ impl Workbench {
                 )?;
             }
             let view = if !human && op == "run" {
-                output_wait::run_view(&entry, &args, || self.holds_scope(&scope)).await?
+                output_wait::run_view(&entry, &args, || crate::sign_ins::holds_scope(self, &scope)).await?
             } else {
                 json!(entry.view(human))
             };
@@ -295,7 +290,7 @@ impl Workbench {
         }
         if op == "read" {
             let ask = output_wait::ReadAsk::of(&args);
-            return output_wait::read(&entry, human, ask, || self.holds_scope(&scope)).await;
+            return output_wait::read(&entry, human, ask, || crate::sign_ins::holds_scope(self, &scope)).await;
         }
         if entry.info().route != "workbench" && !matches!(op, "delete" | "restore" | "rename") {
             return Err(

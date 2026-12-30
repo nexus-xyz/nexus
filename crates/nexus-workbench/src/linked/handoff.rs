@@ -134,7 +134,11 @@ impl Workbench {
     ) -> Result<HandoffAdmission, OrchError> {
         // A caller in an organization the person switched away from hands off there: the new session is filed in the
         // caller's organization (`admit_handoff` copies its scope) and starts on that organization's kept sign-in.
-        let Some(caller) = self.reader().thread(caller_id)?.filter(|c| self.in_run_scope(&c.scope)) else {
+        let Some(caller) = self
+            .reader()
+            .thread(caller_id)?
+            .filter(|c| crate::sign_ins::in_run_scope(self, &c.scope))
+        else {
             return refuse(
                 OrchCode::OrgMismatch,
                 "That session is not in the organization Nexus is signed in to.",
@@ -348,7 +352,7 @@ impl Workbench {
             None => caller.summary.id.clone(),
             Some(target) => {
                 let child = self.direct_child(caller_id, target)?;
-                if !self.in_run_scope(&child.scope) {
+                if !crate::sign_ins::in_run_scope(self, &child.scope) {
                     return refuse(
                         OrchCode::OrgMismatch,
                         "That session is not in the organization Nexus is signed in to.",

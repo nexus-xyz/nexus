@@ -566,7 +566,7 @@ impl Working {
         self.own().sign_in_keeping(&self.gateway, token, &scope, true);
         let workbench = self.host.server.api.workbench();
         workbench.set_scope(&scope);
-        workbench.release_sign_ins();
+        nexus_workbench::sign_ins::release(workbench);
         until("the agents of the organization", || async {
             self.agents.names().map(drop)
         })

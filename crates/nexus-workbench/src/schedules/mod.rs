@@ -825,7 +825,7 @@ impl Workbench {
     /// organization of the agent's own session, which may be one the person switched away from while its runs go on.
     fn schedule_home(&self, created_by: Option<&str>) -> String {
         let caller = created_by.and_then(|caller| self.reader().thread(caller).ok().flatten());
-        match caller.filter(|caller| self.in_run_scope(&caller.scope)) {
+        match caller.filter(|caller| crate::sign_ins::in_run_scope(self, &caller.scope)) {
             Some(caller) => caller.scope.scope().to_owned(),
             None => self.config().scope,
         }
@@ -839,7 +839,7 @@ impl Workbench {
         } else if self.in_org(&scope) || !self.inner.host.signs_in_a_person() {
             self.viewer().maker()
         } else {
-            let identity = self.identity_for_scope(&scope);
+            let identity = crate::sign_ins::identity_for_scope(self, &scope);
             self.reader().viewer(identity.as_deref()).maker()
         };
         SessionOwner::new(scope, maker)
@@ -848,14 +848,17 @@ impl Workbench {
     /// How many schedules the person has in `scope`, the organization shown or one whose runs go on.
     fn kept_schedules(&self, store: &crate::store::Store, scope: &str) -> Result<usize> {
         let schedules = store.listed_schedules(scope)?;
-        Ok(schedules.iter().filter(|(owner, _)| self.in_run_scope(owner)).count())
+        Ok(schedules
+            .iter()
+            .filter(|(owner, _)| crate::sign_ins::in_run_scope(self, owner))
+            .count())
     }
 
     /// The person's schedules in `scope`, oldest first: the organization shown, or one the person switched away from
     /// whose runs go on, for an agent there ([`Self::in_run_scope`]).
     pub(crate) fn schedules_in(&self, scope: &str) -> Result<Vec<ScheduleView>> {
         let mut schedules = self.store().listed_schedules(scope)?;
-        schedules.retain(|(owner, _)| self.in_run_scope(owner));
+        schedules.retain(|(owner, _)| crate::sign_ins::in_run_scope(self, owner));
         Ok(schedules
             .into_iter()
             .map(|(_, schedule)| self.schedule_view(schedule))
@@ -866,7 +869,7 @@ impl Workbench {
     pub(crate) fn schedule_in(&self, scope: &str, id: &str) -> Result<Schedule> {
         let found = self.store().listed_schedule(id)?;
         found
-            .filter(|(owner, _)| owner.scope() == scope && self.in_run_scope(owner))
+            .filter(|(owner, _)| owner.scope() == scope && crate::sign_ins::in_run_scope(self, owner))
             .map(|(_, schedule)| schedule)
             .ok_or_else(|| GONE.to_string())
     }

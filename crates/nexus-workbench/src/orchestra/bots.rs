@@ -204,7 +204,14 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, argume
     };
     let host = &workbench.inner.host;
     // With the caller's own organization's sign-in, which may not be the one shown: its bots are that organization's.
-    let gateway = super::bot_turn::client(workbench, Some(caller), name, arguments, workbench.gateway_of(caller)).await;
+    let gateway = super::bot_turn::client(
+        workbench,
+        Some(caller),
+        name,
+        arguments,
+        crate::sign_ins::gateway_of(workbench, caller),
+    )
+    .await;
     match gateway {
         Ok(gateway) => call_with(gateway, host.cloud_session(caller), name, arguments, policy).await,
         Err(error) => Some(result(Err(error))),

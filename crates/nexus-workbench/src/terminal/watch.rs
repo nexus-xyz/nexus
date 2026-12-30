@@ -565,7 +565,7 @@ impl Workbench {
     }
 
     fn send_exit_notice(&self, exit: &WatchExit) {
-        if !self.holds_scope(&exit.scope) || !self.has_thread(&exit.thread) {
+        if !crate::sign_ins::holds_scope(self, &exit.scope) || !self.has_thread(&exit.thread) {
             return;
         }
         let thread_id = &exit.thread;
@@ -656,7 +656,7 @@ impl Workbench {
         let wakes = !self.shutting_down()
             && !record.summary.dormant()
             && crate::linked::Halt::of(&record).is_none()
-            && self.in_run_scope(&record.scope)
+            && crate::sign_ins::in_run_scope(self, &record.scope)
             && !self.watch_waits_out_pause(&exit.thread);
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return false;

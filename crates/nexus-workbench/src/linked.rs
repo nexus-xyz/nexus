@@ -846,7 +846,11 @@ impl Workbench {
         let limits = self.config().orchestration;
         // An organization the person switched away from still counts while its runs go on: the child is filed in its
         // parent's organization and runs on that organization's sign-in.
-        let Some(parent) = self.reader().thread(parent_id)?.filter(|p| self.in_run_scope(&p.scope)) else {
+        let Some(parent) = self
+            .reader()
+            .thread(parent_id)?
+            .filter(|p| crate::sign_ins::in_run_scope(self, &p.scope))
+        else {
             return refuse(
                 OrchCode::OrgMismatch,
                 "That session is not in the organization Nexus is signed in to.",
@@ -1416,7 +1420,7 @@ impl Workbench {
             || self.ancestors(&record)?.iter().any(|above| above.halt.is_some());
         // A child of an organization the person switched away from starts while its sign-in is kept; another
         // person's sign-in, or none, ends it.
-        if stopped || !self.in_run_scope(&record.scope) || self.tree_paused(&self.root_of(&record)?) {
+        if stopped || !crate::sign_ins::in_run_scope(self, &record.scope) || self.tree_paused(&self.root_of(&record)?) {
             self.end_ended_child(id);
             return Ok(());
         }
