@@ -27,11 +27,20 @@ export interface RuleDraft {
   text: string
 }
 
+/** `who`: owner, owner_or_admin, operator (who runs Nexus) or author (of the pull request), as Gateway says it. */
+export interface ReviewWarning {
+  text: string
+  who: string
+  fix: string
+}
+
 declare module './api' {
   interface RestApi {
     'repoReview.status': { params: { repo: string }; result: {
       config: ReviewChoices; configure: boolean; connected: boolean; headline: string
       grants: { action: string; granted: boolean | null }[]
+      /** What is saved and cannot run yet, with who can change that. */
+      warnings: ReviewWarning[]
     } | null }
     'repoReview.save': { params: { repo: string; config: Partial<ReviewChoices>; keep?: string[]; drop?: string[] }; result: void }
     'repoReview.draftRules': { params: { repo: string }; result: { drafts: RuleDraft[]; why: string } }
