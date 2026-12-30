@@ -10,6 +10,7 @@ import { call } from '@/services/platform'
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator, IconButton, Menu, MenuContent, MenuItem, type MenuItemProps, MenuSeparator, MenuTrigger } from '@/ui'
 import type { LibraryRow } from '@shared/rest/library'
 import { AddToSession } from './AddToSession'
+import { useQueries } from './data/api'
 import type { Exported } from './Export'
 import { fileName, type Units } from './exports'
 import { pageOf } from './items'
@@ -35,13 +36,15 @@ function useActions(row: LibraryRow, open?: Open) {
   const web = useWeb()
   const client = useQueryClient()
   const { role } = useAccess()
+  // Only the artifact on the screen: a list would ask for each of its rows.
+  const page = open && row.page ? row.pageId || row.id : undefined
+  const queries = useQueries(page)
   const [shows, setShows] = useState<'share' | 'export' | 'add' | 'versions'>()
   const close = () => setShows(undefined)
   // The sharer, or an owner or admin of the organization the share is in.
   const manages = !row.own && !row.revoked && (row.mine || (role !== 'member' && !row.outside))
   const failed = (what: string) => (error: Error) => notify(`${what} ${error.message}`, { tone: 'error' })
 
-  const browser = () => web.open(row.own ? `/pages/${encodeURIComponent(row.id)}` : `/artifacts/${encodeURIComponent(row.id)}`)
   const copy = async () => {
     // A page of your own has no link in the list: its newest share holds it.
     const link = row.link || (await call('pages.sharing', { id: row.id })).shares[0]?.link
@@ -69,10 +72,10 @@ function useActions(row: LibraryRow, open?: Open) {
 
   const items = (Item: ComponentType<MenuItemProps>, Line: ComponentType): ReactNode => (
     <>
-      <Item onSelect={browser}>Open in browser</Item>
       {!row.revoked && <Item onSelect={() => setShows('add')}>Add to a session…</Item>}
       {(row.own || row.link) && !row.revoked && <Item onSelect={() => void copy().catch(failed("Couldn't load this item."))}>Copy link</Item>}
       {open && row.page && <Item onSelect={() => void client.invalidateQueries({ queryKey: FRAMES })}>Reload</Item>}
+      {!!queries.data?.queries.length && <Item onSelect={() => openOverlay('page-data', { id: page!, title: row.title })}>Data…</Item>}
       {(row.own || (!row.page && !row.revoked)) && <Line />}
       {row.own && <Item onSelect={() => setShows('share')}>Share…</Item>}
       {row.own && <Item onSelect={() => setShows('export')}>Export…</Item>}

@@ -1,5 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
+import { queriesKey } from './data/api'
 import { listen } from './edit/server'
 
 /**
@@ -45,6 +46,9 @@ export function usePageNews(page: string | undefined, latest: number, isCanvas: 
               next = { page, version: newest }
               void client.invalidateQueries({ queryKey: ['library'], exact: true })
               void client.invalidateQueries({ queryKey: ['library', 'page', page] })
+            } else if (event.type === 'query') {
+              void client.invalidateQueries({ queryKey: queriesKey(page) })
+              continue
             } else if (event.type === 'preview') next = { page, version: event.version, sha: event.sha }
             else continue
             timer ??= setTimeout(show, Math.max(0, at + least - Date.now()))

@@ -1,7 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { AlertTriangle, MessageSquarePlus } from 'lucide-react'
 import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useWeb } from '@/features/settings'
 import { cn } from '@/lib/cn'
 import { loadAgain } from '@/lib/whenLoaded'
 import { notify } from '@/models/notices'
@@ -85,7 +84,6 @@ const addressOf = ({ kind, id, version, live }: Want) => call('library.frame', {
  */
 export function PageFrame({ at, page, typed, spots, asks, hand }: { at: PageAt; page?: string; typed?: string; spots?: Spots; asks?: Asks; hand?: Hand }) {
   const { kind, id } = at
-  const web = useWeb()
   const [full, setFull] = useState(false)
   // A page that loads again is a new frame, which would leave the whole screen.
   useEffect(() => {
@@ -147,7 +145,7 @@ export function PageFrame({ at, page, typed, spots, asks, hand }: { at: PageAt; 
   const behind = last && last.id === id && last.attempt !== attempt && stage !== 'here' ? last : undefined
   // One that loads for what is typed gets there first: with a new one for each letter, none ever would.
   if ((want.name !== next.name || want.id !== next.id) && !(next.soft && want.id === next.id && (frame.isPlaceholderData || (behind && stage === 'waiting')))) setWant(next)
-  const lost = behind && want.soft ? undefined : (bad ?? (stage === 'slow' ? 'It takes longer than usual. It shows here as soon as it loads.' : stage === 'refused' ? 'Your network may be blocking it. It may still open in your browser.' : undefined))
+  const lost = behind && want.soft ? undefined : (bad ?? (stage === 'slow' ? 'It takes longer than usual. It shows here as soon as it loads.' : stage === 'refused' ? 'Your network, a VPN or a browser extension may be blocking it.' : undefined))
   const all = [behind && !lost ? behind : undefined, url && !bad && frame.data ? { attempt, url, about } : undefined]
   return (
     <div className="relative h-full overflow-clip">
@@ -165,12 +163,9 @@ export function PageFrame({ at, page, typed, spots, asks, hand }: { at: PageAt; 
             title="Couldn't show this artifact"
             description={lost}
             action={
-              <span className="flex flex-wrap justify-center gap-2">
-                <Button loading={frame.isFetching} onClick={again}>
-                  Try again
-                </Button>
-                <Button onClick={() => web.open(`/${kind === 'page' ? 'pages' : 'artifacts'}/${encodeURIComponent(id)}`)}>Open in browser</Button>
-              </span>
+              <Button loading={frame.isFetching} onClick={again}>
+                Try again
+              </Button>
             }
           />
         </div>

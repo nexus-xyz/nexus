@@ -56,7 +56,7 @@ export default {
       await page.getByRole('button', { name: 'List', exact: true, pressed: true }).waitFor()
       await page.getByRole('button', { name: 'Gallery', exact: true }).click()
       await page.getByRole('button', { name: 'Actions for Spend dashboard' }).click()
-      await page.getByRole('menuitem', { name: 'Open in browser' }).waitFor()
+      await page.getByRole('menuitem', { name: 'Copy link' }).waitFor()
       await page.keyboard.press('Escape')
       await page.getByRole('menu').waitFor({ state: 'detached' })
       await page.getByRole('img', { name: 'Anyone with the link' }).first().hover()

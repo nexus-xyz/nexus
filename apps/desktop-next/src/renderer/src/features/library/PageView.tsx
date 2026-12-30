@@ -3,6 +3,7 @@ import type { Anchor } from '@shared/rest/pages'
 import type { useThreads } from './api'
 import { BoardAsked, type BoardQuestion } from './BoardAsked'
 import { Comments } from './Comments'
+import { DataQuestion } from './data/DataQuestion'
 import { CanvasStrip } from './Editing'
 import { actedJustNow, type Hand, type OpenCanvas } from './openCanvas'
 import { noteCanvas, noteOpened, useOpened } from './opened'
@@ -60,7 +61,7 @@ export function PageView({ at, page, comments, session, open, onOpen, pointing, 
       {asked && page && <BoardAsked page={page} asked={asked} done={() => setAsked(undefined)} />}
       {editing && <CanvasStrip page={page} format={edit.format} canvas={canvas} listen={(to) => void (earsRef.current = to)} beside={beside} onLoad={(version) => setLoad((was) => ({ n: (was?.n ?? 0) + 1, version }))} onText={() => noteCanvas(page, undefined)} onDone={close} />}
       <div className="flex min-h-0 flex-1 flex-col @2xl:flex-row">
-        <div className="min-h-0 min-w-0 flex-1">
+        <div className="relative min-h-0 min-w-0 flex-1">
           <PageFrame
             at={at}
             page={page}
@@ -81,6 +82,7 @@ export function PageView({ at, page, comments, session, open, onOpen, pointing, 
                 : undefined
             }
           />
+          {page && !editing && <DataQuestion page={page} title={at.title} />}
         </div>
         {editing && <div ref={setBeside} className="min-h-0 min-w-0 flex-1 border-t border-border empty:hidden @2xl:border-t-0 @2xl:border-l" />}
         {open && may && (
