@@ -6510,8 +6510,11 @@ impl Workbench {
         if text.trim().is_empty() {
             return Ok(());
         }
-        // A bot's conversation turns only on Gateway's inputs: the notice waits for the next one (`gateway_owned`).
-        if self.gateway_owned(thread_id) {
+        // A bot's conversation turns only on Gateway's inputs: the notice waits for the next one (`gateway_owned`). A
+        // watched command's notice waits too when it would start a turn in a paused tree.
+        if self.gateway_owned(thread_id)
+            || kind == steered_notices::NoticeKind::Watch && self.watch_waits_out_pause(thread_id)
+        {
             let words = nexus_note::words(text);
             let row = row.map_or_else(|| WbEvent::notice(words.to_string()), |row| row.notice(words));
             self.append(thread_id, row)?;
