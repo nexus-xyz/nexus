@@ -1,4 +1,4 @@
-import { notShown, sourceName } from './notShown'
+import { clean, notShown, sourceName } from './notShown'
 
 // Keep parsing on the reader's thread small. Padding an entire column to match one huge cell
 // would multiply the size of the input by the number of rows.
@@ -6,6 +6,23 @@ const LIMIT = 128 * 1024
 const ROWS = 2_000
 const skip = new Set(['script', 'style', 'template', 'noscript', 'head', 'title', 'iframe', 'object', 'video', 'audio'])
 const blocks = new Set(['p', 'br', 'li', 'div', 'table', 'tr', 'pre', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'])
+
+// A link stays text, so its address follows the words. Undefined: nothing to add.
+function address(link: Element) {
+  const href = link.getAttribute('href') ?? ''
+  const said = link.textContent!.replace(/\s+/g, ' ').trim()
+  if (!said || !URL.canParse(href)) return
+  const url = new URL(href)
+  if (!['http:', 'https:', 'mailto:'].includes(url.protocol)) return
+  url.username = ''
+  url.password = ''
+  const bare = url.href.replace(/^(https?:\/\/|mailto:)/, '').replace(/\/$/, '')
+  if (said.replace(/\/$/, '') === bare || (URL.canParse(said) && new URL(said).href === url.href)) return
+  return '(' + clean(url.href, 120) + ')'
+}
+
+// An override left open in the words would also reorder the address after them.
+const unordered = (text: string) => text.replace(/[\u202a-\u202e\u2066-\u2069]/g, '')
 
 // Only text leaves the detached document. Keep the notice separate from searchable text.
 export function words(html: string): string | undefined {
@@ -17,6 +34,8 @@ export function readHtml(html: string) {
   const lines: string[] = []
   const table: string[][] = []
   let row: string[] | undefined
+  // Addresses in a cell would widen its whole column, so a row's addresses follow its last one.
+  const links = new Map<string[], string[]>()
   let count = 0
   let notice: string | undefined
   let text = ''
@@ -32,7 +51,9 @@ export function readHtml(html: string) {
       widths[i] = Math.max(widths[i] ?? 0, Math.min(cell.length, 80))
     })
     for (const cells of table) {
-      lines.push(cells.map((cell, i) => i ? cell.padStart(widths[i]!) : cell.padEnd(widths[i]!)).join('  ').trimEnd())
+      const line = cells.map((cell, i) => i ? cell.padStart(widths[i]!) : cell.padEnd(widths[i]!)).join('  ')
+      const after = links.get(cells)
+      lines.push(after ? unordered(line) + '  ' + after.join(' ') : line.trimEnd())
     }
     table.length = 0
   }
@@ -72,6 +93,9 @@ export function readHtml(html: string) {
       flush()
       if (tag === 'table' && leaving) align()
     }
+    const to = leaving && tag === 'a' ? address(element!) : undefined
+    if (to && row) links.set(row, [...links.get(row) ?? [], to])
+    else if (to) text = unordered(text) + ' ' + to
     if (descend && node.firstChild) {
       node = node.firstChild
       leaving = false

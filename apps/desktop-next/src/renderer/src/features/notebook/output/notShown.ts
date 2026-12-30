@@ -21,10 +21,15 @@ function decoded(name: string) {
   }
 }
 
+/** Hostile words for one line: no control or direction characters, and the middle of a long one cut out. */
+export function clean(text: string, max = 80) {
+  text = text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '').trim()
+  const chars = Array.from(text)
+  return chars.length > max ? chars.slice(0, max - 21).join('') + '…' + chars.slice(-20).join('') : text
+}
+
 /** `name` is a file or attachment name that is already decoded. It is never read as a URL. */
 export function notShown(kind: Kind, name = '') {
-  name = name.split(/[/\\]/).at(-1)!.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '').trim()
-  const chars = Array.from(name)
-  if (chars.length > 80) name = chars.slice(0, 59).join('') + '…' + chars.slice(-20).join('')
+  name = clean(name.split(/[/\\]/).at(-1)!)
   return name ? `Couldn't show the ${kind} “${name}”.` : `Couldn't show this ${kind}.`
 }
