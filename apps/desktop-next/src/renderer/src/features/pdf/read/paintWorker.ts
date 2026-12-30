@@ -1,24 +1,16 @@
-import type { PageTheme } from './theme'
-import { shade } from './themeGl'
+import { type PageTheme, recolour } from './theme'
 
 export interface Request {
   id: number
   theme: PageTheme
-  bitmap: ImageBitmap
+  image: ImageData
 }
 export interface Reply {
   id: number
-  bitmap?: ImageBitmap
+  image: ImageData
 }
 
-self.onmessage = ({ data: { id, theme, bitmap } }: MessageEvent<Request>) => {
-  try {
-    const drawn = shade(bitmap, theme, (canvas) => {
-      const result = canvas.transferToImageBitmap()
-      self.postMessage({ id, bitmap: result } satisfies Reply, { transfer: [result] })
-    })
-    if (!drawn) self.postMessage({ id } satisfies Reply)
-  } finally {
-    bitmap.close()
-  }
+self.onmessage = ({ data: { id, theme, image } }: MessageEvent<Request>) => {
+  recolour(theme, image.data)
+  self.postMessage({ id, image } satisfies Reply, { transfer: [image.data.buffer] })
 }

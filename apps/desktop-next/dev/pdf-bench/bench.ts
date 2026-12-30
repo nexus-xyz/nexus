@@ -10,7 +10,7 @@ import { indexPage, type PageIndex } from '../../src/renderer/src/features/pdf/r
 import { hashing, idOf, keyOf } from '../../src/renderer/src/features/pdf/read/key'
 import { decode } from '../../src/renderer/src/models/workbench/bytes'
 import { afterFirstPaint, marksByWindow } from '../../src/renderer/src/features/pdf/read/marks'
-import { paint } from '../../src/renderer/src/features/pdf/read/themeGl'
+import { paint } from '../../src/renderer/src/features/pdf/read/paint'
 
 ;(globalThis as { pdfjsLib?: unknown }).pdfjsLib = pdfjs
 const P = new URL('pdfjs/', location.href).href

@@ -2,6 +2,7 @@ import type { PDFDocumentProxy } from 'pdfjs-dist'
 import type { OcrLine } from '@shared/pdfOcr'
 import { call } from '@/services/platform'
 import { cachedScan, saveScan } from '../cache'
+import { lettered } from './letters'
 import { SCAN_SCALE, SCAN_SIDE } from './ocrText'
 
 /** A second drawing keeps the recognition independent of zoom, theme and screen resolution. */
@@ -13,7 +14,7 @@ export async function recognize(pdf: PDFDocumentProxy, key: string, page: number
   const { width, height } = source.getViewport({ scale: 1 })
   const viewport = source.getViewport({ scale: Math.min(SCAN_SCALE, SCAN_SIDE / Math.max(width, height)) })
   if (!wanted()) return
-  const canvas = document.createElement('canvas')
+  const canvas = lettered(document.createElement('canvas'))
   const pixels = { width: Math.ceil(viewport.width), height: Math.ceil(viewport.height) }
   let blob: Blob | null
   try {

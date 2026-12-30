@@ -59,17 +59,56 @@ export function themed(theme: PageTheme, rgb: Rgb): Rgb {
   return fromOklab(out).map(clamp) as unknown as Rgb
 }
 
-/** `rgba`, eight bits a channel, on the theme's paper. The slow way: 64 levels a channel, and greys as they are. */
+const LINEAR = Float64Array.from({ length: 256 }, (_, value) => linear(value / 255))
+const KNOWN = 1 << 15
+// What a place holds is the colour it was for, and one more: 0 is free.
+const keys = new Uint32Array(KNOWN)
+const values = new Uint8ClampedArray(KNOWN * 3)
+let knownFor: PageTheme = 'light'
+
+/**
+ * `rgba`, eight bits a channel, on the theme's paper: `themed` for every pixel of a page, without its arrays. A page is
+ * mostly runs of one colour, and a picture comes back to colours that it had: those are looked up.
+ */
 export function recolour(theme: PageTheme, rgba: Uint8ClampedArray): void {
-  const known = new Map<number, Rgb>()
+  if (theme === 'light') return
+  const [paper, ink] = [oklab(rgbOf(PAPER[theme])), oklab(rgbOf(INK[theme]))]
+  const dark = theme === 'dark'
+  const chroma = dark ? 0.85 : 1
+  if (knownFor !== theme) keys.fill(0)
+  knownFor = theme
   for (let at = 0; at < rgba.length; at += 4) {
-    const [r, g, b] = [rgba[at]!, rgba[at + 1]!, rgba[at + 2]!]
-    const grey = r === g && g === b
-    const key = grey ? r : 256 + (((r >> 2) << 12) | ((g >> 2) << 6) | (b >> 2))
-    let out = known.get(key)
-    if (!out) known.set(key, (out = themed(theme, grey ? [r / 255, r / 255, r / 255] : [(r >> 2) / 63, (g >> 2) / 63, (b >> 2) / 63]).map((channel) => channel * 255) as unknown as Rgb))
-    rgba[at] = out[0]
-    rgba[at + 1] = out[1]
-    rgba[at + 2] = out[2]
+    const key = ((rgba[at]! << 16) | (rgba[at + 1]! << 8) | rgba[at + 2]!) + 1
+    const place = Math.imul(key, 0x9e3779b1) >>> 17
+    if (keys[place] !== key) {
+      const [r, g, b] = [LINEAR[rgba[at]!]!, LINEAR[rgba[at + 1]!]!, LINEAR[rgba[at + 2]!]!]
+      const x = Math.cbrt(0.41222146 * r + 0.53633255 * g + 0.051445995 * b)
+      const y = Math.cbrt(0.2119035 * r + 0.6806995 * g + 0.10739696 * b)
+      const z = Math.cbrt(0.08830246 * r + 0.28171885 * g + 0.6299787 * b)
+      const light = 0.21045426 * x + 0.7936178 * y - 0.004072047 * z
+      const green = 1.9779985 * x - 2.4285922 * y + 0.4505937 * z
+      const blue = 0.025904037 * x + 0.78277177 * y - 0.80867577 * z
+      const inked = clamp(1 - light)
+      let l = paper[0] + (ink[0] - paper[0]) * inked
+      let p = paper[1] + (ink[1] - paper[1]) * inked + green * chroma
+      let q = paper[2] + (ink[2] - paper[2]) * inked + blue * chroma
+      if (dark) {
+        const t = clamp((Math.sqrt(green * green + blue * blue) - COLOUR_FROM) / (COLOUR_FULL - COLOUR_FROM))
+        const weight = t * t * (3 - 2 * t)
+        l += (LIFT_FLOOR + LIFT_RANGE * clamp(light) - l) * weight
+        p += (green * chroma - p) * weight
+        q += (blue * chroma - q) * weight
+      }
+      const u = (l + 0.39633778 * p + 0.21580376 * q) ** 3
+      const v = (l - 0.105561346 * p - 0.06385417 * q) ** 3
+      const w = (l - 0.08948418 * p - 1.2914855 * q) ** 3
+      keys[place] = key
+      values[place * 3] = 255 * gamma(4.0767417 * u - 3.3077116 * v + 0.23096994 * w)
+      values[place * 3 + 1] = 255 * gamma(-1.268438 * u + 2.6097574 * v - 0.34131938 * w)
+      values[place * 3 + 2] = 255 * gamma(-0.0041960863 * u - 0.7034186 * v + 1.7076147 * w)
+    }
+    rgba[at] = values[place * 3]!
+    rgba[at + 1] = values[place * 3 + 1]!
+    rgba[at + 2] = values[place * 3 + 2]!
   }
 }

@@ -12,11 +12,8 @@ const bitmap = { close: vi.fn() }
 const path = 'paper.pdf'
 beforeEach(() => {
   vi.useFakeTimers()
-  vi.stubGlobal('window', { devicePixelRatio: 2 })
-  vi.stubGlobal('OffscreenCanvas', class {
-    getContext() { return {} }
-    transferToImageBitmap = fake.transfer
-  })
+  vi.stubGlobal('window', { devicePixelRatio: 2, document: { createElement: () => ({ getContext: () => ({}) }) } })
+  vi.stubGlobal('createImageBitmap', fake.transfer)
   fake.transfer.mockReturnValue(bitmap)
   fake.prefetch.mockResolvedValue({ bytes: new Uint8Array(4), sha256: 'abc', size: 4 })
   fake.call.mockResolvedValue(null)

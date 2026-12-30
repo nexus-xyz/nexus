@@ -1,15 +1,16 @@
 import { build } from 'esbuild'
 import { readFileSync } from 'node:fs'
-import { plainStreams } from '../../vite.pdfWorker'
+import { pdfWorkerCode } from '../../vite.pdfWorker'
 
-export const timedTheme = `import * as theme from '@/features/pdf/read/themeGl'
-  export * from '@/features/pdf/read/themeGl'
+export const timedTheme = `import * as theme from '@/features/pdf/read/paint'
+  export * from '@/features/pdf/read/paint'
   const timed = (work) => (...args) => {
     const start = performance.now()
     try { return work(...args) } finally { (globalThis.pdfPaints ??= []).push(performance.now() - start) }
   }
   export const paint = timed(theme.paint)
-  export const replacePage = timed(theme.replacePage)`
+  export const pixels = timed(theme.pixels)
+  export const putPixels = timed(theme.putPixels)`
 
 // Supply the worker and asset URLs normally supplied by Vite.
 export function bundleBench(outdir: string, write = true) {
@@ -27,13 +28,13 @@ export function bundleBench(outdir: string, write = true) {
       name: 'reader',
       setup(builder) {
         builder.onResolve({ filter: /^@\/models\/(notices|errors)$/ }, () => ({ path: 'notices', namespace: 'reader' }))
-        builder.onLoad({ filter: /pdfjs-dist\/build\/pdf\.worker\.mjs$/ }, ({ path }) => ({ contents: plainStreams(readFileSync(path, 'utf8')) }))
+        builder.onLoad({ filter: /pdfjs-dist\/build\/pdf\.worker\.mjs$/ }, ({ path }) => ({ contents: pdfWorkerCode(readFileSync(path, 'utf8')) }))
         builder.onResolve({ filter: /\?worker$/ }, () => ({ path: 'worker', namespace: 'reader' }))
         builder.onResolve({ filter: /^@\/services\/pdfAssets$/ }, () => ({ path: 'assets', namespace: 'reader' }))
         builder.onResolve({ filter: /.*/ }, ({ importer, path }) => {
           // assemble only needs the byte decoder. Keep session stores out of this page.
           if (importer.endsWith('/models/workbench/files.ts') && path !== './bytes') return { path: 'session', namespace: 'reader' }
-          if (/\/pdf\/(book|read\/painter)\.ts$/.test(importer) && path.endsWith('/themeGl')) return { path: 'theme', namespace: 'reader' }
+          if (/\/pdf\/(book|read\/painter)\.ts$/.test(importer) && path.endsWith('/paint')) return { path: 'theme', namespace: 'reader' }
           if (importer.endsWith('/pdf/notebook.ts') && path === './read/key') return { path: 'key', namespace: 'reader' }
           return undefined
         })

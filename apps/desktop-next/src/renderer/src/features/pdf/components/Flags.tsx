@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useRef } from 'react'
 import { useStore } from 'zustand'
 import { HoverCard } from '@/ui'
 import type { Notebook } from '../notebook'
@@ -13,7 +13,9 @@ export function Flags({ notebook, height }: { notebook: Notebook; height: number
   const { notes, lost, places } = useStore(notebook.store)
   const labels = useStore(book.store, (state) => state.labels)
   // Which pages are in view, as words: the frames change with each scroll.
-  const shown = useStore(book.store, (state) => state.frames.map(({ page }) => page).join(' '))
+  const last = useRef('')
+  // While they fly by the tabs stay as they are.
+  const shown = useStore(book.store, (state) => (book.flying && last.current ? last.current : (last.current = state.frames.map(({ page }) => page).join(' '))))
   const all = useMemo(() => {
     const pages = shown.split(' ').filter(Boolean).map(Number)
     const [frame] = book.state.frames

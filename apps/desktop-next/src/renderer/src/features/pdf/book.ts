@@ -20,9 +20,11 @@ import { AROUND, inOrder, type Mark, NO_PAGE, ordered, type Page, runningLines, 
 import { between, fitted, type Pose, textBlock } from './read/textBlock'
 import { Painter } from './read/painter'
 import type { PageTheme } from './read/theme'
-import { paint } from './read/themeGl'
+import { paint } from './read/paint'
 import { SlowPages } from './read/slowPages'
 import { Pace } from './read/pace'
+import { lettered } from './read/letters'
+import { drawnByCpu } from './read/drawnByCpu'
 import { pageWindow } from './read/window'
 import type { OcrLine } from '@shared/pdfOcr'
 import { ocrText, scanLayer } from './read/ocrText'
@@ -220,7 +222,7 @@ export class Book {
       else await go(dest)
     }
     // pdf.js puts the name that the file gives a comment's icon after the path: after a #, it asks for nothing.
-    const viewer = (this.viewer = new PDFViewer({ container: this.host, viewer: pages, eventBus: bus, linkService: links, enableHWA: true, removePageBorders: true, imageResourcesPath: `${commentIcon}#`, annotationMode: pdfjs.AnnotationMode.ENABLE_STORAGE, abortSignal: this.off.signal } as ConstructorParameters<typeof PDFViewer>[0]))
+    const viewer = (this.viewer = new PDFViewer({ container: this.host, viewer: pages, eventBus: bus, linkService: links, enableHWA: false, removePageBorders: true, imageResourcesPath: `${commentIcon}#`, annotationMode: pdfjs.AnnotationMode.ENABLE_STORAGE, abortSignal: this.off.signal } as ConstructorParameters<typeof PDFViewer>[0]))
     links.setViewer(viewer)
 
     // Use the queue's direction for both decisions. It also knows about page turns and document ends.
@@ -319,7 +321,7 @@ export class Book {
       const { canvas } = source
       whenRead(source, 'textLayer')
       whenRead(source, 'annotationLayer')
-      if (this.state.theme !== 'light') canvas?.getContext('2d', { alpha: true })
+      if (canvas) drawnByCpu(lettered(canvas), this.state.theme !== 'light')
       if (canvas && !this.locked && this.view(source.id) === source) slow.start(source)
     })
     // `source`: a page, or the part of one that is drawn sharp at a high zoom.
@@ -465,6 +467,11 @@ export class Book {
   private trim?: (frames: Frame[]) => void
   private looking = 0
   private pace?: Pace
+
+  /** Pages go by faster than one can read. */
+  get flying() {
+    return this.pace?.fast ?? false
+  }
   private lookAgain?: Promise<void>
   private sharpen?: () => void
   /** Reads which pages are in view, once a frame. */
@@ -1197,11 +1204,16 @@ export class Book {
     const page = await this.pdf?.getPage(number)
     if (!page || signal.aborted) return
     const sharp = scale * (window.devicePixelRatio || 1)
-    canvas.width = Math.round((band[2] - band[0]) * sharp)
-    canvas.height = Math.round((band[3] - band[1]) * sharp)
-    const task = page.render({ canvas, viewport: page.getViewport({ scale: sharp, offsetX: -band[0] * sharp, offsetY: -band[1] * sharp }) })
+    const sheet = lettered(document.createElement('canvas'))
+    sheet.width = Math.round((band[2] - band[0]) * sharp)
+    sheet.height = Math.round((band[3] - band[1]) * sharp)
+    const task = page.render({ canvas: sheet, viewport: page.getViewport({ scale: sharp, offsetX: -band[0] * sharp, offsetY: -band[1] * sharp }) })
     signal.addEventListener('abort', () => task.cancel(), { once: true })
     await task.promise
+    canvas.width = sheet.width
+    canvas.height = sheet.height
+    canvas.getContext('2d', { alpha: false, willReadFrequently: true })?.drawImage(sheet, 0, 0)
+    sheet.width = sheet.height = 0
     paint(canvas, this.state.theme)
   }
 }

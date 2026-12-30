@@ -4,6 +4,34 @@
 [data-paper] .pdfViewer .page {
   --page-bg-color: var(--color-page);
 }
+/* The graphics card moves finished pages and draws nothing itself. Once it draws a single letter it holds 190 MB more, for
+   as long as anything moves. So a page and its picture are layers, the see-through words are there but not painted, and
+   only a page that is really slow shows that it loads. All of it is needed: each alone saves nothing. */
+[data-paper] .pdfViewer .page,
+[data-paper] .pdfViewer .page canvas {
+  will-change: transform;
+}
+[data-paper] .textLayer {
+  opacity: 0;
+}
+/* pdf.js's own delay is on `display`, which changes at once. */
+[data-paper] .pdfViewer .page.loading::after {
+  visibility: hidden;
+  animation: slow-page 0s 1s forwards;
+}
+/* Nor what nobody can see while pages fly by: that it loads, and the words on a note. */
+[data-paper] [data-flying] .pdfViewer .page.loading::after {
+  animation: none;
+}
+[data-flying] .pdf-card,
+[data-flying] .stroke-page-ink {
+  visibility: hidden;
+}
+@keyframes slow-page {
+  to {
+    visibility: visible;
+  }
+}
 /* A page that is still being drawn has the file's own white. */
 [data-paper]:not([data-paper="light"]) .pdfViewer .canvasWrapper canvas:not([data-themed]) {
   visibility: hidden;

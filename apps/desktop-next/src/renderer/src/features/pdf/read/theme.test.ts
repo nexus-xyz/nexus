@@ -28,9 +28,13 @@ it('leaves a pale fill pale on Dark, with its hue, and turns greys', () => {
   expect(pale[2]).toBeGreaterThan(pale[0])
   expect(light(themed('dark', [0.9, 0.9, 0.9]))).toBeLessThan(0.4)
 })
-it('is the same without a graphics card, to a step that no eye sees', () => {
-  const colours = [[255, 255, 255], [0, 0, 0], [52, 52, 52], [200, 230, 255], [217, 26, 26]]
-  const pixels = Uint8ClampedArray.from(colours.flatMap((rgb) => [...rgb, 255]))
-  recolour('dark', pixels)
-  colours.forEach((rgb, n) => near([...pixels.slice(n * 4, n * 4 + 3)].map((v) => v / 255), themed('dark', rgb.map((v) => v / 255) as never), 5 / 255))
+it('puts a whole page on the paper as it puts one colour', () => {
+  const some = (n: number) => Math.imul(n + 1, 0x9e3779b1) >>> 0
+  const colours = [0xffffff, 0, 0x343434, 0xc8e6ff, 0xd91a1a, ...Array.from({ length: 5000 }, (_, n) => some(n) >>> 8)]
+  const page = [...colours, ...colours].map((hex) => [hex >> 16, (hex >> 8) & 255, hex & 255])
+  for (const theme of ['sepia', 'dark'] as const) {
+    const pixels = Uint8ClampedArray.from(page.flatMap((rgb) => [...rgb, 255]))
+    recolour(theme, pixels)
+    page.forEach((rgb, n) => near([...pixels.slice(n * 4, n * 4 + 3)], themed(theme, rgb.map((v) => v / 255) as never).map((v) => v * 255), 0.51))
+  }
 })

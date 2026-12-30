@@ -1,25 +1,24 @@
 import type { Reply, Request } from './paintWorker'
 import type { PageTheme } from './theme'
-import { paint, replacePage } from './themeGl'
+import { paint, pixels, putPixels } from './paint'
 
 const PAINT_WORKER = true
 // A stalled worker must not leave the page hidden.
 const PAINT_TIMEOUT_MS = 5000
 
-/** One shader worker per open viewer. pdf.js draws the page and its annotations in its own renderer. */
+/** One worker per open viewer, that puts drawn pages on the theme's paper. */
 export class Painter {
   private worker?: Worker
   private failed = false
   private next = 0
-  private pending = new Map<number, (bitmap?: ImageBitmap) => void>()
+  private pending = new Map<number, (image?: ImageData) => void>()
 
   private start() {
     const worker = new Worker(new URL('./paintWorker.ts', import.meta.url), { type: 'module' })
     worker.onmessage = ({ data }: MessageEvent<Reply>) => {
       const finish = this.pending.get(data.id)
       this.pending.delete(data.id)
-      if (finish) finish(data.bitmap)
-      else data.bitmap?.close()
+      finish?.(data.image)
     }
     worker.onerror = worker.onmessageerror = () => this.close()
     return worker
@@ -33,25 +32,20 @@ export class Painter {
     this.pending.clear()
   }
 
-  private async shade(canvas: HTMLCanvasElement, theme: PageTheme, current: () => boolean) {
-    this.worker ??= this.start()
-    const bitmap = await createImageBitmap(canvas)
-    if (!this.worker || !current()) {
-      bitmap.close()
-      return
-    }
+  private async recolour(canvas: HTMLCanvasElement, theme: PageTheme) {
+    const image = pixels(canvas)
+    if (!image) return
+    const worker = (this.worker ??= this.start())
     const id = ++this.next
-    const worker = this.worker
-    return new Promise<ImageBitmap | undefined>((resolve) => {
+    return new Promise<ImageData | undefined>((resolve) => {
       const timeout = setTimeout(() => this.close(), PAINT_TIMEOUT_MS)
       this.pending.set(id, (result) => {
         clearTimeout(timeout)
         resolve(result)
       })
       try {
-        worker.postMessage({ id, bitmap, theme } satisfies Request, [bitmap])
+        worker.postMessage({ id, image, theme } satisfies Request, [image.data.buffer])
       } catch {
-        bitmap.close()
         this.close()
       }
     })
@@ -59,13 +53,9 @@ export class Painter {
 
   async draw(canvas: HTMLCanvasElement, theme: PageTheme, current: () => boolean) {
     if (theme === 'light') return
-    const bitmap = PAINT_WORKER && !this.failed ? await this.shade(canvas, theme, current).catch(() => undefined) : undefined
-    try {
-      if (!current()) return
-      if (bitmap) replacePage(canvas, bitmap)
-      else paint(canvas, theme)
-    } finally {
-      bitmap?.close()
-    }
+    const image = PAINT_WORKER && !this.failed ? await this.recolour(canvas, theme).catch(() => undefined) : undefined
+    if (!current()) return
+    if (image) putPixels(canvas, image)
+    else paint(canvas, theme)
   }
 }

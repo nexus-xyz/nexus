@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { plainStreams } from '../../vite.pdfWorker'
+import { pdfWorkerCode } from '../../vite.pdfWorker'
 import { bundleBench } from './bundle'
 import type { Job } from './job'
 
@@ -49,8 +49,8 @@ const bundle = join(dir, 'bench.js')
 const list = join(dir, 'jobs.json')
 const out = output ? resolve(output) : join(dir, 'out.jsonl')
 await bundleBench(dir)
-// The app's build makes the same change (vite.pdfWorker.ts).
-writeFileSync(join(dir, 'pdf.worker.js'), plainStreams(readFileSync('node_modules/pdfjs-dist/build/pdf.worker.min.mjs', 'utf8')))
+// The app's build makes the same changes (vite.pdfWorker.ts).
+writeFileSync(join(dir, 'pdf.worker.js'), pdfWorkerCode(readFileSync('node_modules/pdfjs-dist/build/pdf.worker.min.mjs', 'utf8')))
 if (jobs.some(job => job.kind === 'reader' && job.process)) {
   const { buildFrame } = await import('./buildFrame')
   await buildFrame(join(dir, 'frame'))

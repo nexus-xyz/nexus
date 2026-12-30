@@ -13,7 +13,7 @@ export async function buildFrame(outDir: string) {
       name: 'reader-measurements',
       enforce: 'pre',
       resolveId(id, importer) {
-        if (importer && /\/pdf\/(book|read\/painter)\.ts$/.test(importer) && id.endsWith('/themeGl')) return '\0timed-theme'
+        if (importer && /\/pdf\/(book|read\/painter)\.ts$/.test(importer) && id.endsWith('/paint')) return '\0timed-theme'
       },
       load(id) {
         if (id === entry) return 'import ' + JSON.stringify(bench)

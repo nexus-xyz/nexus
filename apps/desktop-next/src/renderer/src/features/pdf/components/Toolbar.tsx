@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useStore } from 'zustand'
 import { Minus, PanelLeft, Plus, Search, Pencil, SlidersHorizontal, StickyNote } from 'lucide-react'
+import { cn } from '@/lib/cn'
 import { keyCaps, keysLabel } from '@/models/keys'
 import { IconButton, Input, Menu, MenuCheckItem, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from '@/ui'
 import type { Notebook } from '../notebook'
@@ -8,6 +9,7 @@ import type { Book } from '../book'
 import { pageTyped, printed } from '../read/labels'
 import type { PageTheme } from '../read/theme'
 import type { Layout } from '../reading'
+import { LiveText } from './LiveText'
 
 const LAYOUTS: Record<Layout, string> = { continuous: 'Continuous scroll', book: 'Two pages', one_page: 'Single page' }
 const PAPERS: Record<PageTheme, string> = { light: 'Light', sepia: 'Sepia', dark: 'Dark' }
@@ -95,10 +97,19 @@ function PageField({ book }: { book: Book }) {
     setTyped(undefined)
   }
   const shown = typed ?? label ?? String(page)
+  const of = label && label !== String(page) ? `(${page} of ${pages})` : `of ${pages}`
+  // As wide as the longest one, so the bar does not move, and is not drawn again, while pages fly by.
+  const [most, longest] = useMemo(() => {
+    const said = labels?.map((label, i) => label || String(i + 1)) ?? [String(pages)]
+    return [Math.max(...said.map((one) => one.length)), said.some((one, i) => labels && one !== String(i + 1)) ? `(${pages} of ${pages})` : `of ${pages}`]
+  }, [labels, pages])
+  // Layers that are there and not drawn: LiveText shows what they say, and the field itself once the cursor is in it.
+  const unseen = 'opacity-0 will-change-[opacity]'
   return (
     <span className="flex min-w-0 items-center gap-1.5 pl-1">
       Page
-      <span className="shrink-0" style={{ width: `${Math.min(Math.max(shown.length, 3), 9) + 2.5}ch` }}>
+      <span className="group relative shrink-0" style={{ width: `${Math.min(Math.max(shown.length, most, 3), 9) + 2.5}ch` }}>
+        <span aria-hidden className="absolute inset-0 rounded-control bg-field ring-1 ring-ring-control ring-inset group-hover:ring-ring-control-hover" />
         <Input
           aria-label="Page"
           aria-invalid={wrong}
@@ -115,10 +126,15 @@ function PageField({ book }: { book: Book }) {
               setWrong(false)
             }
           }}
-          className="h-6 px-1 text-center text-xs aria-invalid:ring-destructive"
+          className={cn('peer relative block h-6 px-1 text-center text-xs focus:opacity-100 aria-invalid:ring-destructive', unseen)}
         />
+        <LiveText text={shown} className="text-center text-foreground peer-focus:hidden" />
       </span>
-      <span className="fade-end min-w-0 tabular-nums">{label && label !== String(page) ? `(${page} of ${pages})` : `of ${pages}`}</span>
+      <span className="relative min-w-0 whitespace-nowrap tabular-nums">
+        <span className={cn('absolute inset-0', unseen)}>{of}</span>
+        <span aria-hidden className="invisible">{longest}</span>
+        <LiveText text={of} />
+      </span>
     </span>
   )
 }

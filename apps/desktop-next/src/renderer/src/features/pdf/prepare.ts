@@ -2,7 +2,8 @@ import { prefetchPdfSource } from '@/models/workbench/files'
 import { PdfSource } from './source'
 import { call } from '@/services/platform'
 import { readingOf, within } from './reading'
-import { paint } from './read/themeGl'
+import { lettered } from './read/letters'
+import { paint } from './read/paint'
 
 const PREPARE_KEEP_MS = 2_000
 const PREPARE_MAX_BYTES = 64 * 1024 ** 2
@@ -79,13 +80,16 @@ async function draw(entry: Slot, width: number) {
     const w = Math.floor(viewport.width)
     const h = Math.floor(viewport.height)
     if (!(w > 0 && h > 0 && w * h <= PREPARE_MAX_PIXELS)) return
-    const canvas = new OffscreenCanvas(w, h)
-    // pdf.js types its render target as an HTML canvas. Both expose the same 2D operations here.
-    const target = canvas as unknown as HTMLCanvasElement
-    await page.render({ canvas: target, viewport }).promise
+    const canvas = lettered(window.document.createElement('canvas'))
+    canvas.width = w
+    canvas.height = h
+    await page.render({ canvas, viewport }).promise
     if (slot !== entry) return
-    paint(target, reading.theme)
-    entry.ready = { sha256: data.sha256, bitmap: canvas.transferToImageBitmap() }
+    paint(canvas, reading.theme)
+    const bitmap = await createImageBitmap(canvas)
+    canvas.width = canvas.height = 0
+    if (slot === entry) entry.ready = { sha256: data.sha256, bitmap }
+    else bitmap.close()
   } finally {
     if (slot === entry) {
       entry.close()

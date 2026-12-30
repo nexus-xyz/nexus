@@ -28,9 +28,9 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it('requests hardware acceleration when opening a PDF', () => {
+it('draws without the graphics card', () => {
   const file = openPdf(Uint8Array.of(1))
-  expect(open).toHaveBeenCalledWith(expect.objectContaining({ enableHWA: true }))
+  expect(open).toHaveBeenCalledWith(expect.objectContaining({ enableHWA: false, isImageDecoderSupported: false }))
   file.close()
 })
 

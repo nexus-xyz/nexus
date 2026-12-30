@@ -32,7 +32,7 @@ vi.mock('pdfjs-dist/web/pdf_viewer.mjs', () => ({
 
 function page() {
   return {
-    width: 2, height: 2, dataset: {}, getContext: () => null,
+    width: 2, height: 2, dataset: {}, getContext: () => null, cloneNode: () => page(),
     toBlob: (done: (blob: Blob) => void) => done(new Blob([Uint8Array.of(7)])),
   }
 }

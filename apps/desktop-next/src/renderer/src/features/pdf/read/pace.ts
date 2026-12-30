@@ -34,12 +34,13 @@ export class Pace {
     this.last = now
     this.top = top
     if (time > STILL_MS || speed < FAST) return this.slow()
-    this.steps++
+    if (++this.steps === STEPS) this.host.setAttribute('data-flying', '')
     clearTimeout(this.timer)
     this.timer = setTimeout(() => this.slow(), STILL_MS)
   }
 
   private slow() {
+    if (this.fast) this.host.removeAttribute('data-flying')
     this.steps = 0
     clearTimeout(this.timer)
     for (const done of this.waiting.splice(0)) done()

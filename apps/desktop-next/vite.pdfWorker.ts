@@ -18,10 +18,19 @@ export function plainStreams(code: string): string {
   return `${code.slice(0, end)}if(this.isDataLoaded||(${length}&&${start}+${length}<=this.progressiveDataLength))return new Stream(this.bytes,${start},${length},${dict});${code.slice(end)}`
 }
 
+/**
+ * Its worker makes pictures on a canvas, and the browser gives that to the graphics card, which then holds hundreds of MB
+ * (features/pdf/pages.css). pdf.js has no option for it that also keeps the words of comments and the pictures of notes.
+ */
+const CPU = 'if(typeof OffscreenCanvas!=="undefined"){const get=OffscreenCanvas.prototype.getContext;OffscreenCanvas.prototype.getContext=function(kind,options){return get.call(this,kind,kind==="2d"?{willReadFrequently:true,...options}:options)}}\n'
+
+/** Both changes, for the app and for its bench. */
+export const pdfWorkerCode = (code: string) => CPU + plainStreams(code)
+
 export const pdfWorker = (): Plugin => ({
   name: 'nexus:pdf-worker',
   transform: {
     filter: { id: /pdfjs-dist\/build\/pdf\.worker(\.min)?\.mjs/ },
-    handler: (code) => (code.includes(STREAM) ? { code: plainStreams(code), map: null } : undefined),
+    handler: (code) => (code.includes(STREAM) ? { code: pdfWorkerCode(code), map: null } : undefined),
   },
 })

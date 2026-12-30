@@ -1,8 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { Painter } from './painter'
-import { paint, replacePage } from './themeGl'
+import { paint, putPixels } from './paint'
 
-vi.mock('./themeGl', () => ({ paint: vi.fn(), replacePage: vi.fn() }))
+vi.mock('./paint', () => ({ paint: vi.fn(), putPixels: vi.fn(), pixels: () => ({ data: new Uint8ClampedArray(4) }) }))
 
 afterEach(() => {
   vi.clearAllMocks()
@@ -12,19 +12,17 @@ afterEach(() => {
 function setup() {
   const worker = { postMessage: vi.fn(), terminate: vi.fn(), onmessage: vi.fn(), onerror: vi.fn() }
   vi.stubGlobal('Worker', class { constructor() { return worker } })
-  const input = { close: vi.fn() }
-  vi.stubGlobal('createImageBitmap', async () => input)
   const canvas = {} as HTMLCanvasElement
   const painter = new Painter()
   const reply = (index: number) => {
-    const bitmap = { close: vi.fn() }
-    worker.onmessage({ data: { id: worker.postMessage.mock.calls[index]![0].id, bitmap } })
-    return bitmap
+    const image = {}
+    worker.onmessage({ data: { id: worker.postMessage.mock.calls[index]![0].id, image } })
+    return image
   }
   return { painter, worker, canvas, reply }
 }
 
-it('applies the current bitmap and releases stale replies in reverse order', async () => {
+it('applies what is current and drops what is not, in any order', async () => {
   const { painter, canvas, reply } = setup()
   let current = true
   const first = painter.draw(canvas, 'dark', () => current)
@@ -32,11 +30,9 @@ it('applies the current bitmap and releases stale replies in reverse order', asy
   await Promise.resolve()
   current = false
   const fresh = reply(1)
-  const stale = reply(0)
+  reply(0)
   await Promise.all([first, second])
-  expect(replacePage).toHaveBeenCalledExactlyOnceWith(canvas, fresh)
-  expect(fresh.close).toHaveBeenCalledOnce()
-  expect(stale.close).toHaveBeenCalledOnce()
+  expect(putPixels).toHaveBeenCalledExactlyOnceWith(canvas, fresh)
   expect(paint).not.toHaveBeenCalled()
   painter.close()
 })
