@@ -2,7 +2,7 @@ import { AGENT_MAX_CHARS, firstNameOf, type AgentClient, type AgentConversationS
 import { router, useLocalSearchParams, useNavigation } from "expo-router";
 import { DrawerActions } from "expo-router/react-navigation";
 import { Fragment, useEffect, useRef, useState, type ComponentRef } from "react";
-import { ActivityIndicator, AccessibilityInfo, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, AccessibilityInfo, ScrollView, StyleSheet, Text, View } from "react-native";
 import Reanimated, { LayoutAnimationConfig } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { CUT, entriesOf, phoneProblem, UNREACHABLE, type Entry } from "@/agent-chat";
@@ -45,7 +45,10 @@ import { BAR_HEIGHT, SidebarButton, TopBar } from "@/top-bar";
 import { useToast } from "@/toast";
 import { useReachable } from "@/use-reachable";
 import { spokenReply, UNANSWERED } from "@/voice";
-import { useVoiceMode, voiceAvailable, VoiceModeView } from "@/voice-mode";
+import { callNotice, callWord } from "@/voice-call";
+import { CallSwap, CallWord, END_SLOT, EndPill, MIC_SLOT, TalkButton, VoiceButton } from "@/voice-composer";
+import { useVoiceMode, voiceAvailable } from "@/voice-mode";
+import { CallNoticeView } from "@/voice-notice";
 import { useAssistantName } from "@/use-assistant-name";
 import { markSettingsSheet } from "@/settings-sheet";
 import { withExisting } from "@/share-inbox";
@@ -166,8 +169,11 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
     setDraftText((typed) => withExisting(typed, shared.text).slice(0, AGENT_MAX_CHARS));
     AccessibilityInfo.announceForAccessibility("What you shared is in your message. Nothing is sent until you tap Send.");
   });
-  // The answer being written: its words, its model, and the step that runs now (A1·C b).
-  const [draft, setDraft] = useState<{ text: string; model?: string; step?: string } | undefined>();
+  // The answer being written: its words, its model, and the step that runs now (A1·C b). `spoken`: the answer to a
+  // voice turn, which the thread reveals with the voice.
+  const [draft, setDraft] = useState<{ text: string; model?: string; step?: string; spoken?: boolean } | undefined>();
+  // The reply to the last voice turn: while Nexus says it, the thread shows only the words said so far.
+  const [voiceReply, setVoiceReply] = useState<string>();
   const [problem, setProblem] = useState<AgentProblem | undefined>();
   const [status, setStatus] = useState<string | undefined>();
   const [question, setQuestion] = useState<{ names: string[]; answer: (allow: boolean) => void } | null>(null);
@@ -331,7 +337,7 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
     atEnd.current = true;
     fresh.current.add(id);
     stamp(id);
-    setEntries((now) => [...now, { id, role: "user", text: message }]);
+    setEntries((now) => [...now, { id, role: "user", text: message, ...(way === "spoken" ? { spoken: true as const } : {}) }]);
     if (way === "typed") setDraftText("");
     if (offline) {
       setReceipt(id, QUEUED);
@@ -362,7 +368,7 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
     setReceipt(id, SENDING);
     setProblem(undefined);
     setStatus(undefined);
-    setDraft({ text: "" });
+    setDraft({ text: "", spoken: way === "spoken" });
     setStreaming(org, true);
     try {
       const asked = await agent.ask(message, {
@@ -407,6 +413,7 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
           if (!arrived) fresh.current.add(reply);
           stamp(reply);
           setEntries((now) => [...now, { id: reply, role: "agent", messages }]);
+          if (way === "spoken") setVoiceReply(reply);
         }
         arrive();
         // Voice mode says the answer, so the screen reader does not.
@@ -518,9 +525,10 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
     setReadOther(false);
   };
 
-  // Voice mode (A18), behind EXPO_PUBLIC_NEXUS_AGENT_VOICE: the words said go as a normal ask, and Nexus says the reply
-  // as it streams. A turn said over an answer still streaming waits for it: that answer lands in the thread, unspoken.
-  // A failed ask's detail shows in the thread; the voice says one short line.
+  // A voice call (A18), behind EXPO_PUBLIC_NEXUS_AGENT_VOICE, lives in the composer: the words said go as a normal ask,
+  // shown as your message marked Spoken, and Nexus says the reply as it streams. A turn said over an answer still
+  // streaming waits for it: that answer lands in the thread, unspoken. A failed ask's detail shows in the thread; the
+  // voice says one short line.
   const latestSend = useRef(send);
   latestSend.current = send;
   const voiceTurn = useRef<Promise<unknown>>(Promise.resolve());
@@ -531,32 +539,15 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
     voiceTurn.current = turn.catch(() => undefined);
     return turn;
   });
-  // Type leaves voice mode with the composer focused.
-  const [typing, setTyping] = useState(false);
-
-  if (voice.open) {
-    return (
-      <View style={[styles.screen, { paddingTop: top }]}>
-        <VoiceModeView
-          view={voice}
-          theme={theme}
-          bottom={insets.bottom}
-          onType={() => {
-            voice.close();
-            setTyping(true);
-          }}
-        />
-        <ConsentSheet
-          names={question?.names ?? null}
-          onAnswer={(allow) => {
-            question?.answer(allow);
-            setQuestion(null);
-          }}
-        />
-        <AgentBar theme={theme} />
-      </View>
-    );
-  }
+  const calling = voice.open;
+  // While Nexus says a voice turn's answer, the thread shows the words said so far (`voice-reveal.ts`), then all of it.
+  const revealing = calling && voice.state === "speaking";
+  // Working: a step of the spoken turn runs. Reconnecting: a send failed at the network, and the screen tries again.
+  const callFlags = { working: Boolean(draft?.spoken && draft.step), reconnecting: offline };
+  const startCall = () => {
+    haptic("tap");
+    voice.start();
+  };
 
   // History and New stay in the menu while an answer runs, dimmed, so the thread never changes under the finger.
   const still = busy || loading;
@@ -567,6 +558,31 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
     setPicking(true);
   };
   const sendable = draftText.trim().length > 0 && !loading;
+  // Send and Stop share one circle; the icon swaps when an answer starts and ends, not when the screen opens.
+  const sendOrStop = (
+    <LayoutAnimationConfig skipEntering>
+      {!busy && !sendable ? null : busy ? (
+        <ComposerSend
+          theme={theme}
+          stopping
+          onPress={() => {
+            haptic("tap");
+            answering.current?.abort();
+          }}
+        >
+          <Reanimated.View entering={swapIn}>
+            <Icon name="stop" size={13} color={theme.onPrimary} />
+          </Reanimated.View>
+        </ComposerSend>
+      ) : (
+        <Reanimated.View entering={swapIn}>
+          <ComposerSend theme={theme} onPress={() => void send()}>
+            <Icon name="send" size={16} color={theme.onPrimary} />
+          </ComposerSend>
+        </Reanimated.View>
+      )}
+    </LayoutAnimationConfig>
+  );
   // The thread as a session transcript: a day marker on each new day, and each side's messages grouped.
   const places = layoutThread(
     entries.map((entry) => ({ id: entry.id, side: entry.role === "user" ? ("person" as const) : ("nexus" as const), at: times[entry.id] })),
@@ -628,12 +644,19 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
                 {day}
                 <PersonBubble
                   text={entry.text}
+                  spoken={entry.spoken}
                   line={receiptLine(receipts[entry.id])}
                   onRetry={receipts[entry.id]?.kind === "failed" && !busy && !loading ? () => retry(entry.id) : undefined}
                   theme={theme}
                   last={place.last}
                   fresh={isFresh}
                 />
+              </Fragment>
+            ) : revealing && entry.id === voiceReply ? (
+              <Fragment key={entry.id}>
+                {day}
+                {/* Already on screen as it streamed, so it does not fade in again. */}
+                <NexusDraft draft={{ text: voice.said }} name={name} theme={theme} fresh={false} spoken />
               </Fragment>
             ) : (
               <Fragment key={entry.id}>
@@ -654,7 +677,13 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
               </Fragment>
             );
           })}
-          {draft ? <NexusDraft draft={draft} name={name} theme={theme} /> : null}
+          {draft ? (
+            draft.spoken && (revealing || (calling && voice.state === "thinking")) ? (
+              <NexusDraft draft={{ ...draft, text: voice.said }} name={name} theme={theme} spoken />
+            ) : (
+              <NexusDraft draft={draft} name={name} theme={theme} />
+            )
+          ) : null}
           {offline ? <OfflineLine theme={theme} /> : null}
           {/* Paused (A11·b): read again as each answer lands; nothing while it runs. */}
           <PausedBar agent={agent} revision={entries.length} theme={theme} />
@@ -678,57 +707,54 @@ function AgentChat({ agent, handed }: { agent: AgentClient; handed?: string }) {
           }
         />
         <View style={styles.dock} pointerEvents="box-none" onLayout={(e) => setDock(e.nativeEvent.layout.height)}>
+          <CallNoticeView
+            notice={calling ? callNotice(voice.problem, { ...callFlags, usedUp: voice.usedUp }) : undefined}
+            theme={theme}
+            onText={voice.close}
+            onDismiss={voice.dismissUsedUp}
+          />
           <Composer
             theme={theme}
-           
             focused={focused}
             box={lines > 1}
           >
             <View style={styles.row}>
-              <TextInput
-                value={draftText}
-                onChangeText={setDraftText}
-                onFocus={() => setFocused(true)}
-                onBlur={() => setFocused(false)}
-                onContentSizeChange={(e) => setLines(linesOf(e.nativeEvent.contentSize.height - INPUT_PAD))}
-                placeholder={`Ask ${assistant} anything`}
-                placeholderTextColor={theme.muted}
-                multiline
-                maxLength={AGENT_MAX_CHARS}
-                editable={!busy}
-                autoFocus={typing}
-                style={[styles.input, { color: theme.foreground }]}
-                accessibilityLabel={`Message ${assistant}`}
-              />
-              {/* As in Messages: voice while the box is empty, and Send, an up arrow in a filled circle, once there is text. */}
-              {voiceAvailable && !busy && !loading && !sendable ? (
-                <Pressable style={composerControls.target} onPress={voice.start} accessibilityRole="button" accessibilityLabel={`Talk to ${assistant}`}>
-                  <Icon name="voice" size={18} color={theme.foreground} />
-                </Pressable>
-              ) : null}
-              {/* Send and Stop share one circle; the icon swaps when an answer starts and ends, not when the screen opens. */}
-              <LayoutAnimationConfig skipEntering>
-                {!busy && !sendable ? null : busy ? (
-                  <ComposerSend
-                    theme={theme}
-                    stopping
-                    onPress={() => {
-                      haptic("tap");
-                      answering.current?.abort();
-                    }}
-                  >
-                    <Reanimated.View entering={swapIn}>
-                      <Icon name="stop" size={13} color={theme.onPrimary} />
-                    </Reanimated.View>
-                  </ComposerSend>
-                ) : (
-                  <Reanimated.View entering={swapIn}>
-                    <ComposerSend theme={theme} onPress={() => void send()}>
-                      <Icon name="send" size={16} color={theme.onPrimary} />
-                    </ComposerSend>
-                  </Reanimated.View>
-                )}
-              </LayoutAnimationConfig>
+              <View style={styles.field}>
+                <TextInput
+                  value={draftText}
+                  onChangeText={setDraftText}
+                  onFocus={() => setFocused(true)}
+                  onBlur={() => setFocused(false)}
+                  onContentSizeChange={(e) => setLines(linesOf(e.nativeEvent.contentSize.height - INPUT_PAD))}
+                  // During a call the state word stands in for the placeholder.
+                  placeholder={calling ? undefined : `Ask ${assistant} anything`}
+                  placeholderTextColor={theme.muted}
+                  multiline
+                  maxLength={AGENT_MAX_CHARS}
+                  // Typing works during a call, even while Nexus answers; Send waits for the answer.
+                  editable={!busy || calling}
+                  style={[styles.input, { color: theme.foreground }]}
+                  accessibilityLabel={`Message ${assistant}`}
+                  accessibilityHint={calling ? callWord(voice.state, assistant, callFlags) : undefined}
+                />
+                {calling && !draftText ? <CallWord state={voice.state} assistant={assistant} flags={callFlags} theme={theme} style={styles.input} /> : null}
+              </View>
+              {/* Voice in dictation's and Send's places (M1–M4): Talk fades in for the mic and End for the voice button, each
+                  pair in a slot of its own width, so nothing shifts. During a call, Send follows once you type. */}
+              {voiceAvailable ? (
+                <>
+                  <CallSwap calling={calling} width={MIC_SLOT} idle={null} call={<TalkButton view={voice} theme={theme} assistant={assistant} />} />
+                  <CallSwap
+                    calling={calling}
+                    width={END_SLOT}
+                    idle={busy || sendable || loading ? sendOrStop : <VoiceButton theme={theme} assistant={assistant} onPress={startCall} />}
+                    call={<EndPill view={voice} theme={theme} flags={callFlags} />}
+                  />
+                  {calling && sendable && !busy ? sendOrStop : null}
+                </>
+              ) : (
+                sendOrStop
+              )}
             </View>
           </Composer>
         </View>
@@ -787,7 +813,8 @@ const styles = StyleSheet.create({
   status: { ...text.xs, fontFamily: font.regular, textAlign: "center", marginBottom: 12 },
   tiles: { marginBottom: 20 },
   row: { flexDirection: "row", alignItems: "flex-end" },
-  input: { ...composerControls.input, flex: 1, paddingTop: INPUT_PAD / 2, paddingBottom: INPUT_PAD / 2, maxHeight: LINE * MAX_LINES + INPUT_PAD },
+  field: { flex: 1 },
+  input: { ...composerControls.input, paddingTop: INPUT_PAD / 2, paddingBottom: INPUT_PAD / 2, maxHeight: LINE * MAX_LINES + INPUT_PAD },
   pillHost: { alignSelf: "flex-start", marginTop: 8 },
   pill: { minHeight: 36, justifyContent: "center", paddingHorizontal: 16, borderRadius: 999, borderWidth: 1 },
   pillText: { ...text.sm, fontFamily: font.medium },

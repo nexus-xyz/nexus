@@ -1,4 +1,4 @@
-import type { Audience, PageShare, ShareBody, Sharing } from '@shared/rest/pages'
+import type { Audience, PageShare, PeopleChange, ShareBody, Sharing } from '@shared/rest/pages'
 
 // Who can open a page, from its links (GPUI page_share_access.rs). Each link has one audience and one role. General
 // access is the one link for the organization or for everyone. The others hold the people and the teams. A change says
@@ -66,15 +66,22 @@ const same = (a: readonly string[] = [], b: readonly string[] = []) => JSON.stri
 /** Whether a link is what `body` would make. A new time to end always makes a new link. */
 const holds = (share: PageShare, body: ShareBody) => share.audience === body.audience && share.role === body.role && same(share.teams, body.teams) && same(share.people, body.people) && share.version === (body.version ?? 0) && !body.expiresIn && share.expiresAt === (body.expiresAt ?? '')
 
-/** The links to make and the links to end for this access. */
-export function planOf(shares: readonly PageShare[], access: Access, expiry: Expiry): { create: ShareBody[]; end: string[] } {
+/** The links to make and the links to end for this access. People outside come and go on the link that they have (`people`): the others keep theirs. */
+export function planOf(shares: readonly PageShare[], access: Access, expiry: Expiry): { create: ShareBody[]; end: string[]; people?: PeopleChange } {
   const left = [...shares]
+  let people: PeopleChange | undefined
   const create = bodiesOf(access, expiry, publicLink(shares)).filter((body) => {
     const at = left.findIndex((share) => holds(share, body))
     if (at >= 0) left.splice(at, 1)
-    return at < 0
+    if (at >= 0 || body.audience !== 'external') return at < 0
+    const same = left.findIndex((share) => share.audience === 'external' && share.version === (body.version ?? 0))
+    if (same < 0) return true
+    const [{ id, people: had }] = left.splice(same, 1) as [PageShare]
+    const wanted = body.people ?? []
+    people = { id, grant: wanted.filter((one) => !had.includes(one)), remove: had.filter((one) => !wanted.includes(one)) }
+    return false
   })
-  return { create, end: left.map(({ id }) => id) }
+  return { create, end: left.map(({ id }) => id), ...(people && { people }) }
 }
 
 type Link = Pick<PageShare, 'audience' | 'expiresAt'>

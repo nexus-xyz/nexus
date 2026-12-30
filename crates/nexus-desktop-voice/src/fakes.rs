@@ -4,11 +4,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui_kit::{AppContext as _, Context, Entity, Window};
+use gpui_kit::{AppContext as _, Context, Entity};
 
-use super::pane::Senses;
+use super::live::Senses;
 use super::speaker::Speaker;
-use super::{Hearing, VoicePane};
+use super::{Hearing, VoiceCall};
 
 /// Ears that open and never hear.
 pub struct Quiet;
@@ -84,17 +84,16 @@ impl Speaker for Recorder {
     }
 }
 
-/// A relayed call's pane in `place`, whose first turn `words` was asked: the call waits for turn 1's answer. Nobody
-/// listens to its events, so the turn goes nowhere: the test feeds its answer.
-pub fn relayed_pane<T: 'static>(
+/// A relayed call in `place`, whose first turn `words` was asked: the call waits for turn 1's answer. Nobody listens
+/// to its events, so the turn goes nowhere: the test feeds its answer.
+pub fn relayed_call<T: 'static>(
     place: &'static str,
     words: &str,
-    window: &mut Window,
     cx: &mut Context<T>,
-) -> (Entity<VoicePane>, Recorder) {
+) -> (Entity<VoiceCall>, Recorder) {
     let voice = Recorder::default();
     let speaker = voice.clone();
-    let pane = cx.new(|cx| VoicePane::for_place(Rc::new(Quiet), Box::new(speaker), place, window, cx));
+    let pane = cx.new(|cx| VoiceCall::for_place(Rc::new(Quiet), Box::new(speaker), place, cx));
     pane.update(cx, |pane, cx| pane.type_words(words, cx));
     (pane, voice)
 }

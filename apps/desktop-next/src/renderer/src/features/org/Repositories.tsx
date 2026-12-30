@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { Loaded, Row, Section, useWeb } from '@/features/settings'
+import { Loaded, Row, Section, useLinked, useWeb } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { call } from '@/services/platform'
 import { Badge, Button } from '@/ui'
@@ -12,6 +12,7 @@ export function Repositories() {
   const web = useWeb()
   const access = useAccess()
   const [repoName, setRepoName] = useState('')
+  useLinked(data.data?.repositories, (one) => one.fullName, (one) => setRepoName(one.fullName))
   if (repoName && data.data?.repositories.some((item) => item.fullName === repoName)) return <ReviewSettings repo={repoName} back={() => setRepoName('')} />
   const admin = access.can('repositories.manage')
   return (

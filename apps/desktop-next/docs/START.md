@@ -21,6 +21,19 @@ All commands here run in `apps/desktop-next`.
 
 Only want to click around? Each night main makes one to install, kept for a week: open the newest green run of [build](https://github.com/nexus-xyz/nexus/actions/workflows/desktop-next-build.yml) and take your system under Artifacts. It is not signed, so your Mac or Windows warns you. On a Mac, "Apple menu › About This Mac" says whether you need `mac-arm64` (Apple chip) or `mac-x64` (Intel).
 
+### Try the first run
+
+Run `npm run dev:onboarding` for desktop or `npm run dev:onboarding -- --web` for the website.
+Use the printed link on the web. All accounts and approvals are made up.
+Connect a subscription and GitHub. Under “Your work”, connect Google and Linear for suggested tasks in your first session.
+
+Press Enter in the desktop terminal or open the web link again to start over.
+For a personal account without a company, run `npm run dev:onboarding -- --personal` or add `--personal` after `--web`.
+On desktop, “Continue without an account” takes you through subscriptions to a local session.
+
+With your own account, choose “Set up Nexus” in the profile menu to repeat the setup steps.
+You stay signed in and keep your work.
+
 ## 2. The daily loop
 
 Once: `npx playwright-core install chromium` gets the browser that takes pictures and measures.

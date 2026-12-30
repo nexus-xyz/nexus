@@ -2,7 +2,7 @@
 # (`apps/desktop/ARCHITECTURE.md`, step 4). Uses only the base crates. Every dependency at the app's versions.
 [package]
 name = "nexus-desktop-voice"
-description = "Nexus Desktop's voice mode: the call, its microphone and voices, the pane and the end-of-call card."
+description = "Nexus Desktop's voice mode: the call, its microphone and voices, its controls in the composer and the end-of-call card."
 version = "0.1.0"
 edition = "2024"
 rust-version.workspace = true
@@ -47,7 +47,7 @@ objc2-audio-toolbox = { version = "0.3.2", default-features = false, features = 
 objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "bitflags", "CoreAudioBaseTypes"] }
 
 [dev-dependencies]
-# GPUI's test platform (`TestAppContext`) for the pane's tests.
+# GPUI's test platform (`TestAppContext`) for the call's tests.
 gpui = { version = "=0.3.0", features = ["test-support"] }
 nexus-desktop-ui = { path = "../nexus-desktop-ui", features = ["test-support"] }
 nexus-desktop-services = { path = "../nexus-desktop-services", features = ["test-support"] }

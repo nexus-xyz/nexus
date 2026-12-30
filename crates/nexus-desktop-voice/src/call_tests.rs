@@ -312,7 +312,7 @@ fn no_speech_service_says_voice_isnt_available() {
     assert_eq!(h.state(), VoiceState::CantHear);
     assert_eq!(
         h.call.problem.as_deref(),
-        Some("Voice isn't available here. Click Type.")
+        Some("Voice isn't available here. Type instead.")
     );
 }
 

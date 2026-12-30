@@ -20,8 +20,8 @@
 //! once its read-back was said in full, so a late "yes" never answers a newer card. Off, a card is said once and the
 //! call never answers it.
 //!
-//! The web's engine calls its ears, voice and timers itself. This one says what to do as [`Command`]s, and the pane
-//! (`pane.rs`) does it and reports back: the ears opened or failed, a turn was heard, the agent answered, the voice
+//! The web's engine calls its ears, voice and timers itself. This one says what to do as [`Command`]s, and the live
+//! call (`live.rs`) does it and reports back: the ears opened or failed, a turn was heard, the agent answered, the voice
 //! finished, a timer fired. Each answer, word and timer carries the turn or the timer it belongs to, so a late one
 //! changes nothing, as the web's turn counter makes sure.
 
@@ -87,19 +87,19 @@ pub const ECHO_TURN_MS: i64 = 8_000;
 /// What Nexus says when it took words spoken while the agent works ([`Call::steer`]). It stays out of the record.
 pub const STEERED: &str = "Got it.";
 
-/// The pane adds its offer, "Switch to text?".
+/// The composer's notice adds its offer, "Switch to text".
 pub const POOR_CONNECTION: &str = "Connection is weak.";
-pub const SILENT: &str = "I can't hear you. Check your microphone, or click Type.";
-pub const UNANSWERED_TEXT: &str = "Nexus did not answer. Say it again, or click Type.";
-/// The system refused the microphone: the pane adds "Open System Settings ›" and "Type instead".
+pub const SILENT: &str = "I can't hear you. Check your microphone, or type instead.";
+pub const UNANSWERED_TEXT: &str = "Nexus did not answer. Say it again, or type it.";
+/// The system refused the microphone: the composer's notice adds "Open System Settings".
 pub const DENIED: &str = "Nexus can't use the microphone.";
 
 /// Why the ears cannot hear: the line under the captions.
 fn deaf(problem: Problem) -> &'static str {
     match problem {
         Problem::Denied => DENIED,
-        Problem::NoMicrophone => "No microphone found. Click Type to go on.",
-        Problem::Unavailable | Problem::Failed => "Voice isn't available here. Click Type.",
+        Problem::NoMicrophone => "No microphone found. Type to go on.",
+        Problem::Unavailable | Problem::Failed => "Voice isn't available here. Type instead.",
     }
 }
 
@@ -126,7 +126,7 @@ impl VoiceReply {
     }
 }
 
-/// What the call asks the pane to do.
+/// What the call asks the live call (`live.rs`) to do.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     /// Open the microphone and the speech service; report back with `opening`.
@@ -242,6 +242,8 @@ pub struct Call {
     streaming: bool,
     /// This turn's answer has been given to the voice.
     voiced: bool,
+    /// The last turn asked was typed, not said.
+    typed: bool,
     /// The turns are relayed to a place's own agent, which streams their answers in pieces and ends them.
     relay: bool,
     /// A relayed turn's prose paused: the agent works on something else.
@@ -275,7 +277,7 @@ pub struct Call {
     pub problem: Option<String>,
     /// The voice's level, 0 to 1: the microphone's while listening, a pulse per word while speaking.
     pub level: f32,
-    /// The level the call set last, until the pane takes it: the mark's own pulse fades between them.
+    /// The level the call set last, until `VoiceCall` reads it: the dots ease between them.
     level_event: Option<f32>,
 }
 
@@ -295,6 +297,7 @@ impl Call {
             asking: Vec::new(),
             streaming: false,
             voiced: false,
+            typed: false,
             relay: false,
             paused: false,
             after: Vec::new(),
@@ -339,6 +342,16 @@ impl Call {
 
     pub fn ended(&self) -> bool {
         self.ended
+    }
+
+    /// The turn the call is on: answers, words and ends of older turns change nothing.
+    pub fn current_turn(&self) -> u64 {
+        self.turn
+    }
+
+    /// Whether the last turn asked was typed, not said.
+    pub fn typed(&self) -> bool {
+        self.typed
     }
 
     /// The level the call set since the last look, if it set one.
@@ -1047,6 +1060,7 @@ impl Call {
         if words.is_empty() || self.ended {
             return;
         }
+        self.typed = typed;
         if !typed {
             let echo = self.state != VoiceState::Speaking && self.lingering_echo(words, now);
             // The ears' turn ended: the next one starts after the answer.

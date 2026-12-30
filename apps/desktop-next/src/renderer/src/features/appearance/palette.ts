@@ -1,5 +1,6 @@
 import type { Palette } from '@shared/rest/colours'
 import { check, type ThemeRulesAnswer } from '@shared/nexus-kit/theme-rules'
+import { fromVsCode, isVsCode, plainJson } from './vscode'
 
 /**
  * The one map from a theme's colour tokens to the colours of ui/tokens.css (`--color-<name>`). Its keys are every token
@@ -94,9 +95,14 @@ function words({ code, at }: { code: string; at: string }) {
   return `${reason} (${code}${at ? ` at ${at}` : ''})`
 }
 
-/** A theme file, as the rules keep it: lower-case hex colours, its layout kept as it came. Throws why it is refused. */
+/**
+ * A theme file, Nexus's or VS Code's (comments allowed), as the rules keep it: lower-case hex colours, its layout kept
+ * as it came. A VS Code theme becomes one of ours first (vscode.ts), then the rules check it like any other. Throws why
+ * it is refused.
+ */
 export function readPalette(raw: string): Palette {
-  const answer = rules(JSON.parse(raw))
+  const read: unknown = JSON.parse(plainJson(raw))
+  const answer = rules(isVsCode(read) ? fromVsCode(read) : read)
   if (!answer.ok) throw new Error(`Couldn't import this theme. ${words(answer)}`)
   return answer.json
 }

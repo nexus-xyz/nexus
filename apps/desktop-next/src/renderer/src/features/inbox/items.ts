@@ -82,7 +82,7 @@ export function targetOf(item: Notification): Target | undefined {
   const type = source?.type ?? ''
   const { kind } = item
   if (type === 'artifact_access_answer' || kind === 'requests.artifact_access_answered') return source?.outcome === 'granted' && source.artifactId ? { site: `/a/${encodeURIComponent(source.artifactId)}` } : undefined
-  if (type === 'artifact_report' || kind === 'requests.artifact_reported') return { web: '/artifacts/external' }
+  if (type === 'artifact_report' || kind === 'requests.artifact_reported') return { settings: 'external-shares', row: source?.artifactId || item.subject.id || undefined }
   if (type === 'artifact_access' && source?.artifactId) return { artifact: source.artifactId }
   if (kind.startsWith('requests.skill_promotion')) {
     const only = item.sources.find((s) => s.promotionId)?.promotionId
