@@ -134,3 +134,32 @@ os.setxattr = lambda path, name, value: written.append(name)
   })
   expect(answer.trim()).toBe("RY['user.tag', 'system.posix_acl_access']")
 })
+
+it.runIf(process.platform === 'darwin')('carries a Finder tag, binary attributes and an access rule to the new file on a Mac', async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'film-'))
+  const [source, target] = [join(root, 'source'), join(root, 'target')]
+  const run = (command: string, ...args: string[]) => execFileSync(command, args, { encoding: 'utf8' })
+  const bytes = (path: string, name: string) => run('/usr/bin/xattr', '-px', name, path)
+  const rules = (path: string) => run('/bin/ls', '-le', path).split('\n').slice(1).join('\n')
+  const tag = 'com.apple.metadata:_kMDItemUserTags'
+  try {
+    await writeFile(source, 'source')
+    await writeFile(target, 'target')
+    run('/usr/bin/xattr', '-w', tag, '<plist version="1.0"><array><string>Red\n6</string></array></plist>', source)
+    run('/usr/bin/xattr', '-wx', 'user.bytes', '00 ff 0a 80', source)
+    run('/bin/chmod', '+a', 'everyone allow read', source)
+    const from = await open(source, 'r')
+    const to = await open(target, 'r+')
+    try {
+      expect(await copyAttributes(from, to)).toBe('copied')
+    } finally {
+      await Promise.all([from.close(), to.close()])
+    }
+    for (const name of [tag, 'user.bytes']) expect(bytes(target, name)).toBe(bytes(source, name))
+    expect(rules(target)).toContain('everyone allow read')
+    expect(rules(target)).toBe(rules(source))
+    expect(await readFile(target, 'utf8')).toBe('target')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
