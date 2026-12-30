@@ -4,15 +4,15 @@
 //! so the console is kept from the page's start.
 //!
 //! The app's safety rules hold, with nobody to hand the browser to: `browser_type` on a password, card or ID field is
-//! refused. A JavaScript dialog stops its page until somebody answers it, and nobody can here: Nexus answers each one
+//! refused, and so is a click on a page that takes payment details ([`payment::hold`]). A JavaScript dialog stops its page until somebody answers it, and nobody can here: Nexus answers each one
 //! ([`dialog_answer`]), and the agent hears of it.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use nexus_workbench::browser_routing::fields;
 use nexus_workbench::browser_routing::machine::{Tab as PushedTab, Tabs};
 use nexus_workbench::browser_routing::server::{self, moves, route};
+use nexus_workbench::browser_routing::{fields, payment};
 use serde_json::{Value, json};
 
 use super::devtools::Devtools;
@@ -426,6 +426,14 @@ impl Machine {
             }
             "click" => {
                 let selector = selector(args)?;
+                // A probe the page cannot answer holds nothing: the click below then fails or passes on its own.
+                let probe = self
+                    .evaluate(tab, &format!("window.__nxPreview.payment({})", json!(selector)))
+                    .await
+                    .unwrap_or_default();
+                if payment::hold(&probe).is_some() {
+                    return Err(payment_refusal(probe["url"].as_str().unwrap_or_default()));
+                }
                 self.evaluate(tab, &format!("window.__nxPreview.click({})", json!(selector)))
                     .await
             }
@@ -664,6 +672,16 @@ pub(crate) fn secret_refusal(kind: fields::Kind) -> String {
          window, so the person cannot fill it here. Do not ask for the value in the chat. Tell the person what the \
          step needs, and go on without it.",
         kind.noun()
+    )
+}
+
+/// What the agent hears for a click on a page that takes payment details: nobody can approve a payment on the
+/// machine's browser, so the person takes the step.
+pub(crate) fn payment_refusal(url: &str) -> String {
+    format!(
+        "This page takes payment details ({url}), so this click can complete a payment. Only the person may approve \
+         one, and this browser has no window to ask them in. Nothing was clicked. Do not try the step another way. \
+         Give the person this page's address, and say what is left to do there."
     )
 }
 

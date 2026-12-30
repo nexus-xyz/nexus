@@ -42,6 +42,11 @@
       ...((element instanceof HTMLInputElement && !['password', 'file'].includes(element.type)) || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement ? { value: element.value.slice(0, 1000) } : {}),
       ...(element instanceof HTMLSelectElement ? { options: [...element.options].slice(0, 100).map((option) => ({ value: option.value, text: option.text, disabled: option.disabled || option.parentElement?.disabled === true })) } : {}) };
   };
+  /* A field as `describe` gives it, for the app's password, card and ID rule. */
+  const described = (element) => {
+    const label = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement ? field(element).text : (element.getAttribute('aria-label') || '');
+    return { type: element.getAttribute('type') || '', autocomplete: element.getAttribute('autocomplete') || '', name: element.getAttribute('name') || '', id: element.id || '', label, placeholder: element.getAttribute('placeholder') || '' };
+  };
   const click = (event) => {
     if (!picking) return;
     event.preventDefault(); event.stopImmediatePropagation();
@@ -71,8 +76,23 @@
     describe(selector) {
       const element = document.querySelector(selector);
       if (!(element instanceof HTMLElement)) throw Error('Element not found');
-      const label = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement ? field(element).text : (element.getAttribute('aria-label') || '');
-      return { type: element.getAttribute('type') || '', autocomplete: element.getAttribute('autocomplete') || '', name: element.getAttribute('name') || '', id: element.id || '', label, placeholder: element.getAttribute('placeholder') || '' };
+      return described(element);
+    },
+    /* What a cloud machine's browser checks before a click: whether the control the click reaches acts (a field, a
+       choice or a link that only opens an address does not), the page's visible fields, its visible frames and its
+       address. The machine holds the click on a page that takes payment details. */
+    payment(selector) {
+      const element = document.querySelector(selector);
+      if (!(element instanceof HTMLElement)) throw Error('Element not found');
+      const control = element.closest('button,a[href],input,select,textarea,label,[role=button],[role=link],[role=checkbox],[role=radio],[role=option],[role=tab]') || element;
+      const role = control.getAttribute('role') || '';
+      const acts = control instanceof HTMLInputElement ? ['submit', 'button', 'image'].includes(control.type)
+        : control instanceof HTMLSelectElement || control instanceof HTMLTextAreaElement || control instanceof HTMLLabelElement || ['checkbox', 'radio', 'option', 'tab'].includes(role) ? false
+        : control instanceof HTMLAnchorElement && role !== 'button' ? /^\s*(#|javascript:)/i.test(control.getAttribute('href') || '')
+        : true;
+      const fields = [...document.querySelectorAll('input:not([type=hidden])')].filter(visible).slice(0, 100).map(described);
+      const frames = [...document.querySelectorAll('iframe')].filter((frame) => { const rect = frame.getBoundingClientRect(); return rect.width > 40 && rect.height > 10 && visible(frame); }).slice(0, 30).map((frame) => frame.src);
+      return { acts, fields, frames, url: location.href };
     },
     type(selector, text) {
       const element = document.querySelector(selector);

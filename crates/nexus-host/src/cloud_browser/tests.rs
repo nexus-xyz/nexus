@@ -132,6 +132,14 @@ fn reply(call: &Value, next_target: &mut u32) -> (Vec<Value>, String) {
                     } else {
                         json!({"type": "text", "name": "q"})
                     }
+                } else if called.starts_with("payment(") {
+                    // `#place-order` sits beside a card field; `#buy` and `#add` on a product page do not.
+                    let fields = if called.contains("place-order") {
+                        json!([{"type": "text", "autocomplete": "cc-number"}])
+                    } else {
+                        json!([{"type": "number", "name": "quantity"}])
+                    };
+                    json!({"acts": true, "fields": fields, "frames": [], "url": "https://shop.example.com/products/mug"})
                 } else if called.starts_with("info()") {
                     json!({"logs": ["ready"]})
                 } else {
@@ -324,7 +332,7 @@ async fn a_full_browser_closes_its_oldest_tab_for_a_new_one() {
 }
 
 #[tokio::test]
-async fn a_secret_field_is_refused_on_the_machine_and_a_buy_click_is_not() {
+async fn a_secret_field_or_a_payment_click_is_refused_on_the_machine_and_a_buy_click_is_not() {
     let (browsers, calls, _hub, dir) = browsers().await;
     tool(
         &browsers,
@@ -343,16 +351,23 @@ async fn a_secret_field_is_refused_on_the_machine_and_a_buy_click_is_not() {
     assert_eq!(secret["isError"], true);
     let said = text(&secret)["error"].as_str().unwrap_or_default().to_string();
     assert!(said.contains("a password") && said.contains("no window"), "{said}");
-    // A click goes to the page, whatever its control says.
-    let bought = tool(&browsers, "t1", "browser_click", json!({"selector": "#buy"})).await;
-    assert_eq!(bought["isError"], false, "{bought}");
+    // A "Buy now" or "Add" button on a product page goes to the page: its words never count.
+    for selector in ["#buy", "#add"] {
+        let clicked = tool(&browsers, "t1", "browser_click", json!({"selector": selector})).await;
+        assert_eq!(clicked["isError"], false, "{clicked}");
+    }
+    // A click beside a card field is held for the person, and never reaches the page.
+    let paid = tool(&browsers, "t1", "browser_click", json!({"selector": "#place-order"})).await;
+    assert_eq!(paid["isError"], true, "{paid}");
+    let said = text(&paid)["error"].as_str().unwrap_or_default().to_string();
+    assert!(
+        said.contains("payment details") && said.contains("Nothing was clicked"),
+        "{said}"
+    );
     let calls = calls.lock().expect("calls").clone();
     assert!(!calls.iter().any(|call| call.starts_with("page type(")), "{calls:?}");
-    assert_eq!(
-        calls.iter().filter(|call| call.starts_with("page click(")).count(),
-        1,
-        "{calls:?}"
-    );
+    let clicked: Vec<&String> = calls.iter().filter(|call| call.starts_with("page click(")).collect();
+    assert_eq!(clicked, ["page click(\"#buy\")", "page click(\"#add\")"], "{calls:?}");
     let _ = std::fs::remove_dir_all(dir);
 }
 
