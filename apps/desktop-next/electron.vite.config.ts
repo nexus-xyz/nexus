@@ -1,6 +1,7 @@
 import { resolve } from 'node:path'
 import { defineConfig } from 'electron-vite'
 import { version } from './package.json'
+import { videoEnabled } from './src/shared/film/video'
 import { notices } from './vite.notices'
 import { renderer, shared } from './vite.renderer'
 
@@ -8,12 +9,13 @@ import { renderer, shared } from './vite.renderer'
 const { NEXUS_DESKTOP_BETA_BOARD_ORIGIN: origin, NEXUS_DESKTOP_BETA_BOARD_ORG_SHA256: orgSha256, NEXUS_BUILD_VERSION: built = version } = process.env
 const boardPilot = origin && orgSha256 ? { version: built, origin, orgSha256 } : null
 
+const video = { __NEXUS_DESKTOP_VIDEO__: JSON.stringify(videoEnabled(process.env.NEXUS_DESKTOP_VIDEO)) }
 const legal = () => notices('out/THIRD_PARTY_NOTICES.txt')
 
 export default defineConfig({
   main: {
     plugins: [legal()],
-    define: { __NEXUS_BOARD_PILOT__: JSON.stringify(boardPilot) },
+    define: { ...video, __NEXUS_BOARD_PILOT__: JSON.stringify(boardPilot) },
     resolve: { alias: { '@shared': shared } },
     build: {
       externalizeDeps: true,
@@ -22,6 +24,7 @@ export default defineConfig({
     },
   },
   preload: {
+    define: video,
     plugins: [legal()],
     resolve: { alias: { '@shared': shared } },
     build: {
@@ -34,5 +37,5 @@ export default defineConfig({
     },
   },
   // The pill over other apps is a page of its own: it needs none of the app.
-  renderer: { ...renderer, plugins: [...renderer.plugins!, legal()], build: { ...renderer.build, rollupOptions: { input: { index: resolve(import.meta.dirname, 'src/renderer/index.html'), pill: resolve(import.meta.dirname, 'src/renderer/pill.html') } } } },
+  renderer: { ...renderer, define: { ...renderer.define, ...video }, plugins: [...renderer.plugins!, legal()], build: { ...renderer.build, rollupOptions: { input: { index: resolve(import.meta.dirname, 'src/renderer/index.html'), pill: resolve(import.meta.dirname, 'src/renderer/pill.html') } } } },
 })

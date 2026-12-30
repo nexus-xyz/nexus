@@ -11,7 +11,11 @@ const STEPS = ['plan', 'github', 'work']
 /** The person's menu opens the steps, and Skip goes to the one that is asked for. */
 export const at = async (page: Page, step: string, name: string) => {
   await page.evaluate('window.open = () => null')
-  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: /Sam/ }).click()
+  const sidebar = page.getByRole('button', { name: 'Show sidebar' })
+  const person = page.getByRole('button', { name: /Sam/ })
+  await sidebar.or(person).first().waitFor()
+  if (await sidebar.isVisible()) await sidebar.click()
+  await person.click()
   await page.getByRole('menuitem', { name: 'Set up Nexus' }).click()
   await title(page, 'Connect your subscriptions')
   for (const next of ['GitHub', 'Connect your work'].slice(0, STEPS.indexOf(step))) {
@@ -105,6 +109,10 @@ export default {
       await plans(page)
       await page.getByRole('button', { name: 'Connect Claude' }).click()
       await page.getByText(/in your browser/).waitFor()
+      const open = await page.getByRole('button', { name: 'Open page' }).boundingBox()
+      const cancel = await page.getByRole('button', { name: 'Cancel' }).boundingBox()
+      if (!open || !cancel || open.y !== cancel.y) throw new Error('Keep both sign-in buttons on one row')
+      await page.getByPlaceholder('Paste code').waitFor()
       // No to it, and the row is as it was.
       await page.getByRole('button', { name: 'Cancel' }).click()
       await page.getByRole('button', { name: 'Connect Claude' }).click()

@@ -1,6 +1,6 @@
 # The checks of the Electron app (apps/desktop-next): types, lint, unit tests, and the main path in a real window.
 # desktop.yml calls this on a pull request and in the merge queue, only when apps/desktop-next changed, and its required
-# check `desktop (all systems)` waits for it. On main it runs by itself: a release needs a green run on its commit.
+# check `desktop (all systems)` waits for it. On main, reuse only checks the queue passed on the exact push SHA.
 # The checks have no secrets and no real account: everything runs on fakes. Only `web-dev` may hold one, on a push to main.
 name: desktop-next
 
@@ -24,7 +24,58 @@ defaults:
     working-directory: apps/desktop-next
 
 jobs:
+  # Only the push can reuse a run. Never walk back to an earlier commit, even for a multi-commit push.
+  queue:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      passed: ${{ steps.proof.outputs.passed }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - id: proof
+        working-directory: .github/scripts
+        env:
+          # Include every check in works, not only the three jobs a release needs.
+          CI_QUEUE_PROOF: |-
+            desktop-next / types and lint
+            desktop-next / fake
+            desktop-next / tests
+            desktop-next / draws and size
+            desktop-next / website asks once
+            desktop-next / nothing flickers, part 1 of 4
+            desktop-next / nothing flickers, part 2 of 4
+            desktop-next / nothing flickers, part 3 of 4
+            desktop-next / nothing flickers, part 4 of 4
+            desktop-next / smoke
+            desktop-next / opens in time
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.request
+          from queue_proof import parse_proof, queue_ran
+
+          # desktop.yml grants only contents: read, even for jobs that run only on push.
+          # Read the public runs without a token. A rate limit runs the checks like any other API error.
+          def api(path):
+              with urllib.request.urlopen(f"{os.environ['GITHUB_API_URL']}/{path}", timeout=10) as response:
+                  return json.load(response)
+
+          answer = queue_ran(api, os.environ['GITHUB_REPOSITORY'], '.github/workflows/desktop.yml',
+                             os.environ['GITHUB_SHA'], parse_proof(os.environ['CI_QUEUE_PROOF']))
+          print(answer.why)
+          if answer.ran:
+              with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+                  print('passed=true', file=output)
+          PY
+
   code:
+    needs: queue
+    if: ${{ !cancelled() && needs.queue.outputs.passed != 'true' }}
     name: types and lint
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -39,7 +90,8 @@ jobs:
   # from, once for each such commit. desktop-next-engine.yml keeps it on main, so a pull request builds it only when it
   # moves to another commit.
   fake:
-    if: ${{ inputs.draft != 'true' }}
+    needs: queue
+    if: ${{ !cancelled() && needs.queue.outputs.passed != 'true' && inputs.draft != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     outputs:
@@ -82,7 +134,7 @@ jobs:
   # In a job of its own: the one above ran the engine's code.
   keep-fake:
     needs: fake
-    if: needs.fake.outputs.built == 'true'
+    if: ${{ !cancelled() && needs.fake.result == 'success' && needs.fake.outputs.built == 'true' }}
     name: keep the made-up server
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -148,11 +200,12 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # The website's files, built without credentials and scanned, once every check of `works` is green. Only on a push to main.
+  # Build and scan the website on main after works passed here or in the queue on this commit.
   web-check:
-    needs: works
-    # `!cancelled()`, because a skipped `keep-fake` would skip this too.
-    if: ${{ !cancelled() && needs.works.result == 'success' && github.repository == 'nexus-xyz/nexus' && github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+    needs: [queue, works]
+    if: >-
+      !cancelled() && github.repository == 'nexus-xyz/nexus' && github.ref == 'refs/heads/main' && github.event_name == 'push' &&
+      (needs.works.result == 'success' || (needs.works.result == 'skipped' && needs.queue.outputs.passed == 'true'))
     name: website files
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -183,8 +236,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Moves the website's dev address to them. desktop-next-web.yml moves production, by hand. A release needs a green run
-  # of this workflow, so a failure at the web host does not make the run red: it shows on this job.
+  # Move the dev address. desktop-next-web.yml moves production by hand. A web host failure affects only this job.
   web-dev:
     needs: web-check
     if: ${{ !cancelled() && needs.web-check.result == 'success' && github.repository == 'nexus-xyz/nexus' && github.ref == 'refs/heads/main' && github.event_name == 'push' }}

@@ -75,3 +75,20 @@ it('does not pick a plan for someone with more than one eligible account', async
   expect(await request('r1', 'r1', { agent: 'claude' })).toHaveProperty('refused')
   expect(call).toHaveBeenCalledOnce()
 })
+
+it('gives a new Claude request its plan by itself, once its receipt is verified', async () => {
+  const claude = { ...target, agent: 'claude' }
+  logins.mockResolvedValue({ logins: [{ agent: 'claude', kept: 'computer' }] })
+  const given = () => call.mock.calls.filter(([method]) => method === 'plans.give')
+  call.mockResolvedValueOnce(claude).mockResolvedValueOnce({ session }).mockResolvedValueOnce({ ...plan, connected: false })
+  expect(await request('r1', 'r1', { agent: 'claude' })).toEqual({ session })
+  await vi.waitFor(() => expect(given()).toEqual([['plans.give', { session: 's1', woke: true }]]))
+  expect(call).toHaveBeenCalledWith('board.verifyPlan', { root: 'r1', id: 's1', agent: 'claude' })
+  // Not this person's own request: nothing goes.
+  call.mockClear()
+  call.mockResolvedValueOnce(claude).mockResolvedValueOnce({ session }).mockResolvedValueOnce(null)
+  await request('r1', 'r1', { agent: 'claude' })
+  await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(3))
+  await Promise.resolve()
+  expect(given()).toEqual([])
+})

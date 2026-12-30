@@ -77,7 +77,7 @@ that the CLI leaves off, so a workspace build tests a different CLI. These are t
 
 On a draft pull request, the `crates`, `cli` and `desktop` workflows run only lint checks, no tests.
 Mark the pull request ready to run everything on the same commit.
-To run everything on a draft, ask a maintainer to add the `full-ci` label.
+To run everything on a draft, or once more on a ready pull request, ask a maintainer to add the `full-ci` label.
 
 Formatting, for every Rust change:
 

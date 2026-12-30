@@ -9,7 +9,8 @@ const PLANS: Record<string, string> = { claude: 'Claude plan', codex: 'ChatGPT p
 /** The launcher of each agent the `nexus` command starts, and its word for "go on with this one". */
 const LAUNCHERS: Record<string, [string, string]> = { claude: ['claude', '--resume'], codex: ['codex', 'resume'], antigravity: ['agy', '--conversation'] }
 const PLAIN = /^[A-Za-z0-9._-]+$/
-const capital = (word: string) => word.charAt(0).toUpperCase() + word.slice(1)
+export const PRODUCTS: Record<string, string> = { core: 'API', agents: 'Coding agents', chat: 'Chat' }
+export const capital = (word: string) => word.charAt(0).toUpperCase() + word.slice(1)
 
 export const runAgent = (agent: string) => (agentName(agent) === 'The agent' ? agent : agentName(agent))
 

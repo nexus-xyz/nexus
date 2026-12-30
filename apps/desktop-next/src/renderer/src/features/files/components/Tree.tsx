@@ -43,6 +43,8 @@ export function Tree({ session, rows, selected, status, folders, onToggle, onOpe
   // eslint-disable-next-line react-hooks/incompatible-library
   const virtual = useVirtualizer({ count: rows.length, getScrollElement: () => scroll.current, estimateSize: () => 26, overscan: 12 })
   const here = Math.min(at, rows.length - 1)
+  const range = virtual.range
+  const stop = range && (here < range.startIndex || here > range.endIndex) ? range.startIndex : here
   // It opens where the person was. A folder's rows come when its folder was read, so it waits for that one.
   const [was, setWas] = useState(() => placeOf(session).tree)
   useEffect(() => {
@@ -102,7 +104,8 @@ export function Tree({ session, rows, selected, status, folders, onToggle, onOpe
               aria-level={depth + 1}
               aria-expanded={node.folder ? open : undefined}
               aria-selected={selected === node.path}
-              tabIndex={item.index === here ? 0 : -1}
+              tabIndex={item.index === stop ? 0 : -1}
+              onFocus={() => setAt(item.index)}
               title={node.path}
               onPointerEnter={pdf ? (event) => {
                 const row = event.currentTarget

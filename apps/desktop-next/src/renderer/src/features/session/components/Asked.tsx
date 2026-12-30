@@ -8,7 +8,7 @@ import { answerRequest, stopTurn, undoAction, useLive, useProject, useServerOf, 
 import { now } from '@/services/core'
 import { Button, Icon, Switch } from '@/ui'
 import { useAim } from '@/ui/aim'
-import { askedAction, askedStart, asksFor } from '../asked'
+import { askedAction, askedStart, asksFor, shortQuestion } from '../asked'
 import { askedSchedule } from '../askedSchedule'
 import { useSending } from '../sending'
 import { Card, OnPage, useWhole } from './Card'
@@ -172,7 +172,7 @@ function Start({ session, request, start, more }: { session: string; request: st
         </>
       }
     >
-      <Request agent={agent} tool="request" input={input} region={region} />
+      <Request agent={agent} tool="request" input={input} region={region} prose />
     </Card>
   )
 }
@@ -187,9 +187,10 @@ interface Asks {
 function Action({ session, request, action, more }: Asks) {
   const agent = useSessionRow(session)?.agent
   const input = useMemo(() => askedAction(action), [action])
+  const deleting = action.action === 'session.delete'
   return (
-    <YesOrNo session={session} request={request} action={action} more={more} input={input} no="No" yes="Yes">
-      {(region) => <Request agent={agent} tool="request" input={input} region={region} />}
+    <YesOrNo session={session} request={request} action={action} more={more} input={action} no={deleting ? 'Cancel' : 'Deny'} yes={deleting ? 'Delete session' : 'Allow'}>
+      {(region) => <Request agent={agent} tool="request" input={input} region={region} prose />}
     </YesOrNo>
   )
 }
@@ -216,6 +217,7 @@ function YesOrNo({ session, request, action, more, input, no, yes, children }: A
   return (
     <Card
       title={showHidden(action.question)}
+      fullTitle={shortQuestion(action.question)}
       more={more}
       error={error}
       note={sent ? sending : undefined}
@@ -226,7 +228,7 @@ function YesOrNo({ session, request, action, more, input, no, yes, children }: A
           </Button>
           {rest}
           {whole && (
-            <Button variant="primary" disabled={sent} {...approving(() => reply({ kind: 'approve' }))}>
+            <Button variant={action.action === 'session.delete' ? 'danger' : 'primary'} disabled={sent} {...approving(() => reply({ kind: 'approve' }))}>
               {yes}
             </Button>
           )}

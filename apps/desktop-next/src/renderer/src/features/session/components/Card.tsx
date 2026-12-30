@@ -3,6 +3,7 @@ import type { Decision } from '@shared/nexus-kit/protocol/types'
 import { type Answer, answerPrompt } from '@/models/sessions/answers'
 import type { Prompt } from '@/models/sessions'
 import { keyCaps } from '@/models/keys'
+import { cn } from '@/lib/cn'
 import { AgentMark, AgentTile, Button, Input, Keys } from '@/ui'
 import { mayAllow, mayClick, type Shown, show, typing } from '../approval'
 import { useSending } from '../sending'
@@ -17,6 +18,7 @@ export interface CardProps {
 
 interface Props {
   title: string
+  fullTitle?: boolean
   /** Whose mark stands before the title. */
   agent?: string | null
   /** Its logo stands there too: the service that it is about. */
@@ -42,7 +44,7 @@ export const OnPage = createContext<{ about: ReactNode } | undefined>(undefined)
 export const YesKeys = () => (useContext(OnPage) ? null : <Keys quiet caps={keyCaps('Mod+Enter')} className="text-current! opacity-80" />)
 
 /** A question over the composer. Its middle scrolls, so the answers stay in view however long it is. */
-export function Card({ title, agent, logo, place, note, error, more = 0, children, footer, element, onKeyDown }: Props) {
+export function Card({ title, fullTitle, agent, logo, place, note, error, more = 0, children, footer, element, onKeyDown }: Props) {
   const page = useContext(OnPage)
   if (page)
     return (
@@ -50,7 +52,7 @@ export function Card({ title, agent, logo, place, note, error, more = 0, childre
         <header className="flex items-start gap-3">
           <AgentTile of={agent} />
           <div className="min-w-0 flex-1">
-            <h3 className="line-clamp-3 text-base font-medium text-pretty break-words text-foreground">{title}</h3>
+            <h3 className={cn('text-base font-medium text-pretty break-words text-foreground', !fullTitle && 'line-clamp-3')}>{title}</h3>
             {page.about}
             {place && <p className="text-xs wrap-anywhere text-muted-foreground">{place}</p>}
           </div>
@@ -74,7 +76,7 @@ export function Card({ title, agent, logo, place, note, error, more = 0, childre
       <header className="flex items-center gap-2">
         {agent ? <AgentMark of={agent} size={14} /> : <span className="size-2 shrink-0 rounded-full bg-waiting" />}
         {logo}
-        <h2 className="line-clamp-2 min-w-0 flex-1 font-medium break-words text-foreground">{title}</h2>
+        <h2 className={cn('min-w-0 flex-1 font-medium break-words text-foreground', !fullTitle && 'line-clamp-2')}>{title}</h2>
         {more > 0 && <span className="text-xs text-faint">{more} more after this</span>}
         {place && <span className="shrink-0 text-xs text-muted-foreground">{place}</span>}
       </header>

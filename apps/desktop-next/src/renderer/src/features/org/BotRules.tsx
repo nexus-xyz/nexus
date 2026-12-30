@@ -36,7 +36,7 @@ function Sections({ team, lock }: { team?: string; lock: boolean }) {
   const bots = useQuery({ queryKey: ['bot-rules', team], queryFn: () => call('policy.bots', { team }) })
   const meetings = useQuery({ queryKey: ['meeting-rules', team], queryFn: () => call('policy.meetings', { team }) })
   const whose = team ? 'this team' : 'everyone'
-  const setBots = (title: string, action: string, change: Partial<Bots>) => confirm({ title, body: `It applies to ${whose}.`, action, run: () => call('policy.setBots', { team, change }) })
+  const setBots = (title: string, action: string, change: Partial<Bots>) => confirm({ title, body: change.enabled === false ? `Every personal bot stops for ${whose}, Nexus included.` : `It applies to ${whose}.`, action, run: () => call('policy.setBots', { team, change }) })
   const setMeetings = (title: string, action: string, change: Partial<Meetings>) => confirm({ title, body: `It applies to ${whose}.`, action, run: () => call('policy.setMeetings', { team, change }) })
   return (
     <>

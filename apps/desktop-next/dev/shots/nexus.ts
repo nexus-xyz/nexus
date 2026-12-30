@@ -470,7 +470,15 @@ export default {
   many: { world: 'nexus-many', run: async (page) => (await page.getByText('What did Kim ask for?').first().click(), await page.getByText('Kim asked for the numbers').waitFor()) },
   'page-personal': { ...one, world: 'nexus-personal', path: '/nexus', run: async (page) => (await page.getByText('Nexus can read').waitFor()) },
   'permissions-personal': { ...settings, world: 'nexus-personal', path: '/settings?section=assistant', run: (page) => page.getByText('The most is $200').waitFor() },
-  permissions: { ...settings, path: '/settings?section=assistant', run: (page) => page.getByText('Always allowed').waitFor() },
+  permissions: {
+    ...settings,
+    path: '/settings?section=assistant',
+    run: async (page) => {
+      await page.getByText('Always allowed').waitFor()
+      const locked = page.locator('main label:has(input[type=radio][disabled])').first()
+      assert.equal(await locked.evaluate((el) => getComputedStyle(el).opacity), '1', 'Keep the reason for a locked option readable')
+    },
+  },
   memory: { ...one, path: '/settings?section=memory', run: (page) => page.getByText('Aisle seat').waitFor() },
   'permissions-narrow': { ...settings, size: [560, 900], path: '/settings?section=assistant', run: (page) => page.getByText('Always allowed').waitFor() },
   'permissions-end': { ...settings, path: '/settings?section=assistant', run: async (page) => (await page.getByText('Ends your agent links').waitFor(), await page.getByText('Passwords and payment methods').first().scrollIntoViewIfNeeded()) },

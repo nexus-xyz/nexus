@@ -299,7 +299,8 @@ async function play(page: Page, name: string, scene: Scene, theme: string, glass
     // Gone, and back where it was. One Escape too many leaves Settings.
     if (await page.evaluate<boolean>(OPEN)) await page.keyboard.press('Escape')
     await page.mouse.move(640, 5)
-    await still(page)
+    // Keep both waits when resetting the scene.
+    if (scene.only || scene.before) await still(page)
     if (scene.only) await page.evaluate((to) => void (location.hash = to), go)
     if (name === 'icon button') await button(/ sidebar$/)(page).click()
     if (name === 'sidebar tab') await page.getByRole('tab', { name: 'Work' }).click()
@@ -377,7 +378,11 @@ async function look(theme: 'light' | 'dark', glass: boolean, late = false) {
       if (scene.slow) await page.route(scene.slow, (route) => void answers.promise.then(() => route.continue().catch(() => {})))
       if (scene.slowCall) await slowCall(page, scene.slowCall)
       await page.goto(`${fake.origin}/?world=${scene.world ?? 'default'}#${scene.path ?? '/'}`)
-      await page.locator('html[data-ready]').waitFor({ timeout: 30_000 })
+      // Check on each frame instead of backing off between attempts.
+      await page.waitForFunction(() => {
+        const html = document.documentElement
+        return html.hasAttribute('data-ready') && html.checkVisibility({ visibilityProperty: true }) && html.offsetWidth > 0 && html.offsetHeight > 0
+      }, undefined, { timeout: 30_000 })
       await prepare(page)
       await play(page, name, scene, theme, glass, late)
     } catch (error) {

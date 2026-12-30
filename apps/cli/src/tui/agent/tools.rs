@@ -664,11 +664,16 @@ fn plan_write(workspace: &Path, path: &str, content: &str) -> Result<Plan, Strin
 /// Run `command` in a shell in the workspace: its exit code (`None` when it ran out of time and was stopped) and its
 /// output, standard error after standard output.
 pub fn run_command(workspace: &Path, command: &str, timeout: Duration) -> Result<(Option<i32>, String), String> {
-    let mut shell = if cfg!(windows) {
+    // cmd does not read the C runtime's `\"` quoting that `args` would add, so the command goes as written, the way
+    // a prompt takes it. `/S` strips only the outer quotes, so a command that starts and ends with a quote keeps both.
+    #[cfg(windows)]
+    let mut shell = {
         let mut shell = Command::new("cmd");
-        shell.args(["/C", command]);
+        std::os::windows::process::CommandExt::raw_arg(&mut shell, format!("/D /S /C \"{command}\""));
         shell
-    } else {
+    };
+    #[cfg(not(windows))]
+    let mut shell = {
         let mut shell = Command::new("sh");
         shell.args(["-c", command]);
         shell
@@ -794,3 +799,7 @@ pub(super) fn clip(text: &str) -> String {
 #[cfg(test)]
 #[path = "tools_tests.rs"]
 mod tests;
+
+#[cfg(all(test, windows))]
+#[path = "tools_windows_tests.rs"]
+mod windows_tests;

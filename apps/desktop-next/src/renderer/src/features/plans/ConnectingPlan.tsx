@@ -78,7 +78,7 @@ export function ConnectingPlan({ maker, account, leaves, close }: { maker: PlanM
         <div className="flex gap-1.5 pb-3">
           <Input
             aria-label="Code from the page"
-            placeholder="Did the page show a code? Paste it here"
+            placeholder="Paste code"
             autoComplete="off"
             value={code}
             onChange={(event) => setCode(event.target.value)}
@@ -105,7 +105,7 @@ export function Line({ words, waits, alert, children }: { words: string; waits?:
         {waits && <Spinner size={14} />}
         {words}
       </p>
-      {children}
+      <div className="flex flex-wrap gap-1.5">{children}</div>
     </div>
   )
 }

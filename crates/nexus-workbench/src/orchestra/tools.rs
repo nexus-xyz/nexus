@@ -34,6 +34,7 @@ pub use super::read_session_result::NAME as READ_SESSION_RESULT;
 pub const WAIT: &str = "wait_sessions";
 pub const LIST: &str = "list_sessions";
 pub const CHECK_USAGE: &str = "check_usage";
+pub use super::whoami::NAME as WHOAMI;
 
 /// Deliver a result or arrange its delivery within the grant's session scope.
 #[cfg(feature = "opencode")]
@@ -60,7 +61,7 @@ const MODEL_DESCRIPTION: &str = concat!(
 const ALIAS: &str = "It is an alias kept for one release:";
 
 /// The tools, in the order `tools/list` gives them.
-pub const NAMES: [&str; 21] = [
+pub const NAMES: [&str; 22] = [
     START,
     MESSAGE,
     WAIT,
@@ -82,6 +83,7 @@ pub const NAMES: [&str; 21] = [
     UNSCHEDULE,
     REQUEST_ENABLE,
     CHECK_USAGE,
+    WHOAMI,
 ];
 
 /// The tools the agent asks the person for at every call: what they write outlasts the crew. Claude Code gets every
@@ -484,6 +486,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
             "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true}
         }),
     ];
+    tools.push(super::whoami::definition());
     // The inbox tools go after their aliases, as in `NAMES`.
     let at = tools
         .iter()
@@ -525,6 +528,9 @@ pub(crate) async fn call(
         || grant.and_then(|grant| crate::app_actions::setup_rights::origin(workbench, caller, &grant.agent_id));
     if name == CHECK_USAGE {
         return Some(Call::Now(result(check_usage(workbench, caller, arguments).await)));
+    }
+    if name == WHOAMI {
+        return Some(Call::Now(result(super::whoami::call(workbench, caller).await)));
     }
     if name == LIST_PROJECTS && arguments.is_some_and(|value| !value.is_null() && !value.is_object()) {
         return Some(Call::Now(result(Err(bad(
@@ -698,6 +704,14 @@ fn is_cloud(workbench: &Workbench, caller: &str, child: &str) -> bool {
 pub(crate) fn result(answer: Result<Value, OrchError>) -> Value {
     match answer {
         Ok(value) => text_result(value.to_string(), false),
+        // A tool that can't work where the session runs: why, and what would make it work.
+        Err(OrchError {
+            code,
+            message,
+            fix: Some(fix),
+            gateway_code: None,
+            ..
+        }) => text_result(json!({"code": code, "why": message, "fix": fix}).to_string(), true),
         Err(OrchError {
             gateway_code: Some(code),
             message,
@@ -989,7 +1003,8 @@ mod tests {
                 LIST_PROJECTS,
                 MESSAGE_STATUS,
                 INBOX_STATUS,
-                SCHEDULES
+                SCHEDULES,
+                WHOAMI
             ]
         );
         let start = tools[0]["description"].as_str().unwrap_or_default();

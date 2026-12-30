@@ -113,9 +113,10 @@ export default {
       if (planAccount === 'device') onDevice(kept, agent)
       else if (planAccount) usable(kept, planAccount, agent)
       kept.starts[idempotencyKey] = planAccount ?? null
-      if (planAccount && id) kept.sessions[id] = { loginId: planAccount, canChange: planAccount !== 'device' }
     }
-    return { id: (await world.startsInCloud?.(body as Record<string, string>)) ?? id, payer, agent, state: 'starting' }
+    const made = (await world.startsInCloud?.(body as Record<string, string>)) ?? id
+    if (world.rest?.planLogins && planAccount && made) of(world).sessions[made] = { loginId: planAccount, canChange: planAccount !== 'device' }
+    return { id: made, payer, agent, state: 'starting' }
   },
   // A session that started without a login has none, and never gets one.
   'GET /v1/sessions/:id/plan-login': ({ world, params }) => (world.rest?.planLogins ? of(world).sessions[params.id!] : undefined) ?? { loginId: null, canChange: false },

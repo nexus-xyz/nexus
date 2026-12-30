@@ -90,7 +90,7 @@ Read these before you change code:
 
 ## Before you push
 
-Open each PR as a draft. On a draft, the `crates`, `cli` and `desktop` workflows run only lint checks, unless it has the `full-ci` label.
+Open each PR as a draft. On a draft, the `crates`, `cli` and `desktop` workflows run only lint checks, unless it has the `full-ci` label. On a ready PR, that label starts the three once more.
 Mark it ready once, when the work is done and the checks below pass. That starts the full run on the same commit.
 Do not push to find out whether the code compiles. Before each push, run these for each Rust crate you changed:
 

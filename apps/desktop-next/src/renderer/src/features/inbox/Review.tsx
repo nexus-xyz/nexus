@@ -78,7 +78,7 @@ export function Review({ card, cards }: { card: Card; cards: readonly Card[] }) 
               )}
               {outcome && <Facts session={card.session} outcome={outcome} />}
             </div>
-            <div className="flex shrink-0 flex-col gap-3 px-6 pt-2 pb-6">
+            <div data-bottom-bar className="flex shrink-0 flex-col gap-3 px-6 pt-2 pb-6">
               <Change key={card.session} card={card} onSent={() => go(next)} />
               <div className="flex gap-2">
                 {!unread && (
