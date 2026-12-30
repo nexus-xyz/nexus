@@ -8,6 +8,7 @@ import { fileSessions, orderGroups, renameSection, toggleGroup, useArrangement, 
 import { askStart } from '@/models/sessions/place'
 import { useSchedules } from '@/models/schedules'
 import { cn } from '@/lib/cn'
+import { travels } from '@/ui/motion'
 import { Checkbox, Chevron, Collapse, Icon, IconButton, type IconType, Input, Menu, MenuContent, MenuTrigger, ProjectIcon, StatusMark } from '@/ui'
 import { dropTarget, endDrag, startDrag, useDrag, useDropMark } from '../drag'
 import { toggle, useSelect } from '../select'
@@ -52,7 +53,7 @@ export const Group = memo(function Group({ long, first, ...props }: Props & { lo
     if (!added) return
     useJustAdded.setState({ project: undefined })
     // Behind the rows that make room for it.
-    setTimeout(() => box.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 250)
+    setTimeout(() => box.current?.scrollIntoView({ block: 'nearest', behavior: travels() ? 'smooth' : 'auto' }), 250)
   }, [added])
   // A new section asks for its name at once, wherever it is.
   const naming = useRenamingSection((s) => kind === 'section' && s.section === id)

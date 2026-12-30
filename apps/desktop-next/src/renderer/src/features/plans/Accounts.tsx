@@ -3,6 +3,7 @@ import { type ReactNode, useState } from 'react'
 import { cn } from '@/lib/cn'
 import type { LimitLeft } from '@/lib/limits'
 import { startOn } from '@/models/agents'
+import { useOwnCloud } from '@/models/cloudPlans'
 import type { PlanAccount, PlanMaker } from '@/models/plans'
 import { AgentMark, Button, Icon, IconButton, Menu, MenuCheckItem, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Switch } from '@/ui'
 import { LimitBars, LimitsWaiting } from '@/ui/Meter'
@@ -74,7 +75,9 @@ function Block({ maker, account, manage, picks, skips, children }: { maker: Plan
   const ended = endedWords(maker, account)
   const here = isHere(account)
   const name = nameOf(maker, account)
-  const kept = !here && !ended && (account.off ? 'Not available in the cloud right now' : 'Cloud only')
+  const ownCloud = useOwnCloud()
+  const kept = !here && !ended && (ownCloud ? "Not used on your organization's machines" : account.off ? 'Not available in the cloud right now' : 'Cloud only')
+  const local = here && !account.connected && !ended && !account.off && !ownCloud && 'Not connected for the cloud'
   return (
     <div
       className={cn(
@@ -92,9 +95,9 @@ function Block({ maker, account, manage, picks, skips, children }: { maker: Plan
             <span className="truncate" title={name}>
               {name}
             </span>
-            {account.connected && <Yes />}
+            {account.connected && (here || !ownCloud) && <Yes />}
           </div>
-          <About words={[account.email && (account.plan ?? plan), kept, manage.resets?.(maker, account)?.text, skips && here && manage.switches?.(maker)?.skipped(account) && 'Skipped when switching', !ended && state === 'none' && 'Limits not available', !ended && !!limits.length && read && `Last read ${read}`]} ended={ended} />
+          <About words={[account.email && (account.plan ?? plan), kept || local, manage.resets?.(maker, account)?.text, skips && here && manage.switches?.(maker)?.skipped(account) && 'Skipped when switching', !ended && state === 'none' && 'Limits not available', !ended && !!limits.length && read && `Last read ${read}`]} ended={ended} />
         </div>
         <div className="ml-auto flex flex-wrap items-center justify-end gap-3">
           {picks && (

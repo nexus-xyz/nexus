@@ -101,7 +101,7 @@ export function MessageActions({ session, text, images, seq, at }: { session: st
       <CopyButton label="Copy message" text={() => text} />
       {may && text && <IconButton icon={GitBranch} label="Run in a subsession" size="sm" disabled={starting} onClick={() => void handOver()} />}
       {seq !== undefined && edits && <IconButton icon={Pencil} label="Edit this message" size="sm" onClick={() => void startEdit(session, { seq, text, images })} />}
-      {seq !== undefined && (back || (running && !closed && !onlyGoesOn(row))) && <IconButton icon={Undo2} label={running ? 'Rewind once the agent finishes' : 'Rewind to here'} size="sm" disabled={running} onClick={() => openOverlay('rewind', { session, seq, text, images })} />}
+      {seq !== undefined && (back || (running && !closed && !onlyGoesOn(row))) && <IconButton icon={Undo2} label={running ? 'Rewind once the agent finishes' : 'Rewind to here'} size="sm" aria-disabled={running || undefined} className="aria-disabled:opacity-40" onClick={running ? undefined : () => openOverlay('rewind', { session, seq, text, images })} />}
     </div>
   )
 }
