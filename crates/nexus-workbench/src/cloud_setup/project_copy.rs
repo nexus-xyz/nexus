@@ -217,4 +217,4 @@ fn look(repo: &str, dest: &Path, folder: String) -> Result<Copied, String> {
 
 #[cfg(all(test, unix))]
 #[path = "project_copy_tests.rs"]
-mod tests;
+pub(super) mod tests;

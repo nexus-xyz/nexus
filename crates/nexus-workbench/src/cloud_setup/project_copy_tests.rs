@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::super::tests::{bare, dir};
@@ -8,13 +9,17 @@ use super::*;
 use crate::clone::{self, Progress};
 
 /// A home folder with the remotes `web` and `api` beside it.
-struct Machine {
-    root: PathBuf,
-    home: PathBuf,
+pub(in crate::cloud_setup) struct Machine {
+    pub(in crate::cloud_setup) root: PathBuf,
+    pub(in crate::cloud_setup) home: PathBuf,
+    /// Clones since the last copy.
+    clones: AtomicUsize,
+    /// The repositories whose update GitHub refuses.
+    refused: Mutex<Vec<String>>,
 }
 
 impl Machine {
-    fn new(name: &str) -> Self {
+    pub(in crate::cloud_setup) fn new(name: &str) -> Self {
         let root = dir(name);
         let home = root.join("home");
         std::fs::create_dir_all(&home).expect("home");
@@ -22,16 +27,39 @@ impl Machine {
         for repo in ["web", "api"] {
             bare(&root.join("remotes"), repo, None);
         }
-        Machine { root, home }
+        Machine {
+            root,
+            home,
+            clones: AtomicUsize::new(0),
+            refused: Mutex::default(),
+        }
     }
 
     /// Makes the copy with real clones of the remotes, the script run as this user.
-    fn make(&self, order: serde_json::Value) -> Result<Copy, String> {
+    pub(in crate::cloud_setup) fn make(&self, order: serde_json::Value) -> Result<Copy, String> {
         let order: Order = serde_json::from_value(order).expect("an order");
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let run = |setup: &Setup, repo: &str, siblings: &[SiblingAuth], start: Start, auth: GithubAuth| {
+            self.run(setup, repo, siblings, start, auth)
+        };
+        let made = make_with(&order, &self.home, runtime.handle(), &run);
+        self.clones.store(0, Ordering::SeqCst);
+        made
+    }
+
+    /// One run of a machine's setup.
+    fn run(
+        &self,
+        setup: &Setup,
+        repo: &str,
+        siblings: &[SiblingAuth],
+        start: Start,
+        auth: GithubAuth,
+    ) -> Result<PathBuf, String> {
         let path = std::env::var("PATH").unwrap_or_default();
         let fetch = |plan: &clone::Plan, dest: &Path, path: &str, _: &GithubAuth, _: &dyn Fn(Progress)| {
             let name = plan.urls[0].rsplit('/').next().unwrap_or_default();
+            self.clones.fetch_add(1, Ordering::SeqCst);
             let ok = crate::process::command("git")
                 .args(["clone", "--quiet"])
                 .arg(self.root.join("remotes").join(name))
@@ -44,26 +72,110 @@ impl Machine {
         let agents = |dest: &Path, others: &[PathBuf], _: &str| {
             clone::run_project_setup(dest, others, &self.home, &path, Duration::from_secs(30), &|_| {})
         };
-        let run = |setup: &Setup, repo: &str, siblings: &[SiblingAuth], start: Start, auth: GithubAuth| {
-            let steps = Steps {
-                warm: &|_, _, _, _| None,
-                fetch: &fetch,
-                stop: &AtomicBool::new(false),
-                agents: &agents,
-            };
-            run_with(
-                setup,
-                repo,
-                siblings,
-                start,
-                &self.home,
-                &path,
-                Some(auth),
-                &|_| false,
-                &steps,
-            )
+        let copy = |repo: &str, at: &Checkout, dest: &Path, auth: &GithubAuth| {
+            if self
+                .refused
+                .lock()
+                .expect("refused")
+                .iter()
+                .any(|name| repo.ends_with(name))
+            {
+                return Err("refused".into());
+            }
+            // The clone's own `origin` is the remote beside the home folder.
+            let source = crate::cloud_setup::source(repo).expect("a source");
+            clone::refresh_at(&source, at, dest, &path, auth)
         };
-        make_with(&order, &self.home, runtime.handle(), &run)
+        let steps = Steps {
+            copy: &copy,
+            warm: &|_, _, _, _| None,
+            fetch: &fetch,
+            stop: &AtomicBool::new(false),
+            agents: &agents,
+        };
+        let known = |_: &Path| false;
+        run_with(
+            setup,
+            repo,
+            siblings,
+            start,
+            &self.home,
+            &path,
+            Some(auth),
+            &known,
+            &steps,
+        )
+    }
+
+    /// The machine's own start, with the primary at `branch`.
+    pub(in crate::cloud_setup) fn start(
+        &self,
+        repos: &[&str],
+        branch: Option<&str>,
+        script: &str,
+    ) -> (Setup, Result<PathBuf, String>) {
+        let token = || GithubAuth::new("ghs_secret123").expect("a token");
+        let setup = Setup::default();
+        setup.set_checkout(Checkout {
+            folder: None,
+            branch: branch.map(String::from),
+        });
+        setup.set_script(Some(script.to_string()));
+        setup.set_project_folder(Some("Shop".into()));
+        let given = Arc::new(Given("ghs_secret123".into()));
+        let state = self.home.join("setup.json");
+        let start = setup.claim(repos[0], state, given, &self.home).expect("a start");
+        let siblings: Vec<_> = repos[1..]
+            .iter()
+            .map(|repo| SiblingAuth {
+                repo: repo.to_string(),
+                checkout: Checkout::default(),
+                auth: Box::new(move || Ok(token())),
+            })
+            .collect();
+        let ran = self.run(&setup, repos[0], &siblings, start, token());
+        (setup, ran)
+    }
+
+    /// How many repositories were cloned since the copy.
+    pub(in crate::cloud_setup) fn cloned(&self) -> usize {
+        self.clones.load(Ordering::SeqCst)
+    }
+
+    /// GitHub refuses the next updates of `repo`, and still lets it be cloned.
+    pub(in crate::cloud_setup) fn refuse(&self, repo: &str) {
+        self.refused.lock().expect("refused").push(repo.to_string());
+    }
+
+    /// Someone pushes `text` at `path` to `repo`'s default branch.
+    pub(in crate::cloud_setup) fn push(&self, repo: &str, path: &str, text: &str) {
+        self.commit(repo, "main", path, text);
+    }
+
+    /// Someone pushes a new branch of `repo` with `text` at `path`.
+    pub(in crate::cloud_setup) fn branch(&self, repo: &str, branch: &str, path: &str, text: &str) {
+        self.commit(repo, branch, path, text);
+    }
+
+    fn commit(&self, repo: &str, branch: &str, path: &str, text: &str) {
+        let work = self.root.join("remotes").join(format!("work-{repo}"));
+        let git = |args: &[&str]| {
+            let ok = crate::process::command("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .current_dir(&work)
+                .status()
+                .is_ok_and(|status| status.success());
+            assert!(ok, "git {args:?}");
+        };
+        git(&["checkout", "--quiet", "-B", branch, "main"]);
+        let file = work.join(path);
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("dirs");
+        std::fs::write(file, text).expect("write");
+        git(&["add", "-A"]);
+        git(&["commit", "--quiet", "-m", "more"]);
+        let remote = self.root.join("remotes").join(format!("{repo}.git"));
+        git(&["push", "--quiet", &remote.to_string_lossy(), branch]);
     }
 
     fn marker(&self) -> PathBuf {
@@ -77,7 +189,7 @@ impl Drop for Machine {
     }
 }
 
-fn order(repos: &[&str], script: &str) -> serde_json::Value {
+pub(in crate::cloud_setup) fn order(repos: &[&str], script: &str) -> serde_json::Value {
     let repositories: Vec<_> = repos
         .iter()
         .map(|repo| serde_json::json!({ "repo": repo, "token": "ghs_secret123" }))
