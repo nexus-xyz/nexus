@@ -305,7 +305,7 @@ export default {
     },
   },
   teams: write('teams', async (page) => {
-    await click(page, 'Cancel new@example.com')
+    await click(page, 'Cancel invite of new@example.com')
     await confirm(page, 'Cancel in every team')
     await see(page, 'No one pending')
     await click(page, 'New team')
