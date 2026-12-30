@@ -27,13 +27,18 @@ export function Listening({ onStop }: { onStop(): void }) {
     window.addEventListener('keydown', press, true)
     return () => window.removeEventListener('keydown', press, true)
   }, [])
-  const pill = (
+  const meter = (
+    <span className="flex items-center gap-2">
+      <Voice starting={starting} />
+      <Timer />
+    </span>
+  )
+  return (
     <span role="group" data-listening={starting ? 'starting' : 'ready'} aria-label={starting ? 'Starting to listen' : 'Listening'} className="flex h-7 w-47 shrink-0 items-center justify-end gap-2">
       <span role="status" className="sr-only">
         {starting ? 'Starting…' : 'Speak now'}
       </span>
-      <Voice starting={starting} />
-      <Timer />
+      {microphone ? <Tooltip label={`Listening on ${microphone}`}>{meter}</Tooltip> : meter}
       <Tooltip label="Stop dictating" shortcut={keyCaps('Escape')}>
         <button type="button" data-morph aria-label="Stop dictating" onClick={onStop} className="transition-state press flex size-7 shrink-0 items-center justify-center rounded-tool bg-strong hover:opacity-85">
           <Square aria-hidden className="size-2.5 fill-current text-background" strokeWidth={3} />
@@ -41,7 +46,6 @@ export function Listening({ onStop }: { onStop(): void }) {
       </Tooltip>
     </span>
   )
-  return microphone ? <Tooltip label={`Listening on ${microphone}`}>{pill}</Tooltip> : pill
 }
 
 const WIDTH = 112
