@@ -96,6 +96,18 @@ it('allows the initial form load and blocks subsequent frame navigation', () => 
   for (const url of [app, frame, 'https://example.org']) expect(blocked(frame, url)).toBe(true)
 })
 
+it.each(['app://pdf', 'app://xfa'])('denies navigation attributed to %s by origin', origin => {
+  const { window } = guardedWindow()
+  for (const field of ['frame', 'initiator']) {
+    const preventDefault = vi.fn()
+    window.emit('will-frame-navigate', {
+      url: 'https://example.org', isMainFrame: false, preventDefault,
+      [field]: { url: 'about:blank', origin },
+    })
+    expect(preventDefault).toHaveBeenCalledOnce()
+  }
+})
+
 it('limits the PDF origin to its own imports and clipboard writes', async () => {
   expect(isOwn(reader)).toBe(false)
   expect(surfaceOf({ sender: contents, senderFrame: { parent: null, url: reader } } as IpcMainInvokeEvent)).toBeNull()

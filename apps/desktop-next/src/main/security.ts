@@ -190,7 +190,8 @@ export function guardContents() {
       if (!event.isMainFrame && frame && event.url === `app://${host}/${frame.page}` &&
         !frameHost(event.frame?.url) && (frame.parent === ORIGIN ? isOwn(parent ?? '') : frame.parent === 'app://' + frameHost(parent)) &&
         (!event.initiator || event.initiator === event.frame?.parent)) return
-      if (host || frameHost(event.frame?.url) || frameHost(event.initiator?.url)) return event.preventDefault()
+      if (host || frameHost(event.frame?.url) || frameHost(event.initiator?.url) ||
+          frameHost(event.frame?.origin) || frameHost(event.initiator?.origin)) return event.preventDefault()
       if (isOwn(event.url)) return
       // A sandboxed artifact frame: another origin, no preload, and it cannot move the window.
       if (!event.isMainFrame && event.url.startsWith('https://')) return
