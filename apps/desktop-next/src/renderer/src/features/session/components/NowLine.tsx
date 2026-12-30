@@ -6,7 +6,7 @@ import { cn } from '@/lib/cn'
 import { clock } from '@/lib/format'
 import { useTick } from '@/lib/useTick'
 import { Spinner, StatusMark } from '@/ui'
-import { asksToAct } from '../prompts'
+import { isSignIn } from '../prompts'
 import { startedOf } from '../subsessions'
 import { callNow, LiveCall, liveCall } from './LiveCall'
 import { canLeave, ToBackground } from './ToBackground'
@@ -24,8 +24,8 @@ export function NowLine({ session, showsLast, saysWaits }: { session: string; sh
     return state ? liveCall(state) : callOf(s.rows)
   })
   const startedAt = useLive(session, (s) => s.turn?.startedAt)
-  // Waiting on the person, Esc answers the card, not the run.
-  const stops = useLive(session, (s) => s.prompts.length === 0 && !asksToAct(s.prompts))
+  // Waiting on the person, Esc answers the card, not the run. A sign-in has no "no", so Esc still stops.
+  const stops = useLive(session, (s) => s.prompts.every(isSignIn))
   const stopping = useStopping((s) => startedAt !== undefined && s[session] === startedAt)
   const slow = useSlow(session)
   // The card of what Nexus reads says it already, with its own spinner.

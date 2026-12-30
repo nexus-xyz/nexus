@@ -13,12 +13,13 @@ import { useTick } from '@/lib/useTick'
 import { agentName, modelName } from '@/lib/format'
 import { cn } from '@/lib/cn'
 import { AgentMark, Button, Chevron, Icon, Spinner } from '@/ui'
-import { forPerson, isPlan, isSecret } from '../prompts'
+import { forPerson, isPlan, isSecret, isSignIn } from '../prompts'
 import { isQuestion } from '../questions'
 import { ACTION_WORDS, type Action, actionsOf, attemptActions, attemptState, branchLine, type CardState, changesOf, compareHeader, fanOutOf, live, mergeWords, promptsOf, startedOf, stateOf, timeOf, WORDS } from '../subsessions'
 import { stopCrew } from './CrewLine'
 import { callNow, LiveCall, liveCall } from './LiveCall'
 import { Requests } from './Permission'
+import { Prompts } from './PromptCard'
 import { PlanBody } from './PlanBody'
 
 const NO_ROWS: readonly Row[] = []
@@ -134,8 +135,9 @@ function Now({ child, state, agent }: { child: string; state: CardState; agent?:
   const all = useLive(child, (s) => s.prompts)
   const prompts = useMemo(() => all.filter(forPerson), [all])
   // Questions, plans and secrets are answered in the child. A request to do something can be answered here.
-  const tools = useMemo(() => prompts.filter((one) => !isQuestion(one) && !isPlan(one) && !isSecret(one)), [prompts])
+  const tools = useMemo(() => prompts.filter((one) => !isQuestion(one) && !isPlan(one) && !isSecret(one) && !isSignIn(one)), [prompts])
   if (state === 'needs') {
+    if (prompts.some(isSignIn)) return <Prompts session={child} />
     if (tools.length)
       return (
         <div data-prompts>

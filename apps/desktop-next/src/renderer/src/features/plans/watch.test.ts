@@ -67,3 +67,17 @@ it('gives it again after the connection was away: a machine can have slept and c
   tell('up')
   expect(given()).toHaveLength(2)
 })
+
+it('wakes the machine of a start that waited for the sign-in', () => {
+  const woken = () => call.mock.calls.filter(([method]) => method === 'cloud.wake').map(([, params]) => params)
+  const where = { kind: 'cloud', machine: 'cm_1' }
+  see({ approvals: [] })
+  works(true, { state: 'starting', openPrompts: 1, where })
+  expect(woken()).toEqual([])
+  see({})
+  expect([woken(), given()]).toEqual([[{ machine: 'cm_1' }], ONCE])
+  works(false)
+  // One that only starts is awake.
+  works(true, { state: 'starting', openPrompts: 0, where })
+  expect(woken()).toHaveLength(1)
+})

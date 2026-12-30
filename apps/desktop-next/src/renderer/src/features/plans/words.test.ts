@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import type { AgentStatus } from '@shared/nexus-kit/protocol/types'
 import type { PlanAccount, PlanMaker } from '@/models/plans'
 import { bareAgent, nextStep } from './next'
-import { about, inOrder, isHere, runsWhere } from './words'
+import { about, carries, inOrder, isHere, runsWhere } from './words'
 
 const account = (rest: Partial<PlanAccount> = {}): PlanAccount => ({ id: '', email: 'ana@acme.com', plan: 'Claude Max', connected: false, starts: true, ...rest })
 const maker = (rest: Partial<PlanMaker> = {}): PlanMaker => ({ agent: 'claude', plan: 'Claude', name: 'Claude Code', missing: false, signsIn: true, adds: true, accounts: [], ...rest })
@@ -43,4 +43,9 @@ it('names the cloud only for the plans that the server takes there', () => {
   expect(runsWhere([maker({ onlyHere: true }), chatgpt], true)).toBe('Your sessions run on a connected plan. In the cloud, only a ChatGPT plan works.')
   expect(runsWhere([maker({ onlyHere: true })], true)).toBe("Your sessions on this computer run on a connected plan. Cloud sessions run on your organization's key.")
   expect(runsWhere([maker()], false)).toBe('Your sessions run on a connected plan.')
+})
+it('shows no code to type where the page has it', () => {
+  expect(carries('https://auth.openai.com/codex/device?user_code=KQ7M-X2VD', 'KQ7M-X2VD')).toBe(true)
+  expect(carries('https://auth.openai.com/codex/device?user_code=kq7mx2vd', 'KQ7M-X2VD')).toBe(true)
+  for (const link of ['https://auth.openai.com/codex/device', 'https://auth.openai.com/codex/device?user_code=OTHER', 'nonsense', undefined]) expect(carries(link, 'KQ7M-X2VD')).toBe(false)
 })

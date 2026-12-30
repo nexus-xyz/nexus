@@ -139,6 +139,7 @@ export default {
     const { sealed, ...other } = body as { sealed?: string }
     if (Object.keys(other).length || !/^[\w-]{1,5600}$/.test(sealed ?? '')) throw new Refused(400, 'plan_login_body_invalid', 'the body is { sealed: base64url }')
     kept.given[params.id!] = sealed!
+    world.loginArrives?.(params.id!)
   },
   // One from before them answers 404, which a browser writes to its console as an error. No maker at all reads the same.
   'GET /v1/plan-logins': ({ world, headers }) => (world.rest?.planLogins ? view(of(world), headers) : { makers: [], logins: [] }),

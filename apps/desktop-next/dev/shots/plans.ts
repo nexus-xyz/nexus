@@ -119,6 +119,31 @@ async function tooEarly(page: Page) {
   return starts
 }
 
+/** The card of a cloud start that waits for its person's sign-in. */
+const signIn = (page: Page, plan = 'ChatGPT') => page.getByRole('group', { name: `Sign in to ${plan} to start this session` })
+/** Nothing of an approval, and no second box that asks for the same. */
+const asksOnce = async (page: Page) => {
+  assert.equal(await page.getByRole('button', { name: /^(Allow|Approve|Deny)/ }).count(), 0)
+  assert.equal(await page.getByRole('button', { name: 'Sign in', exact: true }).count(), 1)
+  assert.equal(await page.getByRole('region', { name: /on this machine$/ }).count(), 0)
+}
+const startWaits = (more: object = {}, run: (page: Page) => Promise<unknown> = async () => {}): Shots[string] => ({
+  world: 'sign-in-start',
+  path: '/session/cs_start_chatgpt',
+  ...more,
+  run: async (page) => {
+    await signIn(page).getByRole('button', { name: 'Sign in' }).waitFor()
+    await asksOnce(page)
+    await run(page)
+  },
+})
+const showsCode = async (page: Page) => {
+  await signIn(page).getByRole('button', { name: 'Sign in' }).click()
+  await signIn(page).getByRole('button', { name: 'Open page' }).waitFor()
+  await signIn(page).getByLabel('Code', { exact: true }).waitFor()
+}
+const PHONE = { size: [390, 844] as [number, number] }
+
 const openModels = async (page: Page) => {
   await page.locator('main').getByRole('button', { name: /^Model:/ }).waitFor()
   await page.keyboard.press('ControlOrMeta+/')
@@ -201,6 +226,51 @@ export default {
       assert.match(await local.innerText(), /Not connected for the cloud/)
     },
   },
+  // A cloud start waits for its person: one card, one button, and the sign-in that is there already.
+  startWaits: startWaits(),
+  startWaitsPhone: startWaits(PHONE),
+  startWaitsCode: startWaits({}, showsCode),
+  startWaitsCodePhone: startWaits(PHONE, showsCode),
+  // Somebody typed the code: the card goes, and the agent works.
+  startGoesOn: startWaits({ world: 'sign-in-start-quick' }, async (page) => {
+    await signIn(page).getByRole('button', { name: 'Sign in' }).click()
+    await signIn(page).waitFor({ state: 'detached' })
+    await page.getByRole('log').getByText('Finished', { exact: false }).or(page.getByRole('log').locator('p').nth(1)).first().waitFor()
+  }),
+  startStops: startWaits({}, async (page) => {
+    await page.getByRole('button', { name: /^Stop/ }).last().click()
+    await signIn(page).waitFor({ state: 'detached' })
+  }),
+  startWaitsClaude: {
+    world: 'sign-in-start',
+    path: '/session/cs_start_claude',
+    run: async (page) => {
+      await signIn(page, 'Claude').getByRole('button', { name: 'Sign in' }).waitFor()
+      await asksOnce(page)
+    },
+  },
+  // Connected here: this app gives the login to the machine, and the start goes on by itself.
+  startGoesOnClaude: {
+    world: 'sign-in-start',
+    path: '/session/cs_start_claude',
+    run: async (page) => {
+      const given = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/cs_start_claude/plan-login/machine'))
+      await signIn(page, 'Claude').getByRole('button', { name: 'Sign in' }).click()
+      await given
+      await signIn(page, 'Claude').waitFor({ state: 'detached' })
+    },
+  },
+  startWaitsInbox: {
+    world: 'sign-in-start',
+    path: '/inbox',
+    run: async (page) => {
+      await signIn(page).getByRole('button', { name: 'Sign in' }).waitFor()
+      await signIn(page, 'Claude').getByRole('button', { name: 'Sign in' }).waitFor()
+      assert.equal(await page.getByRole('button', { name: /^(Allow|Approve|Deny)/ }).count(), 0)
+    },
+  },
+  startWaitsInboxPhone: { world: 'sign-in-start', path: '/inbox', ...PHONE, run: async (page) => void (await signIn(page).getByRole('button', { name: 'Sign in' }).waitFor()) },
+  startWaitsInboxCode: { world: 'sign-in-start', path: '/inbox', run: showsCode },
   // Claude's sign-in is in another app of the person's: the session waits, and nothing else pays.
   waits: {
     world: 'cloud-waits',

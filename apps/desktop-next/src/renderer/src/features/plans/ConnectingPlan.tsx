@@ -4,6 +4,7 @@ import { openSignIn } from '@/models/agents'
 import { cancelPlan, connectPlan, type PlanMaker, sendPlanCode } from '@/models/plans'
 import { Button, Input, RunDown, Spinner } from '@/ui'
 import { CopyButton, GiveToken, TokenCommand } from './TokenCommand'
+import { carries } from './words'
 
 /** A code that ran out makes place for a new one, so many times. After that the person is away. */
 const RENEWALS = 3
@@ -62,7 +63,7 @@ export function ConnectingPlan({ maker, account, leaves, close }: { maker: PlanM
       Open page
     </Button>
   )
-  if (now?.code) return <Code key={now.code + id} plan={plan} hint={maker.asksAgain ? 'New cloud machines ask for a code like this one.' : undefined} code={now.code} endsAt={now.codeEndsAt} page={page} quit={quit} />
+  if (now?.code && !carries(link, now.code)) return <Code key={now.code + id} plan={plan} hint={maker.asksAgain ? 'New cloud machines ask for a code like this one.' : undefined} code={now.code} endsAt={now.codeEndsAt} page={page} quit={quit} />
   const send = () => {
     if (!now || !code.trim()) return
     sendPlanCode(now.id, code.trim())
