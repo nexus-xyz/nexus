@@ -81,18 +81,20 @@ const keyboard = (page: Page, height: number, top = 0) =>
     visualViewport!.dispatchEvent(new Event('resize'))
   }, [height, top] as const)
 
-const foot = (page: Page) => page.locator('[data-strip]:not([inert] *)').evaluate((el) => el.getBoundingClientRect().bottom)
+/** The line under the box ends there, once the page has settled. */
+const footAt = (page: Page, bottom: number) =>
+  page.waitForFunction((bottom) => Math.abs(document.querySelector('[data-strip]:not([inert] *)')!.getBoundingClientRect().bottom - bottom) < 1, bottom)
 
 /** On the keyboard, also where Safari moved the page up, and back at the foot after it. */
 const typing = async (page: Page) => {
   await empty(page)
   await page.locator(HOME).fill(Array.from({ length: 14 }, (_, n) => `Line ${n + 1} of a long message`).join('\n'))
   await keyboard(page, 440, 60)
-  assert.equal(await foot(page), 440 + 60 - 8)
+  await footAt(page, 440 + 60 - 8)
   const box = await page.locator(HOME).boundingBox()
   assert.ok(box!.y > 60 + 44, 'The box grew over the bar')
   await keyboard(page, 780)
-  assert.equal(await foot(page), 780 - 8)
+  await footAt(page, 780 - 8)
   await keyboard(page, 440)
 }
 

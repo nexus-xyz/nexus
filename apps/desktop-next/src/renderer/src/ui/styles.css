@@ -27,6 +27,10 @@ html[data-phone] {
 html[data-phone="keyboard"] {
   --page-foot: 8px;
 }
+/* The keyboard leaves no room for the greeting over a long message. */
+html[data-phone="keyboard"] main:has(textarea[data-composer]:not(:placeholder-shown)) [data-title] {
+  visibility: hidden;
+}
 
 /* The window is dragged by its title areas. Controls inside them stay clickable. */
 .drag {
