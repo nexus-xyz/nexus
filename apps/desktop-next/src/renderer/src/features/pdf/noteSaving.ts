@@ -52,7 +52,8 @@ export async function readNotes(of: FileNotes) {
   return { of, notes: notes.flatMap(note => noteOf(note) ?? []), carried, sent }
 }
 
-interface Draft { notes: readonly Note[]; removed: ReadonlySet<string> }
+/** `holder` is the replacement reader that last took the draft. */
+interface Draft { notes: readonly Note[]; removed: ReadonlySet<string>; holder?: symbol }
 const waiting = new Map<string, Draft>()
 
 function applyDraft(saved: readonly Note[], draft: Draft) {
@@ -70,18 +71,28 @@ export function takeNotes(file: string, saved: readonly Note[]) {
 export function borrowNotes(file: string, saved: readonly Note[], identity: () => Promise<FileNotes>) {
   const pending = waiting.get(file)
   if (!pending) return
-  let draft = { ...pending }
+  const holder = Symbol()
+  let draft: Draft = { ...pending, holder }
   waiting.set(file, draft)
   const shown = applyDraft(saved, draft)
+  const known = new Set([...shown, ...draft.notes].map(note => note.id))
   return {
     get notes() { return applyDraft(saved, draft) },
     sending(some: readonly unknown[]) {
-      if (waiting.get(file) !== draft) return
+      const current = waiting.get(file)
+      if (current?.holder !== holder) return
       const notes = bounded(some.flatMap(note => noteOf(note) ?? []))
-      const removed = new Set(draft.removed)
-      for (const note of [...shown, ...draft.notes]) removed.add(note.id)
+      for (const note of notes) known.add(note.id)
+      const removed = new Set(current.removed)
+      for (const id of known) removed.add(id)
       for (const note of notes) removed.delete(note.id)
-      const sent = draft = { notes, removed }
+      // An old reader's late draft joined this one. It is still being saved, and has notes this reader never saw.
+      if (current !== draft) {
+        current.notes = [...current.notes.filter(note => !known.has(note.id)), ...notes]
+        current.removed = removed
+        return
+      }
+      const sent = draft = { notes, removed, holder }
       waiting.set(file, sent)
       return () => {
         if (waiting.get(file) !== sent) return false
@@ -96,7 +107,7 @@ export function borrowNotes(file: string, saved: readonly Note[], identity: () =
 /** Finish from the page's own bytes. The closed book no longer has them. */
 export function finishNotes(file: string, local: readonly Note[], identity: () => Promise<FileNotes>, reading?: ReturnType<typeof readNotes>) {
   const pending = waiting.get(file)
-  const draft = { notes: mergeNotes(pending?.notes ?? [], local), removed: pending?.removed ?? new Set<string>() }
+  const draft = { notes: mergeNotes(pending?.notes ?? [], local), removed: pending?.removed ?? new Set<string>(), holder: pending?.holder }
   waiting.set(file, draft)
   saveWaiting(file, draft, identity, reading)
 }

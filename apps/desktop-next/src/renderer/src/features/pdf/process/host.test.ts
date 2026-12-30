@@ -545,3 +545,46 @@ it.each(['edited', 'deleted'] as const)('keeps a carried note %s if the first sa
     })] : [],
   }))
 })
+
+// A disk that is real in one respect: one job at a time, in order, by key.
+type N = typeof card
+const text = (id: string, words = id, edited = 1): N => ({ ...card, id, edited, card: { ...card.card, text: words } })
+function disk(start: N[]) {
+  const kept = new Map<string, N[]>([[key, start]])
+  const badReads = new Set<number>()
+  let reads = 0
+  let turn = Promise.resolve() as Promise<unknown>
+  invoke.mockImplementation((method: string, params: unknown) => {
+    const { key: k, notes } = params as { key: string; notes: N[] }
+    if (method !== 'app.pdf.notes' && method !== 'app.pdf.keepNotes') return Promise.resolve(undefined)
+    const save = method === 'app.pdf.keepNotes'
+    const r = save ? 0 : ++reads
+    const job = turn.then(() => new Promise(done => setTimeout(done, 10))).then(() => {
+      if (badReads.has(r)) throw new Error('read failed')
+      if (!save) return { notes: kept.get(k) ?? [], carried: false }
+      kept.set(k, notes)
+      return true
+    })
+    turn = job.catch(() => {})
+    return job
+  })
+  return { ids: () => kept.get(key)!.map(one => one.id), badReads }
+}
+const keep = (notes: N[]) => ({ ...read, id: 9, method: 'app.pdf.keepNotes', params: { key, notes } })
+const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms)
+
+
+it.each([{ badRead: 0, pause: 0 }, { badRead: 3, pause: 500 }])(
+  'keeps a carried note deleted when a second old pane hands off, %o', async ({ badRead, pause }) => {
+    const one = closing(), two = closing(), next = closing()
+    const d = disk([])
+    one.pane.close(); one.port.receive({ kind: 'drafts', notes: [text('oak')] })
+    await wait(1)
+    next.port.receive(read); await wait(25)
+    expect(next.port.postMessage).toHaveBeenCalledWith(expect.objectContaining({ value: oak }))
+    if (badRead) d.badReads.add(badRead)
+    two.pane.close(); two.port.receive({ kind: 'drafts', notes: [text('birch')] })
+    await wait(pause || 1)
+    next.port.receive(keep([])); await wait(3000)
+    expect(d.ids()).toEqual(['birch'])
+  })
