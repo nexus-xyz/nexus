@@ -210,6 +210,11 @@ const notebookLinks: StreamdownProps['remarkPlugins'] = [...Object.values(defaul
 const COMPONENTS: StreamdownProps['components'] = { a: Link, inlineCode: Code, img: RemotePicture }
 const PLAIN: StreamdownProps['components'] = { img: RemotePicture }
 
+// What gets closed for a half-written answer. A tag is left out only while the words still come: in finished text
+// `i<b` looks like one, and all that follows it would be lost.
+const COMING: StreamdownProps['remend'] = { htmlTags: true }
+const COME: StreamdownProps['remend'] = { htmlTags: false }
+
 interface MarkdownProps {
   text: string
   streaming?: boolean
@@ -226,7 +231,7 @@ export const Markdown = memo(function Markdown({ text, streaming = false, whole 
   const content = files && !code ? asPaths(source) : source
   return (
     <div className="prose selectable">
-      <Streamdown plugins={plugins} controls={controls} lineNumbers={false} isAnimating={streaming} parseIncompleteMarkdown={!whole} animated={false} components={code ? { ...components, code } : components} remarkPlugins={files && code ? notebookLinks : undefined}>
+      <Streamdown plugins={plugins} controls={controls} lineNumbers={false} isAnimating={streaming} parseIncompleteMarkdown={!whole} remend={streaming ? COMING : COME} animated={false} components={code ? { ...components, code } : components} remarkPlugins={files && code ? notebookLinks : undefined}>
         {/* Until the math library is here, a formula reads as its words, not as dollar signs. */}
         {withoutMarks(content, !!plugins.math)}
       </Streamdown>
