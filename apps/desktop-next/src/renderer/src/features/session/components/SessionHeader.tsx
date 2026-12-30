@@ -25,7 +25,7 @@ export function SessionHeader({ session }: { session: string }) {
   return (
     // In a narrow bar, keep the tools beside the window buttons and give the title the row below.
     <ViewBar className="@container h-auto flex-wrap gap-y-0">
-      <div className={cn('flex h-bar min-w-0 flex-1 items-center gap-2 text-sm', !begins && '@max-[400px]:order-last @max-[400px]:-ml-(--bar-lead,0px) @max-[400px]:basis-full')}>
+      <div className={cn('flex h-bar min-w-0 flex-1 items-center gap-2 text-sm', !begins && '@max-[400px]:order-last @max-[400px]:-ml-(--bar-lead,0px) @max-[400px]:basis-[calc(100%+var(--bar-lead,0px))]')}>
         {project && (
           <>
             <span className="max-w-[30%] shrink-0 truncate text-muted-foreground @max-[480px]:hidden">{project.name}</span>
