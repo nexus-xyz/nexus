@@ -571,6 +571,33 @@ export default {
     await choose(page, 'Sleep after', '2 hours')
     await see(page, 'Saved')
   }),
+  'local-history': write('local-sessions', async (page) => {
+    const toggle = page.getByRole('switch', { name: 'Show Claude Code and Codex conversations' })
+    const conversation = page.getByText('Why is the build slow?')
+    await conversation.waitFor()
+    await toggle.click()
+    await conversation.waitFor({ state: 'detached' })
+    assert.equal(await toggle.isChecked(), false)
+    await toggle.press('Space')
+    await conversation.waitFor()
+    assert.equal(await toggle.isChecked(), true)
+  }),
+  'older-history': {
+    world: 'engine-old',
+    path: '/settings?section=privacy',
+    run: async (page) => {
+      await see(page, 'Show Claude Code')
+      await see(page, 'Update Nexus on this computer')
+    },
+  },
+  'older-servers': {
+    world: 'engine-old',
+    path: '/settings?section=mcp',
+    run: async (page) => {
+      await see(page, 'Update Nexus on this computer')
+      await see(page, 'sentry')
+    },
+  },
   privacy: write('privacy', async (page) => {
     await page.getByRole('switch', { name: "Show when I'm online" }).click()
     await see(page, 'Saved')
