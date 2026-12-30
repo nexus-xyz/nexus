@@ -422,6 +422,79 @@ it('connects to the replacement when the window asks while the old page is being
   }
 })
 
+it('going back to the build on screen stops a newer draw that is still holding the page', async () => {
+  const { holder, visible } = host()
+  const drawn = vi.fn()
+  const stage = new Stage('s', { visible: vi.fn(), failed: vi.fn(), say: vi.fn(), drawn })
+  try {
+    stage.place(holder as unknown as BrowserWindow, { session: 's', rect: { x: 0, y: 0, width: 320, height: 180 } })
+    stage.show(files, built)
+    await flush()
+    pages[0]!.paint(pages[0]!.requests[0]!)
+    await flush()
+
+    const preview = { ...built, revision: 'bbbb2222' }
+    stage.show({ ...files, kept: () => null }, preview)
+    stage.show(files, built)
+    await flush()
+    for (const page of pages) if (!page.destroyed && page.requests.length) page.paint(page.requests.at(-1)!)
+    await flush()
+
+    expect(drawn).toHaveBeenLastCalledWith(built)
+    expect(visible).not.toContain(preview.revision)
+  } finally {
+    stage.close()
+  }
+})
+
+it('releases a cancelled preview hold on the frame that was playing', async () => {
+  const { holder } = host()
+  const stage = new Stage('s', { visible: vi.fn(), failed: vi.fn(), say: vi.fn(), drawn: vi.fn() })
+  try {
+    stage.place(holder as unknown as BrowserWindow, { session: 's', rect: { x: 0, y: 0, width: 320, height: 180 } })
+    stage.show(files, built)
+    await flush()
+    const page = pages[0]!
+    page.paint(page.requests[0]!)
+    await flush()
+    page.hold = () => ({ frame: 23, playing: true })
+
+    stage.show({ ...files, kept: () => null }, { ...built, revision: 'bbbb2222' })
+    stage.show(files, built)
+    await flush()
+
+    const request = page.requests.at(-1)!
+    expect(request).toMatchObject({ kind: 'show', parts: { revision: built.revision }, frame: 23, playing: true })
+    page.paint(request)
+    await flush()
+  } finally {
+    stage.close()
+  }
+})
+
+it('does not hold or redraw a film that is already on screen', async () => {
+  const { holder } = host()
+  const stage = new Stage('s', { visible: vi.fn(), failed: vi.fn(), say: vi.fn(), drawn: vi.fn() })
+  try {
+    stage.place(holder as unknown as BrowserWindow, { session: 's', rect: { x: 0, y: 0, width: 320, height: 180 } })
+    stage.show(files, built)
+    await flush()
+    const page = pages[0]!
+    page.paint(page.requests[0]!)
+    await flush()
+    const hold = vi.fn(() => ({ frame: 0, playing: false }))
+    page.hold = hold
+
+    stage.show(files, built)
+    await flush()
+
+    expect(hold).not.toHaveBeenCalled()
+    expect(page.requests).toHaveLength(1)
+  } finally {
+    stage.close()
+  }
+})
+
 it('counts only revisions sent to the page when edits arrive before it is ready', async () => {
   const { holder } = host()
   const stage = new Stage('s', { visible: vi.fn(), failed: vi.fn(), say: vi.fn(), drawn: vi.fn() })

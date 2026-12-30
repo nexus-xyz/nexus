@@ -184,8 +184,10 @@ export class Stage {
 
   show(files: Files, built: FilmBuilt) {
     this.#files = files
+    const previous = this.#wanted
     this.#wanted = built
-    if (!this.#visible || this.#blocked || this.#shown === built && this.#page?.accepts(built, files) && !this.#cover) return
+    if (!this.#visible || this.#blocked) return
+    if (previous === built && this.#shown === built && this.#page?.accepts(built, files) && !this.#cover) return
     this.#start(files, built)
   }
 
