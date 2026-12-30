@@ -517,7 +517,7 @@ export default {
     await page.getByRole('tab', { name: 'Calls' }).click()
     await see(page, 'Ana Lima')
     await click(page, /^Details of the call/)
-    await see(page, 'The organization')
+    await see(page, 'Own key')
     await click(page.getByRole('dialog'), 'Close')
     await click(page, 'Export')
     await page.getByRole('menuitem', { name: 'JSON Lines' }).click()
