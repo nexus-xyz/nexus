@@ -40,6 +40,7 @@ function List({ session }: { session: string }) {
   const needle = query.trim().toLowerCase()
   const matching = (id: CommandTab) => commandsIn(all, id).filter((t) => !needle || `${t.title}\n${t.command ?? ''}\n${t.folder ?? ''}\n${statusOf(t).word}`.toLowerCase().includes(needle))
   const rows = matching(tab)
+  const place = JSON.stringify(rows.map((one) => [one.id, opened[one.id]]))
   const elsewhere = needle && !rows.length ? (Object.keys(TABS) as CommandTab[]).find((id) => matching(id).length) : undefined
   const declined = tab === 'history' ? rows.filter((t) => t.state === 'declined') : []
   const [asking, setAsking] = useState(false)
@@ -155,6 +156,7 @@ function List({ session }: { session: string }) {
                 key={one.id}
                 session={session}
                 command={one}
+                place={place}
                 // What waits on the person is open already.
                 open={opened[one.id] ?? one.state === 'awaitingUser'}
                 onToggle={(open) => setOpened({ ...opened, [one.id]: open })}
@@ -196,7 +198,7 @@ function notes({ record, bypass, bypassCode, background, state }: Terminal): str
   return said
 }
 
-function Command({ session, command, open, onToggle }: { session: string; command: Terminal; open: boolean; onToggle(open: boolean): void }) {
+function Command({ session, command, open, place, onToggle }: { session: string; command: Terminal; open: boolean; place: string; onToggle(open: boolean): void }) {
   const [renaming, setRenaming] = useState<string>()
   const returnFocus = useRef(false)
   const status = statusOf(command)
@@ -300,7 +302,7 @@ function Command({ session, command, open, onToggle }: { session: string; comman
             </p>
           ))}
           {!!command.agentInputs && <AgentInputs session={session} terminal={command.id} count={command.agentInputs} />}
-          {waits && <RequestActions session={session} command={command} open runLabel="Run command" />}
+          {waits && <RequestActions session={session} command={command} open place={place} />}
           {command.state === 'declined' && (
             <Button size="sm" className="self-start" onClick={() => void change({ kind: 'askAgain' })}>
               Review again

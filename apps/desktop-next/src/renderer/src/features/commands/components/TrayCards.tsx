@@ -6,6 +6,7 @@ import { openTool } from '@/models/pane'
 import { declineCommand, lineOfCommand, runCommand, statusOf, useEdits } from '@/models/workbench/commands'
 import { cn } from '@/lib/cn'
 import { Badge, Button, Chevron, Icon, IconButton, RunDown } from '@/ui'
+import { useAim } from '@/ui/aim'
 import { RequestActions, RequestText } from './Request'
 
 /** How long a finished command stays. */
@@ -70,6 +71,10 @@ function Waiting({ session, waiting }: { session: string; waiting: readonly Term
   const edits = useEdits()
   // "Run all" only when everything it would run is on screen.
   const seen = waiting.every((one) => opened[one.id] || (lineOfCommand(one.command ?? '').whole && edits[one.id] === undefined))
+  // A row can move when its neighbours change, even when its own command stays the same.
+  const place = JSON.stringify([folded, busy, waiting.map((one) => [one.id, one.command, edits[one.id], opened[one.id]])])
+  const grouped = waiting.length > 1
+  const aim = useAim(place, seen && !folded && !busy)
   const all = async (answer: typeof runCommand) => {
     setBusy(true)
     // The list the person saw: what comes meanwhile is not answered.
@@ -91,13 +96,13 @@ function Waiting({ session, waiting }: { session: string; waiting: readonly Term
         ) : (
           // One command has its own two answers on its row.
           !folded &&
-          waiting.length > 1 && (
+          grouped && (
             <>
               <Button size="sm" variant="ghost" onClick={() => void all(declineCommand)}>
                 Decline all
               </Button>
               {seen && (
-                <Button size="sm" variant="primary" onKeyDown={(e) => e.repeat && e.preventDefault()} onClick={() => void all(runCommand)}>
+                <Button size="sm" variant="primary" {...aim(() => void all(runCommand))}>
                   Run all
                 </Button>
               )}
@@ -124,13 +129,13 @@ function Waiting({ session, waiting }: { session: string; waiting: readonly Term
                 </button>
                 {!open &&
                   (onRow ? (
-                    <RequestActions session={session} command={one} open={false} />
+                    <RequestActions session={session} command={one} open={false} place={place} grouped={grouped} />
                   ) : (
                     <div className="flex shrink-0 gap-1.5">
                       <Button size="sm" variant="ghost" onClick={() => void declineCommand(session, one)}>
                         Decline
                       </Button>
-                      <Button size="sm" variant="primary" onClick={() => setOpened({ ...opened, [one.id]: true })}>
+                      <Button size="sm" variant={grouped ? 'secondary' : 'primary'} onClick={() => setOpened({ ...opened, [one.id]: true })}>
                         Review
                       </Button>
                     </div>
@@ -142,7 +147,7 @@ function Waiting({ session, waiting }: { session: string; waiting: readonly Term
                   <RequestText command={one} />
                   {one.folder && <p className="truncate text-xs text-muted-foreground">{one.folder}</p>}
                   <div className="flex justify-end">
-                    <RequestActions session={session} command={one} open />
+                    <RequestActions session={session} command={one} open place={place} grouped={grouped} />
                   </div>
                 </div>
               )}
