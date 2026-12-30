@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isFromFilm, isFromPage, isFromWorker, isPart, isWay } from './messages'
+import { isFromFilm, isFromPage, isFromWorker, isPart, isScene, isWay } from './messages'
 
 const revision = 'abcdef0123456789'
 const composition = { id: 'Launch', width: 1920, height: 1080, fps: 30, duration: 180 }
@@ -84,4 +84,10 @@ describe('structured clone boundaries', () => {
     const inputs = Array.from({ length: 20000 }, (_, i) => ({ path: 'a'.repeat(980) + i, hash: revision }))
     expect(isFromWorker({ kind: 'built', built: { ...built, inputs } })).toBe(false)
   })
+})
+
+it('takes a scene with or without a layer, and refuses a wrong layer', () => {
+  const scene = { id: 'a', name: 'A', from: 0, to: 30 }
+  expect([scene, { ...scene, layer: 0 }, { ...scene, layer: 999 }].map(isScene)).toEqual([true, true, true])
+  for (const layer of [-1, 1.5, 1000, '1', null, undefined]) expect(isScene({ ...scene, layer })).toBe(false)
 })

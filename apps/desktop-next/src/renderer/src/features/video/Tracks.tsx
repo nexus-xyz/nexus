@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import type { FilmSound } from '@shared/contract'
 import type { Range } from '@/models/film/clock'
-import { stack, strip, visible, type View } from '@/models/film/geometry'
+import { rows, stack, tiles, visible, type View } from '@/models/film/geometry'
 import { Pictures } from '@/models/film/pictures'
 import type { OpenFilm } from '@/models/film/store'
+import { cn } from '@/lib/cn'
 import { call } from '@/services/platform'
 import { Button, Menu, MenuContent, MenuItem, MenuTrigger } from '@/ui'
 
@@ -13,32 +14,54 @@ interface Row {
   select(range: Range): void
 }
 
+/** A row when there is more than one, in px: half of the single row, so that two take the room of one. */
+const ROW = 32
+
 export function Filmstrip({ film, view, select }: Row) {
   const { session, revision } = film
   const pictures = useMemo(() => new Pictures((frames) => call('app.film.pictures', { session, revision, frames, width: 160 })), [session, revision])
-  const images = useRef(new Map<number, HTMLImageElement>())
-  const { cells, scenes } = useMemo(() => strip(view, film.open, film.timeline?.scenes ?? []), [view, film.open, film.timeline?.scenes])
-  // A late picture changes one image, even while the film is playing.
+  const box = useRef<HTMLDivElement>(null)
+  const { count, placed } = useMemo(() => rows(film.timeline?.scenes ?? []), [film.timeline?.scenes])
+  const rowOf = useMemo(() => new Map(placed.map(({ clip, row }) => [clip, row])), [placed])
+  const cells = useMemo(() => tiles(view, film.open), [view, film.open])
+  const scenes = visible(view, placed.map(({ clip }) => clip))
+  const many = count > 1
+  const ratio = film.open.width / film.open.height
+  // A late picture changes its images only, even while the film is playing.
   useEffect(() => pictures.show(cells.map((cell) => cell.frame), (frame, url) => {
-    images.current.get(frame)?.setAttribute('src', url)
+    for (const image of box.current!.querySelectorAll(`img[data-frame="${frame}"]`)) image.setAttribute('src', url)
   }), [pictures, cells])
+  // The bottom row, where the single row was, is in view first.
+  useLayoutEffect(() => void (box.current!.scrollTop = box.current!.scrollHeight), [count])
+  const picture = (frame: number, width: number) => (
+    <img data-frame={frame} draggable={false} alt="" src={pictures.get(frame)} className={cn('h-full max-w-none', many && 'object-cover')} style={{ width: many ? width : Math.max(width, 64 * ratio) }} />
+  )
+  const label = (clip: (typeof scenes)[number]['clip'], width: number) =>
+    width > 36 && <span data-scene onDoubleClick={() => select(clip)} className="mx-1 mb-1 truncate rounded-xs bg-background px-1.5 py-0.5 text-xs font-medium">{clip.name}</span>
   return (
-    <div className="relative h-16 overflow-hidden rounded-sm bg-muted" role="group" aria-label="Scenes">
-      {cells.map(({ frame, left, width }) => {
-        const url = pictures.get(frame)
-        return <div key={frame} className="absolute inset-y-0 overflow-hidden" style={{ left, width }}>
-          <img ref={(node) => {
-            if (node) images.current.set(frame, node)
-            else images.current.delete(frame)
-          }} draggable={false} alt="" src={url} className="h-full max-w-none" style={{ width: Math.max(width, 64 * film.open.width / film.open.height) }} />
+    <div ref={box} data-rows={many || undefined} className={cn('relative rounded-sm', many ? 'scroll-y max-h-20 [scrollbar-width:none]' : 'h-16 overflow-hidden bg-muted')} role="group" aria-label="Scenes">
+      {many ? (
+        <div className="relative" style={{ height: count * ROW }}>
+          {scenes.map(({ clip, left, width }) => (
+            <div key={clip.id} title={clip.name} className="absolute" style={{ left, width: Math.max(2, width), height: ROW, top: (count - 1 - rowOf.get(clip)!) * ROW }}>
+              <div className="absolute inset-x-0 top-0 bottom-0.5 overflow-hidden rounded-xs bg-muted">
+                {cells.filter((cell) => cell.left < left + width && cell.left + cell.width > left).map((cell) => (
+                  <div key={cell.frame} className="absolute inset-y-0" style={{ left: cell.left - left, width: cell.width }}>{picture(cell.frame, cell.width)}</div>
+                ))}
+                <div className="absolute inset-0 flex items-end overflow-hidden">{label(clip, width)}</div>
+              </div>
+            </div>
+          ))}
         </div>
-      })}
-      {scenes.map(({ clip, left, width, offset }) => (
-        <div key={clip.id} style={{ left, width }} title={clip.name}
-          className={`absolute inset-y-0 flex items-end overflow-hidden ${width >= 8 && offset === 0 ? 'border-l-2 border-background' : ''}`}>
-          {width > 36 && <span data-scene onDoubleClick={() => select(clip)} className="mx-1 mb-1 truncate rounded-xs bg-background px-1.5 py-0.5 text-xs font-medium">{clip.name}</span>}
-        </div>
-      ))}
+      ) : <>
+        {cells.map(({ frame, left, width }) => <div key={frame} className="absolute inset-y-0 overflow-hidden" style={{ left, width }}>{picture(frame, width)}</div>)}
+        {scenes.map(({ clip, left, width, offset }) => (
+          <div key={clip.id} style={{ left, width }} title={clip.name}
+            className={`absolute inset-y-0 flex items-end overflow-hidden ${width >= 8 && offset === 0 ? 'border-l-2 border-background' : ''}`}>
+            {label(clip, width)}
+          </div>
+        ))}
+      </>}
     </div>
   )
 }

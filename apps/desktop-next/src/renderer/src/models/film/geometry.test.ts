@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { fit, hit, markers, pan, scrollbar, span, stack, strip, ticks, tiles, time, visible, zoom } from './geometry'
+import { fit, hit, markers, pan, rows, scrollbar, span, stack, strip, ticks, tiles, time, visible, zoom } from './geometry'
 
 test('zoom anchors the frame under the pointer and fit reaches both ends', () => {
   const base = fit(360, 108000)
@@ -86,4 +86,34 @@ test('5,000 overlapping scenes share nine images at 960 pixels', () => {
   expect(cells).toHaveLength(9)
   expect(new Set(cells.map(({ frame }) => frame)).size).toBe(9)
   expect(labels).toHaveLength(5000)
+})
+
+const clip = (id: string, from: number, to: number, layer?: number) => ({ id, from, to, ...(layer !== undefined && { layer }) })
+const shape = (clips: ReturnType<typeof clip>[]) => rows(clips).placed.map((one) => `${one.clip.id}:${one.row}`)
+
+test('clips that only touch or stand apart share one row', () => {
+  expect(shape([clip('b', 90, 180), clip('a', 0, 90), clip('c', 200, 300)])).toEqual(['a:0', 'b:0', 'c:0'])
+  expect(rows([]).count).toBe(1)
+})
+
+test('an overlapping clip goes above by the film track order, whatever order the list has', () => {
+  const film = [clip('title', 0, 90, 0), clip('shape', 30, 180, 1), clip('picture', 90, 180, 0)]
+  for (const list of [film, film.toReversed(), [film[1]!, film[2]!, film[0]!]]) {
+    expect(shape(list)).toEqual(['title:0', 'shape:1', 'picture:0'])
+    expect(rows(list).count).toBe(2)
+  }
+})
+
+test('without layers, and on one layer, the nearer clip is the higher one', () => {
+  expect(shape([clip('late', 30, 60), clip('early', 0, 40)])).toEqual(['early:1', 'late:0'])
+  expect(shape([clip('late', 30, 60, 2), clip('early', 0, 40, 2)])).toEqual(['early:0', 'late:1'])
+  // One clip over all of them sits above the highest one that it overlaps.
+  expect(shape([clip('a', 0, 10, 0), clip('b', 5, 15, 1), clip('c', 20, 30, 0), clip('top', 0, 30, 2)])).toEqual(['a:0', 'top:2', 'b:1', 'c:0'])
+})
+
+test('two hundred clips that all overlap get a row each, quickly', () => {
+  const many = Array.from({ length: 200 }, (_, i) => clip(String(i), i, 1000 + i))
+  const from = performance.now()
+  expect(rows(many).count).toBe(200)
+  expect(performance.now() - from).toBeLessThan(100)
 })

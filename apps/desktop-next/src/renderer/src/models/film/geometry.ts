@@ -67,6 +67,24 @@ export function strip<T extends Range>(view: View, size: { width: number; height
   return { cells: tiles(view, size), scenes: visible(view, scenes) }
 }
 
+/**
+ * The row of each clip, 0 at the bottom, in order of time. Clips share a row unless they overlap: then the nearer one
+ * goes higher. Nearer is a higher `layer` and, on one layer, a later start. Without layers, later in the list.
+ */
+export function rows<T extends Range & { id: string; layer?: number }>(clips: readonly T[]) {
+  const layered = clips.every((clip) => clip.layer !== undefined)
+  const upward = layered ? clips.toSorted((a, b) => a.layer! - b.layer! || a.from - b.from || a.to - b.to || a.id.localeCompare(b.id)) : clips
+  const placed: { clip: T; row: number }[] = []
+  let count = 1
+  for (const clip of upward) {
+    let row = 0
+    for (const under of placed) if (under.row >= row && under.clip.from < clip.to && clip.from < under.clip.to) row = under.row + 1
+    placed.push({ clip, row })
+    count = Math.max(count, row + 1)
+  }
+  return { count, placed: placed.sort((a, b) => a.clip.from - b.clip.from || a.row - b.row) }
+}
+
 const two = (n: number) => String(n).padStart(2, '0')
 export function time(frame: number, fps: number, precise = true) {
   const tenths = Math.round(frame * 10 / fps)
