@@ -6,7 +6,10 @@ import { defineCommand, defineMenuItem, defineOverlay, part } from '@/models/reg
 import { useLists } from '@/models/sessions'
 import { localFolders } from '@/models/sessions/join'
 import { platform, platformStarted } from '@/services/platform'
-import { allTrusted, needsTrust, trustProject, watchTrust } from './trust'
+import { allTrusted, needsTrust } from './trust'
+
+/** Writing and watching the answers, and carrying them to the cloud: not needed for the first load. */
+const trustActions = () => import('./trustActions')
 
 declare module '@/models/navigation/route' {
   interface Routes {
@@ -34,12 +37,12 @@ defineOverlay({ id: 'add-to-org', component: part(() => import('./AddToOrg').the
 const canAddToOrg = () => useAccount.getState().auth.status === 'signed-in' && platform().has.localEngine
 defineCommand({ id: 'project.add-to-org', label: 'Add projects to the organization…', icon: Building2, group: 'Projects', when: canAddToOrg, run: () => openOverlay('add-to-org', {}) })
 defineOverlay({ id: 'folder-settings', component: part(() => import('./FolderSettings').then((m) => m.FolderSettingsDialog)) })
-defineMenuItem({ id: 'project.trust', menu: 'project', group: 4, order: 4, label: 'Trust project', icon: ShieldCheck, when: ({ project }) => needsTrust(project), run: ({ project }) => void trustProject(project) })
-defineMenuItem({ id: 'project.untrust', menu: 'project', group: 4, order: 4, label: 'Untrust project', icon: ShieldOff, when: ({ project }) => allTrusted(project), run: ({ project }) => void trustProject(project, false) })
+defineMenuItem({ id: 'project.trust', menu: 'project', group: 4, order: 4, label: 'Trust project', icon: ShieldCheck, when: ({ project }) => needsTrust(project), run: ({ project }) => void trustActions().then((m) => m.trustProject(project)) })
+defineMenuItem({ id: 'project.untrust', menu: 'project', group: 4, order: 4, label: 'Untrust project', icon: ShieldOff, when: ({ project }) => allTrusted(project), run: ({ project }) => void trustActions().then((m) => m.trustProject(project, false)) })
 // Each folder's own settings: a project with several folders on this computer picks one in the dialog.
 defineMenuItem({
   id: 'project.folder', menu: 'project', group: 4, order: 6, label: 'Trust and memory…', icon: Shield, movesFocus: true,
   when: ({ project }) => platform().has.localEngine && localFolders(project, useLists.getState()).length > 0,
   run: ({ project }) => openOverlay('folder-settings', { project }),
 })
-if (typeof window !== 'undefined') void platformStarted.then(() => requestIdleCallback(watchTrust, { timeout: 2_000 }))
+if (typeof window !== 'undefined') void platformStarted.then(() => requestIdleCallback(() => void trustActions().then((m) => m.watchTrust()), { timeout: 2_000 }))

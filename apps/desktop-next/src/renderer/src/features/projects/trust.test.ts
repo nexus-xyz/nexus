@@ -3,9 +3,10 @@ import { useLists } from '@/models/sessions'
 import { joinProjects, type ListedProject } from '@/models/sessions/join'
 import { useNotices } from '@/models/notices'
 import { setPlatform } from '@/services/platform'
-import { allTrusted, carries, carryToCloud, foldersOf, needsTrust, resetCarry, sessionsToCarry, trustProject } from './trust'
+import { allTrusted, foldersOf, needsTrust } from './trust'
+import { carries, carryToCloud, resetCarry, sessionsToCarry, trustProject } from './trustActions'
 
-// The project menu's trust row (trust.ts): what it speaks for, when it offers Trust or Untrust, and what a press writes.
+// The project menu's trust row (trust.ts, trustActions.ts): what it speaks for, when it offers Trust or Untrust, and what a press writes.
 
 const docs: ListedProject = { id: 'docs', name: 'docs', org: 'acme', server: 'cloud' }
 /** A folder of two repositories, in docs by its link. */
