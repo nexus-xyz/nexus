@@ -421,6 +421,22 @@ pub fn code_entry(id: &str, title: &str, failed: bool, updated_at_ms: i64) -> En
     }
 }
 
+/// Two sessions whose branches would not merge by themselves. It opens the first. A change in the files it names
+/// makes a new row, so a dismissed warning comes back when there is more to know.
+pub fn clash_entry(first: (&str, &str), second: (&str, &str), files: &[String], at: i64) -> Entry {
+    let mut entry = code_entry(first.0, first.1, false, at);
+    entry.id = format!("code:local:{}:clash:{}:{}", first.0, second.0, files.join(","));
+    entry.title = format!("{} and {} would conflict", entry.title, second.1);
+    let more = files.len().saturating_sub(3);
+    let named = files.iter().take(3).map(String::as_str).collect::<Vec<_>>().join(", ");
+    entry.context = if more > 0 {
+        format!("Both changed {named} and {more} more")
+    } else {
+        format!("Both changed {named}")
+    };
+    entry
+}
+
 /// A completion's identity includes its host and timestamp, so later turns create new notices.
 pub fn completion_entry(id: &str, title: &str, machine: Option<&str>, context: String, at: i64) -> Entry {
     let mut entry = code_entry(id, title, false, at);
@@ -524,6 +540,20 @@ fn sort_key(entry: &Entry) -> i64 {
         .map(|ms| ms / 1000)
         .or_else(|| ago::parse(&entry.at))
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod clash_entry_tests {
+    use super::clash_entry;
+
+    #[test]
+    fn a_clash_names_both_sessions_and_up_to_three_files() {
+        let files: Vec<String> = ["a.rs", "b.rs", "c.rs", "d.rs"].map(String::from).into();
+        let entry = clash_entry(("t1", "Login"), ("t2", "Payments"), &files, 7);
+        assert!(entry.needs_you);
+        assert_eq!(entry.title, "Login and Payments would conflict");
+        assert_eq!(entry.context, "Both changed a.rs, b.rs, c.rs and 1 more");
+    }
 }
 
 #[cfg(test)]

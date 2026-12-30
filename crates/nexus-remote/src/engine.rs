@@ -373,6 +373,17 @@ impl Engine {
         self.service.is_none().then_some(&self.api)
     }
 
+    /// `Workbench::conflict_candidates` of the app's own store. Empty while the service holds it.
+    pub fn conflict_candidates(&self, ids: &[String]) -> Vec<nexus_workbench::conflict_radar::Candidate> {
+        let Some(own) = self.own() else {
+            return Vec::new();
+        };
+        let candidates = own.workbench().conflict_candidates(ids);
+        candidates
+            .map_err(|error| eprintln!("Could not list the sessions to compare: {error}"))
+            .unwrap_or_default()
+    }
+
     /// The app's workbench: the store's when the app holds it, else one in memory.
     pub fn workbench(&self) -> &Workbench {
         self.api.workbench()

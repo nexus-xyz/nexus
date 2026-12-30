@@ -57,7 +57,34 @@ impl Workspace {
         self.focus_page(window, cx);
         self.inbox_state.note = None;
         self.reload_inbox();
+        self.compare_branches(cx);
         cx.notify();
+    }
+
+    /// Compares the branches of this computer's sessions, away from the window: git merges every two in memory.
+    pub(super) fn compare_branches(&mut self, cx: &mut Context<Self>) {
+        let Some(runner) = self.runner.as_ref().filter(|_| !self.comparing) else {
+            return;
+        };
+        let ids: Vec<String> = self
+            .projects
+            .iter()
+            .flat_map(|project| &project.sessions)
+            .filter(|session| !session.archived && session.machine.is_none())
+            .map(|session| session.id.clone())
+            .collect();
+        let candidates = runner.conflict_candidates(&ids);
+        let compare = cx.background_spawn(async move { nexus_workbench::conflict_radar::scan(&candidates) });
+        self.comparing = true;
+        cx.spawn(async move |this, cx| {
+            let clashes = compare.await;
+            let _ = this.update(cx, |this, cx| {
+                this.comparing = false;
+                this.clashes = clashes;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Read the first page again; what was read stays on screen until the answer.
@@ -270,6 +297,21 @@ impl Workspace {
                     ));
                 }
             }
+        }
+        for clash in &self.clashes {
+            let session = |id: &str| {
+                let mut sessions = self.projects.iter().flat_map(|project| &project.sessions);
+                sessions.find(|session| session.id == id && !session.archived)
+            };
+            let (Some(first), Some(second)) = (session(&clash.first), session(&clash.second)) else {
+                continue;
+            };
+            local.push(inbox::clash_entry(
+                (&first.id, &first.title),
+                (&second.id, &second.title),
+                &clash.files,
+                first.list_activity().max(second.list_activity()),
+            ));
         }
         let apply = |entry: &mut Entry| {
             entry.read = marks.read(&entry.id, entry.needs_you, entry.at_ms.unwrap_or(0));

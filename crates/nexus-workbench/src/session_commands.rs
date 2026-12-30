@@ -168,6 +168,39 @@ pub(crate) fn takes_a_steer(agent: SessionAgent, protocol: &dyn Protocol) -> boo
 }
 
 impl Workbench {
+    /// Those of sessions `ids` with a worktree on the disk, for [`crate::conflict_radar::scan`].
+    pub fn conflict_candidates(&self, ids: &[String]) -> Result<Vec<crate::conflict_radar::Candidate>> {
+        let mut candidates = Vec::new();
+        for id in ids {
+            let Some(record) = self.reader().thread(id)? else {
+                continue;
+            };
+            let summary = record.summary;
+            // The compare card's rule: the subsessions of one turn with one task are attempts at it. A turn also
+            // starts different tasks in one group, and those are compared.
+            let attempt_of = match summary.parent_thread_id.zip(summary.group_id) {
+                None => None,
+                Some((parent, group)) => self
+                    .reader()
+                    .events_of_kinds(id, &["user"], 0, i64::MAX)?
+                    .into_iter()
+                    .find_map(|stored| match stored.event {
+                        WbEvent::User { text, .. } => Some(format!("{parent}\n{group}\n{}", text.trim())),
+                        _ => None,
+                    }),
+            };
+            if let Some(worktree) = summary.worktree.filter(|worktree| !worktree.removed) {
+                candidates.push(crate::conflict_radar::Candidate {
+                    session: id.clone(),
+                    dir: worktree.path.into(),
+                    branch: worktree.branch,
+                    attempt_of,
+                });
+            }
+        }
+        Ok(candidates)
+    }
+
     /// The seqs of the messages that wait for the running turn, first the next one.
     fn waiting_messages(&self, thread_id: &str) -> Vec<i64> {
         let line = self.waiting_line(thread_id);

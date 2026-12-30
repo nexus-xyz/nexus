@@ -72,6 +72,7 @@ pub mod commit_files;
 mod commits;
 pub use nexus_session_types::composer_drafts;
 pub mod computer;
+pub mod conflict_radar;
 pub mod connection;
 pub mod connection_view;
 pub mod context_breakdown;

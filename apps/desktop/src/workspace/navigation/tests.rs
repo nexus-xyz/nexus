@@ -12,6 +12,7 @@ mod artifact_refs;
 mod bot_menu;
 mod bots_gate;
 mod colour_theme_sync;
+mod inbox_radar;
 mod layout;
 mod made_project;
 mod open_focus;

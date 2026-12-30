@@ -253,6 +253,30 @@ pub(crate) fn git_untrimmed(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> 
     Ok(out.stdout)
 }
 
+/// The files where merging branch `theirs` into branch `ours` would stop on a conflict, sorted; none when it would
+/// merge by itself. git merges in memory (`merge-tree --write-tree`, git 2.38): no branch, index or file changes. It
+/// writes only unreferenced objects, which git's own cleanup removes.
+pub(crate) fn merge_conflicts(dir: &Path, ours: &str, theirs: &str) -> Result<Vec<String>, String> {
+    check_ref_arg("branch", ours)?;
+    check_ref_arg("branch", theirs)?;
+    let mut command = git_command(dir);
+    command.args(["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z"]);
+    command.args([ours, theirs]);
+    let out = output_capped(command).map_err(|error| format!("Could not run git: {error}"))?;
+    if out.success {
+        return Ok(Vec::new());
+    }
+    // With conflicts git says no, and still prints the merged tree, then the files.
+    let mut parts = out.stdout.split('\0').filter(|part| !part.is_empty());
+    if parts.next().is_none() {
+        return Err(out.stderr.trim().to_string());
+    }
+    let mut files: Vec<String> = parts.map(String::from).collect();
+    files.sort();
+    files.dedup();
+    Ok(files)
+}
+
 /// The most of each output (stdout, stderr) a command's run keeps. Past it the rest is read and dropped, so the
 /// command never stalls on a full pipe and a command that prints forever can't grow memory without end.
 pub(crate) const OUTPUT_CAP: usize = 4 * 1024 * 1024;
