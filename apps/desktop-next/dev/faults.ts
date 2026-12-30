@@ -7,6 +7,7 @@ import { typedTests } from './typed'
 import { canvasTests } from './canvas-editing'
 import { editingTests } from './editing'
 import { pageCallTests } from './page-calls'
+import { pageDataTests } from './page-data'
 import { sheetTests } from './sheet-editing'
 import { sheetFileTests } from './sheet-files'
 import { whiteboardTests } from './whiteboard-editing'
@@ -123,7 +124,7 @@ interface Opening {
 }
 
 /** Their world: `default` for a test that is not here. */
-const worlds: Record<string, string> = { 'typed words: to a bot': 'bots', 'typed words in a slow start': 'slow-start', 'slow cloud start on a plan': 'slow-start-plan', 'slow cloud start that keeps what waited': 'slow-start-keeps', 'slow cloud start that can be ended': 'slow-start-ends', 'slow cloud start': 'slow-start', 'older cloud machine': 'older-machine', 'canvas editing': 'canvases', 'page calls': 'page-calls' }
+const worlds: Record<string, string> = { 'typed words: to a bot': 'bots', 'typed words in a slow start': 'slow-start', 'slow cloud start on a plan': 'slow-start-plan', 'slow cloud start that keeps what waited': 'slow-start-keeps', 'slow cloud start that can be ended': 'slow-start-ends', 'slow cloud start': 'slow-start', 'older cloud machine': 'older-machine', 'canvas editing': 'canvases', 'page calls': 'page-calls', 'page data': 'page-data' }
 const worldOf = (name: string) => Object.entries(worlds).find(([start]) => name.startsWith(start))?.[1] ?? 'default'
 
 const box = (page: Page) => page.locator('main textarea[data-composer]:not([inert] *)')
@@ -1502,7 +1503,7 @@ Object.assign(tests, {
   },
 } satisfies typeof tests)
 
-Object.assign(tests, typedTests({ box, go }), editingTests({ go }), canvasTests({ go }), whiteboardTests({ go }), sheetTests({ go }), sheetFileTests({ go }), pageCallTests({ go }))
+Object.assign(tests, typedTests({ box, go }), editingTests({ go }), canvasTests({ go }), whiteboardTests({ go }), sheetTests({ go }), sheetFileTests({ go }), pageCallTests({ go }), pageDataTests({ go }))
 
 const asked = process.argv.slice(2).join(' ')
 const jobs = Object.entries(tests).filter(([name]) => name.includes(asked))

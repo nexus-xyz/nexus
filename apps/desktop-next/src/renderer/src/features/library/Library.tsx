@@ -168,7 +168,7 @@ function Gallery({ tab, library, all = NONE }: { tab: Tab; library: ReturnType<t
             </Button>
           </p>
         )}
-        {library.capped && found.length > 0 && <p className="pt-6 text-center text-xs text-faint">Only the newest 1,000 are here. Older ones are on the web.</p>}
+        {library.capped && found.length > 0 && <p className="pt-6 text-center text-xs text-faint">Only the newest 1,000 are here.</p>}
       </Page>
     </div>
   )

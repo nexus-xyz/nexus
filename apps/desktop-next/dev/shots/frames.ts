@@ -53,7 +53,7 @@ export default {
       await lost(page)
       is('addresses', it.asked(), 2)
       is('loads', it.loads(), 2)
-      await page.getByRole('button', { name: 'Open in browser' }).waitFor()
+      await page.getByText('Your network, a VPN or a browser extension may be blocking it.').waitFor()
     },
   },
   /** Refused once, and there with the next address: the person hears nothing of it. */
