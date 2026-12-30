@@ -206,6 +206,9 @@ export default {
       await page.reload()
       await page.getByText('Its message is on the device it was sent from').waitFor()
       await page.locator('[data-view]:not([inert]) [data-begins]').getByText('no machine is free right now').waitFor()
+      const view = page.locator('[data-view]:not([inert])')
+      await view.getByText("This session didn't start.", { exact: true }).waitFor()
+      await view.getByRole('button', { name: 'New session', exact: true }).waitFor()
     },
   },
   'start-stop-unsure': {
