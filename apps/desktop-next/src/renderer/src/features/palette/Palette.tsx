@@ -4,6 +4,7 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 import { Box, Building2, FileText, Inbox, MessageSquare, Play, Settings, SquarePen, UserRound, UsersRound } from 'lucide-react'
 import type { SearchHit } from '@shared/rest/search'
 import { layout, searchSettings } from '@/features/settings'
+import { cn } from '@/lib/cn'
 import { useAccess } from '@/models/access'
 import { keyCaps } from '@/models/keys'
 import { useSignedIn } from '@/models/account'
@@ -290,8 +291,8 @@ function Lines({ lines, at, onHover, onRun }: { lines: Line[]; at: number; onHov
             >
               {/* One column for what stands for it, so that all the names line up. */}
               <span className="flex size-4 shrink-0 items-center justify-center text-icon">{item.icon ? <Icon icon={item.icon} /> : <StatusMark mark={marks.get(item.id) ?? 'idle'} />}</span>
-              <span className="min-w-0 truncate">{item.label}</span>
-              {item.hint && <span className="min-w-0 truncate text-faint">{item.hint}</span>}
+              <span className={cn('min-w-0 truncate', item.hint && 'max-w-3/4')}>{item.label}</span>
+              {item.hint && <span className="min-w-0 flex-1 truncate text-faint">{item.hint}</span>}
               {item.keys && <Keys quiet caps={keyCaps(item.keys)} className="ml-auto" />}
             </div>
           )

@@ -50,6 +50,21 @@ export default {
       assert.ok(await page.getByRole('option', { name: /^New session/, selected: true }).isVisible())
     },
   },
+  // A long message should not squeeze a title that fits.
+  snippet: {
+    run: async (page) => {
+      const title = 'Plan the offsite'
+      const snippet = 'The price for a room includes breakfast, printing the badges, two breaks, lunch and use of the meeting rooms on both days.'
+      await page.route('**/v1/search?*', (route) => route.fulfill({ json: { groups: [{ label: 'Sessions', results: [{ entity: 'session', id: 'cs_rooms', title, messageId: 'm_1', snippet: { text: snippet } }] }] } }))
+      await page.keyboard.press('Control+k')
+      const field = page.getByRole('combobox', { name: 'Search or jump to' })
+      await field.fill('badges')
+      const result = page.getByRole('option', { name: /Plan the offsite/ })
+      await result.getByText(snippet).waitFor()
+      assert.ok(await result.getByText(title, { exact: true }).evaluate((el) => el.scrollWidth <= el.clientWidth), 'The snippet squeezed the title')
+      assert.ok(await result.getByText(snippet).evaluate((el) => el.clientWidth > 0 && el.scrollWidth > el.clientWidth))
+    },
+  },
   // Gateway's hits, under what the device has.
   found: {
     run: async (page) => {
