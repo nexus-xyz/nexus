@@ -752,7 +752,7 @@ where
 }
 
 /// Gateway was not reached, or it or a proxy failed: the same request can succeed later.
-fn is_outage(error: &nexus_client::Error) -> bool {
+pub(crate) fn is_outage(error: &nexus_client::Error) -> bool {
     match error {
         nexus_client::Error::Core(core) => core.status == 429 || core.status >= 500,
         nexus_client::Error::Transport(_) => true,
