@@ -3,8 +3,8 @@ import { cn } from '@/lib/cn'
 import { Icon } from './Icon'
 import { LogoMarkSmall } from './Logo'
 
-// The marks of agents and of the companies that make models. Most drawings are the ones that the GPUI app ships, unchanged
-// (apps/desktop/assets/marks in this repository). Each is a trademark of its owner: NOTICE says where they come from and
+// The marks of agents and of the companies that make models. Most drawings are the ones that the desktop app ships, unchanged.
+// Each is a trademark of its owner: NOTICE says where they come from and
 // what they are used for. An agent or a maker without one gets the same plain glyph.
 
 /** Each drawing is a file of its own, painted through a mask in one colour: in the first load they would weigh 6 KB. */

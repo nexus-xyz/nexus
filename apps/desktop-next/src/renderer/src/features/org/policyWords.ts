@@ -1,6 +1,6 @@
 import type { Agent, PolicyView } from '@shared/rest/policy'
 
-// The rule logic of the model policy page (GPUI policy/model.rs).
+// The rule logic of the model policy page.
 
 export type Mode = 'all' | 'only' | 'except' | 'patterns'
 

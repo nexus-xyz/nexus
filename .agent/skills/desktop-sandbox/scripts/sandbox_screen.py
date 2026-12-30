@@ -79,7 +79,7 @@ def command(kind, size, window, script, parent_display=None):
 
 def session_lines(kind, xdg_keys, app, app_bus=None):
     """The session script's lines. They tell D-Bus activation about the display, save what `shot` needs to reach the
-    screen, then run the app: one program, or a command line as a list.
+    screen, then run the app with its arguments.
 
     `app_bus`: a D-Bus session for the app other than the screen's own (the person's, for `--share-keyring`)."""
     display_keys = ["DISPLAY", "XAUTHORITY"] if kind == XVFB else ["WAYLAND_DISPLAY"]
@@ -91,8 +91,7 @@ def session_lines(kind, xdg_keys, app, app_bus=None):
                      f'> "$XDG_RUNTIME_DIR/{DISPLAY_FILE}"')
     if app_bus:
         lines.append(f"export DBUS_SESSION_BUS_ADDRESS={quote(app_bus)}")
-    argv = [app] if isinstance(app, str) else list(app)
-    lines.append("exec " + " ".join(quote(part) for part in argv))
+    lines.append("exec " + " ".join(quote(part) for part in app))
     return lines
 
 

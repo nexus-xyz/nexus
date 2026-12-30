@@ -7,6 +7,7 @@
 //! - A turn the agent begins on its own at or after its time is the wake-up: that clears it.
 //! - It is lost when the run ends first, or when its time passed by its grace ([`Timing::grace`]) with no such turn.
 //!   The log then says so once, as a notice for the person ([`lost_notice`]), and the session shows it no more.
+//! - A host that died wrote none of that: the next Nexus finds the call in the log, and says it then ([`crashed`]).
 //! - An update of Nexus does not lose it: the next Nexus starts the agent at its time ([`kept`]).
 //!
 //! While one is set, the idle reaper leaves the agent running until that grace after its time
@@ -22,6 +23,7 @@ use serde_json::Value;
 use crate::event::{Wake, WbEvent};
 use crate::{Live, StopReason, Workbench, now_ms};
 
+pub(crate) mod crashed;
 pub(crate) mod kept;
 
 #[cfg(test)]
@@ -125,6 +127,9 @@ pub(crate) enum Lost {
     /// Kept over an update, and its agent could not start.
     Refused,
 }
+
+/// How each notice for a lost wake-up starts ([`lost_notice`]). [`crashed`] finds the notice in the log by it.
+const LOST: &str = "The wake-up the agent set for ";
 
 /// The log's notice for a lost wake-up due `at`, written for the person. `clock` writes a time of day.
 pub(crate) fn lost_notice(at: i64, lost: Lost, clock: impl Fn(i64) -> String) -> String {

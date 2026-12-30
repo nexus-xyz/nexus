@@ -18,6 +18,7 @@ import type { Fake } from '../fake/server'
 export const OWNS: readonly Owned[] = [
   { pattern: '' },
   { pattern: '/sessions/:id', not: ['cloud'] },
+  { pattern: '/sessions' },
   { pattern: '/sessions/cloud' },
   { pattern: '/sessions/cloud/:id' },
   { pattern: '/sessions/:id/pull/:number' },
@@ -79,14 +80,14 @@ export const OWNS: readonly Owned[] = [
   { pattern: '/settings/skill-library' },
   { pattern: '/settings/skill-requests' },
 ]
-/** Pages of the real website that the app does not draw. */
+/** What the real website names besides. The app shows no second way to what it draws. */
 const LINKS = [
   { id: 'assistant', label: 'Assistant', path: '/agent', words: 'memory vault watches brief' },
+  { id: 'sessions', label: 'All sessions', path: '/sessions', words: 'archived search list' },
+  { id: 'computers', label: 'Synced computers', path: '/synced', words: 'devices laptop sessions' },
+  { id: 'start-on-computer', label: 'Start on one of your computers', path: '/synced/new', words: 'remote laptop session' },
   { id: 'meetings', label: 'Meetings', path: '/meetings', words: 'calendar notes' },
-  { id: 'sessions', label: 'All sessions', path: '/sessions', words: 'archived search list synced' },
-  { id: 'reviews', label: 'Review settings', path: '/repositories/review', words: 'pull request repositories' },
-  { id: 'developer', label: 'Developer', path: '/settings/developer', words: 'api explorer console' },
-  { id: 'referrals', label: 'Referrals', path: '/referrals', words: 'invite friends' },
+  { id: 'apps', label: 'Apps', path: '/apps', words: 'connected' },
 ]
 const ORGS = ['acme', 'beta-labs', 'sam']
 const COOKIE = 'nexus_site'
@@ -118,7 +119,7 @@ export interface Site {
   drop(): void
   /** While it is on, the relays answer with a server's own error page, and live connections drop. */
   broken: boolean
-  /** The organizations that no longer have the app: the relays say `app_off`, and pages are the website's own. */
+  /** The organizations that no longer have the app: the relays say `app_off`, and the app's pages say that Nexus is paused. */
   off: Set<string>
   /** It gives the app's page all the same, as a website that has not heard it yet. */
   stuck: boolean
@@ -282,8 +283,8 @@ export async function startSite({ fake, files, world = 'default', onboarding = f
     const org = page[1]!
     if (!ORGS.includes(org) || person.out) return html(403, plain(`You don't have access to ${org}`, '<p>Switch to one of yours, or ask an admin there to invite you.<p><a href="/app/select-org">Choose an account</a><p><a href="/app/sign-out">Sign out</a>'))
     const below = (page[2] ?? '').replace(/\/$/, '')
-    const theWebsites = !state.stuck && (state.off.has(org) || searchParams.get('view') === 'website')
-    if (theWebsites || !owned(below, owns)) return html(200, plain("The website's own page", `<p id="page">${escaped(below)}<p><a href="/app/${org}">Back to the app</a>`))
+    if (!owned(below, owns)) return html(200, plain("The website's own page", `<p id="page">${escaped(below)}<p><a href="/app/${org}">Back to the app</a>`))
+    if (state.off.has(org) && !state.stuck) return html(503, plain('Nexus is paused for a moment', `<p><a href="">Try again</a>`))
     const boot: SiteBoot = { v: 1, person: nameOf(person), org, base: '/app', gateway: `/app/api/gateway/${org}`, core: `/app/api/core/${org}`, agent: `/app/api/gateway/${org}`, ...(org !== 'sam' && { board: `/app/api/board/org_${org}` }), ...(state.fresh && { fresh: true as const }), links: LINKS.map((one) => ({ ...one, path: `/app/${org}${one.path}` })), signIn: '/app/sign-in', signOut: '/app/sign-out', owns }
     const nonce = randomUUID()
     // Approval comes from the fake. Keep the person's own browser away from external sign-ins.

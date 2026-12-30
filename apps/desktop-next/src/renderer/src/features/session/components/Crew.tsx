@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronLeft, ChevronRight, Globe, Square } from 'lucide-react'
 import { openAddress, useServers } from '@/features/browser'
 import { platform } from '@/services/platform'
@@ -38,22 +38,43 @@ export function Crew({ session, root }: { session: string; root: AgentNode }) {
   useTick(1000)
   const all = flat(root)
   const shown = all.find((node) => node.id === detail)
+  const panel = useRef<HTMLDivElement>(null)
+  const restore = useRef(false)
+  useLayoutEffect(() => {
+    if (!restore.current) return
+    restore.current = false
+    panel.current?.querySelector<HTMLElement>('[data-node][tabindex="0"]')?.focus()
+  }, [view, detail])
+  const switchTo = (next: 'list' | 'map', keyboard: boolean) => {
+    restore.current = keyboard
+    setDetail(undefined)
+    setView(next)
+  }
   if (shown)
-    return <Detail node={shown} root={session} back={() => setDetail(undefined)} />
+    return <Detail node={shown} root={session} back={(keyboard) => switchTo(view, keyboard)} />
   if (view === 'map')
     return (
-      <div className="flex min-h-64 flex-1 flex-col gap-1.5">
-        <Button size="sm" variant="ghost" icon={ChevronLeft} className="self-start" onClick={() => setView('list')}>
+      <div
+        ref={panel}
+        className="flex min-h-64 flex-1 flex-col gap-1.5"
+        onKeyDown={(e) => {
+          if (e.key !== 'Escape' || e.defaultPrevented || e.nativeEvent.isComposing || e.target instanceof HTMLInputElement) return
+          e.preventDefault()
+          e.stopPropagation()
+          switchTo('list', true)
+        }}
+      >
+        <Button size="sm" variant="ghost" icon={ChevronLeft} className="self-start" onClick={(e) => switchTo('list', e.detail === 0)}>
           Back to Agents
         </Button>
-        <CrewMap root={root} selected={picked} onSelect={setPicked} onOpen={(id) => (setPicked(id), setDetail(id))} onClose={() => setView('list')} />
+        <CrewMap root={root} selected={picked} onSelect={setPicked} onOpen={(id) => (setPicked(id), setDetail(id))} />
       </div>
     )
   return (
-    <div className="flex flex-col gap-2">
+    <div ref={panel} className="flex flex-col gap-2">
       <Waiting root={root} />
       {root.children.length > 0 && (
-        <Button size="sm" variant="ghost" className="self-end font-normal text-muted-foreground hover:text-foreground" onClick={() => setView('map')}>
+        <Button size="sm" variant="ghost" className="self-end font-normal text-muted-foreground hover:text-foreground" onClick={(e) => switchTo('map', e.detail === 0)}>
           Show as a map
         </Button>
       )}
@@ -168,7 +189,7 @@ function Need({ node }: { node: AgentNode }) {
   )
 }
 
-function Detail({ node, root, back }: { node: AgentNode; root: string; back(): void }) {
+function Detail({ node, root, back }: { node: AgentNode; root: string; back(keyboard: boolean): void }) {
   const rows = useLive(node.session, (s) => s.rows)
   const counted = useWhole(node.session, node.kind === 'session') === 'whole'
   const own = node.kind === 'session' ? rows.filter((row) => row.kind === 'tool').map(stepLine) : node.latest
@@ -185,12 +206,13 @@ function Detail({ node, root, back }: { node: AgentNode; root: string; back(): v
       aria-label={node.name}
       className="flex flex-col gap-2 px-1"
       onKeyDown={(e) => {
-        if (e.key !== 'Escape') return
+        if (e.key !== 'Escape' || e.defaultPrevented || e.nativeEvent.isComposing) return
+        e.preventDefault()
         e.stopPropagation()
-        back()
+        back(true)
       }}
     >
-      <Button size="sm" variant="ghost" icon={ChevronLeft} autoFocus className="self-start" onClick={back}>
+      <Button size="sm" variant="ghost" icon={ChevronLeft} autoFocus className="self-start" onClick={(e) => back(e.detail === 0)}>
         Back to Agents
       </Button>
       <h3 className="selectable px-2 font-medium text-foreground">{node.name}</h3>

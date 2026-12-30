@@ -30,11 +30,18 @@ export function CommitBar({ session, repo, git, message, shown }: { session: str
   // A field that somebody writes in stays, also when the files turn out to be none.
   const [writing, setWriting] = useState(false)
   const commit = useMutation({
-    mutationFn: (push: boolean) =>
-      runGit(session, { kind: 'commit', message: message.trim() }, repo).then(async (now) => {
-        setChangesView(session, { message: '' })
-        return push ? runGit(session, { kind: 'push' }, repo) : now
-      }),
+    mutationFn: async ({ push, text }: { push: boolean; text: string }) => {
+      const now = await runGit(session, { kind: 'commit', message: text.trim() }, repo)
+      // The person may already be writing the next message.
+      if ((useChangesViews.getState()[session]?.message ?? message) === text) setChangesView(session, { message: '' })
+      if (!push) return now
+      try {
+        return await runGit(session, { kind: 'push' }, repo)
+      } catch (error) {
+        if (isPushDenied(error)) throw error
+        throw new Error(`Committed, but couldn't push. ${sayError(error)}`, { cause: error })
+      }
+    },
   })
   // The commit is made already: only the push is asked again.
   const again = useMutation({ mutationFn: () => runGit(session, { kind: 'push' }, repo), onSuccess: () => commit.reset() })
@@ -60,7 +67,7 @@ export function CommitBar({ session, repo, git, message, shown }: { session: str
     if (others.length) return setAsking({ push, others })
     // `mutate` says at once that it is pending; `ready` holds from here.
     checking.current = true
-    commit.mutate(push, { onSettled: () => (checking.current = false) })
+    commit.mutate({ push, text: message }, { onSettled: () => (checking.current = false) })
   }
   const canDraft = useCanDraft(session)
   const note = moved ? 'More files just changed. Review them, then commit.' : commit.error ? (wantsName(commit.error) || denied ? undefined : sayError(commit.error)) : words.error ? `Couldn't generate a message. ${sayError(words.error)}` : commit.isSuccess ? `Committed on ${commit.data.branch ?? 'HEAD'}.` : undefined
@@ -84,7 +91,13 @@ export function CommitBar({ session, repo, git, message, shown }: { session: str
           aria-label="Commit message"
           placeholder="Commit message"
           value={message}
-          onChange={(e) => (commit.reset(), words.reset(), setMoved(false), setChangesView(session, { message: e.target.value }))}
+          onChange={(e) => {
+            // Resetting a pending mutation would detach its onSettled and leave Commit blocked.
+            if (!commit.isPending) commit.reset()
+            words.reset()
+            setMoved(false)
+            setChangesView(session, { message: e.target.value })
+          }}
           onFocus={() => setWriting(true)}
           onBlur={() => setWriting(false)}
           onKeyDown={(e) => e.key === 'Enter' && !e.repeat && !e.nativeEvent.isComposing && void submit(!!remote && (e.metaKey || e.ctrlKey))}
@@ -118,7 +131,7 @@ export function CommitBar({ session, repo, git, message, shown }: { session: str
           go={() => {
             setAsking(undefined)
             checking.current = true
-            commit.mutate(asking.push, { onSettled: () => (checking.current = false) })
+            commit.mutate({ push: asking.push, text: message }, { onSettled: () => (checking.current = false) })
           }}
         />
       )}

@@ -1,8 +1,7 @@
 import type { BoardEvent, BoardMessage } from '@shared/rest/board'
 
 // Which conversations hold messages the person has not seen. The board keeps no read marks, so this computer does: it
-// follows the board's events from the last one it handled, and marks a conversation until the person opens it. A port of
-// crates/nexus-desktop-channels/src/unread.rs.
+// follows the board's events from the last one it handled, and marks a conversation until the person opens it.
 
 export interface Marks {
   /** The last event handled: the next start resumes after it. */

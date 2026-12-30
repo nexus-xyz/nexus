@@ -1,5 +1,5 @@
-// What the call says and keeps: an answer's Markdown as sentences to say, and the echo filter. A port of
-// crates/nexus-desktop-voice/src/spoken.rs, with a reader of its own for the little Markdown that a voice needs.
+// What the call says and keeps: an answer's Markdown as sentences to say, and the echo filter, with a reader of its
+// own for the little Markdown that a voice needs.
 
 /** A sentence ends with its mark: one is added when it has none. */
 export function sentence(text: string): string {

@@ -1,6 +1,6 @@
 import { useEffect, useMemo } from "react";
 
-/** How long a button is up before a tap on it counts, as on the desktop (`nexus-desktop-ui`'s `aimed`). */
+/** How long a button is up before a tap on it counts, as on the desktop. */
 export const AIMING_MS = 350;
 
 /**

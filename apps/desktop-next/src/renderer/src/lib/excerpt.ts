@@ -1,4 +1,4 @@
-// A piece of a file or of a terminal's output as the message box takes it (GPUI side_pane/ide_selection.rs).
+// A piece of a file or of a terminal's output as the message box takes it.
 
 export interface Excerpt {
   text: string

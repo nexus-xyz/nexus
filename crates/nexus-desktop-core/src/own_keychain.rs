@@ -1,20 +1,20 @@
-//! Nexus GPUI's keychain: each item read at most once per launch and held in memory, under the app's own
+//! The desktop app's keychain: each item read at most once per launch and held in memory, under the app's own
 //! service, with a one-time copy of each item the previous desktop app saved.
 //!
-//! macOS lets an app read a keychain item without asking only when that app made the item. GPUI is not the previous
-//! app (`xyz.nexus.desktop-gpui`, not `xyz.nexus.desktop`), so each read of an old item asked for the person's
-//! password. GPUI also read the same items again and again, so the dialog came back many times. Here:
+//! macOS lets an app read a keychain item without asking only when that app made the item. This app's service is
+//! not the previous app's (`xyz.nexus.desktop`), so each read of an old item asked for the person's password. The app
+//! also read the same items again and again, so the dialog came back many times. Here:
 //!
 //! - **Once per launch.** The first read of an account goes to the store. Later reads get the held answer, and writes
 //!   and deletes change it. A failed read is held too, so a denied dialog is not shown again in that run.
-//! - **Own items.** With an old service (macOS), an account GPUI has no item for is read once from the old service: one
-//!   dialog. The secret is copied under the own service, which GPUI made, so later launches never ask. The old item
+//! - **Own items.** With an old service (macOS), an account the app has no item for is read once from the old service:
+//!   one dialog. The secret is copied under the own service, which the app made, so later launches never ask. The old item
 //!   stays where it is.
 //! - **Once ever.** A small record file lists the accounts already tried on the old service, and how it went. A tried
 //!   account is never read there again. A denied one reads as [`Unread::Denied`], never as "no item", so a device key
 //!   is never replaced in silence. [`OwnKeychain::retry`] asks once more, when the person asks for it.
 //!
-//! Linux and Windows have no per-app rule, so GPUI passes no old service there: it keeps the previous app's items,
+//! Linux and Windows have no per-app rule, so the desktop app passes no old service there: it keeps the previous app's items,
 //! held.
 
 use std::collections::{BTreeMap, HashMap};
@@ -213,7 +213,7 @@ impl OwnKeychain {
         slot.try_lock().ok()?.clone()
     }
 
-    /// The secret if GPUI has it already, never from the old service: a read that can never show a dialog. For a list
+    /// The secret if the desktop app has it already, never from the old service: a read that can never show a dialog. For a list
     /// of sign-ins (Settings › Gateways), where asking for each listed Gateway would be wrong.
     pub fn peek(&self, account: &str) -> Option<String> {
         let slot = self.slot(account);

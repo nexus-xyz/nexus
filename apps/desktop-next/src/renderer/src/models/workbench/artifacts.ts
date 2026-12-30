@@ -2,7 +2,7 @@ import { useSessionRow } from '../sessions/lists'
 import { bySession, kept } from '../kept'
 
 // The Artifacts tab beside a session: which page it shows. Each session keeps its own, also after a restart, and going
-// back to a session never opens the pane by itself (GPUI workspace/artifact_slots.rs).
+// back to a session never opens the pane by itself.
 
 export interface ArtifactView {
   /** What is open: `page:<id>` for a page, or the Library's key of something shared. None: the list. */

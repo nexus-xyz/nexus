@@ -84,15 +84,15 @@ Read these before you change code:
 
 1. [docs/engineering/rules.md](docs/engineering/rules.md): where new code goes, designs, agent tools, agent ids.
 2. [ARCHITECTURE.md](ARCHITECTURE.md), then the guide of the app or crate you change, such as
-   [apps/desktop/docs/code-guide.md](apps/desktop/docs/code-guide.md).
+   [apps/desktop-next/docs/CONTRIBUTING.md](apps/desktop-next/docs/CONTRIBUTING.md).
 3. [docs/README.md](docs/README.md): the index of every other doc.
 4. [.agent/README.md](.agent/README.md): agent skills, workflows, prompts and memory.
 
 ## Before you push
 
-Open each PR as a draft. On a draft, the `crates`, `cli`, `desktop` and `web` workflows run only lint checks, unless it has the `full-ci` label.
+Open each PR as a draft. On a draft, the `crates`, `cli` and `desktop` workflows run only lint checks, unless it has the `full-ci` label.
 Mark it ready once, when the work is done and the checks below pass. That starts the full run on the same commit.
-Do not push to find out whether the code compiles. Before each push, run these for each crate you changed:
+Do not push to find out whether the code compiles. Before each push, run these for each Rust crate you changed:
 
 ```sh
 cargo fmt --all -- --check
@@ -100,5 +100,5 @@ cargo clippy --locked -p <crate> --all-targets --all-features -- -D warnings
 cargo nextest run --locked -p <crate> --all-features
 ```
 
-For `nexus-cli`, omit `--all-features`. For `nexus-desktop-gpui`, omit `--all-features` and `-- -D warnings`.
+For `nexus-cli`, omit `--all-features`. For the Electron app, run `cd apps/desktop-next && npm run check`.
 In a large crate, run only the tests of the modules you changed. [CONTRIBUTING.md](CONTRIBUTING.md#tests-and-checks) shows the filter.

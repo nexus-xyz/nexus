@@ -1,5 +1,5 @@
 //! Settings every pseudo-terminal needs before its program starts: the runner's commands (`terminal/process.rs`)
-//! and Nexus GPUI's terminal.
+//! and the desktop app's terminal.
 
 use portable_pty::MasterPty;
 

@@ -4,7 +4,7 @@ import { call } from '@/services/platform'
 import { Button } from '@/ui'
 import { addLogs } from './web'
 
-/** What the page wrote to its console, under the page (GPUI browser console). */
+/** What the page wrote to its console, under the page. */
 export function Console({ session, url, apart }: { session: string; url: string; apart: boolean }) {
   const logs = useQuery({ queryKey: ['web', session, 'console', url], queryFn: () => call('app.web.console', { session }), refetchInterval: 1_000, gcTime: 0 }).data ?? []
   return (

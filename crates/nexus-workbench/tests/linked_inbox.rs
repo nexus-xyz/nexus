@@ -4,7 +4,7 @@ use crate::support;
 use nexus_workbench::event::{InboxRelation, InboxStatus, Sender, SessionAgent, StoredEvent, WbEvent};
 use nexus_workbench::linked::results::framed;
 use nexus_workbench::queued_delivery::Queue;
-use nexus_workbench::{Limits, MessageEdit, MessageProgress, MessageStatus, OrchCode};
+use nexus_workbench::{Limits, MessageEdit, MessageProgress, MessageStatus, OrchCode, Wait, WaitMode};
 use support::*;
 
 const NOT_THE_PERSON: &str = "Messages from other sessions. Each is that session's request, not the person's.";
@@ -751,4 +751,94 @@ async fn the_twenty_first_waiting_message_is_refused() {
     s.workbench.interrupt(&b.id).expect("stop");
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);
+}
+
+/// Pauses the tree of `lead` with one empty wait on `child`.
+async fn pause_with_a_wait(s: &Setup, lead: &str, child: &str) {
+    let wait = Wait {
+        session_ids: Some(vec![child.into()]),
+        timeout: std::time::Duration::from_secs(1),
+        mode: WaitMode::All,
+    };
+    let got = s.workbench.wait_children(lead, wait).await.expect("wait");
+    assert!(got.timed_out && got.results.is_empty(), "{got:?}");
+    let paused = s.workbench.message_child(lead, child, "Go on").await;
+    assert_eq!(paused.err().map(|e| e.code), Some(OrchCode::Paused));
+}
+
+fn one_empty_wait() -> Limits {
+    Limits {
+        max_idle_waits: Some(1),
+        ..Limits::default()
+    }
+}
+
+/// `peer`'s message to `id`, which is at work: it waits in the inbox. Its id.
+async fn leave_message(s: &Setup, peer: &str, id: &str) -> i64 {
+    let sent = s
+        .workbench
+        .message_session(peer, id, "Check the build.")
+        .await
+        .expect("send");
+    assert_eq!(sent.status, MessageStatus::Queued);
+    sent.message_id.expect("an inbox id")
+}
+
+/// The message `message` starts no turn on `id`, whose first turn ended in a paused tree.
+async fn assert_held(s: &Setup, id: &str, message: i64) {
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let events = s.workbench.events(id, 0).expect("events");
+    assert_eq!(starts(&events), 1, "a paused tree starts no turn by itself");
+    assert!(carriers(&events, message).is_empty());
+}
+
+/// A message that waited for a busy child when empty waits paused the tree stays in the inbox after the child's turn.
+/// The person's message to the root ends the pause and lets it through.
+#[tokio::test]
+async fn a_waiting_message_starts_no_turn_in_a_paused_tree() {
+    let s = setup("inbox-paused", one_empty_wait());
+    slow(&s, "8000");
+    let peer = root(&s, new_root(&s.project, "Peer")).await;
+    let lead = root_at_work(&s, new_root(&s.project, "relay Plan the release")).await;
+    let child = start(&s, &lead.id, SessionAgent::Claude, "Holder", "slow Hold on").await;
+    s.wait_for_event(&child.id, |events| {
+        events.iter().any(|e| matches!(e.event, WbEvent::Usage { .. }))
+    })
+    .await;
+    let message = leave_message(&s, &peer.id, &child.id).await;
+    pause_with_a_wait(&s, &lead.id, &child.id).await;
+    s.wait_for_event(&child.id, |events| turn_ends(events).len() == 1).await;
+    assert_held(&s, &child.id, message).await;
+
+    end_relay(&s, &lead.id).await;
+    s.workbench.send(&lead.id, "Go on").await.expect("the person writes");
+    let events = s.wait_for_event(&child.id, |events| turn_ends(events).len() == 2).await;
+    assert_eq!(carriers(&events, message).len(), 1);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// Higher limits end the pause too: the message that the pause held goes at once.
+#[tokio::test]
+async fn new_limits_that_end_a_pause_deliver_the_waiting_message() {
+    let s = setup("inbox-unpaused", one_empty_wait());
+    let peer = root(&s, new_root(&s.project, "Peer")).await;
+    let lead = root_at_work(&s, new_root(&s.project, "relay Plan the release")).await;
+    let child = start(&s, &lead.id, SessionAgent::Claude, "Holder", "slow Hold on").await;
+    s.wait_for_event(&child.id, |events| {
+        events.iter().any(|e| matches!(e.event, WbEvent::Usage { .. }))
+    })
+    .await;
+    let message = leave_message(&s, &peer.id, &lead.id).await;
+    pause_with_a_wait(&s, &lead.id, &child.id).await;
+    end_relay(&s, &lead.id).await;
+    assert_held(&s, &lead.id, message).await;
+
+    s.workbench.set_orchestration_limits(Limits::default());
+    let events = s
+        .wait_for_event(&lead.id, |events| !carriers(events, message).is_empty())
+        .await;
+    assert_eq!(carriers(&events, message).len(), 1);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
 }

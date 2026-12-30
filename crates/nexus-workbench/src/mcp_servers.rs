@@ -182,9 +182,8 @@ impl SessionServers {
 /// The agent the built-in server serves, when it needs the server to differ from what Claude Code and Codex get
 /// ([`ANTIGRAVITY_CLIENT`]).
 pub const CLIENT_VAR: &str = "NEXUS_MCP_CLIENT";
-/// Antigravity (agy 1.5.15): its Gemini models take one type per tool property (nexus-desktop-mcp's
-/// `gemini_schema`), and it forwards no tool's answer to the app over ACP, so its model prints the viewer link every
-/// page answer carries (nexus-desktop-mcp's `with_view_link`).
+/// Antigravity (agy 1.5.15): its Gemini models take one type per tool property, and it forwards no tool's answer to
+/// the app over ACP, so its model prints the viewer link every page answer carries.
 pub const ANTIGRAVITY_CLIENT: &str = "antigravity";
 
 /// The enabled local servers as the launcher starts them, each with its own secrets' values. Remote servers are
@@ -220,8 +219,8 @@ pub(crate) fn session_servers(servers: &[McpServer], values: &Values) -> Session
 }
 
 /// `nexus-desktop --mcp-launch=<name>`: starts one of the run's servers, as the app answers for the launch credential
-/// in its environment ([`APP_ADDRESS_VAR`], [`APP_TOKEN_VAR`]); nexus-desktop-mcp's `launch`. The name rides in the
-/// same argument: a server named like another mode's flag (`--mcp`) never becomes an argument of its own.
+/// in its environment ([`APP_ADDRESS_VAR`], [`APP_TOKEN_VAR`]). The name rides in the same argument: a server named
+/// like another mode's flag (`--mcp`) never becomes an argument of its own.
 pub const LAUNCH_ARG: &str = "--mcp-launch";
 
 /// The launcher's one argument for the server `name` ([`LAUNCH_ARG`]).
@@ -782,7 +781,7 @@ fn add_memory_env(
     own.insert(SHARING_ENV.into(), sharing.as_str().into());
 }
 
-/// `nexus-desktop --browser-mcp`: the agent's browser server, `nexus_browser` (nexus-desktop-mcp's `browser`). It
+/// `nexus-desktop --browser-mcp`: the agent's browser server, `nexus_browser`. It
 /// relays each call to the app's socket with its run's credential, from its environment only. Its calls carry no
 /// `tools`, which sends them to the session's browser.
 pub const BROWSER_ARG: &str = "--browser-mcp";

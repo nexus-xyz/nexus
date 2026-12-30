@@ -10,8 +10,8 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
-import sandbox_electron as electron  # noqa: E402
-from sandbox_profile import Fail, Profile, read_json  # noqa: E402
+import sandbox_electron as electron
+from sandbox_profile import Fail, Profile, read_json
 
 GATEWAY = "https://gw.example"
 
@@ -43,6 +43,7 @@ class Person:
         if gpui_signed_in:
             write(os.path.join(self.config, electron.GPUI_ID, "vault.json"), {GATEWAY: "nx_gpui"}, mode=0o600)
         self.source = electron.ElectronSource(home=home, env={})
+        write(self.source.cli_config, {"apiKey": "nx_cli"}, mode=0o600)
 
 
 class ElectronProfileTests(unittest.TestCase):
@@ -50,7 +51,6 @@ class ElectronProfileTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.home = os.path.join(self.temp.name, "home")
         self.profile = Profile("demo", base=os.path.join(self.temp.name, "sandboxes"))
-        self.profile.make()
 
     def tearDown(self):
         self.temp.cleanup()
@@ -66,8 +66,16 @@ class ElectronProfileTests(unittest.TestCase):
         self.assertEqual(read_json(self.vault()), {GATEWAY: "nx_electron", GATEWAY + "#e2e-device": "dev_secret"})
         self.assertEqual(stat.S_IMODE(os.stat(self.vault()).st_mode), 0o600)
         for private in (os.path.join("config", electron.ELECTRON_ID), os.path.join("data", electron.ELECTRON_ID),
-                        os.path.join("config", electron.PREFS_FOLDER)):
+                        os.path.join("config", electron.PREFS_FOLDER), "run", "cli"):
             self.assertEqual(stat.S_IMODE(os.stat(self.profile.path(private)).st_mode), 0o700)
+
+    def test_the_cli_config_is_private_and_copied_only_once(self):
+        source = Person(self.home).source
+        electron.prepare(self.profile, source)
+        self.assertEqual(stat.S_IMODE(os.stat(self.profile.cli_config()).st_mode), 0o600)
+        write(source.cli_config, {"apiKey": "changed"})
+        electron.prepare(self.profile, source)
+        self.assertEqual(read_json(self.profile.cli_config()), {"apiKey": "nx_cli"})
 
     def test_the_gpui_apps_token_serves_when_the_electron_app_has_none(self):
         summary = electron.prepare(self.profile, Person(self.home, electron_signed_in=False).source)
@@ -83,6 +91,7 @@ class ElectronProfileTests(unittest.TestCase):
         electron.prepare(self.profile, Person(self.home).source, sign_in=False)
         own = self.profile.path("config", electron.ELECTRON_ID)
         self.assertEqual(sorted(os.listdir(own)), [])
+        self.assertFalse(os.path.exists(self.profile.cli_config()))
         self.assertEqual(read_json(electron.profile_prefs(self.profile))["onboarding"], "done")
 
     def test_settings_and_plans_come_once_and_never_the_engines_secrets(self):

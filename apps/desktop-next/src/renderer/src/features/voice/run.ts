@@ -26,8 +26,7 @@ import { AnswerStream } from './stream'
 import { summaryOf } from './summary'
 
 // One call at a time: it does what ./call.ts says and tells it what came of it. A spoken turn goes to the session as a
-// typed message does, and the session's rows are read for the answer (./relay.ts). After pane.rs of
-// crates/nexus-desktop-voice and session_voice.rs of the GPUI app.
+// typed message does, and the session's rows are read for the answer (./relay.ts).
 
 /** How often it looks how far the voice is. */
 const LOOK = 33

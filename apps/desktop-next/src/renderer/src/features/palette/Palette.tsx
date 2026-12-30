@@ -44,7 +44,8 @@ export function Palette({ close, query: start = '' }: { close(): void; query?: s
   const here = useSignedIn()?.org
   const signedIn = here !== undefined
   const access = useAccess()
-  const [at, setAt] = useState(0)
+  // A late search result can insert rows before the one the person picked.
+  const [picked, setPicked] = useState<string>()
   const all = commands.use()
   const entries = menuEntries.use()
   const sections = settingsSections.use()
@@ -82,7 +83,7 @@ export function Palette({ close, query: start = '' }: { close(): void; query?: s
   const namesOnly = [...sessions.values()].some(({ server, row }) => server === 'cloud' && row.project)
 
   const local = useMemo((): Group[] => {
-    const to = (query: string) => () => (setQuery(query), setAt(0))
+    const to = (query: string) => () => (setQuery(query), setPicked(undefined))
     const accounts: Group = {
       head: 'Your accounts',
       typed: scope === 'all',
@@ -174,8 +175,17 @@ export function Palette({ close, query: start = '' }: { close(): void; query?: s
   }, [local, search.data, asked, words, messages, typedHere, sessions])
 
   const lines: Line[] = []
-  let count = 0
-  for (const { head, items } of groups) lines.push({ head }, ...items.map((item) => ({ item, at: count++ })))
+  const choices: Item[] = []
+  for (const { head, items } of groups) {
+    lines.push({ head })
+    for (const item of items) {
+      lines.push({ item, at: choices.length })
+      choices.push(item)
+    }
+  }
+  const count = choices.length
+  const at = picked === undefined ? 0 : Math.max(0, choices.findIndex((item) => item.id === picked))
+  const pick = (index: number) => setPicked(choices[index]?.id)
 
   const run = (item: Item) => {
     if (item.stays) return item.run()
@@ -184,12 +194,13 @@ export function Palette({ close, query: start = '' }: { close(): void; query?: s
     setTimeout(item.run)
   }
   const press = (e: KeyboardEvent) => {
-    if (e.key === 'ArrowDown') setAt((at + 1) % Math.max(count, 1))
-    else if (e.key === 'ArrowUp') setAt((at - 1 + count) % Math.max(count, 1))
-    else if (e.key === 'Tab') setAt(nextGroup(groups.map((group) => group.items.length), at, e.shiftKey))
+    if (e.nativeEvent.isComposing) return
+    if (e.key === 'ArrowDown') pick((at + 1) % Math.max(count, 1))
+    else if (e.key === 'ArrowUp') pick((at - 1 + count) % Math.max(count, 1))
+    else if (e.key === 'Tab') pick(nextGroup(groups.map((group) => group.items.length), at, e.shiftKey))
     else if (e.key === 'Enter') {
-      const line = lines.find((one) => 'item' in one && one.at === at)
-      if (line && 'item' in line) run(line.item)
+      const item = choices[at]
+      if (item) run(item)
     } else return
     e.preventDefault()
   }
@@ -211,12 +222,12 @@ export function Palette({ close, query: start = '' }: { close(): void; query?: s
           // The list of shortcuts is a page of Settings.
           if (e.target.value === '?') return run({ id: 'shortcuts', label: '', run: () => navigate('settings', { section: 'shortcuts' }) })
           setQuery(e.target.value)
-          setAt(0)
+          setPicked(undefined)
         }}
         onKeyDown={press}
       />
       {count > 0 ? (
-        <Lines lines={lines} at={at} onHover={setAt} onRun={run} />
+        <Lines lines={lines} at={at} onHover={pick} onRun={run} />
       ) : (
         <p className="py-10 text-center text-sm text-muted-foreground">
           {searching ? 'Searching…' : words ? `Nothing matches “${words}”.` : 'Nothing here yet'}
@@ -272,7 +283,7 @@ function Lines({ lines, at, onHover, onRun }: { lines: Line[]; at: number; onHov
               id={`palette-${line.at}`}
               role="option"
               aria-selected={line.at === at}
-              onPointerMove={() => line.at !== at && onHover(line.at)}
+              onPointerMove={() => onHover(line.at)}
               onClick={() => onRun(item)}
               className="absolute inset-x-1.5 flex items-center gap-2.5 rounded-control px-2.5 text-sm text-foreground"
               style={style}

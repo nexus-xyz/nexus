@@ -172,6 +172,42 @@ export default {
       await page.getByRole('complementary', { name: 'Session tools' }).getByRole('button', { name: /^Branch / }).waitFor()
     },
   },
+  'commit-edit': {
+    ...at,
+    run: async (page) => {
+      let resume!: () => void
+      const held = new Promise<void>((resolve) => { resume = resolve })
+      await page.routeWebSocket(/\/engine$/, (socket) => {
+        const server = socket.connectToServer()
+        socket.onMessage(async (frame) => {
+          if (JSON.parse(String(frame)).call === 'runSessionGit') await held
+          server.send(frame)
+        })
+      })
+      await page.reload()
+      const field = await write(page)
+      await field.fill('Keep the redirect')
+      const commit = page.getByRole('button', { name: 'Commit', exact: true })
+      await commit.click()
+      await commit.locator('svg').waitFor()
+      await field.fill('Test the redirect')
+      resume()
+      await page.getByText('Committed on main.').waitFor()
+      if ((await field.inputValue()) !== 'Test the redirect') throw new Error('The commit cleared the next message.')
+    },
+  },
+  'push-rejected': {
+    ...at,
+    path: '/session/cs_busy',
+    run: async (page) => {
+      const field = await write(page)
+      await field.fill('Add a dark theme')
+      await page.getByRole('button', { name: 'More ways to commit' }).click()
+      await page.getByRole('menuitem', { name: /Commit & push/ }).click()
+      await page.getByText(/non-fast-forward/).waitFor()
+      await page.getByText(/^Committed, but couldn't push/).waitFor()
+    },
+  },
   committed: {
     ...at,
     run: async (page) => {

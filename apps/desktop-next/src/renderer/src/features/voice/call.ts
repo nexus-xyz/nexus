@@ -4,9 +4,8 @@ import { currentWord, saidThrough, wordCount } from './reveal'
 import { isEcho, repeats } from './spoken'
 
 // The hands-free call, as rules only: the microphone stays open, each turn the person speaks goes to the session as a
-// message, and Nexus says the answer as it streams. The person can talk over Nexus, mute, type, or end the call. A port
-// of crates/nexus-desktop-voice/src/call.rs and call_notes.rs, rule for rule; every place is a session here, so only its
-// relayed turns are.
+// message, and Nexus says the answer as it streams. The person can talk over Nexus, mute, type, or end the call. Every
+// place is a session here, so only its relayed turns are.
 //
 // It says what to do as `Command`s, and ./run.ts does it and reports back. Each answer, word and timer carries the turn
 // or the timer it belongs to, so a late one changes nothing.

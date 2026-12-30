@@ -1,30 +1,34 @@
 /**
- * The colour theme and layout rules every Nexus app follows (crates/nexus-theme-rules), for JavaScript: the very Rust
- * the desktop runs, built to WebAssembly into this folder by packages/kit/scripts/build-theme-rules.mjs. The module is
- * inlined (bytes.ts), so it loads the same in a browser, a bundler and Node, with no file to serve.
+ * The colour theme and layout rules every Nexus app follows, in TypeScript. The Rust crate crates/nexus-theme-rules
+ * keeps the same rules for the desktop and the server; both run the shared cases in packages/kit/fixtures/theme-rules,
+ * so they accept and refuse the same input with the same codes.
  *
- * Not for the phone app yet: Hermes runs no WebAssembly.
- *
- *   const rules = await loadThemeRules();
- *   const checked = rules.check("account_theme", theme);
+ *   const checked = check("account_theme", theme);
  *   if (!checked.ok) show(checked.code, checked.at);
+ *
+ * The rules read a JavaScript value, not JSON text, so three differences from Rust stay. No theme the server stores
+ * meets them.
+ * - `"version": 1.0` reads as `1` and passes; Rust refuses it as `bad_version`.
+ * - An object lists integer-like keys (`"0"`) first, so with two unknown keys the first refusal can differ.
+ * - `contentHash` writes a whole float (`1.0`) as `1`. The only float a stored theme holds is `layout.focus.width`,
+ *   from 0.3 to 0.7, never whole.
  */
-import init, { check as checkJson, contrast as contrastOf } from "./glue.js";
-import { WASM_BASE64 } from "./bytes";
+import { check, type ThemeRulesAnswer, type ThemeRulesKind } from "./check";
+import { contrast as contrastOf, parse, parseCss } from "./colour";
 
-/** What to check: a theme with the account's or a catalog manifest's token set, a layout, or the account's choice. */
-export type ThemeRulesKind = "account_theme" | "catalog_manifest" | "layout" | "account";
+export { check, refused } from "./check";
+export type { ThemeRulesAccepted, ThemeRulesAnswer, ThemeRulesKind, ThemeRulesProblem, ThemeRulesRefusal } from "./check";
+export { MIN_CONTRAST } from "./colour";
+export { contentHash, decide, pageHost, themePage, trusted } from "./page-notice";
+export type { Answer, Arrival, Decision, ThemePage } from "./page-notice";
 
-/** One refusal: a stable code (see `Refusal` in crates/nexus-theme-rules) and where it applies (`dark.nx-bg`). */
-export type ThemeRulesProblem = { code: string; at: string };
-
-/** A refused input: the first refusal's `code` and `at`, then every refusal (`codes`, `refusals`). */
-export type ThemeRulesRefusal = { ok: false; code: string; at: string; codes: string[]; refusals: ThemeRulesProblem[] };
-
-/** An accepted input, with the fields its kind answers (crates/nexus-theme-rules-wasm/src/lib.rs). */
-export type ThemeRulesAccepted = { ok: true } & Record<string, unknown>;
-
-export type ThemeRulesAnswer = ThemeRulesAccepted | ThemeRulesRefusal;
+/** WCAG contrast of two colours, in any syntax the rules read, or `NaN` when either is not one. */
+export function contrast(a: string, b: string): number {
+  const read = (text: string) => parse(text) ?? parseCss(text);
+  const first = read(a);
+  const second = read(b);
+  return first && second ? contrastOf(first, second) : NaN;
+}
 
 export interface ThemeRules {
   /** `input` checked as `kind`. */
@@ -33,20 +37,9 @@ export interface ThemeRules {
   contrast(a: string, b: string): number;
 }
 
-function bytes(): Uint8Array {
-  const text = atob(WASM_BASE64);
-  const out = new Uint8Array(text.length);
-  for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i);
-  return out;
-}
+const RULES: ThemeRules = { check, contrast };
 
-let loading: Promise<ThemeRules> | undefined;
-
-/** The rules, once their WebAssembly has loaded (once per page or process). */
+/** The rules, as an object. They need no loading; the promise is kept for callers of the WebAssembly build. */
 export function loadThemeRules(): Promise<ThemeRules> {
-  loading ??= init({ module_or_path: bytes() }).then(() => ({
-    check: (kind, input) => JSON.parse(checkJson(kind, JSON.stringify(input) ?? "null")) as ThemeRulesAnswer,
-    contrast: (a, b) => contrastOf(a, b),
-  }));
-  return loading;
+  return Promise.resolve(RULES);
 }

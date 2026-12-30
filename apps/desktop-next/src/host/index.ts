@@ -83,7 +83,7 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
   const local = new LocalService(auth, hostBinary, { version: appVersion, packaged, allowed })
   let restoring = true
   let markRestored!: () => void
-  // The agent API of GPUI's settings file, for `privateAsk` (src/shared/agentApi.ts).
+  // The agent API from the settings file, for `privateAsk` (src/shared/agentApi.ts).
   const agents = readSettings().agentsApiUrl
   if (typeof agents === 'string') process.env.NEXUS_AGENTS_API_SETTING = agents
   const restored = new Promise<void>((resolve) => (markRestored = resolve))

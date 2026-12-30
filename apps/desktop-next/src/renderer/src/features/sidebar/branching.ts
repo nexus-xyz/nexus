@@ -36,7 +36,7 @@ export function forkAnswer(rows: readonly Row[], since: number): string {
   return latest
 }
 
-/** The message for the source, in GPUI's words: a link to the fork, its answer, and where its changes are. */
+/** The message for the source, in the desktop app's words: a link to the fork, its answer, and where its changes are. */
 export function sendBackText(fork: { id: string; title: string }, worktree: { path?: string | null; branch: string; base: string; removed?: boolean } | null | undefined, answer: string): string {
   const title = fork.title.replace(/[[\]()\\]/g, ' ').split(/\s+/).filter(Boolean).join(' ').slice(0, 60) || 'session'
   const cut = answer.length > ANSWER ? `${answer.slice(0, ANSWER)}…` : answer

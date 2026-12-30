@@ -364,6 +364,11 @@ describe('the search', () => {
     queryClient.removeQueries({ queryKey: ['ownClouds'] })
     queryClient.removeQueries({ queryKey: ['me'] })
   })
+  it('finds the hosted apps only where the organization has them', () => {
+    const hosted = (apps: boolean) => first('hosted apps', access({ features: { apps } }))[0]?.key.split(':')[0]
+    expect(hosted(true)).toBe('apps')
+    expect(hosted(false)).not.toBe('apps')
+  })
   it('narrows by the page, and says nothing for nonsense', () => {
     expect(first('claude billing')[0]?.where).toBe('You › Agents and plans')
     expect(first('xqzzy')).toEqual([])

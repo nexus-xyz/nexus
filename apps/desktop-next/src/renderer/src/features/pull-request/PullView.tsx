@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { ArrowLeft, Check, CircleDashed, ExternalLink, MinusCircle, RotateCw, X } from 'lucide-react'
-import { writeDraft } from '@/models/drafts'
+import { addToDraft } from '@/models/drafts'
 import { navigate } from '@/models/navigation'
 import { notify } from '@/models/notices'
 import { OLDER, useIsOlder } from '@/models/older'
@@ -158,7 +158,7 @@ function Body({ session, number, pull, talk, failure, comments, reload }: Body) 
             <Button
               size="sm"
               onClick={() => {
-                writeDraft(session, fix)
+                addToDraft(session, fix)
                 navigate('session', { session })
               }}
             >

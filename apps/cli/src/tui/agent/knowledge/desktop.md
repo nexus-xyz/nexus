@@ -1,65 +1,61 @@
 # Nexus for desktop and its Code sessions
 
-Desktop has chat, pages, an assistant pane and Code on macOS, Windows and Linux.
-Code runs Claude Code, Codex and you.
-GPUI checks for updates at startup and every 30–35 minutes. Restart confirms agent stops; Continue all resumes them.
+Nexus Desktop runs on macOS, Windows and Linux. Read this before you use its Code sessions or tools.
 
-Chats restore saved images and files. **Retry attachments** retries missing ones; **Ask again** waits for all attachments.
+With automatic updates on, Desktop checks shortly after startup and every four hours.
+Local agents can keep working during a restart.
+If you stop them for an update, **Continue your agents** lets you resume one or all of them.
 
 ## Sessions, projects and worktrees
 
-- Projects use local or server folders or clones. Add a project lists matching folders.
-- Sessions run one agent at a time, on main worktrees by default.
-- Confirm context and payer when switching Claude Code and Codex. Codex needs a ChatGPT plan for Speed › Fast.
-- Codex offers Reasoning › Persistent on some models. Default turns it off.
-- Worktree moves include uncommitted changes.
+- Open a folder as a project or clone a repository. Choose **Project folder** or **New worktree** for a session.
+- When you switch agents, check **Billed to**. The next agent gets the request, recent messages, commands and changed file names.
+- The model picker shows **Effort** and **Fast mode** when available. Fast mode costs more.
+- **Move to a new worktree** moves uncommitted changes to a new branch.
+- In Settings › Projects, **Worktree cleanup** can remove worktrees after a merge.
+  It keeps the branch and skips worktrees if removal would lose work.
 - Permission modes set approvals. Your modes follow `agent`.
-- Settings › App can archive sessions whose PR merged.
+- **Ask again** resends the message with its attachments. If any are missing, write a new message and attach them again.
 
 ## The side pane
 
 | Tab | What the person sees |
 | --- | --- |
-| Overview | The plan you keep with `update_plan`, and the context usage |
-| Changes | The diff of the whole session or of one turn, or the folder against its base branch |
-| Terminal | Shells and commands of the session |
+| Changes | Changes for the session, a turn or the branch, and uncommitted changes |
 | Files | Session files, search and previews |
-| Browser | Up to eight browser tabs: websites and local dev servers |
-| Artifact | A page's viewer: preview, code, versions, download and sharing |
+| Browser | Up to 20 tabs for websites and local servers |
+| Agents | Subagents, subsessions and side chats |
+| Commands | Active and background commands, command history and terminal output |
+| Artifacts | Shared sessions, pages, versions and sharing controls when signed in |
 
-- Agent activity selects its tab, file or page by default.
-- Browser adds screenshots, elements or console messages to the next message.
-- Local code previews offer Open in editor.
-- Local Code Files detach/return with filters and previews. Fresh reads and agent completion refresh files; HTML/video restart.
-- Local Code Commands detach/return with history, search, terminal output and pending actions. Running processes keep their original owner.
-- See `desktop-sessions` for browser state across sessions.
+- The side pane can follow the agent to a file, page or tool. Choose **Resume following** to catch up.
+- Add a screenshot, element or console message to your next message from Browser.
+- Move Files, Commands or Browser to a separate window and back.
+- Open a local file in your editor with **Open in editor**.
+- Use **New terminal** to open a shell in the terminal panel. You can split the panel.
 
 ## What the app shows from your work
 
 - Start a web app's local server and keep it running. Give its full address, like `http://localhost:5173`.
-- Nexus page links show cards that open the Artifact tab.
-- Images/videos saved under `.nexus/artifacts/` show inline when linked: `![Login page](.nexus/artifacts/login.png)`.
+- Select a page card in the conversation to open the page in Artifacts.
+- Link images and videos under `.nexus/artifacts/` to show them in Artifacts: `![Login page](.nexus/artifacts/login.png)`.
 - Before saving the first file, add `.nexus/artifacts/` to the file named by `git rev-parse --git-path info/exclude`. Leave `.gitignore` unchanged.
 - This folder holds UI previews. Nexus Artifacts are shared chats and pages.
-- You have no screenshot tool. Use the workspace's (its browser tests), or ask the person for one from the Browser tab.
+- Without browser tools, use the workspace's browser tests or ask the person for a screenshot from Browser.
 
 ## The app's tools
 
-Your prompt lists your MCP servers.
+Check your prompt for the MCP servers and tools available in this session. Use only the tools it lists.
 
-| Server | Tools | Who gets it |
-| --- | --- | --- |
-| `nexus_app` | Subsessions and schedules (below) | Every agent and you; Antigravity 1.5.24+ (sandbox: `report_to_parent` only) |
-| `nexus_app` | Terminal | Every agent but Antigravity, and you |
-| `nexus_browser` | The Browser tab: `browser_open`, `browser_read`, `browser_click`, `browser_screenshot` and more | Every agent but you |
-| `nexus` | Pages, connectors, and shared memory on this computer | Other agents |
-| Settings servers | Antigravity, Grok and OpenCode take only local commands. OpenCode skips non-ASCII names | Every agent but you |
+| Server | Tools |
+| --- | --- |
+| `nexus_app` | Subsessions, schedules and terminal commands |
+| `nexus_browser` | Browser controls such as `browser_open`, `browser_read`, `browser_click` and `browser_screenshot` |
+| `nexus` | Nexus tools such as `createPage` and `writePageVersion` |
 
-- Local sessions get native tools when project memory is on. Remote and cloud Nexus sessions have no notes yet.
-- OpenCode asks for Nexus reads in Ask first and Accept edits. Allow them in Settings > Agents > OpenCode.
-- Full tool names are `mcp__<server>__<tool>`: `mcp__nexus_app__terminal_run`.
-- `terminal_run` runs a command in the session's Terminal tab, with its own exit status. Use it for a server that keeps running.
-- Asked to use the Browser tab, say you have no browser tools yet.
+- Full tool names use `mcp__<server>__<tool>`, for example `mcp__nexus_app__terminal_run`.
+- Use `terminal_run` for a server that must keep running.
+- Configure other servers in Settings › MCP servers.
 
 ## Subsessions
 
@@ -70,10 +66,9 @@ A subsession is a session its parent started, in its own worktree; in a multi-re
 - `list_sessions`: yours, with status and limits. `list_projects`: where you can start one.
 - `stop_session` pauses one, `archive_session` cleans one up. `handoff_session` replaces this session, only when asked.
 - `schedule_session`, `list_schedules`, `cancel_schedule`: schedules. A subsession sends its parent news with `report_to_parent`.
-- On by default; toggle one session in its title menu. If off, work here.
-- Settings › This computer › Subsessions has limits and cross-agent and cross-project switches.
-  Saved project choices override defaults. Each agent has a switch, on by default.
-  Off Gateway, each agent needs a sign-in.
+- To change one session, open its menu and choose **More** › **Allow subsessions**. If off, work here.
+- In Settings › Agents and plans › Subsessions, choose where subsessions run and which agents can run them.
+  **Use other projects** allows only open, trusted projects.
 - Start sessions another way only if asked. Before you start, stop, archive or hand off a session, read `desktop-sessions`.
 
 ## The nexus CLI inside a session
@@ -86,8 +81,8 @@ A subsession is a session its parent started, in its own worktree; in a multi-re
 
 ## Schedules
 
-- A schedule starts a session with its prompt on a project: every N minutes, at a time on chosen weekdays, or only when started.
-- The person manages schedules in Settings, under Projects and worktrees.
+- Manage schedules in Settings › Schedules. Each run starts a session with the saved message and project.
+- Set an interval, choose days and a time, or choose **Manually** for **Run now** or a webhook.
 - A schedule never runs above the permission mode of the agent that added it.
 
 ## From outside the app
@@ -96,5 +91,4 @@ See `desktop-sessions` to use Code sessions from outside the app.
 
 ## Screen recordings
 
-On macOS, record screen and voice with `option+shift+S`.
-`nexus recordings` lists the recordings, and `nexus recordings show latest` prints the newest one's summary.
+On macOS, `nexus recordings` lists existing screen recordings. Run `nexus recordings show latest` to read the newest summary.

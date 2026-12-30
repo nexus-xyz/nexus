@@ -1,6 +1,6 @@
 import type { PageComment } from '@shared/rest/pages'
 
-// A page's comments as threads (GPUI page_comment_rules.rs, page_comments.rs).
+// A page's comments as threads.
 
 export interface Thread {
   root: PageComment

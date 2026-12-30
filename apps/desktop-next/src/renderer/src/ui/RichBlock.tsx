@@ -47,7 +47,7 @@ function Block({ kind, code, language, isIncomplete }: CustomRendererProps & { k
   const picture = <div role="img" aria-label={label} className="flex justify-center overflow-x-auto px-3 py-3 [&_svg]:h-auto [&_svg]:max-w-full" dangerouslySetInnerHTML={{ __html: drawn.html ?? '' }} />
   return (
     <div className="group/rich relative rounded-md ring-1 ring-ring-panel">
-      <div className="transition-state absolute top-1 right-1 flex items-center gap-0.5 rounded-sm bg-card pl-2 opacity-0 group-focus-within/rich:opacity-100 group-hover/rich:opacity-100">
+      <div className="transition-state absolute top-1 right-1 flex items-center gap-0.5 rounded-sm bg-card pl-2 opacity-0 group-focus-within/rich:opacity-100 group-hover/rich:opacity-100 [@media(hover:none)]:static [@media(hover:none)]:justify-end [@media(hover:none)]:opacity-100">
         <span className="text-xs text-faint">{language === 'formula' ? 'latex' : 'mermaid'}</span>
         <IconButton icon={source ? Eye : Code} label={toggle} size="sm" onClick={() => setSource(!source)} />
         {kind === 'diagram' && drawn.html && !source && <IconButton icon={Expand} label="Show full size" size="sm" onClick={() => setFull(true)} />}

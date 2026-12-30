@@ -1,7 +1,7 @@
 //! A session's voice call while the person looks at another view. The call stays up: the microphone stays open, each
 //! spoken turn still goes to the call's session as a typed follow-up (`runs.send`, queued as Enter queues it), and the
-//! call reads that session's transcript itself to follow the answer, since the open view reads only its own. A strip
-//! over the main view says a call is on, opens its session, and ends it.
+//! call reads that session's transcript itself to follow the answer, since the open view reads only its own. A pill in
+//! the top bar says a call is on, opens its session, and ends it.
 //!
 //! The call ends when the person ends it, when its session is archived or deleted, when the organization changes, and
 //! on the pane's own end conditions. A call in New session or in the chat still ends with its view
@@ -11,14 +11,15 @@ use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::super::glass::FloatingGround;
 use super::super::{View, Workspace};
 use super::{Place, SessionVoice, answer, unsent_reply};
 use crate::code::CodeStore;
 use crate::palette::Palette;
-use crate::voice::VoicePane;
+use crate::voice::VoiceCall;
 use crate::voice::call::VoiceReply;
+use crate::voice::composer_view as view;
 use crate::voice::relay::Relay;
+use nexus_desktop_ui::motion;
 
 /// A call whose session is not on screen.
 #[derive(Default)]
@@ -65,7 +66,7 @@ impl SessionVoice {
         }
     }
 
-    /// End the call, wherever it is: the person ended it from the strip, the session ended, or the organization
+    /// End the call, wherever it is: the person ended it from the pill, the session ended, or the organization
     /// changed. Its card still lands.
     pub(in crate::workspace) fn end_call(&mut self, cx: &mut App) {
         if let Some(call) = self.call.take() {
@@ -78,7 +79,7 @@ impl SessionVoice {
 /// sends it, queued behind a turn under way, and the call follows the first message after the last event known.
 pub(super) fn relay(
     ws: &mut Workspace,
-    pane: &Entity<VoicePane>,
+    pane: &Entity<VoiceCall>,
     turn: u64,
     session: &str,
     words: String,
@@ -186,10 +187,74 @@ fn landed(
     }
 }
 
-/// The strip over a view other than the call's session: the call is on, Open goes back to the session, End ends it.
-pub(in crate::workspace) fn strip(ws: &Workspace, palette: Palette, cx: &mut Context<Workspace>) -> Option<AnyElement> {
+/// The top bar's pill over a view other than the call's session: the call's dots, "Voice · {title}", Open goes back to
+/// the session, End ends it. It fades in over 200 ms and out over 150 ms.
+pub(in crate::workspace) fn pill(ws: &Workspace, palette: Palette, cx: &mut Context<Workspace>) -> Option<AnyElement> {
+    let shown = away_call(ws, cx);
+    let (phase, (id, title, dots)) = motion::presence_of_for("voice-away", shown, view::EXIT, cx)?;
+    let button = |name: &'static str, label: &'static str| {
+        div()
+            .id(name)
+            .debug_selector(move || name.to_string())
+            .h(px(22.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .rounded_full()
+            .text_size(px(12.5))
+            .text_color(palette.foreground)
+            .cursor_pointer()
+            .hover(|style| style.bg(palette.hover))
+            .child(label)
+    };
+    let pill = h_flex()
+        .id("voice-away")
+        .debug_selector(|| "voice-away".into())
+        .flex_none()
+        .max_w(px(320.))
+        .h(px(28.))
+        .gap(px(6.))
+        .pl(px(10.))
+        .pr(px(3.))
+        .rounded_full()
+        .border_1()
+        .border_color(palette.border)
+        .bg(palette.selected)
+        .children(dots)
+        .child(
+            div()
+                .min_w(px(0.))
+                .text_size(px(12.5))
+                .text_color(palette.muted)
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .overflow_hidden()
+                .child(format!("Voice · {title}")),
+        )
+        .child(
+            button("voice-away-open", "Open").on_click(cx.listener(move |this, _, window, cx| {
+                this.open_code(&id, window, cx);
+            })),
+        )
+        .child(button("voice-away-end", "End").on_click(cx.listener(|this, _, _, cx| {
+            this.code_state.voice.end_call(cx);
+            cx.notify();
+        })));
+    Some(view::fade_presence(
+        "voice-away-fade".into(),
+        phase,
+        pill.into_any_element(),
+    ))
+}
+
+/// The call away from its session, while another view shows: its session, title and dots.
+fn away_call(ws: &Workspace, cx: &App) -> Option<(String, String, Option<Entity<crate::voice::dots::CallDots>>)> {
     let id = ws.code_state.voice.away_session()?.to_string();
     if matches!(&ws.view, View::Code(view) if view.id == id) {
+        return None;
+    }
+    let call = ws.code_state.voice.call.as_ref()?;
+    if call.pane.read(cx).ended() {
         return None;
     }
     let title = ws
@@ -197,68 +262,5 @@ pub(in crate::workspace) fn strip(ws: &Workspace, palette: Palette, cx: &mut Con
         .map(|session| session.title.clone())
         .filter(|title| !title.trim().is_empty())
         .unwrap_or_else(|| "a session".into());
-    let button = |name: &'static str, label: &'static str| {
-        div()
-            .id(name)
-            .debug_selector(move || name.to_string())
-            .h(px(26.))
-            .px(px(10.))
-            .flex()
-            .items_center()
-            .rounded_full()
-            .text_size(px(13.))
-            .text_color(palette.strong)
-            .cursor_pointer()
-            .hover(|style| style.bg(palette.menu_hover))
-            .child(label)
-    };
-    let open = id.clone();
-    Some(
-        div()
-            .absolute()
-            .bottom(px(16.))
-            .left_0()
-            .right_0()
-            .flex()
-            .justify_center()
-            .child(
-                h_flex()
-                    .id("voice-away")
-                    .debug_selector(|| "voice-away".into())
-                    .relative()
-                    .max_w(px(520.))
-                    .gap(px(8.))
-                    .pl(px(12.))
-                    .pr(px(4.))
-                    .py(px(4.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(palette.border)
-                    .shadow_md()
-                    .floating_ground(14., palette.menu, false, &palette)
-                    .child(
-                        gpui_kit::component::Icon::new(gpui_kit::assets::IconName::AudioLines)
-                            .size(px(14.))
-                            .text_color(palette.muted),
-                    )
-                    .child(
-                        div()
-                            .min_w(px(0.))
-                            .text_size(px(13.))
-                            .text_color(palette.muted)
-                            .text_ellipsis()
-                            .child(format!("Voice call in {title}")),
-                    )
-                    .child(
-                        button("voice-away-open", "Open").on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_code(&open, window, cx);
-                        })),
-                    )
-                    .child(button("voice-away-end", "End").on_click(cx.listener(|this, _, _, cx| {
-                        this.code_state.voice.end_call(cx);
-                        cx.notify();
-                    }))),
-            )
-            .into_any_element(),
-    )
+    Some((id, title, Some(call.pane.read(cx).dots())))
 }

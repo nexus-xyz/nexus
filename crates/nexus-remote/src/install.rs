@@ -134,7 +134,7 @@ impl Source {
 
     /// Where an app of `version` takes its host from: `NEXUS_HOST_BINARY` (a local build, for development before
     /// releases are published), else, in a keyless build, a static `nexus-host` beside the app's executable
-    /// ([`own_host`]: the gpui-dev build ships its own), else the release of `version` on the downloads host.
+    /// ([`own_host`]: a local build ships its own), else the release of `version` on the downloads host.
     /// `NEXUS_DOWNLOADS_URL` moves the downloads host, as scripts/install.sh reads it. Both settings are read in
     /// debug builds only ([`development_setting`](crate::development_setting)): a release build ignores them.
     /// `pubkey` is the app's updater key, `None` in a keyless build.

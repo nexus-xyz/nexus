@@ -1,6 +1,6 @@
 //! The files one turn of a session changed, with the lines it added and removed, for the row of links at the top of
 //! each answer. They come from the turn's checkpoint, not from the answer's text: git's numstat between the
-//! checkpoint before the turn and the turn's own, as `Workbench::changes` diffs them. Free functions, so the GPUI app
+//! checkpoint before the turn and the turn's own, as `Workbench::changes` diffs them. Free functions, so the desktop app
 //! reads them from git directly, as it reads its Changes tab.
 
 use std::collections::HashMap;

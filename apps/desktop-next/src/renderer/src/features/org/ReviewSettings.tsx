@@ -3,9 +3,11 @@ import { useState } from 'react'
 import { actionName } from '@/features/connector-actions'
 import { Loaded, One, Row, Section, useSave } from '@/features/settings'
 import { useAccess } from '@/models/access'
+import { navigate } from '@/models/navigation'
 import { call } from '@/services/platform'
 import { Badge, Button, EmptyState, Select, Switch, Textarea } from '@/ui'
 import type { ReviewChoices } from '@shared/rest/repoReview'
+import { ReviewMore } from './ReviewMore'
 
 export function ReviewSettings({ repo, back }: { repo: string; back(): void }) {
   const queryKey = ['repository-review', repo]
@@ -23,7 +25,7 @@ export function ReviewSettings({ repo, back }: { repo: string; back(): void }) {
           const locked = !edit || save.busy
           return (
             <>
-              <Section title="Review" hint={state.headline} action={save.status}>
+              <Section title="Review" hint={state.headline}>
                 <Row label="Automatic reviews">
                   <Switch label="Automatic reviews" disabled={locked} checked={config.enabled} onCheckedChange={(enabled) => setDraft({ ...draft, enabled })} />
                 </Row>
@@ -41,17 +43,24 @@ export function ReviewSettings({ repo, back }: { repo: string; back(): void }) {
                 <Row label="Include draft pull requests">
                   <Switch label="Include draft pull requests" disabled={locked} checked={config.include_drafts} onCheckedChange={(include_drafts) => setDraft({ ...draft, include_drafts })} />
                 </Row>
-                <div className="space-y-3 py-3">
+                <div className="py-3">
                   <Textarea aria-label="Review instructions" placeholder="Review instructions" disabled={locked} value={config.instructions ?? ''} onChange={(event) => setDraft({ ...draft, instructions: event.target.value || null })} />
-                  {edit && <Button disabled={save.busy || (state.connected && !Object.keys(draft).length)} onClick={() => {
-                    void save.save(() => call('repoReview.save', { repo, config: state.connected ? draft : config })).then((ok) => ok && setDraft({}))
-                  }}>{state.connected ? 'Save' : 'Set up Review'}</Button>}
                 </div>
               </Section>
+              <ReviewMore repo={repo} config={config} locked={locked} connected={state.connected} set={(change) => setDraft({ ...draft, ...change })} />
+              {edit && (
+                <div className="mb-5 flex items-center gap-3">
+                  <Button variant="primary" loading={save.busy} disabled={state.connected && !Object.keys(draft).length} onClick={() => {
+                    void save.save(() => call('repoReview.save', { repo, config: state.connected ? draft : config })).then((ok) => ok && setDraft({}))
+                  }}>{state.connected ? 'Save' : 'Set up Review'}</Button>
+                  {save.status}
+                </div>
+              )}
               <Section title="GitHub permissions">
                 {state.grants.map(({ action, granted }) => (
                   <Row label={actionName('github', action)} key={action}><Badge>{granted === null ? 'Unknown' : granted ? 'Allowed' : 'Not allowed'}</Badge></Row>
                 ))}
+                {access.can('policy.manage') && <Row label="Change permissions" open={() => navigate('settings', { section: 'connector-rules' })} />}
                 {!state.grants.length && <Row label="Permissions are unavailable" />}
               </Section>
             </>

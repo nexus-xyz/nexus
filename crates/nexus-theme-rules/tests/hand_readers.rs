@@ -11,7 +11,10 @@ fn an_https_host_is_read_only_in_its_plain_form() {
     );
     assert_eq!(host(" HTTPS://ArXiv.ORG:443?q#f ").as_deref(), Some("arxiv.org"));
     assert_eq!(host("https://my_host.example.").as_deref(), Some("my_host.example."));
-    assert_eq!(host("https://10.0.0.1:8443/").as_deref(), Some("10.0.0.1"));
+    assert_eq!(host("https://arxiv.org:8443/").as_deref(), Some("arxiv.org"));
+    // A local-sounding label that is not the last one is a public name.
+    assert_eq!(host("https://localhost.example/").as_deref(), Some("localhost.example"));
+    assert_eq!(host("https://local.example").as_deref(), Some("local.example"));
     // An international name, in Unicode letters or in punycode.
     assert_eq!(
         host("https://b\u{fc}cher.example/").as_deref(),
@@ -61,6 +64,23 @@ fn an_https_host_is_read_only_in_its_plain_form() {
         "https://010.0.0.1",
         "https://1.2.3.4.",
         "https://[::1]/",
+        // No IP address, and no name only the local network answers.
+        "https://10.0.0.1/",
+        "https://127.0.0.1:8443/",
+        "https://localhost/",
+        "https://LOCALHOST:8443/",
+        "https://app.localhost./",
+        "https://printer.local/",
+        "https://Printer.LOCAL./",
+        "https://intranet/",
+        "https://intranet./",
+        "https://wiki.internal/",
+        "https://router.home.arpa/",
+        "https://nas.lan/",
+        // A last label in Unicode: a compatibility form the browser maps to `local` or a digit, or any other.
+        "https://app.\u{ff4c}\u{ff4f}\u{ff43}\u{ff41}\u{ff4c}/",
+        "https://\u{ff11}\u{ff12}\u{ff17}.0.0.\u{ff11}/",
+        "https://example.\u{65e5}\u{672c}/",
     ] {
         assert_eq!(host(refused), None, "{refused}");
     }

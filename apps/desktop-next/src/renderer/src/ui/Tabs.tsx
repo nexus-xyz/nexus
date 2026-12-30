@@ -1,5 +1,5 @@
 import * as T from '@radix-ui/react-tabs'
-import { type ComponentProps, createContext, Fragment, type ReactNode, useContext, useRef } from 'react'
+import { type ComponentProps, createContext, Fragment, type KeyboardEvent, type ReactNode, useContext, useRef } from 'react'
 import { cn } from '@/lib/cn'
 import { Highlight } from './Highlight'
 
@@ -64,7 +64,11 @@ export interface SegmentedProps<V extends string> {
 /** One of two to five, all in view: a theme, a view of the diff. */
 export function Segmented<V extends string>({ value, onValueChange, options, label, size = 'md', className }: SegmentedProps<V>) {
   const list = useRef<HTMLDivElement>(null)
-  const step = (by: number) => {
+  // A menu beside a radio and its portalled items use the arrows themselves.
+  const step = (event: KeyboardEvent<HTMLButtonElement>) => {
+    const by = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key]
+    if (!by || event.defaultPrevented) return
+    event.preventDefault()
     const able = options.filter((each) => !each.disabled && !each.instead)
     const next = able[(able.findIndex((each) => each.value === value) + by + able.length) % able.length]
     if (!next) return
@@ -72,24 +76,13 @@ export function Segmented<V extends string>({ value, onValueChange, options, lab
     list.current?.querySelector<HTMLElement>(`[data-value="${CSS.escape(next.value)}"]`)?.focus()
   }
   return (
-    <div
-      ref={list}
-      role="radiogroup"
-      aria-label={label}
-      className={cn(track, className)}
-      onKeyDown={(e) => {
-        const by = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]
-        if (!by) return
-        e.preventDefault()
-        step(by)
-      }}
-    >
+    <div ref={list} role="radiogroup" aria-label={label} className={cn(track, className)}>
       <Highlight of='[aria-checked="true"]' look={raised} />
       {options.map((each) => {
         const look = cn(size === 'sm' ? small : one, each.value === value ? 'text-foreground' : 'text-muted-foreground', !!each.end && 'w-full min-w-0 pr-6')
         if (each.instead) return <Fragment key={each.value}>{each.instead(look)}</Fragment>
         const radio = (
-          <button key={each.value} type="button" role="radio" data-value={each.value} aria-checked={each.value === value} tabIndex={each.value === value ? 0 : -1} disabled={each.disabled} onClick={() => (each.value === value && each.onAgain ? each.onAgain() : onValueChange(each.value))} className={look}>
+          <button key={each.value} type="button" role="radio" data-value={each.value} aria-checked={each.value === value} tabIndex={each.value === value ? 0 : -1} disabled={each.disabled} onKeyDown={step} onClick={() => (each.value === value && each.onAgain ? each.onAgain() : onValueChange(each.value))} className={look}>
             {each.label}
           </button>
         )

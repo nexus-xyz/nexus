@@ -15,7 +15,7 @@ import { Bars, type CallFilters, everyDay, Facts, type Range, RangeSelect, span,
 import { Export } from './UsageExport'
 import { ActivePeople, useAgentUsage } from './UsageMore'
 
-/** The words of the organization's budget period, as GPUI says them (usage/format.rs `BudgetPeriod`). */
+/** The words of the organization's budget period. */
 const PERIODS = {
   day: { spent: 'Spent today', budget: 'daily', name: 'day' },
   week: { spent: 'Spent this week', budget: 'weekly', name: 'week' },
@@ -114,7 +114,7 @@ function Movers({ range }: { range: Range }) {
   )
 }
 
-/** The month's end at the pace so far (GPUI's `budget_pace`): none without a monthly budget. */
+/** The month's end at the pace so far: none without a monthly budget. */
 function pace(s: Spend) {
   const end = Date.parse(s.resetsAt ?? '')
   if (!s.budgetUsd || s.period !== 'month' || !end) return ''
@@ -359,7 +359,7 @@ function Amount({ label, hint, value, lock, what, per = 'month', period, removeL
 type LimitFilter = 'all' | 'near' | 'at' | 'own'
 type PersonBudget = Budgets['people'][number]
 
-/** At, or four fifths of the way there, counting what is held (GPUI's `LimitState`). */
+/** At, or four fifths of the way there, counting what is held. */
 const nearLimit = (p: PersonBudget) => !p.atLimit && !!p.limitUsd && (p.spentUsd + p.reservedUsd) * 5 >= p.limitUsd * 4
 const FILTERS: [LimitFilter, string, (p: PersonBudget) => boolean, string][] = [
   ['all', 'All', () => true, 'No one is in the organization yet.'],

@@ -4,7 +4,7 @@ import { scopedStore } from './scope'
 
 // The pane beside a session: which tool is open there, how wide it is, and whether it takes the whole window. Each
 // session keeps its own. In a narrow window the pane is a drawer over the conversation, with a choice of its own that
-// starts closed and never overwrites the docked one (GPUI nexus-desktop-core/src/pane_layout.rs).
+// starts closed and never overwrites the docked one.
 
 const NARROW = '(max-width: 1099px)'
 const media = typeof matchMedia === 'function' ? matchMedia(NARROW) : undefined
