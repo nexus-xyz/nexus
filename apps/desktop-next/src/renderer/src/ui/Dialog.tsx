@@ -58,6 +58,7 @@ export function Dialog({ open, onOpenChange, title, mark, description, children,
       <D.Portal container={container}>
         <Shade />
         <D.Content
+          onOpenAutoFocus={focusOwn}
           onCloseAutoFocus={stayWhereTheyAre}
           onEscapeKeyDown={onEscape}
           data-rises
@@ -128,6 +129,7 @@ export function Sheet({ open, onOpenChange, title, mark, description, children, 
       <D.Portal container={container}>
         <Shade />
         <D.Content
+          onOpenAutoFocus={focusOwn}
           onCloseAutoFocus={stayWhereTheyAre}
           onEscapeKeyDown={guard}
           onInteractOutside={guard}
