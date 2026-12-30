@@ -135,15 +135,10 @@ function labelOf(rows: readonly StepRow[], live: boolean): string {
     const { service } = aboutOf(row)
     if (service) services.set(service, (services.get(service) ?? 0) + 1)
   }
-  // The shared rules draw a sub-agent and a plan outside of a card, so they have no words for one in it.
-  const plain = others.filter((row) => !aboutOf(row).service)
-  const agents = plain.filter(({ name }) => toolKind(name) === 'agent').length
-  const did = phrasesOf(plain.filter(({ name }) => !['agent', 'plan'].includes(toolKind(name))).map(nameOf)).map((one) => one.slice(0, 1).toLowerCase() + one.slice(1))
-  if (agents) did.push(agents === 1 ? 'ran a sub-agent' : `ran ${agents} sub-agents`)
-  if (plain.some(({ name }) => toolKind(name) === 'plan')) did.push('wrote a plan')
+  const did = phrasesOf(others.filter((row) => !aboutOf(row).service).map(nameOf)).map((one) => one.slice(0, 1).toLowerCase() + one.slice(1))
+  // The shared rules draw a sub-agent and a plan outside of a card, and have no words for one that is alone in it.
+  if (!did.length && !services.size) return toolKind(others[0]!.name) === 'agent' ? 'Running a sub-agent' : toolWords(others[0]!.name, others[0]!.input).now
   if (did.length + services.size > PARTS) return `${live ? 'Using' : 'Used'} ${others.length} tools`
-  // One that says nothing of itself, such as a search for tools, still gets a header.
-  if (!did.length && !services.size) return toolWords(others[0]!.name, others[0]!.input)[live ? 'now' : 'done']
   const names = [...services.keys()]
   if (names.length) did.push(`used ${names.join(', ').replace(/, ([^,]*)$/, ' and $1')}${names.length === 1 && services.get(names[0]!)! > 1 ? ` ${services.get(names[0]!)} times` : ''}`)
   return showHidden(sentence((live ? did.map((one) => one.replace(/^\w+/, (verb) => NOW[verb] ?? verb)) : did).join(', ')))
