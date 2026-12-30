@@ -211,7 +211,7 @@ impl Workbench {
             self.stop_live(&live, StopReason::Stop, None);
             return;
         }
-        self.close_left_sign_in(id);
+        crate::sign_in_prompt::close_left(self, id);
         let Some(record) = record else {
             return;
         };

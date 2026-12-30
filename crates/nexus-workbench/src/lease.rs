@@ -474,11 +474,13 @@ pub(crate) struct Outside {
 /// person's answer wait ([`crate::machine_awake::Settings::answer_wait`]). None: for as long as it waits.
 type AnswerWait = Option<crate::machine_awake::Settings>;
 
-/// The claims of one live session, read under its lock. `waits_on_crew`: its call waits on linked sessions.
+/// The claims of one live session, read under its lock. `waits_on_crew`: its call waits on linked sessions. `sign_in`: until
+/// when its start's wait for the person's sign-in holds the machine.
 fn session_claims(
     id: &str,
     state: &LiveState,
     waits_on_crew: bool,
+    sign_in: Option<i64>,
     now: i64,
     grace: Duration,
     answer: AnswerWait,
@@ -497,11 +499,7 @@ fn session_claims(
     } else if !state.initialized || !state.turns.is_empty() || !state.line_is_empty() || state.steered_notices.holds() {
         claims.push(Claim {
             // A start that waits for the person's sign-in lets a cloud machine sleep after a while.
-            until: state
-                .sign_in
-                .as_ref()
-                .filter(|_| answer.is_some())
-                .map(crate::sign_in_prompt::Waits::holds_until),
+            until: sign_in.filter(|_| answer.is_some()),
             ..Claim::new(id, if waits_on_crew { Work::Linked } else { Work::Turn })
         });
         true
@@ -706,6 +704,12 @@ impl Workbench {
                     session.id,
                     state,
                     outside.waiting.contains(session.id),
+                    session
+                        .live
+                        .marks()
+                        .sign_in
+                        .as_ref()
+                        .map(crate::sign_in_prompt::Waits::holds_until),
                     now,
                     grace,
                     answer,

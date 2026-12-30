@@ -9,18 +9,19 @@
 //!   turn. The prompt stays open in the log.
 //! - The next start of the machine goes on with that turn ([`crate::restart_resume`]), up to a month later. No agent ran,
 //!   so its message goes to the agent once. The new start takes over the open prompt with its id.
-//! - A Stop while no agent runs closes it too ([`Workbench::close_left_sign_in`]).
+//! - A Stop while no agent runs closes it too ([`close_left`]).
 //!
 //! Only a session that a person started on a cloud machine has it. Elsewhere, for a linked session and for one that
 //! Gateway owns, a wait ends at its limit, as an error that says what to do.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::event::{Decision, NoticeKind, SessionAgent, StoredEvent, WbEvent};
-use crate::sign_in_wait::Asks;
+use crate::sign_in_wait::{self, Asks, Start};
 use crate::store::ThreadRecord;
-use crate::{Live, Result, Workbench, now_ms};
+use crate::{Live, StopReason, Workbench, now_ms};
 
 /// How long a wait holds the machine, from when this run of the host began to wait.
 pub(crate) const HOLDS: Duration = Duration::from_secs(15 * 60);
@@ -103,118 +104,146 @@ fn service(agent: SessionAgent) -> &'static str {
 }
 
 /// The run of a session whose start may ask the person to sign in.
-struct Start {
+struct Asker {
     workbench: Workbench,
     thread_id: String,
     live: Arc<Live>,
 }
 
-impl Asks for Start {
+impl Asks for Asker {
     fn opens(&self, agent: SessionAgent) {
-        self.workbench.open_sign_in(&self.thread_id, &self.live, agent);
+        open_for(&self.workbench, &self.thread_id, &self.live, agent);
     }
 
     fn signed_in(&self) {
-        self.workbench.close_sign_in(&self.thread_id, &self.live, true);
+        close(&self.workbench, &self.thread_id, &self.live, true);
     }
 }
 
-impl Workbench {
-    /// Who hears that the start of `record`'s session waits for a sign-in. None: its waits have their limits. A prompt that
-    /// an earlier start left open is this run's from here on, unless it is for another agent.
-    pub(crate) fn sign_in_asks(&self, record: &ThreadRecord, live: &Arc<Live>) -> Option<Arc<dyn Asks>> {
-        let id = &record.summary.id;
-        let left = match self.left_open(id) {
-            Ok(left) => left,
-            Err(error) => {
-                eprintln!("nexus-workbench: {id}: {error}");
-                None
-            }
-        };
-        let asks = self.config().machine_awake.is_some()
-            && record.summary.parent_thread_id.is_none()
-            && !crate::bot_turns::owned(&self.store(), id).unwrap_or(true);
-        match left {
-            Some(open) if asks && open.agent == live.agent => {
-                live.marks().goes_on(open.request_id.clone(), open.seq);
-                live.state().sign_in = Some(Waits {
-                    request_id: open.request_id,
-                    since: now_ms(),
-                });
-            }
-            Some(open) => self.log_sign_in(id, live, closed(open.request_id, false)),
-            None => {}
+/// The start of the run `live` of `record`'s session, for its launch ([`within`]). A stop ends its waits. A prompt that an
+/// earlier start left open is this run's from here on, unless it is for another agent.
+pub(crate) fn start(workbench: &Workbench, record: &ThreadRecord, live: &Arc<Live>) -> Start {
+    let id = &record.summary.id;
+    let left = match left_open(workbench, id) {
+        Ok(left) => left,
+        Err(error) => {
+            eprintln!("nexus-workbench: {id}: {error}");
+            None
         }
-        asks.then(|| {
-            Arc::new(Start {
-                workbench: self.clone(),
+    };
+    let asks = workbench.config().machine_awake.is_some()
+        && record.summary.parent_thread_id.is_none()
+        && !crate::bot_turns::owned(&workbench.store(), id).unwrap_or(true);
+    match left {
+        Some(open) if asks && open.agent == live.agent => {
+            let mut marks = live.marks();
+            marks.goes_on(open.request_id.clone(), open.seq);
+            marks.sign_in = Some(Waits {
+                request_id: open.request_id,
+                since: now_ms(),
+            });
+        }
+        Some(open) => log(workbench, id, live, closed(open.request_id, false)),
+        None => {}
+    }
+    let stop = live.clone();
+    Start {
+        stopped: Arc::new(move || stop.state().stop.is_some()),
+        asks: asks.then(|| {
+            Arc::new(Asker {
+                workbench: workbench.clone(),
                 thread_id: id.clone(),
                 live: live.clone(),
             }) as Arc<dyn Asks>
-        })
+        }),
     }
+}
 
-    fn open_sign_in(&self, thread_id: &str, live: &Live, agent: SessionAgent) {
-        let request_id = {
-            let mut state = live.state();
-            // An earlier start opened it.
-            if state.sign_in.is_some() || state.stop.is_some() {
-                return;
-            }
-            let Some(turn) = state.turns.front() else {
-                return;
-            };
-            let request_id = format!("{ID}{}", turn.id);
-            state.sign_in = Some(Waits {
-                request_id: request_id.clone(),
-                since: now_ms(),
-            });
-            request_id
-        };
-        let row = NoticeKind::SignInWait { request_id, agent };
-        self.log_sign_in(
-            thread_id,
-            live,
-            row.notice(format!("Sign in to {} to start this session.", service(agent))),
-        );
+/// Runs `launch` as part of `start`. One that starts needs no sign-in that an earlier start asked for.
+pub(crate) async fn within<T, E>(start: Start, launch: impl Future<Output = Result<T, E>>) -> Result<T, E> {
+    let asks = start.asks.clone();
+    let launched = sign_in_wait::within(start, launch).await;
+    if let (Some(asks), Ok(_)) = (asks, &launched) {
+        asks.signed_in();
     }
+    launched
+}
 
-    /// Closes the prompt that the run `live` waits on, if it has one.
-    pub(crate) fn close_sign_in(&self, thread_id: &str, live: &Live, signed_in: bool) {
-        let waits = live.state().sign_in.take();
-        if let Some(waits) = waits {
-            self.log_sign_in(thread_id, live, closed(waits.request_id, signed_in));
-        }
-    }
-
-    fn log_sign_in(&self, thread_id: &str, live: &Live, row: WbEvent) {
-        match self.append_from(thread_id, live, row) {
-            Ok(_) => self.emit_summary(thread_id),
-            Err(error) => eprintln!("nexus-workbench: {thread_id}: {error}"),
-        }
-    }
-
-    pub(crate) fn left_open(&self, thread_id: &str) -> Result<Option<Open>> {
-        Ok(open(&self.reader().events_of_kinds(thread_id, KINDS, 0, i64::MAX)?))
-    }
-
-    /// The person stopped the session while no agent runs, or nothing goes on with its start: closes the prompt that the
-    /// start left open.
-    pub(crate) fn close_left_sign_in(&self, thread_id: &str) {
-        if self.live(thread_id).is_some() {
+fn open_for(workbench: &Workbench, thread_id: &str, live: &Live, agent: SessionAgent) {
+    let request_id = {
+        let state = live.state();
+        let mut marks = live.marks();
+        // An earlier start opened it.
+        if marks.sign_in.is_some() || state.stop.is_some() {
             return;
         }
-        let closed = self.left_open(thread_id).and_then(|left| match left {
-            Some(open) => {
-                self.append(thread_id, closed(open.request_id, false))?;
-                self.emit_summary(thread_id);
-                Ok(())
-            }
-            None => Ok(()),
+        let Some(turn) = state.turns.front() else {
+            return;
+        };
+        let request_id = format!("{ID}{}", turn.id);
+        marks.sign_in = Some(Waits {
+            request_id: request_id.clone(),
+            since: now_ms(),
         });
-        if let Err(error) = closed {
-            eprintln!("nexus-workbench: {thread_id}: {error}");
+        request_id
+    };
+    let row = NoticeKind::SignInWait { request_id, agent };
+    let text = format!("Sign in to {} to start this session.", service(agent));
+    log(workbench, thread_id, live, row.notice(text));
+}
+
+/// Closes the prompt that the run `live` waits on, if it has one.
+pub(crate) fn close(workbench: &Workbench, thread_id: &str, live: &Live, signed_in: bool) {
+    let waits = live.marks().sign_in.take();
+    if let Some(waits) = waits {
+        log(workbench, thread_id, live, closed(waits.request_id, signed_in));
+    }
+}
+
+/// Whether a stop of Nexus ended the run `live` in its wait. The next start waits again, on the same prompt.
+pub(crate) fn cut(live: &Live, stop: Option<StopReason>, had_turn: bool) -> bool {
+    stop == Some(StopReason::Quit) && had_turn && live.marks().sign_in.is_some()
+}
+
+/// The run `live` ended: closes its prompt, unless the next start goes on with it.
+pub(crate) fn ended(workbench: &Workbench, thread_id: &str, live: &Live, stop: Option<StopReason>, had_turn: bool) {
+    if !cut(live, stop, had_turn) {
+        close(workbench, thread_id, live, false);
+    }
+}
+
+fn log(workbench: &Workbench, thread_id: &str, live: &Live, row: WbEvent) {
+    match workbench.append_from(thread_id, live, row) {
+        Ok(_) => workbench.emit_summary(thread_id),
+        Err(error) => eprintln!("nexus-workbench: {thread_id}: {error}"),
+    }
+}
+
+pub(crate) fn left_open(workbench: &Workbench, thread_id: &str) -> crate::Result<Option<Open>> {
+    Ok(open(&workbench.reader().events_of_kinds(
+        thread_id,
+        KINDS,
+        0,
+        i64::MAX,
+    )?))
+}
+
+/// The person stopped the session while no agent runs, or nothing goes on with its start: closes the prompt that the
+/// start left open.
+pub(crate) fn close_left(workbench: &Workbench, thread_id: &str) {
+    if workbench.live(thread_id).is_some() {
+        return;
+    }
+    let closed = left_open(workbench, thread_id).and_then(|left| match left {
+        Some(open) => {
+            workbench.append(thread_id, closed(open.request_id, false))?;
+            workbench.emit_summary(thread_id);
+            Ok(())
         }
+        None => Ok(()),
+    });
+    if let Err(error) = closed {
+        eprintln!("nexus-workbench: {thread_id}: {error}");
     }
 }
 

@@ -409,7 +409,7 @@ impl Workbench {
             found.is_none_or(|found| found.turns.iter().any(|turn| turn.id == id))
         };
         let waits = |record: &ThreadRecord, now| {
-            may_have_lost_words(record, now) && self.left_open(id).is_ok_and(|open| open.is_some())
+            may_have_lost_words(record, now) && sign_in_prompt::left_open(self, id).is_ok_and(|open| open.is_some())
         };
         let may = |record: ThreadRecord| {
             let now = now_ms();
@@ -500,7 +500,7 @@ impl Workbench {
                 let message = untaken.opener;
                 cut.push(CutTurn { id, work, message });
             } else {
-                self.close_left_sign_in(&id);
+                sign_in_prompt::close_left(self, &id);
             }
         }
         for id in unresumed {
@@ -515,7 +515,7 @@ impl Workbench {
         let CutTurn { id, work, message } = turn;
         let now = now_ms();
         let not_resumed = || {
-            self.close_left_sign_in(&id);
+            sign_in_prompt::close_left(self, &id);
             self.settle_cut(&id, NOT_RESUMED);
         };
         // Counted before the look at the halt: a Stop is found here, or holds the turn while its agent is prepared.

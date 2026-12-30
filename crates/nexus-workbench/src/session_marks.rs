@@ -7,6 +7,7 @@ use nexus_protocol::turns::Turn;
 
 use crate::event::{NoticeKind, WbEvent};
 use crate::session_rows::turn_of;
+use crate::sign_in_prompt::Waits;
 
 /// What one run of an agent logged. A run starts with no open prompt: the end of the run before it closed them all, but
 /// a sign-in's ([`Marks::goes_on`]).
@@ -16,6 +17,8 @@ pub(crate) struct Marks {
     prompts: Vec<(String, i64)>,
     /// The turn under way. The outer None: this run started or ended no turn yet.
     turn: Option<Option<Turn>>,
+    /// Its start waits for the person's sign-in, on a prompt that is one of `prompts`.
+    pub(crate) sign_in: Option<Waits>,
 }
 
 impl Marks {

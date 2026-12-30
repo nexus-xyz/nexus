@@ -1416,8 +1416,6 @@ struct LiveState {
     pid: Option<u32>,
     /// Open approvals, by request id.
     pending: HashMap<String, Asked>,
-    /// The start waits for the person's sign-in, and the session says so ([`sign_in_prompt`]).
-    sign_in: Option<sign_in_prompt::Waits>,
     /// What the agent waits for an app to do by itself, by id (`ui_prompts.rs`).
     app_work: HashMap<String, tokio::sync::oneshot::Sender<ui_prompts::UiAnswer>>,
     /// Claude terminal calls with a one-time answer that leaves review to the terminal, by tool use ID.
@@ -6861,7 +6859,6 @@ impl Workbench {
                 sandbox: Default::default(),
                 pid: None,
                 pending: HashMap::new(),
-                sign_in: None,
                 app_work: HashMap::new(),
                 terminal_review_due: HashMap::new(),
                 turns: VecDeque::new(),
@@ -7039,7 +7036,7 @@ impl Workbench {
                     detail: Option<launch_failure::Detail>|
          -> Result<bool> {
             drop(steps);
-            this.close_sign_in(&thread_id, &live, false);
+            sign_in_prompt::close(&this, &thread_id, &live, false);
             let said = text.clone();
             let (opener, kept, changes, stopped) = {
                 let _turn_order = live.turn_order();
@@ -7131,7 +7128,7 @@ impl Workbench {
             .err();
 
         // A prompt that an earlier start left open is this run's from here on: every end of the run closes it.
-        let sign_in_asks = self.sign_in_asks(&record, &live);
+        let start = sign_in_prompt::start(self, &record, &live);
         // From here on, a write that fails ends the run as a failed launch does, rather than leave the session
         // registered as running with no agent reading it.
         let opened = (|| {
@@ -7274,18 +7271,8 @@ impl Workbench {
         }
         start_timing::mark("context");
         let mut payer_request = (payer_check == harness::PayerCheck::BeforeSpawn).then(|| request.clone());
-        // A start that the person stops waits for no sign-in any more.
-        let stop = live.clone();
-        let start = sign_in_wait::Start {
-            stopped: Arc::new(move || stop.state().stop.is_some()),
-            asks: sign_in_asks,
-        };
-        let mut launch = match sign_in_wait::within(start, self.inner.host.launch(request)).await {
-            Ok(launch) => {
-                // This start may need no sign-in that an earlier one asked for.
-                self.close_sign_in(&thread_id, &live, true);
-                launch
-            }
+        let mut launch = match sign_in_prompt::within(start, self.inner.host.launch(request)).await {
+            Ok(launch) => launch,
             Err(_) if stopped(&live) => {
                 return self
                     .cancel_launch(&thread_id, &live, None, &exited_tx, steps.take())
@@ -9016,7 +9003,6 @@ impl Workbench {
             had_turn,
             lined,
             pending,
-            waits_for_sign_in,
             stop,
             initialized,
             stderr,
@@ -9066,7 +9052,6 @@ impl Workbench {
                 had_turn,
                 unread,
                 state.pending.drain().map(|(id, _)| id).collect::<Vec<_>>(),
-                state.sign_in.is_some(),
                 state.stop,
                 state.initialized,
                 state.stderr.trim().to_string(),
@@ -9109,9 +9094,7 @@ impl Workbench {
             && turns
                 .first()
                 .is_some_and(|turn| turn.phase == TurnPhase::Waiting && turn.person_input && turn.seq.is_some());
-        // So does a stop while the start waits for the person's sign-in. The next start waits again, on the same prompt.
-        let cut_waiting = stop == Some(StopReason::Quit) && had_turn && waits_for_sign_in;
-        let cut_unread = cut_unread || cut_waiting;
+        let cut_unread = cut_unread || sign_in_prompt::cut(live, stop, had_turn);
         let mid_turn = sent_turn || (spawned && cut_short) || cut_unread;
         // The person's messages sent behind the turn under way: they show in the session but the agent never answered
         // them. Only the person's wait there: another session's wait in the inbox, which keeps them for the next run.
@@ -9166,9 +9149,7 @@ impl Workbench {
             for row in ended {
                 self.append_from(thread_id, live, row)?;
             }
-            if !cut_waiting {
-                self.close_sign_in(thread_id, live, false);
-            }
+            sign_in_prompt::ended(self, thread_id, live, stop, had_turn);
             for request_id in pending {
                 self.append_from(
                     thread_id,
@@ -9669,7 +9650,7 @@ impl Workbench {
         let halted = self.halt_for_interrupt(thread_id);
         let kept = self.stop_line(thread_id);
         self.stop_turn(thread_id, InterruptSource::Person)?;
-        self.close_left_sign_in(thread_id);
+        sign_in_prompt::close_left(self, thread_id);
         self.emit_summary(thread_id);
         halted.and(kept)
     }
