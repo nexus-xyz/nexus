@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { useAccess } from '@/models/access'
 import { nothingToBuy, useBills } from '@/models/billing'
 import { navigate } from '@/models/navigation'
+import { failed, notify } from '@/models/notices'
 import { call } from '@/services/platform'
 import { Button, Icon, Pill, Pills } from '@/ui'
 import { type PayNotice, payNotice } from './words'
@@ -36,7 +37,7 @@ function Refused({ notice }: { notice: Extract<PayNotice, { kind: 'refused' }> }
       () => setAsked('failed'),
     )
   }
-  const copy = () => void navigator.clipboard.writeText(`Could you check ${access.orgName}'s billing in Nexus? Models that run on Nexus credits are paused.`)
+  const copy = () => void navigator.clipboard.writeText(`Could you check ${access.orgName}'s billing in Nexus? Models that run on Nexus credits are paused.`).then(() => notify('Copied the message'), failed("Couldn't copy the message"))
   return (
     <Pill role="alert">
       <Icon icon={notice.block === 'payment_failed' ? CircleAlert : CreditCard} size={14} className={notice.block === 'payment_failed' ? 'text-destructive' : 'text-icon'} />

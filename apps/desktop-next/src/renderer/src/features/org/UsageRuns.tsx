@@ -1,4 +1,4 @@
-import { useInfiniteQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Copy, MoreHorizontal } from 'lucide-react'
 import { Loaded, Section, Table } from '@/features/settings'
 import { modelName } from '@/lib/format'
@@ -65,8 +65,12 @@ export function UsageRuns() {
     initialPageParam: '',
     getNextPageParam: (last) => last.nextCursor || undefined,
   })
-  const names = new Map(runs.data?.pages.flatMap((p) => p.runs).map((r) => [r.userId, r.person]))
-  if (person && !names.has(person)) names.set(person, person)
+  const budgets = useQuery({ queryKey: ['usage', 'budgets'], queryFn: () => call('usage.budgets') })
+  const names = new Map(budgets.data?.people.map((p) => [p.userId, p.name]))
+  for (const page of runs.data?.pages ?? []) {
+    for (const run of page.runs) if (run.person && !names.get(run.userId)) names.set(run.userId, run.person)
+  }
+  if (person && !names.get(person)) names.set(person, 'Selected person')
   names.delete('')
   return (
     <>
