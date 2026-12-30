@@ -158,10 +158,15 @@ fn places(
 
 /// How many of this computer's sessions wait for the person.
 fn needs_you(ws: &Workspace, cx: &App) -> usize {
+    let messages = ws.waiting_message_counts();
     ws.projects
         .iter()
         .flat_map(|project| &project.sessions)
-        .filter(|session| ws.session_status(session, cx) == Status::NeedsYou)
+        .filter(|session| {
+            let status = ws.session_status(session, cx);
+            let kept = crate::workspace::inbox_view::kept_messages_text(status, messages.get(&session.id));
+            status == Status::NeedsYou || (!session.archived && kept.is_some())
+        })
         .count()
 }
 

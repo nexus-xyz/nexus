@@ -351,6 +351,17 @@ pub fn state_text(status: Status, waiting: usize) -> Option<SharedString> {
     })
 }
 
+/// The hover card's line for the messages that wait in a session. None when none do.
+pub fn waiting_messages_text(count: usize) -> Option<SharedString> {
+    Some(match count {
+        0 => return None,
+        1 => tr("1 message waiting"),
+        _ => tr("{count} messages waiting")
+            .replace("{count}", &count.to_string())
+            .into(),
+    })
+}
+
 /// The strongest state among sessions, for a group that hides them (a folded project): needing the person outranks
 /// working, working outranks work left in the background, and that outranks a wake-up. None when none of them works,
 /// waits or is scheduled.
@@ -578,5 +589,17 @@ mod tests {
         assert_eq!(state_text(Background, 0).as_deref(), Some("In background"));
         assert_eq!(state_text(Running, 3).as_deref(), Some("Working"));
         assert_eq!(state_text(Idle, 3), None);
+    }
+}
+
+#[cfg(test)]
+mod waiting_messages_tests {
+    use super::waiting_messages_text;
+
+    #[test]
+    fn the_line_shows_only_when_messages_wait() {
+        assert_eq!(waiting_messages_text(0), None);
+        assert_eq!(waiting_messages_text(1).as_deref(), Some("1 message waiting"));
+        assert_eq!(waiting_messages_text(2).as_deref(), Some("2 messages waiting"));
     }
 }

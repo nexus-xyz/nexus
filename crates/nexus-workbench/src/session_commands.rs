@@ -168,6 +168,17 @@ pub(crate) fn takes_a_steer(agent: SessionAgent, protocol: &dyn Protocol) -> boo
 }
 
 impl Workbench {
+    /// How many of the person's messages in `thread_id` their agent has not been given yet: those in line behind a
+    /// running turn, and those kept until the person goes on.
+    pub fn waiting_message_count(&self, thread_id: &str) -> Result<usize> {
+        Ok(self.reader().owed_messages(thread_id)?.len())
+    }
+
+    /// [`Workbench::waiting_message_count`] of every session that has any, in one read.
+    pub fn waiting_message_counts(&self) -> Result<std::collections::HashMap<String, usize>> {
+        self.reader().owed_counts()
+    }
+
     /// The seqs of the messages that wait for the running turn, first the next one.
     fn waiting_messages(&self, thread_id: &str) -> Vec<i64> {
         let line = self.waiting_line(thread_id);

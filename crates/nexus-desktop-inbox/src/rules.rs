@@ -421,6 +421,15 @@ pub fn code_entry(id: &str, title: &str, failed: bool, updated_at_ms: i64) -> En
     }
 }
 
+/// A session that stopped with the person's messages still waiting: its agent gets them only when the person goes on.
+/// `at`: when the session last moved, so messages that wait again after another turn make a new row.
+pub fn kept_entry(id: &str, title: &str, context: String, at: i64) -> Entry {
+    let mut entry = code_entry(id, title, false, at);
+    entry.id = format!("code:local:{id}:kept:{at}");
+    entry.context = context;
+    entry
+}
+
 /// A completion's identity includes its host and timestamp, so later turns create new notices.
 pub fn completion_entry(id: &str, title: &str, machine: Option<&str>, context: String, at: i64) -> Entry {
     let mut entry = code_entry(id, title, false, at);
@@ -524,6 +533,19 @@ fn sort_key(entry: &Entry) -> i64 {
         .map(|ms| ms / 1000)
         .or_else(|| ago::parse(&entry.at))
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod kept_entry_tests {
+    use super::{Filter, entries, kept_entry};
+
+    #[test]
+    fn a_session_with_kept_messages_needs_the_person() {
+        let entry = kept_entry("t1", "Fix CI", "nexus · 2 messages waiting".into(), 7);
+        assert!(entry.needs_you);
+        assert_eq!(entry.id, "code:local:t1:kept:7");
+        assert_eq!(entries([entry], Filter::Needs).len(), 1);
+    }
 }
 
 #[cfg(test)]

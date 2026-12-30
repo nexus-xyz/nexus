@@ -126,7 +126,7 @@ pub(super) use nexus_desktop_sidebar::rows::{
     CHILD_INDENT, HEAD_GAP, MENU_ROW_HEIGHT, ROW, ROW_TEXT, SESSION_INDENT, TITLE_NAME_MAX, count, group_head, hint,
     icon_button, loudest, menu_row, menu_row_still, menu_row_with_icon_color, note, place_row, place_row_with,
     project_count, project_head, render_skeleton, row_mark, session_name_tag, session_state_word, shortcut_hint,
-    small_button, state_slot, state_word, thread_row, thread_row_marked,
+    small_button, state_slot, state_word, thread_row, thread_row_marked, waiting_messages_text,
 };
 #[cfg(test)]
 pub(super) use nexus_desktop_sidebar::rows::{ROW_NAME_SHARE, row_tip, state_text};

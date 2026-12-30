@@ -14,6 +14,7 @@ use crate::code::Status;
 use crate::inbox::{self, Entry, Filter, Item, Mark, Moment, Page, PageRequest, Target};
 use crate::library::chrono_lite;
 use crate::palette::Palette;
+use crate::workspace::sidebar::waiting_messages_text;
 
 /// The Inbox with nothing read yet. Its scope names the marks of a person Gateway did not name.
 pub(super) fn new_state() -> InboxState {
@@ -201,6 +202,14 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The messages that wait in each session of this computer that has any.
+    pub(super) fn waiting_message_counts(&self) -> std::collections::HashMap<String, usize> {
+        self.runner
+            .as_ref()
+            .map(|runner| runner.waiting_message_counts())
+            .unwrap_or_default()
+    }
+
     /// The rows: Gateway's notifications and the local Code sessions that need the person, for the tab.
     fn inbox_entries(&self, cx: &App) -> Vec<Entry> {
         self.inbox_entries_in(self.inbox_state.filter, cx)
@@ -211,6 +220,7 @@ impl Workspace {
         let now = chrono::Local::now().timestamp_millis();
         let mut recent = Vec::new();
         let mut local = Vec::new();
+        let waiting = self.waiting_message_counts();
         for project in &self.projects {
             for session in &project.sessions {
                 if session.archived {
@@ -252,6 +262,15 @@ impl Workspace {
                         entry.at_ms.unwrap_or(0)
                     );
                     entry.context = context;
+                    entry.needs_you = true;
+                    local.push(entry);
+                } else if let Some(text) = kept_messages_text(status, waiting.get(&session.id)) {
+                    let mut entry = inbox::kept_entry(
+                        &session.id,
+                        &session.title,
+                        format!("{context} · {text}"),
+                        session.activity.listed_at.unwrap_or(session.updated_at),
+                    );
                     entry.needs_you = true;
                     local.push(entry);
                 } else if let Some(at) = nexus_workbench::session_notices::completion(
@@ -346,6 +365,15 @@ impl Workspace {
     }
 }
 
+/// The line for messages a stopped session holds: they go only when the person goes on. None while a turn runs, as
+/// they then follow it by themselves, and for a session listed already for an approval or a failure.
+pub(super) fn kept_messages_text(status: Status, waiting: Option<&usize>) -> Option<SharedString> {
+    match status {
+        Status::Running | Status::NeedsYou | Status::Failed => None,
+        _ => waiting_messages_text(waiting.copied().unwrap_or_default()),
+    }
+}
+
 impl InboxHost for Workspace {
     fn inbox_state(&mut self) -> &mut InboxState {
         &mut self.inbox_state
@@ -375,5 +403,20 @@ impl InboxHost for Workspace {
 
     fn open_entry(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
         self.open_inbox_entry(entry, window, cx);
+    }
+}
+
+#[cfg(test)]
+mod kept_messages_tests {
+    use super::{Status, kept_messages_text};
+
+    #[test]
+    fn only_a_stopped_session_with_kept_messages_is_listed() {
+        assert!(kept_messages_text(Status::Idle, Some(&2)).is_some());
+        assert!(kept_messages_text(Status::Idle, None).is_none());
+        // A running turn takes them by itself, and the other two are listed already.
+        for status in [Status::Running, Status::NeedsYou, Status::Failed] {
+            assert!(kept_messages_text(status, Some(&2)).is_none());
+        }
     }
 }

@@ -864,3 +864,29 @@ async fn a_kept_message_does_not_get_the_words_of_one_in_a_deleted_session() {
     let held = state.turns.front().and_then(|turn| turn.held.as_ref());
     assert!(matches!(held, Some(Say::User { text, .. }) if text == "New words"));
 }
+
+#[tokio::test]
+async fn the_count_says_how_many_messages_wait() {
+    let (workbench, live) = fixture();
+    {
+        let mut state = live.state();
+        state.initialized = true;
+        state.spawned = true;
+    }
+    workbench
+        .begin_turn(
+            "t",
+            &live,
+            false,
+            None,
+            true,
+            crate::steered_notices::TurnCause::Ordinary,
+        )
+        .expect("start a turn");
+    assert_eq!(workbench.waiting_message_count("t").expect("count"), 0);
+    workbench.queue("t", "one").await.expect("queue");
+    workbench.queue("t", "two").await.expect("queue");
+    assert_eq!(workbench.waiting_message_count("t").expect("count"), 2);
+    let counts = workbench.waiting_message_counts().expect("counts");
+    assert_eq!(counts, [("t".to_string(), 2)].into_iter().collect());
+}

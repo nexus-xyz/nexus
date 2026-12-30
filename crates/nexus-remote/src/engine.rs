@@ -373,6 +373,26 @@ impl Engine {
         self.service.is_none().then_some(&self.api)
     }
 
+    /// How many messages wait in a session of the app's own store (`Workbench::waiting_message_count`). None while
+    /// the service holds it: the service has no command that says.
+    pub fn waiting_message_count(&self, thread_id: &str) -> Option<usize> {
+        let count = self.own()?.workbench().waiting_message_count(thread_id);
+        count
+            .map_err(|error| eprintln!("Could not count the messages that wait in {thread_id}: {error}"))
+            .ok()
+    }
+
+    /// [`Engine::waiting_message_count`] of every session that has any. Empty while the service holds the store.
+    pub fn waiting_message_counts(&self) -> std::collections::HashMap<String, usize> {
+        let Some(own) = self.own() else {
+            return Default::default();
+        };
+        let counts = own.workbench().waiting_message_counts();
+        counts
+            .map_err(|error| eprintln!("Could not count the messages that wait: {error}"))
+            .unwrap_or_default()
+    }
+
     /// The app's workbench: the store's when the app holds it, else one in memory.
     pub fn workbench(&self) -> &Workbench {
         self.api.workbench()
