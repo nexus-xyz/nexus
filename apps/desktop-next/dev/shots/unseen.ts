@@ -26,6 +26,14 @@ const broken = (to: string, path: string, status: number, text: string | RegExp,
     await see(page, text)
   },
 })
+const unavailable = (to: string, path: string, status: number, words: RegExp) => ({
+  refused: 'status of',
+  run: async (page: Page) => {
+    await broken(to, path, status, words).run(page)
+    if (await page.getByRole('main').getByRole('button', { name: 'Try again' }).count()) throw new Error('An unavailable feature offers a retry')
+  },
+})
+
 const settings = (section: string) => `/settings?section=${section}`
 
 export default {
@@ -37,7 +45,7 @@ export default {
     await see(page, 'Copied')
   }),
   'keys-sign-out': at(settings('api-keys'), async (page) => {
-    await press(page, /^Sign out (the other|all)/)
+    await press(page, 'Sign out “laptop”')
     await page.getByRole('dialog').waitFor()
   }),
   'developer-apps': at(settings('api-keys'), async (page) => {
@@ -66,6 +74,16 @@ export default {
       await answer(page, '/v1/policies/review-events', 500)
       await go(page, settings('general'))
       await page.getByText(/Couldn't load the code review settings/).scrollIntoViewIfNeeded()
+    },
+  },
+  'review-recovered': {
+    refused: 'status of',
+    run: async (page: Page) => {
+      await page.route('**/v1/policies/review-events', (route) => route.fulfill({ status: 500, json: {} }), { times: 1 })
+      await go(page, settings('general'))
+      await page.getByText(/Couldn't load the code review settings/).waitFor()
+      await page.getByRole('region', { name: 'Code review', exact: true }).getByRole('button', { name: 'Try again' }).click({ timeout: 4000 })
+      await page.getByRole('combobox', { name: 'Automated reviews' }).waitFor()
     },
   },
   'devices-approvals': at(settings('general'), async (page) => {
@@ -106,13 +124,21 @@ export default {
     },
   },
   'promotions-mine': at(settings('skill-requests'), async (page) => {
-    await see(page, 'Waiting for my approval')
+    await see(page, 'All requests')
     await page.getByText('My requests').click()
     await see(page, /No requests here/)
   }),
   // As a notice in the Inbox opens them.
   'promotion-opened': at(settings('skill-requests&row=request:spr_1'), async (page) => void (await page.getByRole('button', { name: 'Show changes from approved version' }).or(page.getByRole('button', { name: 'Approve…' })).first().waitFor())),
-  'instructions-off': broken(settings('instructions'), '/v1/agent-instructions', 404, /aren't turned on for your account/),
+  'instructions-off': unavailable(settings('instructions'), '/v1/agent-instructions', 404, /Instructions aren't turned on/),
+  'instructions-older': unavailable(settings('instructions'), '/v1/agent-instructions', 405, /Instructions aren't turned on/),
+  'instructions-error': broken(settings('instructions'), '/v1/agent-instructions', 500, 'Try again'),
+  'instructions-saved': at(settings('instructions'), async (page) => {
+    await page.getByRole('textbox', { name: 'Your instructions' }).fill('Use short sentences.')
+    await press(page, /^Save$/)
+    await see(page, 'Saved.')
+    if (!(await page.getByText('Saved. New cloud sessions will use them.').count())) throw new Error('Say which sessions use the instructions')
+  }),
   'artifacts-empty': {
     world: 'empty',
     run: async (page: Page) => {
@@ -131,7 +157,7 @@ export default {
     },
   },
   'catalog-error': broken(settings('catalog'), '/v1/catalog', 500, 'Try again'),
-  'catalog-none': broken(settings('catalog'), '/v1/catalog', 404, "The catalog isn't available on this Nexus server yet."),
+  'catalog-none': unavailable(settings('catalog'), '/v1/catalog', 404, /The catalog isn't available/),
   'catalog-unreachable': {
     refused: 'net::',
     run: async (page: Page) => {
@@ -178,7 +204,7 @@ export default {
     await press(page, /^Withdraw/)
     await page.getByRole('alertdialog').or(page.getByRole('dialog')).or(page.getByText(/Withdraw this request|Withdraw every/)).first().waitFor()
   }),
-  'team-usage-by-person': at(settings('usage') + '&row=team%3Aplatform', (page) => see(page, /Only the team/)),
+  'team-usage-by-person': at(settings('usage') + '&row=team%3Aplatform', (page) => see(page, 'With the teams under it.')),
   'usage-agents-narrow': at(settings('usage-agents'), (page) => see(page, 'Personal subscriptions'), { size: [900, 640] }),
   'usage-agents-phone': at(settings('usage-agents'), (page) => see(page, 'By agent'), { size: [390, 800] }),
   'usage-cloud-narrow': at(settings('usage-cloud'), (page) => see(page, 'By person'), { size: [900, 640] }),

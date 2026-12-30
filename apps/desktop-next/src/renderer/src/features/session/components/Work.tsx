@@ -39,14 +39,16 @@ function Places({ of }: { of: readonly string[] }) {
   )
 }
 
-const Row = ({ children, of }: { of: ReactNode; children: ReactNode }) => (
-  <li className="animate-arrive col-span-2 grid min-h-10 grid-cols-subgrid items-center px-3.5 py-1.5">
+const Row = ({ children, of, added }: { of: ReactNode; children: ReactNode; added?: boolean }) => (
+  <li className={cn('col-span-2 grid min-h-10 grid-cols-subgrid items-center px-3.5 py-1.5', added && 'animate-arrive')}>
     <span className="flex">{of}</span>
     {children}
   </li>
 )
 export function SeenCard({ card: { seen, now }, session, at }: { card: Of<'seen'>; session: string; at: string }) {
   const first = useLive(session, ({ rows }) => rows.slice(0, rows.findIndex(({ key }) => key === at)).every((row) => row.kind === 'user'))
+  // Older cards mount again as they come back into view.
+  const [earlier] = useState(() => new Set(seen.map((one) => one.text)))
   if (!seen.length && !now) return null
   return (
     <div className="flex flex-col gap-3">
@@ -54,7 +56,7 @@ export function SeenCard({ card: { seen, now }, session, at }: { card: Of<'seen'
       <Panel>
         <ul aria-label="What Nexus saw" className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 py-1.5">
           {seen.map((one: Seen) => (
-            <Row key={one.text} of={<Places of={one.connectors.slice(0, 3)} />}>
+            <Row key={one.text} added={!earlier.has(one.text)} of={<Places of={one.connectors.slice(0, 3)} />}>
               <span className="selectable text-row text-pretty text-foreground">{showHidden(one.text)}</span>
             </Row>
           ))}
@@ -155,7 +157,7 @@ function MorningLook({ session }: { session: string }) {
   const start = () => change('on', () => call('nexus.keepLook', { session, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }))
   const stop = ({ id }: Look) => change('asks', () => call('nexus.stopLook', { id }).then(() => null))
   return (
-    <Panel className="animate-arrive mt-2 flex min-h-[54px] flex-wrap items-center gap-x-3 gap-y-2 py-2 pr-3 pl-4">
+    <Panel className="mt-2 flex min-h-[54px] flex-wrap items-center gap-x-3 gap-y-2 py-2 pr-3 pl-4">
       <span role={look.on ? 'status' : undefined} className="min-w-52 flex-1">
         <span className="block leading-5 text-pretty text-foreground">{look.on ? `I’ll look every weekday at ${hourOf(look.on.at)}` : 'Should I look for work like this every weekday morning?'}</span>
         <span className={cn('block text-sm text-pretty', error ? 'text-destructive' : 'text-muted-foreground')}>{error ?? (look.on ? 'What I find comes into this session.' : 'I only suggest. You decide what starts.')}</span>

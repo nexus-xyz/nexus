@@ -236,7 +236,7 @@ mod tests {
 mod run_tests {
     use serde_json::json;
 
-    use super::super::pager_tests::workbench;
+    use super::super::run_fixture::workbench;
 
     /// A short command answers in its own call; a command that prints for longer than a read's first byte is read
     /// whole in one call.

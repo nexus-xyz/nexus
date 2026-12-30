@@ -11,7 +11,7 @@ import { type PlanMaker, usePlans } from '@/models/plans'
 import { call, platform } from '@/services/platform'
 import { keepsLogins } from '@shared/planLogins'
 import { toPlans, without } from './plansStep'
-import { on, settled, StepFrame } from './StepFrame'
+import { later, on, settled, StepFrame } from './StepFrame'
 
 const connectedOf = (makers: readonly PlanMaker[]) => makers.flatMap(({ agent, accounts }) => accounts.filter(({ connected }) => connected).map(({ id }) => `${agent}:${id}`))
 
@@ -37,6 +37,7 @@ export function Plans() {
   const makers = known ? plans && inOrder(plans).filter(({ agent }) => computer || keepsLogins(kept?.offers[agent])) : undefined
   const connects = useConnecting(makers)
   const allowed = access.data?.plansAllowed !== false
+  const some = !!makers?.some(isConnected)
 
   if (plans && !had) setHad(connectedOf(plans))
   const next = async () => {
@@ -46,7 +47,8 @@ export function Plans() {
     setError(undefined)
     try {
       for (const change of changes) await call('agents.route', change)
-      settled('plan')
+      if (some || !allowed) settled('plan')
+      else later('plan')
       on('plan')
     } catch (refused) {
       setError(`Couldn't save it. ${plain(refused).message}`)
@@ -56,14 +58,13 @@ export function Plans() {
     }
   }
   const up = !computer || engine === 'ready' || engine === 'starting'
-  const some = !!makers?.some(isConnected)
   const under = some || (up && !makers && allowed) ? undefined : !signedIn ? 'No subscription? With an account you can add a provider key, or work with Nexus.' : offline ? "You're offline. You can do this later." : access.error ? "Couldn't check billing for your agents. You can set it later in Settings › Agents and plans." : without(access.data)
   return (
     <StepFrame
       step="plan"
       title="Connect your subscriptions"
       waits={!!connects.agent}
-      done={some}
+      done
       error={error}
       // Without an account this is the first step, and the way back is the door.
       back={signedIn ? undefined : { run: () => void signOut() }}

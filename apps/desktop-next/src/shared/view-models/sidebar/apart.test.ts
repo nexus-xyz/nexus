@@ -32,6 +32,15 @@ describe('the sessions set apart', () => {
     expect(groups.map((group) => [group.name, ids(group.rows)])).toEqual([['General', ['mine']]])
   })
 
+  it('have a "Show less" only when it would hide some', () => {
+    const arrangement = { ...emptyArrangement(), showAll: ['nexus'] }
+    const cut = (sessions: SessionRow[]) => [list(sessions).apart?.cut, list(sessions, { arrangement }).apart?.cut]
+    expect(cut(five)).toEqual([true, true])
+    expect(cut(five.slice(0, 3))).toEqual([false, false])
+    // Each one that works stays in sight, so there is nothing to hide.
+    expect(cut(five.map((one) => ({ ...one, busy: true })))).toEqual([false, false])
+  })
+
   it('show the one on screen, also an old one', () => {
     expect(ids(list(five, { open: 'a' }).apart?.rows)).toEqual(['e', 'd', 'a'])
   })

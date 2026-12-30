@@ -3,18 +3,17 @@ import { join } from 'node:path'
 import type { ControlledFrom, RemoteControlState, RemoteDevice, RemoteSetup, RemoteShown, RemoteView } from '@shared/contract'
 import type { Auth } from './auth'
 import { devicePublic, newDeviceSecret } from './deviceKey'
-import { signedInAt } from './lastAccount'
 import type { LocalService } from './local'
 import { log } from './log'
 import { getDeviceSecret, setDeviceSecret } from './tokens'
 
 // Remote control on this computer (docs/ARCHITECTURE.md, "Remote control"). The engine runs all of it: the link that
 // phones reach, the consent, the devices that may control this computer (crates/nexus-workbench/src/device_link). It
-// does nothing until it has this computer's device key, which the GPUI app keeps beside its sign-in and hands to the
+// does nothing until it has this computer's device key, which the desktop app keeps beside its sign-in and hands to the
 // engine with each sign-in. Here the host does the same, after each sign-in of the engine (`host_device_key`).
 //
 // A sign-in is all a person does: this computer registers itself when Gateway trusts a sign-in alone, and when it is the
-// person's first device, as the GPUI app does (crates/nexus-desktop-pages/src/devices/sign_in.rs). Otherwise it waits
+// person's first device, as the desktop app does. Otherwise it waits
 // for "Request approval", and then for a yes on one of the person's trusted devices.
 //
 // Under approvals, the person then confirms the approver by its code, and approves their phone by the code it shows.
@@ -22,8 +21,6 @@ import { getDeviceSecret, setDeviceSecret } from './tokens'
 // device_setup.rs). Where this build took the older app's place, the older app's confirmation comes over: the engine
 // takes it only when it is this person's, for this same device and for the approver Gateway lists now.
 
-/** A yes to "Enable Remote control on this computer?" needs a sign-in in the last 18 hours (device_link/consent.rs). */
-export const FRESH_SIGN_IN_MS = 18 * 60 * 60 * 1000
 /** A sign-out waits this long for the engine to take this computer's yes back from Gateway. */
 const SIGN_OUT_WAIT_MS = 5_000
 /** The person's devices are read again after this long: the page asks every 3 s, and the devices change a few times a year. */
@@ -32,7 +29,7 @@ const DEVICES_HELD_MS = 5 * 60_000
 const DEVICES_BEHIND_MS = 15_000
 /** After a read that failed, the page's next asks do not go out for this long. */
 const DEVICES_FAILED_MS = 30_000
-/** How often the host reads whether Remote control is on, also with no window open, as the GPUI app does. */
+/** How often the host reads whether Remote control is on, also with no window open, as the desktop app does. */
 const ON_READ_MS = 15_000
 /** How long the engine's read of this computer's trust setup stands: each read asks Gateway for the person's devices. */
 const SETUP_HELD_MS = 60_000
@@ -77,7 +74,7 @@ export function thisDevice(devices: Listed[], keys: { encryptionKey: string; sig
 /** Whether this computer registers by itself: Gateway trusts a sign-in alone, or no device is trusted or revoked yet. */
 export const registersAlone = ({ trust, devices }: Directory) => trust === 'gateway' || devices.every((device) => device.state === 'pending')
 
-/** Its name in the person's list of devices, as the GPUI app's (`computer_name::desktop_label`). */
+/** Its name in the person's list of devices, as the desktop app's (`computer_name::desktop_label`). */
 const computerName = () => hostname().replace(/\.local$/, '') || `Nexus for desktop on ${process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? 'Windows' : 'Linux'}`
 
 const deviceState = (listed: Listed | undefined): RemoteDevice['state'] => (!listed ? 'none' : listed.state === 'trusted' || listed.state === 'pending' || listed.state === 'revoked' ? listed.state : 'unknown')
@@ -104,8 +101,6 @@ export class Remote {
     private readonly local: LocalService,
     /** The device key of the app whose place this one took (its keychain's `<gateway>#e2e-device`). */
     private readonly oldKey?: (gateway: string) => Promise<string | null>,
-    /** When that app last finished a sign-in to `gateway`. */
-    private readonly oldSignedInAt?: (gateway: string) => number | null,
     /** That app's session sync key store, where it kept the approver the person confirmed for this computer. */
     private readonly oldKeyStore?: () => string | null,
   ) {}
@@ -155,7 +150,7 @@ export class Remote {
     let secret = await this.#key(signIn.gateway, request || registersAlone(directory))
     if (secret) {
       let listed = thisDevice(directory.devices, devicePublic(secret)!)
-      // Removed from the person's devices, and they ask again: a new key, as "Start again" in the GPUI app.
+      // Removed from the person's devices, and they ask again: a new key, as "Start again" in the desktop app.
       if (request && listed?.state === 'revoked') {
         secret = newDeviceSecret()
         await setDeviceSecret(signIn.gateway, secret)
@@ -203,20 +198,13 @@ export class Remote {
     return { device: { state: deviceState(listed), code: keys?.code ?? null, trust: directory.trust }, names }
   }
 
-  #signedInAt(): number | null {
-    const gateway = this.auth.gateway.base
-    const at = Math.max(signedInAt(gateway) ?? 0, this.oldSignedInAt?.(gateway) ?? 0)
-    return at || null
-  }
-
   async view(): Promise<RemoteView> {
     const blocked = !this.auth.engineSignIn() ? 'signed-out' : this.local.view.state !== 'ready' ? 'engine' : this.#engineOld ? 'update' : undefined
     const control = blocked ? null : await this.local.v1<RemoteControlState>('wb_code_control', {}).catch(() => null)
     const { device, names } = blocked === 'signed-out' ? { device: { state: 'unknown' as const, code: null, trust: 'approvals' as const }, names: {} } : await this.#device(control)
     const setup = blocked ? null : await this.#readSetup()
     this.#noteOn(control)
-    const at = this.#signedInAt()
-    return { ...(blocked && { blocked }), device, setup, control, freshSignIn: !!at && Date.now() - at < FRESH_SIGN_IN_MS, names }
+    return { ...(blocked && { blocked }), device, setup, control, names }
   }
 
   /** The engine's read of this computer's trust setup, held a while: each read asks Gateway. */
@@ -279,7 +267,7 @@ export class Remote {
   }
 
   set = (enabled: boolean) => this.#then('wb_code_control_set', { enabled })
-  answer = (accept: boolean) => this.#then('wb_remote_control_answer', { accept, ...(accept && { signedInAt: this.#signedInAt() }) })
+  answer = (accept: boolean) => this.#then('wb_remote_control_answer', { accept })
   sameNetwork = (on: boolean) => this.#then('wb_same_network_set', { on })
   controller = (deviceId: string, answer: 'allow' | 'decline' | 'remove') => this.#then('wb_controller_answer', { deviceId, answer })
   dismiss = (deviceId: string) => this.#then('wb_remote_control_ask_dismiss', { deviceId })

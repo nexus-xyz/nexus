@@ -46,7 +46,7 @@ export function Pause() {
       <Row
         anchor="pause"
         icon={paused ? BellOff : Bell}
-        label={paused === RESUMED ? 'Paused until you resume' : paused ? `Paused until ${until.format(paused)}` : prefs.sessions ? 'Notifications are on' : 'Notifications are off'}
+        label={paused === RESUMED ? 'Paused until you resume' : paused ? `Paused until ${until.format(paused)}` : prefs.sessions ? 'Session notifications are on' : 'Session notifications are off'}
         hint={tried === false ? <span role="alert">This computer can&apos;t show notifications, so they appear in the Nexus window.</span> : paused ? 'No notifications on this computer until then.' : undefined}
       >
         <Button size="sm" onClick={() => void call('app.desktop.tryNotification').then(({ shown }) => setTried(shown), failed("Couldn't show it"))}>

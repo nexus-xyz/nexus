@@ -1,7 +1,7 @@
 import type { Row } from '@/models/sessions'
 import type { Anchor } from '@shared/rest/pages'
 
-// Nexus's answers in a page's comments (GPUI page_comment_answers.rs). Each thread talks to one side chat of the
+// Nexus's answers in a page's comments. Each thread talks to one side chat of the
 // session, and every message there names its comment, so the thread reads its answers back from the side chat. A side
 // chat only reads: when a comment asks for a change, the answer says so, and the change goes to the session.
 

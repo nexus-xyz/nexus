@@ -2,8 +2,7 @@ import { commandOf } from '@/features/session'
 import type { Row } from '@/models/sessions'
 
 // What the agent does, read from the session's rows, as one short sentence a voice can say: the step under way
-// ("Running the tests."), and the milestones it reaches ("Changed parser.rs."). Plain rules, no model. A port of
-// crates/nexus-desktop-voice/src/progress.rs.
+// ("Running the tests."), and the milestones it reaches ("Changed parser.rs."). Plain rules, no model.
 
 export const THINKING = 'The agent is thinking it through.'
 const TESTS = ['cargo test', 'cargo nextest', 'npm test', 'npm run test', 'pnpm test', 'pnpm run test', 'yarn test', 'bun test', 'pytest', 'go test', 'jest', 'vitest', 'make test', 'rspec', 'mvn test', 'gradle test', 'swift test']

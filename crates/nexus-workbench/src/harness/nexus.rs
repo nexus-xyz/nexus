@@ -189,6 +189,10 @@ impl Harness for Nexus {
         false
     }
 
+    fn passes_only_named_env(&self) -> bool {
+        false
+    }
+
     fn mcp_servers(&self, _servers: &[McpServer], _values: &Values) -> McpDelivery {
         McpDelivery::NotOffered
     }

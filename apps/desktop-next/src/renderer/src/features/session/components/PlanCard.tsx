@@ -15,6 +15,7 @@ import { useChoices } from './SessionPickers'
 
 /** The yeses of a plan: the mode that the agent goes on in. The first is the one a key gives. */
 const GO = ['default', 'acceptEdits', 'auto'] as const
+const start = (mode: string) => `Start, ${modeName(mode).toLowerCase()}`
 
 /** A button's label over what it does, in a few words. */
 function Choice({ label, does, children }: { label: string; does: string; children?: ReactNode }) {
@@ -75,11 +76,11 @@ export function PlanCard({ session, prompt, more, agent }: CardProps) {
       footer={
         // Two groups that wrap as wholes: the yes a key gives is never left alone on a line.
         <>
-          <div className="mr-auto -ml-3 flex flex-wrap">
-            <Button variant="ghost" className="h-auto" disabled={sent} onClick={() => void answer('deny')}>
+          <div className="mr-auto -ml-3 flex flex-wrap gap-1">
+            <Button variant="ghost" className="h-auto min-h-8" disabled={sent} onClick={() => void answer('deny')}>
               No, keep planning
             </Button>
-            <Button variant="ghost" className="h-auto" disabled={sent || !plan.trim() || !row?.project} onClick={(event) => (event.detail === 1 ? aimed() : armed()) && void elsewhere()}>
+            <Button variant="ghost" className="h-auto min-h-8" disabled={sent || !plan.trim() || !row?.project} onClick={(event) => (event.detail === 1 ? aimed() : armed()) && void elsewhere()}>
               <Choice label="Implement in a new session" does="This session keeps planning" />
             </Button>
           </div>
@@ -88,12 +89,12 @@ export function PlanCard({ session, prompt, more, agent }: CardProps) {
               (mode) =>
                 modes.includes(mode) && (
                   <Button key={mode} className="h-auto" disabled={sent} onClick={(event) => (event.detail === 1 ? aimed() : armed()) && void go(mode)}>
-                    <Choice label={modeName(mode)} does={modeDoes(agent, mode) ?? ''} />
+                    <Choice label={start(mode)} does={modeDoes(agent, mode) ?? ''} />
                   </Button>
                 ),
             )}
             <Button variant="primary" className="h-auto" disabled={sent} {...allowing}>
-              <Choice label={modeName(GO[0])} does={modeDoes(agent, GO[0]) ?? ''}>
+              <Choice label={start(GO[0])} does={modeDoes(agent, GO[0]) ?? ''}>
                 <YesKeys />
               </Choice>
             </Button>
@@ -105,7 +106,7 @@ export function PlanCard({ session, prompt, more, agent }: CardProps) {
       <div tabIndex={0} role="region" aria-label="The plan" className="scroll-y min-h-24 rounded-control border border-border bg-well px-3.5 py-3 [@media(max-height:760px)]:min-h-10">
         {plan.trim() ? <Markdown text={showHidden(plan)} /> : <p className="text-sm text-muted-foreground">The agent sent an empty plan.</p>}
       </div>
-      <Reason label="Send changes" always placeholder="Or say what to change in the plan" disabled={sent} armed={armed} onSend={(message) => void answer('deny', { message })} />
+      <Reason label="Send changes" placeholder="Or say what to change in the plan" disabled={sent} armed={armed} onSend={(message) => void answer('deny', { message })} />
     </Card>
   )
 }

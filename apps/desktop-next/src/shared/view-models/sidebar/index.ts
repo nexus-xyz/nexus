@@ -56,6 +56,8 @@ export interface SidebarGroup {
   rows: SidebarRow[]
   /** How many wait behind "Show N more". */
   hidden: number
+  /** Whether the list is cut when it is not shown whole: "Show less" would hide rows. */
+  cut: boolean
 }
 
 export interface SidebarRow {
@@ -181,6 +183,8 @@ export function sidebarOf(input: SidebarInput): Sidebar {
         ...chats.filter((_, at) => chatsShown.shown[at]).map((row) => drawRow(row)),
       ],
       hidden: families.hidden + chatsShown.hidden,
+      // Nothing, when the list fits or all that would go must stay in sight.
+      cut: (all ? limited(keep, false, per).hidden + limited(chats.map(isOpen), false).hidden : families.hidden + chatsShown.hidden) > 0,
     }
   }
 

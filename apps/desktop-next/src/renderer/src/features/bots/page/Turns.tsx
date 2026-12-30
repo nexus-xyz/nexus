@@ -34,13 +34,13 @@ function Line({ source, name, kind, title, time, faint, open, press }: { source:
       {press && <Icon icon={ChevronRight} size={14} className={cn('transition-state shrink-0 text-faint', open && 'rotate-90')} />}
     </>
   )
-  const look = cn('flex h-8 w-full items-center gap-2 text-left text-sm', faint ? 'text-muted-foreground' : 'text-foreground')
+  const look = cn('flex h-8 items-center gap-2 text-left text-sm', faint ? 'text-muted-foreground' : 'text-foreground')
   return press ? (
     <button type="button" aria-expanded={open} onClick={press} className={cn(look, 'transition-state -mx-2 w-[calc(100%+16px)] rounded-control px-2 hover:bg-hover active:bg-pressed')}>
       {words}
     </button>
   ) : (
-    <div className={look}>{words}</div>
+    <div className={cn(look, 'w-full')}>{words}</div>
   )
 }
 
@@ -52,7 +52,7 @@ export function EventRow({ run, turn, faint }: { run: Run; turn: Turn; faint: bo
     <div className="@container">
       <Line source={turn.source} {...eventWords(turn, run.message)} time={at(run.queuedAt)} faint={faint} open={open} press={fields.length ? () => setOpen(!open) : undefined} />
       {fields.length > 0 && (
-        <Collapse open={open}>
+        <Collapse open={open} room="at-once">
           <dl className="selectable grid grid-cols-[96px_minmax(0,1fr)] gap-x-3 gap-y-1 pt-1 pb-2 pl-6 text-sm">
             {fields.map(([name, value]) => (
               <div key={name} className="contents">
@@ -74,8 +74,8 @@ export function Fold({ runs, title, source, first, children }: { runs: readonly 
   return (
     <div className={cn('@container', !first && 'pt-7')}>
       <Line source={source} name={title} title={`Nothing to report between ${from} and ${to}.`} time={to} faint open={open} press={() => setOpen(!open)} />
-      <Collapse open={open}>
-        <div className="border-l border-border pl-4">{open && children}</div>
+      <Collapse open={open} room="at-once">
+        <div className="border-l border-border pl-4">{children}</div>
       </Collapse>
     </div>
   )

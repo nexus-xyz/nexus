@@ -1,20 +1,40 @@
-import { type Card, transcriptEntries, type TranscriptRow } from '@shared/nexus-kit/protocol/steps'
+import { hiddenTool, transcriptEntries, type TranscriptRow } from '@shared/nexus-kit/protocol/steps'
 import type { Row } from '@/models/sessions'
 import { showHidden } from '@shared/links'
-import { serviceCall, toolKind } from '@/lib/toolWords'
+import { STEP } from '@shared/nexus-agent/words'
+import { askedOf, isOwnCall, pictureOf, serviceCall, serviceNamed, serviceTarget, toolKind, toolTarget, toolWords } from '@/lib/toolWords'
 import { startedOf } from './subsessions'
+import { isBad } from './steps'
 import { writtenPage } from '@/lib/writtenPage'
 
-// The transcript's lines from the shared rules of what folds (shared/nexus-kit/protocol/steps.ts). Added here: what a
-// person opened, and the sub-agents that work side by side as one card.
+// The transcript's lines from the shared rules of what folds (shared/nexus-kit/protocol/steps.ts): the steps between two
+// answers are one card. Added here: what its header says, which of its steps show, what a person opened, and the
+// sub-agents that work side by side as one card.
 
-/** One line of the transcript: a row, or what folds rows. */
+/** What the agent did between two answers, as one card. */
+export interface Steps {
+  kind: 'steps'
+  key: string
+  rows: readonly StepRow[]
+  /** "Explored 2 files, ran a command", or in its words while it goes on. */
+  label: string
+  /** What the calls went to, each once, a line each: `@Linear` a service, `command` a kind of work. */
+  marks: string
+  /** The agent is still at it. */
+  live: boolean
+  open: boolean
+  /** The first of its rows that shows. Those before it are "12 earlier". */
+  from: number
+  failed: number
+  /** One of them is news for the person. */
+  bad: boolean
+}
+/** One line of the transcript: a row, or what holds rows. */
 export type Item =
-  | { kind: 'row'; key: string; row: Row; depth: number }
-  | { kind: 'head'; key: string; label: string; marks?: string; facts?: string; open: boolean; depth: number; failed: boolean }
-  | { kind: 'earlier'; key: string; card: string; count: number; depth: number }
+  | { kind: 'row'; key: string; row: Row }
+  | Steps
   /** Sub-agents that work side by side, as one card. */
-  | { kind: 'agents'; key: string; rows: readonly Extract<Row, { kind: 'tool' }>[]; depth: number }
+  | { kind: 'agents'; key: string; rows: readonly ToolRow[] }
 
 /** Folding makes new items each time. Two are the same when they show the same rows and words. */
 export function sameItem(a: Item | undefined, b: Item | undefined): boolean {
@@ -26,94 +46,157 @@ export function sameItem(a: Item | undefined, b: Item | undefined): boolean {
 }
 const sameList = (a: readonly unknown[] | undefined, b: readonly unknown[] | undefined) => !!a && !!b && a.length === b.length && a.every((one, at) => one === b[at])
 
-type ToolRow = Extract<Row, { kind: 'tool' }>
+export type ToolRow = Extract<Row, { kind: 'tool' }>
+export type StepRow = ToolRow | Extract<Row, { kind: 'thinking' }>
+
+/** What the person opened and closed, and the cards whose earlier steps they asked for. */
+export interface Opened {
+  open: ReadonlySet<string>
+  shut: ReadonlySet<string>
+  all: ReadonlySet<string>
+}
+
+/** Nexus's own terminal tool is a command. */
+const nameOf = ({ name }: ToolRow) => (/^(mcp__nexus_app__)?terminal_run$/.test(name) ? 'Bash' : name)
+/** A question that is over shows what was asked and answered. The shared rule hides the call: the card asks it. */
+const isAnswered = (row: ToolRow) => row.name === 'AskUserQuestion' && row.state !== 'waiting' && (row.answer !== undefined || row.state !== 'running')
 
 /** A row as the shared rules read it. */
 function read(row: Row): TranscriptRow {
   if (row.kind === 'thinking') return { kind: 'thought' }
   if (row.kind === 'user' || row.kind === 'inbox') return { kind: 'message' }
-  // A question that is over shows what was asked and answered. The shared rule hides the call: the card asks it.
-  if (row.kind === 'tool' && row.name === 'AskUserQuestion' && row.state !== 'waiting' && (row.answer !== undefined || row.state !== 'running')) return { kind: 'other' }
   // The worktree's setup, a call that started a subsession and one that published a page have cards of their own.
-  if (row.kind !== 'tool' || row.name === 'Setup' || startedOf(row) || writtenPage(row)) return { kind: 'other' }
-  const marked = row.state === 'waiting' || row.state === 'denied' || !!row.images
-  // Nexus's own terminal tool is a command.
-  const tool = /^(mcp__nexus_app__)?terminal_run$/.test(row.name) ? 'Bash' : row.name
-  return { kind: 'call', tool, failed: row.state === 'failed', marked }
+  if (row.kind !== 'tool' || row.name === 'Setup' || isAnswered(row) || startedOf(row) || writtenPage(row)) return { kind: 'other' }
+  return { kind: 'call', tool: nameOf(row) }
 }
 
-/** Logos before a label. */
-const MARKS = 3
-const listOf = (names: string[]) => (names.length > MARKS ? [...names.slice(0, MARKS - 1), `${names.length - MARKS + 1} more`] : names).join(', ').replace(/, ([^,]*)$/, ' and $1')
+// ---- What the header says
 
-/**
- * The shared rules count every call of a connector as a tool: "Used 4 tools". Here such calls are said by the service:
- * "Used Linear 3 times, used another tool". `marks`: the services, a line each, so that two of them compare as text.
- */
-function saidOf(rows: readonly Row[], { label, rows: its }: { label: string; rows: readonly number[] }): { label: string; marks?: string } {
-  const services = new Map<string, { service: string; calls: number }>()
-  for (const at of its) {
-    const row = rows[at]!
-    const call = row.kind === 'tool' && toolKind(row.name) !== 'command' ? serviceCall(row.name, row.input) : undefined
-    if (!call) continue
-    const known = services.get(call.name)
-    if (known) known.calls++
-    else services.set(call.name, { service: call.service, calls: 1 })
+interface About {
+  mark: string
+  service?: string
+  own: boolean
+}
+const known = new WeakMap<ToolRow, About>()
+function aboutOf(row: ToolRow): About {
+  const had = known.get(row)
+  if (had) return had
+  const own = isOwnCall(row.name, row.input)
+  // A step of Nexus says in its own words where it looks.
+  const place = row.name === STEP ? serviceNamed(String(row.input.description ?? '')) : undefined
+  const service = place ? { service: place, name: place } : own || toolKind(row.name) === 'command' ? undefined : serviceCall(row.name, row.input)
+  const about = { mark: service ? `@${service.service}` : pictureOf(row.name, row.input), service: service?.name, own: own && toolKind(row.name) !== 'command' }
+  known.set(row, about)
+  return about
+}
+
+/** Marks before a label. A service says more than a kind of work. */
+const MARKS = 4
+function marksOf(calls: readonly About[]): string {
+  const all = [...new Set(calls.map(({ mark }) => mark))]
+  if (all.length <= MARKS) return all.join('\n')
+  const kept = new Set([...all.filter((one) => one.startsWith('@')), ...all.filter((one) => !one.startsWith('@'))].slice(0, MARKS))
+  return all.filter((one) => kept.has(one)).join('\n')
+}
+
+/** The shared rules' own words for what they count: "Explored 6 files, ran 2 commands". A thought beside them makes one call count too. */
+function phrasesOf(tools: readonly string[]): string[] {
+  if (!tools.length) return []
+  const [card] = transcriptEntries([{ kind: 'thought' }, ...tools.map((tool): TranscriptRow => ({ kind: 'call', tool })), { kind: 'other' }])
+  return typeof card === 'object' ? card.label.split(', ') : []
+}
+
+const NOW: Record<string, string> = { explored: 'exploring', ran: 'running', edited: 'editing', wrote: 'writing', searched: 'searching', fetched: 'fetching', updated: 'updating', used: 'using' }
+const sentence = (words: string) => words.slice(0, 1).toUpperCase() + words.slice(1)
+/** More parts than this are no longer read, and the marks say what they were. */
+const PARTS = 3
+
+/** What one call did, whole: "Read login.ts". */
+const oneLabel = (row: ToolRow, live: boolean) => {
+  const words = toolWords(row.name, row.input)
+  const asked = askedOf(row.name, row.input)
+  return `${row.state === 'failed' && isBad(row) ? words.failed : live ? words.now : row.state === 'done' || row.state === 'failed' ? words.done : words.verb} ${serviceCall(row.name, row.input) ? serviceTarget(asked) : toolTarget(asked)}`.trim()
+}
+
+function labelOf(rows: readonly StepRow[], live: boolean): string {
+  const calls = rows.filter((row): row is ToolRow => row.kind === 'tool')
+  if (live && calls.some(({ state }) => state === 'waiting')) return calls.some((row) => row.state === 'waiting' && toolKind(row.name) === 'question') ? 'Waiting for you' : 'Waiting for approval'
+  if (!calls.length) return 'Thought'
+  // While it goes on, its row says it, and the header only what is used.
+  if (calls.length === 1 && !live) return showHidden(oneLabel(calls[0]!, live))
+  // What Nexus does for itself is no part of the work, unless there was nothing else.
+  const others = calls.filter((row) => !aboutOf(row).own)
+  if (!others.length) {
+    const did = [...new Set(calls.map((row) => toolWords(row.name, row.input)[live ? 'now' : 'done']))]
+    return showHidden(sentence([did[0]!, ...did.slice(1, did.length > PARTS ? PARTS - 1 : PARTS).map((one) => one.slice(0, 1).toLowerCase() + one.slice(1)), ...(did.length > PARTS ? [`${did.length - PARTS + 1} more`] : [])].join(', ')))
   }
-  if (!services.size) return { label, marks: undefined }
-  const calls = [...services.values()].reduce((sum, one) => sum + one.calls, 0)
+  const services = new Map<string, number>()
+  for (const row of others) {
+    const { service } = aboutOf(row)
+    if (service) services.set(service, (services.get(service) ?? 0) + 1)
+  }
+  const did = phrasesOf(others.filter((row) => !aboutOf(row).service).map(nameOf)).map((one) => one.slice(0, 1).toLowerCase() + one.slice(1))
+  if (did.length + services.size > PARTS) return `${live ? 'Using' : 'Used'} ${others.length} tools`
   const names = [...services.keys()]
-  const said = label.replace(/used (?:a tool|(\d+) tools)/i, (was, all?: string) => {
-    const others = Number(all ?? 1) - calls
-    const times = names.length === 1 && calls > 1 ? ` ${calls} times` : ''
-    return `${was.slice(0, 4)} ${listOf(names)}${times}${others > 0 ? `, used ${others === 1 ? 'another tool' : `${others} other tools`}` : ''}`
-  })
-  return { label: showHidden(said), marks: [...services.values()].slice(0, MARKS).map(({ service }) => service).join('\n') }
+  if (names.length) did.push(`used ${names.join(', ').replace(/, ([^,]*)$/, ' and $1')}${names.length === 1 && services.get(names[0]!)! > 1 ? ` ${services.get(names[0]!)} times` : ''}`)
+  return showHidden(sentence((live ? did.map((one) => one.replace(/^\w+/, (verb) => NOW[verb] ?? verb)) : did).join(', ')))
 }
 
+// ---- Which steps show
+
+/** So many of a long card show: what the agent does now stays in view, and the answer under it too. */
+const SHOWN = 8
+/** One that runs or waits is never among those before. */
+function firstShown(rows: readonly StepRow[]): number {
+  const now = rows.findIndex((row) => row.kind === 'tool' && (row.state === 'running' || row.state === 'waiting'))
+  const from = Math.max(0, Math.min(rows.length - SHOWN, now < 0 ? Infinity : now))
+  // The line that brings back one step takes the room of that step.
+  return from === 1 ? 0 : from
+}
+
+const isStep = (row: Row): row is StepRow => row.kind === 'thinking' || (row.kind === 'tool' && !isAnswered(row) && !startedOf(row) && !writtenPage(row))
 const isAgent = (row: Row | undefined): row is ToolRow => row?.kind === 'tool' && (row.name === 'Task' || row.name === 'Agent') && !startedOf(row)
 
-/** `open`: the cards and folds the person opened; `all`: the cards whose earlier steps they asked for. */
-export function fold(rows: readonly Row[], open: ReadonlySet<string>, all: ReadonlySet<string>, busy: boolean): Item[] {
-  const items: Item[] = []
-  const line = (at: number, depth: number) => items.push({ kind: 'row', key: rows[at]!.key, row: rows[at]!, depth })
-  const card = (one: Card) => {
-    const key = `card:${rows[one.rows[0]!]!.key}`
-    const shown = open.has(key)
-    items.push({ kind: 'head', key, ...saidOf(rows, one), facts: one.failed ? `${one.failed} failed` : undefined, failed: one.failed > 0, open: shown, depth: 0 })
-    if (!shown) return
-    const skip = all.has(key) ? undefined : one.earlier
-    if (skip) items.push({ kind: 'earlier', key: `earlier:${key}`, card: key, count: skip.steps, depth: 1 })
-    for (const part of one.parts.slice(skip?.parts ?? 0)) {
-      if (typeof part === 'number') {
-        line(part, 1)
-        continue
-      }
-      const inner = `fold:${rows[part.rows[0]!]!.key}`
-      const opened = open.has(inner)
-      items.push({ kind: 'head', key: inner, ...saidOf(rows, part), facts: part.facts, failed: false, open: opened, depth: 1 })
-      if (opened) for (const at of part.rows) line(at, 2)
-    }
+/** The card of `rows`. `live`: the agent has not gone on to something else. */
+export function stepsOf(rows: readonly StepRow[], { open, shut, all }: Opened, live: boolean): Steps {
+  const key = `card:${rows[0]!.key}`
+  const calls = rows.filter((row): row is ToolRow => row.kind === 'tool')
+  return {
+    kind: 'steps', key, rows, live,
+    label: labelOf(rows, live),
+    marks: marksOf((calls.every((row) => aboutOf(row).own) ? calls : calls.filter((row) => !aboutOf(row).own)).map(aboutOf)),
+    open: !shut.has(key) && (live || open.has(key)),
+    from: all.has(key) ? 0 : firstShown(rows),
+    failed: calls.filter(({ state }) => state === 'failed').length,
+    bad: calls.some(isBad),
   }
-  // Nothing runs: a last row of its own keeps the rules from showing the last step as the one that runs.
-  const still = { kind: 'other' } as const
-  let entries = transcriptEntries([...rows.map(read), ...(busy ? [] : [still])])
-  // The step that runs is in the line under it all, which names it. A closed card counts what is done: not "Ran a command" of one that runs.
-  const [end, last] = [rows.length - 1, rows.at(-1)]
-  const its = busy && last?.kind === 'tool' && last.state === 'running' ? entries.find((one): one is Card => typeof one !== 'number' && one.rows.includes(end)) : undefined
-  if (its && !open.has(`card:${rows[its.rows[0]!]!.key}`)) entries = transcriptEntries([...rows.slice(0, end).map(read), still]).filter((one) => one !== end)
+}
+
+export function fold(rows: readonly Row[], opened: Opened, busy: boolean): Item[] {
+  const items: Item[] = []
+  // Where the agent is: its last step that shows. A message sent while it works lands after that.
+  const now = busy ? rows.findLastIndex((row) => row.kind !== 'user' && row.kind !== 'inbox' && !(row.kind === 'tool' && hiddenTool(row.name) && !isAnswered(row))) : -1
+  const entries = transcriptEntries([...rows.map(read), { kind: 'other' }])
   for (let n = 0; n < entries.length; n++) {
     const entry = entries[n]!
     if (typeof entry !== 'number') {
-      card(entry)
+      items.push(stepsOf(entry.rows.map((at) => rows[at] as StepRow), opened, entry.rows.includes(now)))
       continue
     }
     if (entry >= rows.length) continue
     const agents: ToolRow[] = []
     for (let next: (typeof entries)[number] | undefined = entry; typeof next === 'number' && isAgent(rows[next]); next = entries[++n]) agents.push(rows[next] as ToolRow)
     if (agents.length) n--
-    if (agents.length > 1) items.push({ kind: 'agents', key: `agents:${agents[0]!.key}`, rows: agents, depth: 0 })
-    else line(entry, 0)
+    const row = rows[entry]!
+    if (agents.length > 1) items.push({ kind: 'agents', key: `agents:${agents[0]!.key}`, rows: agents })
+    else if (isStep(row)) items.push(stepsOf([row], opened, entry === now))
+    else items.push({ kind: 'row', key: row.key, row })
   }
   return items
+}
+
+/** A thought that streams is the last step of the card before it, or begins one. */
+export function withThoughts(items: Item[], thoughts: readonly StepRow[], opened: Opened): Item[] {
+  const last = items.at(-1)
+  return last?.kind === 'steps' && last.live ? [...items.slice(0, -1), stepsOf([...last.rows, ...thoughts], opened, true)] : [...items, stepsOf(thoughts, opened, true)]
 }

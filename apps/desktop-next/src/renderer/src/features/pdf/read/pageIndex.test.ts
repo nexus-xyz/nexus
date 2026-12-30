@@ -86,3 +86,9 @@ it('rejects damaged, incomplete and obsolete index bytes', () => {
   expect(indexFromBytes(bytes.with(0, 0))).toBeNull()
   expect(indexFromBytes(bytes.with(13, 255).with(16, 255))).toBeNull()
 })
+
+it('discards a cache that split the sideways word Oak into three letters', () => {
+  const old = Uint8Array.of(80, 68, 73, 88, 1, 0, 0, 0, 1, 0, 0, 0, 1, 5, 0, 0, 0, 79, 32, 97, 32, 107, 5, 0, 0, 0, 111, 32, 97, 32, 107, 3, 0, 0, 0, 0, 2, 2, 0, 2, 2, 1)
+  expect(indexFromBytes(old)).toBeNull()
+  expect(indexFromBytes(old.with(4, 2))).toBeNull()
+})

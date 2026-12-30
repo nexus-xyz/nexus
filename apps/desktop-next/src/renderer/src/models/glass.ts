@@ -1,8 +1,8 @@
 import { platform } from '@/services/platform'
 import { useSettings } from './settings'
 
-// How see-through the window is (Settings, Appearance, Transparency), with the numbers of the GPUI app's frost.rs. The
-// system blurs what is behind the window; the page tints it, and blurs what lies under its own floating things.
+// How see-through the window is (Settings, Appearance, Transparency).
+// The system blurs what is behind the window; the page tints it, and blurs what lies under its own floating things.
 
 /** Both from 0 to 100. Nothing shows through at `seeThrough` 0. `blur` 50 is 16 px. */
 export interface Glass {

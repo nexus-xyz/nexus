@@ -1,5 +1,5 @@
-// Who may do what with a promotion request, and how two versions are compared
-// (crates/nexus-desktop-pages/src/skills_promotions_model.rs). Gateway decides again; this only hides what it refuses.
+// Who may do what with a promotion request, and how two versions are compared.
+// Gateway decides again; this only hides what it refuses.
 
 import type { Decision, Promotion } from '@shared/rest/catalog'
 

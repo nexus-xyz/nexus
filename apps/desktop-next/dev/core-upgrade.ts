@@ -845,10 +845,12 @@ const steps: Record<string, () => Promise<void>> = {
         for (const { event } of await engine.events(session)) if (event.kind === 'turnEnd') turns.delete(event.turnId as string)
         return [...turns.values()]
       }
-      await until('every turn', async () => !(await open()).length).catch(async (error: Error) => {
-        await tell([...turns.values()][0]!)
-        throw new Error(`${error.message} No end of the turn of ${[...turns.values()].join(' ')}`)
-      })
+      // Many turns wait here, one after the other, and a slow computer needs its time for each: the limit is for the next one.
+      for (let left = (await open()).length; left; left = turns.size)
+        await until('the next turn', async () => (await open()).length < left).catch(async (error: Error) => {
+          await tell([...turns.values()][0]!)
+          throw new Error(`${error.message} No end of the turn of ${[...turns.values()].join(' ')}`)
+        })
       // Back to the older one, for the next round.
       await engine.end()
       if (round < 12) engine = await Engine.start(before!)

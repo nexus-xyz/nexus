@@ -358,7 +358,8 @@ pub fn make_private_directory(path: &std::path::Path) -> io::Result<()> {
     use windows_sys::Win32::Security::Authorization::SE_FILE_OBJECT;
 
     let folder = std::fs::OpenOptions::new()
-        .access_mode(0x0004_0000) // WRITE_DAC
+        // WRITE_DAC | READ_CONTROL: SetSecurityInfo reads the folder's rights to work out what its children inherit.
+        .access_mode(0x0004_0000 | 0x0002_0000)
         .custom_flags(0x0220_0000) // BACKUP_SEMANTICS | OPEN_REPARSE_POINT
         .open(path)?;
     set_owner_dacl(

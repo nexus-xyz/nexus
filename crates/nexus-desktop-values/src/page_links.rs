@@ -1,4 +1,4 @@
-//! Which Nexus pages a session published, for a shell that is not a webview (Nexus GPUI). A page comes from the
+//! Which Nexus pages a session published, for a shell that is not a webview. A page comes from the
 //! agent's answer, as the viewer link `nexus pages publish` prints on its `View it:` line (`<Nexus UI's origin>/a/<page-id>`;
 //! older CLIs print `<Nexus UI>/app/<org>/pages/<page-id>`, or `/app?next=/pages/<page-id>` before an
 //! organization is saved), or from a call of the built-in Nexus MCP server's `createPage` or `writePageVersion`,

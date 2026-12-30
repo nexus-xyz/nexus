@@ -114,6 +114,7 @@ fn booted(home: &Path, siblings: Vec<Sibling>) -> (Setup, Vec<String>) {
     };
     let stop = AtomicBool::new(false);
     let steps = Steps {
+        copy: &super::super::tests::no_copy,
         warm: &|_, _, _, _| None,
         fetch: &fetch,
         stop: &stop,

@@ -7,28 +7,27 @@ The review rules in [`.review-bot/rules/`](../../.review-bot/rules/) outside `sh
 ## Where new code goes
 
 - Cloud session code follows a spec that Nexus maintainers keep.
-  It covers `crates/nexus-host`, `crates/nexus-cloud`, `crates/nexus-desktop-sessions/src/cloud/`, `crates/nexus-desktop-sessions/src/machines/` and `crates/nexus-workbench/src/cloud_agent/`.
+  It covers `crates/nexus-host`, `crates/nexus-cloud` and `crates/nexus-workbench/src/cloud_agent/`.
   Open a GitHub issue before you change that code, so a maintainer can match the change to the spec.
 - Keep sorting, grouping, labels, defaults and parsing in plain functions with unit tests.
   Call these functions from the view.
-- Put session logic shared by Desktop and the host or CLI in `nexus-workbench`.
-  See [`nexus_workbench::tool_rows`](../../crates/nexus-workbench/src/tool_rows.rs).
+- Put session logic shared by Desktop, the host or the CLI in `nexus-workbench`.
+  See [`nexus_workbench::tool_rows`](../../crates/nexus-session-types/src/tool_rows.rs).
 - Change the layout of the session store with a numbered step in
   [`store/layout.rs`](../../crates/nexus-workbench/src/store/layout.rs), not in `Store::init`.
-- Give each Desktop feature a module or view that owns its state.
-  Keep feature fields off `Workspace`.
+- Give each Electron feature one folder in `apps/desktop-next/src/renderer/src/features/`.
+  Register it from its `register.ts` or `settingsPages.ts`. Keep its state in a model.
+  Read [apps/desktop-next/docs/CONTRIBUTING.md](../../apps/desktop-next/docs/CONTRIBUTING.md).
 - Split a file when it gains a separate responsibility.
   Move large inline test modules to sibling `*_tests.rs` files.
-- Reuse [`motion`](../../crates/nexus-desktop-ui/src/motion.rs) for animation.
-  Use [`MenuTrigger::menu_trigger`](../../crates/nexus-desktop-ui/src/menu.rs) for menu triggers.
-  Use [`wakeups::pace`](../../crates/nexus-desktop-services/src/wakeups.rs) for polling.
-  Search for existing formatters before adding one.
-- Define each API path once and use typed request bodies where the client provides them.
-  Use the [account context](../../crates/nexus-desktop-gateway/src/account.rs) for signed-in Desktop operations.
-  Let that dependency determine which operations are available.
-  Do not add availability lists.
-
-The desktop app has its own guide: [apps/desktop/docs/code-guide.md](../../apps/desktop/docs/code-guide.md).
+- Use components from `@/ui` and the values in `apps/desktop-next/src/renderer/src/ui/tokens.css` for look and motion.
+  Read "How things look and move" in [apps/desktop-next/docs/CONTRIBUTING.md](../../apps/desktop-next/docs/CONTRIBUTING.md).
+  Search for an existing formatter in `apps/desktop-next/src/renderer/src/lib/format.ts` before adding one.
+- Name each Gateway API path once in `crates/nexus-client`, or once in a REST domain under
+  `apps/desktop-next/src/shared/rest/`. Views call models, and models call `call` or `core` from `services/platform`.
+  Do not call `fetch` or `WebSocket` outside `services/`.
+- The Electron app has its own guides: [CONTRIBUTING.md](../../apps/desktop-next/docs/CONTRIBUTING.md) and
+  [ARCHITECTURE.md](../../apps/desktop-next/docs/ARCHITECTURE.md).
 
 ## Tests
 
@@ -40,7 +39,7 @@ Tests that cannot fail give an illusion of safety, cost build time and make each
   Do not assert that a constant or a default equals its own literal.
   Do not assert that a `match` returns the text it lists, or that a derived serializer round-trips a plain struct.
 - Do not read source files to check what the code says.
-  Use the compiler, a lint or [the architecture check](../../apps/desktop/scripts/architecture_check.py).
+  Use the compiler, a lint or [the architecture check](../../.github/scripts/architecture_check.py).
 - Check a value that mirrors another source against that source, not against a copy of it.
   Example: compare an API path with the OpenAPI contract.
 - Write one test per behavior.
@@ -70,13 +69,12 @@ straight in code.
 
 - Use the `@nexus/brand` design system (`ds_nexus_brand`) for every colour, type size, radius and space.
   Read its tokens and notes first, with `getDesignSystem` or `nexus design-system show`.
-  In the app, use [`palette`](../../crates/nexus-desktop-ui/src/palette.rs) and [`tokens`](../../crates/nexus-desktop-ui/src/tokens.rs).
+  In the Electron app, use the values in `apps/desktop-next/src/renderer/src/ui/tokens.css` and the parts from `@/ui`.
   Do not write a raw value that a token already names.
 - Keep the interface monochrome. A hue carries data or status, never decoration.
   Do not add glows, gradients or shadows on flat surfaces.
-- Animate with the app's motion: the durations and easings in [`motion`](../../crates/nexus-desktop-ui/src/motion.rs).
-  A design names the helper or constant for each movement, such as `motion::reveal` or `COLLAPSE`.
-  Do not invent a timing that `motion` does not have.
+- Animate with the app's motion: the durations and easings in `tokens.css`, and the parts in `@/ui`.
+  A design names the helper or constant for each movement. Do not invent a timing that the tokens do not have.
 - Draw on the real view's chrome from `main`, and honour reduced motion.
 - Link a page with `<meta name="nexus-design-system" content="ds_nexus_brand">`, so it gets the tokens.
   Run `checkPage` on it when the server has a page checker.

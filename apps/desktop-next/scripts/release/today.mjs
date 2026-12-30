@@ -43,8 +43,8 @@ export function writeNext(folder, version, base) {
 
 /**
  * What today's app reads after the switch: all that it reads now, and `next` for `systems` and for no other. Its own
- * version must be one that looks at the system before it takes `next`, which its release says with `readsNext`
- * (apps/desktop/packaging/feed.py). An earlier one never sees `next`: it gets that version first.
+ * version must be one that looks at the system before it takes `next`, which its release says with `readsNext`.
+ * An earlier one never sees `next`: it gets that version first.
  */
 export function offered(next, now, systems) {
   if (now?.readsNext !== true) throw new Error(`Today's app is at ${now?.version ?? 'nothing'}, which does not look at the system first. Release a version of it that does.`)

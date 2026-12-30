@@ -7,9 +7,11 @@ const portrait = fileURLToPath(new URL('../fake/faces/new.jpg', import.meta.url)
 const drawn = (page: Page, within: string) => page.locator(`${within} img[src^="data:image/"]`).first().waitFor()
 
 const choose = async (page: Page) => {
-  await page.getByRole('button', { name: 'Change photo' }).click()
+  await page.getByRole('button', { name: 'Change photo' }).press('Enter')
   const dialog = page.getByRole('dialog', { name: 'Profile photo' })
   await drawn(page, '[role=dialog]')
+  // Enter must open the file picker, not remove the current photo.
+  await dialog.getByRole('button', { name: 'Choose photo' }).and(page.locator(':focus')).waitFor()
   return dialog
 }
 

@@ -1,6 +1,6 @@
 //! A session's agent tree, read from its log: the session's own agent (the lead), its sub-agents (Claude Code's Task /
 //! Agent calls, Codex's sub-agent threads), their sub-agents, and the commands they left running in the background.
-//! The Nexus app folds it in TypeScript; this is the same fold for Nexus GPUI and the browser app, with
+//! The Nexus app folds it in TypeScript; this is the same fold for the desktop app, with
 //! crew.ts's rules and tests (`crew_fold/tests.rs`). The Workbench's Agents tool and the crew map read it.
 //!
 //! The agents' own `task` reports are the truth when there are any; without them a status is read from the log's shape

@@ -1,6 +1,6 @@
 //! The row over the composer when the person's plan stopped a turn at its usage limit (`ThreadSummary::limited`):
 //! when it shows and what it says. The Nexus app's `workbench/limit-stop.ts` and `plan-usage.ts`'s `resetsOn` hold
-//! the same rules; Nexus GPUI reads them here.
+//! the same rules; the desktop app reads them here.
 
 use chrono::{DateTime, TimeZone};
 

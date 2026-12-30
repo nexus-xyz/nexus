@@ -1,5 +1,5 @@
 // What the sidebar's rail shows: the Work list, the sessions that wait on the person, and the letter that stands for a
-// project. A port of crates/nexus-desktop-sidebar/src/rail.rs and of sidebar_rail_work.rs.
+// project.
 import { ATTENTION_LABEL, attentionOf, markOf } from './attention'
 import { arrange, movedAll, projectKey } from './lists'
 import { type Sidebar, type SidebarGroup, type SidebarInput, type SidebarRow, sidebarOf } from './sidebar'

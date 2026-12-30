@@ -29,6 +29,10 @@ describe('gh', () => {
     expect(pull.reviews[0]!.from).toBe('unknown')
   })
 
+  it.each(['MERGED', 'CLOSED'])('offers no fix for a %s pull request', (state) => {
+    expect(toFix(parsePull(JSON.stringify({ ...answer, state })))).toBeUndefined()
+  })
+
   it('puts nothing but a number and a commit into the shell', () => {
     expect(() => viewCommand('1; rm -rf /')).toThrow()
     expect(() => mergeCommand('1', 'squash', '$(x)')).toThrow()

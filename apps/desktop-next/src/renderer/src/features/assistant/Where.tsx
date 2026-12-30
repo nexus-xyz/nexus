@@ -1,4 +1,5 @@
 import { Loaded, Options, Row, Section, useSave } from '@/features/settings'
+import { navigate } from '@/models/navigation'
 import { call } from '@/services/platform'
 import { Select } from '@/ui'
 import { AUTO_JOIN, type Meetings as Set, type Place, PLACES } from '@shared/rest/nexus'
@@ -44,6 +45,7 @@ export function Meetings() {
   const set = (change: Parameters<typeof call<'nexus.setMeetings'>>[1]) => void save.save(() => call('nexus.setMeetings', change))
   return (
     <Section title="Meetings" anchor="meetings" action={save.status}>
+      <Row label="Calendar and notes" open={() => navigate('meetings')} />
       <Row label="Join my meetings" hint="Nexus joins your Google Meet calls without a click.">
         <Select label="Join my meetings" value={now.autoJoin} disabled={save.busy} options={AUTO_JOIN.map((value) => ({ value, label: JOIN[value] }))} onValueChange={(autoJoin) => set({ autoJoin: autoJoin as Set['autoJoin'] })} />
       </Row>

@@ -1,6 +1,6 @@
-//! The person's decisions on waiting writes in the thread (brand v5 A9), without GPUI: which card is being
-//! approved or declined, how each ended, and "Always allow this kind". The card is `nexus-desktop-assistant`'s `thread_cards.rs`; the words and
-//! the strict reads are `crate::agent_cards`'s, as the kit's `agent-writes.ts`.
+//! The person's decisions on waiting writes in the thread (brand v5 A9), without the desktop UI: which card is being
+//! approved or declined, how each ended, and "Always allow this kind". The words and the strict reads are
+//! `crate::agent_cards`'s, as the kit's `agent-writes.ts`.
 
 use std::collections::{HashMap, HashSet};
 

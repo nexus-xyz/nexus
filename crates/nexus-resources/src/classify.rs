@@ -74,7 +74,7 @@ const BUILD_TOOLS: &[&str] = &[
     "wasm-ld",
 ];
 
-/// Whether this is the Nexus Desktop binary (`nexus-desktop-gpui`, its dev and channel builds).
+/// Whether this is the Nexus Desktop binary (its dev and channel builds).
 fn is_nexus_binary(facts: &Facts) -> bool {
     facts.program.starts_with("nexus-desktop") || facts.comm.starts_with("nexus-desktop")
 }

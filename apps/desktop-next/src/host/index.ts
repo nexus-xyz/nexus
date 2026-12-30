@@ -1,3 +1,4 @@
+import { join } from 'node:path'
 import type { MessagePortMain } from 'electron'
 import type { HostEventName, HostEvents, HostMethod } from '@shared/contract'
 import type { CoreServerName } from '@shared/core'
@@ -7,15 +8,17 @@ import { refusalOf } from '@shared/ipc'
 import { startClock } from '@shared/stoodStill'
 import { restHandlers } from '@shared/rest'
 import { servedTransport } from '@shared/served'
+import { filmPlace } from './code/filmPlace'
 import { Auth } from './auth'
 import { Carry } from './carry'
 import { ownFolders } from './carry/own'
-import { bringConnectors, bringSettings, endOlder, oldSecret, oldSignedInAt, oldSignIn, stoppedByUpdate, working } from './carry/takeOver'
+import { bringConnectors, bringSettings, endOlder, oldSecret, oldSignIn, stoppedByUpdate, working } from './carry/takeOver'
 import { oldKeyStore, Remote } from './remote'
 import { Cloud } from './cloud'
 import { codeOf } from './rpc/code'
 import type { HostContext } from './context'
 import { bridge, cutsWindows, TOKEN_EXPIRED } from './core'
+import { installedLatex } from './latex/installed'
 import { LocalService, wsTransport } from './local'
 import { log, toMain } from './log'
 import { NexusAgent, serveHere } from './nexus'
@@ -83,7 +86,7 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
   const local = new LocalService(auth, hostBinary, { version: appVersion, packaged, allowed })
   let restoring = true
   let markRestored!: () => void
-  // The agent API of GPUI's settings file, for `privateAsk` (src/shared/agentApi.ts).
+  // The agent API from the settings file, for `privateAsk` (src/shared/agentApi.ts).
   const agents = readSettings().agentsApiUrl
   if (typeof agents === 'string') process.env.NEXUS_AGENTS_API_SETTING = agents
   const restored = new Promise<void>((resolve) => (markRestored = resolve))
@@ -94,13 +97,29 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
     auth,
     local,
     place ? (gateway) => askOldSecret(`${gateway}#e2e-device`) : undefined,
-    place ? (gateway) => oldSignedInAt(gateway) : undefined,
     place ? () => oldKeyStore(installedDataDir()) : undefined,
   )
   local.signedIn = remote.signedIn
   auth.beforeSignOut = remote.beforeSignOut
   remote.watchOn((on) => toMain({ kind: 'remote-on', on }))
-  const context: HostContext = { auth, local, plans, remote, code: codeOf(local, broadcast), cloudOff: () => cloud.off, cloudLooked: (looks) => cloud.looked(looks), sessionOpened: (session) => carry.opened(session), authState: () => (restoring ? { status: 'checking' } : auth.state()) }
+  const code = codeOf(local, broadcast)
+  const root = join(dataDir(), 'latex')
+  const latex = installedLatex(root, async shipped => {
+    const { LatexService } = await import('./latex/service')
+    const compiler = new LatexService({
+      engine: code.engine,
+      root,
+      shipped,
+      push: (state) => broadcast('latex.state', state),
+    })
+    process.once('SIGTERM', () => {
+      compiler.stopNow()
+      process.exit(0)
+    })
+    process.once('exit', () => compiler.stopNow())
+    return compiler
+  })
+  const context: HostContext = { auth, local, plans, remote, code, latex, cloudOff: () => cloud.off, cloudLooked: (looks) => cloud.looked(looks), sessionOpened: (session) => carry.opened(session), authState: () => (restoring ? { status: 'checking' } : auth.state()) }
 
   /** Ends the windows' core connections, by server. */
   const open: Record<CoreServerName, Set<(code: number | null) => void>> = { local: new Set(), cloud: new Set(), nexus: new Set() }
@@ -271,6 +290,11 @@ process.parentPort.on('message', ({ data, ports: [port] }) => {
       return void ready.then(({ news }) => news.atWork()).catch(() => null).then((count) => toMain({ kind: 'at-work', count }))
     case 'stop-agents':
       return void ready.then(({ news }) => news.stopAgents()).finally(() => toMain({ kind: 'agents-stopped' }))
+    case 'film-place':
+      return void ready
+        .then(({ context }) => filmPlace(context.code.engine, message.session))
+        .catch(() => null)
+        .then((place) => toMain({ kind: 'film-place', id: message.id, place }))
     case 'tool-answer':
       return void ready.then(({ news }) => news.answer(message.id, message.answer))
     case 'allow':

@@ -67,14 +67,21 @@ fn assert_made_from(s: &Setup, child: &ThreadSummary, repo: &str) {
 async fn a_named_repository_is_the_setup_scripts_root() {
     let s = multi("multi-named", &["api", "web"]);
     s.workbench
-        .set_project_setup(&s.project, Some("printf %s \"$NEXUS_PROJECT_ROOT\" > root-marker"))
+        .set_project_setup(
+            &s.project,
+            Some(script(
+                "printf %s \"$NEXUS_PROJECT_ROOT\" > root-marker",
+                "echo %NEXUS_PROJECT_ROOT%> root-marker",
+            )),
+        )
         .unwrap_or_else(|e| panic!("{e}"));
     let lead = root(&s, new_root(&s.project, "Plan the release")).await;
     let done = finished_child(&s, &lead.id, in_repo("Fix the page", "web")).await;
     assert_made_from(&s, &done, "web");
     let path = PathBuf::from(&done.worktree.clone().unwrap_or_else(|| panic!("worktree")).path);
     let root_seen = std::fs::read_to_string(path.join("root-marker")).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(PathBuf::from(root_seen), project_folder(&s).join("web"));
+    // cmd's `echo` ends the line.
+    assert_eq!(PathBuf::from(root_seen.trim_end()), project_folder(&s).join("web"));
     support::cross::done(s).await;
 }
 

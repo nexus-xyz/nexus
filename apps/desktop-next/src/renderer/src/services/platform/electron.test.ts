@@ -36,3 +36,10 @@ test('a connection the page closes, or the other end closes, is not held', async
   expect(openEnds()).toBe(before)
   expect(ends).toHaveLength(5)
 })
+
+test('the desktop reports film playback and its clock port as unavailable', async () => {
+  const { platform } = page()
+
+  expect(platform.has.film).toBe(false)
+  await expect(platform.film('s')).resolves.toBeNull()
+})

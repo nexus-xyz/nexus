@@ -7,7 +7,7 @@ export function CommentsButton({ threads, open, onOpen }: { threads: readonly Th
   const waiting = openOnes(threads).length
   const says = waiting === 0 ? 'Comments' : waiting === 1 ? '1 open comment' : `${waiting} open comments`
   return (
-    <Button size="sm" variant="ghost" icon={MessageSquare} aria-label={says} title={says} aria-pressed={open} className={open ? 'bg-selected' : undefined} onClick={() => onOpen(!open)}>
+    <Button size="sm" variant="ghost" icon={MessageSquare} aria-label={says} title={says} aria-pressed={open} className="aria-pressed:bg-selected" onClick={() => onOpen(!open)}>
       {waiting > 0 && <span className="tabular-nums">{waiting}</span>}
     </Button>
   )

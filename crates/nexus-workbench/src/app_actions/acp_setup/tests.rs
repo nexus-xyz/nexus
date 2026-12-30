@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use futures::future::BoxFuture;
 
 use super::*;
-use crate::acp_profile::{LocalProfile, Profile, ProfileId, Profiles};
+#[cfg(not(windows))]
+use crate::acp_profile::LocalProfile;
+use crate::acp_profile::{Profile, ProfileId, Profiles};
 use crate::driver::{Out, Protocol, Say};
 use crate::event::{ThreadSummary, Usage, WbEvent};
 use crate::mcp_servers::SessionMcp;
@@ -290,6 +292,8 @@ impl Fixture {
         .expect("composer turn reached the peer");
     }
 
+    /// Windows refuses to review a local ACP command (`acp_profile::policy::resolve`), so no profile is approved there.
+    #[cfg(not(windows))]
     fn approved_profile(&self, scope: &str) -> (ProfileId, Profile) {
         let authority = self.host.queue.authority().expect("authority");
         let owner = authority.local_scope;
@@ -315,6 +319,8 @@ impl Fixture {
         (id, profile)
     }
 
+    // Only the revocation tests answer a card; they need an approved profile (see `approved_profile`).
+    #[cfg(not(windows))]
     async fn answer(&self, pending: Value, approve: bool) -> Result<Value> {
         let request = pending["request"].as_str().expect("confirmation request").to_owned();
         let wb = self.wb.clone();
@@ -655,6 +661,8 @@ async fn acp_setup_profile_discovery_and_execution_use_the_same_gate() {
     }
 }
 
+// Revocation needs an approved profile, which Windows never has (see `approved_profile`).
+#[cfg(not(windows))]
 #[tokio::test]
 async fn revocation_waits_for_confirmation_and_keeps_the_saved_profile() {
     let fixture = Fixture::new();
@@ -689,6 +697,7 @@ async fn revocation_waits_for_confirmation_and_keeps_the_saved_profile() {
     assert!(fixture.wb.app_action_requests(CALLER).is_empty());
 }
 
+#[cfg(not(windows))]
 #[tokio::test]
 async fn revocation_refuses_unknown_and_other_scope_profiles() {
     let fixture = Fixture::new();

@@ -270,6 +270,10 @@ impl Harness for Codex {
         true
     }
 
+    fn passes_only_named_env(&self) -> bool {
+        true
+    }
+
     fn mcp_servers(&self, servers: &[McpServer], values: &Values) -> McpDelivery {
         let configs = mcp_servers::enabled(servers).filter_map(|(i, server)| {
             let name = &server.name;

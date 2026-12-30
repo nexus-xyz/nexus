@@ -26,10 +26,8 @@ pub(super) fn folder_dacl(dir: &Path, icacls: &Path) -> io::Result<String> {
             "Windows returned an invalid permissions listing",
         ));
     }
-    let units: Vec<_> = bytes
-        .chunks_exact(2)
-        .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
-        .collect();
+    let (pairs, _) = bytes.as_chunks::<2>();
+    let units: Vec<_> = pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
     let listing = String::from_utf16_lossy(&units);
     listing
         .lines()

@@ -6,6 +6,7 @@ import { lookAtPlans } from '@/models/cloudPlans'
 import { markStopped } from '@/models/sessions'
 import type { OverlayProps } from '@/models/registry'
 import { call } from '@/services/platform'
+import { site } from '@/services/site'
 import { Button, Dialog } from '@/ui'
 
 /** Asks before a sign-out, and offers to stop the cloud sessions on a plan: once signed out the app cannot. */
@@ -24,7 +25,8 @@ export function SignOut({ sessions: open, works, close }: OverlayProps<'sign-out
         if (failed.length) {
           setSessions(failed.map((id) => sessions.find((one) => one.id === id) ?? { id }))
           setStops(false)
-          setWhy({ words: `Couldn't stop ${sessionsCount(failed.length)}. Try again, or sign out and leave ${failed.length === 1 ? 'it' : 'them'} running.` })
+          const one = failed.length === 1
+          setWhy({ words: `Couldn't stop ${sessionsCount(failed.length)}. To try again, select “${one ? 'Stop this session too' : 'Stop these sessions too'}”. Otherwise, ${one ? 'it keeps' : 'they keep'} running after you sign out.` })
           return
         }
       }
@@ -44,7 +46,11 @@ export function SignOut({ sessions: open, works, close }: OverlayProps<'sign-out
       open
       onOpenChange={(open) => !open && !busy && close()}
       title="Sign out?"
-      description={`Any other Nexus app on this computer signs out too.${works ? ' Agents that work on this computer for this account stop.' : ''}${sessions.length ? ` Your cloud ${one ? 'session' : 'sessions'} on your Claude or ChatGPT plan can keep running after that.` : ''}`}
+      description={[
+        !site && 'Any other Nexus app on this computer signs out too.',
+        works && 'Agents that work on this computer for this account stop.',
+        sessions.length > 0 && `Your cloud ${one ? 'session' : 'sessions'} on your Claude or ChatGPT plan can keep running after you sign out.`,
+      ].filter(Boolean).join(' ') || undefined}
       footer={
         <>
           <Button disabled={busy} onClick={close}>

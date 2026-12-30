@@ -86,3 +86,17 @@ test('each session keeps its own artifact, and showing one opens no pane', () =>
   expect(artifactOf('two')).toMatchObject({ open: undefined, last: pageKey('pag_2') })
   expect(usePane.getState().open.one).toBeUndefined()
 })
+
+test('a video request marks a closed pane and follows the latest request when the person resumes', () => {
+  touched('s', { tool: 'video' })
+  expect(open()).toBeUndefined()
+  expect(useFollow.getState().dots.s?.video).toBe(true)
+  openTool('s', 'files')
+  pauseFollowing('s')
+  touched('s', { tool: 'video' })
+  expect(open()).toBe('files')
+  expect(useFollow.getState().missed.s).toBe(1)
+  resumeFollowing('s')
+  expect(open()).toBe('video')
+  expect(useFollow.getState().dots.s?.video).toBeUndefined()
+})

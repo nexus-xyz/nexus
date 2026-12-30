@@ -47,7 +47,7 @@ The desktop app is built with Electron. Its sessions run in a separate Rust serv
 
 ## Install
 
-You need a Nexus account to use the app. If you have none, the first sign-in in your browser creates it.
+Sign in to use Nexus online. To run local agents without an account, choose **Continue without an account**.
 
 **Desktop app.** Download a package for your platform from the [download page](https://nexus.inc/download),
 or install it with one command.
@@ -80,8 +80,9 @@ irm https://api.nexus.inc/install.ps1 | iex
 
 **Phone.** [The mobile app](#the-mobile-app) is in `apps/mobile`, and you can build it from this repository.
 
-The app talks to the Nexus Gateway through the `nexus-client` crate.
-Point it at another Gateway with the `NEXUS_URL` environment variable.
+The desktop app’s host process connects to Nexus Gateway and to the local `nexus-host` engine.
+The `nexus` CLI talks to it through the `nexus-client` crate.
+Point either at another Gateway with the `NEXUS_URL` environment variable.
 
 ## Features
 
@@ -144,70 +145,25 @@ The app's own [guide](apps/desktop-next/docs/ARCHITECTURE.md) says how it is bui
 
 | Path | What it is |
 | --- | --- |
-| `apps/desktop-next` | Nexus Desktop, on Electron. Its [README](apps/desktop-next/README.md) says how to run it. |
-| `apps/desktop` | The desktop app before it, on GPUI. It updates to the Electron app. |
+| `apps/desktop-next` | Nexus Desktop, on Electron, and its page in a browser. Its [README](apps/desktop-next/README.md) says how to run it. |
 | `apps/cli` | The `nexus` CLI. See [The `nexus` CLI](#the-nexus-cli). |
 | `apps/mobile` | The phone app. See [The mobile app](#the-mobile-app). |
-| `packages/kit` | `@nexus/kit`, the TypeScript kit the phone app uses. |
+| `packages/kit` | `@nexus/kit`, the TypeScript kit the phone app and the desktop page use. |
 | `crates/` | The shared Rust crates. See [Crates](#crates). |
-| `vendor/` | Patched copies of GPUI's crates, `global-hotkey` and `alacritty_terminal`. See [vendor/README.md](vendor/README.md). |
 
 ## Build from source
 
-To run the desktop app, follow [its start guide](apps/desktop-next/docs/START.md). It needs Node, and no Rust.
-The rest of this section builds the GPUI app that came before it.
+To run the desktop app, follow [its start guide](apps/desktop-next/docs/START.md). It needs Node 22.12 or newer, and no Rust.
+To install a release, see [apps/desktop-next/docs/INSTALL.md](apps/desktop-next/docs/INSTALL.md).
 
-You need Rust 1.100, installed with [rustup](https://rustup.rs). `rust-toolchain.toml` pins it, so rustup installs it
-the first time you run `cargo` in the repository.
-
-Then install the system packages for your platform.
-
-| Platform | What to install |
-| --- | --- |
-| macOS | Xcode command line tools (`xcode-select --install`), then `brew install cmake ninja` |
-| Linux (Debian, Ubuntu) | `sudo apt install build-essential clang cmake libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libvulkan1 ninja-build libasound2-dev libgtk-3-dev libayatana-appindicator3-dev` |
-| Linux (Arch) | `sudo pacman -S base-devel clang cmake fontconfig freetype2 wayland libxkbcommon libxkbcommon-x11 libxcb vulkan-icd-loader ninja alsa-lib gtk3 libayatana-appindicator`, plus your GPU's Vulkan driver |
-| Windows | Microsoft C++ Build Tools ("Desktop development with C++") and Ninja |
-
-Build and run from the repository root:
-
-```sh
-cargo run -p nexus-desktop-gpui --locked --release
-```
-
-The first build takes several minutes. Use the committed `Cargo.lock`.
-A debug build of GPUI is much slower, so use `--release` to judge how the app feels.
-
-For a faster edit loop, use the `fast` profile:
-
-```sh
-cargo run -p nexus-desktop-gpui --locked --profile fast
-```
-
-Two optional settings save time when you build more than once:
-
-- `CEF_PATH=$HOME/.cache/nexus-cef` shares one download of the embedded browser (CEF) between checkouts.
-- `NEXUS_BUILD_SHA=local` stops each commit from rebuilding the app for its version string.
-
-### Stand-in logos
-
-Some logos are not in this repository, because they are not cleared for open-source use.
-The repository's `.cargo/config.toml` sets `NEXUS_HELD_STAND_INS=1`, so `build.rs` draws a plain stand-in for each
-missing logo. A build from source therefore shows stand-ins where an official package shows those logos.
-The tests that check a real logo's drawing skip in such a build.
-
-### Prebuilt rich-text renderer
-
-`apps/desktop/rich-text/assets/renderer.js` and `renderer.css` are prebuilt files. The app loads them in its
-embedded browser to draw rich Markdown, with math and diagrams. Their source is not published yet. We plan to
-publish it later.
-The third-party packages in the bundle, and their licenses, are listed in `renderer.js.packages.json` beside them.
+The Rust crates and the CLI use Rust 1.100, installed with [rustup](https://rustup.rs). `rust-toolchain.toml` pins it,
+so rustup installs it the first time you run `cargo` in the repository.
 
 ## The `nexus` CLI
 
 `apps/cli` is the `nexus` command-line tool. It signs in to Nexus, asks models questions, starts coding agents
 (`nexus claude`, `nexus codex`), manages a team's settings, and runs the Nexus MCP server (`nexus mcp`).
-It needs the same Rust toolchain as the app, but not the app's system packages.
+It uses the Rust toolchain above. It needs no desktop UI packages.
 
 Build and run it from the repository root:
 
@@ -215,24 +171,26 @@ Build and run it from the repository root:
 cargo run -p nexus-cli --locked -- help
 ```
 
-Build it on its own, with `-p nexus-cli`, not with `--workspace`. The desktop app turns on features of shared crates
+Build it on its own, with `-p nexus-cli`, not with `--workspace`. The desktop engine turns on features of shared crates
 that the CLI leaves off, so a workspace build gives a different CLI.
 
 ## Crates
 
-The crates in `crates/` are shared by the app and the CLI. Five are meant for crates.io (`publish = ["crates-io"]`).
-None is published there yet.
+The crates in `crates/` are shared by the desktop engine, the CLI and the other Nexus apps.
+Seven are meant for crates.io (`publish = ["crates-io"]`). None is published there yet.
 
 | Crate | What it is |
 | --- | --- |
 | [`nexus-client`](crates/nexus-client) | The client core for the Nexus API: HTTP, sign-in, config, streaming. |
+| [`nexus-client-core`](crates/nexus-client-core) | The portable Gateway client core: paths, answer types, errors and the chat stream. |
 | [`nexus-agents`](crates/nexus-agents) | The coding agents Nexus launches, and the facts about each one. |
 | [`nexus-providers`](crates/nexus-providers) | How a coding agent's session is reached and paid. Plain values, no I/O. |
 | [`nexus-local-agents`](crates/nexus-local-agents) | What this machine has of each coding agent: binary, version, sign-in. |
 | [`nexus-agent-memory`](crates/nexus-agent-memory) | Local memory notes that coding agents share. |
+| [`nexus-credentials`](crates/nexus-credentials) | Credential names and delivery rules for Nexus cloud machines and Desktop. |
 
-The other crates (`nexus-workbench`, `nexus-host`, `nexus-remote` and the `nexus-desktop-*` crates, among others) are
-internal to this repository and are not published. Each of the five has a README with a short example.
+The other crates (`nexus-workbench`, `nexus-host`, `nexus-remote`, `nexus-protocol` and the other `nexus-desktop-*` and helper crates) are
+internal to this repository and are not published. Each of the seven has a README.
 
 ## The mobile app
 
@@ -283,7 +241,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 All participants follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 For help, see [SUPPORT.md](SUPPORT.md). To find release notes, see [CHANGELOG.md](CHANGELOG.md). [RELEASING.md](RELEASING.md) says how each artifact is released.
 To report a security problem, follow [SECURITY.md](SECURITY.md).
-What the app sends over the network, and how to turn usage data off, is in [PRIVACY.md](PRIVACY.md).
+What the app sends over the network, and how to turn error reports off, is in [PRIVACY.md](PRIVACY.md).
 Project decisions are described in [GOVERNANCE.md](GOVERNANCE.md).
 
 ## License

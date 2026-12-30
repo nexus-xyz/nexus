@@ -1,6 +1,6 @@
 //! What the Changes view shows: the whole session or one turn, from its checkpoints
 //! ([`session_diff`], [`changed_turns`]), or the branch, one commit, or what is not committed yet
-//! ([`crate::diff_source`]). The picker's rules are [`ChangesSource`]. The reads take a folder, not a store, so Nexus GPUI reads them
+//! ([`crate::diff_source`]). The picker's rules are [`ChangesSource`]. The reads take a folder, not a store, so the desktop app reads them
 //! from git while the Nexus app runs the session too.
 
 use std::collections::HashMap;

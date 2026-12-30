@@ -157,6 +157,9 @@ export async function closeTerminal(session: string, terminal: string) {
 
 export async function changeTerminal(session: string, terminal: string, change: TerminalChange) {
   const answer = await inSession(session, 'changeTerminal', { terminal, change })
+  // Finish a request in both views before the buttons become available again.
+  if (change.kind === 'run' || change.kind === 'decline')
+    queryClient.setQueryData<Terminal[]>(key(session), (all) => all?.map((one) => (one.id === terminal && one.state === 'awaitingUser' ? answer.terminal : one)))
   void readTerminals(session)
   return answer.terminal
 }

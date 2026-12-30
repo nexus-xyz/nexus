@@ -18,5 +18,8 @@ export const planOf = (prompt: Prompt): string => String(prompt.ask?.input.plan 
 /** A request to do something waits. Escape beside it is not a "no", and must not end the turn either. */
 export const asksToAct = (prompts: readonly Prompt[]): boolean => prompts.some((one) => forPerson(one) && !isQuestion(one) && !isPlan(one) && !isSecret(one))
 
+/** The row of its call can ask it. The others have a card of their own over the composer. */
+export const inRow = (prompt: Prompt): boolean => !!prompt.ask && prompt.kind !== 'ui' && forPerson(prompt) && !featureOf(prompt) && !isQuestion(prompt) && !isPlan(prompt) && !isSecret(prompt)
+
 /** The write that a prompt asks about. Undefined: it asks something else, or its event is not here. */
 export const writeIn = (prompt: Prompt): Write | undefined => (prompt.feature === WRITE_FEATURE && prompt.ask?.input.card === prompt.requestId ? (prompt.ask.input as unknown as Write) : undefined)

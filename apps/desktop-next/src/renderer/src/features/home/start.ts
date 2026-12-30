@@ -4,13 +4,38 @@ import type { CoreServerName } from '@/services/core'
 import { pickRepository } from '@/models/repositories'
 import { kept } from '@/models/kept'
 import { scopedStore, useScopeEpoch } from '@/models/scope'
+import { scopeKey } from '@/models/account'
 import type { Saved, SavedRow, StartArgs } from '@/models/sessions'
+import { forget, readJson, writeJson } from '@/services/persist'
+import { site } from '@/services/site'
 
 /** What the next New session begins with: the project of the last one. */
 const useBegins = kept<string>('new-session', { was: { project: 'home.project' } })
 /** Stands for the project when the person picked "No project". */
 export const NONE = 'none'
-export const lastProject = () => useBegins.getState().project ?? ''
+export const lastProject = () => useBegins.getState().project ?? shownBefore()?.id ?? ''
+
+type Shown = Saved['projects'][number]
+/** The website's document says whose page it is, long before the server does. So the project that New session showed them
+ *  last can stand there from the first frame. A sign-out forgets it (services/forgetPerson.ts). */
+const SHOWN = 'shown-project'
+const whose = site && JSON.stringify([site.person, site.org])
+const shownBefore = () => {
+  if (!whose || scopeKey() !== undefined) return undefined
+  const kept = readJson<{ whose: string; project: Shown } | null>(SHOWN, null)
+  return kept?.whose === whose ? kept.project : undefined
+}
+/** Undefined: it shows none. */
+export function keepShown(project: Shown | undefined) {
+  if (!whose || scopeKey() === undefined) return
+  if (project) writeJson(SHOWN, { whose, project: { id: project.id, name: project.name, server: project.server } })
+  else forget(SHOWN)
+}
+/** The lists of the last run. Until the server says who it is, only the project that was shown. */
+export function savedNow(saved: Saved): Saved {
+  const shown = shownBefore()
+  return shown ? { sessions: [], projects: [shown] } : saved
+}
 /** As it was when the page opened: another window's session does not move this page. It is read again once the app knows who it is. */
 export function useLastProject(): [string, (project: string) => void] {
   const epoch = useScopeEpoch()
@@ -43,12 +68,45 @@ export function savedProject({ sessions, projects }: Saved, asked: string | unde
   return named(last) ?? named(recent?.project)
 }
 
-/** The project that New session opens with. One in `skipped` cannot start, so only the person picks it. `comes`: the one to wait for is not in the list yet. */
-export function opensWith<P extends { id: string }>(projects: P[], { asked, last, before, recent, comes }: { asked?: string; last: string; before?: string; recent?: string; comes?: boolean }): P | undefined {
+/** What New session knows of the lists. They come one after the other, in any order, and one can be late. */
+export interface Lists<P extends { id: string } = { id: string }> {
+  projects: P[]
+  /** Of the address. */
+  asked?: string
+  /** Picked last on this device: a project, NONE, or nothing. */
+  last: string
+  /** The project of `savedProject`, while the lists still load. */
+  before?: string
+  /** Where they worked last, by the lists as they were when all of them were in, or given up. */
+  recent?: string
+  loading: boolean
+  /** None was given up. */
+  whole: boolean
+}
+
+/** The project that New session opens with. `comes`: it is still to come, so no other stands in its place meanwhile. That
+ *  holds with none picked before too: the first list's project is not yet the one they worked in last.
+ *  `unsure`: a send now could start elsewhere than when the lists are in. */
+export function opensWith<P extends { id: string }>({ projects, asked, last, before, recent, loading }: Omit<Lists<P>, 'whole'>): { project?: P; comes: boolean; unsure: boolean } {
   const named = (id: string | undefined) => projects.find((one) => one.id === id)
-  if (asked && named(asked)) return named(asked)
-  if (last === NONE) return undefined
-  return named(asked ?? before ?? last) ?? (comes ? undefined : (named(last) ?? named(recent) ?? projects[0]))
+  const comes = loading && (!!asked || (last === '' ? recent === undefined : last !== NONE))
+  const none = !asked && last === NONE
+  const project = none ? undefined : named(asked ?? before ?? last) ?? (comes ? undefined : (named(last) ?? named(recent) ?? projects[0]))
+  return { project, comes, unsure: loading && !none && (last === '' && !asked ? !project : project?.id !== (asked ?? last)) }
+}
+
+/** What becomes of a message that was sent before the lists were in, and `now`, the project that would take it. It goes
+ *  where they saw it go. When New session showed none yet, it goes to the one they mean without saying it: that of the
+ *  address, the last one (or "No project"), the one they worked in last, or the only one. `asks`: they press Send again. */
+export function waiting(shown: string | undefined, now: string | undefined, { projects, asked, last, recent, loading, whole }: Lists): 'waits' | 'goes' | 'asks' {
+  const all = whole && !loading
+  if (shown !== undefined) return shown === now ? 'goes' : all ? 'asks' : 'waits'
+  if (!asked && last === NONE) return now === undefined ? 'goes' : 'asks'
+  if (asked || last) return now === (asked ?? last) ? 'goes' : all ? 'asks' : 'waits'
+  // Where they worked last is a guess until all lists are in.
+  if (!all) return 'waits'
+  const there = projects.find(({ id }) => id === recent)?.id
+  return now === (there ?? (projects.length === 1 ? projects[0]!.id : undefined)) ? 'goes' : 'asks'
 }
 
 /** What the person chose for the next session. The server fills in the rest: their habits, the project's, the rules. */

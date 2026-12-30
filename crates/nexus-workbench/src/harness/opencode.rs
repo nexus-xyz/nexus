@@ -440,6 +440,10 @@ impl Harness for Opencode {
         false
     }
 
+    fn passes_only_named_env(&self) -> bool {
+        false
+    }
+
     fn mcp_servers(&self, servers: &[McpServer], values: &Values) -> McpDelivery {
         let mut session = session_servers(servers, values);
         session.strip_inherited_fence = true;

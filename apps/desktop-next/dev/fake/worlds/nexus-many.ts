@@ -42,6 +42,7 @@ const many = {
       { at: ago(60 * 24 * 4), what: 'Pay City Cabs $18.20', with: 'Nexus card', approved: null, result: 'Refused by your limit', outcome: 'refused' },
     ],
   },
+  routines: [],
   watches: [
     { id: 'w1', target: { kind: 'pull', repo: 'acme/docs', number: 482 }, title: 'Move the guides to one page', every: false, cadence: 'often', until: ago(-60 * 24 * 12), tells: ['push'], paused: false, since: ago(600), said: 'Tell me when #482 merges', link: 'https://github.com/acme/docs/pull/482', lastFired: null },
     { id: 'w2', target: { kind: 'spend', over: '50' }, every: true, cadence: 'daily', until: ago(-60 * 24 * 20), tells: ['push', 'thread'], paused: false, since: ago(9000), said: 'Tell me when I spend more than $50 a day', link: 'https://nexus.inc/app/acme/usage', lastFired: { at: ago(1500), from: null, to: '52.10', told: ['push'] } },

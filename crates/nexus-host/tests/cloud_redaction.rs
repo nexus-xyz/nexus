@@ -264,3 +264,33 @@ async fn page_flow() {
         .collect();
     assert_eq!(String::from_utf8(output.stderr).expect("stderr"), expected);
 }
+
+/// Gateway takes a page of up to 16 MiB. In JSON its new lines take twice that, and the host still answers.
+#[tokio::test]
+async fn a_page_near_the_limit_comes_back() {
+    let home = tempfile::tempdir().expect("home");
+    let paths = Paths::at(home.path().join("host"));
+    let (stop, done) = tokio::sync::watch::channel(false);
+    let (ready, listening) = tokio::sync::oneshot::channel();
+    let host = nexus_task::spawn(nexus_host::serve(
+        paths.clone(),
+        home.path().to_owned(),
+        nexus_host::Listen::Port(0),
+        done,
+        nexus_workbench::process::Shell::sh(),
+        move |_| ready.send(()).expect("listening"),
+    ));
+    listening.await.expect("host ready");
+    let port = std::fs::read_to_string(paths.port()).expect("port");
+    let token = std::fs::read_to_string(paths.token()).expect("token");
+    let address = format!("127.0.0.1:{}", port.trim());
+    let stream = tokio::net::TcpStream::connect(address).await.expect("stream");
+    let mut client = nexus_host::client::connect(stream, token.trim())
+        .await
+        .expect("connected");
+    let page = json!({ "content": "\n".repeat((16 << 20) - 1) });
+    let (answer, _) = client.call("host_redact_mcp_body", page.clone()).await;
+    assert!(answer.is_ok_and(|answer| answer == page), "the page did not come back");
+    stop.send(true).expect("stop");
+    host.await.expect("host task").expect("host stopped");
+}

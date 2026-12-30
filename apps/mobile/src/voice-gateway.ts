@@ -12,7 +12,8 @@ import type { Speech, SpeechAsk } from "@/voice-speech";
  * timings, or else spread over the audio's real duration by characters.
  *
  * When the Gateway refuses a sentence, the phone's own voice says the rest of the answer. A 503 (no voice key) or a
- * 402 (the voice minutes are used up) keeps the phone's voice for every later answer too.
+ * 402 (the voice minutes are used up) keeps the phone's voice for every later answer too. A 402 also calls `usedUp`, so
+ * the call can say why the voice changed.
  */
 
 /** The longest sentence the Gateway says at once; a longer one is cut. */
@@ -46,6 +47,8 @@ export interface GatewayVoiceOptions {
   session?: () => Promise<unknown>;
   /** Runs `run` every `ms` until the result is called. */
   every?: (ms: number, run: () => void) => () => void;
+  /** The Gateway refused with 402: the voice minutes are used up. Called once. */
+  usedUp?: () => void;
 }
 
 /** A failure's HTTP status, from a `CoreError` or anything shaped like one. */
@@ -135,6 +138,7 @@ export function gatewaySpeaker(options: GatewayVoiceOptions): Speaker {
 
     const fallBack = (texts: string[], error: unknown) => {
       const status = statusOf(error);
+      if (status === 402 && !phoneOnly) options.usedUp?.();
       if (status === 503 || status === 402) phoneOnly = true;
       fallen = true;
       controller.abort();

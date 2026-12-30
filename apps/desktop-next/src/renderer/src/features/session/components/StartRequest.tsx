@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Suspense, useState } from 'react'
 import { part } from '@/models/registry'
 import { useLive, useSessionRow } from '@/models/sessions'
+import { useUnsaid } from './useUnsaid'
 import { offers } from '@/models/workbench/server'
 import { call, platform } from '@/services/platform'
 
@@ -38,7 +39,9 @@ function Counted({ session }: { session: string }) {
   })
   /** Answered here: the row may still count it for a moment. */
   const [answered, setAnswered] = useState<string[]>([])
+  const unsaid = useUnsaid(session, found.data?.length === 0)
   if (!count) return null
+  if (readable && found.isError) return <Unlisted session={session} count={count} retry={() => void found.refetch()} />
   const request = found.data?.find(({ id }) => !answered.includes(id))
   if (request)
     return (
@@ -53,5 +56,6 @@ function Counted({ session }: { session: string }) {
       />
     )
   if (found.data?.length || (readable && found.isPending)) return null
-  return <Unlisted session={session} count={count} />
+  const left = found.data ? unsaid : count
+  return left ? <Unlisted session={session} count={left} /> : null
 }

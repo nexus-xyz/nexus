@@ -110,6 +110,7 @@ if [ "$(loginctl show-user "$me" --property=Linger --value 2>/dev/null || true)"
 fi
 log "systemd user unit enabled, linger on"
 host_run
+agent_read
 }
 
 # 2b. The host's sockets and locks (its `run` folder) are outside the home folder. Some time after a start boat changes
@@ -165,6 +166,27 @@ UNIT
 mkdir -p "$unit_dir/basic.target.wants"
 ln -sf ../nexus-host-run.service "$unit_dir/basic.target.wants/nexus-host-run.service"
 log "nexus-host's run folder is outside the home folder"
+}
+
+# 2c. A new machine's files come over the network when something first opens them, and Claude Code's program is one file
+# of over 300 MB. So each boot reads it once beside the host's own start, and the first session finds it in memory.
+# Nothing waits for this unit, and a failed read only means that the first session reads the file itself.
+agent_read() {
+cat > "$unit_dir/nexus-agent-read.service" <<'UNIT'
+[Unit]
+Description=Nexus: reads the agent's program before the first session
+
+[Service]
+Type=exec
+WorkingDirectory=/
+ExecStart=-/bin/cat %h/.local/bin/claude
+StandardOutput=null
+
+[Install]
+WantedBy=default.target
+UNIT
+ln -sf ../nexus-agent-read.service "$unit_dir/default.target.wants/nexus-agent-read.service"
+log "the agent's program is read on each boot"
 }
 
 stage_agents() {

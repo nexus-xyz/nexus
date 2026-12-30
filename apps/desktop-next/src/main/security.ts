@@ -113,6 +113,9 @@ export function surfaceOf({ sender, senderFrame }: IpcMainEvent | IpcMainInvokeE
 }
 const isOwn = (url: string) => (URL.canParse(url) ? `${new URL(url).protocol}//${new URL(url).host}` : '') === ORIGIN
 
+/** The one window that a page of the app may open: an empty one for who presents a deck (features/library/Presenter.tsx). */
+export const mayOpen = ({ id }: Pick<WebContents, 'id'>, url: string, name: string) => trusted.has(id) && name === 'nexus-presenter' && (url === '' || url === 'about:blank')
+
 /** Every page starts with no way out: no new window, no other address, no embedded browser. The Browser's tabs get their own rules after (src/main/web). */
 export function guardContents() {
   app.on('web-contents-created', (_event, contents) => {
@@ -120,9 +123,17 @@ export function guardContents() {
       log('warn', 'refused an embedded browser')
       event.preventDefault()
     })
-    contents.setWindowOpenHandler(({ url }) => {
+    contents.setWindowOpenHandler(({ url, frameName }) => {
+      if (mayOpen(contents, url, frameName)) return { action: 'allow', overrideBrowserWindowOptions: { title: 'Presenter', autoHideMenuBar: true, webPreferences: { preload: undefined, sandbox: true, contextIsolation: true, nodeIntegration: false } } }
       if (trusted.has(contents.id)) void openOutside(url)
       return { action: 'deny' }
+    })
+    // The window for a speaker is the app's page writing into an empty one. It goes nowhere, and it is not trusted: it cannot call main.
+    contents.on('did-create-window', (win, { url, frameName }) => {
+      // A website's own popup, such as a sign-in, has the rules of the Browser.
+      if (!mayOpen(contents, url, frameName)) return
+      win.webContents.on('will-navigate', (event) => event.preventDefault())
+      contents.once('destroyed', () => win.isDestroyed() || win.close())
     })
     const stay = (event: Electron.Event<Electron.WebContentsWillNavigateEventParams>) => {
       if (!trusted.has(contents.id) || isOwn(event.url)) return

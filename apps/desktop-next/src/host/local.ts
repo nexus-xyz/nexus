@@ -162,7 +162,7 @@ function readToken(p = servicePaths()): string | null {
   }
 }
 
-/** GPUI runs sessions in its own process. The store lock holds no pid, so read why the service refused to start. */
+/** The older app runs sessions in its own process. The store lock holds no pid, so read why the service refused to start. */
 function heldByGpui(p = servicePaths()) {
   try {
     const tail = readFileSync(p.log, 'utf8').slice(-4000)

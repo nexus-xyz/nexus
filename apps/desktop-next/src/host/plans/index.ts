@@ -416,7 +416,7 @@ export class Plans {
       // accounts here, one of those is not given a guess.
       const claude = mine.filter(({ agent, kept }) => agent === CLAUDE && kept === 'computer')
       const one = named ?? (claude.length === 1 ? claude[0] : undefined)
-      return this.#machines.start(session, CLAUDE, true, (goesOn) => giveSealed(gateway, session, async () => one && this.#tools.keys.get(one.id), () => here() && goesOn(), every), whyOf)
+      return this.#machines.start(session, CLAUDE, true, (goesOn) => giveSealed(gateway, session, async () => one && this.#tools.keys.get(one.id), () => here() && goesOn(), every, woke), whyOf)
     }
     const now = this.#machines.all[session]
     if (!named || (now && now.state !== 'failed' && !woke)) return
