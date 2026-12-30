@@ -107,7 +107,7 @@ export default {
     path: page('bot_release', 'history'),
     run: async (on) => {
       await on.getByRole('button', { name: 'Run now' }).click()
-      await on.getByText('Run started').waitFor()
+      await on.getByText('Run requested').waitFor()
     },
   },
   // Another run is under way, so this one waits behind it.
@@ -115,7 +115,8 @@ export default {
     world,
     path: page('bot_triage', 'history'),
     run: async (on) => {
-      await on.getByText('Which of the new issues').first().waitFor()
+      // The narrow history table hides the message column.
+      await on.getByText('Which of the new issues').first().waitFor({ state: 'attached' })
       await on.getByRole('button', { name: 'Run now' }).click()
       await on.getByText('Run queued').waitFor()
     },
@@ -126,7 +127,7 @@ export default {
     path: page('bot_release', 'history'),
     run: async (on) => {
       await on.getByRole('button', { name: 'Run now' }).click()
-      await on.getByText('Run started').waitFor()
+      await on.getByText('Run requested').waitFor()
       await on.getByRole('button', { name: /monthly limit/i }).click()
     },
   },
@@ -190,7 +191,7 @@ export default {
     path: '/nexus',
     run: async (on) => {
       await on.getByRole('region', { name: 'Runs' }).getByRole('button', { name: 'Run now' }).click()
-      await on.getByText('Run started').waitFor()
+      await on.getByText('Run requested').waitFor()
     },
   },
   'sidebar-none': { world: 'bots-none', path: '/', run: (on) => on.getByRole('region', { name: 'Bots' }).getByText('New bot', { exact: true }).waitFor() },
