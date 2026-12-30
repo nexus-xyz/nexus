@@ -60,6 +60,7 @@ pub(crate) mod behind;
 pub(crate) mod changes;
 mod history;
 mod later;
+pub mod project_copy;
 mod siblings;
 
 use history::ClonedBy;
@@ -326,6 +327,8 @@ struct Inner {
     end: Option<behind::End>,
     /// Each repository when the script behind the sessions began, primary first. None: it does not run again.
     began: Vec<clone::Began>,
+    /// The clones stay shallow: their history is not fetched here ([`project_copy`]).
+    no_history: bool,
     /// The clones' history, which waits until the script no longer works in them.
     history: Option<clone::HistoryAfterSetup>,
     /// The setup is over, but a process of its user may live: the state on disk stays `setup`, so the person's sign-ins
@@ -497,6 +500,15 @@ impl Setup {
 
     fn checkout(&self) -> Checkout {
         self.inner().checkout.clone()
+    }
+
+    /// The clones' history is not fetched after the setup. Set before [`Setup::claim`].
+    fn leave_history(&self) {
+        self.inner().no_history = true;
+    }
+
+    fn leaves_history(&self) -> bool {
+        self.inner().no_history
     }
 
     /// The project's saved setup script; none or a blank one runs the Nexus default. Set before [`Setup::claim`].
@@ -1391,10 +1403,12 @@ fn run_with(
     };
     let (siblings, tokens) = (setup.sibling_folders(), setup.history_tokens());
     // The clones' history arrives once the setup gave them back to the host's user, when this goes.
-    setup.inner().history = Some(
-        clone::HistoryAfterSetup::new(std::iter::once(dest.clone()).chain(siblings).collect(), path)
-            .with_tokens(tokens),
-    );
+    if !setup.leaves_history() {
+        setup.inner().history = Some(
+            clone::HistoryAfterSetup::new(std::iter::once(dest.clone()).chain(siblings).collect(), path)
+                .with_tokens(tokens),
+        );
+    }
     let _release = ReleaseHistory(setup);
     setup.setting_up(&dest);
     // Written for each run: a script an earlier run left never runs in place of this one.
@@ -1979,7 +1993,7 @@ mod tests {
 
     /// A bare repository `name` under `root` with one commit, with an `.agents/setup` saying `setup` when given.
     #[cfg(unix)]
-    fn bare(root: &Path, name: &str, setup: Option<&str>) -> PathBuf {
+    pub(super) fn bare(root: &Path, name: &str, setup: Option<&str>) -> PathBuf {
         let work = root.join(format!("work-{name}"));
         std::fs::create_dir_all(&work).unwrap_or_else(|e| panic!("{e}"));
         std::fs::write(work.join("README"), name).unwrap_or_else(|e| panic!("{e}"));
