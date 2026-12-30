@@ -2,6 +2,7 @@ import type { StoredEvent } from '@shared/nexus-kit/protocol/types'
 import { eventNote } from '@shared/view-models'
 import type { NexusCard } from '@shared/nexus-agent/cards'
 import { findOf } from '@shared/nexus-agent/words'
+import { type Silent, silentOf } from './silent'
 
 // A session's stored events as the rows of its transcript. It reads each event once, and a row that did not change
 // stays the same object, so a long session costs nothing to keep open.
@@ -37,8 +38,8 @@ export type Row =
   | { kind: 'call'; key: string; length: string; startedAt?: number; acted: boolean; done: readonly string[]; turns: readonly { who: 'you' | 'nexus'; text: string }[] }
   /** What Nexus, the person's own agent, adds to an answer: a write that waits, something it remembered (src/shared/nexus-agent). */
   | { kind: 'nexus'; key: string; card: NexusCard }
-  /** `cut`: Nexus closed, or its computer shut down, in the middle of a turn. */
-  | { kind: 'note'; key: string; tone: 'quiet' | 'error'; text: string; detail?: string; cut?: Cut }
+  /** `cut`: Nexus closed, or its computer shut down, in the middle of a turn. `silent`: a watched command printed nothing for a while. */
+  | { kind: 'note'; key: string; tone: 'quiet' | 'error'; text: string; detail?: string; cut?: Cut; silent?: Silent }
 
 /** What cut a turn: Nexus died, the app was quit, or the computer shut down. */
 export type Cut = 'closed' | 'quit' | 'machineStop'
@@ -506,7 +507,8 @@ export class Timeline {
         if (this.#resumed && /couldn't reopen its saved copy/.test(text(event.text))) return false
         // Messages that waited are over the box (lost.ts): nothing has to be typed or sent again.
         if (this.lost.length > 0 && /before it read your last .*Send (it|them) again/.test(text(event.text))) return false
-        this.#put({ kind: 'note', key: `note:${seq}`, tone: 'quiet', text: text(event.text), cut }, seq)
+        const silent = silentOf(fields(event.noticeKind), text(event.text))
+        this.#put({ kind: 'note', key: `note:${seq}`, tone: 'quiet', text: text(event.text), cut, ...(silent && { silent }) }, seq)
         return true
       }
       case 'error':
