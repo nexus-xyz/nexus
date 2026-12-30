@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import type { Page } from 'playwright-core'
-import cloud from './cloud'
+import cloud, { endedTyping } from './cloud'
 import type { Shots } from './shots'
 
 const ended = cloud['ended-typing']
@@ -17,6 +17,7 @@ function move(key: boolean) {
 
 export default {
   ended,
+  attached: { ...ended, run: (page) => endedTyping(page, 'anchors.csv') },
   click: { ...ended, run: move(false) },
   enter: { ...ended, run: move(true) },
 } satisfies Shots
