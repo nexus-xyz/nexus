@@ -195,6 +195,8 @@ export default {
       await meanwhile(page, 'Keep the old anchors working')
       await page.locator('[data-view]:not([inert]) [data-begins]').getByRole('button', { name: 'Stop' }).click()
       await page.getByText('Deleting the machine first').waitFor()
+      assert.equal(await page.getByText('Sent in this order once the agent has started').count(), 0)
+      await page.getByText('These messages go back to New session').waitFor()
     },
   },
   'start-elsewhere': {
