@@ -223,11 +223,17 @@ function savePage(entry: Entry): Promise<number> {
       saving.delete(id)
       resolve(failed)
     }
-    const timer = setTimeout(() => {
+    const giveUp = () => {
       // A page that hangs with nothing waiting has nothing to ask the person about.
       if (!entry.unwritten) log('warn', 'a page did not answer the request to save; nothing of it was waiting')
       done(entry.unwritten ? 1 : 0)
-    }, entry.unwritten ? SAVE_IN : LOOK_IN)
+    }
+    const first = entry.unwritten ? SAVE_IN : LOOK_IN
+    let timer = setTimeout(() => {
+      // The page can say that a note waits just after it was asked. It gets the rest of the full time.
+      if (first === LOOK_IN && entry.unwritten) timer = setTimeout(giveUp, SAVE_IN - LOOK_IN)
+      else giveUp()
+    }, first)
     saving.set(id, { contents: win.webContents, done })
     send(win, 'app.desktop.saving', { id })
   })

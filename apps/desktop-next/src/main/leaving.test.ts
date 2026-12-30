@@ -159,6 +159,30 @@ it('asks about a page that does not answer while a note of it waits', async () =
   expect(world.asked).toEqual(['A file has unsaved changes'])
 })
 
+it('gives the full time to a note that is announced after the request went out', async () => {
+  const win = open()
+  const done = quit.quit()
+  await tick()
+  windows.waits(win.webContents, true)
+  await vi.advanceTimersByTimeAsync(1_100)
+  expect(world.asked).toEqual([])
+  await vi.advanceTimersByTimeAsync(900)
+  reply(win)
+  expect(await done).toBe(true)
+  expect(world.asked).toEqual([])
+})
+
+it('asks after 5 s in all about a note that was announced late and is never saved', async () => {
+  const win = open()
+  void quit.quit()
+  await tick()
+  windows.waits(win.webContents, true)
+  await vi.advanceTimersByTimeAsync(4_900)
+  expect(world.asked).toEqual([])
+  await vi.advanceTimersByTimeAsync(200)
+  expect(world.asked).toEqual(['A file has unsaved changes'])
+})
+
 it('goes without a question past a page that hangs with nothing waiting', async () => {
   open()
   const done = quit.quit()
