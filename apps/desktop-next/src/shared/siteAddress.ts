@@ -68,6 +68,7 @@ const SETTINGS: Record<string, string> = {
   bots: '/bots',
   models: '/models',
   'model-providers': '/models/providers',
+  apps: '/apps',
 }
 /** One team, as Settings names it: `row=team:<slug>`. The website has a page for each. */
 const TEAM = /^team:(.+)$/
@@ -156,6 +157,11 @@ export function fromSite(path: string, search = '', hash = ''): string | undefin
     const channel = query.get('channel')!
     query.delete('channel')
     return join(`/channel/${encodeURIComponent(channel)}`, query)
+  }
+  // One app, as emails and older notices name it.
+  if (page === '/apps' && query.get('app')) {
+    anchor = query.get('app')!
+    query.delete('app')
   }
   for (const [site, app] of [...OLD, ...PAGES]) {
     const named = fit(site, page)
