@@ -62,7 +62,7 @@ function Cells({ book: { cells, language }, session, path, image, forAgent, onAs
     const measured = left.get(session + '\0' + path) ?? []
     return { index, key: cells[index]!.key, offset: into, measured, top: startOf(cells, measured, index, ESTIMATE) + into }
   })
-  const anchor = useRef(initial)
+  const anchor = useRef<{ index: number; key: string; offset: number }>(initial)
   const key = useCallback((index: number) => cells[index]!.key, [cells])
   // eslint-disable-next-line react-hooks/incompatible-library
   const list = useVirtualizer({
