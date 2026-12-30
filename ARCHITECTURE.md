@@ -107,6 +107,7 @@ Each line names the crate's job and the workspace crates it depends on.
 | `nexus-pull-requests` | Pull requests through `gh` and `glab`, and the watch that reports changes. | `nexus-desktop-core`, `nexus-workbench`, `nexus-remote` |
 | `nexus-host` | The headless workbench for a server and for local sessions. Also a binary. | `nexus-task`, `nexus-credentials`, `nexus-client`, `nexus-agent-memory`, `nexus-workbench`, `nexus-protocol`, `nexus-desktop-core`, `nexus-process-tree`, `nexus-session-types`, `nexus-pull-requests`, `nexus-remote` |
 | `nexus-theme-rules` | The colour theme and layout rules every app shares. The kit has a TypeScript port; both run `packages/kit/fixtures/theme-rules`. No UI, no I/O. | none |
+| `nexus-cron` | A bot schedule's five-field cron line in an IANA time zone: read it, say it in words, list its next runs. No I/O. The workbench reads lines through its host, so the CLI does not link it. | none |
 | `nexus-protocol` | The core protocol's wire types, and the `protocol.json` schema made from them. No I/O; builds for wasm. | `nexus-session-types` |
 | `nexus-protocol-fake` | An in-memory protocol server with a fake clock, for tests. It plays the conformance scenarios. | `nexus-protocol`, `nexus-session-types` |
 | `nexus-protocol-client` | The core protocol's client: calls, subscriptions, reconnects. tokio natively; the browser's WebSocket on wasm. | `nexus-protocol` |

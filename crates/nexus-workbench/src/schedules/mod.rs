@@ -21,6 +21,7 @@ pub mod agents;
 pub mod approval;
 pub mod elsewhere;
 pub mod local_bots;
+pub mod local_triggers;
 pub mod newer;
 pub mod overlap;
 pub mod run_failure;
@@ -649,7 +650,7 @@ fn new_id() -> String {
 
 /// The repository a schedule on the project at `project` names, checked: None when it names none, or when the project
 /// is a repository itself; refused when it is not a repository in the project's folder.
-fn checked_repo(project: &std::path::Path, repo: Option<String>) -> Result<Option<String>> {
+pub(super) fn checked_repo(project: &std::path::Path, repo: Option<String>) -> Result<Option<String>> {
     let Some(name) = repo.map(|repo| repo.trim().to_string()).filter(|repo| !repo.is_empty()) else {
         return Ok(None);
     };

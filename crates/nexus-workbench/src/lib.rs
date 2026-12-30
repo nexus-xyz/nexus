@@ -609,6 +609,12 @@ pub trait Host: Send + Sync + 'static {
     fn bots_gateway(&self) -> Option<nexus_client::Client> {
         None
     }
+    /// How this host reads a cron line in an IANA zone ([`schedules::local_triggers::Crons`]), on a host that runs local
+    /// bots ([`Config::local_bot_runs`]). None, the default: no cron schedules here, and no next runs for a local bot's
+    /// trigger.
+    fn crons(&self) -> Option<Arc<dyn schedules::local_triggers::Crons>> {
+        None
+    }
     /// Gateway with the person's sign-in, for the pushes to their phones ([`phone_push`]). By default the bot tools'
     /// client, which is that sign-in on every host that has one.
     fn phone_push_gateway(&self) -> Option<nexus_client::Client> {
