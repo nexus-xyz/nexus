@@ -1,6 +1,6 @@
 import { type ComponentProps, createContext, memo, type ReactNode, useContext, useEffect, useState, useSyncExternalStore } from 'react'
 import type { Root, RootContent } from 'mdast'
-import { defaultRemarkPlugins, type DefaultComponents, type PluginConfig, type StreamdownProps, Streamdown } from 'streamdown/core'
+import { defaultRehypePlugins, defaultRemarkPlugins, type DefaultComponents, type PluginConfig, type StreamdownProps, Streamdown } from 'streamdown/core'
 import { codeReference, type FileLink, fileReference } from '@/lib/fileLinks'
 import { pageLink } from '@/lib/pageLinks'
 import { richText, withoutMarks } from '@/lib/richText'
@@ -8,6 +8,7 @@ import { Button } from './Button'
 import { CodeBlock } from './CodeBlock'
 import { ContextMenu, ContextMenuItem } from './ContextMenu'
 import { Dialog } from './Dialog'
+import { direction } from './direction'
 import { highlighter } from './highlighter'
 import { HoverCard } from './HoverCard'
 import { RemotePicture } from './Picture'
@@ -206,6 +207,9 @@ const notebookLinks: StreamdownProps['remarkPlugins'] = [...Object.values(defaul
   }
 }]
 
+// After the sanitizer, and before the math library turns formulas into elements.
+const directed: StreamdownProps['rehypePlugins'] = [...Object.values(defaultRehypePlugins), direction]
+
 // Only where files open: elsewhere Streamdown's own links and code are used.
 const COMPONENTS: StreamdownProps['components'] = { a: Link, inlineCode: Code, img: RemotePicture }
 const PLAIN: StreamdownProps['components'] = { img: RemotePicture }
@@ -239,7 +243,8 @@ function repair(text: string, streaming: boolean) {
 interface MarkdownProps {
   text: string
   streaming?: boolean
-  /** Somebody wrote all of it: nothing is closed for them, and nothing that looks half-written is left out. */
+  /** Somebody wrote all of it: nothing is closed for them, and nothing that looks half-written is left out. Each block reads in
+   *  the direction of its own words. */
   whole?: boolean
   code?: DefaultComponents['code']
 }
@@ -252,7 +257,7 @@ export const Markdown = memo(function Markdown({ text, streaming = false, whole 
   const content = files && !code ? asPaths(source) : source
   return (
     <div className="prose selectable">
-      <Streamdown plugins={plugins} controls={controls} lineNumbers={false} isAnimating={streaming} parseIncompleteMarkdown={!whole} remend={repair(content, streaming)} animated={false} components={code ? { ...components, code } : components} remarkPlugins={files && code ? notebookLinks : undefined}>
+      <Streamdown plugins={plugins} controls={controls} lineNumbers={false} isAnimating={streaming} parseIncompleteMarkdown={!whole} remend={repair(content, streaming)} animated={false} components={code ? { ...components, code } : components} remarkPlugins={files && code ? notebookLinks : undefined} rehypePlugins={whole ? directed : undefined}>
         {/* Until the math library is here, a formula reads as its words, not as dollar signs. */}
         {withoutMarks(content, !!plugins.math)}
       </Streamdown>

@@ -46,7 +46,7 @@ export const Cell = memo(function Cell({ cell, session, language, image }: Props
       <div ref={wideFormulas} data-source data-prose className="space-y-3 [&_.prose>*>:is(p,ul,ol,blockquote,h1,h2,h3,h4,h5,h6)]:max-w-2xl">
         {splitProse(cell.source, cell.attachments).map((part, i) => {
           if (part.kind === 'markdown') return part.plain ? <pre key={i} className={plain}>{part.text}</pre> : <Markdown key={i} text={part.text} code={Fence} whole />
-          if (part.kind === 'html') return <Fallback key={i} html={part.html} scripts={false} />
+          if (part.kind === 'html') return <Fallback key={i} html={part.html} scripts={false} prose />
           if (part.kind === 'missing') return <MissingImage key={i} path={part.name} />
           if ('src' in part) return <Picture key={i} src={part.src} alt={part.alt} path={part.name} />
           const file = image(part.path)

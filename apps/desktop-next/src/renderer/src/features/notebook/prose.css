@@ -18,6 +18,22 @@
   background: var(--scrollbar-thumb) padding-box;
 }
 
+/* Its scroll starts at the right, so the two fades change sides. */
+[data-notebook-code] [data-wide-formula][dir="rtl"] {
+  mask-image: linear-gradient(to left, transparent, currentColor var(--fade-left), currentColor calc(100% - var(--fade-right)), transparent);
+}
+
+/* An item that reads the other way than its list: room for its marker, which moved to the other side. */
+[data-notebook-code] .prose li[dir] {
+  margin-inline-start: 22px;
+}
+
+/* Code and formulas read from the left inside Arabic or Hebrew words too. */
+[data-notebook-code] .prose [dir="rtl"] :is(code, .katex) {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
 [data-notebook-code] [data-prose] .prose h1 {
   font-size: var(--text-xl);
   line-height: var(--text-xl--line-height);
