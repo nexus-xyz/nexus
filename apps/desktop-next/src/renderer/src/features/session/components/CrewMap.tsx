@@ -3,6 +3,7 @@ import { Minus, Plus } from 'lucide-react'
 import { cn } from '@/lib/cn'
 import { Button, IconButton, SearchField } from '@/ui'
 import type { AgentNode } from '../crewTree'
+import { type Hue, hueOf, RAIL } from '../hues'
 import { stateWord } from './AgentStatus'
 
 export const DOT: Record<AgentNode['state'], string> = { running: 'bg-working', needs: 'bg-waiting', completed: 'bg-faint', failed: 'bg-destructive', stopped: 'bg-faint' }
@@ -49,7 +50,7 @@ function place(root: AgentNode, opened: ReadonlySet<string>): Placed[] {
 }
 
 /** The agents as a map to pan and zoom. */
-export function CrewMap({ root, selected, onSelect, onOpen }: { root: AgentNode; selected?: string; onSelect(id: string): void; onOpen(id: string): void }) {
+export function CrewMap({ root, hues, selected, onSelect, onOpen }: { root: AgentNode; hues: ReadonlyMap<string, Hue>; selected?: string; onSelect(id: string): void; onOpen(id: string): void }) {
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set())
   const [find, setFind] = useState('')
   const placed = useMemo(() => place(root, opened), [root, opened])
@@ -131,14 +132,18 @@ export function CrewMap({ root, selected, onSelect, onOpen }: { root: AgentNode;
               tabIndex={i === at ? 0 : -1}
               aria-pressed={node.id === selected}
               onClick={() => (folded ? setOpened(new Set([...opened, node.id])) : onOpen(node.id))}
-              className={cn('focus-ring absolute flex flex-col justify-center rounded-md bg-card px-3 text-left ring-1 ring-ring-panel', node.id === selected && 'ring-2 ring-grip', !matches(node, folded > 0) && 'opacity-30')}
+              className={cn('focus-ring absolute flex items-center gap-2.5 rounded-md bg-card px-2.5 text-left ring-1 ring-ring-panel', node.id === selected && 'ring-2 ring-grip', !matches(node, folded > 0) && 'opacity-30')}
               style={{ left: x, top: y, width: W, height: H }}
             >
-              <span className="flex w-full items-center gap-2 text-sm text-foreground">
-                <span className={cn('size-2 shrink-0 rounded-full', DOT[node.state])} />
-                <span className="truncate">{folded ? `${folded} finished` : node.name}</span>
+              {/* Its colour, as in the list: inside the card, so the card's edge stays one line. */}
+              <span aria-hidden className={cn('h-7 w-1 shrink-0 rounded-full', RAIL[hueOf(hues, node.id)])} />
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="flex w-full items-center gap-2 text-sm text-foreground">
+                  <span className={cn('size-2 shrink-0 rounded-full', DOT[node.state])} />
+                  <span className="truncate">{folded ? `${folded} finished` : node.name}</span>
+                </span>
+                <span className="truncate pl-4 text-xs text-muted-foreground">{folded ? 'Click to expand' : [stateWord(node), !!node.steps && (node.steps === 1 ? '1 step' : `${node.steps} steps`)].filter(Boolean).join(' · ')}</span>
               </span>
-              <span className="truncate pl-4 text-xs text-muted-foreground">{folded ? 'Click to expand' : [stateWord(node), !!node.steps && (node.steps === 1 ? '1 step' : `${node.steps} steps`)].filter(Boolean).join(' · ')}</span>
             </button>
           ))}
         </div>

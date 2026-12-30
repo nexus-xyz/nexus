@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ChevronLeft, MessageSquare, MessageSquarePlus, Pencil } from 'lucide-react'
+import { ChevronLeft, List, MessageSquare, MessageSquarePlus, Network, Pencil } from 'lucide-react'
 import { FileLinks } from '@/features/files'
 import { openSideChat, showBeside, useBeside } from '@/models/beside'
 import { finishSession, readBeside, sendMessage, useLists, useLive, useSessionRow } from '@/models/sessions'
-import { Button, Icon, IconButton, Spinner } from '@/ui'
+import { Button, Icon, IconButton, Segmented, Spinner } from '@/ui'
 import { age } from '@/lib/format'
 import { useTick } from '@/lib/useTick'
 import { now } from '@/services/core'
@@ -11,7 +11,9 @@ import { statusOf } from '../family'
 import { useRenaming } from '../renaming'
 import { Beside } from '../stored'
 import { AgentFacts } from './AgentFacts'
-import { Crew, CrewCommands } from './Crew'
+import { flat } from '../crewTree'
+import { Crew, CrewCommands, crewSummary, type CrewView } from './Crew'
+import { Section } from './Section'
 import { useCrewTree } from './CrewPill'
 import { Prompts } from './PromptCard'
 import { Queue } from './Queue'
@@ -34,32 +36,52 @@ function Sections({ session }: { session: string }) {
   const beside = useLists((s) => s.beside)
   const chats = useMemo(() => [...new Set([...(listed ?? []).map(({ id }) => id), ...[...beside.values()].flatMap((one) => (one.parent === session ? [one.row.id] : []))])], [listed, beside, session])
   const [all, setAll] = useState(false)
+  const [view, setView] = useState<CrewView>('list')
   useEffect(() => {
     for (const id of chats) void readBeside(session, id)
   }, [session, chats])
 
   if (!root) return <Spinner className="m-auto mt-6" />
+  // The map only helps once the agent started others.
+  const map = view === 'map' && root.children.length > 0
+  const crew = <Crew session={session} root={root} view={map ? 'map' : 'list'} onView={setView} />
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="scroll-y flex min-h-0 flex-1 flex-col gap-4 p-3">
-        <Crew session={session} root={root} />
-        <CrewCommands session={session} />
-        <section aria-label="Side chats" className="flex flex-col gap-1">
-          <div className="flex items-center gap-2 px-3">
-            <h3 className="flex-1 text-xs text-muted-foreground">Side chats</h3>
-            <IconButton size="sm" icon={MessageSquarePlus} label="New side chat" onClick={() => void openSideChat(session)} />
-          </div>
-          {chats.length === 0 && <p className="px-3 text-xs text-faint">Ask about this session without adding to it.</p>}
-          {(all ? chats : chats.slice(-SHOWN_CHATS)).map((id) => (
-            <ChatLine key={id} session={session} chat={id} />
-          ))}
-          {chats.length > SHOWN_CHATS && (
-            <Button size="sm" variant="ghost" className="self-start" aria-expanded={all} onClick={() => setAll(!all)}>
-              {all ? 'Fewer side chats' : 'All side chats'}
-            </Button>
-          )}
-        </section>
-      </div>
+      {root.children.length > 0 && (
+        <div className="flex shrink-0 items-center px-3 pt-3">
+          <Segmented<CrewView>
+            label="Show the agents as"
+            size="sm"
+            value={map ? 'map' : 'list'}
+            onValueChange={setView}
+            options={[
+              { value: 'list', label: <><Icon icon={List} size={14} />List</> },
+              { value: 'map', label: <><Icon icon={Network} size={14} />Map</> },
+            ]}
+          />
+        </div>
+      )}
+      {map ? (
+        <div className="flex min-h-0 flex-1 flex-col p-3">{crew}</div>
+      ) : (
+        <div className="scroll-y flex min-h-0 flex-1 flex-col gap-3 p-3">
+          <Section session={session} id="agents" name="Agents" count={flat(root).length} summary={crewSummary(root)}>
+            {crew}
+          </Section>
+          <CrewCommands session={session} />
+          <Section session={session} id="chats" name="Side chats" count={chats.length} action={<IconButton size="sm" icon={MessageSquarePlus} label="New side chat" onClick={() => void openSideChat(session)} />}>
+            {chats.length === 0 && <p className="px-2 text-xs text-faint">Ask about this session without adding to it.</p>}
+            {(all ? chats : chats.slice(-SHOWN_CHATS)).map((id) => (
+              <ChatLine key={id} session={session} chat={id} />
+            ))}
+            {chats.length > SHOWN_CHATS && (
+              <Button size="sm" variant="ghost" className="self-start" aria-expanded={all} onClick={() => setAll(!all)}>
+                {all ? 'Fewer side chats' : 'All side chats'}
+              </Button>
+            )}
+          </Section>
+        </div>
+      )}
       <AgentFacts session={session} />
     </div>
   )
