@@ -612,13 +612,16 @@ impl TokenSource for GatewayToken {
                 Some(credentials.token.clone()),
             ));
             // Inline, so scripts/api-requirement.mjs reads the operation (`POST /v1/cloud/machines/{}/setup-token`).
-            let answer = client
-                .post(
-                    &format!("/v1/cloud/machines/{}/setup-token", file.machine_id),
-                    json!({ "grant": grant }),
-                )
-                .await
-                .map_err(token_error)?;
+            let answer = through_an_outage(|| async {
+                client
+                    .post(
+                        &format!("/v1/cloud/machines/{}/setup-token", file.machine_id),
+                        json!({ "grant": grant }),
+                    )
+                    .await
+            })
+            .await
+            .map_err(token_error)?;
             let token = answer
                 .get("token")
                 .and_then(Value::as_str)
@@ -718,6 +721,42 @@ fn start_body(up: Instant, times: StartTimes) -> Value {
         steps["agentReady"] = json!(ms(ready));
     }
     json!({ "stepsMs": steps })
+}
+
+/// How long a setup asks for its token again while Gateway can't be reached or can't answer. Nothing starts a failed
+/// setup again on its own, so a short outage at boot must not end it.
+const OUTAGE: Duration = Duration::from_secs(120);
+/// The first wait before it asks again, and the longest: each is twice the one before.
+const OUTAGE_WAITS: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(20));
+
+/// Asks until Gateway answers, for at most about [`OUTAGE`]: a refusal is an answer, and comes back at once. Else the
+/// last failure. Each try gets a new token, so asking twice does no harm.
+async fn through_an_outage<F>(mut ask: impl FnMut() -> F) -> nexus_client::Result<Value>
+where
+    F: Future<Output = nexus_client::Result<Value>>,
+{
+    let began = tokio::time::Instant::now();
+    let mut wait = OUTAGE_WAITS.0;
+    loop {
+        let error = match ask().await {
+            Err(error) if is_outage(&error) => error,
+            answer => return answer,
+        };
+        if began.elapsed() + wait > OUTAGE {
+            return Err(error);
+        }
+        eprintln!("nexus-host: Gateway gave no token for the repository, and is asked again: {error}");
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(OUTAGE_WAITS.1);
+    }
+}
+
+/// Gateway was not reached, or it or a proxy failed: the same request can succeed later.
+fn is_outage(error: &nexus_client::Error) -> bool {
+    match error {
+        nexus_client::Error::Core(core) => core.status == 429 || core.status >= 500,
+        nexus_client::Error::Transport(_) => true,
+    }
 }
 
 /// Gateway's refusal: a 403 or 404 means the grant is not good any more, so the app clones instead; anything else is
@@ -895,17 +934,53 @@ mod tests {
         }
     }
 
+    fn refused(status: u16) -> nexus_client::Error {
+        nexus_client::Error::Core(Box::new(nexus_client::CoreError {
+            status,
+            message: "no".into(),
+            code: None,
+            interval: None,
+            details: None,
+        }))
+    }
+
+    /// What a setup gets from a Gateway that answers `statuses` in turn, then gives a token, and how often it asked.
+    async fn asked(statuses: &[u16]) -> (Result<Value, u16>, usize) {
+        let mut tries = 0;
+        let answer = through_an_outage(|| {
+            let status = statuses.get(tries).copied();
+            tries += 1;
+            async move { status.map_or_else(|| Ok(json!({ "token": "t" })), |status| Err(refused(status))) }
+        })
+        .await;
+        let answer = answer.map_err(|error| match error {
+            nexus_client::Error::Core(core) => core.status,
+            nexus_client::Error::Transport(_) => 0,
+        });
+        (answer, tries)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_setup_gets_its_token_after_a_short_outage() {
+        let token = json!({ "token": "t" });
+        assert_eq!(asked(&[]).await, (Ok(token.clone()), 1));
+        assert_eq!(asked(&[502, 503, 500, 429]).await, (Ok(token), 5));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refusal_is_not_asked_again_and_a_long_outage_ends() {
+        for status in [400, 403, 404, 409] {
+            assert_eq!(asked(&[status]).await, (Err(status), 1));
+        }
+        let began = tokio::time::Instant::now();
+        let (answer, tries) = asked(&[502; 100]).await;
+        assert_eq!(answer, Err(502));
+        assert!((5..20).contains(&tries), "{tries} tries");
+        assert!(began.elapsed() <= OUTAGE, "{:?}", began.elapsed());
+    }
+
     #[test]
     fn a_refused_grant_leaves_the_clone_to_the_app() {
-        let refused = |status: u16| {
-            nexus_client::Error::Core(Box::new(nexus_client::CoreError {
-                status,
-                message: "no".into(),
-                code: None,
-                interval: None,
-                details: None,
-            }))
-        };
         assert_eq!(token_error(refused(403)), TokenError::Withdrawn("no".into()));
         assert_eq!(token_error(refused(404)), TokenError::Withdrawn("no".into()));
         assert_eq!(token_error(refused(502)), TokenError::Failed("no".into()));
