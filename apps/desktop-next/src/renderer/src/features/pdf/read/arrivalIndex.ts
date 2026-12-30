@@ -49,7 +49,7 @@ export async function indexPdf(bytes: Uint8Array, sha256: string, signal: AbortS
         const marks: OtherMark[] = []
         for (let n = 1; n <= pdf.numPages; n++) {
           await idle()
-          marks.push(...await marksIn(pdf, () => signal.aborted, { from: n, to: n }))
+          for (const mark of await marksIn(pdf, () => signal.aborted, { from: n, to: n })) marks.push(mark)
         }
         await idle()
         await saveMarks(key, marks)

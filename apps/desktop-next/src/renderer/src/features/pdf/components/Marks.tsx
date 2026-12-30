@@ -3,7 +3,7 @@ import { useStore } from 'zustand'
 import { cn } from '@/lib/cn'
 import { Book, type Frame } from '../book'
 import { boxesOf, spanBoxes } from '../read/blocks'
-import { onPage } from '../read/find'
+import { matchBoxes } from '../read/matchBoxes'
 import type { Notebook } from '../notebook'
 import type { Box } from '../read/glyphs'
 import { Cards } from './Cards'
@@ -26,11 +26,7 @@ function PageMarks({ notebook, frame }: { notebook: Notebook; frame: Frame }) {
   const selection = useStore(book.store, (state) => state.selection)
   const found = useMemo(() => {
     if (!matches || !text) return
-    const boxes: [Box[], Box[]] = [[], []]
-    const { from, hits } = onPage(matches, page - 1)
-    const blocks = book.blocksOf(text)
-    hits.forEach((hit, n) => boxes[from + n === matches.current ? 1 : 0].push(...spanBoxes(text.glyphs, blocks, hit.first, hit.last)))
-    return boxes
+    return matchBoxes(text.glyphs, book.blocksOf(text), matches, page - 1)
   }, [matches, text, page, book])
   const read = useStore(book.store, (state) => state.selection && state.read)
   const chosen = useMemo(() => {
