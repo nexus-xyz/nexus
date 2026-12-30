@@ -22,8 +22,9 @@ export interface Shown {
   /** The system said no to the microphone. */
   refused: boolean
   muted: boolean
+  micOpen: boolean
 }
-export const useVoice = scopedStore<Shown>(() => ({ state: 'ready', heard: '', said: '', refused: false, muted: false }))
+export const useVoice = scopedStore<Shown>(() => ({ state: 'ready', heard: '', said: '', refused: false, muted: false, micOpen: false }))
 
 /** The boxes on screen. A call belongs to one, and lets the person know when it is out of sight. */
 export const useBoxes = scopedStore<Readonly<Record<string, number>>>(() => ({}))

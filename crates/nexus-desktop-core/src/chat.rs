@@ -1,4 +1,4 @@
-//! The chat composer's choices in Nexus GPUI: the team the spend goes to, whether a chat may search the web, and how
+//! The chat composer's choices in the desktop app: the team the spend goes to, whether a chat may search the web, and how
 //! an answer's web sources read. Nexus UI holds the same rules in TypeScript (`TeamPicker` in `chat/composer.tsx`, and
 //! `chat/web-search.ts`). The tests are `web-search.test.ts`'s cases.
 

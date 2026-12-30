@@ -22,6 +22,7 @@ import { Stash } from './Stash'
 import { addFiles, cloudStop, filesOf, NEXUS_NO_FILES, removeFile, useFiles } from './files'
 import type { SuggestionsProps } from './Suggestions'
 import { type Suggestion, useSuggestions } from './sources'
+import type { ProjectFiles } from './projectFiles'
 import { complete, needsWords, recall, type Recall, wordAt, type Word } from './words'
 
 /** A key pressed in the box does not draw it. */
@@ -46,6 +47,8 @@ export interface ComposerProps {
   nexus?: boolean
   /** It goes to a cloud session, which does not take every file. */
   cloud?: boolean
+  /** With no session yet: the project whose files "@" finds. */
+  projectFiles?: ProjectFiles
   /** What a pressed message waits for. */
   note?: string
   /** Two rows of text and the buttons under them, also while it is empty. */
@@ -106,7 +109,7 @@ const Under = memo(({ draft, where, children, open, onOpenChange }: Pick<Compose
  * wraps: then the text takes the whole width with the buttons under it, until the box is empty again. (Going back as
  * soon as the text fits would jump: beside the buttons it wraps sooner than over them.)
  */
-export function Composer({ draft, session, placeholder, busy, blocked, why: given, quiet, onBlocked, nexus, cloud, note, tall = false, where, children, history, suggestion, onSend, onStop, onEmptyEnter }: ComposerProps) {
+export function Composer({ draft, session, placeholder, busy, blocked, why: given, quiet, onBlocked, nexus, cloud, projectFiles, note, tall = false, where, children, history, suggestion, onSend, onStop, onEmptyEnter }: ComposerProps) {
   const field = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
   const listId = useId()
@@ -125,7 +128,7 @@ export function Composer({ draft, session, placeholder, busy, blocked, why: give
   const stop = cloud ? cloudStop(files) : undefined
   const why = stop ?? given
   const invite = useInvite(draft)
-  const found = useSuggestions(word, session, nexus)
+  const found = useSuggestions(word, session, nexus, projectFiles)
   // Comments on diff lines (the Changes tool) go with the message, also with nothing typed.
   const comments = useCommentCount(draft)
   // Passages of answers that the person replied to go with it too.

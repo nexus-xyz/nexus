@@ -15,7 +15,7 @@ import { Bars, type CallFilters, everyDay, Facts, type Range, RangeSelect, span,
 import { Export } from './UsageExport'
 import { ActivePeople, useAgentUsage } from './UsageMore'
 
-/** The words of the organization's budget period, as GPUI says them (usage/format.rs `BudgetPeriod`). */
+/** The words of the organization's budget period. */
 const PERIODS = {
   day: { spent: 'Spent today', budget: 'daily', name: 'day' },
   week: { spent: 'Spent this week', budget: 'weekly', name: 'week' },
@@ -114,7 +114,7 @@ function Movers({ range }: { range: Range }) {
   )
 }
 
-/** The month's end at the pace so far (GPUI's `budget_pace`): none without a monthly budget. */
+/** The month's end at the pace so far: none without a monthly budget. */
 function pace(s: Spend) {
   const end = Date.parse(s.resetsAt ?? '')
   if (!s.budgetUsd || s.period !== 'month' || !end) return ''
@@ -129,7 +129,7 @@ function pace(s: Spend) {
   return `On pace for ${estimateOf(projected)} by ${by}, ${projected * 5 > s.budgetUsd * 4 ? 'close to' : 'well within'} the ${usd(s.budgetUsd)} budget.`
 }
 
-/** A member is told what is left for them: the tightest of the caps on them, the figure the next refusal gives. */
+/** A member is told what they used, and whether the tightest of the caps on them, the one the next refusal names, stops calls. */
 function Left({ spend: s }: { spend: Spend }) {
   const { name } = PERIODS[s.period]
   // Their own limit is one of those caps. Without the answer the figure above still holds.
@@ -138,12 +138,12 @@ function Left({ spend: s }: { spend: Spend }) {
   return (
     <Section>
       <Figure
-        value={s.remainingUsd === null ? 'No limit' : usd(Math.max(0, s.remainingUsd))}
+        value={usd(s.spentUsd)}
         of={
           s.remainingUsd === null
-            ? 'You have no spending limit here.'
+            ? `spent this ${name}. You have no spending limit here.`
             : s.remainingUsd > 0
-              ? `left for you this ${name}${s.resetsAt ? ` · resets ${resetDay(s.resetsAt)}` : ''}`
+              ? `spent this ${name}${s.resetsAt ? ` · resets ${resetDay(s.resetsAt)}` : ''}`
               : `Used up. New calls are blocked ${s.resetsAt ? `until ${resetDay(s.resetsAt)}` : `for the rest of the ${name}`}, unless an owner or admin raises your limit. Your own plans and keys keep working.`
         }
       >
@@ -169,7 +169,7 @@ function Budget({ spend: s }: { spend: Spend }) {
             </div>
             <div className="flex flex-wrap justify-between gap-x-4 text-hint text-muted-foreground tabular-nums">
               <span>
-                {usd(left)} left · {usd(s.reservedUsd)} reserved for calls in progress
+                {usd(s.reservedUsd)} reserved for calls in progress · {usd(left)} left
               </span>
               {s.resetsAt && <span>Resets {resetDay(s.resetsAt)}</span>}
             </div>
@@ -359,7 +359,7 @@ function Amount({ label, hint, value, lock, what, per = 'month', period, removeL
 type LimitFilter = 'all' | 'near' | 'at' | 'own'
 type PersonBudget = Budgets['people'][number]
 
-/** At, or four fifths of the way there, counting what is held (GPUI's `LimitState`). */
+/** At, or four fifths of the way there, counting what is held. */
 const nearLimit = (p: PersonBudget) => !p.atLimit && !!p.limitUsd && (p.spentUsd + p.reservedUsd) * 5 >= p.limitUsd * 4
 const FILTERS: [LimitFilter, string, (p: PersonBudget) => boolean, string][] = [
   ['all', 'All', () => true, 'No one is in the organization yet.'],

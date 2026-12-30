@@ -1,5 +1,4 @@
-// A refused call that money or a limit explains: what it says, and what to do. The desktop app's words
-// (nexus-desktop-setup/src/limit_stop.rs and pay_notice.rs).
+// A refused call that money or a limit explains: what it says, and what to do. The desktop app's words.
 
 export interface Stop {
   what: string

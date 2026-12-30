@@ -10,8 +10,8 @@ import { servedTransport } from '@shared/served'
 import { Auth } from './auth'
 import { Carry } from './carry'
 import { ownFolders } from './carry/own'
-import { bringConnectors, bringSettings, endOlder, oldSecret, oldSignedInAt, oldSignIn, stoppedByUpdate, working } from './carry/takeOver'
-import { Remote } from './remote'
+import { bringConnectors, bringSettings, endOlder, oldSecret, oldSignIn, stoppedByUpdate, working } from './carry/takeOver'
+import { oldKeyStore, Remote } from './remote'
 import { Cloud } from './cloud'
 import { codeOf } from './rpc/code'
 import type { HostContext } from './context'
@@ -83,14 +83,19 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
   const local = new LocalService(auth, hostBinary, { version: appVersion, packaged, allowed })
   let restoring = true
   let markRestored!: () => void
-  // The agent API of GPUI's settings file, for `privateAsk` (src/shared/agentApi.ts).
+  // The agent API from the settings file, for `privateAsk` (src/shared/agentApi.ts).
   const agents = readSettings().agentsApiUrl
   if (typeof agents === 'string') process.env.NEXUS_AGENTS_API_SETTING = agents
   const restored = new Promise<void>((resolve) => (markRestored = resolve))
   dropApprovals()
   const plans = new Plans(auth, (view) => broadcast('plans.state', view), { agents: () => local.agents() })
   // This build took the older app's place: the computer stays the device that app was, already trusted.
-  const remote = new Remote(auth, local, place ? (gateway) => askOldSecret(`${gateway}#e2e-device`) : undefined, place ? (gateway) => oldSignedInAt(gateway) : undefined)
+  const remote = new Remote(
+    auth,
+    local,
+    place ? (gateway) => askOldSecret(`${gateway}#e2e-device`) : undefined,
+    place ? () => oldKeyStore(installedDataDir()) : undefined,
+  )
   local.signedIn = remote.signedIn
   auth.beforeSignOut = remote.beforeSignOut
   remote.watchOn((on) => toMain({ kind: 'remote-on', on }))

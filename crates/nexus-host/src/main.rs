@@ -320,7 +320,6 @@ async fn login(args: &[String]) -> Result<(), String> {
         label,
     };
     credentials.save(&paths.credentials())?;
-    nexus_host::remote_control::mark_signed_in(&paths, nexus_workbench::now_ms())?;
     println!(
         "Signed in to {}.",
         credentials.org.as_deref().unwrap_or("your organization")

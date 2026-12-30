@@ -1,5 +1,5 @@
 /**
- * Settings' map, organized as the desktop's (GPUI `settings_registry.rs` `layout`, designer E's revamp): You (your
+ * Settings' map, organized as the desktop's: You (your
  * account, preferences and privacy), then the organization by its name (or Personal), then the app. Pages that belong
  * together sit under one row that opens a list of them: People holds Members and Teams, Model access holds Policy and
  * Providers, Usage holds Budgets, General holds Data. So the list stays short, and every page is still one tap from
@@ -54,7 +54,7 @@ export type SettingsPage = {
   company?: boolean;
   /**
    * The permissions it needs, all of them (`GET /v1/tenants/me`): without them the row is not shown, as the desktop
-   * hides it (GPUI `settings_registry.rs` `Visibility`). Pages a member can read stay, with their changes locked.
+   * hides it. Pages a member can read stay, with their changes locked.
    */
   needs?: string[];
   /** Pages opened from inside this one (Privacy › Hidden people and content): not rows, but search finds them. */

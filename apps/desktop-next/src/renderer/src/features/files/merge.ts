@@ -1,6 +1,6 @@
 import { differing } from './lines'
 
-// The person's words and what changed on disk, put together line by line (GPUI file_view/merge.rs).
+// The person's words and what changed on disk, put together line by line.
 
 interface Hunk {
   from: number

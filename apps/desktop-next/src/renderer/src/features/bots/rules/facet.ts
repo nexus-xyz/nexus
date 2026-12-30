@@ -1,6 +1,6 @@
 // How a bot looks. Each mark is built as the Nexus mark is: every layer is the last one turned and shrunk to sit inside
 // it, thin at the rim, heaviest a third of the way in, thin again at the core. Only the outline changes. One ink.
-// A port of crates/nexus-desktop-ui/src/facet.rs, number for number.
+// The bot facet's numbers.
 
 export const LOOKS = ['triangle', 'diamond', 'pentagon', 'orbit', 'page', 'lens'] as const
 export type Look = (typeof LOOKS)[number]

@@ -5,9 +5,9 @@ import { split } from './sentences'
 // Nexus's voice: Gateway says the answer one sentence at a time, so it starts as soon as the first one is written. Two
 // are fetched at once, each with the sentence before and after it so the voice keeps one tone, and each starts as the one
 // before it ends. When Gateway refuses a sentence, the system's voice says the rest of the answer; with no voice service
-// or no voice minutes left, the rest of the call. A port of crates/nexus-desktop-voice/src/gateway_voice.rs.
+// or no voice minutes left, the rest of the call.
 //
-// ./run.ts looks at it thirty times a second (`speaking`), and each look moves it on: it needs no clock of its own.
+// /run.ts looks at it thirty times a second (`speaking`), and each look moves it on: it needs no clock of its own.
 
 /** Sentences fetched at once, the one that plays not counted. */
 const AHEAD = 2

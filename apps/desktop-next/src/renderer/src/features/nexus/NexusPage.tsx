@@ -1,6 +1,6 @@
 import { type ReactNode, Suspense, useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Brain, CloudOff, Ellipsis, Lightbulb, MessageCircle, Pause, Play, ShieldCheck } from 'lucide-react'
+import { Brain, Calendar, CloudOff, Ellipsis, Lightbulb, MessageCircle, Pause, Play, ShieldCheck } from 'lucide-react'
 import { showHidden } from '@shared/links'
 import type { Brief, Intro } from '@shared/nexus-agent/settings'
 import { attentionOf, markOf } from '@shared/view-models/attention'
@@ -9,6 +9,7 @@ import { age, timeOfDay } from '@/lib/format'
 import { useTick } from '@/lib/useTick'
 import { useAccess } from '@/models/access'
 import { readBegin } from '@/features/home'
+import { useMeetingsOn } from '@/features/meetings'
 import { writeDraft } from '@/models/drafts'
 import { navigate } from '@/models/navigation'
 import { askPauseNexus, nexusSessions, resumeNexus, useNexusAway, useNexusPaused, useNexusThere } from '@/models/nexusState'
@@ -63,6 +64,7 @@ export function NexusPage() {
 
 function Head() {
   const paused = useNexusPaused()
+  const meetings = useMeetingsOn()
   return (
     <ViewBar border className="@container">
       <LogoMarkSmall className="size-5 shrink-0 text-foreground" />
@@ -71,6 +73,11 @@ function Head() {
         {paused && <span className="flex h-5 shrink-0 items-center rounded-sm bg-well px-1.5 text-xs text-muted-foreground">Paused</span>}
       </div>
       <div className="no-drag flex shrink-0 items-center gap-1 @max-[560px]:hidden">
+        {meetings && (
+          <Button size="sm" variant="ghost" icon={Calendar} onClick={() => navigate('meetings')}>
+            Meetings
+          </Button>
+        )}
         <Button size="sm" variant="ghost" icon={ShieldCheck} onClick={() => navigate('settings', { section: 'assistant' })}>
           Permissions
         </Button>
@@ -89,7 +96,7 @@ function Head() {
             <IconButton icon={Ellipsis} label="More for Nexus" tooltip={false} />
           </MenuTrigger>
           <MenuContent align="end">
-            <NexusItems />
+            <NexusItems meetings={meetings} />
           </MenuContent>
         </Menu>
       </div>

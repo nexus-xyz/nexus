@@ -20,7 +20,7 @@ pub enum Opens {
     App,
 }
 
-/// Formats the Files tool cannot show but a document app can: office documents, and AVIF, which GPUI does not draw.
+/// Formats the Files tool cannot show but a document app can: office documents, and AVIF, which the desktop app does not draw.
 /// Every one of them is in `output_files::can_open`, so "Open in default app" may launch it.
 const APP_ONLY: &[&str] = &[
     "doc", "docx", "odt", "rtf", "xls", "xlsx", "ods", "ppt", "pptx", "odp", "avif",

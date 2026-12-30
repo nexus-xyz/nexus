@@ -312,11 +312,10 @@ function Wave({ bars, live, theme }: { bars: number[]; live: boolean; theme: The
 }
 
 /** The mic when it does not listen: quiet, a turning ring while the last words come in, slashed in red when refused. */
-export function MicButton({ view, theme, onPress, onHold, disabled }: {
+export function MicButton({ view, theme, onPress, disabled }: {
   view: DictationView;
   theme: Theme;
   onPress: () => void;
-  onHold?: () => void;
   disabled?: boolean;
 }) {
   const finishing = view.state === "finishing";
@@ -325,13 +324,10 @@ export function MicButton({ view, theme, onPress, onHold, disabled }: {
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={finishing ? "Finishing" : "Dictate"}
-      accessibilityHint={onHold ? "Tap to dictate. Touch and hold to talk to Nexus." : "Speak, and Nexus types it into your message"}
-      accessibilityActions={onHold ? [{ name: "voiceChat", label: "Talk to Nexus" }] : undefined}
-      onAccessibilityAction={(event) => { if (event.nativeEvent.actionName === "voiceChat") onHold?.(); }}
+      accessibilityHint="Speak, and Nexus types it into your message"
       accessibilityState={{ disabled: disabled || finishing, busy: finishing }}
       style={({ pressed }) => [styles.micTarget, pressed && styles.pressed]}
       onPress={onPress}
-      onLongPress={onHold}
       disabled={disabled || finishing}
     >
       <View style={[styles.mic, finishing && { backgroundColor: theme.fill }]}>

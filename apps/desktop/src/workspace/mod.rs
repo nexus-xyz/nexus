@@ -433,6 +433,8 @@ mod sign_in;
 mod sign_in_parts;
 mod sign_in_view;
 mod slash;
+#[cfg(test)]
+mod source_checks_tests;
 mod stacked_replies;
 mod start_blockers;
 mod start_hints;
@@ -1107,7 +1109,7 @@ impl Workspace {
         let usage_prompt = usage_prompt::UsagePrompt::mount(cx);
         let outside_prompt = outside_prompt::OutsidePrompt::mount(cx);
         let restart_prompt = restart_prompt::RestartPrompt::mount(&mut subscriptions, window, cx);
-        let remote_control_prompt = remote_control_prompt::RemoteControlPrompt::mount(&mut subscriptions, window, cx);
+        let remote_control_prompt = cx.new(|_| remote_control_prompt::RemoteControlPrompt::default());
         let this = cx.entity().downgrade();
         subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
             nexus_desktop_core::signals::input(&usage::window_key(window));
@@ -1681,11 +1683,10 @@ impl Workspace {
                 if !self.panel {
                     self.take_crash(window, cx);
                     let projects = self.runner.as_ref().map(|runner| runner.projects());
-                    let signed_in_at = crate::paths::signed_in_at(self.gateway.url());
                     let prompt = &self.prompts.remote_control_prompt;
-                    prompt.update(cx, |prompt, cx| prompt.ask(projects.clone(), signed_in_at, cx));
+                    prompt.update(cx, |prompt, cx| prompt.ask(projects.clone(), cx));
                     let asks = &self.prompts.control_ask_prompt;
-                    asks.update(cx, |prompt, cx| prompt.watch(projects, signed_in_at, cx));
+                    asks.update(cx, |prompt, cx| prompt.watch(projects, cx));
                 }
                 if let Some(account) = self.account_gateway() {
                     account.list_sessions();
@@ -2804,6 +2805,16 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
+        // ⇧⌘V (Ctrl+Shift+V): start a voice call in the composer in front, or end the one open (`session_voice.rs`).
+        if share_shortcut
+            && keystroke.modifiers.shift
+            && !keystroke.modifiers.alt
+            && keystroke.key.eq_ignore_ascii_case("v")
+            && session_voice::toggle(self, window, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
         let plain = !keystroke.modifiers.modified();
         if self.paste_as_text(keystroke, window, cx) {
             cx.stop_propagation();
@@ -3126,13 +3137,10 @@ impl Workspace {
             _ if plain && self.question_key(key, window, cx) => {
                 cx.stop_propagation();
             }
-            // Esc in the panel during a voice call ends the call, never the panel: the next Esc closes it. With the
-            // focus in the pane, the pane's own Esc does it (in its Type box, Esc closes the box) (`chat_voice.rs`).
-            "escape" if self.panel && plain && chat_voice::pane(self, cx).is_some() => {
-                if !chat_voice::pane_focused(self, window, cx) {
-                    chat_voice::end(self, window, cx);
-                    cx.stop_propagation();
-                }
+            // During a voice call Esc ends the call, never the turn or the panel: the next Esc does that. Space in the
+            // empty composer talks over Nexus (`session_voice::key`).
+            _ if plain && session_voice::key(self, keystroke, window, cx) => {
+                cx.stop_propagation();
             }
             "escape" if self.esc_stops_turn() && !acp_review::protects_turn(self, cx) => {
                 self.stop(window, cx);
@@ -3279,6 +3287,8 @@ impl Workspace {
                     bar.when(!side_maximized, |bar| {
                         bar.child(self.title_bar.clone().cached(title_bar::TitleBar::style()))
                     })
+                    // A session's voice call while another view shows (`session_voice_away.rs`).
+                    .children(session_voice::away::pill(self, palette, cx))
                     .children(self.render_ide_toggle(palette, cx))
                     .children(self.render_bottom_panel_toggle(palette, cx))
                     .children(self.render_ide_terminal_toggle(palette, cx))
@@ -3687,22 +3697,10 @@ impl Workspace {
             return blocker;
         }
         match &self.view {
-            View::Chat => {
-                let chat = self.render_chat(palette, cx).into_any_element();
-                // A voice call's pane beside the chat (`session_voice.rs`).
-                session_voice::beside(self, chat, window, palette, cx)
-            }
+            View::Chat => self.render_chat(palette, cx).into_any_element(),
             View::Code(view) if self.agent_view_open() => self.render_agent_view(view, palette, cx),
-            View::Code(view) => {
-                let session = self.render_code(view, palette, cx);
-                // A voice call's pane beside the session (`session_voice.rs`).
-                session_voice::beside(self, session, window, palette, cx)
-            }
-            View::NewCode => {
-                let home = self.render_new_code(palette, cx).into_any_element();
-                // A voice call opened here, before its session exists (`session_voice.rs`).
-                session_voice::beside(self, home, window, palette, cx)
-            }
+            View::Code(view) => self.render_code(view, palette, cx),
+            View::NewCode => self.render_new_code(palette, cx).into_any_element(),
             View::Inbox => self.render_inbox(palette, cx).into_any_element(),
             View::Docs => self.render_docs(palette, cx).into_any_element(),
             View::Issues => self.render_issues(palette, cx).into_any_element(),

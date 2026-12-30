@@ -122,9 +122,7 @@ impl Render for SideChat {
                     .child(body)
                     .child(crate::ui::frost::top_fade(p))
                     .child(dock)
-                    .when(!self.scroll.at_end(), |pane| pane.child(jump))
-                    // A voice call's pane in the log's and composer's place, under the head (`voice.rs`).
-                    .children(self.render_voice(p, cx)),
+                    .when(!self.scroll.at_end(), |pane| pane.child(jump)),
             )
     }
 }

@@ -27,8 +27,19 @@ export function Unpinned({ notebook, open, onOpenChange }: { notebook: Notebook;
             const page = note.lifted && notebook.placeOf(note)?.page
             return (
               <div key={note.id} role="note" aria-label={page ? `Note of page ${pageName(labels, page)}` : 'Note'} className="flex flex-col rounded-control bg-surface shadow-panel">
-                <div className="relative h-24 overflow-hidden rounded-t-control text-sm text-note-ink" style={{ ...noteColour(note.hue), backgroundColor: 'var(--note)' }} onClick={() => editing !== note.id && notebook.edit(note.id)}>
-                  {editing === note.id ? <CardText notebook={notebook} note={note} /> : <p className="h-full overflow-auto p-2 break-words whitespace-pre-wrap">{note.card?.text}</p>}
+                <div className="relative h-24 overflow-hidden rounded-t-control text-sm text-note-ink" style={{ ...noteColour(note.hue), backgroundColor: 'var(--note)' }}>
+                  {editing === note.id ? (
+                    <CardText notebook={notebook} note={note} />
+                  ) : (
+                    <button
+                      type="button"
+                      aria-label={note.card?.text.trim() ? undefined : 'Edit note'}
+                      className="block size-full overflow-auto text-left outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-inset"
+                      onClick={() => notebook.edit(note.id)}
+                    >
+                      <span className="block min-h-full p-2 break-words whitespace-pre-wrap">{note.card?.text}</span>
+                    </button>
+                  )}
                   {note.card && <InkLines ink={note.card.ink} scale={1} className="stroke-note-ink" />}
                 </div>
                 <div className="flex items-center gap-0.5 p-1">

@@ -1,3 +1,4 @@
+import type { Inbox } from './activity'
 import { defineRoute } from '@/models/navigation'
 import { defineOverlay, part } from '@/models/registry'
 
@@ -5,7 +6,7 @@ declare module '@/models/navigation/route' {
   interface Routes {
     /** `message`: the one to go to, in its thread or among the first messages. */
     channel: { channel: string; thread?: string; message?: string }
-    channels: object
+    channels: { view?: Inbox }
   }
 }
 declare module '@/models/registry' {

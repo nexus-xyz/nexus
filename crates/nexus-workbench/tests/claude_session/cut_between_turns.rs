@@ -223,3 +223,35 @@ async fn an_input_of_gateway_whose_turn_was_cut_goes_by_itself_once() {
     again.shutdown().await;
     end(cut.s).await;
 }
+
+/// The turn ended, and a sub-agent it left in the background still runs when Nexus is killed. No run's end says that
+/// it stopped, so the next start does, once, and starts nothing.
+#[tokio::test]
+async fn background_work_lost_in_a_crash_is_said_to_have_stopped_once() {
+    let s = setup("cut-between-background");
+    let (id, _) = start_with_queue(&s, "bgagent Survey it", &[]).await;
+    wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 1).await;
+    until_idle(&s.workbench, &id).await;
+    let after = s.root.join("after.sqlite3");
+    for part in ["", "-wal"] {
+        let file = |db: &std::path::Path| PathBuf::from(format!("{}{part}", db.display()));
+        std::fs::copy(file(&s.db), file(&after)).expect("the store at that moment");
+    }
+    let stopped = |events: &[StoredEvent]| {
+        let kinds = events.iter().filter_map(|e| e.event.notice_kind());
+        kinds.filter(|kind| *kind == NoticeKind::BackgroundEnded).count()
+    };
+    assert_eq!(
+        stopped(&s.workbench.events(&id, 0).expect("events")),
+        0,
+        "it still runs"
+    );
+    for run in ["the next start", "the start after it"] {
+        let again = start(&s.host, &after);
+        let events = again.events(&id, 0).expect("events");
+        assert_eq!(stopped(&events), 1, "{run}");
+        assert_eq!(waiting::turn_starts(&events), 1, "{run}: it starts nothing");
+        again.shutdown().await;
+    }
+    end(s).await;
+}

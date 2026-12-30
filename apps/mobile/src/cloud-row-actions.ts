@@ -65,6 +65,28 @@ export function splitCloudPins<T extends Pick<CloudRow, "key" | "sessionId" | "r
   return { pinned, rest: rows.filter((row) => !shown.has(row.key)) };
 }
 
+/**
+ * What Archive with subsessions ends: the root and `children` (the subsessions the list shows under it), without the
+ * pinned ones. `staying` counts the root's pinned subsessions in `rows`, every row this phone holds. The drawer shows
+ * them on their own, in Pinned.
+ */
+export function archiveTree<T extends Pick<CloudRow, "key" | "sessionId" | "rootId">>(root: T, children: readonly T[], rows: readonly T[], pins: readonly string[]): { rows: T[]; staying: number } {
+  const pinned = new Set(pins);
+  return {
+    rows: [root, ...children.filter((child) => !pinned.has(child.key))],
+    staying: root.sessionId ? rows.filter((row) => row.rootId === root.sessionId && pinned.has(row.key)).length : 0,
+  };
+}
+
+const counted = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
+
+/** Before Archive with subsessions: what it leaves. Nothing without a pinned subsession. */
+export const stayingText = (staying: number) => staying ? `${counted(staying, "pinned subsession")} will stay.` : undefined;
+
+/** After Archive with subsessions: what it ended, and what it left. */
+export const archivedTreeText = (ended: number, staying: number) =>
+  `Archived ${counted(ended, "session")}.${staying ? ` ${counted(staying, "pinned subsession")} stayed.` : ""}`;
+
 /** What ending several rows came to: the ones ended, the ones that need the person to confirm first, and why. */
 export type EndedRows<T> = { ended: T[]; held: T[]; worktrees: string[]; error?: unknown };
 

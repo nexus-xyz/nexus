@@ -555,6 +555,23 @@ impl Setup {
             .collect()
     }
 
+    /// After a restart, fetches the history that the last host did not finish, for a machine that is ready: of the
+    /// primary and of every other repository. nexus-host does so for each project's own folder only, and a project
+    /// folder is no repository. It runs git, so it blocks.
+    pub(crate) fn resume_history(&self, path: &str) {
+        if !matches!(self.inner().phase, Some(Phase::Ready { .. })) {
+            return;
+        }
+        for folder in self.folder().into_iter().chain(self.sibling_folders()) {
+            // One that a run did not give back stays as it is.
+            #[cfg(target_os = "linux")]
+            if crate::setup_user::is_handed_over(&folder) {
+                continue;
+            }
+            clone::resume_deepen(folder, path.to_string());
+        }
+    }
+
     /// The primary's folder `dest` and every other repository's, as they were saved: also one without a git folder.
     fn all_folders(&self, dest: &Path) -> Vec<PathBuf> {
         std::iter::once(dest.to_path_buf())

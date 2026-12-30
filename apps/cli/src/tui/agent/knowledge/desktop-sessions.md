@@ -85,6 +85,5 @@ Turns the person starts in a subsession stay there. Use `report_to_parent` when 
 
 ## Browser state
 
-- Primary CEF tabs, Back/Forward, Settings positions and Gateway chats/queues survive close/reopen.
-  Local Code CEF tabs detach/return with pages/history. Tools/approvals keep their source/session; parked calls pause.
-  Identity/credential changes and quit clear owners. Servo/popups are excluded. Live platform acceptance remains pending.
+- Each session has its own Browser tabs. If Nexus keeps running when you close the window, the tabs stay open.
+  Switching accounts closes the pages.

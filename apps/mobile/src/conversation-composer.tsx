@@ -11,7 +11,7 @@ import type { Theme } from "@/theme";
 
 /**
  * The floating composer: Liquid Glass on iOS 26 (`glass.tsx` has the stand-ins), over a fade of the screen, in the
- * desktop's frame (`apps/desktop/src/workspace/composer.rs`). `footer` sits under the pill, above the home indicator
+ * desktop's frame. `footer` sits under the pill, above the home indicator
  * (the Assistant's line).
  */
 export function Composer({ theme, focused, box, footer, children }: { theme: Theme; focused: boolean; box: boolean; footer?: React.ReactNode; children: React.ReactNode }) {

@@ -1,7 +1,7 @@
 import type { StartRequest } from '@shared/contract/local'
 
 // What an agent asks before it starts a session. The core protocol only counts them, so the list
-// and the answer go over version 1 of the service's protocol, as GPUI's card does.
+// and the answer go over version 1 of the service's protocol, as the desktop app's card does.
 
 type Call = <T>(call: string, args: Record<string, unknown>) => Promise<T>
 

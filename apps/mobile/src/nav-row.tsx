@@ -136,7 +136,7 @@ export function NavIcon({ name }: { name: ComponentProps<typeof Icon>["name"] | 
 }
 
 /**
- * A session's mark (P94·A), as the desktop's sidebar draws it (GPUI `sidebar.rs` `status_mark`): a ring turning on a
+ * A session's mark (P94·A), as the desktop's sidebar draws it: a ring turning on a
  * faint track while its agent works, an amber dot breathing a soft ring while it waits on you, a red cross when it
  * failed, and at rest a 10 pt ring, faint, or in the text's colour when it is the one on screen. Reduce Motion holds the
  * ring and the breath still. It only decorates: the row says the state in words.

@@ -58,7 +58,30 @@ const ends = async (page: Page) => {
 const resulted = async (page: Page) => (await offered(page), await page.getByRole('button', { name: /^Start: Prepare your launch review/ }).click(), await page.getByText('Here is the brief for Thursday').waitFor())
 const offered = async (page: Page) => (await ends(page), await page.getByRole('button', { name: /^Start: Prepare your launch review/ }).waitFor())
 
+function workError(recover: boolean) {
+  return {
+    world: 'first-day',
+    refused: '500',
+    run: async (page: Page) => {
+      let down = true
+      await page.route('**/v1/connectors', (route) => down ? route.fulfill({ status: 500, json: { error: { message: 'Try later.' } } }) : route.continue())
+      await at(page, 'work', 'Connect your work')
+      await page.getByText(/Couldn't read your connectors/).waitFor()
+      const retry = page.getByRole('button', { name: 'Try again' })
+      await retry.waitFor()
+      await page.getByRole('button', { name: 'Skip' }).waitFor()
+      if (!recover) return
+      down = false
+      await retry.click()
+      await page.getByRole('button', { name: 'Connect Slack' }).waitFor()
+      await page.getByRole('button', { name: 'Continue' }).waitFor()
+    },
+  }
+}
+
 export default {
+  'work-failed': workError(false),
+  'work-retry': workError(true),
   'sign-in': { world: 'signed-out', refused: '401', run: async (page) => (await title(page, 'Sign in to Nexus'), await still(page)) },
   'sign-in-phone': { world: 'signed-out', refused: '401', size: [390, 780], run: async (page) => (await title(page, 'Sign in to Nexus'), await still(page)) },
   plans: { world: 'first-day', run: async (page) => (await plans(page), await page.getByRole('button', { name: 'Connect ChatGPT' }).waitFor()) },

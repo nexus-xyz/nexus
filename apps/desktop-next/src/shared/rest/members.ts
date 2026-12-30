@@ -62,7 +62,7 @@ declare module './api' {
     'members.photo': { params: { photo: string }; result: string | null }
     /** `dryRun` sends nothing and says what would happen. */
     'members.invite': { params: { emails: string[]; role: string; dryRun?: boolean; expect?: number; addSeats?: boolean }; result: InviteAnswer }
-    /** `elsewhere`: the sign-in provider holds this server's invitations, so only the website lists them. */
+    /** `elsewhere`: the sign-in provider holds this server's invitations, so nothing lists them here. */
     'members.invitations': { params: void; result: { elsewhere: boolean; list: Invitation[] } }
     /** A new link by email; the old one stops working. */
     'members.resendInvitation': { params: { id: string }; result: { status: string; message: string } }

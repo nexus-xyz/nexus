@@ -1,5 +1,5 @@
-//! Plain values shared by `nexus-desktop-core` (which reads and saves them) and `nexus-desktop-ui` (which draws with
-//! them). No I/O but the clock, so the UI crate builds for WebAssembly too.
+//! Plain values shared by `nexus-desktop-core` (which reads and saves them) and the desktop UI (which draws with
+//! them). No I/O but the clock, so it builds for WebAssembly too.
 
 pub mod ago;
 pub mod chat_rewind;

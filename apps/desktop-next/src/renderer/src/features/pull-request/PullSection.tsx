@@ -14,7 +14,7 @@ import { setWatch, useWatches } from '@/models/pullWatch'
 import { covers, useCovers } from './follow'
 import { took } from './watch'
 
-/** The session's pull requests in the Agents tab: what is wrong, and telling the agent (GPUI session_pr_section.rs). */
+/** The session's pull requests in the Agents tab: what is wrong, and telling the agent. */
 export function PullSection({ session }: { session: string }) {
   const row = useSessionRow(session)
   return row && row.kind !== 'chat' ? <Pulls session={session} /> : null

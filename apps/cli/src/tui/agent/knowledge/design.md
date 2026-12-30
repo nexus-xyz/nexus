@@ -53,8 +53,9 @@ nexus design-system list           # all of them, and which one new designs use
 - `nexus pages check <page-id>` checks a published design against its design system. It finds colours, font sizes and spacing that are off its tokens, and text below WCAG AA contrast. It changes nothing.
 - Owners and admins make a design system from a repository with `nexus design-system sync <path>`. It reads the tokens, the `DESIGN.md` and the component names.
 - Owners and admins choose the default with `nexus design-system use <name>`.
-- GPUI shows Design systems under Settings › General. Read tokens, themes, notes and components there.
-- Only owners and admins can change its default. Sync new systems from their repository with the CLI.
+- In Nexus Desktop, open Settings › Design systems. Choose **Colors and sizes** to inspect tokens by theme, components and notes.
+- With `org.settings`, choose **Make default** to use that system for new designs.
+- Under **Import from a repository**, copy the command and run it in the repository.
 
 ## A slide deck
 

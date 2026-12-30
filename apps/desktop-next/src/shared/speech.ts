@@ -3,7 +3,7 @@
 //
 // The address stays where the sign-in is: in the host process (src/host/speech.ts), or, on the web, in the platform
 // layer. A page gets what was heard and nothing else (`SpeechNews`), and gives sound. The service takes 16 kHz mono
-// 16-bit PCM and answers with `Turn` messages. A port of crates/nexus-desktop-services/src/dictation.rs.
+// 16-bit PCM and answers with `Turn` messages.
 
 /** What the service takes, a second. */
 export const SPEECH_RATE = 16_000

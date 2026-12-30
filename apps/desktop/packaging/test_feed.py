@@ -1,6 +1,6 @@
 """Tests for feed.py. Run them with `python3 -m unittest apps/desktop/packaging/test_feed.py`.
 
-`testdata/latest.json` is the manifest feed.py writes for the files `release()` makes. The updater crate parses the
+`apps/desktop-next/packaging/notice/testdata/latest.json` is the manifest feed.py writes for the files `release()` makes. The updater crate parses the
 same file (crates/nexus-desktop-updates/tests/release_feed.rs), so the script and the app agree on the format.
 """
 
@@ -18,7 +18,7 @@ import feed  # noqa: E402
 
 VERSION = "1.2.3-beta.4"
 BASE = "https://downloads.example/desktop-oss/beta/1.2.3-beta.4"
-GOLDEN = Path(__file__).parent / "testdata" / "latest.json"
+GOLDEN = Path(__file__).parents[2] / "desktop-next" / "packaging" / "notice" / "testdata" / "latest.json"
 
 
 def signature(file: str, version: str = VERSION) -> str:

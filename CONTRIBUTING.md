@@ -1,6 +1,6 @@
 # Contributing to Nexus
 
-Thanks for helping. This guide is for anyone who wants to change the desktop app, the `nexus` command line, the
+Thanks for helping. This guide is for anyone who wants to change Nexus Desktop, the `nexus` command line, the
 phone app or the shared crates. It says how to set up, what we expect in a pull request, and how to sign your work.
 By taking part you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
@@ -42,23 +42,25 @@ By taking part you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Set up
 
-Follow "Build from source" in the [README](README.md). Then run the app in the `fast` profile:
+For Nexus Desktop, follow [apps/desktop-next/docs/START.md](apps/desktop-next/docs/START.md). It needs Node 22.12 or
+newer, and `gh` for the engine. It needs no Rust.
 
 ```sh
-cargo run -p nexus-desktop-gpui --locked --profile fast
+cd apps/desktop-next
+npm ci
+npm run dev:web       # in a browser, with made-up data
+npm run dev:fake      # in Electron, with made-up data
+npm run dev           # in Electron, with your own account and sessions
+npm run check         # types, lint, tests and speed
 ```
 
-rustup installs the Rust version that `rust-toolchain.toml` pins on first use.
-The `.devcontainer/` folder builds a Linux box with the toolchain and the system packages, if you prefer a container.
+For the Rust crates and the `nexus` CLI, install Rust 1.100 with [rustup](https://rustup.rs).
+`rust-toolchain.toml` pins it, so rustup installs it the first time you run `cargo` in the repository.
+The `.devcontainer/` folder builds a Linux box with the Rust toolchain, Node and the system packages.
 
-These settings help while you work:
-
-- `CARGO_PROFILE_DEV_DEBUG=0` turns off debug info. It fills a lot of disk for this crate.
-- `CEF_PATH=$HOME/.cache/nexus-cef` shares one CEF download between checkouts.
-- `NEXUS_BUILD_SHA=local` avoids rebuilds when the commit changes.
-
-The [contributor guide](docs/guides/contributing.md) says where code goes, how state moves, and the rules that keep frames cheap.
+The [contributor guide](docs/guides/contributing.md) says where code goes, how state moves, and how to test each part.
 [ARCHITECTURE.md](ARCHITECTURE.md) maps the repository.
+The Electron app has its own [guide](apps/desktop-next/docs/CONTRIBUTING.md) and [architecture](apps/desktop-next/docs/ARCHITECTURE.md).
 
 ## Tests and checks
 
@@ -66,28 +68,27 @@ Locally, run only the tests of the modules you changed, and clippy for the packa
 CI runs the full suites below on every pull request that is ready for review. Do not run them locally.
 Look at a failure outside your change only when CI reports it.
 Filter tests by module path, for example
-`cargo nextest run --locked -p nexus-desktop-gpui -E 'test(/^workspace::sidebar::/)'`
+`cargo nextest run --locked -p nexus-agents -E 'test(/^entry::/)'`
 or `cargo test --locked -p nexus-agents entry::`.
 
-CI checks each package on its own, never with `--workspace`. The desktop app turns on features of shared crates
+CI checks each package on its own, never with `--workspace`. The desktop engine turns on features of shared crates
 that the CLI leaves off, so a workspace build tests a different CLI. These are the commands the workflows in
 `.github/workflows` run.
 
-On a draft pull request, the `crates`, `cli`, `desktop` and `web` workflows run only lint checks, no tests.
+On a draft pull request, the `crates`, `cli` and `desktop` workflows run only lint checks, no tests.
 Mark the pull request ready to run everything on the same commit.
 To run everything on a draft, ask a maintainer to add the `full-ci` label.
 
-Formatting, for every change:
+Formatting, for every Rust change:
 
 ```sh
 cargo fmt --all -- --check
 ```
 
-The desktop app (`desktop.yml`, on Linux, macOS and Windows):
+The Electron app (`desktop-next.yml`, called by `desktop.yml`; [its own guide](apps/desktop-next/docs/CONTRIBUTING.md)):
 
 ```sh
-cargo clippy --locked -p nexus-desktop-gpui --all-targets
-cargo nextest run --locked -p nexus-desktop-gpui
+cd apps/desktop-next && npm ci && npm run get && npm run check
 ```
 
 The CLI (`cli.yml`):
@@ -102,10 +103,14 @@ The merge queue also runs both commands with `--no-default-features`.
 The shared crates (`crates.yml`), and the dependency licenses and sources:
 
 ```sh
-cargo clippy --locked --workspace --exclude nexus-desktop-gpui --exclude nexus-cli --all-targets --all-features -- -D warnings
-cargo nextest run --locked --workspace --exclude nexus-desktop-gpui --exclude nexus-cli --all-features
+cargo clippy --locked --workspace --exclude nexus-cli --all-targets --all-features -- -D warnings
+cargo nextest run --locked --workspace --exclude nexus-cli --all-features
 cargo deny --locked check licenses sources
 ```
+
+The desktop crates on Linux, macOS and Windows (`desktop.yml`) use the same clippy and nextest commands for each
+package they name, and `desktop.yml` calls `desktop-next.yml` when the Electron app changed.
+The required check `desktop (all systems)` passes only when every system that ran passed or skipped.
 
 The phone app and the kit (`mobile.yml`), from the repository root:
 
@@ -116,19 +121,17 @@ npm test
 (cd apps/mobile && npm ci && npm run typecheck)
 ```
 
-The Electron app (`desktop-next.yml`; [its own guide](apps/desktop-next/docs/CONTRIBUTING.md)):
+The session engine ratchet (`architecture.yml`; the required check `ratchet`):
 
 ```sh
-cd apps/desktop-next && npm ci && npm run check
+python3 .github/scripts/architecture_check.py
 ```
 
 The tests use [cargo-nextest](https://nexte.st). `cargo test --locked -p <package>` also works.
 [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) checks dependencies against `deny.toml`.
 Pull requests run the same checks, so keep them green.
 If you have [just](https://github.com/casey/just), `just --list` shows shortcuts for some of these commands. It is optional.
-The CLI and the shared crates fail on any clippy warning. The desktop app is not clippy-clean yet, so add no new
-warnings there.
-GPUI tests use `TestAppContext` and run without a display. `apps/desktop/src/pages/ui_tests.rs` and `crates/nexus-desktop-ui/src/motion/mark.rs` show the pattern.
+The CLI and the shared crates fail on any clippy warning.
 
 Every fix lands with its test. For a bug fix, write a test that fails before your change and passes after it.
 For a feature, add tests for the behavior you add. If a change cannot be tested, say why in the pull request.
@@ -136,8 +139,7 @@ For a feature, add tests for the behavior you add. If a change cannot be tested,
 ## Style
 
 - Run `cargo fmt`. The repository's `rustfmt.toml` sets the rules.
-- Put logic that has no UI (sorting, labels, parsing, defaults) in a plain function with unit tests, not in `render`.
-- Keep `render` cheap. It builds elements and does no heavy work.
+- Put logic that has no UI (sorting, labels, parsing, defaults) in a plain function with unit tests.
 - Log errors. Do not discard a `Result` with `let _ =`.
 - In comments, docs and commit messages, use plain, short sentences.
 

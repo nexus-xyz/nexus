@@ -1,6 +1,6 @@
 /**
- * The referral offer's words, one source for Nexus UI and the phone; the desktop app copies them
- * (`desktop-gpui/src/pages/referrals.rs`). The amount comes from the Gateway (`rewardUsdDecimal`), never from the
+ * The referral offer's words, one source for Nexus UI and the phone; the desktop app copies them.
+ * The amount comes from the Gateway (`rewardUsdDecimal`), never from the
  * client. While Nexus pays no reward (`rewardsActive` is not true), the words promise no money.
  */
 import type { ReferralList, ReferralRewardProgress, ReferredPerson } from "./api";

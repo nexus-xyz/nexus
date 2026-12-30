@@ -9,7 +9,7 @@ import { resumeTurn, useCut } from '../resume'
 import { stillRunning, stoppedShort } from '../conversation'
 import { BY_YOU } from '../subsessions'
 
-/** After a stop: Continue, the way back into the turn, and what still runs with Stop all (GPUI: interrupt_bars.rs). */
+/** After a stop: Continue, the way back into the turn, and what still runs with Stop all. */
 export function ContinueBar({ session }: { session: string }) {
   const stopped = useLive(session, (s) => !s.kept && s.turn === undefined && stoppedShort(s.rows))
   const row = useSessionRow(session)

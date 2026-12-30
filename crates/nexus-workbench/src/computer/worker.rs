@@ -940,24 +940,26 @@ mod tests {
 
     #[cfg(feature = "muse")]
     #[test]
-    fn phone_handoff_uses_the_target_agents_mode_and_refuses_an_unsupported_saved_mode() {
-        let mut project = project_choice("muse", "plan");
-        let start = |project: &ProjectChoice, agent, saved| {
-            phone_start_args(project, agent, saved, None, "Continue.".into(), None, "request")
+    fn phone_handoff_to_muse_keeps_manual() {
+        let mut project = project_choice("claude", "default");
+        let start = |project: &ProjectChoice, saved| {
+            phone_start_args(
+                project,
+                SessionAgent::Muse,
+                saved,
+                None,
+                "Continue.".into(),
+                None,
+                "request",
+            )
         };
-        let claude = start(&project, SessionAgent::Claude, None).expect("handoff to Claude");
-        assert_eq!(claude.permission_mode, "default");
-
-        project.settings.agent = "claude".into();
-        project.settings.permission_mode = "default".into();
-        let muse = start(&project, SessionAgent::Muse, None).expect("handoff to Muse");
-        assert_eq!(muse.permission_mode, "plan");
         assert_eq!(
-            start(&project, SessionAgent::Muse, Some(PermissionMode::Default))
-                .err()
-                .as_deref(),
-            Some("Muse Code does not offer Manual. Choose Plan, Accept edits, Auto, Bypass permissions.")
+            start(&project, None).expect("handoff to Muse").permission_mode,
+            "default"
         );
+        project.settings.permission_mode = "plan".into();
+        let saved = start(&project, Some(PermissionMode::Default)).expect("saved Manual");
+        assert_eq!(saved.permission_mode, "default");
     }
 
     fn code(outcome: Option<Outcome>) -> Option<String> {

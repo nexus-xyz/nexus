@@ -3,7 +3,7 @@
 //!
 //! tokio compiles its task machinery (the harness that polls, cancels and completes a task) again for each type of
 //! future it spawns, about 3,000 lines of LLVM IR per type. The app spawns hundreds of types, and this machinery was a
-//! quarter of the code in nexus-desktop-sessions. A boxed task has one type per output type, so the machinery compiles
+//! quarter of the code in the desktop app. A boxed task has one type per output type, so the machinery compiles
 //! a few times instead. The cost at run time is one allocation per spawn, next to the one tokio already makes.
 
 use std::future::Future;

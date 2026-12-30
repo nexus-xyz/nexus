@@ -16,7 +16,7 @@ import { spanBoxes } from './read/blocks'
 import type { Mark } from './read/text'
 
 // The notes of an open PDF: highlights, cards on the pages and off them, drawings. A passage is kept by its words, and
-// found again when the file opens; one that is found nowhere keeps its words in the list. The rules are the GPUI app's
+// found again when the file opens; one that is found nowhere keeps its words in the list. The rules are the desktop app's
 // (nexus #2796 to #2901).
 
 /** The letters of a passage on one page, from 1. */

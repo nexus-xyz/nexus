@@ -108,7 +108,7 @@ async fn a_held_session_comes_back_whole_when_gateway_refuses() {
     let old = f.target("a").sync_id;
     f.backend.controls.store(true, Ordering::SeqCst);
     f.backend.gateway_trust.store(true, Ordering::SeqCst);
-    f.wb.answer_remote_control(true, Some(crate::now_ms())).expect("yes");
+    f.wb.answer_remote_control(true).expect("yes");
     let identity = f.backend.identity.clone();
     f.wb.store().keep_served(&identity, &old, "a").expect("kept");
     f.backend.delete(&old).await.expect("sealed copy gone");
@@ -159,7 +159,7 @@ async fn turning_remote_control_off_gives_held_sessions_back_to_sealed_sync() {
     f.event("a", "one");
     f.backend.controls.store(true, Ordering::SeqCst);
     f.backend.gateway_trust.store(true, Ordering::SeqCst);
-    f.wb.answer_remote_control(true, Some(crate::now_ms())).expect("yes");
+    f.wb.answer_remote_control(true).expect("yes");
     let identity = f.backend.identity.clone();
     let sync_id = f.target("a").sync_id;
     f.wb.store().keep_served(&identity, &sync_id, "a").expect("kept");

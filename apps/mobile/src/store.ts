@@ -33,6 +33,11 @@ export function remove(key: string) {
   void Storage.removeItemAsync(key).catch(() => undefined);
 }
 
+/** Writes `key` before it returns, and throws when storage refuses: for a value that must be there if the app closes next. */
+export function saveNow(key: string, value: unknown) {
+  Storage.setItemSync(key, JSON.stringify(value));
+}
+
 /** Removes `key` before it returns, and throws when storage refuses: for a removal the person is told of. */
 export function removeNow(key: string) {
   Storage.removeItemSync(key);

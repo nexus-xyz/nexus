@@ -1,5 +1,6 @@
-//! Voice mode in Code: the Assistant's voice button and pane, in every Code composer that can send a message, relaying
-//! to the session's agent. Each turn the person speaks goes out through the composer, exactly as typed and sent with
+//! Voice mode in Code: a call that lives in every Code composer that can send a message, relaying to the session's
+//! agent. The composer's parts come from `voice::in_composer`: Voice ⇄ End call, the mic ⇄ mute, the state word over
+//! the box, the hint under it and the notice above it. ⇧⌘V starts and ends a call ([`toggle`]). Each turn the person speaks goes out through the composer, exactly as typed and sent with
 //! Enter: into the session, which a send resumes or wakes, or, in New session, as the new session's first prompt with
 //! the agent, model, project and machine the composer has chosen. Nexus says the agent's prose as it streams, sentence
 //! by sentence within the brief's budget (`voice/relay.rs`, `voice/stream.rs`), and thinks while the agent works.
@@ -16,14 +17,13 @@
 //! a typed event (`wb_voice_call`), so the transcript draws it at its place and again when the session opens later
 //! (`Block::Voice`).
 //!
-//! The main chat's composer (`View::Chat`) has the same button and pane: each spoken turn goes out through the chat's
+//! The main chat's composer (`View::Chat`) holds a call the same way: each spoken turn goes out through the chat's
 //! send, as typed, and its answer is said as it streams (`voice/chat_relay.rs`). The call ends when another chat opens.
 //! A chat has no typed events to keep a card in, so a chat's call leaves none. The side chat runs its own call
 //! (`side_chat/voice.rs`).
 
 use std::rc::Rc;
 
-use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -32,8 +32,9 @@ use crate::code::Block;
 use crate::palette::Palette;
 use crate::voice::call::VoiceReply;
 use crate::voice::chat_relay::{ChatRelay, Line};
+use crate::voice::in_composer;
 use crate::voice::relay::{CHAT, Relay, SESSION, session_message};
-use crate::voice::{VoiceEvent, VoicePane};
+use crate::voice::{VoiceCall, VoiceEvent};
 
 #[path = "session_voice_away.rs"]
 pub(super) mod away;
@@ -72,7 +73,7 @@ pub(super) struct SessionVoice {
 
 struct SessionCall {
     place: Place,
-    pane: Entity<VoicePane>,
+    pane: Entity<VoiceCall>,
     /// The spoken turn waiting for the agent's turn to end.
     relay: Option<Relay>,
     /// In the main chat: the spoken turn waiting for its answer to end.
@@ -126,8 +127,8 @@ pub(super) fn sent(place: &Place, since: i64, moved: bool, left: bool, note: Opt
 }
 
 impl SessionVoice {
-    /// The pane, while a call is open in `place`.
-    pub(super) fn pane(&self, place: &Place, cx: &App) -> Option<Entity<VoicePane>> {
+    /// The call, while one is open in `place`.
+    pub(super) fn pane(&self, place: &Place, cx: &App) -> Option<Entity<VoiceCall>> {
         self.call
             .as_ref()
             .filter(|call| call.place == *place && !call.pane.read(cx).ended())
@@ -200,7 +201,7 @@ impl SessionVoice {
     }
 
     /// The call of `pane` landed its card: it goes. True when it was the open session's call.
-    fn landed(&mut self, pane: &Entity<VoicePane>) -> bool {
+    fn landed(&mut self, pane: &Entity<VoiceCall>) -> bool {
         self.ending.retain(|call| &call.pane != pane);
         let open = self.call.as_ref().is_some_and(|call| &call.pane == pane);
         if open {
@@ -284,7 +285,7 @@ fn unsent_reply() -> VoiceReply {
     }
 }
 
-fn answer(pane: &Entity<VoicePane>, turn: u64, reply: VoiceReply, cx: &mut App) {
+fn answer(pane: &Entity<VoiceCall>, turn: u64, reply: VoiceReply, cx: &mut App) {
     pane.update(cx, |pane, cx| pane.answered(turn, reply, cx));
 }
 
@@ -340,43 +341,139 @@ pub(super) fn available(ws: &Workspace) -> bool {
     )
 }
 
-/// The call's pane open in the view, if any.
-fn open_pane(ws: &Workspace, cx: &App) -> Option<Entity<VoicePane>> {
+/// The call open in the view, if any.
+fn open_pane(ws: &Workspace, cx: &App) -> Option<Entity<VoiceCall>> {
     place_of(&ws.view).and_then(|place| ws.code_state.voice.pane(&place, cx))
 }
 
-/// The composer's one voice button, before the send circle: the panel's call's in the panel, this call's elsewhere.
-/// None while trading or where no call is offered.
-pub(super) fn composer_button(
+/// The call the workspace's composer holds: the panel's in the panel, this view's elsewhere. It stays until its card
+/// has landed, so the controls fade out as it ends.
+pub(super) fn composer_call(ws: &Workspace, cx: &App) -> Option<Entity<VoiceCall>> {
+    if ws.panel {
+        return super::chat_voice::pane(ws, cx);
+    }
+    open_pane(ws, cx)
+}
+
+/// The composer's call controls before the send circle, with the dictation `mic` in the place mute takes during a
+/// call. Only the mic while trading or where no call is offered.
+pub(super) fn composer_controls(
     ws: &Workspace,
     trading: bool,
+    mic: AnyElement,
     palette: Palette,
     cx: &mut Context<Workspace>,
-) -> Option<Stateful<Div>> {
-    if super::chat_voice::available(ws) {
-        Some(super::chat_voice::button(ws, palette, cx))
-    } else if !trading && available(ws) {
-        Some(button(ws, palette, cx))
-    } else {
-        None
+) -> AnyElement {
+    let call = composer_call(ws, cx);
+    let panel = super::chat_voice::available(ws);
+    if call.is_none() && (trading || !(panel || available(ws))) {
+        return mic;
     }
+    let workspace = cx.weak_entity();
+    let start = move |window: &mut Window, cx: &mut App| {
+        workspace
+            .update(cx, |ws, cx| match panel {
+                true => super::chat_voice::start(ws, window, cx),
+                false => start(ws, window, cx),
+            })
+            .ok();
+    };
+    let prefix = if panel { "panel-voice" } else { "code-voice" };
+    in_composer::controls(prefix, call.as_ref(), Some(mic), start, palette, cx).into_any_element()
 }
 
-/// The voice button before the send circle, dimmed while the call is open.
-fn button(ws: &Workspace, palette: Palette, cx: &mut Context<Workspace>) -> Stateful<Div> {
-    let in_call = open_pane(ws, cx).is_some();
-    crate::voice::pane::button("code-voice", in_call, palette).when(!in_call, |button| {
-        button.on_click(cx.listener(|this, _, window, cx| start(this, window, cx)))
-    })
+/// The call's state word over the composer's empty box.
+pub(super) fn composer_overlay(ws: &Workspace, palette: Palette, cx: &App) -> Option<AnyElement> {
+    let call = composer_call(ws, cx);
+    let empty = ws.composer.text.read(cx).value().is_empty();
+    in_composer::overlay(call.as_ref(), empty, 14.5, palette, cx)
 }
 
-/// The voice button: open the pane in the open session or New session. The microphone is asked for only now.
+/// The notice above the composer.
+pub(super) fn composer_notice(ws: &Workspace, palette: Palette, cx: &mut Context<Workspace>) -> Option<AnyElement> {
+    let call = composer_call(ws, cx);
+    in_composer::notice("code-voice-notice", call.as_ref(), palette, cx)
+}
+
+/// The strip under the composer's box, with the call's hint laid over it while Nexus speaks.
+pub(super) fn under_box(ws: &Workspace, strip: Option<AnyElement>, palette: Palette, cx: &App) -> Option<AnyElement> {
+    let call = composer_call(ws, cx);
+    in_composer::under_box("code-voice", call.as_ref(), strip, palette, cx)
+}
+
+/// A key during a call: Esc ends it; Space in the empty composer talks over Nexus. True when the call took it.
+pub(super) fn key(ws: &Workspace, keystroke: &Keystroke, window: &Window, cx: &mut App) -> bool {
+    let call = composer_call(ws, cx);
+    let in_box = ws.composer.text.focus_handle(cx).is_focused(window);
+    if keystroke.key == "space" && !in_box {
+        return false;
+    }
+    // The side chat's box takes its own keys for its own call.
+    if ws
+        .open_side_chat()
+        .is_some_and(|chat| chat.read(cx).composer_focused(window, cx))
+    {
+        return false;
+    }
+    let empty = ws.composer.text.read(cx).value().is_empty();
+    in_composer::key(call.as_ref(), keystroke, empty, cx)
+}
+
+/// Enter during a call: the typed words go into it, and out through the composer as a spoken turn's do. True when the
+/// call took them.
+pub(super) fn send_into_call(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) -> bool {
+    let call = composer_call(ws, cx);
+    let text = ws.composer.text.read(cx).value().to_string();
+    if !in_composer::type_words(call.as_ref(), &text, cx) {
+        return false;
+    }
+    ws.composer.text.update(cx, |state, cx| state.set_value("", window, cx));
+    true
+}
+
+/// ⇧⌘V: start a call in the composer in front, or end the one open. The side chat's, when its box has the focus; the
+/// Assistant's on its page. True when a composer took it.
+pub(super) fn toggle(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) -> bool {
+    in_composer::mark_keyed();
+    if let Some(chat) = ws
+        .open_side_chat()
+        .filter(|chat| chat.read(cx).composer_focused(window, cx))
+    {
+        chat.update(cx, |chat, cx| chat.toggle_voice(window, cx));
+        return true;
+    }
+    if matches!(ws.view, View::Page(crate::pages::PageId::Agent))
+        && let Some(page) = ws.assistant_kept_page()
+    {
+        page.update(cx, |page, cx| page.toggle_voice(window, cx));
+        return true;
+    }
+    if let Some(call) = composer_call(ws, cx) {
+        if ws.panel {
+            super::chat_voice::end(ws, window, cx);
+        } else {
+            call.update(cx, |call, cx| call.end(cx));
+        }
+        return true;
+    }
+    if super::chat_voice::available(ws) {
+        super::chat_voice::start(ws, window, cx);
+        return true;
+    }
+    if available(ws) {
+        start(ws, window, cx);
+        return true;
+    }
+    false
+}
+
+/// Voice: start a call in the open session or New session. The microphone is asked for only now.
 pub(super) fn start(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let Some(gateway) = ws.session_account_gateway() else {
         return;
     };
     let speaker = gateway.voice();
-    let senses: Rc<dyn crate::voice::pane::Senses> = Rc::new(gateway);
+    let senses: Rc<dyn crate::voice::Senses> = Rc::new(gateway);
     start_with(ws, senses, speaker, window, cx);
     // Settings › App's "Spoken progress notes" and "Answer cards by voice": a small settings file, read once as the call opens.
     let settings = crate::desktop_settings::load();
@@ -393,7 +490,7 @@ pub(super) fn start(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Wo
 /// [`start`] with its senses and voice given, for the tests.
 pub(super) fn start_with(
     ws: &mut Workspace,
-    senses: Rc<dyn crate::voice::pane::Senses>,
+    senses: Rc<dyn crate::voice::Senses>,
     speaker: Box<dyn crate::voice::speaker::Speaker>,
     window: &mut Window,
     cx: &mut Context<Workspace>,
@@ -407,7 +504,7 @@ pub(super) fn start_with(
         ws.code_state.voice.settle(earlier, cx);
     }
     let spoken_place = if place == Place::Chat { CHAT } else { SESSION };
-    let pane = cx.new(|cx| VoicePane::for_place(senses, speaker, spoken_place, window, cx));
+    let pane = cx.new(|cx| VoiceCall::for_place(senses, speaker, spoken_place, cx));
     let subscription = cx.subscribe_in(&pane, window, |this: &mut Workspace, pane, event, window, cx| {
         on_event(this, pane, event, window, cx)
     });
@@ -421,12 +518,13 @@ pub(super) fn start_with(
         card: None,
         _subscription: subscription,
     });
+    ws.focus_composer(window, cx);
     cx.notify();
 }
 
 fn on_event(
     ws: &mut Workspace,
-    pane: &Entity<VoicePane>,
+    pane: &Entity<VoiceCall>,
     event: &VoiceEvent,
     window: &mut Window,
     cx: &mut Context<Workspace>,
@@ -462,7 +560,8 @@ fn on_event(
             request_id,
             answer,
         } => cards::answer(ws, pane, *turn, request_id, answer, window, cx),
-        VoiceEvent::Kept(_) => {}
+        // A relayed call's turns land through the composer's send; the Assistant's events are not sent here.
+        VoiceEvent::Kept(_) | VoiceEvent::Heard { .. } | VoiceEvent::Answered(_) => {}
     }
     cx.notify();
 }
@@ -473,7 +572,7 @@ fn on_event(
 /// call's session, it goes to the session without the composer (`session_voice_away.rs`).
 fn relay(
     ws: &mut Workspace,
-    pane: &Entity<VoicePane>,
+    pane: &Entity<VoiceCall>,
     turn: u64,
     words: &str,
     window: &mut Window,
@@ -507,6 +606,10 @@ fn relay(
         View::Chat => ws.open_chat.entries(cx).len() as i64,
         _ => i64::MIN,
     };
+    // Typed words sent into the call show as typed; spoken ones carry "Spoken".
+    if !pane.read(cx).typed() {
+        in_composer::note_spoken(&words);
+    }
     ws.stash_for_voice(window, cx);
     ws.composer
         .text
@@ -580,33 +683,6 @@ pub(super) fn follow_chat(ws: &mut Workspace, cx: &mut App) {
         .collect();
     ws.code_state.voice.follow_chat(&lines, cx);
     ws.chat_turns.voice.follow(&lines, cx);
-}
-
-/// The session's view, or New session's, or the chat's, with the call's pane beside it, or over it in a narrow window, as the Assistant places it.
-pub(super) fn beside(ws: &Workspace, session: AnyElement, window: &Window, palette: Palette, cx: &App) -> AnyElement {
-    let Some(pane) = open_pane(ws, cx) else { return session };
-    let wide = f32::from(window.viewport_size().width) >= 900.;
-    h_flex()
-        .relative()
-        .size_full()
-        .child(div().flex_1().min_w(px(0.)).h_full().child(session))
-        .child(
-            div()
-                .h_full()
-                .flex_none()
-                .map(|frame| {
-                    if wide {
-                        frame
-                            .w(px(crate::voice::pane::WIDTH))
-                            .border_l_1()
-                            .border_color(palette.border)
-                    } else {
-                        frame.absolute().top_0().left_0().size_full()
-                    }
-                })
-                .child(pane),
-        )
-        .into_any_element()
 }
 
 #[cfg(test)]

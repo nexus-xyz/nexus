@@ -14,7 +14,7 @@ it("uses the catalog for a connector unknown to this build", () => {
 
 it("uses built-in names and purposes until the catalog provides them", () => {
   expect(connectorName("github")).toBe("GitHub");
-  expect(connectorPurpose("gmail")).toBe("It reads your mail; sending asks first.");
+  expect(connectorPurpose("gmail")).toBe("It searches and reads your mail.");
   expect(connectorPurpose("toString", "Ada")).toBe("Ada can read it, and each write asks you first.");
 
   try {

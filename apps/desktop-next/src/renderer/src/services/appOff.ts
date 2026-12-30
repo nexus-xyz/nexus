@@ -1,18 +1,12 @@
 import { isLeaving, stays, type Unkept, writeDown } from './leaving'
 
-// The organization no longer has the app (docs/WEB.md, "The way back"): the website answers `app_off`. What is not sent
-// is written down first, then the website's own page opens at this address. Only the website's page loads this (siteParts.ts).
+// Nexus is paused for the organization (docs/WEB.md, "When Nexus is paused"): the website answers `app_off`. What is not
+// sent is written down first, then the same address loads again, and the website says that it is paused until it is not.
+// Only the website's page loads this (siteParts.ts).
 
 const AT = 'nexus.leftAt'
 /** A second time sooner than this is a loop: the website said no, and gave this page again. */
 const AGAIN = 60_000
-
-/** The website's own page at this address, whoever has the app. */
-export function websiteView(href: string): string {
-  const url = new URL(href)
-  url.searchParams.set('view', 'website')
-  return `${url.pathname}${url.search}${url.hash}`
-}
 
 /** Without a storage nobody can tell, so the person presses the button themselves. */
 function firstTime(): boolean {
@@ -60,7 +54,7 @@ function told(at: HTMLElement, left: readonly Unkept[]): Promise<void> {
   at.setAttribute('aria-label', 'Before you go on')
   const box = add(at, 'div', 'max-width: 560px; margin: 0 auto')
   add(box, 'h1', 'font-size: 18px; margin: 0 0 8px', { textContent: "Some of your work couldn't be saved" })
-  add(box, 'p', 'margin: 0 0 16px', { textContent: 'Your organization goes back to the earlier Nexus page. Your other unsent messages are saved in this browser. Keep a copy of these before you continue:' })
+  add(box, 'p', 'margin: 0 0 16px', { textContent: 'Nexus is paused for a moment. Your other unsent messages are saved in this browser. Keep a copy of these before you continue:' })
   const list = add(box, 'ul', 'list-style: none; margin: 0 0 24px; padding: 0')
   for (const { name, text, file } of left) {
     const row = add(list, 'li', 'margin: 0 0 12px')
@@ -80,7 +74,7 @@ export function dropCover() {
 }
 
 /** Once: every call hears the same no. */
-export async function leaveForWebsite(): Promise<void> {
+export async function leavePaused(): Promise<void> {
   if (isLeaving()) return
   // It writes what it can before this answers, then the cover comes.
   const written = writeDown()
@@ -90,10 +84,9 @@ export async function leaveForWebsite(): Promise<void> {
   if (cover !== mine) return
   if (left.length) await told(mine, left)
   if (cover !== mine) return
-  const to = websiteView(location.href)
-  if (firstTime()) return location.replace(to)
+  if (firstTime()) return location.reload()
   mine.replaceChildren()
   mine.setAttribute('role', 'alert')
-  add(mine, 'p', 'margin: 0 0 16px', { textContent: 'Your organization goes back to the earlier Nexus page. Your unsent messages are saved in this browser.' })
-  add(mine, 'button', BUTTON, { textContent: 'Open it', onclick: () => location.replace(to) })
+  add(mine, 'p', 'margin: 0 0 16px', { textContent: 'Nexus is paused for a moment. Your unsent messages are saved in this browser.' })
+  add(mine, 'button', BUTTON, { textContent: 'Try again', onclick: () => location.reload() })
 }

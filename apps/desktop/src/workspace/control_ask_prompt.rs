@@ -58,8 +58,6 @@ pub struct ControlAskPrompt {
     /// The requests the person closed with "Later" in this run: Settings › Devices still lists them.
     put_off: HashSet<String>,
     projects: Option<nexus_desktop_sessions::code_run::Projects>,
-    /// When the app last signed in: "Enable Remote control on this computer?"'s yes needs a recent one.
-    signed_in_at: Option<i64>,
     busy: bool,
     problem: Option<SharedString>,
     watching: bool,
@@ -70,14 +68,12 @@ impl ControlAskPrompt {
     pub(super) fn watch(
         &mut self,
         projects: Option<nexus_desktop_sessions::code_run::Projects>,
-        signed_in_at: Option<i64>,
         cx: &mut Context<Self>,
     ) {
         let Some(projects) = projects else {
             return;
         };
         self.projects = Some(projects.clone());
-        self.signed_in_at = signed_in_at;
         if self.watching {
             return;
         }
@@ -139,7 +135,7 @@ impl ControlAskPrompt {
         let request = match (yes, route) {
             (false, _) => projects.dismiss_turn_on_ask(phone.device_id),
             (true, TurnOn::Switch) => projects.set_code_control(true),
-            (true, TurnOn::Consent) => projects.answer_remote_control(true, self.signed_in_at),
+            (true, TurnOn::Consent) => projects.answer_remote_control(true),
         };
         cx.spawn(async move |this, cx| {
             let answer = request

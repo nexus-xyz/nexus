@@ -1,6 +1,6 @@
 import { kept } from '@/models/kept'
 
-// The person's own groups of channels, kept on this device for each account (nexus-desktop-channels/src/groups.rs).
+// The person's own groups of channels, kept on this device for each account.
 
 export interface Group {
   name: string

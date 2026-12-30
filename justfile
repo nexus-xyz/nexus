@@ -17,11 +17,11 @@ release:
 fmt:
     cargo fmt
 
-# The checks to run before you push: format, clippy, and the desktop app's architecture ratchet.
+# The checks to run before you push: format, clippy, and the session engine's architecture ratchet.
 check:
     cargo fmt --check
     cargo clippy --locked --all-targets
-    python3 apps/desktop/scripts/architecture_check.py
+    python3 .github/scripts/architecture_check.py
 
 # The Rust tests, then the kit's and the phone app's tests (needs `npm ci` once).
 test:

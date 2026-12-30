@@ -17,7 +17,10 @@ export default {
       await page.locator('main textarea:not([inert] *)').fill('formula please')
       await page.locator('main textarea:not([inert] *)').press('Enter')
       await page.locator('main .katex').first().waitFor()
-      await page.locator('main svg.flowchart').waitFor()
+      const chart = page.locator('main svg.flowchart')
+      await chart.waitFor()
+      const filters = await chart.locator('.node, .node *').evaluateAll((nodes) => nodes.map((node) => getComputedStyle(node).filter).filter((value) => value !== 'none'))
+      if (filters.length) throw new Error(`The flowchart draws shadows on ${filters.length} node elements`)
     },
   },
   archived: {

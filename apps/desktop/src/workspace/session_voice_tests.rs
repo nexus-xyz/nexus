@@ -8,7 +8,7 @@ use crate::voice::VoiceSummary;
 use crate::voice::call::{VoiceTurn, Who};
 use crate::workspace::machine_source::MachineSource;
 use core::prelude::v1::test;
-use nexus_workbench::event::{VoiceCall, WbEvent};
+use nexus_workbench::event::{self, WbEvent};
 use std::sync::Arc;
 
 pub(super) const SESSION: &str = "voice-card";
@@ -37,7 +37,7 @@ fn summary() -> VoiceSummary {
 
 /// The session's log: the person's message, then the call's card.
 fn transcript() -> Transcript {
-    let call: VoiceCall = summary().into();
+    let call: event::VoiceCall = summary().into();
     Transcript::of(vec![
         (
             1,
@@ -251,10 +251,10 @@ fn a_spoken_turn_is_followed_unless_the_composer_refused_it() {
     );
 }
 
-/// Fake ears and voice: the tests type the turns (`VoicePane::type_words`).
+/// Fake ears and voice: the tests type the turns (`VoiceCall::type_words`).
 pub(super) struct Quiet;
 
-impl crate::voice::pane::Senses for Quiet {
+impl crate::voice::Senses for Quiet {
     fn hear(&self) -> crate::voice::Hearing {
         let (out, events) = futures::channel::mpsc::unbounded();
         std::mem::forget(out);
@@ -291,7 +291,7 @@ pub(super) fn recording(calls: &Calls) -> crate::workspace::runs::Runs {
     )
 }
 
-pub(super) fn open_call(workspace: &Entity<Workspace>, cx: &mut gpui_kit::VisualTestContext) -> Entity<VoicePane> {
+pub(super) fn open_call(workspace: &Entity<Workspace>, cx: &mut gpui_kit::VisualTestContext) -> Entity<VoiceCall> {
     workspace.update_in(cx, |workspace, window, cx| {
         start_with(workspace, Rc::new(Quiet), Box::new(Quiet), window, cx);
         workspace.code_state.voice.call.as_ref().expect("a call").pane.clone()
