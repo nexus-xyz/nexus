@@ -47,6 +47,12 @@ TestFlight ("TestFlight" below).
   foreground, the screen loses focus, or the person changes organizations or signs out.
 - **Web sources:** a chat shows when it searches the web. Tap a site under the answer to see all sources.
   Tap a source in the list to open it in the browser.
+- **Incognito chats**: an empty new chat shows the incognito toggle at the top right when the organization's settings
+  report `incognito` as `allowed`. With `required`, every new chat is incognito. Without the field, or with `off`,
+  there is no toggle. The phone keeps an incognito chat in memory only: no `cache:`, `draft:` or `place:` key, and no
+  stored images. It sends the prior turns with each message, since Gateway keeps none. The chat ends after 30 minutes
+  idle, and leaving one with messages asks first. The model picker locks models with `zdr: false`
+  (`src/incognito.ts`, `src/incognito-chat.tsx`, `src/use-incognito.ts`).
 - **The Assistant's name**: the Assistant goes by the name the person chose for their own agent profile,
   Nexus by default, in its bar, its profile header, the first open and the chat's labels (`src/use-assistant-name.ts`).
   "Sent using Nexus" and "Review in Nexus" name the product and stay. The approval card shows an email's subject, the
