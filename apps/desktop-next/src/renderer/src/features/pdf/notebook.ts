@@ -278,6 +278,7 @@ export class Notebook implements Holder {
     tellWaiting()
   }
 
+  /** An explicit save can also retry a failed read, but cannot pass a pending one. */
   async write() {
     if (this.gone || !this.dirty) return
     clearTimeout(this.timer)

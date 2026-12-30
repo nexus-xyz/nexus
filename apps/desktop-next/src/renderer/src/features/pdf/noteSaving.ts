@@ -24,7 +24,7 @@ export function mergeNotes(saved: readonly Note[], local: readonly Note[]) {
   return bounded([...all.values()])
 }
 
-/** An open notebook. `file` is set while something of it waits, or did not reach the disk. */
+/** An open notebook of `file`. `waiting` is set while something of it waits, or did not reach the disk. */
 export interface Holder { readonly file: string; readonly waiting?: string; leave(): Promise<string | undefined> }
 export const holders = new Set<Holder>()
 const pending = new Set<Promise<unknown>>()
