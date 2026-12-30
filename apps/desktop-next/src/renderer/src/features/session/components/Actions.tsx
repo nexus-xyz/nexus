@@ -122,7 +122,7 @@ export function Versions({ earlier }: { earlier: readonly Version[] }) {
       </div>
       {old && (
         <div role="note" aria-label={`Version ${at + 1}, replaced`} className="w-full rounded-md bg-well px-3 py-2 opacity-70">
-          <div className="selectable text-right whitespace-pre-wrap text-foreground">{old.text}</div>
+          <div className="selectable mb-3 ml-auto w-fit max-w-[80%] rounded-md bg-bubble px-3.5 py-2 text-left break-words whitespace-pre-wrap text-foreground">{old.text}</div>
           {old.answer && <Markdown text={old.answer} />}
           <div className="flex items-center justify-end gap-2 pt-1 text-xs text-faint">
             Replaced by version {total}. This version is read-only.
