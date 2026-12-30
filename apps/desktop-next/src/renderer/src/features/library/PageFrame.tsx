@@ -12,6 +12,7 @@ import type { Units } from './exports'
 import { type FrameWatch, type Lost, watchFrame } from './frameWatch'
 import type { Deck } from './Presenter'
 import { type Hand, noteActed, type OpenCanvas } from './openCanvas'
+import { type FramedPage, usePageCalls } from './calls/usePageCalls'
 import { type Box, fromFrame, type FromFrame, pinsFor, sameSpot } from './spots'
 import type { Thread } from './threads'
 
@@ -120,7 +121,7 @@ export function PageFrame({ at, page, typed, spots, asks, hand }: { at: PageAt; 
   const [seen, setSeen] = useState<{ attempt: string; stage: Stage }>()
   const stage = seen?.attempt === attempt ? seen.stage : 'waiting'
   /** The last one that was there. */
-  const [last, setLast] = useState<{ attempt: string; url: string; id: string }>()
+  const [last, setLast] = useState<{ attempt: string; url: string; id: string; about: FramedPage }>()
   const placeRef = useRef<string>(undefined)
   /** The deck that shows, and the window of its speaker. Null: the browser refused one, so it covers the app. */
   const [deck, setDeck] = useState<Deck>()
@@ -130,11 +131,14 @@ export function PageFrame({ at, page, typed, spots, asks, hand }: { at: PageAt; 
     setTried({ of: want.name, times: times + 1 })
     void frame.refetch().then(({ data }) => data?.url === url && setSame((n) => n + 1))
   }
+  /** For what the code of the page asks. What somebody types now is no version. */
+  const shows = frame.data?.want
+  const about: FramedPage = { id: page ?? frame.data?.page ?? (kind === 'page' ? id : undefined), version: shows?.live ? undefined : frame.data?.version, preview: !!(shows?.live || shows?.soft) }
   const noted = (next: Stage) => {
     if (next === 'refused' && times === 0) return again()
     if (next === 'here' && frame.data) {
       asks?.onShown?.()
-      setLast({ attempt, url, id })
+      setLast({ attempt, url, id, about })
     }
     setSeen({ attempt, stage: next })
   }
@@ -144,10 +148,10 @@ export function PageFrame({ at, page, typed, spots, asks, hand }: { at: PageAt; 
   // One that loads for what is typed gets there first: with a new one for each letter, none ever would.
   if ((want.name !== next.name || want.id !== next.id) && !(next.soft && want.id === next.id && (frame.isPlaceholderData || (behind && stage === 'waiting')))) setWant(next)
   const lost = behind && want.soft ? undefined : (bad ?? (stage === 'slow' ? 'It takes longer than usual. It shows here as soon as it loads.' : stage === 'refused' ? 'Your network may be blocking it. It may still open in your browser.' : undefined))
-  const all = [behind && !lost ? behind : undefined, url && !bad && frame.data ? { attempt, url } : undefined]
+  const all = [behind && !lost ? behind : undefined, url && !bad && frame.data ? { attempt, url, about } : undefined]
   return (
     <div className="relative h-full overflow-clip">
-      {all.map((one) => one && <Framed key={one.attempt} url={one.url} version={kind === 'share' || frame.data?.want.live ? undefined : frame.data?.version} at={at} placeOf={() => placeRef.current} onPlace={(place) => void (placeRef.current = place)} spots={spots} asks={asks} hand={hand} shown={one === behind || stage === 'here'} onStage={one.attempt === attempt ? noted : undefined} onDeck={setDeck} onSpeaker={() => (speaker && !speaker.closed ? speaker.focus() : setSpeaker(window.open('', 'nexus-presenter', 'popup,width=1200,height=760')))} />)}
+      {all.map((one) => one && <Framed key={one.attempt} url={one.url} version={kind === 'share' || frame.data?.want.live ? undefined : frame.data?.version} at={at} placeOf={() => placeRef.current} onPlace={(place) => void (placeRef.current = place)} about={one.about} spots={spots} asks={asks} hand={hand} shown={one === behind || stage === 'here'} onStage={one.attempt === attempt ? noted : undefined} onDeck={setDeck} onSpeaker={() => (speaker && !speaker.closed ? speaker.focus() : setSpeaker(window.open('', 'nexus-presenter', 'popup,width=1200,height=760')))} />)}
       {speaker !== undefined && deck && (
         <Suspense>
           <Presenter window={speaker} title={at.title} deck={deck} name={want.name} url={() => addressOf(want).then((answer) => answer.url)} onClose={() => setSpeaker(undefined)} />
@@ -189,6 +193,7 @@ const slideAt = (place: string | undefined) => Math.max(0, Number(/^nx-slide=(\d
 const Presenter = lazy(() => loadAgain(async () => ({ default: (await import('./Presenter')).Presenter })))
 
 interface FramedProps {
+  about: FramedPage
   url: string
   /** Which one it is, when it has nothing that is not saved. */
   version?: number
@@ -205,9 +210,10 @@ interface FramedProps {
   onSpeaker(): void
 }
 
-function Framed({ url, version, at, placeOf, onPlace, spots, asks, hand, shown: visible, onStage, onDeck, onSpeaker }: FramedProps) {
+function Framed({ about, url, version, at, placeOf, onPlace, spots, asks, hand, shown: visible, onStage, onDeck, onSpeaker }: FramedProps) {
   const frame = useRef<HTMLIFrameElement>(null)
   const watch = useRef<FrameWatch>(undefined)
+  const { hear: hearCall, question } = usePageCalls(frame, about)
   // Where the person is on the canvas before this one. It must not change after: the frame would move.
   const [src] = useState(() => ((place) => (place ? `${url}#${place}` : url))(placeOf()))
   const noted = useEffectEvent((stage: Stage) => onStage?.(stage))
@@ -245,6 +251,7 @@ function Framed({ url, version, at, placeOf, onPlace, spots, asks, hand, shown: 
     if (!event.source || event.source !== frame.current?.contentWindow) return
     if (watch.current?.heard(event.data)) return
     noteActed()
+    if (hearCall(event.data)) return
     const said = fromFrame(event.data)
     if (said?.type === 'ready') {
       const { units, notes = [], source } = said
@@ -311,8 +318,9 @@ function Framed({ url, version, at, placeOf, onPlace, spots, asks, hand, shown: 
   const box = passage?.box
   return (
     <>
-      {/* Scripts only: without allow-same-origin it has no origin of ours, no storage, and no way to this window. */}
-      <iframe ref={frame} title={at.title} src={src} sandbox="allow-scripts" referrerPolicy="no-referrer" onLoad={() => (watch.current?.loaded(), tell(pins), setLoaded((n) => n + 1))} aria-hidden={!visible} tabIndex={visible ? undefined : -1} className={cn('animate-fade h-full w-full border-0 bg-paper', !visible && 'pointer-events-none opacity-0')} />
+      {/* Without allow-same-origin it has no origin of ours, no storage, and no way to this window. A link opens beside the app, where a site has its own rules. */}
+      <iframe ref={frame} title={at.title} src={src} sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox" referrerPolicy="no-referrer" onLoad={() => (watch.current?.loaded(), tell(pins), setLoaded((n) => n + 1))} aria-hidden={!visible} tabIndex={visible ? undefined : -1} className={cn('animate-fade h-full w-full border-0 bg-paper', !visible && 'pointer-events-none opacity-0')} />
+      {visible && question}
       {visible && spots && passage && !sameSpot(passage.anchor, taken) && (
         <Button
           size="sm"

@@ -116,6 +116,12 @@ const isOwn = (url: string) => (URL.canParse(url) ? `${new URL(url).protocol}//$
 /** The one window that a page of the app may open: an empty one for who presents a deck (features/library/Presenter.tsx). */
 export const mayOpen = ({ id }: Pick<WebContents, 'id'>, url: string, name: string) => trusted.has(id) && name === 'nexus-presenter' && (url === '' || url === 'about:blank')
 
+/** Electron has no guard against popups, and an artifact in a frame can ask for a window too. A link opens only when a
+ *  person has just pressed something: a press in a frame counts for the page around it. */
+async function openPressed({ mainFrame }: WebContents, url: string) {
+  if (await mainFrame.executeJavaScript('navigator.userActivation.isActive').catch(() => false)) await openOutside(url)
+}
+
 /** Every page starts with no way out: no new window, no other address, no embedded browser. The Browser's tabs get their own rules after (src/main/web). */
 export function guardContents() {
   app.on('web-contents-created', (_event, contents) => {
@@ -125,7 +131,7 @@ export function guardContents() {
     })
     contents.setWindowOpenHandler(({ url, frameName }) => {
       if (mayOpen(contents, url, frameName)) return { action: 'allow', overrideBrowserWindowOptions: { title: 'Presenter', autoHideMenuBar: true, webPreferences: { preload: undefined, sandbox: true, contextIsolation: true, nodeIntegration: false } } }
-      if (trusted.has(contents.id)) void openOutside(url)
+      if (trusted.has(contents.id)) void openPressed(contents, url)
       return { action: 'deny' }
     })
     // The window for a speaker is the app's page writing into an empty one. It goes nowhere, and it is not trusted: it cannot call main.

@@ -12,11 +12,12 @@ const SOURCE_TIME = 30_000
 
 function eventOf(block: string): DraftEvent | undefined {
   const { event, data } = parseFrame(block)
-  if (!data || !['doc', 'awareness', 'version', 'preview'].includes(event)) return undefined
+  if (!data || !['doc', 'awareness', 'version', 'preview', 'query'].includes(event)) return undefined
   const said = obj(JSON.parse(data))
   if (event === 'doc') return { type: 'doc', seed: num(said.seed) ?? 0, update: str(said.update) }
   if (event === 'awareness') return { type: 'awareness', update: str(said.update) }
   if (event === 'version') return { type: 'version', version: num(said.version) ?? 0, sha: str(said.contentSha256) }
+  if (event === 'query') return { type: 'query', name: str(said.name), paramsKey: str(said.paramsKey), readAt: str(said.readAt) }
   return { type: 'preview', version: num(said.version) ?? 0, sha: str(said.contentSha256) }
 }
 

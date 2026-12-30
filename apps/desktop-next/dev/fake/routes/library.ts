@@ -216,14 +216,14 @@ export default {
     const page = insideOf(world, params.id)
     const version = Number(params.version) || page.latestVersion
     const { versions, typed } = written(world, params.id!)
-    if (params.version === 'live' || versions[version] !== undefined || canvasOf(textOf(world, params.id!, version))) return { title: page.title, version, ...frameOf(drawn((params.version === 'live' ? typed : undefined) ?? textOf(world, params.id!, version), page.format)) }
-    return { ...frame(page.title, version, page.format), version }
+    if (params.version === 'live' || versions[version] !== undefined || canvasOf(textOf(world, params.id!, version))) return { title: page.title, pageId: params.id, version, ...frameOf(drawn((params.version === 'live' ? typed : undefined) ?? textOf(world, params.id!, version), page.format)) }
+    return { ...frame(page.title, version, page.format), pageId: params.id, version }
   },
   'GET /v1/artifacts/:id/frame': ({ world, params }) => {
     const found = part(world, 'sharedWithMe', withMe).concat(unlisted(world)).find((a) => a.id === params.id)
     const { versions, typed } = found?.pageId ? written(world, found.pageId) : {}
     const text = typed ?? Object.values(versions ?? {}).at(-1) ?? (found?.pageId === 'pag_design' ? DESIGN_SOURCE : undefined)
-    return found && text ? { title: found.title, ...frameOf(drawn(text, found.pageFormat ?? 'html')) } : frame(found?.title ?? 'Page')
+    return found && text ? { title: found.title, pageId: found.pageId, ...frameOf(drawn(text, found.pageFormat ?? 'html')) } : { ...frame(found?.title ?? 'Page'), pageId: found?.pageId }
   },
   'GET /v1/artifacts/:id': ({ world, params }) => {
     const chat = chatShare(world, params.id)
