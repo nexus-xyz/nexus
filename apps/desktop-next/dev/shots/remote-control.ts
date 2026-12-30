@@ -8,7 +8,49 @@ const path = '/settings?section=remote-control'
 const dialog = (page: Page) => page.getByRole('dialog')
 const main = (page: Page) => page.locator('main')
 
+function devices(keys: boolean, asks: boolean, progress = false) {
+  return {
+    path,
+    search: asks ? '&remote=requests' : '&remote=on',
+    run: async (page: Page) => {
+      const button = (name: string) => main(page).getByRole('button', { name, exact: true }).first()
+      const press = (name: string) => keys ? button(name).press('Enter') : button(name).click()
+      if (asks) {
+        for (const name of ['Tablet', 'Laptop']) {
+          await dialog(page).getByText(new RegExp('Allow ' + name)).waitFor()
+          await dialog(page).getByRole('button', { name: 'Later' }).click()
+        }
+        await dialog(page).waitFor({ state: 'hidden' })
+        await press("Don't allow")
+        if (progress) {
+          assert.equal(await button("Don't allow").locator('svg').count(), 1)
+          assert.equal(await button('Allow').locator('svg').count(), 0)
+          return
+        }
+        await page.waitForFunction(() => !document.querySelector('main')?.textContent?.includes('Tablet'))
+      } else {
+        await press('Remove')
+      }
+      if (keys) await press('Allow')
+      else {
+        const at = await button('Allow').boundingBox()
+        assert.ok(at)
+        await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2)
+      }
+      await page.waitForTimeout(700)
+      assert.ok(await button('Allow').isVisible(), 'The new position needs a fresh press')
+      await press('Allow')
+      await button('Allow').waitFor({ state: 'detached' })
+    },
+  }
+}
+
 export default {
+  requests: devices(false, true),
+  'requests-keys': devices(true, true),
+  decline: devices(false, true, true),
+  controller: devices(false, false),
+  'controller-keys': devices(true, false),
   // The app never offers it by itself: the switch is here, with what turning it on means.
   off: {
     path,
@@ -32,6 +74,7 @@ export default {
     search: '&remote=phone',
     run: async (page) => {
       await dialog(page).getByText('iPhone wants to use this computer').waitFor()
+      assert.equal(await dialog(page).getByText(/Settings › Remote control/).count(), 1)
       await dialog(page).getByRole('button', { name: 'Turn on Remote control' }).waitFor()
     },
   },
@@ -50,6 +93,7 @@ export default {
     run: async (page) => {
       const finish = main(page).getByRole('button', { name: 'Finish turning on' })
       await finish.waitFor()
+      assert.equal(await main(page).getByText(/This computer shows up there/).count(), 0)
       assert.equal(await dialog(page).count(), 0)
       await page.waitForTimeout(300)
     },
@@ -80,7 +124,7 @@ export default {
     path,
     search: '&remote=approver',
     run: async (page) => {
-      await main(page).getByText("Can't be reached: confirm this computer's approver by its code").waitFor()
+      await main(page).getByText("Can't be reached: confirm the code below").waitFor()
       await main(page).getByText('K7QH 2MZP 4XWD JRTA').waitFor()
       await main(page).getByRole('button', { name: 'Confirm', exact: true }).waitFor()
     },
