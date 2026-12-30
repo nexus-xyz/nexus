@@ -5,9 +5,10 @@ import { Notebook } from './notebook'
 
 // What the app asks of a page before it goes: save every note that waits, then answer.
 
-const disk = vi.hoisted(() => ({ read: vi.fn(), save: vi.fn(), waiting: [] as boolean[], written: [] as unknown[] }))
+const disk = vi.hoisted(() => ({ read: vi.fn(), save: vi.fn(), waiting: [] as boolean[], desktop: true, written: [] as unknown[] }))
 vi.mock('@/models/notices', () => ({ notify: () => {} }))
 vi.mock('@/services/platform', () => ({
+  platform: () => ({ has: { desktop: disk.desktop } }),
   call: async (method: string, params: { notes: unknown; waiting: boolean }) => {
     if (method === 'app.desktop.waiting') return void disk.waiting.push(params.waiting)
     if (method === 'app.pdf.notes') return (await disk.read()) ?? { notes: [], carried: false }
@@ -48,6 +49,7 @@ beforeEach(() => {
   disk.read.mockReset()
   disk.save.mockReset()
   disk.written = []
+  disk.desktop = true
 })
 afterEach(async () => {
   disk.read.mockReset()
@@ -203,4 +205,13 @@ it('says when a note starts to wait and when none waits any more', async () => {
   expect(disk.waiting).toEqual([true])
   await vi.advanceTimersByTimeAsync(1100)
   expect(disk.waiting).toEqual([true, false])
+})
+
+it('says nothing about a waiting note outside the installed app', async () => {
+  disk.desktop = false
+  const notebook = await open()
+  disk.waiting = []
+  card(notebook)
+  await vi.advanceTimersByTimeAsync(1100)
+  expect(disk.waiting).toEqual([])
 })

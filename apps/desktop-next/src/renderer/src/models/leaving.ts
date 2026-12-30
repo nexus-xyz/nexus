@@ -1,4 +1,4 @@
-import { call } from '@/services/platform'
+import { call, platform } from '@/services/platform'
 
 // What would be lost if this page went now. A part of the page that keeps something registers how to save it, and says
 // when something waits. The app asks before it quits or closes the window (src/main/windows.ts).
@@ -14,7 +14,7 @@ export function beforeLeaving(save: Save) {
 
 /** Main waits longer for a page where something waits, and only then asks the person about it. */
 export function waits(yes: boolean) {
-  if (yes === told) return
+  if (yes === told || !platform().has.desktop) return
   told = yes
   void Promise.resolve(call('app.desktop.waiting', { waiting: yes })).catch(() => {})
 }
