@@ -127,7 +127,7 @@ export default defineRest<'library'>({
   },
   'library.frame': async ({ kind, id, version, live }, rest) => {
     const answer = obj(await rest.get(kind === 'page' ? `/v1/pages/${seg(id)}/versions/${live ? 'live' : (version ?? 'latest')}/frame` : `/v1/artifacts/${seg(id)}/frame`))
-    return { url: str(answer.url), title: str(answer.title) }
+    return { url: str(answer.url), title: str(answer.title), version: num(answer.version) }
   },
   'library.markdown': async ({ id }, rest) => str(await rest.get(`/v1/artifacts/${seg(id)}.md`)),
   'library.stopSharing': async ({ id }, rest) => {

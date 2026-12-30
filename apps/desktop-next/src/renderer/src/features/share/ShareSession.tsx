@@ -101,7 +101,7 @@ function Sharing({ session, sharing, answers }: { session: string; sharing: Sess
             {working.length > 1 && <p className="text-xs text-muted-foreground">{working.length - 1 === 1 ? 'An earlier version is shared too.' : `${working.length - 1} earlier versions are shared too.`}</p>}
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button variant="primary" disabled={!now.link} onClick={() => void navigator.clipboard.writeText(new URL(now.link, web.url('/')).href).then(() => notify('Link copied'), () => setProblem("Couldn't copy the link."))}>
+            <Button variant={changes ? 'secondary' : 'primary'} disabled={!now.link} onClick={() => void navigator.clipboard.writeText(new URL(now.link, web.url('/')).href).then(() => notify('Link copied'), () => setProblem("Couldn't copy the link."))}>
               Copy link
             </Button>
             <Button aria-expanded={changes} disabled={!!busy} onClick={() => setChanges(!changes)}>

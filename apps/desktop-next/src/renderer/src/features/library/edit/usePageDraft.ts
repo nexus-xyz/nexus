@@ -3,7 +3,7 @@ import { useEffect, useReducer, useRef, useState } from 'react'
 import { useAccount } from '@/models/account'
 import { flushKept, kept, mayKeep } from '@/models/kept'
 import { notify } from '@/models/notices'
-import { Draft, type Unsent } from './draft'
+import { Draft, type DraftServer, shaOf, type Unsent } from './draft'
 import { draftServer, listen } from './server'
 
 /** Edits that did not reach the server, by page. */
@@ -14,14 +14,34 @@ const tint = () => getComputedStyle(document.documentElement).getPropertyValue(`
 /** How long Done waits for the page's new version to be in the lists. */
 const LISTS = 3_000
 
+/** The last texts of a page that this window read or showed to readers, by their hash: a canvas names what it shows that way. */
+const TEXTS = 8
+function known(server: DraftServer) {
+  const texts = new Map<string, string>()
+  const note = async (text: string) => {
+    const sha = await shaOf(text)
+    texts.delete(sha)
+    texts.set(sha, text)
+    if (texts.size > TEXTS) texts.delete(texts.keys().next().value!)
+  }
+  const source = async (version: number) => {
+    const text = await server.source(version)
+    await note(text)
+    return text
+  }
+  return { textOf: (sha: string) => texts.get(sha), server: { ...server, source, preview: async (text, base) => (await note(text), server.preview(text, base)) } satisfies DraftServer }
+}
+const nothing = () => undefined
+const noSource = () => Promise.reject(new Error('The page is not open.'))
+
 /**
  * The shared draft of a page, for as long as the view is there. `shown`: readers see newer text now.
  * Leaving it, in any way, saves what is left.
  */
-export function usePageDraft(page: string, shown: () => void) {
+export function usePageDraft(page: string, shown: () => void = nothing) {
   const client = useQueryClient()
   const [tries, setTries] = useState(0)
-  const [made, setMade] = useState<{ draft: Draft; leave(): Promise<void> }>()
+  const [made, setMade] = useState<{ draft: Draft; textOf(sha: string): string | undefined; sourceOf(version: number): Promise<string>; leave(): Promise<void> }>()
   const [failure, setFailure] = useState<string>()
   const [, draw] = useReducer((n: number) => n + 1, 0)
   const tell = useRef(shown)
@@ -36,8 +56,9 @@ export function usePageDraft(page: string, shown: () => void) {
       if (!sha || sha !== seen) tell.current()
       seen = sha
     }
+    const { server, textOf } = known(draftServer(page, () => draft.hears || show('')))
     const draft: Draft = new Draft(
-      draftServer(page, () => draft.hears || show('')),
+      server,
       { name, color: tint() },
       { read: () => useUnsent.getState()[page], write: (unsent) => useUnsent.put(page, unsent) },
     )
@@ -75,7 +96,7 @@ export function usePageDraft(page: string, shown: () => void) {
       over.signal,
     )
     void draft.start().then(
-      () => over.signal.aborted || setMade({ draft, leave }),
+      () => over.signal.aborted || setMade({ draft, textOf, sourceOf: server.source, leave }),
       (error: Error) => over.signal.aborted || setFailure(error.message),
     )
     return () => {
@@ -86,6 +107,8 @@ export function usePageDraft(page: string, shown: () => void) {
   }, [client, page, tries])
   return {
     draft: made?.draft,
+    textOf: made?.textOf ?? nothing,
+    sourceOf: made?.sourceOf ?? noSource,
     failure,
     again: () => setTries((n) => n + 1),
     /** Saves, and waits until the page around it knows of the version. */

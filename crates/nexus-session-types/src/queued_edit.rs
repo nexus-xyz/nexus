@@ -1,5 +1,4 @@
-//! Rewriting a queued message in the composer: its rules. The edit itself (the hold, the draft it parks, Save and
-//! Cancel) is the app's `workspace/queued_edit.rs`; its drawing is `nexus_desktop_ui::queued_edit`.
+//! Rules for rewriting a queued message in the composer.
 
 /// The composer's note when the message left the queue while it was being rewritten.
 pub const LEFT_QUEUE: &str = "That message already left the queue. Your edit is still here as a new message.";
