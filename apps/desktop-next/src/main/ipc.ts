@@ -157,7 +157,7 @@ const handlers: Handlers<Exclude<AppMethod, keyof FilmApi>> = {
     return saveFile(params, app.getPath('downloads'), (options) => holdPanel(() => (win ? dialog.showSaveDialog(win, options) : dialog.showSaveDialog(options))))
   },
   'app.pointInPage': ({ url }, { senderFrame }) => pointIn(senderFrame, url),
-  'app.allowFrame': ({ url }) => allowFrame(url),
+  'app.desktop.allowFrame': ({ url }) => allowFrame(url),
   'app.takeCrash': () => takeCrash(),
   'app.takeErrors': () => takeErrors(),
   'app.earlierReports': () => earlierReports(),
