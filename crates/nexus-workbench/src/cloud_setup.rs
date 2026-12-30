@@ -19,7 +19,7 @@
 //!
 //! A project's machine names more repositories, primary first. Each one is cloned beside the primary, at the same time,
 //! in the same folder, with its own token ([`Sibling`]). One that cannot be had (no token, a failed clone) is left out,
-//! with why ([`LeftOut`]), and the rest go on.
+//! with why ([`LeftOut`]), and the rest go on. The machine's first session tells it ([`missing`]).
 //!
 //! A machine made for a Nexus project also names the project's folder ([`Setup::set_project_folder`]), as the desktop
 //! names its own copy: every repository is cloned into `~/<folder>/`, and that folder is the project and the agent's
@@ -61,6 +61,7 @@ pub(crate) mod changes;
 mod from_copy;
 mod history;
 mod later;
+mod missing;
 pub mod project_copy;
 mod siblings;
 
@@ -246,6 +247,9 @@ struct Saved {
     siblings: Vec<PathBuf>,
     #[serde(default)]
     left_out: Vec<LeftOut>,
+    /// Whether a session told `left_out` ([`missing`]).
+    #[serde(default)]
+    left_out_told: bool,
     /// Which repository cloned into each folder ([`history`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     cloned_by: Vec<ClonedBy>,
@@ -307,6 +311,7 @@ struct Inner {
     install_lock: Arc<Mutex<()>>,
     sibling_paths: Vec<PathBuf>,
     left_out: Vec<LeftOut>,
+    left_out_told: bool,
     /// Which repository cloned into each folder ([`history`]).
     cloned_by: Vec<ClonedBy>,
     /// The project's saved setup script. None: the Nexus default runs.
@@ -399,6 +404,7 @@ impl Setup {
             inner.start = saved.start.clone();
             inner.changes = saved.changes.clone();
             inner.changes_told = saved.changes_told;
+            inner.left_out_told = saved.left_out_told;
             inner.end = saved.end.clone();
             // Before any agent asks for one: it waits for an install that runs again.
             inner.installs = saved.installs.iter().map(later::Owed::known).collect();
@@ -619,6 +625,7 @@ impl Setup {
         let mut inner = self.inner();
         inner.sibling_paths.clear();
         inner.left_out.clear();
+        inner.left_out_told = false;
         inner.cloned_by.clear();
     }
 
@@ -837,13 +844,7 @@ impl Setup {
     pub(crate) fn changes_told(&self) {
         let mut inner = self.inner();
         inner.changes_told = true;
-        let state = match &inner.phase {
-            Some(Phase::Ready { .. }) => "ready",
-            Some(Phase::Failed { .. }) => "failed",
-            // The run that goes on saves its own.
-            _ => return,
-        };
-        save(&inner, state);
+        save_ended(&inner);
     }
 
     pub fn fail(&self, reason: String) {
@@ -1059,6 +1060,16 @@ fn begin_at(steps: &mut Record, start: Option<&Start>) {
     }
 }
 
+/// Saves a setup that is over as it ended. Nothing while one runs: it saves its own steps.
+fn save_ended(inner: &Inner) {
+    let state = match &inner.phase {
+        Some(Phase::Ready { .. }) => "ready",
+        Some(Phase::Failed { .. }) => "failed",
+        _ => return,
+    };
+    save(inner, state);
+}
+
 /// Saves the state as `state`. A failure is only logged: the setup goes on, and a restart runs it again.
 /// Saves the setup with `state`, whole or not at all. False when it could not: the file is as it was before.
 fn save(inner: &Inner, state: &str) -> bool {
@@ -1087,6 +1098,7 @@ fn save(inner: &Inner, state: &str) -> bool {
         handed_over: inner.handed_over,
         siblings: inner.sibling_paths.clone(),
         left_out: inner.left_out.clone(),
+        left_out_told: inner.left_out_told,
         cloned_by: inner.cloned_by.clone(),
         start: inner.start.clone(),
         changes: inner.changes.clone(),
