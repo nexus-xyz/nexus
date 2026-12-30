@@ -1,5 +1,6 @@
 use super::*;
 use nexus_workbench::branch_changes::BranchChanges;
+use nexus_workbench::event::Via;
 
 fn session(id: &str, parent: Option<&str>, group: Option<&str>, status: &str, created: i64) -> ThreadSummary {
     serde_json::from_value(
@@ -218,4 +219,76 @@ fn an_attempts_state_follows_its_status_then_its_last_result() {
         ..session("a", None, None, "running", 1)
     };
     assert_eq!(state_of(&archived, None), AttemptState::Discarded);
+}
+
+fn costing(mut session: ThreadSummary, usd: f64, via: Via) -> ThreadSummary {
+    session.cost_usd = usd;
+    session.via = via;
+    session
+}
+
+#[test]
+fn an_attempt_costs_what_its_tree_paid_and_a_plan_pays_no_dollars() {
+    let sessions = [
+        costing(session("a", Some("lead"), Some("g"), "idle", 1), 0.30, Via::Nexus),
+        // A sub-agent of "a", and one below it: both count in "a".
+        costing(session("a1", Some("a"), None, "idle", 2), 0.10, Via::Nexus),
+        costing(session("a2", Some("a1"), None, "idle", 3), 0.02, Via::Nexus),
+        // A plan pays for this one: it marks "a" as plan-paid and adds no dollars.
+        costing(session("a3", Some("a"), None, "idle", 4), 9.0, Via::Subscription),
+        // A sibling and the parent are not below "a".
+        costing(session("b", Some("lead"), Some("g"), "idle", 5), 1.0, Via::Nexus),
+        costing(session("lead", None, None, "idle", 0), 2.0, Via::Nexus),
+    ];
+    let refs: Vec<&ThreadSummary> = sessions.iter().collect();
+    let a = spend_of("a", &refs);
+    assert!((a.usd - 0.42).abs() < 1e-9, "{}", a.usd);
+    assert!(a.plan);
+    assert_eq!(spend_of("a2", &refs), Spend { usd: 0.02, plan: false });
+    assert_eq!(spend_of("a3", &refs), Spend { usd: 0.0, plan: true });
+    assert_eq!(spend_of("zzz", &refs), Spend::default());
+
+    // A loop in the parent links ends: each session counts once.
+    let looped = [
+        costing(session("x", Some("y"), None, "idle", 1), 1.0, Via::Nexus),
+        costing(session("y", Some("x"), None, "idle", 2), 2.0, Via::Nexus),
+    ];
+    let refs: Vec<&ThreadSummary> = looped.iter().collect();
+    assert_eq!(spend_of("x", &refs), Spend { usd: 3.0, plan: false });
+}
+
+#[test]
+fn a_finished_row_says_what_it_cost_and_how_long_it_took() {
+    let (mut sessions, results) = p4();
+    sessions[0] = ThreadSummary {
+        listed_at: Some(1 + 6 * 60_000),
+        ..costing(sessions[0].clone(), 0.42, Via::Nexus)
+    };
+    sessions[1] = ThreadSummary {
+        listed_at: Some(2 + 8 * 60_000),
+        ..costing(sessions[1].clone(), 0.0, Via::Subscription)
+    };
+    // Still running: it has spent, and its time is in its state word.
+    sessions[2] = ThreadSummary {
+        listed_at: Some(3),
+        ..costing(sessions[2].clone(), 0.12, Via::Nexus)
+    };
+    sessions.push(costing(session("b1", Some("b"), None, "idle", 9), 0.05, Via::Nexus));
+    let refs: Vec<&ThreadSummary> = sessions.iter().collect();
+    let card = fan_out_of("lead", "a", &refs, &results, same_prompt).unwrap_or_else(|| panic!("no fan-out"));
+    let [a, b, c] = &card.attempts[..] else {
+        panic!("three attempts")
+    };
+    assert_eq!(
+        a.stat_line().as_deref(),
+        Some("+14 −3 · 1 file · Tests: 50/50 ×20 runs · $0.42 · 6 min")
+    );
+    assert_eq!(b.stat_line().as_deref(), Some("+4 −1 · 1 file · $0.05 + plan · 8 min"));
+    assert_eq!(c.stat_line().as_deref(), Some("+31 −22 so far · $0.12"));
+    assert_eq!(c.took_ms, None);
+
+    // A plan paid for all of it.
+    let mut plan = b.clone();
+    plan.spend = Spend { usd: 0.0, plan: true };
+    assert_eq!(plan.cost_word().as_deref(), Some("plan"));
 }

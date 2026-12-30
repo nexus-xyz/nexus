@@ -3,7 +3,7 @@
 //! their `start_session` rows, where each would show its own subsession card (`subsession_card.rs`). Subsessions one
 //! turn started on different tasks keep their own cards (board P2). Its header says what the attempts were for, how
 //! many there are and how many are done, with Stop all while any still works; a row per attempt gives its mark, agent,
-//! model and state, its summary, "+14 −3 · 1 file · Tests: …", and Keep this one and Diff once done, or Open ↗ while it
+//! model and state, its summary, "+14 −3 · 1 file · Tests: … · $0.42 · 6 min", and Keep this one and Diff once done, or Open ↗ while it
 //! works. Keep this one merges that attempt into the parent and discards the others (`subsession_merge.rs`).
 //!
 //! PRODUCT DECISION, not canon: the canon has no compare card in the transcript (the lead flagged it as a decision).
@@ -37,15 +37,16 @@ fn mark_of(state: AttemptState) -> Mark {
     }
 }
 
-/// The subsessions session `parent` started, as the app last read them.
-fn own_subsessions<'a>(workspace: &'a Workspace, parent: &str) -> Vec<&'a ThreadSummary> {
+/// Every subsession the app knows, as it last read them: the attempts of a fan-out and the sessions below them, whose
+/// costs count in the attempts' ([`rules::spend_of`]).
+fn subsessions(workspace: &Workspace) -> Vec<&ThreadSummary> {
     workspace
         .projects
         .iter()
         .flat_map(|project| &project.sessions)
         .chain(&workspace.code_list.archived)
         .filter_map(|session| session.linked.as_deref())
-        .filter(|session| session.parent_thread_id.as_deref() == Some(parent))
+        .filter(|session| session.parent_thread_id.is_some())
         .collect()
 }
 
@@ -57,7 +58,7 @@ pub(super) fn compare_slot(workspace: &Workspace, call: &ToolCall) -> Option<Com
         return None;
     };
     let child = call.output.as_ref()?.subsession.as_deref()?;
-    let sessions = own_subsessions(workspace, &view.id);
+    let sessions = subsessions(workspace);
     // The attempts' results, as the subsession cards read them when the blocks came in; their prompts, from the
     // `start_session` rows that started them.
     let prompt = |id: &str| start_prompt(&view.blocks, id);

@@ -7,12 +7,14 @@
 //! a diff line, Open session and Pick this one). The spec's words win where they differ: "Keep this one", "Diff",
 //! "Open ↗".
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use nexus_workbench::branch_changes::DiffStat;
 use nexus_workbench::event::{SessionAgent, ThreadStatus, ThreadSummary};
 use nexus_workbench::linked::results::ResultStatus;
 use nexus_workbench::session_results::ReadResult;
+
+use crate::ui::format::{duration_hours_minutes, usd_flat};
 
 /// Where an attempt is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,7 +55,44 @@ pub struct Attempt {
     pub summary: Option<String>,
     /// Its Tests line, as it wrote it.
     pub tests: Option<String>,
+    /// What it and the sessions below it cost ([`spend_of`]).
+    pub spend: Spend,
+    /// From its start to its last finished turn, once it has finished. None while it works.
+    pub took_ms: Option<i64>,
     pub created_at: i64,
+}
+
+/// What an attempt cost, the sessions below it included: the dollars of the sessions that pay per call, and whether a
+/// personal plan paid for any of it. A plan's calls cost the person no dollars, so they show none.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Spend {
+    pub usd: f64,
+    pub plan: bool,
+}
+
+/// The [`Spend`] of session `id` and of every session below it, among `sessions`. Each session counts once.
+pub fn spend_of<'a>(id: &'a str, sessions: &[&'a ThreadSummary]) -> Spend {
+    let mut spend = Spend::default();
+    let mut seen = HashSet::new();
+    let mut next = vec![id];
+    while let Some(id) = next.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        for session in sessions {
+            if session.id == id {
+                if session.plan_billed() {
+                    spend.plan = true;
+                } else if session.cost_usd.is_finite() && session.cost_usd > 0.0 {
+                    spend.usd += session.cost_usd;
+                }
+            }
+            if session.parent_thread_id.as_deref() == Some(id) {
+                next.push(session.id.as_str());
+            }
+        }
+    }
+    spend
 }
 
 /// The subsessions one parent turn started on one task (one `group_id`, one prompt), oldest first. A card needs two at
@@ -106,7 +145,8 @@ pub fn prompt_of(input: &serde_json::Value) -> Option<&str> {
 /// `parent` with its `group_id` and its prompt, one task sent to several agents or models. Subsessions one turn started
 /// on different tasks share a `group_id` too, and stay single cards (board P2). None when it has no group, its prompt
 /// is unknown, or fewer than two share both. `prompt`: what each subsession's `start_session` call asked, by session
-/// id ([`prompt_of`]). `results`: the latest result of each, by session id, read from the parent's transcript.
+/// id ([`prompt_of`]). `results`: the latest result of each, by session id, read from the parent's transcript. The
+/// sessions below the attempts, in `sessions` too, count in their [`Spend`].
 pub fn fan_out_of(
     parent: &str,
     child: &str,
@@ -143,19 +183,27 @@ pub fn fan_out_of(
         .into_iter()
         .map(|session| {
             let result = results.get(&session.id);
+            let state = state_of(session, result);
+            let finished = !matches!(state, AttemptState::Running | AttemptState::NeedsYou);
             let worktree = session.worktree.as_ref().filter(|worktree| worktree.review.is_none());
             Attempt {
                 id: session.id.clone(),
                 title: session.title.clone(),
                 agent: session.agent,
                 model: session.model.clone(),
-                state: state_of(session, result),
+                state,
                 branch: worktree.map(|worktree| worktree.branch.clone()),
                 stat: worktree
                     .and_then(|worktree| worktree.changes.as_ref())
                     .map(|changes| changes.stat()),
                 summary: result.and_then(|result| first_line(&result.text)),
                 tests: result.and_then(|result| result.tests.clone()),
+                spend: spend_of(&session.id, sessions),
+                // Its last completion, as the sidebar lists it.
+                took_ms: session
+                    .listed_at
+                    .map(|end| end - session.created_at)
+                    .filter(|ms| finished && *ms > 0),
                 created_at: session.created_at,
             }
         })
@@ -241,9 +289,21 @@ impl Attempt {
         }
     }
 
-    /// Its numbers: "+14 −3 · 1 file · Tests: 50/50 ×20 runs" once finished, "+31 −22 so far" while it works. None
-    /// when there is nothing to say.
+    /// What it cost: "$0.42", "plan" when a personal plan paid for all of it, "$0.42 + plan" for both. None when
+    /// nothing was spent.
+    pub fn cost_word(&self) -> Option<String> {
+        match (self.spend.usd > 0.0, self.spend.plan) {
+            (true, true) => Some(format!("{} + plan", usd_flat(self.spend.usd))),
+            (true, false) => Some(usd_flat(self.spend.usd)),
+            (false, true) => Some("plan".into()),
+            (false, false) => None,
+        }
+    }
+
+    /// Its numbers: "+14 −3 · 1 file · Tests: 50/50 ×20 runs · $0.42 · 6 min" once finished, "+31 −22 so far · $0.12"
+    /// while it works. None when there is nothing to say.
     pub fn stat_line(&self) -> Option<String> {
+        let working = matches!(self.state, AttemptState::Running | AttemptState::NeedsYou);
         let stat = self.stat.map(|stat| {
             let lines = format!("+{} −{}", stat.added, stat.removed);
             match self.state {
@@ -255,14 +315,10 @@ impl Attempt {
                 ),
             }
         });
-        let tests = self
-            .tests
-            .clone()
-            .filter(|_| !matches!(self.state, AttemptState::Running | AttemptState::NeedsYou));
-        match (stat, tests) {
-            (Some(stat), Some(tests)) => Some(format!("{stat} · {tests}")),
-            (stat, tests) => stat.or(tests),
-        }
+        let tests = self.tests.clone().filter(|_| !working);
+        let took = self.took_ms.filter(|_| !working).map(duration_hours_minutes);
+        let parts: Vec<String> = [stat, tests, self.cost_word(), took].into_iter().flatten().collect();
+        (!parts.is_empty()).then(|| parts.join(" · "))
     }
 }
 
