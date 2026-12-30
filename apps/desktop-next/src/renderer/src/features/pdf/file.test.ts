@@ -30,7 +30,7 @@ afterEach(() => {
 
 it('draws without the graphics card', () => {
   const file = openPdf(Uint8Array.of(1))
-  expect(open).toHaveBeenCalledWith(expect.objectContaining({ enableHWA: false, isImageDecoderSupported: false }))
+  expect(open).toHaveBeenCalledWith(expect.objectContaining({ enableHWA: false }))
   file.close()
 })
 

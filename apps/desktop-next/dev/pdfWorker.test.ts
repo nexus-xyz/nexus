@@ -27,6 +27,27 @@ it('has the pictures of the worker made without the graphics card', () => {
   expect(asked).toEqual([['2d', { willReadFrequently: true }], ['2d', { willReadFrequently: true, alpha: false }], ['webgl2', undefined]])
 })
 
+it('has the browser read the photos, and gives them to pdf.js as plain pictures', async () => {
+  const made: unknown[][] = []
+  const scope = {} as { ImageDecoder: new (photo: object) => { decode(): Promise<{ image: unknown }>; close(): void } }
+  const own = { isTypeSupported: async (type: string) => type === 'image/jpeg' }
+  const picture = async (...all: unknown[]) => {
+    made.push(all)
+    return 'picture'
+  }
+  const code = pdfWorkerCode(readFileSync('node_modules/pdfjs-dist/build/pdf.worker.min.mjs', 'utf8'))
+  new Function('ImageDecoder', 'globalThis', 'createImageBitmap', code.split('\n')[1]!)(own, scope, picture)
+  const type = 'image/jpeg'
+  // A part of the file: only its own bytes.
+  const data = new Uint8Array([1, 2, 3, 4]).subarray(1, 3)
+  expect(await new scope.ImageDecoder({ data, type }).decode()).toEqual({ image: 'picture' })
+  await new scope.ImageDecoder({ data, type, desiredWidth: 5, desiredHeight: 4 }).decode()
+  expect(made.map(([, size]) => size)).toEqual([{}, { resizeWidth: 5, resizeHeight: 4 }])
+  const blob = made[0]![0] as Blob
+  expect([blob.type, blob.size]).toEqual([type, 2])
+  await expect((scope.ImageDecoder as unknown as typeof own).isTypeSupported('image/png')).resolves.toBe(false)
+})
+
 it('stops the build when pdf.js reads its ranges in another way', () => {
   expect(() => plainStreams('class ChunkedStream extends Stream{}')).toThrow('vite.pdfWorker.ts')
 })

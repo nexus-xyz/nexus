@@ -21,7 +21,7 @@ export function openPdf(bytes: Uint8Array | PdfSource, { password }: { password?
   const failure = Promise.withResolvers<never>()
   const input = bytes instanceof Uint8Array ? { data: bytes.slice() } : ranges(bytes, (error) => bytes.close(error))
   // On the graphics card a page's letters and pictures cost the GPU process hundreds of MB: they are drawn without it (also vite.pdfWorker.ts).
-  const options = { ...input, password, worker, ownerDocument: letters(), enableHWA: false, isImageDecoderSupported: false, BinaryDataFactory: Assets, useWorkerFetch: false, enableXfa: false, isEvalSupported: false }
+  const options = { ...input, password, worker, ownerDocument: letters(), enableHWA: false, BinaryDataFactory: Assets, useWorkerFetch: false, enableXfa: false, isEvalSupported: false }
   const task = pdfjs.getDocument(options)
   let closed = false
   let unsubscribe: (() => void) | undefined

@@ -24,8 +24,15 @@ export function plainStreams(code: string): string {
  */
 const CPU = 'if(typeof OffscreenCanvas!=="undefined"){const get=OffscreenCanvas.prototype.getContext;OffscreenCanvas.prototype.getContext=function(kind,options){return get.call(this,kind,kind==="2d"?{willReadFrequently:true,...options}:options)}}\n'
 
-/** Both changes, for the app and for its bench. */
-export const pdfWorkerCode = (code: string) => CPU + plainStreams(code)
+/**
+ * The browser reads a photo faster than pdf.js does, but hands it over as a frame of video, which the graphics
+ * card keeps. This has the browser read it and gives pdf.js a plain picture. Without it whole pages of photos stay white
+ * while they fly by. When it fails pdf.js reads the photo itself.
+ */
+const PHOTOS = 'if(typeof ImageDecoder!=="undefined"){const own=ImageDecoder;globalThis.ImageDecoder=class{static isTypeSupported(type){return own.isTypeSupported(type)}constructor(photo){this.photo=photo}async decode(){const{data,type,desiredWidth:resizeWidth,desiredHeight:resizeHeight}=this.photo;return{image:await createImageBitmap(new Blob([data],{type}),resizeWidth?{resizeWidth,resizeHeight}:{})}}close(){}}}\n'
+
+/** All changes, for the app and for its bench. */
+export const pdfWorkerCode = (code: string) => CPU + PHOTOS + plainStreams(code)
 
 export const pdfWorker = (): Plugin => ({
   name: 'nexus:pdf-worker',
