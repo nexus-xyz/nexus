@@ -1,10 +1,9 @@
 import { Suspense, useLayoutEffect, useMemo, useState } from 'react'
-import { chosenPalette } from '@/features/appearance'
 import { defaultInterface } from '@/models/interface'
 import { part } from '@/models/registry'
-import { shownBehind, useChoice } from './choice'
+import { shownBehind, useChoice, useThemeBackground } from './choice'
 import { useSceneImages } from './pixel/images'
-import { sceneOf } from './pixel/scene'
+import { readScene } from './pixel/scene'
 
 const Behind = part(() => import('./Behind').then((m) => m.Behind))
 const PixelScene = part(() => import('./pixel/PixelScene').then((m) => m.PixelScene))
@@ -15,8 +14,8 @@ const PixelScene = part(() => import('./pixel/PixelScene').then((m) => m.PixelSc
  */
 export function ArtBehind() {
   const { pick, strength, motion, coloured, themeScene } = useChoice()
-  const theme = chosenPalette((s) => s.current)
-  const scene = useMemo(() => (defaultInterface ? null : sceneOf(theme)), [theme])
+  const background = useThemeBackground((s) => s.background)
+  const scene = useMemo(() => (defaultInterface ? null : readScene(background)), [background])
   const images = useSceneImages(themeScene ? scene : null)
   const pictures = useMemo(() => (images.scene && images.mask ? { scene: images.scene, mask: images.mask } : null), [images.scene, images.mask])
   // A scene this computer couldn't draw: the device's own art for as long as the theme stays the same.

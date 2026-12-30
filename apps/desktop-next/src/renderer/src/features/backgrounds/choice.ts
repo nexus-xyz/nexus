@@ -48,6 +48,13 @@ export function artOf(pick: Pick, now = Date.now()): Art | undefined {
   return pick === 'daily' ? ARTS[Math.floor(now / 86_400_000) % ARTS.length] : pick
 }
 
+/**
+ * The worn colour theme's `background`, as it came. Appearance tells it each time the theme changes (its register.ts),
+ * so New session doesn't load the theme rules to read it.
+ */
+export const useThemeBackground = deviceStore<{ background: unknown }>(() => ({ background: undefined }))
+export const wearThemeBackground = (background: unknown) => useThemeBackground.setState({ background })
+
 /** Where the worn theme's images are: being fetched, ready to draw, or one of them could not be had. */
 export type SceneImages = 'none' | 'loading' | 'ready' | 'failed'
 export type Shown = { kind: 'scene' } | { kind: 'art'; art: Art } | null

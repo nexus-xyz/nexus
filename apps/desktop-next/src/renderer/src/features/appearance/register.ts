@@ -1,7 +1,7 @@
 import { chosenPalette, nexusColours } from './chosenPalette'
 import { forgetMode, wearSavedMode } from './modes'
 import { Moon, RotateCcw, Sun } from 'lucide-react'
-import { restoreBackground } from '@/features/backgrounds'
+import { restoreBackground, wearThemeBackground } from '@/features/backgrounds'
 import { defaultInterface, leaveDefaultInterface, onRestore, restoreDefaultInterface } from '@/models/interface'
 import { notify } from '@/models/notices'
 import { defineCommand } from '@/models/registry'
@@ -25,6 +25,11 @@ wearSavedMode()
 chosenPalette.subscribe(({ current }, previous) => {
   if (current !== previous.current && !defaultInterface) void import('./palette').then(({ apply }) => apply(chosenPalette.getState().current)).catch(() => {})
 })
+
+// The worn theme's background, for New session (features/backgrounds). A default-interface window draws none.
+const tellBackground = () => wearThemeBackground(defaultInterface ? undefined : chosenPalette.getState().current?.background)
+tellBackground()
+chosenPalette.subscribe(({ current }, previous) => current !== previous.current && tellBackground())
 
 // The worn theme's layout over the person's own arrangement, and its page as the shared rules say (themeLayout.ts).
 // A default-interface window wears none of it.

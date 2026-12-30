@@ -15,7 +15,7 @@ vi.mock('@/services/platform', () => ({ call: async () => ({ localSaving: true }
 vi.mock('@/services/core', () => ({ reconnectCore: () => {}, newKey: () => 'k', core: () => ({}) }))
 vi.mock('@/models/registry', () => ({ defineCommand: () => {} }))
 vi.mock('@/models/settings', () => ({ setTheme: () => {} }))
-vi.mock('@/features/backgrounds', () => ({ restoreBackground: () => {} }))
+vi.mock('@/features/backgrounds', () => ({ restoreBackground: () => {}, wearThemeBackground: () => {} }))
 
 beforeEach(() => {
   painted.clear()

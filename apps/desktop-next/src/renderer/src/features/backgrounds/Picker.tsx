@@ -2,10 +2,9 @@ import { Ban } from 'lucide-react'
 import { type KeyboardEvent, useState } from 'react'
 import { cn } from '@/lib/cn'
 import { Icon, Segmented, Switch } from '@/ui'
-import { artOf, choose, type Pick, useChoice } from './choice'
+import { artOf, choose, type Pick, useChoice, useThemeBackground } from './choice'
 import { useReduced } from './motion'
-import { sceneOf } from './pixel/scene'
-import { chosenPalette } from '@/features/appearance'
+import { readScene } from './pixel/scene'
 import convergence from './tiles/convergence.webp'
 import eclipse from './tiles/eclipse.webp'
 import horizon from './tiles/horizon.webp'
@@ -23,7 +22,7 @@ export function Picker() {
   const { pick, strength, motion, coloured, themeScene } = useChoice()
   const reduced = useReduced()
   const [now] = useState(() => Date.now())
-  const hasScene = !!sceneOf(chosenPalette((s) => s.current))
+  const hasScene = !!readScene(useThemeBackground((s) => s.background))
   const off = pick === 'none' && !(hasScene && themeScene) && 'opacity-50'
   const press = (event: KeyboardEvent<HTMLDivElement>) => {
     const by = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: 4, ArrowUp: -4 }[event.key]
