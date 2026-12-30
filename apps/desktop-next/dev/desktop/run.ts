@@ -1,4 +1,5 @@
 import { browser } from './browser'
+import { consoleChecks } from './console'
 import { desktop } from './desk'
 import { files } from './files'
 import { life } from './life'
@@ -13,5 +14,5 @@ import { needDesk, runChecks } from './lab'
 // (`npm run build` first) on a screen and a D-Bus of its own. Linux only.
 
 needDesk()
-const failed = await runChecks({ ...life, ...browser, ...panel, ...desktop, ...files, ...shell, ...settings, ...nexus, ...rows }, process.argv.slice(2))
+const failed = await runChecks({ ...life, ...browser, ...consoleChecks, ...panel, ...desktop, ...files, ...shell, ...settings, ...nexus, ...rows }, process.argv.slice(2))
 process.exit(failed ? 1 : 0)
