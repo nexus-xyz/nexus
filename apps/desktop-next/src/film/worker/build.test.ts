@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { isFromWorker, isPart } from '../../shared/film/messages'
+import * as timing from '../timing'
 import { builder } from './build'
 import { cached } from './cache'
 import { hash } from './files'
@@ -365,4 +366,54 @@ it('discards shared registration data when a dependency changed ahead of its wat
   file('src/frames.ts', 'export const frames = 60')
   file(path, card + '\n\n')
   expect((await build.compile('Title', [path]))?.built.composition.duration).toBe(60)
+})
+
+it.each(['Wrap', 'Title'])('rebuilds %s after a save during registration and caches the new code', async (choice) => {
+  build = project()
+  const root = 'src/Root.tsx'
+  const next = source.replace('First', 'Second').replace('12', '25')
+  const save = vi.fn().mockImplementationOnce(() => file('src/Card.tsx', next))
+  vi.stubGlobal('saveCard', save)
+  file(root, readFileSync(join(folder, root), 'utf8').replace('function Root() {', 'function Root() { globalThis.saveCard()'))
+  const result = (await build.compile(choice))!
+  expect(result.list[0]?.duration).toBe(25)
+  expect(readFileSync(join(cache, result.built.film), 'utf8')).toContain('Second')
+  expect(result.built.inputs).toContainEqual({ path: 'src/Card.tsx', hash: hash(next) })
+  expect(cached(folder, cache)?.built).toEqual(result.built)
+  expect(save).toHaveBeenCalledTimes(2)
+})
+
+it.each(['root', 'component'])('rejects a save after the %s read and before hashing inputs', async (phase) => {
+  build = project()
+  const next = source.replace('First', 'Second').replace('12', '25')
+  const save = vi.fn().mockImplementationOnce(() => file('src/Card.tsx', next))
+  const spy = vi.spyOn(timing, 'start').mockImplementation((name) => {
+    if (phase === 'component' && name === 'save') save()
+    return () => {
+      if (phase === 'root' && name === 'root') save()
+    }
+  })
+  try {
+    const result = (await build.compile(phase === 'root' ? 'Wrap' : 'Title'))!
+    expect(save).toHaveBeenCalled()
+    expect(result.list[0]?.duration).toBe(25)
+    expect(readFileSync(join(cache, result.built.film), 'utf8')).toContain('Second')
+    expect(result.built.inputs).toContainEqual({ path: 'src/Card.tsx', hash: hash(next) })
+    expect(cached(folder, cache)?.built).toEqual(result.built)
+  } finally {
+    spy.mockRestore()
+  }
+})
+
+it('registers just once after a save immediately before a build', async () => {
+  build = project()
+  const root = 'src/Root.tsx'
+  const registered = vi.fn()
+  vi.stubGlobal('registered', registered)
+  file(root, readFileSync(join(folder, root), 'utf8').replace('function Root() {', 'function Root() { globalThis.registered()'))
+  file('src/Card.tsx', source.replace('First', 'Second'))
+  const result = (await build.compile('Wrap'))!
+  expect(registered).toHaveBeenCalledOnce()
+  expect(readFileSync(join(cache, result.built.film), 'utf8')).toContain('Second')
+  expect(cached(folder, cache)?.built).toEqual(result.built)
 })

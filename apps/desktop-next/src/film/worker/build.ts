@@ -66,10 +66,12 @@ export function builder(folder: string, cache: string) {
       // Listing can finish first. Surface a vendor error when a film needs it.
       void runtime.catch(() => {})
     }
+    // The graph is unknown until the first read. Keep sub-millisecond precision for a save just before it.
+    const started = performance.timeOrigin + performance.now()
     const result = await root.rebuild()
     rootDone()
     files = [...common, ...own(result.metafile)]
-    registeredInputs.reset(files)
+    registeredInputs.reset(files, started)
     styles(result)
     check(result.metafile)
     const registerDone = start('register')
@@ -148,11 +150,6 @@ export function builder(folder: string, cache: string) {
       signal?.throwIfAborted()
       check(result.metafile)
       code = javascript(result)
-      if (!registeredInputs.current()) {
-        registry = undefined
-        if (!retry) throw Error('The film changed again during the build.')
-        return compile(choice, changed, signal, false)
-      }
       direct.binding = binding
     }
     const library = await runtime
@@ -173,6 +170,11 @@ export function builder(folder: string, cache: string) {
     const otherAssets = shared ? sharedAssets ??= [...namedAssets(javascript(rootResult), assets, tree.files)] : []
     const media = namedAssets(code, assets, tree.files)
     const { inputs, outside, outsideFiles } = inputsOf([...paths, timeline.path, ...otherAssets, ...media], sameBranch ? change : undefined)
+    if (!registeredInputs.current()) {
+      registry = undefined
+      if (!retry) throw Error('The film changed again during the build.')
+      return compile(choice, changed, signal, false)
+    }
     const revision = hash(JSON.stringify({ film, composition, assets, inputs, outside, tree: tree.key }))
     const built: FilmBuilt = { revision, film, entry, parts, vendor: library.name, css, assets, inputs, ...(outside && { outside, outsideFiles }), composition, scenes: timeline.scenes, sounds: timeline.sounds }
     files = [...new Set([...files, ...own(result.metafile), timeline.path].filter(Boolean))]

@@ -11,10 +11,10 @@ type CacheEntry = Preview & { files: [string, string | null][] }
 
 const index = (folder: string, cache: string) => join(cache, hash('preview-v3:' + folder) + '.json')
 
-export function stamp(file: string) {
+export function stamp(file: string, before = Infinity) {
   try {
     const stat = statSync(file, { throwIfNoEntry: false })
-    return stat ? [stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join('-') : null
+    return stat && stat.ctimeMs < before ? [stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join('-') : null
   } catch {
     return null
   }
@@ -24,18 +24,18 @@ export function stamp(file: string) {
 // the watch event arrives, so compare their inputs before publishing.
 export function registrationInputs(folder: string) {
   const files = new Map<string, string | null>()
-  function record(path: string) {
+  function record(path: string, before?: number) {
     const file = resolve(folder, path)
-    files.set(file, stamp(file))
+    files.set(file, stamp(file, before))
   }
   return {
-    reset(paths: string[]) {
+    reset(paths: string[], started: number) {
       files.clear()
-      paths.forEach(record)
+      for (const path of paths) record(path, started)
     },
     record,
     current() {
-      for (const [file, value] of files) if (value !== stamp(file)) return false
+      for (const [file, value] of files) if (!value || value !== stamp(file)) return false
       return true
     },
   }
