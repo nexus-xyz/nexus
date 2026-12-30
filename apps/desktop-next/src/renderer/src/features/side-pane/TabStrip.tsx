@@ -38,7 +38,12 @@ export function TabStrip({ session, tool, onPick }: { session: string; tool: str
     // A block: new Chrome's scrollIntoView answers a promise, which React would take for a cleanup and crash.
     box.current?.querySelector('[role=tab][data-state=active]')?.parentElement?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
   }, [tool, compact])
-  const close = (id: string) => closeTab(session, id, shown.find((one) => one.id !== id)!.id)
+  const close = (id: string) => {
+    closeTab(session, id, shown.find((one) => one.id !== id)!.id)
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) box.current?.querySelector<HTMLElement>('[role=tab][data-state=active]')?.focus()
+    })
+  }
   const terminal = commands.get('terminal.new')
   const newTerminal = terminal?.when?.() ? terminal : undefined
 
@@ -58,13 +63,13 @@ export function TabStrip({ session, tool, onPick }: { session: string; tool: str
             return (
               // The first tab, Changes, stays in reach while the strip is scrolled to the others.
               <span key={id} className={cn('flex shrink-0 items-center', at === 0 && compact && 'sticky left-0 z-10 rounded-control bg-cover')}>
-                <TabsTrigger value={id} className={cn(compact ? 'px-2!' : 'px-2.5!', at === 0 && compact && 'rounded-control data-[state=active]:bg-selected')} aria-label={compact ? label : undefined} title={compact ? label : undefined} onKeyDown={(e) => e.key === 'Delete' && CLOSABLE.has(id) && close(id)}>
+                <TabsTrigger value={id} className={cn('focus-visible:-outline-offset-2', compact ? 'px-2!' : 'px-2.5!', at === 0 && compact && 'rounded-control data-[state=active]:bg-selected')} aria-label={compact ? label : undefined} title={compact ? label : undefined} onKeyDown={(e) => e.key === 'Delete' && CLOSABLE.has(id) && close(id)}>
                   {compact && <Icon icon={icon} />}
                   {(!compact || id === tool) && label}
                   {count !== undefined && <span className="text-xs text-muted-foreground">{count}</span>}
                   {((id !== tool && dots?.[id]) || busy || waiting) && <Dot busy={busy} waiting={waiting} />}
                 </TabsTrigger>
-                {CLOSABLE.has(id) && (!compact || id === tool) && <IconButton size="sm" icon={X} label={`Close ${label}`} tooltip={false} onClick={() => close(id)} />}
+                {CLOSABLE.has(id) && (!compact || id === tool) && <IconButton size="sm" icon={X} className="focus-visible:-outline-offset-2" label={`Close ${label}`} tooltip={false} onClick={() => close(id)} />}
               </span>
             )
           })}
