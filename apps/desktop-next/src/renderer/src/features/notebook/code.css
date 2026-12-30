@@ -34,6 +34,7 @@
 /* Keep the original spaces and tabs in the selection without adding their width twice. */
 [data-whole-code] .code-lines > span > .whitespace-pre {
   font-size: 0;
+  line-height: 0;
   tab-size: 0;
 }
 
