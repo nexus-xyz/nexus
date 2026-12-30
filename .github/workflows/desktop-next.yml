@@ -85,6 +85,11 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/desktop-next-set-up
       - run: npm run check -- types lint
+      # The renderer tests need neither the Rust server nor Chromium. Start them here while fake prepares the other tests.
+      # Keep this job's name: the release checks it and the complementary tests job.
+      - name: Renderer tests
+        if: inputs.draft != 'true'
+        run: npm test -- src/renderer/
 
   # The made-up server of the core protocol, in Rust. It is built from the commit that src/shared/nexus-kit was copied
   # from, once for each such commit. desktop-next-engine.yml keeps it on main, so a pull request builds it only when it
@@ -158,9 +163,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: tests, run: 'npm run check -- tests' }
-          # Apart: on two processors the pages of the second would starve the start that the first counts.
-          - { name: draws and size, run: 'npm run check -- "website build" draws' }
+          - { name: tests, run: "npm test -- --exclude 'src/renderer/**'" }
+          # The next job builds the website with the same Vite config before it counts requests.
+          - { name: draws and size, run: 'npm run check -- draws' }
           - { name: website asks once, run: 'npm run check -- "website asks"' }
           # Four parts take about as long as tests. Two windows on one runner lose frames.
           - { name: 'nothing flickers, part 1 of 4', run: 'npm run flicker light 1/4' }
