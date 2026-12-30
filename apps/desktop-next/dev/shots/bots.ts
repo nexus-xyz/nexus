@@ -236,6 +236,10 @@ export default {
       await on.getByText('Waiting for your computer').waitFor()
       await on.getByRole('button', { name: /^Billed to/ }).click()
       await on.getByText('Connect your Claude plan in Settings first.').waitFor()
+      const plan = on.getByRole('radio', { name: /^Claude plan/, checked: true })
+      assert.ok(await plan.isDisabled())
+      assert.equal(await plan.locator('svg').count(), 1, 'the disabled selection needs a check mark')
+      assert.equal(await on.getByRole('radio', { checked: false }).locator('svg').count(), 0)
     },
   },
   // Gateway says that no plan can run this bot's agent on a machine.

@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { Wallet } from 'lucide-react'
+import { Check, Wallet } from 'lucide-react'
 import type { Bot, BotChange } from '@shared/rest/bots'
 import { Chip } from '@/features/composer'
 import { ModelPicker, type Picked } from '@/features/model-picker'
@@ -8,7 +8,7 @@ import { notify } from '@/models/notices'
 import { call } from '@/services/platform'
 import { cn } from '@/lib/cn'
 import { dollarsOf } from '@/lib/format'
-import { Popover, PopoverContent, PopoverTrigger } from '@/ui'
+import { Icon, Popover, PopoverContent, PopoverTrigger } from '@/ui'
 import { agentOf, BOT_AGENTS } from '../rules/bots'
 import { paysFor, type PaysFor } from '../rules/pays'
 import { type Offered, planLocked, useOffered, usePayer, usePlanRow, usePays } from './pay'
@@ -92,9 +92,15 @@ function Payers({ pays, title, onPick, disabled }: { pays: PaysFor; title: strin
             aria-checked={row.payer === pays.payer}
             disabled={row.off || disabled}
             onClick={() => row.payer !== pays.payer && onPick(row.value)}
-            className={cn('transition-state flex flex-col gap-0.5 rounded-control px-2.5 py-2 text-left ring-inset hover:bg-hover disabled:hover:bg-transparent', row.payer === pays.payer ? 'bg-selected' : 'ring-1 ring-ring-control', row.off && 'text-faint')}
+            className={cn(
+              'transition-state flex flex-col gap-0.5 rounded-control px-2.5 py-2 text-left ring-1 ring-ring-control ring-inset enabled:hover:bg-hover aria-checked:bg-selected',
+              row.off && 'text-faint',
+            )}
           >
-            <span className="text-sm font-medium">{row.name}</span>
+            <span className="flex items-center justify-between gap-2 text-sm font-medium">
+              {row.name}
+              {row.payer === pays.payer && <Icon icon={Check} size={14} className="shrink-0 text-foreground" />}
+            </span>
             {row.detail && <span className="text-xs text-pretty text-muted-foreground">{row.detail}</span>}
           </button>
         ))}
