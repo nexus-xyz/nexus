@@ -1,5 +1,5 @@
 import { defineRest } from './api'
-import { list, num, type Obj, obj, query, str, strings } from './read'
+import { list, nullIfMissing, num, type Obj, obj, query, str, strings } from './read'
 
 export interface ReviewChoices {
   enabled: boolean
@@ -74,7 +74,7 @@ function ruleDraft(rule: Obj): RuleDraft {
 }
 export default defineRest<'repoReview'>({
   'repoReview.status': async ({ repo }, rest) => {
-    const status = obj(await rest.get(`${root}/status${query({ repo })}`).catch(() => null))
+    const status = obj(await rest.get(`${root}/status${query({ repo })}`).catch(nullIfMissing))
     const repository = obj(status.repository)
     if (status.contract !== 1 || str(repository.repo).toLowerCase() !== repo.toLowerCase()) return null
     return {

@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { PersonAvatar, PHOTO_DIALOG } from '@/features/faces'
-import { Row, Section, useSave } from '@/features/settings'
+import { Loaded, Row, Section, useSave } from '@/features/settings'
 import { useSignedIn } from '@/models/account'
 import { useOrgs } from '@/models/orgs'
 import { openOverlay } from '@/models/overlay'
@@ -15,9 +15,11 @@ const queryKey = ['public-profile']
 export function ProfilePage() {
   const personal = useOrgs().data?.find((org) => org.personal)
   const query = useQuery({ queryKey, queryFn: () => call('profile.read') })
-  if (query.isPending) return <Section><Row label="Loading profile…" /></Section>
-  if (!query.data) return <EmptyState title="Public profiles are unavailable" />
-  return <Editor data={query.data} handle={personal?.slug} />
+  return (
+    <Loaded query={query} what="your profile">
+      {(data) => data ? <Editor data={data} handle={personal?.slug} /> : <EmptyState title="Public profiles are unavailable" />}
+    </Loaded>
+  )
 }
 
 function Editor({ data, handle }: { data: Profile; handle?: string }) {

@@ -3,7 +3,7 @@ import { serverName, shareable } from '../../mcp'
 import type { McpServerInput } from '../../nexus-kit/protocol/types'
 import { defineRest, type Rest } from '../api'
 import { type Card, type Install, type Kind, type MySkill, type Promotion, setupSummary } from '../catalog'
-import { list, num, obj, query, seg, str, strings, type Obj } from '../read'
+import { list, nullIfMissing, num, obj, query, seg, str, strings, type Obj } from '../read'
 
 const mine = (o: Obj): MySkill => ({ id: str(o.id), name: str(o.name), description: str(o.description), version: num(o.latestVersion) ?? num(o.version) ?? 1, updatedAt: str(o.updatedAt) })
 const skill = (id: string) => `/v1/skills/${seg(id)}`
@@ -212,7 +212,7 @@ export default defineRest<'catalog'>({
     }
   },
   'catalog.installed': async (_, rest) => {
-    const data = obj(await rest.get('/v1/profile/installs').catch(() => null))
+    const data = obj(await rest.get('/v1/profile/installs').catch(nullIfMissing))
     if (!Array.isArray(data.items)) return null
     return list(data.items).flatMap((one) => {
       const handle = str(one.handle)
