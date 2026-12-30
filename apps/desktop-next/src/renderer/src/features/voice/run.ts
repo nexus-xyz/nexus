@@ -26,8 +26,7 @@ import { AnswerStream } from './stream'
 import { summaryOf } from './summary'
 
 // One call at a time: it does what ./call.ts says and tells it what came of it. A spoken turn goes to the session as a
-// typed message does, and the session's rows are read for the answer (./relay.ts). After pane.rs of
-// crates/nexus-desktop-voice and session_voice.rs of the GPUI app.
+// typed message does, and the session's rows are read for the answer (./relay.ts).
 
 /** How often it looks how far the voice is. */
 const LOOK = 33
@@ -87,7 +86,7 @@ function show(one: Run) {
   if (one !== run) return
   const { call, place } = one
   const { text: said, now: word } = call.caption()
-  const next = { place, state: call.state, heard: call.heard, said, word, problem: call.problem, refused: call.problem === REFUSED, muted: call.muted }
+  const next = { place, state: call.state, heard: call.heard, said, word, problem: call.problem, refused: call.problem === REFUSED, muted: call.muted, micOpen: call.micOpen }
   const was = useVoice.getState()
   if (word?.[0] === was.word?.[0] && word?.[1] === was.word?.[1]) next.word = was.word
   if ((Object.keys(next) as (keyof typeof next)[]).some((key) => next[key] !== was[key])) useVoice.setState(next, true)

@@ -46,9 +46,11 @@ function Begins({ id }: { id: string }) {
   return (
     <BeginLine tone="coming" text={one.step ?? wordsOf({ ...one, name: one.agent === OWN ? one.look?.model : undefined })}>
       {stops && (
-        <Button size="sm" variant="ghost" className="animate-fade-late" title="Your message goes back to New session." onClick={() => stop(id)}>
-          Stop
-        </Button>
+        <span className="animate-fade-late">
+          <Button size="sm" variant="ghost" title="Your message goes back to New session." onClick={() => stop(id)}>
+            Stop
+          </Button>
+        </span>
       )}
     </BeginLine>
   )

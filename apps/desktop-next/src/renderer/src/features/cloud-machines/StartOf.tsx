@@ -3,7 +3,6 @@ import { BeginLine } from '@/ui/BeginLine'
 import { Button, Details } from '@/ui'
 import { scrub } from '@/lib/errorWords'
 import { agentName } from '@/lib/format'
-import { navigate } from '@/models/navigation'
 import { failed } from '@/models/notices'
 import { leavingNow, useCloudStarts, useLeaving, useSessionRow } from '@/models/sessions'
 import { Done, Elapsed } from './Elapsed'
@@ -57,7 +56,8 @@ function StartButtons({ session, failed, again, kept }: { session: string; faile
         Stop
       </Button>
     )
-  if (!kept) return <Button size="sm" onClick={() => navigate('home', {})}>New session</Button>
+  // The closed session already offers New session and keeps the project and any draft.
+  if (!kept) return null
   return (
     <>
       <Button size="sm" variant={again ? 'ghost' : 'secondary'} title="Your message goes back to New session." onClick={() => leave((m) => m.editStart(session))}>

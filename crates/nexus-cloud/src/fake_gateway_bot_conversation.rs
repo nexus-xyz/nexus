@@ -30,6 +30,8 @@ pub(super) struct Conversations {
     pub(super) workers: Vec<(String, String)>,
     /// The workers' acknowledgements, by `bot/session`.
     pub(super) workers_signed_in: HashMap<String, Value>,
+    /// A reservation makes its machine without `managedBy` ([`FakeGateway::reserve_unmarked`]).
+    pub(super) unmarked: bool,
 }
 
 /// The session of every plan worker the fake lists.
@@ -54,6 +56,15 @@ impl FakeGateway {
             && let Some(conversations) = slot.as_mut()
         {
             conversations.relist.insert(bot.to_string(), as_worker);
+        }
+    }
+
+    /// From now on a reservation makes its machine without `managedBy`, so Gateway's machine read does not mark it.
+    pub fn reserve_unmarked(&self) {
+        if let Ok(mut slot) = self.shared.conversations.lock()
+            && let Some(conversations) = slot.as_mut()
+        {
+            conversations.unmarked = true;
         }
     }
 
@@ -175,7 +186,11 @@ async fn reserve(shared: &Shared, bot: &str, body: &Value) -> (u16, Value) {
                 return (status, machine);
             }
             let id = machine["id"].as_str().unwrap_or_default().to_string();
-            if let Ok(mut managed) = shared.managed.lock() {
+            let unmarked = shared
+                .conversations
+                .lock()
+                .is_ok_and(|slot| slot.as_ref().is_some_and(|c| c.unmarked));
+            if !unmarked && let Ok(mut managed) = shared.managed.lock() {
                 managed.insert(id.clone(), "bot_conversation".into());
             }
             (1u32, id, account)

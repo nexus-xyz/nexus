@@ -1,14 +1,12 @@
-import { Suspense, useEffect, useLayoutEffect, useRef } from 'react'
+import { Suspense, useEffect, useRef } from 'react'
 import { ArrowUpRight, ChevronLeft } from 'lucide-react'
 import { NeedsAccount } from '@/features/needs-account'
 import { navigate, replaceRoute, useRoute } from '@/models/navigation'
 import { notify } from '@/models/notices'
 import { cn } from '@/lib/cn'
 import { Button, Icon, Tabs, TabsList, TabsTrigger, ViewBar } from '@/ui'
-import { onWebsite } from './onWebsite'
 import { isWide, leaves, shown, usePages, useTurns } from './pages'
 import { Row as Line, Section as Card, Waiting } from './parts'
-import { scrollForTab, tabsFit } from './tabs'
 import { useWeb } from './web'
 
 /** How far down each section was. */
@@ -27,6 +25,12 @@ export function Settings({ section, row: asked }: { section?: string; row?: stri
     const root = body.current
     if (!row || !root) return
     let timer: ReturnType<typeof setTimeout> | undefined
+    let resize: ResizeObserver | undefined
+    const watch = new AbortController()
+    const stop = () => {
+      resize?.disconnect()
+      watch.abort()
+    }
     const find = () => {
       const found = root.querySelector<HTMLElement>(`[data-anchor="${CSS.escape(row)}"]`)
       if (!found || timer) return
@@ -41,13 +45,26 @@ export function Settings({ section, row: asked }: { section?: string; row?: stri
       found.tabIndex = -1
       found.classList.add('outline-none')
       found.focus({ preventScroll: true })
-      timer = setTimeout(() => marked.classList.remove(...mark), 1600)
+      // A list above the link can grow as its accounts arrive. Keep the marked row in view until the person moves on.
+      resize = new ResizeObserver(() => {
+        if (document.activeElement !== found) return stop()
+        const view = root.getBoundingClientRect()
+        const box = found.getBoundingClientRect()
+        if (box.height <= view.height && (box.top < view.top || box.bottom > view.bottom)) found.scrollIntoView({ block: 'center' })
+      })
+      if (root.firstElementChild) resize.observe(root.firstElementChild)
+      for (const event of ['wheel', 'pointerdown', 'keydown']) root.addEventListener(event, stop, { passive: true, signal: watch.signal })
+      timer = setTimeout(() => {
+        stop()
+        marked.classList.remove(...mark)
+      }, 1600)
     }
     const observer = new MutationObserver(find)
     observer.observe(root, { childList: true, subtree: true })
     find()
     return () => {
       observer.disconnect()
+      stop()
       clearTimeout(timer)
     }
   }, [row, open?.id])
@@ -82,37 +99,6 @@ export function Settings({ section, row: asked }: { section?: string; row?: stri
     }
   }, [row, id, scope])
 
-  // On a phone the open tab can be past the edge of the row of tabs.
-  useLayoutEffect(() => {
-    const root = body.current
-    if (!root || !id) return
-    let frame = 0
-    const place = () => {
-      const tab = root.querySelector<HTMLElement>('[data-over] [role=tab][data-state=active]')
-      const list = tab?.parentElement
-      if (!tab || !list) return
-      const max = Math.max(0, list.scrollWidth - list.clientWidth)
-      list.toggleAttribute('data-fits', tabsFit(list.scrollWidth, list.clientWidth))
-      list.scrollLeft = scrollForTab({ left: tab.offsetLeft, width: tab.offsetWidth, view: list.clientWidth, max })
-    }
-    const soon = () => {
-      cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(place)
-    }
-    place()
-    soon()
-    const list = root.querySelector<HTMLElement>('[data-over] [role=tab][data-state=active]')?.parentElement
-    const sized = new ResizeObserver(soon)
-    if (list) sized.observe(list)
-    let gone = false
-    void document.fonts?.ready.then(() => !gone && soon())
-    return () => {
-      gone = true
-      cancelAnimationFrame(frame)
-      sized.disconnect()
-    }
-  }, [id])
-
   // The address says the page that is open: also for an old name of it, and when this person may not see the one asked for.
   // GitHub and the connected services bring the person back with what came of it (`notice`, `error`), and the one it was about.
   const { notice, error, open: about } = useRoute().params as { notice?: string; error?: string; open?: string }
@@ -125,8 +111,7 @@ export function Settings({ section, row: asked }: { section?: string; row?: stri
 
   const under = open?.under !== undefined
   const wide = isWide(place, open)
-  const more = open && access.signedIn ? onWebsite(open.id, access) : []
-  const links = under ? [] : [...(place?.under ?? []), ...(place?.web.filter((one) => one.listed !== false) ?? [])]
+  const links = under ? [] : [...(place?.under.filter((one) => access.signedIn || !one.account) ?? []), ...(place?.web.filter((one) => one.listed !== false) ?? [])]
   return (
     <>
       <ViewBar>
@@ -146,7 +131,7 @@ export function Settings({ section, row: asked }: { section?: string; row?: stri
           {place && !under && place.pages.length > 1 && open && (
             <Tabs data-over value={open.id} onValueChange={(id) => replaceRoute('settings', { section: id })} className="-mt-1 mb-6">
               {/* More tabs than a phone is wide: they scroll, and the side with more fades. */}
-              <TabsList className="scroll-x scroll-edges-x max-w-full [&>[role=tab]]:shrink-0">
+              <TabsList scrollTo={id}>
                 {place.pages.map((one) => (
                   <TabsTrigger key={one.id} value={one.id}>
                     {one.label}
@@ -157,19 +142,10 @@ export function Settings({ section, row: asked }: { section?: string; row?: stri
             </Tabs>
           )}
           {open?.account && !access.signedIn ? (
-            <NeedsAccount what="setting" />
+            <NeedsAccount what="setting" className="mb-5" />
           ) : (
             <div>
               <Suspense fallback={<Waiting />}>{Section && <Section key={`${open.id}:${access.org}:${turns}`} />}</Suspense>
-            </div>
-          )}
-          {more.length > 0 && (
-            <div data-over>
-              <Card>
-                {more.map(({ label, path }) => (
-                  <Line key={path} label={label} open={() => web.open(path)} away />
-                ))}
-              </Card>
             </div>
           )}
           {links.length > 0 && (

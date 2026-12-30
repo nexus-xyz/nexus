@@ -18,8 +18,9 @@ const SCOPE: &str = "gateway|personal";
 const CALLER: &str = "bot-run";
 const MACHINE_KEY: &str = "nxm_machine_key_fixture";
 
-/// One request the fake Gateway saw: its method, path and `Authorization`.
-type Seen = Arc<Mutex<Vec<(String, String, String)>>>;
+/// One request the fake Gateway saw: its method, path, `Authorization`, and its local run's id and token headers
+/// joined by a space.
+type Seen = Arc<Mutex<Vec<(String, String, String, String)>>>;
 
 /// A Gateway that answers the account with `features`, a search with one hit, and anything else with 404.
 async fn gateway(features: Value) -> (String, Seen, tokio::task::JoinHandle<()>) {
@@ -46,16 +47,42 @@ async fn gateway(features: Value) -> (String, Seen, tokio::task::JoinHandle<()>)
             let mut lines = head.lines();
             let mut start = lines.next().unwrap_or_default().split(' ');
             let (method, path) = (start.next().unwrap_or_default(), start.next().unwrap_or_default());
-            let auth = lines
+            let headers: Vec<(String, String)> = lines
                 .filter_map(|line| line.split_once(':'))
-                .find(|(key, _)| key.eq_ignore_ascii_case("authorization"))
-                .map(|(_, value)| value.trim().to_string())
-                .unwrap_or_default();
+                .map(|(key, value)| (key.trim().to_ascii_lowercase(), value.trim().to_string()))
+                .collect();
+            let header = |name: &str| {
+                headers
+                    .iter()
+                    .find(|(key, _)| key == name)
+                    .map(|(_, value)| value.clone())
+                    .unwrap_or_default()
+            };
+            let run = format!(
+                "{} {}",
+                header(nexus_client::bot_setup::RUN_HEADER),
+                header(nexus_client::bot_setup::RUN_TOKEN_HEADER)
+            );
             log.lock()
                 .expect("log")
-                .push((method.to_string(), path.to_string(), auth));
+                .push((method.to_string(), path.to_string(), header("authorization"), run));
             let (status, body) = match (method, path) {
                 ("GET", "/v1/tenants/me") => (200, json!({"tenant": {"id": "ten_1"}, "features": features})),
+                ("POST", "/v1/bots/bot_ci/setup/proposals") => (
+                    201,
+                    json!({"id": "prp_1", "botId": "bot_ci", "state": "applied", "undoUntil": 1_798_621_200_000_i64}),
+                ),
+                ("POST", "/v1/bots/bot_ci/setup/preview") => (
+                    200,
+                    json!({"at": 1_798_563_600_000_i64,
+                           "triggers": [{"index": 0, "kind": "time", "nextRuns": [1_798_621_200_000_i64]}]}),
+                ),
+                ("POST", "/v1/bots/proposals") => (
+                    201,
+                    json!({"id": "bpr_1", "state": "open", "name": "Support digest", "job": "Sum up.",
+                           "projects": [], "triggers": [], "runtime": {}, "fromBotId": "bot_ci", "runId": "brun_1",
+                           "createdAt": 1_798_563_600_000_i64, "settledAt": null, "botId": null}),
+                ),
                 ("POST", "/v1/bots/bot_ci/memory/search") => (
                     200,
                     json!({"results": [{"id": "line:3", "kind": "line", "snippet": "deploy on Tuesdays",
@@ -231,7 +258,7 @@ async fn a_tool_call_reaches_gateway_with_the_machine_key_only_on_a_served_cloud
             .lock()
             .expect("log")
             .iter()
-            .filter(|(_, path, _)| path.contains("/memory"))
+            .filter(|(_, path, _, _)| path.contains("/memory"))
             .cloned()
             .collect();
         if served {
@@ -259,30 +286,102 @@ async fn a_tool_call_reaches_gateway_with_the_machine_key_only_on_a_served_cloud
     }
 }
 
-/// The setup tools travel the same way under their own switch: a machine with bot memory alone lists none of them.
+/// The setup tools travel under their own switch, on a cloud machine and a local one alike: a machine with bot memory
+/// alone lists none of them.
 #[tokio::test]
-async fn a_bot_reaches_its_setup_only_where_gateway_serves_it() {
-    for (features, served) in [
-        (json!({"bots": true, "botMemory": true, "botSetup": true}), true),
-        (json!({"bots": true, "botMemory": true}), false),
+async fn a_bot_reaches_its_setup_on_any_machine_where_gateway_serves_it() {
+    for (cloud, features, served) in [
+        (true, json!({"bots": true, "botMemory": true, "botSetup": true}), true),
+        (false, json!({"bots": true, "botSetup": true}), true),
+        (true, json!({"bots": true, "botMemory": true}), false),
+        (false, json!({"bots": true, "botMemory": true}), false),
     ] {
         let (url, seen, server) = gateway(features.clone()).await;
-        let (_wb, _root, mcp, token) = armed(&url, true).await;
+        let (_wb, _root, mcp, token) = armed(&url, cloud).await;
         let listed = rpc(&mcp, &token, "tools/list", json!({})).await;
         let listed = listed["result"]["tools"].as_array().expect("tools");
         for name in super::bot_setup::NAMES {
             assert_eq!(
                 listed.iter().any(|tool| tool["name"] == name),
                 served,
-                "{features}: {name}"
+                "cloud {cloud}, {features}: {name}"
             );
         }
         let call = json!({"name": "read_bot_setup", "arguments": {"bot_id": "bot_ci"}});
         rpc(&mcp, &token, "tools/call", call).await;
-        let asked = seen.lock().expect("log").iter().any(|(method, path, auth)| {
-            method == "GET" && path == "/v1/bots/bot_ci/setup" && auth.contains(MACHINE_KEY)
+        let asked = seen.lock().expect("log").iter().any(|(method, path, auth, run)| {
+            method == "GET" && path == "/v1/bots/bot_ci/setup" && auth.contains(MACHINE_KEY) && run.trim().is_empty()
         });
-        assert_eq!(asked, served, "{features}");
+        assert_eq!(asked, served, "cloud {cloud}, {features}");
         server.abort();
     }
+}
+
+/// A local run's session sends its run's id and lease token with each setup call, a new bot's proposal among them;
+/// Gateway's applied answer comes back with the undo window, and a preview with its times as text.
+#[tokio::test]
+async fn a_local_run_s_setup_call_names_its_run() {
+    let (url, seen, server) = gateway(json!({"bots": true, "botSetup": true})).await;
+    let (wb, _root, mcp, token) = armed(&url, false).await;
+    let run = crate::schedules::local_bots::HeldRun {
+        run_id: "brun_1".into(),
+        token: "lease_tok".into(),
+        lease_until_ms: 1_000,
+        claimed_at: 0,
+        began: true,
+        thread_id: Some(CALLER.into()),
+        claim: json!({}),
+        session_id: None,
+    };
+    wb.store().save_held_bot_run(SCOPE, &run).expect("held");
+    let call = |name: &str, arguments: Value| {
+        let (mcp, token) = (mcp.clone(), token.clone());
+        let call = json!({"name": name, "arguments": arguments});
+        async move {
+            let called = rpc(&mcp, &token, "tools/call", call).await;
+            let text = called["result"]["content"][0]["text"].as_str().expect("a tool answer");
+            serde_json::from_str::<Value>(text).expect("JSON")
+        }
+    };
+    let proposed = call(
+        "propose_bot_setup",
+        json!({"bot_id": "bot_ci", "instructions": "Sum up."}),
+    )
+    .await;
+    let next = proposed["next"].as_str().expect("next");
+    assert!(
+        next.contains("It is done") && next.contains("24 hours, until Wed 2026-12-30 09:00 UTC"),
+        "{proposed}"
+    );
+    let previewed = call(
+        "preview_bot_setup",
+        json!({"bot_id": "bot_ci", "instructions": "Sum up."}),
+    )
+    .await;
+    assert_eq!(
+        previewed["triggers"][0]["nextRuns"],
+        json!(["Wed 2026-12-30 09:00 UTC"]),
+        "{previewed}"
+    );
+    let new_bot = json!({"name": "Support digest", "job": "Sum up.", "runtime": {"runs_on": "local"}});
+    let made = call("propose_bot", new_bot).await;
+    assert_eq!(made["proposal"]["id"], "bpr_1", "{made}");
+    assert!(made["next"].as_str().expect("next").contains("must say yes"), "{made}");
+    let sent: Vec<_> = seen
+        .lock()
+        .expect("log")
+        .iter()
+        .filter(|(method, _, _, _)| method == "POST")
+        .map(|(_, path, auth, run)| (path.clone(), auth.contains(MACHINE_KEY), run.clone()))
+        .collect();
+    let run = "brun_1 lease_tok".to_string();
+    assert_eq!(
+        sent,
+        vec![
+            ("/v1/bots/bot_ci/setup/proposals".to_string(), true, run.clone()),
+            ("/v1/bots/bot_ci/setup/preview".to_string(), true, run.clone()),
+            ("/v1/bots/proposals".to_string(), true, run),
+        ]
+    );
+    server.abort();
 }

@@ -1,3 +1,4 @@
+import { showHidden } from '@shared/links'
 import type { AskedAction, AskedStart, SessionRequest } from '@shared/nexus-kit/protocol/types'
 import { modeWords as mode, payWords as pays } from '@/lib/agentWords'
 import { agentName } from '@/lib/format'
@@ -35,4 +36,7 @@ export function askedStart(start: AskedStart): Record<string, unknown> {
   })
 }
 
-export const askedAction = (action: AskedAction): Record<string, unknown> => lines(action, { action: ['Action', action.action], question: ['Question', action.question], detail: ['What it does', action.detail], schedule: ['Schedule', undefined] })
+/** Only a short question shown in full in the heading can be left out of the scrollable request. */
+export const shortQuestion = (text: string) => showHidden(text).length <= 40 && !/[\r\n\t]|\s{2}/.test(text)
+
+export const askedAction = (action: AskedAction): Record<string, unknown> => lines(action, { action: ['Action', action.action], question: ['Question', shortQuestion(action.question) ? undefined : action.question], detail: ['What it does', action.detail], schedule: ['Schedule', undefined] })

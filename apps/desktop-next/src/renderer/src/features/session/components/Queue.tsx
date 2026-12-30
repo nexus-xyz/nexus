@@ -1,13 +1,22 @@
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { CornerDownRight, GripVertical, Pause, Pencil, X } from 'lucide-react'
 import type { QueuedMessage } from '@shared/nexus-kit/protocol/types'
-import { changeQueued, holdAgain, discardMessage, holdQueued, type Lost, sendHeld, settleLost, takeBack, useHeldBack, useHeldMessage, useLive, useLost, useMustWait, usePausedHere, useSessionRow, useTheirs } from '@/models/sessions'
+import { changeQueued, holdAgain, discardMessage, holdQueued, leavingNow, type Lost, sendHeld, settleLost, takeBack, useCloudStarts, useHeldBack, useHeldMessage, useLeaving, useLive, useLost, useMustWait, usePausedHere, useSessionRow, useTheirs } from '@/models/sessions'
 import { cn } from '@/lib/cn'
 import { AnimatedList, Button, Icon, IconButton, TextBox, Tooltip } from '@/ui'
 import { giveFiles } from '@/features/composer'
 import { editLost, sendLost } from '../lost'
 import { editQueued } from '../queuedEdit'
 import { useCut, useResume } from '../resume'
+
+function StartQueue({ session }: { session: string }) {
+  const leaving = leavingNow(useLeaving((all) => all[session]))
+  const kept = useCloudStarts((all) => !!all[session])
+  const stopping = leaving?.to === 'stop' && !leaving.problem
+  // Only the device that kept the start can bring the whole queue back.
+  if (stopping && !kept) return null
+  return <p className="flex min-h-7 items-center px-2 text-sm text-muted-foreground">{stopping ? 'These messages go back to New session' : 'Sent in this order once the agent has started'}</p>
+}
 
 /** The messages that wait for this turn to end: change, reorder, hold, send now or take back. */
 /** `over`: the session takes nothing more, and ./NotSent.tsx has what waited in it. */
@@ -36,7 +45,7 @@ export function Queue({ session, over: ended }: { session: string; over?: boolea
   return (
     // A sheet that lies behind the message box, whose top edge covers its foot. With something between them it is a card.
     <div className="animate-arrive relative mx-3 flex flex-col rounded-md bg-well p-1 ring-1 ring-ring-panel has-[+[data-bottom-bar]]:-mb-6 has-[+[data-bottom-bar]]:pb-5">
-      {starting && !allWait && <p className="flex min-h-7 items-center px-2 text-sm text-muted-foreground">Sent in this order once the agent has started</p>}
+      {starting && !allWait && <StartQueue session={session} />}
       {resume && (
         <div role="status" className="flex min-h-8 items-center gap-2 pr-1 pl-2 text-sm text-muted-foreground">
           <Icon icon={Pause} size={14} className="mx-px shrink-0 text-waiting" />
@@ -88,7 +97,7 @@ const ROW = 'group/row transition-state relative flex min-h-8 shrink-0 items-cen
 
 /** What a row says. It makes room for the buttons while they show. */
 const Words = ({ onEdit, children, end }: { onEdit(): void; children: ReactNode; end?: ReactNode }) => (
-  <span className="flex min-w-0 flex-1 items-center gap-2 group-has-focus-visible/row:mr-38 group-hover/row:mr-38">
+  <span className="flex min-w-0 flex-1 items-center gap-2 group-has-focus-visible/row:mr-38 group-hover/row:mr-38 [@media(hover:none)]:mr-38 [@media(hover:none)]:grid [@media(hover:none)]:grid-cols-1 [@media(hover:none)]:gap-0">
     <span title={typeof children === 'string' ? children : undefined} className="min-w-0 flex-1 fade-end text-foreground" onDoubleClick={onEdit}>
       {children}
     </span>
@@ -96,9 +105,9 @@ const Words = ({ onEdit, children, end }: { onEdit(): void; children: ReactNode;
   </span>
 )
 
-/** The buttons of a row, while the pointer or the keyboard is on it. */
+/** On a screen without hover, keep the buttons in view beside the message. */
 const Actions = ({ onEdit, onSend, onRemove, children }: { onEdit(): void; onSend?(): void; onRemove(): void; children?: ReactNode }) => (
-  <span className="transition-state absolute inset-y-0 right-1 flex items-center gap-0.5 opacity-0 group-has-focus-visible/row:opacity-100 group-hover/row:opacity-100">
+  <span className="transition-state absolute inset-y-0 right-1 flex items-center gap-0.5 opacity-0 group-has-focus-visible/row:opacity-100 group-hover/row:opacity-100 [@media(hover:none)]:opacity-100">
     {onSend && (
       <Button size="sm" variant="ghost" className="mr-0.5" onClick={onSend}>
         Send now
@@ -213,16 +222,18 @@ function Item({ session, one: { turn, text, held, error }, place, paused, theirs
   )
   return (
     <>
-      {waits ? <Tooltip label="Paused">{mark}</Tooltip> : behind ? <Tooltip label="Waits for the paused message above">{mark}</Tooltip> : mark}
+      {waits ? <Tooltip label="Paused">{mark}</Tooltip> : mark}
       <Words
         onEdit={start}
         end={
           error ? (
-            <span className="shrink-0 text-xs text-destructive" title={error.message}>
+            <span className="shrink-0 text-xs text-destructive [@media(hover:none)]:wrap-anywhere" title={error.message}>
               {error.message}
             </span>
+          ) : mustWait ? (
+            <span className="shrink-0 text-xs text-muted-foreground">Read after this turn</span>
           ) : (
-            mustWait && <span className="shrink-0 text-xs text-muted-foreground">Read after this turn</span>
+            behind && <span className="max-w-1/2 text-xs text-muted-foreground [@media(hover:none)]:max-w-full">Waits for the paused message above</span>
           )
         }
       >

@@ -130,7 +130,7 @@ export function CodeView({ file, tools, ...editor }: CodeProps) {
       {vim && <div className="h-5.5 shrink-0 px-3 font-mono text-xs leading-5.5 whitespace-pre text-faint" aria-label="Vim mode">{mode}</div>}
       {(typeof head === 'string' || off) && (
         <footer className="flex h-6 shrink-0 items-center gap-3 border-t border-border px-3 text-xs text-muted-foreground">
-          <span className="min-w-0 flex-1 truncate" title={wrote || undefined} aria-label="Show blame">
+          <span className="min-w-0 flex-1 truncate" title={wrote || undefined} data-blame>
             {here || at === -1 ? wrote : ''}
           </span>
           {off && (

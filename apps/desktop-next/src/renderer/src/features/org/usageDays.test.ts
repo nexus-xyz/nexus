@@ -18,6 +18,10 @@ describe('the days of a range', () => {
   it('counts days up to today, against as many before', () => {
     expect(span('30d', now)).toEqual({ from: '2026-11-26', to: '2026-12-25', previous: { from: '2026-10-27', to: '2026-11-25' } })
   })
+  it('compares chosen days with as many before them', () => {
+    expect(span('2026-12-01..2026-12-09', now)).toEqual({ from: '2026-12-01', to: '2026-12-09', previous: { from: '2026-11-22', to: '2026-11-30' } })
+    expect(span('2026-12-09..2026-12-09', now).previous).toEqual({ from: '2026-12-08', to: '2026-12-08' })
+  })
   it('offers the earlier months that something was spent in', () => {
     const days = ['2026-10-02', '2026-11-05', '2026-12-10', '2026-09-01'].map((date) => ({ date, spentUsd: date.startsWith('2026-09') ? 0 : 1 }))
     expect(monthsWithSpend(days, now)).toEqual(['2026-11', '2026-10'])

@@ -38,7 +38,7 @@ describe('features', () => {
         const fixed = before[at]!.filter((item) => item.fixed)
         expect(registry.all()).toEqual(fixed)
       }
-      for (const id of ['settings.open', 'palette.open', 'account.switch', 'session.allow', 'inbox.open']) expect(commands.all().map((one) => one.id), id).toContain(id)
+      for (const id of ['settings.open', 'palette.open', 'account.switch', 'session.allow', 'inbox.open', 'interface.restore']) expect(commands.all().map((one) => one.id), id).toContain(id)
       for (const id of ['work', 'inbox']) expect(railTabs.all().map((one) => one.id), id).toContain(id)
       const slots = slotEntries.all() as unknown as SlotEntry[]
       for (const one of before[3] as unknown as SlotEntry[]) if (one.slot === 'session.tray' || one.slot === 'home.setup') expect(slots, one.id).toContain(one)

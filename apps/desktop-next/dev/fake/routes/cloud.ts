@@ -54,6 +54,7 @@ export default {
   'GET /v1/cloud/keep-awake': ({ world }) => awake(values(world)),
   'PUT /v1/cloud/keep-awake': ({ world, body }) => awake(change(values(world), (body ?? {}) as Values)),
   'GET /v1/cloud/machines': ({ world }) => ({ machines: machines(world) }),
+  'POST /v1/cloud/prepared-machines': () => ({}),
   // A wake takes a moment, as a real one does.
   'POST /v1/cloud/machines/:id/wake': ({ world, params }) => {
     const one = machine(world, params.id!)

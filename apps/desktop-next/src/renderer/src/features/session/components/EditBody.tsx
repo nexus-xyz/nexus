@@ -44,6 +44,15 @@ export function Diff({ input, whole }: { input: Record<string, unknown>; whole?:
   )
 }
 
+/** The lines alone, for a place that has a ground and a scroll of its own. `most`: no more than these, from the first that changed. */
+export function DiffLines({ input, most }: { input: Record<string, unknown>; most?: number }) {
+  const edits = Array.isArray(input.edits) ? (input.edits as Record<string, unknown>[]) : [input]
+  const lines = edits.flatMap((edit) => diffRows(text(edit.old_string), text(edit.new_string) || text(edit.content)))
+  // One line before it says where it is.
+  const from = most ? Math.max(0, lines.findIndex(({ sign }) => sign !== ' ') - 1) : 0
+  return lines.slice(from, from + (most ?? MAX)).map((line, at) => <Line key={at} line={line} />)
+}
+
 const TONE = { '+': 'bg-success/10 text-foreground', '-': 'bg-destructive/10 text-foreground', ' ': 'text-muted-foreground' }
 const Line = ({ line: { sign, text }, whole }: { line: DiffLine; whole?: boolean }) => (
   <div className={cn('flex', whole ? 'break-words whitespace-pre-wrap' : 'pr-3 pl-1 whitespace-pre', TONE[sign])}>

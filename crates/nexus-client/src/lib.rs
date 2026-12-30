@@ -1,5 +1,5 @@
 //! The Nexus API's client core: everything a native client needs to talk to Nexus Gateway, and nothing about how it
-//! shows it. The `nexus` CLI (`nexus-cli`) and Nexus Desktop (`desktop-gpui`) use it. The public API stays plain:
+//! shows it. The `nexus` CLI (`nexus-cli`) and Nexus Desktop use it. The public API stays plain:
 //! owned values, `serde_json::Value` bodies passed through as Gateway sends them, no printing, no terminal, no global
 //! state besides the TLS provider.
 //!

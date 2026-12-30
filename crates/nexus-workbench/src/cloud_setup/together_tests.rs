@@ -52,6 +52,7 @@ fn run(
     stop: &AtomicBool,
 ) -> Result<PathBuf, String> {
     let steps = Steps {
+        copy: &super::super::tests::no_copy,
         warm: &|_, _, _, _| None,
         fetch,
         stop,

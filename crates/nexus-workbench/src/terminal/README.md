@@ -121,7 +121,6 @@ A failed or uncertain launch is never replayed automatically.
 
 Shared agent input to persistent shells also enters the journal before delivery.
 These records are input requests, not confirmed command boundaries or individual process exits.
-GPUI shows the latest 64 requests in the expanded command card.
 Human input, private input, and raw terminal output stay out of this journal.
 Recovered and provider-owned records cannot accept inline terminal input.
 

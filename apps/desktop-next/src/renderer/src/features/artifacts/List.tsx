@@ -82,7 +82,7 @@ export function List({ session, made, pictures, media, reading }: { session: str
             ))}
           </ul>
         ) : here && !query ? null : query ? (
-          <EmptyState title={here ? 'No artifacts from this session' : 'Nothing matches'} description={here ? 'To see all artifacts, clear the “This session” filter.' : 'Try another word.'} />
+          <EmptyState title="Nothing matches" description={here ? 'Try another word or clear the “This session” filter.' : 'Try another word.'} />
         ) : (
           <EmptyState title="No artifacts yet" description="Ask for a page, a dashboard or a write-up. It opens here." />
         )}

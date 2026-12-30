@@ -61,6 +61,31 @@ const ringOf = (world: string, name: RegExp, model: RegExp, says: RegExp) => ({
     if (!foot || foot.y + foot.height > card.y + card.height) throw new Error('The link at its foot is out of sight')
   },
 })
+const connect = (keyboard: boolean) => ({
+  world: 'accounts-none',
+  run: async (page: Page) => {
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+    await open(page)
+    await page.evaluate('window.open = () => null')
+    const tab = account(page, /Connect your ChatGPT/)
+    if (keyboard) await tab.press('Enter')
+    else await tab.click()
+    await page.getByText('ABCD-1234').waitFor()
+    const cancel = page.getByRole('button', { name: 'Cancel', exact: true })
+    await cancel.scrollIntoViewIfNeeded()
+    assert.ok(await cancel.evaluate((button) => {
+      const box = button.getBoundingClientRect()
+      return button.contains(document.elementFromPoint(box.x + box.width / 2, box.bottom - 2))
+    }), 'The bottom of Cancel should be reachable')
+    const copy = page.getByRole('button', { name: 'Copy the code' })
+    if (keyboard) await copy.press('Enter')
+    else await copy.click()
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'ABCD-1234')
+    await page.getByText('Only approve this code', { exact: false }).waitFor()
+    await page.getByRole('button', { name: 'Open page', exact: true }).scrollIntoViewIfNeeded()
+  },
+})
+
 export default {
   none: { world: 'accounts-none', run: open },
   // Codex and OpenCode are not on this computer: their commands to copy, and a look again that finds nothing yet.
@@ -162,15 +187,8 @@ export default {
       await row(page, /Sonnet/).waitFor()
     },
   },
-  connect: {
-    world: 'accounts-none',
-    run: async (page) => {
-      await open(page)
-      await page.evaluate('window.open = () => null')
-      await account(page, /Connect your ChatGPT/).click()
-      await page.getByText('Type this code on the page that opened:').waitFor()
-    },
-  },
+  connect: connect(false),
+  'connect-keyboard': connect(true),
   // It runs without asking: the button in the tray has the only coloured mark.
   bypass: {
     ...four,
@@ -336,7 +354,14 @@ export default {
     },
   },
   // An older engine put it on another account than the person's: the session says so at once.
-  nowOn: { ...leavesOld, run: goesAway },
+  nowOn: {
+    ...leavesOld,
+    run: async (page) => {
+      await goesAway(page)
+      const message = page.getByText('It was on ana@acme.com.')
+      assert.ok(await message.evaluate((el) => el.clientWidth > el.clientHeight), 'account actions squeezed the notice into a column')
+    },
+  },
   nowOnSpent: {
     ...leaves,
     world: 'accounts-leaves-spent',
@@ -383,12 +408,12 @@ export default {
   sixWeekOut: looksAt('six', /ChatGPT.*Used up$/),
   key: looksAt('odd', /API key/),
   // The ring beside it follows the account that is picked, before the first message.
-  ring: ringOf('six', /^di\.with/, /Fable/, /Week · Fable: 8% left/),
+  ring: ringOf('six', /^di\.with/, /Fable/, /Week · Fable: 92% used/),
   // With no room for all of it, it scrolls.
-  ringLow: { ...ringOf('six', /^di\.with/, /Fable/, /Week · Fable: 8% left/), size: [1000, 640] },
+  ringLow: { ...ringOf('six', /^di\.with/, /Fable/, /Week · Fable: 92% used/), size: [1000, 640] },
   ringOut: ringOf('six', /^ed@/, /Opus/, /5 hours: used up/),
-  ringFull: ringOf('six', /^bo@/, /Opus/, /100% left/),
-  ringOld: ringOf('odd', /^old@/, /Opus/, /Week: 38% left/),
+  ringFull: ringOf('six', /^bo@/, /Opus/, /0% used/),
+  ringOld: ringOf('odd', /^old@/, /Opus/, /Week: 62% used/),
   ringSwitch: {
     world: 'accounts-leaves',
     run: async (page) => {

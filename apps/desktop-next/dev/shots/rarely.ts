@@ -11,8 +11,10 @@ const fails = (words: string, line: string | RegExp, button: string) => ({
   path: '/session/cs_images',
   run: async (page: Page) => {
     await say(page, `fail with ${words}`)
-    await log(page).getByText(line).first().waitFor()
+    const message = log(page).getByRole('alert').getByText(line).first()
+    await message.waitFor()
     await log(page).getByRole('button', { name: button }).first().waitFor()
+    assert.ok(await message.evaluate((el) => el.clientWidth > el.clientHeight), 'the buttons squeezed the notice into a column')
   },
 })
 

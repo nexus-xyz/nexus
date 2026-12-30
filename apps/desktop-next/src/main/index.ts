@@ -1,5 +1,6 @@
 import { app, Menu, powerMonitor } from 'electron'
 import { join } from 'node:path'
+import { DEFAULT_INTERFACE_ARG } from '@shared/defaultInterface'
 import { errorSeen } from '@shared/errorReport'
 import { startAwake } from './awake'
 import { takeEarlierPrefs } from './earlier'
@@ -24,7 +25,7 @@ import { hasTray, redrawTray, startTray, type TrayActions } from './tray'
 import { expectAgents, rememberCrash } from './leftovers'
 import { checkForUpdates, replaces, restartToUpdate, signed, startUpdates, updateState } from './updates'
 import { endBrowsers, endTool, runTool, startBrowsers } from './web'
-import { ask, frontWindow, newWindow, pageWindows, sendAll, showApp, startWindows } from './windows'
+import { appWindows, ask, frontWindow, newWindow, pageWindows, sendAll, showApp, startWindows } from './windows'
 
 // Starts the app. Each part of it lives in its own file; this only puts them together.
 
@@ -83,7 +84,7 @@ function start() {
   app.on('second-instance', (_event, args) => {
     const links = linksIn(args)
     if (links.length > 0) openLinks(links)
-    else if (args.includes('--new-window')) newWindow()
+    else if (args.includes('--new-window') || args.includes(DEFAULT_INTERFACE_ARG)) newWindow({ plain: args.includes(DEFAULT_INTERFACE_ARG) })
     else if (!args.includes(AUTOSTART)) showApp()
   })
   // Without a tray, nothing would bring a closed app back.
@@ -121,7 +122,8 @@ function start() {
     })
     // Then the window: its page loads in a process of its own while the rest starts here. What it asks of this one waits
     // until all of this ran.
-    const first = quiet && links.length === 0 ? undefined : newWindow()
+    const plain = process.argv.includes(DEFAULT_INTERFACE_ARG)
+    const first = quiet && links.length === 0 && !plain ? undefined : newWindow({ plain })
     if (first) recordThisStart(first.webContents)
     // A connection from before the sleep may look open and be dead, and timers did not run.
     powerMonitor.on('resume', () => {
@@ -153,7 +155,10 @@ function start() {
       },
       quit: () => void quit(),
     }
-    Menu.setApplicationMenu(buildMenu({ newWindow: actions.newWindow, command: actions.command, updates: actions.update, record: recordNow, stopRecording, recordStart: () => void recordStart(restart) }))
+    // The same push as `app.restoreDefaultInterface` from a page. With no window open, one comes and runs the command,
+    // which asks for that push: what it changes on this device is kept.
+    const restoreInterface = () => (appWindows().length ? sendAll('app.restoreDefaultInterface', null) : actions.command('interface.restore'))
+    Menu.setApplicationMenu(buildMenu({ newWindow: actions.newWindow, command: actions.command, restoreInterface, updates: actions.update, record: recordNow, stopRecording, recordStart: () => void recordStart(restart) }))
     startPanel(tellState)
     startUpdates(() => {
       tellState()

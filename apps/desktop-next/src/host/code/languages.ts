@@ -2,7 +2,7 @@ import { readdir, stat } from 'node:fs/promises'
 import { dirname, extname, join } from 'node:path'
 import { isInside } from './place'
 
-// Which language server a file goes to, and the project it belongs to (GPUI language_server/config.rs).
+// Which language server a file goes to, and the project it belongs to.
 
 export type ServerKind = 'rust' | 'clangd' | 'typescript' | 'python' | 'java' | 'go' | 'csharp'
 

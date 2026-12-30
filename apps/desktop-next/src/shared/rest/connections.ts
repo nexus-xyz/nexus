@@ -62,6 +62,8 @@ export interface Availability {
   /** Nobody chose: it is Nexus's default. */
   byDefault: boolean
   offered: boolean
+  /** What it can be set to. An older Gateway does not say. */
+  choices?: string[]
   /** Changes with each save. An older Gateway sends none. */
   version?: string
 }

@@ -21,6 +21,7 @@ use crate::git_setup::{DraftSessionTextAnswer, DraftSessionTextArgs, GitIdentity
 use crate::machines::*;
 use crate::mcp_servers::*;
 use crate::own_worktrees::*;
+use crate::project_files::*;
 use crate::project_settings::*;
 use crate::projects::*;
 use crate::pull_requests::*;
@@ -165,6 +166,7 @@ const TERMINAL_LIST: Option<&str> = Some("terminalList");
 const DELETE_FILE: Option<&str> = Some("deleteFile");
 const CANCEL_START: Option<&str> = Some("cancelStart");
 const PROJECT_SETTINGS: Option<&str> = Some("projectSettings");
+const PROJECT_FILES: Option<&str> = Some("projectFiles");
 const FOLDERS: Option<&str> = Some("folders");
 const PROJECTS: Option<&str> = Some("projects");
 const CLOUD_CLONES: Option<&str> = Some("cloudClones");
@@ -239,6 +241,10 @@ operations! {
     /// or what its agents share.
     UpdateProject = "updateProject" (UpdateProjectArgs => ProjectSettings) {
         scope: None, level: Internal, servers: Engine, feature: PROJECT_SETTINGS, changes_state: true, pushes: []
+    }
+    /// Finds files of a project by name, before any session runs in it.
+    SearchProjectFiles = "searchProjectFiles" (SearchProjectFilesArgs => SearchProjectFilesAnswer) {
+        scope: None, level: Internal, servers: Engine, feature: PROJECT_FILES, changes_state: false, pushes: []
     }
     /// Takes a project off the list and archives its sessions. Its folder stays.
     RemoveProject = "removeProject" (RemoveProjectArgs => Empty) {

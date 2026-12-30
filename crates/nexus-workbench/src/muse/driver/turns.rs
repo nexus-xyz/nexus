@@ -84,7 +84,11 @@ impl Driver {
             stopping: false,
             reclaimed: false,
         });
-        let params = wire::command_params(json!({"sessionId": session, "input": prompt.input}), &id);
+        let mut params = json!({"sessionId": session, "input": prompt.input});
+        if let Some(effort) = self.effort {
+            params["reasoningEffort"] = json!(effort.as_str());
+        }
+        let params = wire::command_params(params, &id);
         vec![self.request(Request::Start(id), "turn/start", params)]
     }
 

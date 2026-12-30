@@ -54,7 +54,7 @@ export async function first(tools: Parameters<typeof eachOf>[0]) {
       await card(page, 'Connect your subscriptions')
       await page.getByRole('button', { name: 'Connect ChatGPT' }).waitFor()
       await picture(page, 'plans')
-      await page.getByRole('button', { name: 'Skip' }).click()
+      await page.getByRole('button', { name: 'Continue', exact: true }).click()
       await card(page, 'Connect GitHub')
       await picture(page, 'github')
       await page.reload()

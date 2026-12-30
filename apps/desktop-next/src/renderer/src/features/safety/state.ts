@@ -76,5 +76,5 @@ export function useNotices() {
     // Gateway hides it on the person's other devices. This computer has it either way.
     if (account) void call('notices.dismiss', { id }).catch(() => {})
   }
-  return { revoked: read.data?.revoked, notice, server: server.data ?? undefined, dismiss, again: () => void read.refetch() }
+  return { revoked: read.data?.revoked, notice, server: server.data ?? undefined, dismiss, checking: read.isFetching, checkFailed: read.isRefetchError, again: () => void read.refetch() }
 }

@@ -1,23 +1,51 @@
-# The Electron app (apps/desktop-next) to install, for each system, after a push to main that changed it. For trying it:
-# it is not signed, it is no release, and nothing is published. The files are on the run's page for a week.
+# The Electron app (apps/desktop-next) to install, for each system: once a night from main, and after a push to main that
+# changed how the app is packed. For trying it: it is not signed, it is no release, and nothing is published. The files
+# are on the run's page for a week. For one of right now, start it by hand.
 #
 # The slow part is the engine (nexus-host, in Rust). It is built from the commit that
 # src/shared/nexus-kit was copied from, once for each commit and system, and kept: every other build only packs the app.
 name: desktop-next-build
 
 on:
+  # Before desktop-next-engine.yml (Mondays, 03:41) and desktop-next-daily.yml (04:17). Those compile a missing engine
+  # too, and only this workflow signs one, when it compiled it itself.
+  schedule:
+    - cron: '23 2 * * *'
+  # What this workflow packs with. packaging/ and electron-builder.release.cjs are not here: only a release reads them.
   push:
     branches: [main]
-    paths: ['apps/desktop-next/**', '!apps/desktop-next/docs/**', '!apps/desktop-next/**.md', '!apps/desktop-next/dev/**', '.github/workflows/desktop-next-build.yml', '.github/workflows/desktop-next-engine.yml', '.github/actions/desktop-next-*/**']
+    paths:
+      - apps/desktop-next/electron-builder.yml
+      - apps/desktop-next/electron-builder.unsigned.cjs
+      - apps/desktop-next/electron.vite.config.ts
+      - apps/desktop-next/vite.notices.ts
+      - apps/desktop-next/vite.renderer.ts
+      - apps/desktop-next/package.json
+      - apps/desktop-next/package-lock.json
+      - apps/desktop-next/NOTICE
+      - apps/desktop-next/build/**
+      - apps/desktop-next/scripts/after-pack.cjs
+      - apps/desktop-next/scripts/sign-mac.cjs
+      - apps/desktop-next/scripts/opens.mjs
+      - apps/desktop-next/scripts/packed.mjs
+      - apps/desktop-next/dev/steps*.mjs
+      # It names the commit of the engine. Pull requests, `npm run get` and a release wait for that engine.
+      - apps/desktop-next/src/shared/nexus-kit/README.md
+      - .github/workflows/desktop-next-build.yml
+      - .github/workflows/desktop-next-engine.yml
+      - .github/actions/desktop-next-set-up/**
+      - .github/actions/desktop-next-keep/**
+      - .github/actions/desktop-next-engine-*/**
   workflow_dispatch:
 
 permissions:
   contents: read
   actions: read
 
-# One at a time: it finishes, and of the pushes meanwhile only the newest is built.
+# One at a time: it finishes, and of the pushes meanwhile only the newest is built. The nightly run has a group of its own:
+# a push would take its place in the queue, and then nobody hears of a failure.
 concurrency:
-  group: desktop-next-build-${{ github.ref }}
+  group: desktop-next-build-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
   cancel-in-progress: false
 
 defaults:
@@ -149,3 +177,30 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+
+  # GitHub mails a failed nightly run only to whoever last changed the cron line. An issue reaches the app's owner. While
+  # one is open, the next failure is a comment on it.
+  tell:
+    needs: [engine, sign-engine, app]
+    if: ${{ !cancelled() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    name: tell the desktop team
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OWNER: goerll
+          TITLE: The nightly build of the Electron app is broken
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          body="desktop-next-build failed on main at $GITHUB_SHA: $RUN"
+          open=$(gh issue list --state open --app github-actions --limit 100 --json number,title --jq '[.[] | select(.title == env.TITLE)][0].number // empty')
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "@$OWNER $body"
+          else
+            gh issue create --title "$TITLE" --assignee "$OWNER" --body "$body"
+          fi

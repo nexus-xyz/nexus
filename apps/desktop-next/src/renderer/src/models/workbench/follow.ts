@@ -9,7 +9,7 @@ import { filesView, openFile } from './files'
 // stays where it is, and counts what it did not show.
 
 export interface Target {
-  tool: 'changes' | 'files' | 'agents' | 'commands' | 'browser' | 'artifacts'
+  tool: 'changes' | 'files' | 'agents' | 'commands' | 'browser' | 'video' | 'artifacts'
   /** The file, for changes and files. */
   path?: string
   line?: number

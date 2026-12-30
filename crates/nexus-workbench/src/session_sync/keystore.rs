@@ -104,6 +104,16 @@ impl KeyStore {
         KeyStore::with(db)
     }
 
+    /// Another app's key store on this computer, opened only to read (`device_setup::DeviceSetup::carry_approver`):
+    /// nothing in it is created or changed.
+    pub(crate) fn open_read_only(path: &Path) -> crate::Result<KeyStore> {
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | rusqlite::OpenFlags::SQLITE_OPEN_URI;
+        let db = Connection::open_with_flags(path, flags).map_err(|_| FAILED.to_string())?;
+        Ok(KeyStore { db: Mutex::new(db) })
+    }
+
     pub fn in_memory() -> crate::Result<KeyStore> {
         KeyStore::with(Connection::open_in_memory().map_err(|_| FAILED.to_string())?)
     }

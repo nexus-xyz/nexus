@@ -82,6 +82,14 @@ pub fn run_body(run: &HeldRun) -> Value {
     body
 }
 
+/// The run among `runs` that session `thread_id` serves: one that began and started that session. Its id and token
+/// let the session's bot setup calls through on the owner's own sign-in ([`crate::orchestra::bot_setup`]).
+pub fn run_of_session<'a>(runs: &'a [HeldRun], thread_id: &str) -> Option<&'a HeldRun> {
+    runs.iter().find(|run| {
+        run.began && run.thread_id.as_deref() == Some(thread_id) && !run.run_id.is_empty() && !run.token.is_empty()
+    })
+}
+
 /// Gateway's refusal of a renew when the run's session spent past the bot's cap: it moved the run to wait for the
 /// person's decision, so the app stops the agent ([`OVER_CAP`]).
 const SPEND_CAP: &str = "spend_cap";
@@ -424,6 +432,13 @@ impl Workbench {
                 }
             }
         }
+    }
+
+    /// The local bot run this app holds that session `thread_id` serves ([`run_of_session`]). None: not a local run's
+    /// session, or the store can't say.
+    pub(crate) fn local_bot_run(&self, thread_id: &str) -> Option<HeldRun> {
+        let runs = self.store().held_bot_runs(&self.config().scope).ok()?;
+        run_of_session(&runs, thread_id).cloned()
     }
 
     /// Saves `run` as held, so a restart finds it.

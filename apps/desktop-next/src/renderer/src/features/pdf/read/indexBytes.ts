@@ -1,8 +1,10 @@
 import type { Lead, PageIndex } from './pageIndex'
 
 // Bump when pageText or indexPage changes. Notes count positions in this text.
-export const INDEX_FORMAT = 1
+// Version 2 belongs to a different index layout.
+export const INDEX_FORMAT = 3
 const MAGIC = 0x58494450 // PDIX, little endian
+const PAIR = 3
 const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
@@ -47,14 +49,7 @@ export function indexToBytes(pages: readonly (PageIndex | undefined)[]): Uint8Ar
     }
   }
 
-  u32(MAGIC)
-  u32(INDEX_FORMAT)
-  u32(pages.length)
-  for (const page of pages) {
-    if (!page) {
-      byte(0)
-      continue
-    }
+  function write(page: PageIndex) {
     byte(page.order ? 2 : 1)
     string(page.text)
     string(page.folded)
@@ -67,6 +62,18 @@ export function indexToBytes(pages: readonly (PageIndex | undefined)[]): Uint8Ar
       byte(lead.first ? 3 : 2)
       string(lead.word)
     } else byte(lead.kind === 'new' ? 1 : 0)
+  }
+
+  u32(MAGIC)
+  u32(INDEX_FORMAT)
+  u32(pages.length)
+  for (const page of pages) {
+    if (!page) byte(0)
+    else if (page.forFind) {
+      byte(PAIR)
+      write(page)
+      write(page.forFind)
+    } else write(page)
   }
   return bytes.slice(0, at)
 }
@@ -107,6 +114,32 @@ export function indexFromBytes(bytes: Uint8Array): (PageIndex | undefined)[] | n
     }
     return values
   }
+  function read(tag: number): PageIndex {
+    if (tag !== 1 && tag !== 2) throw new RangeError()
+    const text = string()
+    const folded = string()
+    const size = u32()
+    if (!size && (text || folded)) throw new RangeError()
+    if (size * (tag === 2 ? 3 : 2) > bytes.length - at) throw new RangeError()
+    const starts = offsets(size, folded.length)
+    const textStarts = offsets(size, text.length)
+    let order, rank
+    if (tag === 2) {
+      order = new Uint32Array(size)
+      rank = new Uint32Array(size).fill(size)
+      for (let place = 0; place < size; place++) {
+        const glyph = variable()
+        if (rank[glyph] !== size) throw new RangeError()
+        order[place] = glyph
+        rank[glyph] = place
+      }
+    }
+    const kind = byte()
+    if (kind > 3) throw new RangeError()
+    const lead: Lead = kind < 2 ? { kind: kind ? 'new' : 'nothing' } : { kind: 'word', first: kind === 3, word: string() }
+    return { text, folded, starts, textStarts, lead, ...(order && { order, rank }) }
+  }
+
   try {
     if (u32() !== MAGIC || u32() !== INDEX_FORMAT) return null
     const count = u32()
@@ -118,29 +151,12 @@ export function indexFromBytes(bytes: Uint8Array): (PageIndex | undefined)[] | n
         pages.push(undefined)
         continue
       }
-      if (tag > 2) return null
-      const text = string()
-      const folded = string()
-      const size = u32()
-      if (!size && (text || folded)) return null
-      if (size * (tag === 2 ? 3 : 2) > bytes.length - at) return null
-      const starts = offsets(size, folded.length)
-      const textStarts = offsets(size, text.length)
-      let order, rank
-      if (tag === 2) {
-        order = new Uint32Array(size)
-        rank = new Uint32Array(size).fill(size)
-        for (let place = 0; place < size; place++) {
-          const glyph = variable()
-          if (rank[glyph] !== size) return null
-          order[place] = glyph
-          rank[glyph] = place
-        }
+      const page = read(tag === PAIR ? byte() : tag)
+      if (tag === PAIR) {
+        page.forFind = read(byte())
+        if (page.forFind.starts.length !== page.starts.length) return null
       }
-      const kind = byte()
-      if (kind > 3) return null
-      const lead: Lead = kind < 2 ? { kind: kind ? 'new' : 'nothing' } : { kind: 'word', first: kind === 3, word: string() }
-      pages.push({ text, folded, starts, textStarts, lead, ...(order && { order, rank }) })
+      pages.push(page)
     }
     return at === bytes.length ? pages : null
   } catch {

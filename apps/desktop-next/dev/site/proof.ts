@@ -116,8 +116,11 @@ async function walk() {
   await step('old addresses open what they were for, and say the address of now', async () => {
     await page.goto('/app/acme/sessions/cloud/cs_docs')
     await at(page, '/app/acme/sessions/cs_docs')
+    await page.getByText('It is now four steps.').waitFor()
     await page.goto('/app/acme/sessions/cloud')
     await at(page, '/app/acme')
+    // The next step leaves this page. Safari's engine refuses that while the page still comes up.
+    await page.locator('main textarea').waitFor()
   })
   await step('a new session starts in the cloud, with an address of its own', async () => {
     await page.goto('/app/acme')
@@ -151,7 +154,7 @@ async function walk() {
     await person(page).click()
     await page.getByRole('menuitem', { name: 'More on Nexus' }).press('ArrowRight')
     await page.getByRole('menuitem', { name: 'Meetings' }).waitFor()
-    is(await page.getByRole('menuitem', { name: 'Assistant', exact: true }).count(), 0, 'Nexus already opens the assistant')
+    for (const name of ['Assistant', 'All sessions']) is(await page.getByRole('menuitem', { name, exact: true }).count(), 0, `${name}, which the app draws itself`)
     // A view that this page has not had yet, with a message box of its own.
     // It guards Chromium: in WebKit this passes without the rule in Composer.tsx too, though there the rows did close after Back.
     await page.evaluate(() => (history.pushState(null, '', '/app/acme/sessions/cs_docs'), dispatchEvent(new PopStateEvent('popstate', { state: null }))))
@@ -166,7 +169,7 @@ async function walk() {
     await page.getByRole('menuitem', { name: 'More on Nexus' }).press('ArrowRight')
     const [tab] = await Promise.all([context.waitForEvent('page'), page.getByRole('menuitem', { name: 'Meetings' }).click()])
     await tab.getByText("The website's own page").waitFor()
-    is(pathOf(tab), '/app/acme/meetings?view=website', 'address')
+    is(pathOf(tab), '/app/acme/meetings', 'address')
     is(pathOf(page), '/app/acme', 'this tab')
     await tab.close()
   })
@@ -252,7 +255,7 @@ async function walk() {
     site.takeOut()
     await page.getByText('You no longer have access to acme').waitFor()
     await page.screenshot({ path: join(out, 'no-access.png') })
-    await page.getByRole('button', { name: 'Sign out' }).click()
+    await page.getByRole('button', { name: 'Use another account' }).click()
     await at(page, '/app/sign-in')
   })
   tokens.push(...site.tokens())

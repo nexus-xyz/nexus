@@ -24,14 +24,14 @@ export interface Left {
   low?: boolean
   spent?: boolean
 }
-const WINDOWS: Record<string, string> = { '5 hours': 'left in this 5-hour window', Week: 'left this week' }
+const WINDOWS: Record<string, string> = { '5 hours': 'used in this 5-hour window', Week: 'used this week' }
 
-/** What is left of a plan in words, by the limit that ends it first. `limits` of single models do not count. Undefined: nobody says. */
+/** How much of a plan is used, in words, by the limit that ends it first. `limits` of single models do not count. Undefined: nobody says. */
 export function leftOf(limits: readonly PlanLimit[], now: number): Left | undefined {
   const next = tightest(planLimits(limits, now))
   if (!next) return undefined
   if (!next.left) return { text: usedUp(next), low: true, spent: true }
-  return { text: `${next.left}% ${WINDOWS[next.name] ?? `left of ${next.name}`}${next.resets ? `, resets ${next.resets}` : ''}`, low: next.low }
+  return { text: `${next.used}% ${WINDOWS[next.name] ?? `used of ${next.name}`}${next.resets ? `, resets ${next.resets}` : ''}`, low: next.low }
 }
 const usedUp = ({ resets }: LimitLeft) => (resets ? `Used up until ${resets}` : 'Used up')
 

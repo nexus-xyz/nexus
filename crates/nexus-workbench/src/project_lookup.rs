@@ -117,12 +117,13 @@ pub(crate) fn start_with<'a>(all: &[Project], project: &'a Project, github: Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_paths::abs;
 
     fn project(id: &str, name: &str, path: &str, remotes: &[&str]) -> Project {
         Project {
             id: id.into(),
             name: name.into(),
-            path: path.into(),
+            path: abs(path),
             branch: Some("main".into()),
             remotes: remotes.iter().map(|remote| remote.to_string()).collect(),
             added_at: 0,
@@ -155,11 +156,12 @@ mod tests {
     #[test]
     fn finds_the_deepest_project_holding_a_folder() {
         let all = projects();
-        assert_eq!(id(find_project(&all, "/home/a/nexus/src")), Ok("p1".into()));
-        assert_eq!(id(find_project(&all, "/home/a/nexus/eng/sub/x")), Ok("p2".into()));
-        let missing = find_project(&all, "/home/a/nexusish").expect_err("no project holds it");
+        assert_eq!(id(find_project(&all, &abs("/home/a/nexus/src"))), Ok("p1".into()));
+        assert_eq!(id(find_project(&all, &abs("/home/a/nexus/eng/sub/x"))), Ok("p2".into()));
+        let nexusish = abs("/home/a/nexusish");
+        let missing = find_project(&all, &nexusish).expect_err("no project holds it");
         assert!(
-            missing.contains("No project in Nexus holds /home/a/nexusish"),
+            missing.contains(&format!("No project in Nexus holds {nexusish}")),
             "{missing}"
         );
     }
@@ -186,7 +188,11 @@ mod tests {
         let refused = find_project(&projects(), "other").expect_err("two projects are named other");
         assert_eq!(
             refused,
-            "More than one project is named other: /home/a/other, /home/b/other. Name one by its folder."
+            format!(
+                "More than one project is named other: {}, {}. Name one by its folder.",
+                abs("/home/a/other"),
+                abs("/home/b/other")
+            )
         );
     }
 
@@ -230,7 +236,7 @@ mod tests {
             project("top", "top", "/home/a/top", &[]),
             archived(project("sub", "sub", "/home/a/top/sub", &[])),
         ];
-        assert_eq!(id(open_project(&nested, "/home/a/top/sub/x")), Ok("top".into()));
+        assert_eq!(id(open_project(&nested, &abs("/home/a/top/sub/x"))), Ok("top".into()));
     }
 
     /// Only when the one match is archived is the project called archived.
@@ -242,9 +248,9 @@ mod tests {
             "/home/a/site",
             &["git@github.com:acme/site.git"],
         ))];
-        for query in ["acme/site", "site", "/home/a/site/src"] {
+        for query in ["acme/site".to_string(), "site".into(), abs("/home/a/site/src")] {
             assert_eq!(
-                id(open_project(&only, query)),
+                id(open_project(&only, &query)),
                 Err("The project site is archived in Nexus. Unarchive it in the app first.".into()),
                 "{query}"
             );

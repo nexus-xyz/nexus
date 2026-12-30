@@ -8,14 +8,18 @@ export const still = (page: Page) => page.locator('[data-world][data-rests] canv
 const title = (page: Page, name: string) => page.getByRole('heading', { name }).waitFor()
 
 const STEPS = ['plan', 'github', 'work']
-/** The person's menu opens the steps, and Skip goes to the one that is asked for. */
+/** The person's menu opens the steps, then go to the one that is asked for. */
 export const at = async (page: Page, step: string, name: string) => {
   await page.evaluate('window.open = () => null')
-  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: /Sam/ }).click()
+  const sidebar = page.getByRole('button', { name: 'Show sidebar' })
+  const person = page.getByRole('button', { name: /Sam/ })
+  await sidebar.or(person).first().waitFor()
+  if (await sidebar.isVisible()) await sidebar.click()
+  await person.click()
   await page.getByRole('menuitem', { name: 'Set up Nexus' }).click()
   await title(page, 'Connect your subscriptions')
   for (const next of ['GitHub', 'Connect your work'].slice(0, STEPS.indexOf(step))) {
-    await page.getByRole('button', { name: 'Skip' }).click()
+    await page.getByRole('button', { name: next === 'GitHub' ? 'Continue' : 'Skip', exact: true }).click()
     await page.getByRole('heading', { name: new RegExp(next) }).waitFor()
   }
   await title(page, name)
@@ -58,11 +62,68 @@ const ends = async (page: Page) => {
 const resulted = async (page: Page) => (await offered(page), await page.getByRole('button', { name: /^Start: Prepare your launch review/ }).click(), await page.getByText('Here is the brief for Thursday').waitFor())
 const offered = async (page: Page) => (await ends(page), await page.getByRole('button', { name: /^Start: Prepare your launch review/ }).waitFor())
 
+function workError(recover: boolean) {
+  return {
+    world: 'first-day',
+    refused: '500',
+    run: async (page: Page) => {
+      let down = true
+      await page.route('**/v1/connectors', (route) => down ? route.fulfill({ status: 500, json: { error: { message: 'Try later.' } } }) : route.continue())
+      await at(page, 'work', 'Connect your work')
+      await page.getByText(/Couldn't read your connectors/).waitFor()
+      const retry = page.getByRole('button', { name: 'Try again' })
+      await retry.waitFor()
+      await page.getByRole('button', { name: 'Skip' }).waitFor()
+      if (!recover) return
+      down = false
+      await retry.click()
+      await page.getByRole('button', { name: 'Connect Slack' }).waitFor()
+      await page.getByRole('button', { name: 'Continue' }).waitFor()
+    },
+  }
+}
+
+function leavePlan(allowed: boolean) {
+  return {
+    world: 'first-day',
+    run: async (page: Page) => {
+      if (!allowed) {
+        await page.route('**/v1/agents/access', (route) => route.fulfill({ json: { agentSubscriptions: false, agents: [] } }))
+        await page.reload()
+      }
+      await plans(page)
+      if (allowed) await page.getByRole('button', { name: 'Connect ChatGPT' }).waitFor()
+      else await page.getByText(/doesn't allow personal subscriptions/).waitFor()
+      await page.getByRole('button', { name: 'Continue', exact: true }).press('Enter')
+      await title(page, 'Connect GitHub')
+      await page.getByRole('button', { name: 'Set up later' }).click()
+      const sidebar = page.getByRole('button', { name: 'Show sidebar' })
+      const left = page.getByRole('region', { name: 'Finish setup' })
+      await sidebar.or(left).first().waitFor()
+      if (await sidebar.isVisible()) await sidebar.click()
+      await left.getByText('Connect GitHub').waitFor()
+      if ((await left.getByText('Connect your subscriptions').isVisible()) !== allowed) throw new Error('Only offer unfinished subscriptions when available')
+    },
+  }
+}
+
 export default {
+  'plan-later': leavePlan(true),
+  'plan-unavailable': leavePlan(false),
+  'work-failed': workError(false),
+  'work-retry': workError(true),
   'sign-in': { world: 'signed-out', refused: '401', run: async (page) => (await title(page, 'Sign in to Nexus'), await still(page)) },
   'sign-in-phone': { world: 'signed-out', refused: '401', size: [390, 780], run: async (page) => (await title(page, 'Sign in to Nexus'), await still(page)) },
   plans: { world: 'first-day', run: async (page) => (await plans(page), await page.getByRole('button', { name: 'Connect ChatGPT' }).waitFor()) },
-  code: { world: 'plans-none', run: async (page) => (await plans(page), await page.getByRole('button', { name: 'Connect ChatGPT' }).click(), await page.getByText('ABCD-1234').waitFor()) },
+  code: {
+    world: 'plans-none',
+    run: async (page) => {
+      await plans(page)
+      await page.getByRole('button', { name: 'Connect ChatGPT' }).click()
+      await page.getByText('ABCD-1234').waitFor()
+      if (await page.getByRole('button', { name: 'Skip' }).count()) throw new Error('Only Continue should advance subscriptions')
+    },
+  },
   // A small laptop's window: the whole card with its code fits, so nothing scrolls.
   'code-short': {
     world: 'plans-none',
@@ -82,6 +143,10 @@ export default {
       await plans(page)
       await page.getByRole('button', { name: 'Connect Claude' }).click()
       await page.getByText(/in your browser/).waitFor()
+      const open = await page.getByRole('button', { name: 'Open page' }).boundingBox()
+      const cancel = await page.getByRole('button', { name: 'Cancel' }).boundingBox()
+      if (!open || !cancel || open.y !== cancel.y) throw new Error('Keep both sign-in buttons on one row')
+      await page.getByPlaceholder('Paste code').waitFor()
       // No to it, and the row is as it was.
       await page.getByRole('button', { name: 'Cancel' }).click()
       await page.getByRole('button', { name: 'Connect Claude' }).click()
@@ -95,7 +160,26 @@ export default {
   github: { world: 'first-day', run: (page) => at(page, 'github', 'Connect GitHub') },
   'github-phone': { world: 'first-day', run: async (page) => (await at(page, 'github', 'Connect GitHub'), await sized(page, 390, 780)) },
   'github-small': { world: 'first-day', run: async (page) => (await at(page, 'github', 'Connect GitHub'), await sized(page, 720, 480)) },
-  'github-waits': { world: 'first-day', run: async (page) => (await at(page, 'github', 'Connect GitHub'), await page.getByRole('button', { name: 'Connect GitHub' }).click(), await page.getByText('Choose repositories in your browser').waitFor()) },
+  'github-waits': {
+    world: 'first-day',
+    run: async (page) => {
+      await at(page, 'github', 'Connect GitHub')
+      let release!: () => void
+      const ready = new Promise<void>((resolve) => (release = resolve))
+      await page.route('**/v1/github/installations/start', async (route) => {
+        await ready
+        await route.continue()
+      })
+      await page.getByRole('button', { name: 'Connect GitHub' }).click()
+      await page.getByText('Choose repositories in your browser').waitFor()
+      const again = page.getByRole('button', { name: 'Open again' })
+      const early = await again.isEnabled()
+      release()
+      if (early) throw new Error('Wait for the GitHub address before offering to open it again')
+      await again.click()
+      if (await page.getByRole('button', { name: /Waiting for GitHub/ }).count()) throw new Error('Show the waiting state once')
+    },
+  },
   'github-half': { run: async (page) => (await at(page, 'github', 'Connect GitHub'), await page.getByText('4 repositories').waitFor()) },
   'github-done': {
     world: 'first-day',
@@ -111,7 +195,15 @@ export default {
   },
   work: { world: 'first-day', run: (page) => worked(page, []) },
   'work-two': { world: 'first-day', run: (page) => worked(page, ['Slack', 'Linear']) },
-  'work-all': { world: 'first-day', run: (page) => worked(page, ['Slack', 'Linear', 'Google']) },
+  'work-all': {
+    world: 'first-day',
+    run: async (page) => {
+      await worked(page, ['Slack', 'Linear', 'Google'])
+      const org = await page.getByRole('combobox', { name: 'Organization' }).boundingBox()
+      const later = await page.getByRole('button', { name: 'Set up later' }).boundingBox()
+      if (!org || !later || org.height !== later.height) throw new Error('Align both setup controls')
+    },
+  },
   'work-phone': { world: 'first-day', run: async (page) => (await worked(page, ['Slack', 'Linear']), await sized(page, 390, 780)) },
   'work-small': { world: 'first-day', run: async (page) => (await worked(page, ['Slack', 'Linear']), await sized(page, 720, 480)) },
   // A server from before one approval brings one product at a time.

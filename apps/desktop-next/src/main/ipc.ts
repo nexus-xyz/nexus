@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises'
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, type IpcMainInvokeEvent } from 'electron'
 import { isAbsolute, join } from 'node:path'
 import { DOCUMENT } from '@shared/documents'
-import type { AppApi, AppMethod, DesktopState } from '@shared/contract'
+import type { AppApi, AppMethod, DesktopState, FilmApi } from '@shared/contract'
 import { creditNexus, creditsNexus } from './coAuthor'
 import { playCue } from './cue'
 import { isAway, openInEditor } from './editors'
@@ -13,6 +13,7 @@ import { draftFiles } from './draftFiles'
 import { pdfCache } from './pdfCache'
 import { jpegOf } from './heic'
 import { pdfFiles } from './pdfFiles'
+import { printPdf } from './pdfPrint'
 import { claimLinks, ownsLinks } from './links'
 import { log } from './log'
 import { readChannel, seen, tellMessage, tellPull, tryNotification } from './notify'
@@ -34,7 +35,8 @@ import { called } from './stoodStill'
 import { hasTray } from './tray'
 import { checkForUpdates, downloadUpdate, restartToUpdate, updateChannels, updatesByHand, updateState } from './updates'
 import { webHandlers } from './web'
-import { ask, bringForward, held, newWindow, pageReady, sendAll, setGlass, showing, titleBarSymbols, unsaved } from './windows'
+import { ask, bringForward, held, newWindow, pageReady, pageWindows, sendAll, setGlass, showing, titleBarSymbols, unsaved } from './windows'
+import { leaveDefaultInterface } from './defaultInterface'
 
 // Main's side of the contract: the `app.*` calls (src/shared/contract/app.ts). One handler per method; a missing or
 // mistyped handler is a type error. A handler checks what it gets: a page that was taken over sends anything.
@@ -54,22 +56,33 @@ const isPath = (path: unknown): path is string => typeof path === 'string' && pa
 const allowed = (surface: Surface, method: string) => (surface === 'pill' ? method === 'app.web.say' : surface !== 'panel' || !method.startsWith('app.web.'))
 
 /** Today's app has its folder beside ours. */
-let pdfFolder: ReturnType<typeof pdfFiles> | undefined
-const pdfs = async () => (pdfFolder ??= pdfFiles(app.getPath('userData'), join(app.getPath('appData'), 'nexus-desktop-gpui'), (await policy()).localSaving))
+let pdfFolder: Promise<ReturnType<typeof pdfFiles>> | undefined
+const pdfs = () => (pdfFolder ??= policy().then(({ localSaving }) =>
+  pdfFiles(app.getPath('userData'), join(app.getPath('appData'), 'nexus-desktop-gpui'), localSaving),
+).catch((error: unknown) => {
+  pdfFolder = undefined
+  throw error
+}))
 let cache: Promise<ReturnType<typeof pdfCache>> | undefined
 const cachedPdfs = () => (cache ??= policy().then(({ localSaving }) => pdfCache(join(app.getPath('userData'), 'pdf-cache'), undefined, localSaving)))
 const drafts = () => draftFiles(join(app.getPath('userData'), 'draft-files'))
 
-const handlers: Handlers = {
+const handlers: Handlers<Exclude<AppMethod, keyof FilmApi>> = {
   ...webHandlers,
   ...microphoneHandlers,
   ...contactsHandlers,
   'app.keepStorage': (_params, { sender }) => sender.session.flushStorageData(),
+  'app.leaveDefaultInterface': () => leaveDefaultInterface(pageWindows()),
+  'app.restoreDefaultInterface': () => sendAll('app.restoreDefaultInterface', null),
   'app.draftFile.keep': ({ scope, id, data }) => drafts().keep(scope, id, data),
   'app.draftFile.read': ({ scope, id }) => drafts().read(scope, id),
   'app.draftFile.drop': ({ scope, id }) => drafts().drop(scope, id),
   'app.draftFile.sweep': ({ scope, keep }) => drafts().sweep(scope, keep),
   'app.jpegOf': ({ data }) => jpegOf(data),
+  'app.pdf.print': (params, { sender }) => {
+    const run = () => printPdf(params, BrowserWindow.fromWebContents(sender))
+    return params?.kind === 'finish' ? holdPanel(run) : run()
+  },
   'app.pdf.cacheGet': async ({ key, part, version }) => (await cachedPdfs()).get(key, part, version),
   'app.pdf.cachePut': async ({ key, part, version, bytes }) => (await cachedPdfs()).put(key, part, version, bytes),
   'app.pdf.reading': async ({ file }) => (await pdfs()).reading(file),

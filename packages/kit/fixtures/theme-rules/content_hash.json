@@ -1,0 +1,22 @@
+{
+  "suite": "content_hash",
+  "about": "A theme's fingerprint for the page notice: FNV-1a (64 bits) of the theme's compact JSON text, keys in the order written, numbers as serde_json writes them.",
+  "cases": [
+    { "name": "an empty object", "input": {}, "expect": { "ok": true, "hash": "08f44b07b5901a25" } },
+    {
+      "name": "a theme with a page",
+      "input": { "version": 1, "name": "Research", "dark": { "nx-bg": "#000000" }, "layout": { "focus": { "tool": "browser", "url": "https://arxiv.org/list/cs.AI/recent" } } },
+      "expect": { "ok": true, "hash": "0fce3a5600bb3d9d" }
+    },
+    {
+      "name": "keys keep the order they were written in",
+      "input": { "name": "Research", "version": 1, "dark": { "nx-bg": "#000000" } },
+      "expect": { "ok": true, "hash": "21869a23b88c3539" }
+    },
+    {
+      "name": "fractions, small numbers, escapes and letters of any script",
+      "input": { "version": 1, "name": "Caf\u00e9 \u65e5\u672c \ud83c\udfa8", "description": "tab\tquote\"back\\slash/\u0001\u007f", "layout": { "focus": { "tool": "browser", "width": 0.6, "url": "https://b\u00fccher.example/" } }, "n": [0.000001, 0.00001, 123.456, 1e-7, 100] },
+      "expect": { "ok": true, "hash": "d6cb43155a0d55e7" }
+    }
+  ]
+}

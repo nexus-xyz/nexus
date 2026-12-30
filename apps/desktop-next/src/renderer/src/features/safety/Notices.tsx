@@ -1,7 +1,7 @@
 import { signOut, useSignedIn } from '@/models/account'
 import { useDesktop } from '@/models/desktop'
 import { failed } from '@/models/notices'
-import { call } from '@/services/platform'
+import { call, platform } from '@/services/platform'
 import { Button } from '@/ui'
 import { Card } from './Card'
 import type { useNotices } from './state'
@@ -10,9 +10,15 @@ const open = (url: string) => void call('app.openExternal', { url }).catch(faile
 const DOWNLOAD = 'https://nexus.inc/download'
 
 /** A withdrawn build before anything, then Nexus's notices, one at a time. */
-export function Notices({ revoked, notice, server, dismiss, again, onClose }: ReturnType<typeof useNotices> & { onClose(text: string): void }) {
+export function Notices({ revoked, notice, server, dismiss, checking, checkFailed, again, onClose }: ReturnType<typeof useNotices> & { onClose(text: string): void }) {
   const account = useSignedIn()
-  const phase = useDesktop((s) => s.state?.update.phase)
+  const update = useDesktop((s) => s.state?.update)
+  const phase = update?.phase
+  const busy = checking || phase === 'checking' || phase === 'downloading'
+  const check = () => {
+    if (platform().has.desktop) void call('app.desktop.checkForUpdates').catch(failed("Couldn't check for updates"))
+    again()
+  }
   if (revoked)
     return (
       <Card
@@ -20,13 +26,15 @@ export function Notices({ revoked, notice, server, dismiss, again, onClose }: Re
         actions={
           <>
             {account && <Button size="sm" onClick={() => void signOut()}>Sign out</Button>}
-            <Button size="sm" onClick={() => (void call('app.desktop.checkForUpdates').catch(() => {}), again())}>Check again</Button>
+            <Button size="sm" loading={busy} onClick={check}>Check again</Button>
             <Button size="sm" variant={phase === 'ready' ? 'secondary' : 'primary'} onClick={() => open(DOWNLOAD)}>Download</Button>
             {phase === 'ready' && <Button size="sm" variant="primary" onClick={() => void call('app.desktop.restartToUpdate').catch(failed("Couldn't restart"))}>Restart to update</Button>}
           </>
         }
       >
         {revoked}
+        {!busy && checkFailed && <p role="alert">Couldn&apos;t check whether this version is supported.</p>}
+        {!busy && update?.phase === 'error' && <p role="alert">{update.message}</p>}
       </Card>
     )
   if (notice)

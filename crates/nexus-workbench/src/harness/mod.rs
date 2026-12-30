@@ -588,7 +588,7 @@ mod tests {
                 #[cfg(feature = "vibe")]
                 SessionAgent::Vibe => &[],
                 #[cfg(feature = "muse")]
-                SessionAgent::Muse => &[],
+                SessionAgent::Muse => &[Effort::Disabled, Effort::Minimal, Low, Medium, High, Xhigh, Max, Ultra],
                 #[cfg(feature = "opencode")]
                 SessionAgent::Opencode => &[],
             };

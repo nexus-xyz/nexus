@@ -1,10 +1,13 @@
 import { readJson, writeJson } from '../persist'
 import type { Api, AuthState, CloudOff, DesktopData, EventName, Events, Method, PlansView } from '@shared/contract'
+import { withDefaultInterface } from '@shared/defaultInterface'
 import { Gateway, GatewayError } from '@shared/gateway'
 import { type Socket, type Transport, webSocketTransport } from '@shared/nexus-kit/protocol/client'
-import { restHandlers } from '@shared/rest'
+import { firstHandlers } from '@shared/rest/first'
 import type { OrgChoice } from '@shared/rest/orgs'
 import { PERSON_HEADER } from '@shared/siteBoot'
+import { idle } from '@/lib/idle'
+import { loadAgain } from '@/lib/whenLoaded'
 import { asksOnce } from './absent'
 import { leaveFor, onSite, orgPath, signInPath, site } from '../site'
 import type { SpeechSocket } from '@shared/speech'
@@ -27,7 +30,7 @@ function fakeBase(origin: string): string {
 }
 
 /** What the site or the fake answers. The installed app's own calls are not here: ask `has.desktop` first. */
-type Own = { [M in Method as M extends `app.${'desktop' | 'web'}.${string}` ? never : M extends `${'app' | 'auth' | 'code' | 'host' | 'local' | 'plans' | 'project' | 'remote'}.${string}` ? M : never]: (params: Api[M]['params']) => Promise<Api[M]['result']> | Api[M]['result'] }
+type Own = { [M in Method as M extends `app.${'desktop' | 'web' | 'film'}.${string}` ? never : M extends `${'app' | 'auth' | 'code' | 'host' | 'latex' | 'local' | 'plans' | 'project' | 'remote' | 'secrets'}.${string}` ? M : never]: (params: Api[M]['params']) => Promise<Api[M]['result']> | Api[M]['result'] }
 const remote = async () => {
   const { remoteNowhere, remoteSample } = await import('./remoteSample')
   return FAKE ? remoteSample : remoteNowhere
@@ -54,6 +57,9 @@ const forSomebody = (nobody: () => boolean, transport: Transport): Transport => 
     return { send: () => {}, close: () => void (over = true) }
   },
 })
+
+/** Every call to Gateway's REST API. What the first screen does not ask for comes with the first such call, or once the app is idle. */
+const allHandlers = () => loadAgain(() => import('@shared/rest').then((m) => m.restHandlers))
 
 const bytesOf = (base64: string) => Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))
 
@@ -112,7 +118,7 @@ export function browserPlatform(): Platform {
     }
   }
 
-  /** On the fake, a sign-in that begins without an account: the code stays a while, as if the person was at the other page. */
+  /** On the fake, a sign-in that begins in the open app: the code stays a while, as if the person was at the other page. */
   let cancelFake: (() => void) | undefined
   const fakeSignIn = async () => {
     emit('auth.device', { userCode: 'WXYZ-2345', url: 'https://nexus.inc/device', expiresAt: Date.now() + 600_000 })
@@ -172,6 +178,9 @@ export function browserPlatform(): Platform {
     'local.startRequests': async ({ session }) => (await import('./startSample')).requestsSample(session),
     'local.answerStart': async ({ session, request }) => (await import('./startSample')).answerSample(session, request),
     'local.shareMemory': async ({ project, sharing }) => (await import('./folderSample')).shareSample(project, sharing),
+    // A browser asks no engine for its secrets: only the fake has some, for its pictures.
+    'secrets.active': async (params) => (await import('./secretsSample')).activeSample(params),
+    'secrets.revoke': async (params) => (await import('./secretsSample')).revokeSample(params),
     // A browser has no engine on this computer: only the fake has Remote control, for its pictures.
     'remote.view': async () => (await remote())['remote.view'](),
     'remote.set': async (params) => (await remote())['remote.set'](params),
@@ -180,9 +189,12 @@ export function browserPlatform(): Platform {
     'remote.controller': async (params) => (await remote())['remote.controller'](params),
     'remote.dismiss': async (params) => (await remote())['remote.dismiss'](params),
     'remote.requestApproval': async () => (await remote())['remote.requestApproval'](),
+    'remote.confirmApprover': async (params) => (await remote())['remote.confirmApprover'](params),
+    'remote.trustGateway': async () => (await remote())['remote.trustGateway'](),
+    'remote.approveDevice': async (params) => (await remote())['remote.approveDevice'](params),
     'remote.controlledFrom': async (params) => (await remote())['remote.controlledFrom'](params),
     // The website's own pages do these, in this tab. The page is gone before there is an answer.
-    'auth.signIn': () => (site ? leave(signInPath()) : without ? fakeSignIn() : signedInElsewhere()),
+    'auth.signIn': () => (site ? leave(signInPath()) : FAKE ? fakeSignIn() : signedInElsewhere()),
     'auth.useKey': signedInElsewhere,
     'auth.cancel': () => cancelFake?.(),
     'auth.retry': () => session?.again(),
@@ -199,7 +211,7 @@ export function browserPlatform(): Platform {
     'auth.switchOrg': async ({ org }) => {
       if (!site) return signedInElsewhere()
       // Its address has its name, and the switcher knows its id.
-      const all = (await restHandlers['orgs.list']!(undefined, gateway)) as OrgChoice[]
+      const all = (await firstHandlers['orgs.list']!(undefined, gateway)) as OrgChoice[]
       // Settings stay open, at the same page. Nothing else is the same in another organization.
       const settings = onSite.bar?.read()?.startsWith('/settings') ? location.pathname.slice(orgPath(site.org).length) + location.hash : ''
       return leave(orgPath(all.find(({ id }) => id === org)?.slug ?? org) + settings)
@@ -224,6 +236,9 @@ export function browserPlatform(): Platform {
     'app.newWindow': () => void window.open(location.href, '_blank', 'noopener'),
     'app.setTheme': () => {},
     'app.setGlass': () => {},
+    'app.leaveDefaultInterface': () => location.replace(withDefaultInterface(location.href, false)),
+    // A browser has this page only.
+    'app.restoreDefaultInterface': () => emit('app.restoreDefaultInterface', null),
     'app.cue': () => false,
     'app.takeCrash': () => null,
     'app.takeErrors': () => [],
@@ -244,7 +259,7 @@ export function browserPlatform(): Platform {
     'plans.cancel': async ({ agent }) => (FAKE ? (await import('./plansActsSample')).cancel(agent, emit) : connecting?.cancel(agent)),
     'plans.runs': async ({ session, approval }) => (FAKE ? (await import('./plansActsSample')).runs(session, approval, gateway, emit) : (await connects()).give(session)),
     // Reading the plans first says whether this server takes one from a browser.
-    'plans.give': async ({ session }) => (FAKE ? (await import('./plansActsSample')).give(session, gateway, emit) : (connecting || (await plansNow()), connecting?.give(session))),
+    'plans.give': async ({ session, woke }) => (FAKE ? (await import('./plansActsSample')).give(session, gateway, emit) : (connecting || (await plansNow()), connecting?.give(session, woke))),
     'plans.takeCopied': () => {},
     // Only the desktop app starts them.
     'plans.startBots': async () => void (FAKE && (await (await import('./plansActsSample')).startBots(gateway))),
@@ -267,6 +282,14 @@ export function browserPlatform(): Platform {
     'code.format': async () => [],
     'code.suggestCheck': () => null,
     'code.suggest': async () => ({ text: JSON.stringify({ insert: "session.destroy(user, { reason: 'left' })" }) }),
+    'latex.open': async (params) => (await import('./latexSample')).open(params, emit),
+    'latex.keep': async (params) => (await import('./latexSample')).keep(params, emit),
+    'latex.close': async (params) => (await import('./latexSample')).close(params, emit),
+    'latex.compile': async (params) => (await import('./latexSample')).compile(params, emit),
+    'latex.cancel': async (params) => (await import('./latexSample')).cancel(params, emit),
+    'latex.pdf': async (params) => (await import('./latexSample')).pdf(params, emit),
+    'latex.toPdf': async (params) => (await import('./latexSample')).toPdf(params, emit),
+    'latex.toSource': async (params) => (await import('./latexSample')).toSource(params, emit),
     // The folder of the project that New session starts in.
     'project.folder': () => '~/code/website',
     'project.files': async () => (await import('./projectSample')).files(),
@@ -289,6 +312,7 @@ export function browserPlatform(): Platform {
     'app.draftFile.drop': async (params) => (await import('./draftFiles')).dropKept(params),
     // Safari draws HEIC itself (features/composer/files.ts); other browsers have no way to.
     'app.jpegOf': () => null,
+    'app.pdf.print': () => 'failed',
     // It takes only what is an hour old, so it can wait until the page has nothing else to do.
     'app.draftFile.sweep': async (params) => {
       await new Promise((resolve) => requestIdleCallback(resolve))
@@ -331,17 +355,20 @@ export function browserPlatform(): Platform {
     'app.saveText': ({ name, text }) => save(name, text),
   }
 
+  // Offline by then: the first call gets it.
+  void idle().then(allHandlers).catch(() => {})
+
   const chrome = FAKE ? (new URLSearchParams(location.search).get('chrome') as 'mac' | 'windows' | null) : null
   return {
     kind: 'browser',
     // On the fake: `?chrome=mac` leaves the room of that system's window buttons, for pictures.
     os: chrome ?? (/Mac/.test(agent) ? 'mac' : /Windows/.test(agent) ? 'windows' : 'linux'),
     // On the fake: `?nexus-elsewhere` leaves out Nexus.
-    has: { localEngine: !!FAKE, folderPicker: !!FAKE, revealInFolder: false, newWindow: false, ownTitleBar: !!chrome, glass: false, signIn: false, withoutAccount: !!FAKE, nexus: site ? !!site.agent : !!FAKE && !new URLSearchParams(location.search).has('nexus-elsewhere'), allowLogins: !site, pointing: !!FAKE, desktop: false },
+    has: { localEngine: !!FAKE, folderPicker: !!FAKE, revealInFolder: false, newWindow: false, ownTitleBar: !!chrome, glass: false, signIn: false, withoutAccount: !!FAKE, nexus: site ? !!site.agent : !!FAKE && !new URLSearchParams(location.search).has('nexus-elsewhere'), allowLogins: !site, pointing: !!FAKE, film: false, desktop: false },
     call: async (method, ...args) => {
       const mine = (own as unknown as Record<string, ((params: unknown) => unknown) | undefined>)[method]
       if (!mine && without && method !== 'notices.list') throw Object.assign(new Error('This needs a Nexus account.'), { status: 401, code: 'no_account' })
-      const answer = mine ? await mine(args[0]) : await restHandlers[method]?.(args[0], gateway)
+      const answer = mine ? await mine(args[0]) : await (firstHandlers[method] ?? (await allHandlers())[method])?.(args[0], gateway)
       return answer as never
     },
     on(event, listener) {
@@ -367,6 +394,7 @@ export function browserPlatform(): Platform {
       const { speechAddress, speechLine } = await import('@shared/speech')
       return speechLine(async () => speechAddress(await gateway.post('/v1/chat/voice-token')), (url) => new WebSocket(url) as unknown as SpeechSocket, tell)
     },
+    film: async () => null,
     setZoom: (factor) => document.documentElement.style.setProperty('zoom', String(factor)),
   }
 }

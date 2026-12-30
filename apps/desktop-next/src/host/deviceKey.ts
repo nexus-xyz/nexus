@@ -1,7 +1,7 @@
 import { createHash, createPrivateKey, createPublicKey, randomBytes } from 'node:crypto'
 
 // This computer's device key for encrypted session sync and Remote control: the X25519 private key, then the Ed25519
-// seed, 64 bytes as base64url text (nexus-client's `DeviceKey::secret_bytes`). The GPUI app keeps the same text in its
+// seed, 64 bytes as base64url text (nexus-client's `DeviceKey::secret_bytes`). The desktop app keeps the same text in its
 // keychain (crates/nexus-desktop-core/src/device_key.rs). Only the host holds it: the page gets the public keys' code.
 
 const KEY_LEN = 32

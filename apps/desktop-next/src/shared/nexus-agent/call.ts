@@ -1,5 +1,5 @@
 import { actKey } from '../idempotency'
-import { parseFrame } from '../rest/board'
+import { parseFrame } from '../rest/board/frame'
 
 // One call to the agent service, with the person's token. It uses only `fetch`, so it runs in the host process, in a
 // browser on the fake, and on a server that relays for a page (docs/WEB.md).

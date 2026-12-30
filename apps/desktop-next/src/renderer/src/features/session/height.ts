@@ -92,6 +92,8 @@ function guess(row: Row, width: number): number {
     case 'nexus':
       return 42
     case 'note':
+      // A silent command is a step; one the agent was not told of says so under it.
+      if (row.silent) return 28 + (row.silent.delivered ? 0 : 20)
       return row.tone === 'error' ? 14 + typedHeight(row.text, width - 60, 18) : 16
     default:
       return 28

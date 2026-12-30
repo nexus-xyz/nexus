@@ -46,17 +46,39 @@ let scope = scopeKey()
 /** The folder of `name`, or undefined while nobody is known. */
 const folder = (name: string) => (scope === undefined ? undefined : `kept/${encodeURIComponent(scope)}/${name}/`)
 
-function read(name: string, was: Options<unknown>['was'] = {}): Record<string, unknown> {
+// One enumeration per scope, also for stores imported later. Each store takes its keys only once.
+function index() {
+  const groups = new Map<string, Set<string>>()
+  if (scope !== undefined) {
+    for (const key of keysUnder('kept/' + encodeURIComponent(scope) + '/')) {
+      const slash = key.indexOf('/')
+      if (slash < 0) continue
+      const name = key.slice(0, slash)
+      if (!groups.has(name)) groups.set(name, new Set())
+      groups.get(name)!.add(key.slice(slash + 1))
+    }
+  }
+  return groups
+}
+let indexed = index()
+
+function read(name: string, { was = {}, words }: Pick<Options<unknown>, 'was' | 'words'>): Record<string, unknown> {
   const at = folder(name)
   if (at === undefined) return {}
+  const ids = indexed.get(name) ?? new Set<string>()
+  // Until the policy arrives, keep even unreadable keys so they can be erased.
+  if (!words || allowed) indexed.delete(name)
   // Signed out is nobody: the entry waits for a person.
   if (scope !== OUT)
     for (const [id, key] of Object.entries(was)) {
       const value = readJson<unknown>(key, null)
       if (value === null) continue
-      if (readJson<unknown>(at + id, null) !== null || writeJson(at + id, value)) forget(key)
+      if (readJson<unknown>(at + id, null) !== null || writeJson(at + id, value)) {
+        ids.add(id)
+        forget(key)
+      }
     }
-  return Object.fromEntries(keysUnder(at).flatMap((id) => {
+  return Object.fromEntries([...ids].flatMap((id) => {
     const value = readJson<unknown>(at + id, null)
     return value === null ? [] : [[id, value]]
   }))
@@ -64,7 +86,7 @@ function read(name: string, was: Options<unknown>['was'] = {}): Record<string, u
 
 export function kept<T>(name: string, options: Options<T> = {}): Kept<T> {
   if (stores.has(name)) throw new Error(`Two parts keep "${name}".`)
-  const store: Store = Object.assign(create<Entries<unknown>>(() => read(name, options.was)), {
+  const store: Store = Object.assign(create<Entries<unknown>>(() => read(name, options)), {
     options: options as Options<unknown>,
     put: (id: string, value: unknown) => store.putAll({ [id]: value }),
     putAll(entries: Entries<unknown>) {
@@ -79,6 +101,7 @@ export function kept<T>(name: string, options: Options<T> = {}): Kept<T> {
     },
   })
   stores.set(name, store)
+  if (options.words && allowed === false) applyPolicy(name, store)
   return store as unknown as Kept<T>
 }
 
@@ -158,7 +181,7 @@ function ask() {
     .then(
       ({ localSaving }) => {
         allowed = localSaving !== false
-        if (!allowed) forgetWords()
+        for (const [name, store] of stores) if (store.options.words) applyPolicy(name, store)
         flushKept()
       },
       () => void (asked = undefined),
@@ -168,11 +191,14 @@ function ask() {
 /** Whether this device may keep the person's own things, such as the bytes of a file they attached. */
 export const mayKeep = () => ask().then(() => allowed === true)
 /** What an earlier run kept goes too. This window still has it. */
-function forgetWords() {
-  for (const [name, { options }] of stores) {
-    const at = options.words && folder(name)
-    if (at) for (const id of keysUnder(at)) forget(at + id)
+function applyPolicy(name: string, store: Store) {
+  const at = folder(name)
+  if (!allowed && at) {
+    const ids = indexed.get(name) ?? new Set<string>()
+    for (const id of Object.keys(store.getState())) ids.add(id)
+    for (const id of ids) forget(at + id)
   }
+  indexed.delete(name)
 }
 
 /**
@@ -238,26 +264,36 @@ onScopeReset((first) => {
   scope = scopeKey()
   if (scope !== was) unwritten.clear()
   if (was === WITHOUT && scope !== undefined && auth.status === 'signed-in') carryOver(scope)
+  indexed = index()
   // A start that finds nobody signed in shows the sign-in, and whoever comes then may be another person: `earlyFor`.
   const theirs = first && was === undefined && scope !== undefined && (auth.status === 'signed-in' || scope === WITHOUT)
   const held = earlyFor(auth)
   early = first && was === undefined && auth.status === 'signed-out' && !auth.none ? new Map([...stores].flatMap(([name, store]) => (store.options.words ? [[name, store.getState()] as const] : []))) : undefined
   for (const [name, store] of stores) {
     const typed = !store.options.words ? {} : theirs ? store.getState() : (held?.get(name) ?? {})
-    const entries = read(name, store.options.was)
+    const entries = read(name, store.options)
     // One draw, and never one without the words: the box would show it empty.
     const more = Object.fromEntries(Object.entries(typed).flatMap(([id, one]) => (one === undefined ? [] : [[id, both(entries[id], one)]])))
     store.setState({ ...entries, ...more }, true)
     if (Object.keys(more).length) store.putAll(more)
+    if (store.options.words && allowed === false) applyPolicy(name, store)
     if (store.options.words) void ask()
   }
-  if (allowed === false) forgetWords()
 })
 
 onOtherWindow((key) => {
   // What this window is about to write is newer.
   if (waiting.has(key)) return
   unwritten.delete(key)
+  const prefix = scope === undefined ? undefined : 'kept/' + encodeURIComponent(scope) + '/'
+  if (prefix && key.startsWith(prefix)) {
+    const slash = key.indexOf('/', prefix.length)
+    const name = key.slice(prefix.length, slash)
+    if (slash >= 0 && !stores.has(name)) {
+      if (!indexed.has(name)) indexed.set(name, new Set())
+      indexed.get(name)!.add(key.slice(slash + 1))
+    }
+  }
   for (const [name, store] of stores) {
     const at = folder(name)
     if (at === undefined || !key.startsWith(at)) continue

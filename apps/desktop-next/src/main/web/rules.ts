@@ -1,6 +1,6 @@
 import { webUrl } from '../security'
 
-// The Browser's rules, without a browser. Ports of crates/nexus-browser and nexus-workbench/src/browser_routing.
+// The Browser's rules, without a browser (nexus-workbench/src/browser_routing).
 
 /** What a person typed: an address, or words to search for. Null: something that the Browser does not open. */
 export function addressOf(typed: string): string | null {

@@ -295,6 +295,8 @@ impl Workbench {
     /// A turn goes on only for the person who ran it ([`crate::work_owner`]). Another person's stays here, for the call
     /// after they sign in again.
     pub fn resume_cut_turns(&self) {
+        // Watched commands Nexus closed on sent no notice: their sessions hear it now (`terminal::watch::restart`).
+        self.tell_restarted_watches();
         for (turn, going_on) in self.cut_turns(false) {
             self.resume_cut_turn(turn, going_on);
         }

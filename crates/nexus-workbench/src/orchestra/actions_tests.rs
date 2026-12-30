@@ -553,10 +553,16 @@ async fn a_window_action_with_no_window_open_answers_ui_unavailable() {
     let (failed, answer) = bench.call("lead", DO, json!({"id": "window.read"})).await;
     assert!(failed);
     assert_eq!(answer["code"], "ui_unavailable");
-    let message = answer["message"].as_str().expect("a message");
+    // Structured: why it can't work here, and what would.
     assert!(
-        message.contains("notification"),
-        "the agent hears what to do instead: {message}"
+        answer["why"]
+            .as_str()
+            .is_some_and(|why| why.contains("No Nexus window")),
+        "{answer}"
+    );
+    assert!(
+        answer["fix"].as_str().is_some_and(|fix| fix.contains("notification")),
+        "{answer}"
     );
     assert!(bench.host.windows.lock().expect("windows").is_empty());
     assert!(bench.host.notices.lock().expect("notices").is_empty());
@@ -762,6 +768,39 @@ async fn a_link_write_carries_its_revision_so_a_retry_repairs_the_store_and_an_o
         links().iter().map(|link| (link.rev, link.manual)).collect::<Vec<_>>(),
         [(4, true)]
     );
+}
+
+/// An undo that finds no window changes nothing, so it stays: it is still listed, and works once a window is open. Then
+/// it is used.
+#[tokio::test]
+async fn an_undo_that_found_no_window_works_when_one_opens() {
+    let bench = bench();
+    let open = |open| bench.host.window_open.store(open, std::sync::atomic::Ordering::SeqCst);
+    open(true);
+    let project = bench.workbench.record("other").expect("a session").summary.project_id;
+    let fold = json!({"id": "project.fold", "args": {"project_ids": [project]}});
+    let (failed, answer) = bench.call("lead", DO, fold).await;
+    assert!(!failed, "{answer}");
+    let token = answer["undo"].as_str().expect("an undo token").to_string();
+    let undo = || bench.workbench.undo_app_action(&token, Some("lead"));
+
+    open(false);
+    for _ in 0..2 {
+        assert_eq!(
+            undo().expect_err("no window is open").code,
+            crate::linked::OrchCode::UiUnavailable
+        );
+    }
+    let listed = bench.workbench.undoable_actions("lead");
+    assert_eq!(
+        listed.iter().map(|undo| undo.run.as_str()).collect::<Vec<_>>(),
+        [&token]
+    );
+
+    open(true);
+    assert_eq!(undo().expect("undone")["undone"][0]["id"], "project.fold");
+    assert!(undo().is_err(), "an undo runs once");
+    assert!(bench.workbench.undoable_actions("lead").is_empty());
 }
 
 /// A fold and the side pane are changes: the person gets an Undo notice, and the undo goes back to the window. Opening

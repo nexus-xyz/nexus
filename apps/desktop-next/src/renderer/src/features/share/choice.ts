@@ -35,7 +35,7 @@ export function emailsIn(text: string): { emails: string[]; wrong: string[] } {
 }
 
 /** What to send, or why it can't be sent yet. */
-export function askOf(choice: Choice, sharing: Pick<SessionSharing, 'blocked' | 'now' | 'outsideMayContinue'>): ShareAsk | string {
+export function askOf(choice: Choice, sharing: Pick<SessionSharing, 'blocked' | 'now' | 'outsideMayContinue' | 'domains' | 'deniedDomains'>): ShareAsk | string {
   const { audience } = choice
   if (!audience) return 'Choose who can open it.'
   const why = sharing.blocked[audience]
@@ -46,6 +46,12 @@ export function askOf(choice: Choice, sharing: Pick<SessionSharing, 'blocked' | 
   if (audience === 'external') {
     const { emails, wrong } = emailsIn(choice.typed)
     if (wrong.length) return `Not an email address: ${wrong.join(', ')}`
+    const refused = emails.find((email) => {
+      const domain = email.split('@')[1]!
+      const matches = (rule: string) => domain === rule.toLowerCase() || domain.endsWith('.' + rule.toLowerCase())
+      return sharing.deniedDomains.some(matches) || (sharing.domains.length && !sharing.domains.some(matches))
+    })
+    if (refused) return `Your organization does not allow sharing with ${refused}.`
     return emails.length ? { ...ask, people: emails } : 'Enter at least one email address.'
   }
   if (audience === 'public') return { ...ask, ...endOf(choice.expiry, sharing.now) }

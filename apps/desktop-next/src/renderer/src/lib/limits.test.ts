@@ -5,17 +5,19 @@ const NOW = new Date(2026, 11, 14, 12).getTime()
 const at = (hours: number) => new Date(NOW + hours * 3_600_000).toISOString()
 const limit = (label: string, usedPercent: number, hours: number, more = {}) => ({ label, usedPercent, resetsAt: at(hours), ...more })
 
-it('says what is left, with a short and a whole reset', () => {
+it('says what is used, with a short and a whole reset', () => {
   const [hours, week] = planLimits([limit('Session', 11, 5), limit('Weekly', 88, 74)], NOW)
-  expect(hours).toMatchObject({ name: '5 hours', left: 89, low: false, back: '5:00 PM', resets: 'today at 5:00 PM' })
-  expect(week).toMatchObject({ name: 'Week', left: 12, low: true, back: 'Thu', resets: 'Thu at 2:00 PM' })
-  expect(limitWords(week!)).toBe('12% left, resets Thu at 2:00 PM')
+  expect(hours).toMatchObject({ name: '5 hours', left: 89, used: 11, low: false, back: '5:00 PM', resets: 'today at 5:00 PM' })
+  expect(week).toMatchObject({ name: 'Week', left: 12, used: 88, low: true, back: 'Thu', resets: 'Thu at 2:00 PM' })
+  expect(limitWords(week!)).toBe('88% used, resets Thu at 2:00 PM')
   expect(planLimits([limit('Weekly', 1, 24 * 9)], NOW)[0]!.back).toBe('Dec 23')
 })
 
 it('calls it used up only when nothing is left', () => {
   const left = (usedPercent: number) => planLimits([{ label: 'Weekly', usedPercent }], NOW)[0]
   expect([left(99.8)!.left, left(100)!.left, left(130)!.left, left(-4)!.left, left(NaN)]).toEqual([1, 0, 0, 100, undefined])
+  expect([left(99.8)!.used, left(100)!.used, left(130)!.used, left(-4)!.used]).toEqual([99, 100, 100, 0])
+  expect(limitWords(left(99.8)!)).toBe('99% used')
   expect(limitWords(left(100)!)).toBe('Used up')
 })
 

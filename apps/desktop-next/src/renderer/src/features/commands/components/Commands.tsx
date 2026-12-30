@@ -1,10 +1,11 @@
 import { useQuery } from '@tanstack/react-query'
 import { type KeyboardEvent, useRef, useState } from 'react'
 import { MoreHorizontal, Plus, ScrollText, Square, Trash2, X } from 'lucide-react'
+import { showHidden } from '@shared/links'
 import type { Terminal, TerminalChange } from '@shared/nexus-kit/protocol/types'
 import { TerminalScreen } from '@/features/terminal'
 import { failed, notify } from '@/models/notices'
-import { type CommandTab, commandsIn, statusOf } from '@/models/workbench/commands'
+import { type CommandTab, commandsIn, statusOf, useEdits } from '@/models/workbench/commands'
 import { useNavigation } from '@/models/navigation'
 import { openTool } from '@/models/pane'
 import { sessionOf } from '@/models/sessions'
@@ -40,6 +41,7 @@ function List({ session }: { session: string }) {
   const needle = query.trim().toLowerCase()
   const matching = (id: CommandTab) => commandsIn(all, id).filter((t) => !needle || `${t.title}\n${t.command ?? ''}\n${t.folder ?? ''}\n${statusOf(t).word}`.toLowerCase().includes(needle))
   const rows = matching(tab)
+  const place = JSON.stringify(rows.map((one) => [one.id, opened[one.id]]))
   const elsewhere = needle && !rows.length ? (Object.keys(TABS) as CommandTab[]).find((id) => matching(id).length) : undefined
   const declined = tab === 'history' ? rows.filter((t) => t.state === 'declined') : []
   const [asking, setAsking] = useState(false)
@@ -56,9 +58,11 @@ function List({ session }: { session: string }) {
 
   const removeDeclined = async () => {
     setAsking(false)
-    const gone = declined.map(({ id }) => id)
-    const results = await Promise.allSettled(gone.map((id) => closeTerminal(session, id)))
-    if (results.some(({ status }) => status === 'rejected')) failed("Couldn't remove every command")(new Error('Some are still there.'))
+    const ids = declined.map(({ id }) => id)
+    const results = await Promise.allSettled(ids.map((id) => closeTerminal(session, id)))
+    const gone = ids.filter((_, at) => results[at]!.status === 'fulfilled')
+    if (gone.length !== ids.length) failed("Couldn't remove every command")(new Error('Some are still there.'))
+    if (!gone.length) return
     notify(`${gone.length} ${gone.length === 1 ? 'command' : 'commands'} removed`, {
       action: {
         label: 'Undo',
@@ -155,6 +159,7 @@ function List({ session }: { session: string }) {
                 key={one.id}
                 session={session}
                 command={one}
+                place={place}
                 // What waits on the person is open already.
                 open={opened[one.id] ?? one.state === 'awaitingUser'}
                 onToggle={(open) => setOpened({ ...opened, [one.id]: open })}
@@ -167,8 +172,8 @@ function List({ session }: { session: string }) {
         <Dialog
           open
           onOpenChange={() => setAsking(false)}
-          title={`Delete ${declined.length} ${declined.length === 1 ? 'command' : 'commands'} from History?`}
-          description="This clears the list of past commands. The agent's permissions don't change."
+          title={`Delete ${declined.length} declined ${declined.length === 1 ? 'command' : 'commands'}?`}
+          description="Other commands stay in History. The agent's permissions don't change."
           footer={
             <>
               <Button onClick={() => setAsking(false)}>
@@ -185,7 +190,7 @@ function List({ session }: { session: string }) {
   )
 }
 
-/** What a command's state leaves unsaid (GPUI shared_terminals/rows.rs). */
+/** What a command's state leaves unsaid. */
 function notes({ record, bypass, bypassCode, background, state }: Terminal): string[] {
   const said: string[] = []
   if (bypass) said.push(`Run by the agent outside the Nexus terminal (${bypassCode ?? 'native'}): ${bypass}`, "See the conversation for its output. Nexus didn't run it again.")
@@ -196,11 +201,14 @@ function notes({ record, bypass, bypassCode, background, state }: Terminal): str
   return said
 }
 
-function Command({ session, command, open, onToggle }: { session: string; command: Terminal; open: boolean; onToggle(open: boolean): void }) {
+function Command({ session, command, open, place, onToggle }: { session: string; command: Terminal; open: boolean; place: string; onToggle(open: boolean): void }) {
   const [renaming, setRenaming] = useState<string>()
+  const returnFocus = useRef(false)
   const status = statusOf(command)
   const running = command.state === 'running'
   const waits = command.state === 'awaitingUser'
+  const edit = useEdits((s) => (waits ? s[command.id] : undefined))
+  const title = showHidden(edit ?? (command.title || command.command || ''))
   const change = (next: TerminalChange) => changeTerminal(session, command.id, next).catch(failed("That didn't work"))
   const remove = async () => {
     try {
@@ -236,30 +244,42 @@ function Command({ session, command, open, onToggle }: { session: string; comman
             onChange={(e) => setRenaming(e.target.value)}
             onBlur={save}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || (e.key !== 'Enter' && e.key !== 'Escape')) return
+              e.preventDefault()
+              e.stopPropagation()
+              returnFocus.current = true
               if (e.key === 'Enter') save()
-              else if (e.key === 'Escape') {
-                e.stopPropagation()
-                setRenaming(undefined)
-              }
+              else setRenaming(undefined)
             }}
             className="h-7 min-w-0 flex-1 text-sm"
           />
         ) : (
-          <button type="button" data-row aria-expanded={open} onClick={() => onToggle(!open)} className="flex min-w-0 flex-1 items-center gap-1.5 text-left">
+          <button
+            ref={(button) => {
+              if (!button || !returnFocus.current) return
+              returnFocus.current = false
+              button.focus()
+            }}
+            type="button"
+            data-row
+            aria-expanded={open}
+            onClick={() => onToggle(!open)}
+            className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+          >
             <Chevron open={open} className="text-faint" />
-            <span className={cn('min-w-0 flex-1 truncate text-sm', !command.title && 'font-mono')} title={command.command ?? command.title}>
-              {command.title || command.command}
+            <span className={cn('min-w-0 flex-1 truncate text-sm', !command.title && 'font-mono')} title={showHidden(edit ?? command.command ?? command.title ?? '')}>
+              {title}
             </span>
           </button>
         )}
         {command.private && <Badge>Hidden from agent</Badge>}
         <Badge tone={status.tone}>{status.word}</Badge>
         <span className="shrink-0 text-xs text-faint">{age(Date.parse(command.createdAt), now())}</span>
-        {!running && !waits && <IconButton size="sm" icon={Trash2} label="Delete from command history" onClick={() => void remove()} className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100" />}
+        {!running && !waits && <IconButton size="sm" icon={Trash2} label="Delete from command history" onClick={() => void remove()} className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100" />}
         {running && !command.record && <IconButton size="sm" icon={Square} label="Stop" disabled={!!command.stopping} onClick={() => void change({ kind: 'stop' })} />}
         <Menu>
           <MenuTrigger asChild>
-            <IconButton size="sm" icon={MoreHorizontal} label={`More for ${command.title || command.command}`} tooltip={false} />
+            <IconButton size="sm" icon={MoreHorizontal} label={`More for ${title}`} tooltip={false} />
           </MenuTrigger>
           <MenuContent align="end">
             {running && !command.record && <MenuItem onSelect={() => void change({ kind: 'background', on: !command.background })}>{command.background ? 'Move to Active' : 'Move to Background'}</MenuItem>}
@@ -278,16 +298,16 @@ function Command({ session, command, open, onToggle }: { session: string; comman
       </div>
       {open && (
         <div className="flex flex-col gap-2 px-3 pb-2">
-          {command.reason && <p className="text-xs text-muted-foreground">{command.reason}</p>}
-          {waits ? <RequestText command={command} /> : <pre className="selectable max-h-24 overflow-auto rounded-md bg-well px-2 py-1.5 font-mono text-xs whitespace-pre-wrap">{command.command}</pre>}
-          {command.folder && <p className="truncate text-xs text-muted-foreground">in {command.folder}</p>}
+          {command.reason && <p className="text-xs text-muted-foreground">{showHidden(command.reason)}</p>}
+          {waits ? <RequestText command={command} /> : <pre className="selectable max-h-24 overflow-auto rounded-md bg-well px-2 py-1.5 font-mono text-xs wrap-anywhere whitespace-pre-wrap">{showHidden(command.command ?? '')}</pre>}
+          {command.folder && <p className="truncate text-xs text-muted-foreground">in {showHidden(command.folder)}</p>}
           {notes(command).map((note) => (
             <p key={note} className="text-xs text-muted-foreground">
               {note}
             </p>
           ))}
           {!!command.agentInputs && <AgentInputs session={session} terminal={command.id} count={command.agentInputs} />}
-          {waits && <RequestActions session={session} command={command} open runLabel="Run command" />}
+          {waits && <RequestActions session={session} command={command} open place={place} />}
           {command.state === 'declined' && (
             <Button size="sm" className="self-start" onClick={() => void change({ kind: 'askAgain' })}>
               Review again
@@ -314,7 +334,7 @@ function Command({ session, command, open, onToggle }: { session: string; comman
   )
 }
 
-/** What the agent typed into the command, folded. The text comes when it is opened (GPUI shared_terminals). */
+/** What the agent typed into the command, folded. The text comes when it is opened. */
 function AgentInputs({ session, terminal, count }: { session: string; terminal: string; count: number }) {
   const [shown, setShown] = useState(false)
   const read = useQuery({ queryKey: ['session', session, 'inputs', terminal, count], queryFn: () => inSession(session, 'listAgentInputs', { terminal }), enabled: shown, retry: false })

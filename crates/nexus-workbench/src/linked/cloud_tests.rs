@@ -15,6 +15,8 @@ use crate::{Config, Emit, Host, Launch, LaunchRequest, ProcessEnd};
 struct FakeGateway {
     starts: Mutex<Vec<CloudStart>>,
     refuse: Mutex<Option<CloudRefusal>>,
+    /// Loses the answer to the next start: Gateway makes the session, and the caller reads a failed connection.
+    lose_answer: std::sync::atomic::AtomicBool,
     sessions: Mutex<std::collections::HashMap<String, CloudSession>>,
     /// Each session's machine history page, by thread.
     history: Mutex<std::collections::HashMap<String, Value>>,
@@ -40,6 +42,21 @@ impl CloudSessions for Arc<FakeGateway> {
             if let Some(refusal) = this.refused() {
                 return Err(refusal);
             }
+            // A key that comes again answers its session when the whole start is the same, else it is refused.
+            let made = this.starts.lock().expect("starts").clone();
+            if let Some(at) = made
+                .iter()
+                .position(|made| made.idempotency_key == start.idempotency_key)
+            {
+                if made[at] == start {
+                    return this.read(format!("cs_{}", at + 1)).await;
+                }
+                return Err(CloudRefusal {
+                    status: 422,
+                    code: Some("idempotency_key_reused".into()),
+                    message: "This key went with another start".into(),
+                });
+            }
             let id = format!("cs_{}", this.starts.lock().expect("starts").len() + 1);
             this.starts.lock().expect("starts").push(start);
             let session = CloudSession {
@@ -47,6 +64,13 @@ impl CloudSessions for Arc<FakeGateway> {
                 ..CloudSession::default()
             };
             this.sessions.lock().expect("sessions").insert(id, session.clone());
+            if this.lose_answer.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                return Err(CloudRefusal {
+                    status: 0,
+                    code: None,
+                    message: "connection closed".into(),
+                });
+            }
             Ok(session)
         })
     }
@@ -276,6 +300,48 @@ async fn a_gateway_child_starts_as_a_cloud_session_under_its_parent() {
         .expect("retry");
     assert_eq!(again, started);
     assert_eq!(s.gateway.starts.lock().expect("starts").len(), 1);
+}
+
+/// Launches the parent again: each launch has a Nexus session of its own.
+fn relaunch(s: &Setup, session: &str) {
+    s.workbench
+        .change("t_parent", |record| record.summary.nexus_sessions.push(session.into()))
+        .expect("relaunched");
+}
+
+#[tokio::test]
+async fn a_start_retried_after_a_relaunch_finds_the_child_it_made() {
+    let s = setup("relaunch", true, &["ns_1"], "acceptEdits");
+    s.gateway.lose_answer.store(true, std::sync::atomic::Ordering::SeqCst);
+    gateway_start(&s, child("Fix the login page.", Some("login")))
+        .await
+        .expect_err("the answer is lost");
+    assert!(s.workbench.cloud_children("t_parent").expect("children").is_empty());
+
+    relaunch(&s, "ns_2");
+    relaunch(&s, "ns_3");
+    let found = gateway_start(&s, child("Fix the login page.", Some("login")))
+        .await
+        .expect("the child of the first try");
+    assert_eq!(found.id, "cs_1");
+    assert_eq!(s.gateway.starts.lock().expect("starts").len(), 1, "one child");
+    assert_eq!(s.workbench.cloud_children("t_parent").expect("children"), vec![found]);
+}
+
+#[tokio::test]
+async fn a_key_used_for_other_work_stays_refused_after_a_relaunch() {
+    let s = setup("relaunch-other", true, &["ns_1"], "acceptEdits");
+    s.gateway.lose_answer.store(true, std::sync::atomic::Ordering::SeqCst);
+    gateway_start(&s, child("Fix the login page.", Some("work")))
+        .await
+        .expect_err("the answer is lost");
+    relaunch(&s, "ns_2");
+    let refused = gateway_start(&s, child("Write the docs.", Some("work")))
+        .await
+        .expect_err("another start");
+    assert_eq!(refused.gateway_code.as_deref(), Some("idempotency_key_reused"));
+    assert_eq!(s.gateway.starts.lock().expect("starts").len(), 1);
+    assert!(s.workbench.cloud_children("t_parent").expect("children").is_empty());
 }
 
 #[tokio::test]
@@ -557,6 +623,8 @@ async fn message_list_wait_and_stop_reach_a_cloud_child() {
         ("cs_1", ResultStatus::Completed, "Built. Tests: 2 passed", 3)
     );
     assert!(answer.text().contains("<nexus-session-result session=\"cs_1\""));
+    // The agent reads the answer: its receipt confirms the result.
+    s.workbench.tool_result_logged("t_parent", &answer.text());
     let again = s
         .workbench
         .wait_with_cloud("t_parent", wait.clone())
@@ -600,6 +668,7 @@ async fn message_list_wait_and_stop_reach_a_cloud_child() {
         .expect("wait");
     assert_eq!(ended.results.len(), 1, "{ended:?}");
     assert_eq!(ended.results[0].status, ResultStatus::Stopped);
+    s.workbench.tool_result_logged("t_parent", &ended.text());
     let quiet = s.workbench.wait_with_cloud("t_parent", wait).await.expect("wait");
     assert!(quiet.results.is_empty() && quiet.running.is_empty(), "{quiet:?}");
     let listed = tool_text(&tool(&s, "list_sessions", json!({})).await);
@@ -650,34 +719,168 @@ async fn a_cloud_wait_names_only_its_own_children() {
     assert_eq!(refused.code, OrchCode::NotYourSession);
 }
 
+fn finish_turn(s: &Setup, text: &str) {
+    s.gateway
+        .history
+        .lock()
+        .expect("history")
+        .insert("t_cloud".into(), json!({"enabled": true, "events": turn_end(3, text)}));
+}
+
+fn wait_for(ids: &[&str], mode: WaitMode, secs: u64) -> Wait {
+    Wait {
+        session_ids: Some(ids.iter().map(|id| id.to_string()).collect()),
+        timeout: Duration::from_secs(secs),
+        mode,
+    }
+}
+
 #[tokio::test]
 async fn a_failed_mixed_wait_leaves_the_cloud_result_for_the_next_wait() {
-    let s = setup("failed-mixed-wait", true, &["ns_1"], "acceptEdits");
+    for mode in [WaitMode::All, WaitMode::Any] {
+        let s = setup(&format!("failed-mixed-wait-{mode:?}"), true, &["ns_1"], "acceptEdits");
+        running_child(&s).await;
+        finish_turn(&s, "Built.");
+        // The cloud wait reads cs_1's result; the local wait refuses cs_other.
+        let refused = s
+            .workbench
+            .wait_with_cloud("t_parent", wait_for(&["cs_1", "cs_other"], mode, 1))
+            .await
+            .expect_err("not yours");
+        assert_eq!(refused.code, OrchCode::NotYourSession);
+        let answer = s
+            .workbench
+            .wait_with_cloud("t_parent", wait_for(&["cs_1"], mode, 1))
+            .await
+            .expect("wait");
+        assert_eq!(answer.results.len(), 1, "{mode:?}: {answer:?}");
+        assert_eq!(answer.results[0].last_message, "Built.");
+    }
+}
+
+/// A cloud result stays unread until the tool result that holds its answer comes back. An interrupt or the end of the
+/// parent's process before that puts it back, so the next wait answers with it again.
+#[tokio::test]
+async fn a_cloud_result_comes_back_until_its_answer_is_confirmed() {
+    for mode in [WaitMode::All, WaitMode::Any] {
+        let s = setup(&format!("unconfirmed-{mode:?}"), true, &["ns_1"], "acceptEdits");
+        running_child(&s).await;
+        finish_turn(&s, "Built.");
+        let wait = wait_for(&["cs_1"], mode, 1);
+        let first = s
+            .workbench
+            .wait_with_cloud("t_parent", wait.clone())
+            .await
+            .expect("wait");
+        assert_eq!(first.results.len(), 1, "{mode:?}: {first:?}");
+
+        // The person interrupts before the agent reads it.
+        s.workbench.cut_wait("t_parent");
+        let second = s
+            .workbench
+            .wait_with_cloud("t_parent", wait.clone())
+            .await
+            .expect("wait");
+        assert_eq!(second.results.len(), 1, "{mode:?}: {second:?}");
+
+        // The agent's process ends before it reads it.
+        s.workbench.cut_ways("t_parent");
+        let third = s
+            .workbench
+            .wait_with_cloud("t_parent", wait.clone())
+            .await
+            .expect("wait");
+        assert_eq!(third.results.len(), 1, "{mode:?}: {third:?}");
+
+        // An older answer confirms nothing; the last one does.
+        s.workbench.tool_result_logged("t_parent", &first.text());
+        assert!(s.workbench.awaits_receipt("t_parent"), "{mode:?}");
+        s.workbench.tool_result_logged("t_parent", &third.text());
+        let read = s.workbench.cloud_children("t_parent").expect("children");
+        assert_eq!(read[0].delivered_seq, 3, "{mode:?}");
+        let quiet = s
+            .workbench
+            .wait_with_cloud("t_parent", wait_for(&["cs_1"], WaitMode::All, 1))
+            .await
+            .expect("wait");
+        assert!(quiet.results.is_empty(), "{mode:?}: {quiet:?}");
+    }
+}
+
+/// Gateway only queues a message, so the child's last turn is still the old one for a while. A wait then waits for the
+/// answer, whether the parent had read that turn before it wrote or not.
+#[tokio::test]
+async fn a_wait_after_a_message_waits_for_the_answer_to_it() {
+    for read_first in [true, false] {
+        let s = setup(&format!("follow-up-{read_first}"), true, &["ns_1"], "acceptEdits");
+        running_child(&s).await;
+        finish_turn(&s, "Built.");
+        let read = async || {
+            let answer = s
+                .workbench
+                .wait_with_cloud("t_parent", wait_for(&["cs_1"], WaitMode::All, 1))
+                .await
+                .expect("wait");
+            s.workbench.tool_result_logged("t_parent", &answer.text());
+            answer
+        };
+        if read_first {
+            assert_eq!(read().await.results.len(), 1);
+        }
+        s.workbench
+            .message_cloud_child("t_parent", "cs_1", "Now add a test.")
+            .await
+            .expect("sent");
+        if !read_first {
+            assert_eq!(read().await.results[0].last_message, "Built.");
+        }
+
+        let early = read().await;
+        assert!(early.timed_out && early.results.is_empty(), "{read_first}: {early:?}");
+        assert_eq!(early.running[0].session_id, "cs_1", "{read_first}");
+        let listed = tool_text(&tool(&s, "list_sessions", json!({})).await);
+        assert_eq!(listed["sessions"][0]["status"], "running", "{read_first}");
+
+        let page = json!({"enabled": true, "events": turn_end(7, "Test added.")});
+        s.gateway
+            .history
+            .lock()
+            .expect("history")
+            .insert("t_cloud".into(), page);
+        assert_eq!(read().await.results[0].last_message, "Test added.", "{read_first}");
+        let quiet = read().await;
+        assert!(
+            quiet.results.is_empty() && quiet.running.is_empty(),
+            "{read_first}: {quiet:?}"
+        );
+    }
+}
+
+/// A newer wait replaces the one before it: of two waits at once, only the newer answers with the result.
+#[tokio::test]
+async fn of_two_concurrent_cloud_waits_only_the_newer_answers_with_the_result() {
+    let s = setup("concurrent", true, &["ns_1"], "acceptEdits");
     running_child(&s).await;
-    s.gateway.history.lock().expect("history").insert(
-        "t_cloud".into(),
-        json!({"enabled": true, "events": turn_end(3, "Built.")}),
+    let wait = wait_for(&["cs_1"], WaitMode::Any, 10);
+    let older = s.workbench.wait_with_cloud("t_parent", wait.clone());
+    let newer = async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        s.workbench.wait_with_cloud("t_parent", wait.clone()).await
+    };
+    // The turn ends once both waits are open.
+    let ends = async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        finish_turn(&s, "Built.");
+    };
+    let (older, newer, ()) = tokio::join!(older, newer, ends);
+    let (older, newer) = (older.expect("older"), newer.expect("newer"));
+    assert!(older.superseded && older.results.is_empty(), "{older:?}");
+    assert_eq!(newer.results.len(), 1, "{newer:?}");
+    s.workbench.tool_result_logged("t_parent", &newer.text());
+    assert_eq!(
+        s.workbench.cloud_children("t_parent").expect("children")[0].delivered_seq,
+        3
     );
-    // The cloud wait reads cs_1's result; the local wait then refuses cs_other.
-    let mixed = Wait {
-        session_ids: Some(vec!["cs_1".into(), "cs_other".into()]),
-        timeout: Duration::from_secs(1),
-        mode: WaitMode::All,
-    };
-    let refused = s
-        .workbench
-        .wait_with_cloud("t_parent", mixed)
-        .await
-        .expect_err("not yours");
-    assert_eq!(refused.code, OrchCode::NotYourSession);
-    let wait = Wait {
-        session_ids: Some(vec!["cs_1".into()]),
-        timeout: Duration::from_secs(1),
-        mode: WaitMode::All,
-    };
-    let answer = s.workbench.wait_with_cloud("t_parent", wait).await.expect("wait");
-    assert_eq!(answer.results.len(), 1, "{answer:?}");
-    assert_eq!(answer.results[0].last_message, "Built.");
 }
 
 /// An agent stops a cloud child and never archives one: the archive deletes the conversation.

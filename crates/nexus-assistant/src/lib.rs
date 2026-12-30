@@ -5,8 +5,7 @@
 //! - [`pane`]: a conversation as an app holds it, and what each answer changes. An app sends its [`pane::Call`]s with
 //!   its own transport and draws it.
 //!
-//! No UI toolkit and no I/O. Desktop reaches these modules through `nexus-desktop-core` and `nexus-desktop-models`,
-//! under the names they had there.
+//! No UI toolkit and no I/O. The desktop app reaches these modules through `nexus-desktop-core`.
 
 pub mod agent;
 pub mod agent_approvals;

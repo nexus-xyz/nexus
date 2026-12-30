@@ -302,7 +302,7 @@ const tests: Record<string, (stage: Stage) => Promise<void>> = {
       return Math.round(view.scrollHeight - view.scrollTop - view.clientHeight)
     })
     if (left < 800) throw new Error(`The bot's chat was put ${left} px from its end.`)
-    await bot.getByRole('button', { name: 'Jump to latest' }).waitFor({ timeout: 3_000 })
+    await bot.getByRole('button', { name: 'Go to the end' }).waitFor({ timeout: 3_000 })
   },
   async 'a very fast wheel shows no empty strip'({ open }) {
     const page = await open('/session/cs_long')

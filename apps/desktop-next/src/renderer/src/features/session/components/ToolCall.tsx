@@ -3,19 +3,21 @@ import { type MouseEvent, Suspense, useContext, useState } from 'react'
 import { Bot, FilePen, FileText, FolderTree, Globe, ListChecks, type LucideIcon, MessageCircleQuestion, Search, SquareTerminal, Wrench } from 'lucide-react'
 import { type ToolRow, toolBodies } from '@/models/registry'
 import { cn } from '@/lib/cn'
+import { shortInput, splitPath } from '@/lib/agentFolder'
 import { previewOutput } from '@/lib/toolText'
 import { askedOf, leftToPerson, serviceOf, toolDetail, type ToolKind, toolTarget, toolWords } from '@/lib/toolWords'
 import { Button, Collapse, Swap } from '@/ui'
-import { stopSetup, sendMessage, useServerOf } from '@/models/sessions'
+import { stopSetup, sendOnce, useServerOf, useSessionRow } from '@/models/sessions'
 import { openTool } from '@/models/pane'
 import { failed, notify } from '@/models/notices'
 import { call, platform } from '@/services/platform'
 import { useClosed } from './States'
 import { useFoundAt } from '../find'
+import { Folder } from '../folder'
 import { Stored } from '../stored'
 import { changedLines, fileOf, fixRequest } from '../toolFile'
 import { CallLogo } from './CallLogo'
-import { RowView } from './RowView'
+import { AgentSteps } from './AgentSteps'
 import { StepRow } from './StepRow'
 import { canLeave, ToBackground } from './ToBackground'
 import { SentFiles } from './SentFiles'
@@ -26,6 +28,24 @@ export const ICONS: Record<ToolKind, LucideIcon> = {
 }
 /** One that waits for the person says it in the last line (NowLine), not here too. */
 const NOTES: Partial<Record<ToolRow['state'], string>> = { denied: 'Denied', stopped: 'Stopped', failed: 'Failed' }
+
+/** Keep the decision when the step closes. A remounted row still sends with the same key. */
+function FixStep({ session, row, open }: { session: string; row: ToolRow; open: boolean }) {
+  const [asked, setAsked] = useState(false)
+  const busy = useSessionRow(session)?.busy
+  if (!open || asked || busy) return null
+  const ask = () => {
+    setAsked(true)
+    sendOnce(session, fixRequest(toolWords(row.name, row.input).done, toolDetail(row.input), row.output ?? ''), `fix:${session}:${row.key}`)
+  }
+  return (
+    <div className="py-1">
+      <Button size="sm" onClick={ask}>
+        Ask the agent to fix it
+      </Button>
+    </div>
+  )
+}
 
 /** A tool call: one line, which opens to what it did. */
 export function ToolCall({ row, session }: { row: ToolRow; session: string }) {
@@ -39,7 +59,9 @@ export function ToolCall({ row, session }: { row: ToolRow; session: string }) {
   const { name, input, state } = row
   const words = toolWords(name, input)
   const service = serviceOf(name, input)
-  const asked = askedOf(name, input)
+  // Inside a sub-agent, its paths are said from the folder it works in.
+  const folder = useContext(Folder)
+  const asked = shortInput(askedOf(name, input), folder)
   const running = state === 'running'
   // A plan sent back with words was not turned down.
   const note = name === 'ExitPlanMode' && state === 'denied' && row.answer ? 'Changes requested' : NOTES[state]
@@ -64,7 +86,7 @@ export function ToolCall({ row, session }: { row: ToolRow; session: string }) {
           <span className={running ? 'shimmer' : 'text-foreground'}>{running ? words.now : state === 'waiting' || state === 'denied' ? words.verb : leftToPerson(name, row.output) ? 'Asked to run' : words.done}</span>
         </Swap>
         {/* Opened, the row says it whole: a path or a command is not said a second time below. */}
-        <span className={cn('min-w-0 font-mono text-xs leading-5', open ? 'selectable break-all text-foreground' : 'truncate')} title={file?.path}>{open ? toolDetail(asked) : toolTarget(asked)}</span>
+        <span className={cn('min-w-0 font-mono text-xs leading-5', open ? 'selectable break-all text-foreground' : 'truncate')} title={file?.path}>{open ? toolDetail(asked) : <Target text={toolTarget(asked)} path={!!folder && !!file} />}</span>
         {(lines.added > 0 || lines.removed > 0) && (
           <span className="ml-auto flex shrink-0 gap-1.5 font-mono text-xs">
             {lines.added > 0 && <span className="text-success">+{lines.added.toLocaleString('en-US')}</span>}
@@ -86,13 +108,7 @@ export function ToolCall({ row, session }: { row: ToolRow; session: string }) {
           <ToBackground session={session} call={row.id} />
         </div>
       )}
-      {state === 'failed' && open && !closed && (
-        <div className="pt-1 pb-1">
-          <Button size="sm" onClick={() => void sendMessage(session, fixRequest(words.done, toolDetail(input), row.output ?? ''))}>
-            Ask the agent to fix it
-          </Button>
-        </div>
-      )}
+      {state === 'failed' && !closed && <FixStep key={row.key} session={session} row={row} open={open} />}
       {row.images && (
         <div className="pt-1 pb-1.5">
           <SentFiles images={row.images} files={[]} start />
@@ -103,14 +119,20 @@ export function ToolCall({ row, session }: { row: ToolRow; session: string }) {
           <Changes row={row} session={session} />
         </Suspense>
       </Collapse>
-      {row.children.length > 0 && (
-        <div className="flex flex-col gap-0.5 pl-5">
-          {row.children.map((child) => (
-            <RowView key={child.key} row={child} session={session} />
-          ))}
-        </div>
-      )}
+      {row.children.length > 0 && <AgentSteps rows={row.children} session={session} />}
     </div>
+  )
+}
+
+/** What a closed row is about. A path inside a sub-agent shows its file's name brighter than its folder. */
+function Target({ text, path }: { text: string; path: boolean }) {
+  if (!path) return text
+  const { dir, name } = splitPath(text)
+  return (
+    <>
+      {dir && <span className="text-faint">{dir}</span>}
+      {name}
+    </>
   )
 }
 

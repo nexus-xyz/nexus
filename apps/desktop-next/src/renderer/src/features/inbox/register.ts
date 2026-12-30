@@ -2,11 +2,12 @@ import { Inbox } from 'lucide-react'
 import { goesWithout } from '@/models/account'
 import { defineRoute, navigate } from '@/models/navigation'
 import { defineCommand, defineRailTab, part } from '@/models/registry'
-import { useNewUnread } from './data'
+import { useNewCards } from './data'
 
 declare module '@/models/navigation/route' {
   interface Routes {
-    inbox: { view?: string }
+    /** `open`: the session whose card is open. */
+    inbox: { view?: string; open?: string }
   }
 }
 
@@ -19,7 +20,7 @@ defineRailTab({
   fixed: true,
   account: true,
   routes: ['inbox', 'issues'],
-  useDot: useNewUnread,
+  useDot: useNewCards,
   list: part(() => import('./InboxList').then((m) => m.InboxList)),
   open: () => navigate('inbox', {}),
 })

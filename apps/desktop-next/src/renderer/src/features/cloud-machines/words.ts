@@ -42,7 +42,7 @@ function sleptWhile({ work = [], stopReason }: CloudMachine): Line | undefined {
 
 const minutesTo = (at: number, now: number) => Math.max(1, Math.ceil((at - now) / 60_000))
 /** The line over a session's message box. Undefined: its machine is up, and there is nothing to say. */
-export function lineOf(machine: CloudMachine, now: number, usual?: number): Line | undefined {
+export function lineOf(machine: CloudMachine, now: number, usual?: number, asking = false): Line | undefined {
   const { state, stopReason, error, queuedUntil } = machine
   if (stopReason === 'resize' && !['ready', 'failed', 'gone'].includes(state)) return { tone: 'coming', text: 'Restarting on a bigger machine', detail: 'The machine ran out of memory. Your session continues when the bigger one is ready.' }
   if (machine.start?.length && error && state === 'ready') return { tone: 'failed', text: error }
@@ -56,9 +56,10 @@ export function lineOf(machine: CloudMachine, now: number, usual?: number): Line
   // Gateway wakes a machine for a message, but not one that the budget stopped.
   if (stopReason === 'budget' && (state === 'sleeping' || state === 'stopping')) return { tone: 'failed', text: 'Stopped: the cloud budget is used up', detail: "Messages won't wake it. Wake it when there is budget again.", wake: 'Wake' }
   if (stopReason === 'not_enabled' && state === 'sleeping') return { tone: 'failed', text: 'Asleep: cloud machines are turned off for this organization', detail: 'An admin turns them on.' }
-  if (state === 'sleeping') return sleptWhile(machine) ?? { tone: 'asleep', text: 'Asleep · send a message to wake it', wake: 'Wake' }
+  const wake = asking ? 'your answer wakes it' : 'send a message to wake it'
+  if (state === 'sleeping') return sleptWhile(machine) ?? { tone: 'asleep', text: `Asleep · ${wake}`, wake: 'Wake' }
   // Not asleep yet: it can only wake once it is.
-  if (state === 'stopping') return { tone: 'asleep', text: 'Going to sleep · send a message to wake it', wake: 'Wake' }
+  if (state === 'stopping') return { tone: 'asleep', text: `Going to sleep · ${wake}`, wake: 'Wake' }
   if (state === 'failed') return { tone: 'failed', text: error || 'This cloud machine stopped working.', ...(machine.retry !== false && { wake: 'Try again' as const }) }
   if (state === 'gone') return { tone: 'failed', text: 'The machine was deleted.', detail: 'You can still read the conversation. Start a new session to continue.' }
   if (state === 'ready' && machine.online === false) return { tone: 'coming', text: "The machine isn't responding", detail: "Nexus is trying again. Your messages are sent when it's back." }

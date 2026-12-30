@@ -64,6 +64,12 @@ describe('the line under a run', () => {
     expect(failed('toString')).toBe("The cloud machine didn't start. It tried once.")
     expect(note(run({ status: 'failed', reason: { code: 'cloud_unavailable' } })).title).toBe("It couldn't start")
   })
+  it('asks for the ChatGPT cloud login when a Codex run lacks a plan', () => {
+    const waiting = alone(run({ reason: { code: 'plan_unsupported' } }), 0, bot({ agent: 'codex' }))
+    expect(waiting.line).toMatchObject({ title: 'Check your ChatGPT plan', act: 'switch-account' })
+    const { line } = alone(run({ reason: { code: 'no_plan' } }), 0, bot({ agent: 'codex' }))
+    expect(line).toMatchObject({ title: 'Waiting for your ChatGPT plan', act: 'connect' })
+  })
   it('says what a run on the person’s plan waits for', () => {
     expect(note(run({ reason: { code: 'plan_used_up', untilMs: after(90) } }), 0)).toMatchObject({ title: expect.stringMatching(/used up until \d{1,2}:\d\d [AP]M$/), act: 'switch-account' })
     expect(note(run({ reason: { code: 'no_plan' } }), 0).act).toBe('connect')

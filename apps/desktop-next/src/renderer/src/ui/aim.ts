@@ -1,7 +1,7 @@
 import { type KeyboardEvent, type MouseEvent, useLayoutEffect, useRef } from 'react'
 
 // When a press on a button that allows something counts. A card can come up under a press that was meant for something
-// else (GPUI: crates/nexus-desktop-ui/src/aimed.rs, approval_keys.rs).
+// else.
 
 /** How long a card is on screen before a key allows, in ms. */
 export const ARMING = 600

@@ -276,14 +276,11 @@ pub(super) fn start(
         #[cfg(windows)]
         let _ = shell;
         #[cfg(windows)]
-        let command = {
-            if state.info.interactive {
-                CommandBuilder::new_default_prog()
-            } else {
-                let mut command = CommandBuilder::new(std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into()));
-                command.args(["/D", "/S", "/C", state.info.command.as_str()]);
-                command
-            }
+        let (command, typed) = if state.info.interactive {
+            (CommandBuilder::new_default_prog(), None)
+        } else {
+            let (command, typed) = crate::pty::cmd(&state.info.command);
+            (command, Some(typed))
         };
         let sandbox_agent = sandbox_agent.filter(|_| state.info.agent_written || state.info.agent_opened);
         let cwd = &state.info.cwd;
@@ -294,6 +291,8 @@ pub(super) fn start(
             &entry.thread,
             send_token,
         );
+        #[cfg(windows)]
+        let env = env.into_iter().chain(typed).collect();
         let (command, sandboxed) = match sandbox_agent {
             Some(agent) => protect(command, cwd, env, agent, &entry.thread)?,
             None => (with_env(command, std::path::Path::new(cwd), env), false),
@@ -356,7 +355,7 @@ pub(super) fn start(
                     state.output.push(&bytes[..n]);
                     state.last_output = Some(std::time::Instant::now());
                     output.moves();
-                    // A screen answers a cursor query only for a person's command (GPUI's `accepts_input`), so
+                    // A screen answers a cursor query only for a person's command, so
                     // answer the agent's. Unanswered, ConPTY holds the command's output, and a tool that probes the
                     // terminal (`gh` asks for its colours, then the cursor) waits seconds for each query. The
                     // cursor answer tells the probe that no colour answer comes. Two answers re-run a command on

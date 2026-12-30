@@ -1,5 +1,5 @@
 //! The panel's geometry, with no window toolkit: Ask Nexus, the small chat window under the menu-bar item or tray icon.
-//! Nexus GPUI (`panel.rs`) places and sizes it with these.
+//! The desktop app places and sizes it with these.
 //!
 //! The panel opens at the size the person left it at (`settings.json`'s `panel_size`), never under its first size. It
 //! is fitted to the screen, centred under the item, and resized from its edges or its bottom-left grip, which keeps its
@@ -74,9 +74,8 @@ pub fn to_keep(saved: Option<[f64; 2]>, placed: Option<(f64, f64)>, now: (f64, f
     (size(saved) != (width, height)).then_some([width, height])
 }
 
-/// The panel window's own motion on macOS, where the window moves and the page does not (Nexus GPUI's
-/// `panel_motion.rs`): it fades in and drops a few points into place as it
-/// opens, and fades out as it closes. Windows and Linux move the page instead, and close at once.
+/// The panel window's own motion on macOS, where the window moves and the page does not: it fades in and drops a few
+/// points into place as it opens, and fades out as it closes. Windows and Linux move the page instead, and close at once.
 pub use nexus_desktop_values::panel_motion as motion;
 
 #[cfg(test)]

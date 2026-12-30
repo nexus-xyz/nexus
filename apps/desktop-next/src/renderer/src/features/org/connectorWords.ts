@@ -1,8 +1,8 @@
 import { matches } from '@shared/view-models/find'
 import type { Availability, Connection, Connector, ConnectorRequest } from '@shared/rest/connections'
 
-// Where a connector sits and how its row reads. The access rules are GPUI's (crates/nexus-desktop-pages/src/connectors/
-// shelves.rs). It has eight shelves; here the row says what sets it apart from the others on its shelf.
+// Where a connector sits and how its row reads. It has eight shelves; here the row says what sets it apart from the
+// others on its shelf.
 
 export type Shelf = 'connected' | 'byOrg' | 'discover' | 'unavailable' | 'preview'
 export const SHELVES: { id: Shelf; title: string; note?: string }[] = [
@@ -51,6 +51,15 @@ export function disconnectAsk(connector: string, account: Connection, org: strin
   if (account.scope === 'org' && !alone) return { title: `Disconnect ${org}'s ${connector} account?`, body: `This removes ${account.label} for everyone in ${org} who uses it, not only for you.` }
   return { title: `Disconnect your ${connector} account?`, body: `This removes ${account.label} for you only.${shares ? ` The account that ${org} shares stays connected.` : ''}` }
 }
+
+export const LEVELS = [
+  { value: 'disabled', label: 'Off' },
+  { value: 'available', label: 'Personal accounts only' },
+  { value: 'enabled_for_all', label: 'Everyone' },
+]
+/** The access to choose from: what Gateway would save, or all when it does not say. The one set now always shows, and cannot be picked again when it is no choice any more. */
+export const levelsFor = ({ availability, choices }: Pick<Availability, 'availability' | 'choices'>) =>
+  !choices ? LEVELS : LEVELS.filter(({ value }) => choices.includes(value) || value === availability).map((level) => ({ ...level, disabled: !choices.includes(level.value) }))
 
 export type Group = 'on' | 'off' | 'preview'
 /** The organization's page: the same connectors, by who can use them. */

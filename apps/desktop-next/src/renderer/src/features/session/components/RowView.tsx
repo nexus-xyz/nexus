@@ -9,7 +9,7 @@ import { useFoundAt } from '../find'
 import { setFold, useOpened } from '../foldState'
 import { splitSent } from '../sent'
 import { SentFiles, StartFiles } from './SentFiles'
-import { discardMessage, readBack, retryMessage, type Row, sendMessage, takeBack, useLive } from '@/models/sessions'
+import { discardMessage, readBack, retryMessage, type Row, sendMessage, type Silent, takeBack, useLive } from '@/models/sessions'
 import { navigate } from '@/models/navigation'
 import { openTool } from '@/models/pane'
 import { failureOf } from '../failure'
@@ -46,6 +46,7 @@ const NexusCards = part(() => import('./NexusCards').then((m) => m.NexusCards))
 const StartedRow = part<{ row: ToolRow; session: string }>(() => import('./Subsession').then((m) => m.StartedRow))
 const EditMessage = part(() => import('./EditMessage').then((m) => m.EditMessage))
 const TrustNote = part<{ session: string; text: string }>(() => import('./TrustNote').then((m) => m.TrustNote))
+const SilentStep = part<{ row: Extract<Row, { kind: 'note' }>; silent: Silent; session: string }>(() => import('./SilentStep').then((m) => m.SilentStep))
 
 const AfterResult = part(() => import('./Work').then((m) => m.AfterResult))
 
@@ -107,6 +108,13 @@ export const RowView = memo(function RowView({ row, session, latest }: { row: Ro
       )
     case 'note':
       if (row.tone === 'error') return <Problem text={row.text} detail={row.detail} />
+      // A watched command that went quiet is a step with its state now, not a line between hairlines.
+      if (row.silent)
+        return (
+          <Suspense fallback={<div className="min-h-7" />}>
+            <SilentStep row={row} silent={row.silent} session={session} />
+          </Suspense>
+        )
       // The engine's line about a project's own settings, which it words for the desktop.
       return /^This project's own (Claude|OpenCode) /.test(row.text) ? (
         <Suspense>

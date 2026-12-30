@@ -1,4 +1,4 @@
-// How the figures of Usage read, as GPUI says them (usage/format.rs).
+// How the figures of Usage read.
 
 /** "87%". A little is not nothing, and nearly all is not all. */
 export function percent(part: number): string {

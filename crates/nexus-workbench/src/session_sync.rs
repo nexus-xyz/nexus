@@ -60,6 +60,7 @@ pub mod control;
 pub mod control_ask;
 pub mod control_loop;
 pub mod control_records;
+pub mod device_setup;
 mod explain;
 mod forwarding;
 pub(crate) use forwarding::Forwarding;

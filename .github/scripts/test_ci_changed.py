@@ -136,6 +136,12 @@ class ClosureTest(Repo):
         self.commit("crates/unused/src/lib.rs")
         self.assertEqual(self.decide()[0], "run=false\n")
 
+    def test_a_change_only_in_the_second_closure_runs(self) -> None:
+        self.commit("crates/unused/src/lib.rs")
+        output, stdout = self.decide(settings={"CI_CARGO_CLOSURE": "apps/cli\tcrates/unused"})
+        self.assertEqual(output, "run=true\n")
+        self.assertIn("changed files match: crates/unused/src/lib.rs", stdout)
+
     def test_a_manifest_runs(self) -> None:
         self.write({"crates/unused/Cargo.toml": WORKSPACE["crates/unused/Cargo.toml"] + 'version = "0.2.0"\n'})
         self.assertEqual(self.decide()[0], "run=true\n")
@@ -150,7 +156,7 @@ class ClosureTest(Repo):
 
     def test_a_closure_it_cannot_read_runs(self) -> None:
         self.commit("crates/unused/src/lib.rs")
-        self.assertEqual(self.decide(settings={"CI_CARGO_CLOSURE": "apps/gone"})[0], "run=true\n")
+        self.assertEqual(self.decide(settings={"CI_CARGO_CLOSURE": "apps/cli apps/gone"})[0], "run=true\n")
 
     def test_a_push_that_diffs_skips_outside_the_closure(self) -> None:
         self.commit("crates/unused/src/lib.rs")

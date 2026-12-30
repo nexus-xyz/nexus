@@ -212,9 +212,9 @@ export default {
       const group = page.getByRole('group', { name: '2 commands need permission' })
       await group.waitFor()
       await page.waitForTimeout(400)
-      assert.equal(await page.getByText('Deny with a reason').count(), 0, 'a card opened by itself in a low window')
+      assert.equal(await page.getByRole('button', { name: /^Allow( Ctrl.*)?$/ }).count(), 0, 'a card opened by itself in a low window')
       await group.getByRole('button', { name: /npm publish/ }).click()
-      await page.getByText('Deny with a reason').waitFor()
+      await page.getByRole('button', { name: /^Allow( Ctrl.*)?$/ }).waitFor()
     },
   },
   'answer-refused': {
@@ -234,7 +234,7 @@ export default {
     path: '/session/cs_lead',
     run: async (page) => {
       await page.getByRole('button', { name: /agents? running/ }).click()
-      await page.getByRole('button', { name: 'Show as a map' }).click()
+      await page.getByRole('radio', { name: 'Map' }).click()
       const map = page.getByRole('group', { name: 'Map of the agents' })
       await map.getByRole('button', { name: /Limits per route/ }).click()
       await page.getByRole('region', { name: 'Limits per route' }).waitFor()
@@ -294,7 +294,9 @@ export default {
       await page.getByRole('toolbar', { name: 'Selected text' }).getByRole('button', { name: 'Reply', exact: true }).click()
       await page.getByRole('textbox', { name: 'Reply to the selected text' }).fill('Fix this one first')
       await page.keyboard.press('Enter')
-      await pane.getByText('Fix this one first').waitFor()
+      const reply = pane.getByText('Fix this one first')
+      await reply.waitFor()
+      if (await reply.evaluate((el) => el.scrollWidth > el.clientWidth)) throw new Error('The quote cuts off the reply')
     },
   },
   // The models of an agent take a moment: the list says so, and does not look empty.

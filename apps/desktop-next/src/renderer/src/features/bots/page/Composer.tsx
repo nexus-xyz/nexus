@@ -1,7 +1,7 @@
 import { type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Pencil, X } from 'lucide-react'
 import type { Bot, Run } from '@shared/rest/bots'
-import { Box, SendButton, Shell, Stash, StopButton, Tools, Tray } from '@/features/composer'
+import { Box, PHONE_FIELD, SendButton, Shell, Stash, StopButton, Tools, Tray } from '@/features/composer'
 import { Dictate, useInvite } from '@/features/dictation'
 import { LANE } from '@/features/session'
 import { useAccess } from '@/models/access'
@@ -43,6 +43,7 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
   const log = working && steps.get(working.id)?.log
   const stops = !!working && (working.turn ? canStop(working.turn) || working.turn.state === 'stopping' : log?.kind === 'read' && log.events.length > 0)
   const stopping = useStopping((s) => !!working && !!s[working.id]) || working?.turn?.state === 'stopping'
+  const stop = stops && mine ? () => void stopRun(bot.id, working) : undefined
   const waits = runs[0]?.status === 'needs_decision'
 
   // Before the next key can come, and with what was written since the first draw.
@@ -87,6 +88,13 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
   const press = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) return
     const box = event.currentTarget
+    if (event.key === 'Escape') {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+      if (box.value || !stop || stopping) return
+      event.preventDefault()
+      stop()
+      return
+    }
     // The saved drafts are those of the sessions too: one list, the same key.
     if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.code === 'KeyS') {
       event.preventDefault()
@@ -124,7 +132,7 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
       </Collapse>
       <Shell>
       <Box onClick={() => field.current?.focus()}>
-        <div className="flex items-end gap-1 px-1.5 pt-1">
+        <div className="flex items-end gap-1 px-1.5 pt-1 phone:flex-wrap phone:gap-y-0">
           <TextBox
             ref={field}
             data-composer
@@ -139,12 +147,12 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
               change(event.target.value)
             }}
             onKeyDown={press}
-            className={cn('selectable mb-1 field-sizing-content max-h-[clamp(38px,25vh,240px)] min-w-0 flex-1 resize-none bg-transparent px-2.5 py-2 text-base leading-normal text-foreground outline-none placeholder:text-faint focus-visible:shadow-none focus-visible:outline-none', invite === 'Speak now' && 'placeholder:text-foreground')}
+            className={cn('selectable mb-1 field-sizing-content max-h-[clamp(38px,25vh,240px)] min-w-0 flex-1 resize-none bg-transparent px-2.5 py-2 text-base leading-normal text-foreground outline-none placeholder:text-faint focus-visible:shadow-none focus-visible:outline-none', PHONE_FIELD, 'phone:mb-0 phone:basis-full', invite === 'Speak now' && 'placeholder:text-foreground')}
           />
-          <Tools className="mb-1.5">
+          <Tools className="mb-1.5 phone:ml-auto">
             <Dictate field={draft} disabled={!!no} />
-            {stops && mine && <StopButton disabled={stopping} onClick={() => void stopRun(bot.id, working!)} />}
-            {(text.trim() || !(stops && mine)) && <SendButton label={runs.some(live) ? 'Queue' : 'Send'} disabled={sending || !chat || !!no || !text.trim()} onClick={() => void send()} />}
+            {stop && <StopButton disabled={stopping} onClick={stop} />}
+            {(text.trim() || !stop) && <SendButton label={runs.some(live) ? 'Queue' : 'Send'} disabled={sending || !chat || !!no || !text.trim()} onClick={() => void send()} />}
           </Tools>
         </div>
         {problem && (

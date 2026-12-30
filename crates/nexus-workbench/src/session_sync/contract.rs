@@ -299,6 +299,11 @@ pub trait Backend: Send + Sync {
     /// The approval that carried `sent` stood: `device` holds those versions, and the next directory read counts as a
     /// trust change ([`Backend::holders_gained`]).
     fn approved(&self, _device: &str, _sent: &[(String, u64)]) {}
+    /// This computer's setup as one of the person's devices, for an app that has no key store of its own
+    /// ([`super::device_setup`]). None, the default: this backend has no device directory.
+    fn device_setup(&self) -> Option<&dyn super::device_setup::DeviceSetup> {
+        None
+    }
 }
 
 /// At most this many copies go in an approval: the most one `PUT /v1/threads/{threadId}/keys` takes.

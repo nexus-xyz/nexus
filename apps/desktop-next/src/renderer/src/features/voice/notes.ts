@@ -2,7 +2,7 @@ import { aside } from './asides'
 import type { Reading } from './progress'
 
 // What a call says besides the agent's answers: the rest of a brief on "say more", the step on "status", and, when the
-// person turned them on, short progress notes. A port of crates/nexus-desktop-voice/src/notes.rs.
+// person turned them on, short progress notes.
 
 /** A note waits this long after Nexus last spoke, and after the turn was asked. */
 export const NOTE_GAP = 20_000
