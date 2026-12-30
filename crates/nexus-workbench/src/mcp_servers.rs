@@ -93,10 +93,10 @@ pub fn launcher_strips_fence(agent: SessionAgent) -> bool {
 }
 
 /// Whether the built-in Nexus server must be handed the runner fence itself ([`with_fence`]) instead of inheriting it
-/// from the agent: its launcher strips the inherited fence (OpenCode), or the agent passes a stdio server only the
-/// variables its `env_vars` names (Codex).
+/// from the agent: its launcher strips the inherited fence, or the agent passes a stdio server only the variables
+/// its config names.
 pub fn builtin_takes_fence(agent: SessionAgent) -> bool {
-    agent == SessionAgent::Codex || launcher_strips_fence(agent)
+    harness(agent).passes_only_named_env() || launcher_strips_fence(agent)
 }
 
 /// The enabled servers for an agent that takes them in its session; None for any other agent.
