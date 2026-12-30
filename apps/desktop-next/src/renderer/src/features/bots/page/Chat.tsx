@@ -150,7 +150,11 @@ function Runs({ children }: { children: React.ReactNode }) {
           {children}
         </div>
       </div>
-      {!atEnd && <IconButton icon={ArrowDown} label="Jump to latest" className="absolute bottom-3 left-1/2 -translate-x-1/2 animate-fade rounded-full! bg-raised shadow-sm ring-1 ring-ring-menu" onClick={toEnd} />}
+      {!atEnd && (
+        <div className="absolute bottom-3 left-1/2 -translate-x-1/2 animate-fade rounded-full bg-lid shadow-pop ring-1 ring-ring-menu">
+          <IconButton icon={ArrowDown} label="Go to the end" className="rounded-full hover:bg-menu" onClick={toEnd} />
+        </div>
+      )}
     </div>
   )
 }

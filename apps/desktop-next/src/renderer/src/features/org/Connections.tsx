@@ -123,6 +123,7 @@ function Details({ typing = false, connector, accounts, shared, own, close }: { 
   return (
     <Sheet open onOpenChange={(open) => !open && close()} title={connector.name} mark={<ServiceGlyph id={connector.id} name={connector.name} drawn={connector.drawn} />} description={connector.purpose || undefined} className={DRAWER}>
       {!connector.offered && <Note>{connector.name} is in preview and not available here yet. Your accounts are saved but not used.</Note>}
+      {connector.offered && connector.usable === 'unknown' && <Note tone="warning">Couldn&apos;t check whether you can use {connector.name}. Close this panel and select Refresh in Connectors.</Note>}
       {held && <Note>{asked(held, access.orgName, access.teams)}</Note>}
       {((own && accounts.length > 0) || shared.length > 0 || personal) && (
         <Section title="Accounts" action={connect.status}>
@@ -155,19 +156,19 @@ function AgentWrites() {
   const queryKey = ['connections', 'agentWrites']
   const query = useQuery({ queryKey, queryFn: () => call('connections.agentWrites') })
   const save = useSave(queryKey)
-  const policy = query.data
-  if (query.isPending) return null
   const label = 'Allow changes without asking in Nexus'
   return (
-    <Section title="What your agents may write" action={save.status}>
-      {policy ? (
-        <Row label={label} hint={!policy.enabled ? 'Confirm each change in Nexus.' : policy.waiting
-          ? 'Takes effect when your organization allows changes.'
-          : 'Your agents can make changes your organization allows. An agent may still ask first.'}>
-          <Switch label={label} checked={policy.enabled} disabled={save.busy}
-            onCheckedChange={(enabled) => void save.save(() => call('connections.setAgentWrites', { enabled }))} />
-        </Row>
-      ) : <Row label="Agent write settings are unavailable" />}
+    <Section title="Write approvals" anchor="agent-writes" action={save.status}>
+      <Loaded query={query} what="your write settings" rows={1}>
+        {(policy) => policy ? (
+          <Row label={label} hint={!policy.enabled ? 'Confirm each change in Nexus.' : policy.waiting
+            ? 'Takes effect when your organization allows changes.'
+            : 'Your agents can make changes your organization allows. An agent may still ask first.'}>
+            <Switch label={label} checked={policy.enabled} disabled={save.busy}
+              onCheckedChange={(enabled) => void save.save(() => call('connections.setAgentWrites', { enabled }))} />
+          </Row>
+        ) : <Row label="Agent write settings are unavailable" />}
+      </Loaded>
     </Section>
   )
 }

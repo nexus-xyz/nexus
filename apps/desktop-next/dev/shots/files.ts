@@ -253,6 +253,14 @@ export default {
       if (Math.abs(off) > 20) throw new Error(`The named line is ${off} px from the middle`)
     },
   },
+  missing: {
+    world: 'workbench',
+    path: '/session/cs_names',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'src/auth/gone.ts', exact: true }).click()
+      await page.getByText('File not found', { exact: true }).waitFor()
+    },
+  },
   'peek-picture': {
     world: 'workbench',
     path: '/session/cs_names',

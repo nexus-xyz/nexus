@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use super::{BROWSER, BUILTIN, McpServer};
-use crate::{app_tools, browser_routing, orchestra};
+use crate::{app_tools, browser_routing, orchestra, video_routing};
 
 /// A Settings or plugin name that cannot impersonate a built-in server.
 pub struct CustomName<'a>(&'a str);
@@ -30,11 +30,14 @@ impl<'a> CustomName<'a> {
 
     pub fn reserved(name: &str) -> bool {
         let lower = name.to_ascii_lowercase();
-        [BUILTIN, orchestra::SERVER, BROWSER].iter().any(|id| {
-            lower
-                .strip_prefix(id)
-                .is_some_and(|suffix| suffix.is_empty() || suffix == "_" || suffix.starts_with("__"))
-        }) || (lower.starts_with(BUILTIN) && ACTION_PREFIXES.contains(&lower))
+        [BUILTIN, orchestra::SERVER, BROWSER, video_routing::NAME]
+            .iter()
+            .any(|id| {
+                lower
+                    .strip_prefix(id)
+                    .is_some_and(|suffix| suffix.is_empty() || suffix == "_" || suffix.starts_with("__"))
+            })
+            || (lower.starts_with(BUILTIN) && ACTION_PREFIXES.contains(&lower))
     }
 
     pub fn as_str(&self) -> &'a str {
@@ -80,6 +83,9 @@ static ACTION_PREFIXES: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
     }
     for tool in browser_routing::tool_definitions() {
         add(BROWSER, tool["name"].as_str().expect("browser tool name"));
+    }
+    for tool in video_routing::tool_definitions() {
+        add(video_routing::NAME, tool["name"].as_str().expect("video tool name"));
     }
     prefixes
 });

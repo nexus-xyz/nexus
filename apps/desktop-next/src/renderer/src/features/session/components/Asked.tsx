@@ -1,4 +1,4 @@
-import { type ReactNode, type RefObject, Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, type RefObject, Suspense, useContext, useMemo, useRef, useState } from 'react'
 import { Undo2 } from 'lucide-react'
 import { showHidden } from '@shared/links'
 import type { AskedAction, AskedSchedule, AskedStart, SessionAction, SessionRequestAnswer } from '@shared/nexus-kit/protocol/types'
@@ -8,11 +8,12 @@ import { answerRequest, stopTurn, undoAction, useLive, useProject, useServerOf, 
 import { now } from '@/services/core'
 import { Button, Icon, Switch } from '@/ui'
 import { useAim } from '@/ui/aim'
-import { askedAction, askedStart, asksFor } from '../asked'
+import { askedAction, askedStart, asksFor, shortQuestion } from '../asked'
 import { askedSchedule } from '../askedSchedule'
 import { useSending } from '../sending'
 import { Card, OnPage, useWhole } from './Card'
 import { Request } from './Request'
+import { useUnsaid } from './useUnsaid'
 import { ScheduleLines } from './ScheduleLines'
 
 const OwnAgent = part(() => import('./OwnAgent').then((m) => m.OwnAgent))
@@ -52,18 +53,6 @@ export function Asked({ session }: { session: string }) {
   )
 }
 
-/** How many requests the session counts while its server lists none. After an answer the count is late for a moment, so it has to last. */
-function useUnsaid(session: string, none: boolean): number {
-  const row = useSessionRow(session)
-  const count = none ? (row?.details?.openRequests ?? 0) : 0
-  const [lasting, setLasting] = useState(0)
-  useEffect(() => {
-    const timer = setTimeout(() => setLasting(count), count ? 2000 : 0)
-    return () => clearTimeout(timer)
-  }, [count, session])
-  return Math.min(count, lasting)
-}
-
 /**
  * A request that can't be shown, so that the agent never waits in silence. Stop ends a turn that is held on it. It does
  * not take back a request to change something in the app: only an answer does.
@@ -75,9 +64,7 @@ export function Unlisted({ session, count }: { session: string; count: number })
       <span className="size-2 shrink-0 rounded-full bg-waiting" />
       <div className="min-w-0 flex-1">
         <p className="font-medium text-foreground">{count === 1 ? "The agent needs your approval, but this app can't show the request yet." : `The agent needs your approval ${count} times, but this app can't show these requests yet.`}</p>
-        <p className="text-muted-foreground">
-          Nothing happens until you approve. {running ? 'To cancel, press Stop.' : 'Send a message to continue without it.'} To approve, open this session in the other Nexus app.
-        </p>
+        <p className="text-muted-foreground">{running ? 'To cancel, press Stop.' : 'Send a message to continue without it.'}</p>
       </div>
       {running && (
         <Button size="sm" onClick={() => stopTurn(session)}>
@@ -172,7 +159,7 @@ function Start({ session, request, start, more }: { session: string; request: st
         </>
       }
     >
-      <Request agent={agent} tool="request" input={input} region={region} />
+      <Request agent={agent} tool="request" input={input} region={region} prose />
     </Card>
   )
 }
@@ -187,9 +174,10 @@ interface Asks {
 function Action({ session, request, action, more }: Asks) {
   const agent = useSessionRow(session)?.agent
   const input = useMemo(() => askedAction(action), [action])
+  const deleting = action.action === 'session.delete'
   return (
-    <YesOrNo session={session} request={request} action={action} more={more} input={input} no="No" yes="Yes">
-      {(region) => <Request agent={agent} tool="request" input={input} region={region} />}
+    <YesOrNo session={session} request={request} action={action} more={more} input={action} no={deleting ? 'Cancel' : 'Deny'} yes={deleting ? 'Delete session' : 'Allow'}>
+      {(region) => <Request agent={agent} tool="request" input={input} region={region} prose />}
     </YesOrNo>
   )
 }
@@ -216,6 +204,7 @@ function YesOrNo({ session, request, action, more, input, no, yes, children }: A
   return (
     <Card
       title={showHidden(action.question)}
+      fullTitle={shortQuestion(action.question)}
       more={more}
       error={error}
       note={sent ? sending : undefined}
@@ -226,7 +215,7 @@ function YesOrNo({ session, request, action, more, input, no, yes, children }: A
           </Button>
           {rest}
           {whole && (
-            <Button variant="primary" disabled={sent} {...approving(() => reply({ kind: 'approve' }))}>
+            <Button variant={action.action === 'session.delete' ? 'danger' : 'primary'} disabled={sent} {...approving(() => reply({ kind: 'approve' }))}>
               {yes}
             </Button>
           )}

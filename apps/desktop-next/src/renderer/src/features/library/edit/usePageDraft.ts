@@ -90,11 +90,7 @@ export function usePageDraft(page: string, shown: () => void = nothing, how?: Ho
     void listen(
       page,
       {
-        hears: (yes) => {
-          // What was said while nobody listened.
-          if (yes && !draft.hears) draft.look()
-          draft.hears = yes
-        },
+        hears: (yes) => draft.listens(yes),
         events: (events) =>
           events.forEach((event) => {
             if (event.type === 'preview') return show(event.sha)

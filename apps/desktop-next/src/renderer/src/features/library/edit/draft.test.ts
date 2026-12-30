@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import * as Y from 'yjs'
 import { Draft, fromBase64Url, type Keep, startOf, toBase64Url, type Unsent } from './draft'
 import { open, quiet, Server, settled } from './testServer'
@@ -28,6 +28,21 @@ it('starts as the page on the website starts it, byte for byte', async () => {
   expect([doc.getText('source').toString(), doc.getMap('meta').get('base')]).toEqual(['<h1>Q3</h1>\n', 4])
 })
 const WEBSITE = 'AQMAAAQBBnNvdXJjZQw8aDE-UTM8L2gxPgooAQRtZXRhBGJhc2UBfQQoAQRtZXRhB2Jhc2VTaGEBd0A3M2FhZTM1ODNiYWJkYjdhNDYwNzY3MWVjNzY4NDEyMTE3MzVlZjIzM2JiY2IyYmMxNzM3Y2M2YzBlMmVlNjgzAA'
+
+it('two who begin at once both see each other, also when neither stream was open in time', async () => {
+  const server = new Server(['hello'])
+  const [a, b] = await Promise.all([server.edit({ flush: 1, deaf: true }), server.edit({ flush: 1, deaf: true })])
+  server.opens(a)
+  server.opens(b)
+  await vi.waitFor(() => expect([here(a), here(b)]).toEqual([2, 2]))
+})
+
+it('who comes later sees at once who is there', async () => {
+  const server = new Server(['hello'])
+  const [a, b] = [await server.edit({ flush: 1 }), await server.edit({ flush: 1 })]
+  await vi.waitFor(() => expect([here(a), here(b)]).toEqual([2, 2]))
+})
+const here = (one: Draft) => one.awareness.getStates().size
 
 it('goes on after a save, and starts over from a version that came from elsewhere', async () => {
   const server = new Server(['<h1>Q3</h1>'])

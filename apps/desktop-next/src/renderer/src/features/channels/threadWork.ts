@@ -18,6 +18,13 @@ export async function checkPlan(root: string, id: string, agent: Intent['agent']
   return plan
 }
 
+/** No list has this session, so what gives the plan to the others (features/plans/watch.ts) does not see it. The thread
+ *  can be closed by the time its machine is up. */
+async function giveClaude(root: string, id: string) {
+  const plan = await checkPlan(root, id, 'claude')
+  if (plan && !plan.ended) await call('plans.give', { session: id, woke: true })
+}
+
 /** Configure only the verified existing machine. The server configures a new start. */
 export async function request(root: string, message: string, intent: Intent): Promise<TurnAnswer> {
   const current = samePerson()
@@ -52,5 +59,8 @@ export async function request(root: string, message: string, intent: Intent): Pr
     }
   }
   if (!current()) return changed()
-  return call('board.askNexus', { root, message, agent, choice, configured: !!existing })
+  const answer = await call('board.askNexus', { root, message, agent, choice, configured: !!existing })
+  // The open thread shows it when this fails, and tries again.
+  if (agent === 'claude' && 'session' in answer && answer.session.id && current()) void giveClaude(root, answer.session.id).catch(() => {})
+  return answer
 }

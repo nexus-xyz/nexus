@@ -22,6 +22,7 @@ pub mod keep_awake;
 mod list_projects;
 mod read_session_result;
 pub mod tools;
+pub mod whoami;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -762,7 +763,9 @@ mod tests {
             | tools::SCHEDULES
             // It only asks: the person's click on its card turns the schedule on.
             | tools::REQUEST_ENABLE
-            | tools::CHECK_USAGE => false,
+            | tools::CHECK_USAGE
+            // It only reads what this session may reach.
+            | tools::WHOAMI => false,
             _ => panic!("{name}: say whether it writes what outlasts the crew"),
         }
     }
@@ -952,7 +955,8 @@ mod tests {
                  mcp__nexus_app__wait_sessions,mcp__nexus_app__read_session_result,mcp__nexus_app__list_sessions,mcp__nexus_app__list_projects,mcp__nexus_app__stop_session,\
                  mcp__nexus_app__handoff_session,mcp__nexus_app__archive_session,mcp__nexus_app__subscribe_session,mcp__nexus_app__edit_message,mcp__nexus_app__message_status,\
                  mcp__nexus_app__inbox_send,mcp__nexus_app__inbox_status,mcp__nexus_app__inbox_edit,mcp__nexus_app__inbox_read,\
-                 mcp__nexus_app__schedule_session,mcp__nexus_app__list_schedules,mcp__nexus_app__request_schedule_enable,mcp__nexus_app__check_usage"
+                 mcp__nexus_app__schedule_session,mcp__nexus_app__list_schedules,mcp__nexus_app__request_schedule_enable,mcp__nexus_app__check_usage,\
+                 mcp__nexus_app__whoami"
                     .to_string(),
             ]
         );

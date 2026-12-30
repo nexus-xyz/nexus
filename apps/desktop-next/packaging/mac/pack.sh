@@ -2,6 +2,9 @@
 # From the packed, unsigned app to what people get: signed, known to Apple, as a disk image (to install, and what today's
 # app updates to) and as a .zip (what the new app updates to). Nothing from npm runs here.
 #
+# Only the app is signed and sent to Apple. Its ticket is stapled before it goes into the disk image, so it opens without a
+# network. The disk image itself is not signed: a signed one that Apple does not know could be refused.
+#
 #   pack.sh <Nexus.app> <version> <arm64 or x86_64> <out folder>
 #
 #   SIGN_AS                           the identity
@@ -17,11 +20,11 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 # The workflow prints each chip's log only after packing finishes.
 mark() { printf '%s %s: %s\n' "$(date -u +%FT%TZ)" "$arch" "$1"; }
-known() { # <file to send> <what gets the answer> <label>
+known() { # <file to send> <what gets the answer>
   [[ -n "${APPLE_API_KEY_PATH:-}" ]] || { echo "Not sent to Apple: $2"; return 0; }
-  mark "Submit $3 to Apple"
+  mark 'Submit app to Apple'
   xcrun notarytool submit "$1" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" --wait --timeout 45m
-  mark "Staple $3"
+  mark 'Staple app'
   xcrun stapler staple "$2"
 }
 
@@ -30,7 +33,7 @@ mark 'Sign app'
 "$here/sign.sh" "$app" "$SIGN_AS" "${SIGN_KEYCHAIN:-}"
 mark 'Zip app for Apple'
 ditto -c -k --sequesterRsrc --keepParent "$app" "$work/app.zip"
-known "$work/app.zip" "$app" app
+known "$work/app.zip" "$app"
 mark 'Zip app for updates'
 ditto -c -k --sequesterRsrc --keepParent "$app" "$out/$name.zip"
 
@@ -40,9 +43,4 @@ ditto "$app" "$work/disk/$(basename "$app")"
 ln -s /Applications "$work/disk/Applications"
 if [[ -n "${MAKE_DMG:-}" ]]; then "$MAKE_DMG" "$work/disk" "$out/$name.dmg"
 else "$here/image.sh" "$work/disk" UDZO "$out/$name.dmg"; fi
-if [[ "$SIGN_AS" == 'Developer ID'* ]]; then
-  mark 'Sign disk image'
-  codesign --force --sign "$SIGN_AS" ${SIGN_KEYCHAIN:+--keychain "$SIGN_KEYCHAIN"} --timestamp "$out/$name.dmg"
-  known "$out/$name.dmg" "$out/$name.dmg" 'disk image'
-fi
 mark 'Finished packing'

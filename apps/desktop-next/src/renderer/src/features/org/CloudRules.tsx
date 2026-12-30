@@ -127,7 +127,7 @@ function Network({ set, lock }: { set: NonNullable<OrgSettings['network']>['set'
       <Options<Mode>
           label="Outbound network"
           value={draft.mode}
-          disabled={!!lock}
+          locked={!!lock}
           options={[
             { value: 'open', label: 'Open', hint: 'No limit from your organization.' },
             { value: 'allow', label: 'Allow list', hint: 'Only the built-in hosts and the ones you list.' },

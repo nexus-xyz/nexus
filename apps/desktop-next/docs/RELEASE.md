@@ -19,8 +19,12 @@ Publishing an `installed` version offers it to nobody who has the older GPUI app
 
 Actions › desktop-next-release › Run workflow, on main. **Dry run** is ticked: it builds, signs, asks Apple and opens the final files, and publishes nothing. The files are on the page of the run for three days.
 
-1. The release uses the newest commit on `main` that passed the push checks and the long checks (`desktop-next-daily`).
-   To start the long checks while the push checks run, use `gh workflow run desktop-next-daily.yml --ref main -f candidate=main`.
+1. The release uses the newest commit on `main` that passed both the app checks and `desktop-next-daily`.
+   One successful run must pass `types and lint`, `tests` and `smoke` on that exact commit.
+   This can be a `desktop-next` push on `main` or a `desktop` merge queue run in this repository.
+   The queue names each job `desktop-next / …`. Skipped jobs do not count.
+   The push repeats the app checks unless the queue passed all of them. It still builds and checks the website.
+   To start the long checks during or after the push, use `gh workflow run desktop-next-daily.yml --ref main -f candidate=main`.
    Set `candidate` to the full commit SHA to reject a dispatch if `main` moved. Use the SHA in the run title for the release.
    A dry run can use any commit on `main`.
 2. A beta is the version of its place with the next number. The tags say which are taken. A stable one is the version itself.

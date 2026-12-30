@@ -553,10 +553,16 @@ async fn a_window_action_with_no_window_open_answers_ui_unavailable() {
     let (failed, answer) = bench.call("lead", DO, json!({"id": "window.read"})).await;
     assert!(failed);
     assert_eq!(answer["code"], "ui_unavailable");
-    let message = answer["message"].as_str().expect("a message");
+    // Structured: why it can't work here, and what would.
     assert!(
-        message.contains("notification"),
-        "the agent hears what to do instead: {message}"
+        answer["why"]
+            .as_str()
+            .is_some_and(|why| why.contains("No Nexus window")),
+        "{answer}"
+    );
+    assert!(
+        answer["fix"].as_str().is_some_and(|fix| fix.contains("notification")),
+        "{answer}"
     );
     assert!(bench.host.windows.lock().expect("windows").is_empty());
     assert!(bench.host.notices.lock().expect("notices").is_empty());

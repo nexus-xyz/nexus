@@ -111,12 +111,27 @@ function Form({ team, canOverride, models, members, teams, close }: { team?: str
     const control = { kind, level, reason: reason.trim(), expiresAt: new Date(end).toISOString(), ...(level !== 'organization' && { subject: subject.trim() }), ...(kind !== 'pause' && { models: picked }) }
     const run = () => call('policy.addControl', { team, control })
     // A pause stops requests at once: ask first.
-    if (kind === 'pause') confirm({ title: 'Pause now?', body: note, action: 'Pause now', danger: true, run: () => run().then(close) })
-    else void save.save(run).then((ok) => ok && close())
+    if (kind === 'pause') {
+      const name = (choices: Choice[]) => choices.find((one) => one.value === subject)?.label || subject.trim()
+      const who = level === 'organization' ? 'the whole organization' : level === 'team' ? `team ${name(teams)}` : level === 'person' ? name(members) : `key ${subject.trim()}`
+      confirm({
+        title: 'Pause now?',
+        body: `Blocks all model requests for ${who} until ${new Date(end).toLocaleString()}.`,
+        action: 'Pause now',
+        danger: true,
+        run: () => run().then(close),
+      })
+    } else void save.save(run).then((ok) => ok && close())
   }
 
   return (
-    <>
+    <form
+      className="divide-y divide-border"
+      onSubmit={(event) => {
+        event.preventDefault()
+        if (!save.busy) send()
+      }}
+    >
       <Row label="Control" hint={note}>
         <Select label="Control" value={kind} onValueChange={(v) => setKind(v as ControlKind)} options={kinds} />
       </Row>
@@ -155,10 +170,10 @@ function Form({ team, canOverride, models, members, teams, close }: { team?: str
         <Button variant="ghost" onClick={close}>
           Cancel
         </Button>
-        <Button variant="primary" loading={save.busy} onClick={send}>
+        <Button type="submit" variant="primary" loading={save.busy}>
           {KINDS.find((k) => k.value === kind)!.label}
         </Button>
       </div>
-    </>
+    </form>
   )
 }

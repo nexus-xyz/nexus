@@ -30,16 +30,18 @@ export async function machineOf(gateway: Gateway, session: string): Promise<Mach
   }))
   return found && str(found.id) ? { id: str(found.id), state: str(found.state), online: found.hostOnline === true && str(found.state) === 'ready', barred: str(found.provider) === 'own' || !!found.managedBy } : undefined
 }
-const AWAY = ['sleeping', 'stopping', 'failed', 'gone']
+const GONE = ['failed', 'gone']
+const ASLEEP = ['sleeping', 'stopping']
 
-/** The machine once it is up. Undefined: it gets nothing now. Asleep, it asks again when it wakes. */
-export async function machineUp(gateway: () => Gateway, session: string, goesOn: () => boolean, every: number): Promise<Machine | undefined> {
+/** The machine once it is up. Undefined: it gets nothing now. Asleep, it asks again when it wakes. `wakes`: its session
+ *  works, so one that is still asleep is about to come up. */
+export async function machineUp(gateway: () => Gateway, session: string, goesOn: () => boolean, every: number, wakes = false): Promise<Machine | undefined> {
   for (const until = Date.now() + UP_MS; goesOn() && Date.now() < until; await new Promise((resolve) => setTimeout(resolve, every))) {
     const machine = await machineOf(gateway(), session).catch((error: unknown) => {
       if (isAway(error)) return undefined
       throw error
     })
-    if (machine && (machine.barred || AWAY.includes(machine.state))) return undefined
+    if (machine && (machine.barred || GONE.includes(machine.state) || (!wakes && ASLEEP.includes(machine.state)))) return undefined
     if (machine?.online) return goesOn() ? machine : undefined
   }
   return undefined
@@ -56,13 +58,13 @@ const failed = (why: string): PlanDelivery => ({ state: 'failed', agent: 'claude
 
 /**
  * Gives the machine of `session` the token, if it wants one. Undefined: there is nothing to say of it. `missing`: it
- * waits, and `token` has none.
+ * waits, and `token` has none. `wakes`: as for `machineUp`.
  */
-export async function giveSealed(gateway: () => Gateway, session: string, token: () => Promise<PlanToken | undefined>, goesOn: () => boolean, every: number): Promise<PlanDelivery | undefined> {
+export async function giveSealed(gateway: () => Gateway, session: string, token: () => Promise<PlanToken | undefined>, goesOn: () => boolean, every: number, wakes = false): Promise<PlanDelivery | undefined> {
   const login = `/v1/sessions/${seg(session)}/plan-login`
   // Most sessions run on something else, and then there is nothing more to ask.
   if (str(obj(await gateway().get(login)).loginId) !== ON_DEVICE) return undefined
-  const machine = await machineUp(gateway, session, goesOn, every)
+  const machine = await machineUp(gateway, session, goesOn, every, wakes)
   if (!machine) return undefined
   const at = `${login}/machine`
   for (let tries = 1; ; tries++) {

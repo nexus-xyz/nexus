@@ -259,7 +259,7 @@ export function browserPlatform(): Platform {
     'plans.cancel': async ({ agent }) => (FAKE ? (await import('./plansActsSample')).cancel(agent, emit) : connecting?.cancel(agent)),
     'plans.runs': async ({ session, approval }) => (FAKE ? (await import('./plansActsSample')).runs(session, approval, gateway, emit) : (await connects()).give(session)),
     // Reading the plans first says whether this server takes one from a browser.
-    'plans.give': async ({ session }) => (FAKE ? (await import('./plansActsSample')).give(session, gateway, emit) : (connecting || (await plansNow()), connecting?.give(session))),
+    'plans.give': async ({ session, woke }) => (FAKE ? (await import('./plansActsSample')).give(session, gateway, emit) : (connecting || (await plansNow()), connecting?.give(session, woke))),
     'plans.takeCopied': () => {},
     // Only the desktop app starts them.
     'plans.startBots': async () => void (FAKE && (await (await import('./plansActsSample')).startBots(gateway))),

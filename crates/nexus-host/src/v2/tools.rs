@@ -6,9 +6,9 @@ use nexus_protocol::error::ErrorObject;
 use nexus_protocol::hello::Feature;
 use nexus_protocol::ops;
 use nexus_workbench::app_tools::{release_tool_definition, secret_tool_definition};
-use nexus_workbench::browser_routing;
 use nexus_workbench::mcp_servers::BROWSER;
 use nexus_workbench::session_tools::Tool;
+use nexus_workbench::{browser_routing, video_routing};
 
 use super::calls::{Answer, Client, args, ok};
 use crate::app_relay::AppRelay;
@@ -24,7 +24,7 @@ pub(super) struct Listed {
 
 /// The tools that reach an app or this host over the app's socket. The pull request tools are not here: only a
 /// version 1 app runs them, and the protocol has no feature for it.
-fn relayed(relay: &AppRelay) -> Vec<Listed> {
+fn relayed(relay: &AppRelay, session: &str) -> Vec<Listed> {
     let listed = |definition, server: Option<&str>, requires: &[Feature]| {
         Some(Listed {
             tool: Tool::of(&definition)?,
@@ -45,6 +45,13 @@ fn relayed(relay: &AppRelay) -> Vec<Listed> {
     };
     let browser = browser_routing::tool_definitions().into_iter();
     tools.extend(browser.filter_map(|definition| listed(definition, Some(BROWSER), needs)));
+    if relay.granted_video(session) {
+        tools.extend(
+            video_routing::tool_definitions()
+                .into_iter()
+                .filter_map(|definition| listed(definition, Some(video_routing::NAME), &[Feature::Video])),
+        );
+    }
     tools
 }
 
@@ -63,7 +70,8 @@ fn of_session(server: &Server, session: &str) -> Vec<Listed> {
         requires: Vec::new(),
     });
     let relay = server.app_tools().and_then(|tools| tools.relay.clone());
-    own.chain(relay.iter().flat_map(|relay| relayed(relay))).collect()
+    own.chain(relay.iter().flat_map(|relay| relayed(relay, session)))
+        .collect()
 }
 
 /// Whether a connected app does the work of `feature` for this host's agents.
@@ -91,7 +99,10 @@ impl Client {
         };
         let most = self.limits.tools.unwrap_or(u32::MAX).max(1);
         let size = limit.unwrap_or(most).clamp(1, most) as usize;
-        let tools = of_session(&self.server, &session);
+        let mut tools = of_session(&self.server, &session);
+        if !self.offers.contains(&Feature::Video) {
+            tools.retain(|item| item.server.as_deref() != Some(video_routing::NAME));
+        }
         let to = from.saturating_add(size);
         ok::<ops::ListSessionTools>(&ListSessionToolsAnswer {
             next: (to < tools.len()).then(|| to.to_string()),

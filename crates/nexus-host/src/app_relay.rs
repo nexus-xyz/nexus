@@ -46,7 +46,6 @@ use nexus_workbench::app_socket::{
     read_request, relayed,
 };
 use nexus_workbench::app_tools::{SECRET_MAX_NAME, SECRET_MAX_REASON, SECRET_TOOL_NAME, SECRET_TTL};
-use nexus_workbench::browser_routing;
 use nexus_workbench::event::SessionAgent;
 use nexus_workbench::linked::{OrchCode, OrchError};
 use nexus_workbench::mcp_servers::{
@@ -54,6 +53,7 @@ use nexus_workbench::mcp_servers::{
 };
 use nexus_workbench::secret_files;
 use nexus_workbench::ui_prompts::UiAsk;
+use nexus_workbench::{browser_routing, video_routing};
 use serde_json::{Value, json};
 
 use crate::project_memory::service::{Handled, ProjectMemory};
@@ -178,6 +178,7 @@ fn secret_asked(message: &Value) -> Result<(String, String), &'static str> {
 }
 
 pub(crate) mod bot_turn;
+mod video;
 
 fn secret_error(message: &Value, text: &str) -> Value {
     json!({"jsonrpc":"2.0","id":message["id"],"result":{"content":[{"type":"text","text":text}],"isError":true}})
@@ -377,6 +378,15 @@ impl AppRelay {
         let checked = lock(&self.grants).check(&input, &scope, &sign_in);
         let reply = match checked {
             Checked::Answered(reply) => reply,
+            Checked::Call(grant) if input["tools"] == video_routing::FEATURE => {
+                let reply = self.video_in_app(&grant, &input["message"], &stream);
+                // A capture can outlive the run or the sign-in that asked for it.
+                let (scope, sign_in) = (self.current)();
+                match lock(&self.grants).check(&input, &scope, &sign_in) {
+                    Checked::Call(_) => reply,
+                    Checked::Answered(denied) => denied,
+                }
+            }
             // A browser call (no `tools`) on a cloud machine runs on the machine's own browser.
             Checked::Call(grant) => match self.browser.get() {
                 Some(browsers) if input["tools"].is_null() => browsers.answer(&grant.thread, &input["message"]),
@@ -1047,6 +1057,17 @@ impl AppTools {
                 servers.push(server);
                 values.extend(own);
             }
+        }
+        if relay.offers_video() && !mcp_servers::named(&servers, video_routing::NAME) {
+            let credential = lock(&relay.grants).add_video(Grant {
+                thread: thread.into(),
+                scope: scope.into(),
+                run: run.into(),
+                sign_in: sign_in.into(),
+            });
+            let (server, own) = video_routing::server(&program, &address, &credential);
+            servers.push(server);
+            values.extend(own);
         }
         // Claude Code starts each local server through the launcher, which keeps the token out of it (`mcp_launch`).
         let launched =
