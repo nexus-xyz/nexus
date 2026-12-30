@@ -84,13 +84,30 @@ impl Drop for Joined {
 
 /// A request that waits until this is dropped.
 struct Waits {
+    video: Option<Workbench>,
     clients: Clients,
     id: String,
 }
 
 impl Drop for Waits {
     fn drop(&mut self) {
-        self.clients.lock().open.retain(|open| open.request.id != self.id);
+        let mut apps = self.clients.lock();
+        let Some(at) = apps.open.iter().position(|open| open.request.id == self.id) else {
+            return;
+        };
+        let Open { mut request, with } = apps.open.remove(at);
+        if let Some(workbench) = self.video.take() {
+            // Video has no prompt whose disappearance tells the app to stop. Only its current owner needs this.
+            if let Some(app) = apps.connected.iter().find(|app| Some(app.id) == with) {
+                request.command = "video_cancel".into();
+                request.args = serde_json::json!({});
+                let _ = app.requests.send(request.clone());
+            }
+            drop(apps);
+            if let Some(session) = request.session {
+                workbench.close_app_work(&session, &self.id, UiAnswer::Unavailable);
+            }
+        }
     }
 }
 
@@ -166,7 +183,11 @@ impl Clients {
         apps.open.push(Open { request, with: None });
         apps.hand_out();
         let clients = self.clone();
-        Waits { clients, id }
+        Waits {
+            clients,
+            id,
+            video: None,
+        }
     }
 
     /// The session and the feature of a request that waits.
@@ -198,7 +219,10 @@ impl Clients {
         };
         let mut answers = opened.map_err(Unanswered::Refused)?;
         let feature = request.feature.clone();
-        let waits = self.waits(request);
+        let mut waits = self.waits(request);
+        if feature == Feature::Video {
+            waits.video = Some(workbench.clone());
+        }
         let too_long = async {
             tokio::select! {
                 () = tokio::time::sleep(wait) => {}
@@ -218,6 +242,9 @@ impl Clients {
                 answers.await
             }
         };
+        if matches!(answer, Ok(UiAnswer::Done(_) | UiAnswer::Failed(_))) {
+            waits.video = None;
+        }
         match answer {
             Ok(UiAnswer::Done(answer)) => Ok(answer),
             Ok(UiAnswer::Failed(why)) => Err(Unanswered::Failed(why)),

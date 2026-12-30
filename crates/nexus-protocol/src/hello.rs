@@ -76,12 +76,13 @@ open_enum! {
 
 open_enum! {
     /// An optional part of the protocol. Servers offer `sessions`, `account` and `actions`.
-    /// Apps offer the screen work they can do for the engine: `browser`, `secret`, `window` and `consent`.
+    /// Apps offer the screen work they can do for the engine: `browser`, `video`, `secret`, `window` and `consent`.
     pub enum Feature {
         Sessions = "sessions",
         Account = "account",
         Actions = "actions",
         Browser = "browser",
+        Video = "video",
         Secret = "secret",
         Window = "window",
         Consent = "consent",
@@ -146,7 +147,7 @@ impl Feature {
     /// Whether a request for this feature waits for a person, so it is also an open prompt of its session. The app does
     /// the work of the others by itself.
     pub fn opens_prompt(&self) -> bool {
-        !matches!(self, Feature::Browser | Feature::Window)
+        !matches!(self, Feature::Browser | Feature::Video | Feature::Window)
     }
 }
 

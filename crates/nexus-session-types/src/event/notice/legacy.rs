@@ -2,7 +2,7 @@
 //! out here and never shared with the code that writes notices now: rewording a notice cannot change how an old row
 //! reads. Nothing else reads a notice's words.
 
-use super::{Cut, NoticeAudience, NoticeKind, Resumed, WatchEnd, WatchNotice};
+use super::{Cut, NoticeAudience, NoticeKind, Resumed, SilentNotice, WatchEnd, WatchNotice};
 
 /// The kind that a notice logged with no kind had, by its words. None for words that only said something.
 pub fn kind(text: &str) -> Option<NoticeKind> {
@@ -28,7 +28,11 @@ pub fn kind(text: &str) -> Option<NoticeKind> {
         _ if text.contains(" stopped unexpectedly") && text.ends_with("Resuming your turn.") => {
             NoticeKind::Resumed { after: Resumed::Crash }
         }
-        _ => return watch(text).map(NoticeKind::Watch),
+        _ => {
+            return watch(text)
+                .map(NoticeKind::Watch)
+                .or_else(|| silent(text).map(NoticeKind::Silent));
+        }
     };
     Some(kind)
 }
@@ -61,22 +65,7 @@ fn watch(text: &str) -> Option<WatchNotice> {
             false,
         ),
     };
-    let rest = rest.strip_suffix('.')?;
-    // A name never held a double quote, so the first one after it closes it.
-    let (name, id, how) = match rest.strip_prefix('"') {
-        Some(quoted) => {
-            let (name, after) = quoted.split_once("\" (")?;
-            let (id, how) = after.split_once(") ")?;
-            (name, id, how)
-        }
-        None => {
-            let (id, how) = rest.split_once(' ')?;
-            ("", id, how)
-        }
-    };
-    if id.is_empty() || id.contains(char::is_whitespace) {
-        return None;
-    }
+    let (name, id, how) = command(rest.strip_suffix('.')?)?;
     let end = match how {
         "was stopped" => WatchEnd::Stopped,
         "ended without an exit code" => WatchEnd::NoCode,
@@ -88,4 +77,43 @@ fn watch(text: &str) -> Option<WatchNotice> {
         end,
         delivered,
     })
+}
+
+/// A silent watched command, from the words of its notice: "The watched command "name" (id) has printed nothing for 15
+/// min; it may be hung. Check it with terminal_read, or stop it with terminal_stop." and, when the agent was not told,
+/// " The agent was not told: " and why. Those rows named no output line.
+fn silent(text: &str) -> Option<SilentNotice> {
+    const SILENT_FOR: &str = "has printed nothing for ";
+    const MAY_BE_HUNG: &str = " min; it may be hung. Check it with terminal_read, or stop it with terminal_stop.";
+    const NOT_TOLD: &str = " The agent was not told: ";
+    let rest = text.trim().strip_prefix("The watched command ")?;
+    let (name, id, how) = command(rest)?;
+    let (minutes, end) = how.strip_prefix(SILENT_FOR)?.split_once(MAY_BE_HUNG)?;
+    if !end.is_empty() && !end.starts_with(NOT_TOLD) {
+        return None;
+    }
+    Some(SilentNotice {
+        id: id.to_string(),
+        name: name.to_string(),
+        minutes: minutes.parse().ok()?,
+        last: None,
+        delivered: end.is_empty(),
+    })
+}
+
+/// A command as old notices named it, `"name" (id) ` or its bare id and a space: its name, its id, and the words after
+/// it. A name never held a double quote, so the first one after it closes it.
+fn command(text: &str) -> Option<(&str, &str, &str)> {
+    let (name, id, after) = match text.strip_prefix('"') {
+        Some(quoted) => {
+            let (name, after) = quoted.split_once("\" (")?;
+            let (id, after) = after.split_once(") ")?;
+            (name, id, after)
+        }
+        None => {
+            let (id, after) = text.split_once(' ')?;
+            ("", id, after)
+        }
+    };
+    (!id.is_empty() && !id.contains(char::is_whitespace)).then_some((name, id, after))
 }

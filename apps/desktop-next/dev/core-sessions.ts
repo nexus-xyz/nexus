@@ -100,7 +100,7 @@ export function sessionSteps({ page, home, project, say, until, worktree }: Cont
       await start('bakery', 'hello crumbs')
       await say('ask to save a rule')
       const card = page.getByRole('group', { name: 'Claude Code wants to run a command' })
-      await card.getByRole('button', { name: 'Allow always…' }).click()
+      await card.getByRole('button', { name: 'More ways to allow' }).click()
       await page.waitForTimeout(1000)
       await page.getByRole('menuitem', { name: /Always allow in this project.*Bash\(echo:\*\)/ }).click()
       await log.getByText('Accepted: saved in localSettings').waitFor()

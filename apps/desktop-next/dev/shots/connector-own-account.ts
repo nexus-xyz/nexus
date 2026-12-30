@@ -18,7 +18,58 @@ const none = async (page: Page) => {
   await drawer.getByRole('button', { name: 'Connect your Google Calendar account' }).waitFor()
 }
 
+const changed = (keyboard: boolean) => ({
+  path,
+  world: 'mixed-up',
+  refused: '412',
+  run: async (page: Page) => {
+    const drawer = await opened(page, 'GitHub')
+    const level = drawer.getByRole('combobox', { name: 'Access to GitHub' })
+    const everyone = page.getByRole('option', { name: 'Everyone' })
+    if (keyboard) {
+      await level.press('Enter')
+      await everyone.press('Enter')
+    } else {
+      await level.click()
+      await everyone.click()
+    }
+    const question = page.getByRole('dialog', { name: 'Change access to GitHub?' })
+    const save = question.getByRole('button', { name: 'Change', exact: true })
+    if (keyboard) await save.press('Enter')
+    else await save.click()
+    await page.getByText(/Someone else changed this/).waitFor()
+    await question.waitFor({ state: 'hidden' })
+    await level.filter({ hasText: 'Off' }).waitFor()
+    const actions = drawer.getByRole('region', { name: 'Actions' })
+    await actions.getByRole('region', { name: 'Off' }).waitFor()
+    assert.doesNotMatch(await actions.innerText(), /Without asking|Asks first/)
+    await actions.scrollIntoViewIfNeeded()
+  },
+})
+const unread = (retry: boolean) => ({
+  path,
+  refused: '503',
+  run: async (page: Page) => {
+    await page.route('**/v1/connections', (route) => route.fulfill({ status: 503, json: { error: { message: 'Try later.' } } }))
+    await page.reload()
+    const drawer = await opened(page, 'GitHub')
+    await drawer.getByRole('region', { name: 'Actions' }).waitFor()
+    assert.doesNotMatch(await drawer.innerText(), /Not connected/)
+    const again = drawer.getByRole('button', { name: 'Try again' })
+    await again.waitFor()
+    if (!retry) return
+    await page.unroute('**/v1/connections')
+    await again.click()
+    await drawer.getByRole('region', { name: 'Your account' }).getByText('Only you, in Acme').waitFor()
+    await drawer.getByRole('region', { name: "Acme's account" }).getByText('Shared by Acme').waitFor()
+  },
+})
+
 export default {
+  changed: changed(false),
+  'changed-keyboard': changed(true),
+  unread: unread(false),
+  recovered: unread(true),
   none: { path, run: none },
   phone: { path, size: [390, 844], run: none },
   // Yours and the organization's stand apart, each with its owner.

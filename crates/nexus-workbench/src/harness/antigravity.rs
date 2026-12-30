@@ -369,7 +369,10 @@ fn wrapped_mcp_tool<'a>(raw: &'a Value, servers: &[String]) -> Option<McpTool<'a
     // App cards and routing give these names special meaning. Keep unlaunched names in the raw wrapper.
     if matches!(
         server,
-        crate::mcp_servers::BUILTIN | crate::mcp_servers::BROWSER | crate::orchestra::SERVER
+        crate::mcp_servers::BUILTIN
+            | crate::mcp_servers::BROWSER
+            | crate::video_routing::NAME
+            | crate::orchestra::SERVER
     ) && !servers.iter().any(|passed| passed == server)
     {
         return None;

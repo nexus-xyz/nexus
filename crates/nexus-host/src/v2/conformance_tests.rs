@@ -790,6 +790,10 @@ fn the_host_plays_every_scenario_it_offers() {
                 host.signs_out();
                 host.keeps_servers();
             }
+            if scenario.name == "video-request" {
+                host.signs_out();
+                Arc::get_mut(&mut host.server).expect("no client yet").provision = None;
+            }
             if scenario.name == "own-worktrees" {
                 host.signs_out();
             }

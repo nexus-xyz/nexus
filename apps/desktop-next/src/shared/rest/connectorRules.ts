@@ -4,6 +4,7 @@ import { bool, list, obj, str } from './read'
 // Who may use a connector, and what Nexus may change with it, as they are read before a save. The page may show an odd
 // answer, but nothing is saved over one.
 
+export const RULE_MOVED = 'Someone else changed this. Review the current access, then change it again.'
 const LEVELS = ['disabled', 'available', 'enabled_for_all']
 const unsure = () => new Error('The access list came back incomplete. Refresh before you change it.')
 

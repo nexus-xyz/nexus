@@ -19,11 +19,11 @@ function keep(key: boolean) {
     else await review.click()
     const question = page.getByRole('group', { name: "Trust this project's Claude settings?" })
     await question.waitFor()
-    assert.match(await question.innerText(), /Trust and memory/)
+    assert.match(await question.innerText(), /choose Trust project/)
     const off = question.getByRole('button', { name: 'Keep off' })
     if (key) await off.press('Enter')
     else await off.click()
-    await page.getByText(/^Project settings stay off.*Trust and memory/).waitFor()
+    await page.getByText(/^Project settings stay off.*Trust project/).waitFor()
     await review.waitFor({ state: 'detached' })
   }
 }

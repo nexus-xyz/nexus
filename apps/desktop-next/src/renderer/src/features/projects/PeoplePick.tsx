@@ -45,7 +45,7 @@ function List({ query, picked, onToggle }: { query: UseQueryResult<Candidate[]>;
     if (event.nativeEvent.isComposing) return
     if (event.key === 'ArrowDown') setAt(found.length ? (active + 1) % found.length : 0)
     else if (event.key === 'ArrowUp') setAt(found.length ? (active + found.length - 1) % found.length : 0)
-    else if (event.key === 'Enter') found[active] && onToggle(found[active])
+    else if (event.key === 'Enter' && !event.metaKey && !event.ctrlKey) found[active] && onToggle(found[active])
     else return
     event.preventDefault()
     document.getElementById(`${id}-${Math.min(found.length - 1, Math.max(0, active + (event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0)))}`)?.scrollIntoView({ block: 'nearest' })

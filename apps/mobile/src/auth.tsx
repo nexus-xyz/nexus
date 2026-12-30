@@ -301,10 +301,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     );
     const state = bytesToBase64Url(Crypto.getRandomBytes(16));
     const redirect = appRedirect(Platform.OS, Platform.Version);
+    // The sheet shares the system browser's session (Safari's cookies on iOS, as Android's Custom Tab shares the
+    // browser's), so the person picks an account they are already signed in to. iOS asks first whether Nexus may use
+    // nexus.inc to sign in. To switch accounts, the person taps "Use another account" on Nexus UI's Continue page.
     const result = await WebBrowser.openAuthSessionAsync(
       authorizeUrl(gateway, { client: LABEL, redirect, challenge, state, provider }),
       redirect,
-      { preferEphemeralSession: true, preferUniversalLinks: redirect !== APP_REDIRECT },
+      { preferEphemeralSession: false, preferUniversalLinks: redirect !== APP_REDIRECT },
     ).catch(() => {
       throw new Error("Couldn't open sign-in. Try again.");
     });

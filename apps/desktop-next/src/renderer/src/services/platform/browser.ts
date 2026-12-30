@@ -30,7 +30,7 @@ function fakeBase(origin: string): string {
 }
 
 /** What the site or the fake answers. The installed app's own calls are not here: ask `has.desktop` first. */
-type Own = { [M in Method as M extends `app.${'desktop' | 'web'}.${string}` ? never : M extends `${'app' | 'auth' | 'code' | 'host' | 'local' | 'plans' | 'project' | 'remote' | 'secrets'}.${string}` ? M : never]: (params: Api[M]['params']) => Promise<Api[M]['result']> | Api[M]['result'] }
+type Own = { [M in Method as M extends `app.${'desktop' | 'web' | 'film'}.${string}` ? never : M extends `${'app' | 'auth' | 'code' | 'host' | 'local' | 'plans' | 'project' | 'remote' | 'secrets'}.${string}` ? M : never]: (params: Api[M]['params']) => Promise<Api[M]['result']> | Api[M]['result'] }
 const remote = async () => {
   const { remoteNowhere, remoteSample } = await import('./remoteSample')
   return FAKE ? remoteSample : remoteNowhere
@@ -355,7 +355,7 @@ export function browserPlatform(): Platform {
     // On the fake: `?chrome=mac` leaves the room of that system's window buttons, for pictures.
     os: chrome ?? (/Mac/.test(agent) ? 'mac' : /Windows/.test(agent) ? 'windows' : 'linux'),
     // On the fake: `?nexus-elsewhere` leaves out Nexus.
-    has: { localEngine: !!FAKE, folderPicker: !!FAKE, revealInFolder: false, newWindow: false, ownTitleBar: !!chrome, glass: false, signIn: false, withoutAccount: !!FAKE, nexus: site ? !!site.agent : !!FAKE && !new URLSearchParams(location.search).has('nexus-elsewhere'), allowLogins: !site, pointing: !!FAKE, desktop: false },
+    has: { localEngine: !!FAKE, folderPicker: !!FAKE, revealInFolder: false, newWindow: false, ownTitleBar: !!chrome, glass: false, signIn: false, withoutAccount: !!FAKE, nexus: site ? !!site.agent : !!FAKE && !new URLSearchParams(location.search).has('nexus-elsewhere'), allowLogins: !site, pointing: !!FAKE, film: false, desktop: false },
     call: async (method, ...args) => {
       const mine = (own as unknown as Record<string, ((params: unknown) => unknown) | undefined>)[method]
       if (!mine && without && method !== 'notices.list') throw Object.assign(new Error('This needs a Nexus account.'), { status: 401, code: 'no_account' })
@@ -385,6 +385,7 @@ export function browserPlatform(): Platform {
       const { speechAddress, speechLine } = await import('@shared/speech')
       return speechLine(async () => speechAddress(await gateway.post('/v1/chat/voice-token')), (url) => new WebSocket(url) as unknown as SpeechSocket, tell)
     },
+    film: async () => null,
     setZoom: (factor) => document.documentElement.style.setProperty('zoom', String(factor)),
   }
 }

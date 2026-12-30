@@ -1,3 +1,4 @@
+import { still } from '../still'
 import type { Shots } from './shots'
 
 export default {
@@ -9,7 +10,7 @@ export default {
       const button = page.getByRole('button', { name: 'Trust this folder?' })
       await button.waitFor()
       // It fades in.
-      await button.evaluate((one) => Promise.all(one.getAnimations().map((each) => each.finished)))
+      await still(button)
     },
   },
   // Put aside, nothing is answered: a shield in the bar still asks.
@@ -62,11 +63,47 @@ export default {
       await page.getByRole('button', { name: 'Not now' }).click()
       await page.getByText(/^Off in this project/).waitFor({ state: 'detached' })
     } },
+  joined: {
+    world: 'joined',
+    path: '/session/cs_login',
+    run: async (page) => {
+      const group = page.getByRole('region', { name: 'docs', exact: true })
+      await group.getByText('Fix the login redirect', { exact: true }).waitFor()
+      await group.getByText('docs', { exact: true }).click({ button: 'right' })
+      await page.getByRole('menuitem', { name: 'Trust project…' }).click()
+      const dialog = page.getByRole('dialog')
+      await dialog.getByText('website', { exact: true }).waitFor()
+      await dialog.getByRole('switch', { name: 'Trust this folder', checked: false }).click()
+      await dialog.getByRole('switch', { checked: true }).waitFor()
+      await dialog.getByRole('button', { name: 'Done' }).click()
+      await page.getByRole('button', { name: 'Trust this folder?' }).waitFor({ state: 'detached' })
+    },
+  },
+  copies: {
+    world: 'two-folders',
+    path: '/session/cs_login',
+    run: async (page) => {
+      const group = page.getByRole('region', { name: 'docs', exact: true })
+      await group.getByText('Fix the login redirect', { exact: true }).waitFor()
+      const dialog = page.getByRole('dialog')
+      const choose = async (path: string) => {
+        await group.getByRole('button', { name: 'More for docs' }).click()
+        await page.getByRole('menuitem', { name: 'Trust project…' }).click()
+        await dialog.getByRole('button', { name: path }).click()
+      }
+      await choose('~/sites/docs')
+      await dialog.getByRole('switch', { checked: false }).click()
+      await dialog.getByRole('switch', { checked: true }).waitFor()
+      await dialog.getByRole('button', { name: 'Done' }).click()
+      await choose('~/code/docs')
+      await dialog.getByRole('switch', { checked: false }).waitFor()
+    },
+  },
   settings: {
     path: '/session/cs_login',
     run: async (page) => {
       await page.getByText('website', { exact: true }).first().click({ button: 'right' })
-      await page.getByRole('menuitem', { name: 'Trust and memory…' }).click()
+      await page.getByRole('menuitem', { name: 'Trust project…' }).click()
       await page.getByRole('switch', { name: 'Trust this folder' }).waitFor()
     },
   },

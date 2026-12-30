@@ -4,6 +4,7 @@ import type { Output } from '../notebook'
 import { Fallback } from '../output/Fallback'
 import { Latex } from '../output/Latex'
 import { NotebookImage } from '../output/NotebookImage'
+import { notShown } from '../output/notShown'
 import { Text } from '../output/Text'
 
 interface OutputsProps {
@@ -31,8 +32,11 @@ function Result({ output, at }: { output: Output; at: number }) {
           {output.scripts && <p className="text-sm text-faint">Interactive content isn't shown.</p>}
         </>
       )
-    case 'unsupported':
-      return output.plain ? <Text text={output.plain} /> : <p className="text-sm text-faint">This output format isn't supported.</p>
+    case 'unsupported': {
+      if (output.plain) return <Text text={output.plain} />
+      const kind = output.type.split('/', 1)[0]
+      return <p className="text-sm text-muted-foreground">{notShown(kind === 'image' || kind === 'video' || kind === 'audio' ? kind : 'output')}</p>
+    }
   }
 }
 

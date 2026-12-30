@@ -157,6 +157,16 @@ export class Draft {
     return this.#next(() => this.#join())
   }
 
+  /** `yes`: the stream tells of changes from now on. What was said before that is read. Nobody keeps who is here, so that is told again. */
+  listens(yes: boolean): void {
+    const begins = yes && !this.hears
+    this.hears = yes
+    if (!begins) return
+    this.look()
+    // One that is not open yet tells it as it opens.
+    if (this.seed) void this.#tellCursor()
+  }
+
   /** Reads the whole draft again, for what the stream missed. */
   look(): void {
     this.#looked = Date.now()
@@ -369,7 +379,8 @@ export class Draft {
     meta.observe(() => this.#set({}))
     const awareness = new Awareness(doc)
     awareness.setLocalStateField('user', this.user)
-    awareness.on('update', (_: unknown, origin: unknown) => origin !== REMOTE && this.#later('cursor', this.#times.flush, () => void this.#tellCursor()))
+    // Somebody new has heard of nobody yet: they get an answer.
+    awareness.on('update', ({ added }: { added: number[] }, origin: unknown) => (origin !== REMOTE || added.length > 0) && this.#later('cursor', this.#times.flush, () => void this.#tellCursor()))
     this.doc = doc
     this.awareness = awareness
     this.seed = seed
