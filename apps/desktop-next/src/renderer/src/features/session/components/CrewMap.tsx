@@ -12,6 +12,13 @@ const W = 196
 const H = 48
 const GAP_X = 40
 const GAP_Y = 12
+const PAD = 12
+
+/** Move just enough to show the selected card. Keep its start visible if the card is wider than the view. */
+function reveal(start: number, size: number, room: number) {
+  const last = Math.max(PAD, room - size - PAD)
+  return Math.min(last, Math.max(PAD, start)) - start
+}
 /** Above this many, a finished branch is one card until it is opened. */
 const MANY = 24
 const done = (node: AgentNode): boolean => node.state === 'completed' && node.children.every(done)
@@ -54,9 +61,9 @@ export function CrewMap({ root, selected, onSelect, onOpen }: { root: AgentNode;
   const [pan, setPan] = useState({ x: 16, y: 16 })
   const fit = () => {
     const box = view.current!
-    const scale = Math.min(1, (box.clientWidth - 24) / width, (box.clientHeight - 24) / height)
+    const scale = Math.min(1, (box.clientWidth - 2 * PAD) / width, (box.clientHeight - 2 * PAD) / height)
     setZoom(Math.max(0.3, scale))
-    setPan({ x: 12, y: Math.max(12, (box.clientHeight - height * scale) / 2) })
+    setPan({ x: PAD, y: Math.max(PAD, (box.clientHeight - height * scale) / 2) })
   }
   useLayoutEffect(fit, [width, height])
   const drag = useRef<{ x: number; y: number }>(null)
@@ -69,15 +76,22 @@ export function CrewMap({ root, selected, onSelect, onOpen }: { root: AgentNode;
   const scale = (by: number) => setZoom((z) => Math.min(2, Math.max(0.3, Math.round((z + by) * 10) / 10)))
 
   const words = find.trim().toLowerCase()
-  const matches = (node: AgentNode) => !words || [node.name, node.agent, node.role, node.model].some((text) => text?.toLowerCase().includes(words))
+  const matches = (node: AgentNode, folded: boolean): boolean =>
+    !words || [node.name, node.agent, node.role, node.model].some((text) => text?.toLowerCase().includes(words)) || (folded && node.children.some((child) => matches(child, true)))
   const at = Math.max(0, placed.findIndex(({ node }) => node.id === selected))
   const press = (event: KeyboardEvent) => {
     if (event.target instanceof HTMLInputElement) return
     const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key]
     const to = step ? placed[Math.min(placed.length - 1, Math.max(0, at + step))] : event.key === 'Home' ? placed[0] : event.key === 'End' ? placed.at(-1) : undefined
-    if (!to) return
+    const box = view.current
+    if (!to || !box) return
     onSelect(to.node.id)
-    view.current?.querySelector<HTMLElement>(`[data-node="${CSS.escape(to.node.id)}"]`)?.focus({ preventScroll: true })
+    box.querySelector<HTMLElement>(`[data-node="${CSS.escape(to.node.id)}"]`)?.focus({ preventScroll: true })
+    // Tab can scroll the viewport independently of the map's pan.
+    const x = pan.x - box.scrollLeft
+    const y = pan.y - box.scrollTop
+    box.scrollTo(0, 0)
+    setPan({ x: x + reveal(x + to.x * zoom, W * zoom, box.clientWidth), y: y + reveal(y + to.y * zoom, H * zoom, box.clientHeight) })
     event.preventDefault()
     event.stopPropagation()
   }
@@ -118,7 +132,7 @@ export function CrewMap({ root, selected, onSelect, onOpen }: { root: AgentNode;
               tabIndex={i === at ? 0 : -1}
               aria-pressed={node.id === selected}
               onClick={() => (folded ? setOpened(new Set([...opened, node.id])) : onOpen(node.id))}
-              className={cn('focus-ring absolute flex flex-col justify-center rounded-md bg-card px-3 text-left ring-1 ring-ring-panel', node.id === selected && 'ring-2 ring-grip', !matches(node) && 'opacity-30')}
+              className={cn('focus-ring absolute flex flex-col justify-center rounded-md bg-card px-3 text-left ring-1 ring-ring-panel', node.id === selected && 'ring-2 ring-grip', !matches(node, folded > 0) && 'opacity-30')}
               style={{ left: x, top: y, width: W, height: H }}
             >
               <span className="flex w-full items-center gap-2 text-sm text-foreground">
