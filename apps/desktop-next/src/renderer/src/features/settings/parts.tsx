@@ -156,7 +156,7 @@ export function Row({ label, hint, lock, anchor, lead, icon, nested, open, away,
       <fieldset
         disabled={!!lock}
         className={cn(
-          'ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2 disabled:opacity-60 [&_[role=combobox]]:h-7 [&_[role=combobox]]:rounded-sm [&_input:not([type=range])]:h-7 [&_input]:rounded-sm',
+          'ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2 disabled:opacity-60 disabled:[&_:disabled]:opacity-100 [&_[role=combobox]]:h-7 [&_[role=combobox]]:rounded-sm [&_input:not([type=range])]:h-7 [&_input]:rounded-sm',
           // A control of a row that opens stands over that button, and the rest of the row is still the button.
           open && 'pointer-events-none relative [&_button]:pointer-events-auto',
         )}
@@ -228,20 +228,21 @@ export interface Option<V extends string> {
   lock?: string
 }
 /** One of a few that each need a line of their own. Rows of a card. */
-export function Options<V extends string>({ label, value, options, disabled, onPick }: { label: string; value: V; options: readonly Option<V>[]; disabled?: boolean; onPick(value: V): void }) {
+export function Options<V extends string>({ label, value, options, disabled, locked, onPick }: { label: string; value: V; options: readonly Option<V>[]; disabled?: boolean; locked?: boolean; onPick(value: V): void }) {
   const name = useId()
   return (
-    <fieldset aria-label={label} disabled={disabled} className="divide-y divide-border">
+    <fieldset aria-label={label} disabled={disabled || locked} className="divide-y divide-border">
       {options.map((one) => {
         const picked = one.value === value
+        const dim = (locked || one.lock) && 'opacity-60'
         return (
-          <label key={one.value} className={cn('flex min-h-12 items-start gap-3 py-3', one.lock && 'opacity-60')}>
+          <label key={one.value} className="flex min-h-12 items-start gap-3 py-3">
             <input type="radio" name={name} value={one.value} checked={picked} disabled={!!one.lock} onChange={() => onPick(one.value)} className="peer sr-only" />
-            <span aria-hidden className={cn('transition-state mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full ring-1 ring-inset peer-focus-visible:ring-2 peer-focus-visible:ring-focus', picked ? 'bg-primary ring-transparent' : 'ring-track')}>
+            <span aria-hidden className={cn('transition-state mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full ring-1 ring-inset peer-focus-visible:ring-2 peer-focus-visible:ring-focus', dim, picked ? 'bg-primary ring-transparent' : 'ring-track')}>
               {picked && <span className="size-1.5 rounded-full bg-primary-foreground" />}
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block text-base leading-5 text-foreground">{one.label}</span>
+              <span className={cn('block text-base leading-5 text-foreground', dim)}>{one.label}</span>
               {(one.lock || one.hint) && <span className="mt-0.5 block text-hint text-pretty text-muted-foreground">{one.lock || one.hint}</span>}
             </span>
           </label>
