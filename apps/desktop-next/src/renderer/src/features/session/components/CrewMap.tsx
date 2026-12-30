@@ -3,9 +3,8 @@ import { Minus, Plus } from 'lucide-react'
 import { cn } from '@/lib/cn'
 import { Button, IconButton, SearchField } from '@/ui'
 import type { AgentNode } from '../crewTree'
-import { WORDS } from '../subsessions'
+import { stateWord } from './AgentStatus'
 
-export const stateWord = (node: AgentNode) => (node.kind === 'lead' && node.state === 'completed' ? 'Idle' : (WORDS[node.state] ?? 'Running'))
 export const DOT: Record<AgentNode['state'], string> = { running: 'bg-working', needs: 'bg-waiting', completed: 'bg-faint', failed: 'bg-destructive', stopped: 'bg-faint' }
 
 const W = 196

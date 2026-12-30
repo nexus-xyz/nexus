@@ -11,9 +11,10 @@ export default {
     run: async (page) => {
       await card(page, 'Limit invites').getByRole('button', { name: 'Merge into this branch' }).waitFor()
       await page.getByRole('region', { name: 'Attempts' }).getByRole('button', { name: 'Keep this one' }).waitFor()
-      await page.getByRole('region', { name: '2 sub-agents' }).getByRole('button', { name: /Find every caller/ }).waitFor()
+      await page.getByRole('region', { name: '2 sub-agents' }).getByRole('button', { name: /Find every caller.*Completed/ }).waitFor()
       await page.getByText("Couldn't start").waitFor()
-      await card(page, 'Limits per route').getByText('Running npm test -- limit').waitFor()
+      await card(page, 'Limits per route').getByText('Running', { exact: true }).waitFor()
+      await card(page, 'Limits per route').getByText('npm test -- limit', { exact: true }).waitFor()
       await card(page, 'Limits per route').getByRole('button', { name: /Limits per route/ }).click()
       await card(page, 'Limits per route').getByText('Used 2 tools').waitFor()
     },
