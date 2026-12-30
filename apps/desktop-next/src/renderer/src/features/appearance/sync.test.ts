@@ -48,10 +48,10 @@ it('takes the default interface when another window restores it', () => {
 })
 
 it('wears the background another window chose, without a reload', () => {
-  otherWindow('background', { pick: 'meadow', strength: 'bold', motion: false })
-  expect(useBackground.getState()).toEqual({ pick: 'meadow', strength: 'bold', motion: false })
+  otherWindow('background', { pick: 'meadow', strength: 'bold', motion: false, coloured: true })
+  expect(useBackground.getState()).toEqual({ pick: 'meadow', strength: 'bold', motion: false, coloured: true })
   otherWindow('background', {})
-  expect(useBackground.getState().pick).toBe('none')
+  expect(useBackground.getState()).toEqual({ pick: 'none', strength: 'normal', motion: true, coloured: false })
 })
 
 it('hears nothing of other keys', () => {

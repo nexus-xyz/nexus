@@ -14,7 +14,7 @@ beforeAll(async () => {
 afterEach(() => {
   forgetMode()
   setArrangement(null)
-  useBackground.setState({ pick: 'none' })
+  useBackground.setState({ pick: 'none', coloured: false })
 })
 
 const registries = { command: commands, tool: tools, menu: menuEntries, slot: slotEntries, rail: railTabs }
@@ -71,6 +71,24 @@ describe('work modes', () => {
     expect(currentArrangement()).toBe(theirs)
     expect(sameArrangement(null, { hide: [], order: [] })).toBe(true)
     expect(sameArrangement(MODES.chat.arrangement, MODES.research.arrangement)).toBe(false)
+  })
+
+  it("leaves Meadow's colours as the person had them: Chat wears them, and None puts back the background with them", () => {
+    useBackground.setState({ pick: 'orbits', coloured: true })
+    chooseMode('chat')
+    expect(useBackground.getState()).toMatchObject({ pick: 'meadow', coloured: true })
+    expect(useMode.getState().before).toMatchObject({ background: 'orbits', coloured: true })
+    chooseMode('review')
+    chooseMode('none')
+    expect(useBackground.getState()).toMatchObject({ pick: 'orbits', coloured: true })
+  })
+
+  it("keeps the colours the person changed while in a mode, and still puts back the art the mode chose", () => {
+    useBackground.setState({ pick: 'orbits', coloured: true })
+    chooseMode('chat')
+    useBackground.setState({ coloured: false })
+    chooseMode('none')
+    expect(useBackground.getState()).toMatchObject({ pick: 'orbits', coloured: false })
   })
 
   it('keeps a background the person picked while in a mode', () => {

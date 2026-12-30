@@ -59,7 +59,7 @@ const isMode = (id: unknown): id is ModeId => typeof id === 'string' && Object.h
 interface Saved {
   mode?: ModeId
   /** What the person had before the mode, to put back with None. */
-  before?: { arrangement: Arrangement | null; background: BackgroundChoice['pick'] }
+  before?: { arrangement: Arrangement | null; background: BackgroundChoice['pick']; coloured?: boolean }
   /** With no mode: the person's own layout that None put back, so other windows and the next start wear it too. */
   layout?: Arrangement
 }
@@ -84,15 +84,18 @@ export function chooseMode(id: ModeId | 'none') {
   const { mode, before } = useMode.getState()
   if (id === mode) return
   const worn = mode && MODES[mode]
-  const now = { arrangement: currentArrangement(), background: useBackground.getState().pick }
-  // What the person changed while in a mode is theirs.
+  const { pick, coloured } = useBackground.getState()
+  const now = { arrangement: currentArrangement(), background: pick, coloured }
+  // What the person changed while in a mode is theirs. A mode leaves Meadow's colours as the person had them (Chat
+  // shows Meadow coloured or in the theme's ink, as they chose), so what the mode left is what was saved before it.
   const theirs = {
     arrangement: worn && sameArrangement(now.arrangement, worn.arrangement) ? (before?.arrangement ?? null) : now.arrangement,
     background: worn && now.background === worn.background ? (before?.background ?? 'none') : now.background,
+    coloured: worn && now.coloured === (before?.coloured ?? now.coloured) ? (before?.coloured ?? now.coloured) : now.coloured,
   }
   if (id === 'none') {
     setArrangement(theirs.arrangement)
-    if (theirs.background !== now.background) chooseBackground({ pick: theirs.background })
+    if (theirs.background !== now.background || theirs.coloured !== now.coloured) chooseBackground({ pick: theirs.background, coloured: theirs.coloured })
     save(theirs.arrangement ? { layout: theirs.arrangement } : {})
     return
   }
