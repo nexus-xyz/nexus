@@ -491,7 +491,21 @@ export default {
   },
   'account-unread': accounts(async (page) => {
     await page.getByRole('button', { name: /^Sentry/ }).click()
-    await page.getByRole('dialog', { name: 'Sentry' }).getByText('did not answer', { exact: false }).waitFor()
+    const drawer = page.getByRole('dialog', { name: 'Sentry' })
+    await drawer.waitFor()
+    if ((await drawer.innerText()).includes('did not answer')) throw new Error('The drawer shows the raw service message')
+    await drawer.getByRole('button', { name: 'Try again' }).waitFor()
+  }),
+  'account-recovered': accounts(async (page) => {
+    await page.getByRole('button', { name: /^Sentry/ }).press('Enter')
+    const drawer = page.getByRole('dialog', { name: 'Sentry' })
+    await page.route('**/v1/agent/privacy', async (route) => {
+      const data = await (await route.fetch()).json() as { accounts: { connector: string; error?: string }[] }
+      for (const one of data.accounts) if (one.connector === 'sentry') Object.assign(one, { error: undefined, reads: ['Read an issue.'] })
+      await route.fulfill({ json: data })
+    })
+    await drawer.getByRole('button', { name: 'Try again' }).press('Enter', { timeout: 4000 })
+    await drawer.getByRole('region', { name: 'Actions' }).waitFor()
   }),
   'permissions-failed-sections': {
     ...one,
