@@ -308,7 +308,9 @@ export const desktop: Checks = {
     async run({ page, home }) {
       await go(page, '/settings?section=about')
       await page.getByRole('button', { name: 'Check for updates' }).click()
-      await page.getByText('so it was deleted').waitFor()
+      const reason = page.getByRole('status').filter({ hasText: 'so it was deleted' })
+      await reason.waitFor()
+      assert.equal(await reason.innerText(), 'The download was damaged or not signed by Nexus, so it was deleted.')
       assert.match(await readFile(join(home, APPIMAGE), 'utf8'), /exit 0/)
       // Beta takes the newer release of both channels, so neither may have one.
       await writeFile(join(home, 'no-release'), '')

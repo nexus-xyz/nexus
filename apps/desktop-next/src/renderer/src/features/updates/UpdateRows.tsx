@@ -29,7 +29,7 @@ function words(update: UpdateState): string {
     case 'available':
       return `Nexus ${update.version} is available. Download it, then open the file to install it.`
     case 'error':
-      return `Update failed. ${update.message}`
+      return update.message
   }
 }
 
