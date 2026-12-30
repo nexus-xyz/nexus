@@ -116,7 +116,10 @@ export default defineRest<'connections'>({
   },
   'connections.agentWrites': async (_, rest) => {
     const [mine, org] = await Promise.all([
-      rest.get('/v1/policies/agent-writes').catch(() => null),
+      rest.get('/v1/policies/agent-writes').catch((error: unknown) => {
+        if (error instanceof GatewayError && error.status === 404) return null
+        throw error
+      }),
       rest.get('/v1/policies/chat-writes').catch(() => null),
     ])
     const enabled = obj(mine).enabled
