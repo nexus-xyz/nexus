@@ -731,6 +731,55 @@ async fn a_cloud_result_comes_back_until_its_answer_is_confirmed() {
     }
 }
 
+/// Gateway only queues a message, so the child's last turn is still the old one for a while. A wait then waits for the
+/// answer, whether the parent had read that turn before it wrote or not.
+#[tokio::test]
+async fn a_wait_after_a_message_waits_for_the_answer_to_it() {
+    for read_first in [true, false] {
+        let s = setup(&format!("follow-up-{read_first}"), true, &["ns_1"], "acceptEdits");
+        running_child(&s).await;
+        finish_turn(&s, "Built.");
+        let read = async || {
+            let answer = s
+                .workbench
+                .wait_with_cloud("t_parent", wait_for(&["cs_1"], WaitMode::All, 1))
+                .await
+                .expect("wait");
+            s.workbench.tool_result_logged("t_parent", &answer.text());
+            answer
+        };
+        if read_first {
+            assert_eq!(read().await.results.len(), 1);
+        }
+        s.workbench
+            .message_cloud_child("t_parent", "cs_1", "Now add a test.")
+            .await
+            .expect("sent");
+        if !read_first {
+            assert_eq!(read().await.results[0].last_message, "Built.");
+        }
+
+        let early = read().await;
+        assert!(early.timed_out && early.results.is_empty(), "{read_first}: {early:?}");
+        assert_eq!(early.running[0].session_id, "cs_1", "{read_first}");
+        let listed = tool_text(&tool(&s, "list_sessions", json!({})).await);
+        assert_eq!(listed["sessions"][0]["status"], "running", "{read_first}");
+
+        let page = json!({"enabled": true, "events": turn_end(7, "Test added.")});
+        s.gateway
+            .history
+            .lock()
+            .expect("history")
+            .insert("t_cloud".into(), page);
+        assert_eq!(read().await.results[0].last_message, "Test added.", "{read_first}");
+        let quiet = read().await;
+        assert!(
+            quiet.results.is_empty() && quiet.running.is_empty(),
+            "{read_first}: {quiet:?}"
+        );
+    }
+}
+
 /// A newer wait replaces the one before it: of two waits at once, only the newer answers with the result.
 #[tokio::test]
 async fn of_two_concurrent_cloud_waits_only_the_newer_answers_with_the_result() {

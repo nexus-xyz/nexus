@@ -451,7 +451,7 @@ impl Workbench {
                         .start_local_child(&session, computer, text, (agent, via))
                         .await
                         .map(Some),
-                    InputKind::Message => self.message_local_child(&session, text).await.map(|()| None),
+                    InputKind::Message => self.message_local_child(&session, input.seq, text).await.map(|()| None),
                     InputKind::Stop => self.stop_local_child(&session).map(|()| None),
                 },
             };
@@ -477,16 +477,22 @@ impl Workbench {
             .ok_or_else(|| NOT_STARTED.to_string())
     }
 
-    /// A message from the child's parent: the next turn of its thread.
-    async fn message_local_child(&self, session: &LocalSession, text: Option<&str>) -> Result<(), String> {
+    /// A message from the child's parent, Gateway's input `seq`: the next turn of its thread. Gateway gives it again when
+    /// its confirmation was lost, and the agent gets it once ([`crate::send_once`]).
+    async fn message_local_child(&self, session: &LocalSession, seq: i64, text: Option<&str>) -> Result<(), String> {
         let thread = self.local_child_thread(&session.id)?;
         self.check_local_child_origin(session, self.record(&thread)?.summary.agent)?;
         let text = text.map(str::trim).filter(|text| !text.is_empty()).ok_or(NO_TEXT)?;
+        let id = format!("local-child:{}:{seq}", session.id);
+        if self.sent_before(&thread, &id)? {
+            return Ok(());
+        }
         // The parent's message, sent on the person's path: a dormant child takes it only once brought back (`snooze.rs`).
         if let Some(refusal) = crate::snooze::dormant_refusal(&self.record(&thread)?.summary) {
             return Err(refusal.into());
         }
-        self.send(&thread, text).await
+        self.send_message_once(&thread, text, vec![], "", false, Some(&id))
+            .await
     }
 
     /// The parent's stop: the child's agent stops, as the person's Stop does.

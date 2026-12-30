@@ -509,6 +509,7 @@ fn set_up(
         .set_cloud_project_env(Arc::new(crate::project_secrets::FromNexus {
             cloud: sources.cloud.clone(),
             credentials: sources.credentials.clone(),
+            known: history_secrets.clone(),
         }));
     // A setup check, or a session started from a project, runs the project's saved script when it has one, else the
     // Nexus default. A check also reports how it went.

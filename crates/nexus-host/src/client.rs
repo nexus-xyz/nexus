@@ -41,9 +41,10 @@ pub async fn connect<S>(stream: S, token: &str) -> Result<Connection<S>, String>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let (mut ws, _) = tokio_tungstenite::client_async("ws://localhost/", stream)
-        .await
-        .map_err(|e| format!("Could not reach the Nexus host: {e}"))?;
+    let (mut ws, _) =
+        tokio_tungstenite::client_async_with_config("ws://localhost/", stream, Some(crate::server::socket_config()))
+            .await
+            .map_err(|e| format!("Could not reach the Nexus host: {e}"))?;
     let hello = json!({ "hello": { "token": token, "protocol": PROTOCOL } });
     ws.send(Message::text(hello.to_string()))
         .await

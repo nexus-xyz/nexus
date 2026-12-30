@@ -40,7 +40,9 @@ mod socket {
 
     use nexus_credentials::host_socket::{REDACT_CALL, TOKEN_FILE};
     use serde_json::{Value, json};
-    use tokio_tungstenite::tungstenite::{Message, WebSocket, client};
+    use tokio_tungstenite::tungstenite::client::client_with_config;
+    use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+    use tokio_tungstenite::tungstenite::{Message, WebSocket};
 
     /// As long as the built-in server waits for the host.
     const WAIT: Duration = Duration::from_secs(5);
@@ -76,7 +78,12 @@ mod socket {
     /// request, whose answer is `{ "id": 1, "ok": … }` or `{ "id": 1, "error": "…" }`. Pushed events are skipped.
     fn exchange<S: Read + Write>(stream: S, token: &str, body: Value) -> Result<Value, String> {
         let deadline = Instant::now() + WAIT;
-        let (mut ws, _) = client("ws://localhost/", stream).map_err(|error| error.to_string())?;
+        // The host answers in one frame: a page of 16 MiB is larger in JSON than the frame limit there is otherwise.
+        let config = WebSocketConfig::default();
+        let message = config.max_message_size;
+        let config = config.max_frame_size(message);
+        let (mut ws, _) =
+            client_with_config("ws://localhost/", stream, Some(config)).map_err(|error| error.to_string())?;
         let hello = json!({ "hello": { "token": token, "protocol": nexus_workbench::api::PROTOCOL } });
         ws.send(Message::text(hello.to_string()))
             .map_err(|error| error.to_string())?;
