@@ -47,7 +47,7 @@ export function warmReader() {
 export interface View {
   link(url: string): void
   drawn(): void
-  fallback(): void
+  failed(): void
 }
 
 export class Pane {
@@ -69,11 +69,7 @@ export class Pane {
     end: () => this.end(),
     rest: () => this.send({ kind: 'rest' }),
     ping: () => this.send({ kind: 'ping' }),
-    fallback: () => this.view.fallback(),
-    failed: () => {
-      notify("Couldn't start the PDF reader", { tone: 'error' })
-      this.view.fallback()
-    },
+    failed: () => this.view.failed(),
   })
 
   constructor(private host: HTMLElement, private props: ReaderProps, private view: View) {

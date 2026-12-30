@@ -77,7 +77,7 @@ function setup() {
     port2 = {}
     constructor() { ports.push(this.port1); channels.add(this.port1) }
   })
-  const view = { link: vi.fn(), drawn: vi.fn(), fallback: vi.fn() }
+  const view = { link: vi.fn(), drawn: vi.fn(), failed: vi.fn() }
   const pane = new Pane(host as unknown as HTMLElement, props, view)
   panes.add(pane)
   const port = ports[0]!
@@ -486,6 +486,6 @@ it('keeps the still during a failed wake and retries the frame once', async () =
   expect(frames).toHaveLength(3)
   expect(pictures[0]?.removed).toBe(false)
   ports[2]!.receive({ kind: 'failed' })
-  expect(view.fallback).toHaveBeenCalledOnce()
+  expect(view.failed).toHaveBeenCalledOnce()
   pane.close()
 })

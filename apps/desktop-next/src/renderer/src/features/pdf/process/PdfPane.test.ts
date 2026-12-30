@@ -9,12 +9,12 @@ import { canRest } from './visit'
 beforeEach(() => { vi.useFakeTimers() })
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 
-function frame() {
-  const actions = { open: vi.fn(), end: vi.fn(), ping: vi.fn(), rest: vi.fn(), failed: vi.fn(), fallback: vi.fn() }
+function frame(drawn = true) {
+  const actions = { open: vi.fn(), end: vi.fn(), ping: vi.fn(), rest: vi.fn(), failed: vi.fn() }
   const pane = new Lifecycle(actions)
   actions.ping.mockImplementation(() => pane.pong())
   pane.wake()
-  pane.drawn()
+  if (drawn) pane.drawn()
   return { actions, pane }
 }
 
@@ -82,14 +82,49 @@ it('opens again each time when it lasted for a while in between', () => {
   pane.close()
 })
 
-it('falls back after ten seconds without drawn and cancels timers on close', () => {
-  const { pane, actions } = frame()
-  pane.died()
-  vi.advanceTimersByTime(10_000)
-  expect(actions.fallback).toHaveBeenCalledOnce()
+it('waits for a slow first draw while the frame answers', () => {
+  const { pane, actions } = frame(false)
+  vi.advanceTimersByTime(9_999)
+  expect(actions.ping).not.toHaveBeenCalled()
+  vi.advanceTimersByTime(1)
+  expect(actions.ping).toHaveBeenCalledOnce()
+  vi.advanceTimersByTime(60_000)
+  expect(actions.open).toHaveBeenCalledOnce()
+  expect(actions.failed).not.toHaveBeenCalled()
+  pane.drawn()
+  expect(pane.phase).toBe('live')
   pane.close()
+  actions.ping.mockClear()
   vi.advanceTimersByTime(PARK_IDLE_MS)
+  expect(actions.ping).not.toHaveBeenCalled()
   expect(actions.rest).not.toHaveBeenCalled()
+})
+
+it('ends an opening frame after two missed pings, then reports a second failure', () => {
+  const { pane, actions } = frame(false)
+  actions.ping.mockReset()
+  vi.advanceTimersByTime(10_000)
+  expect(actions.ping).toHaveBeenCalledOnce()
+  vi.advanceTimersByTime(5_000)
+  expect(actions.ping).toHaveBeenCalledTimes(2)
+  expect(actions.open).toHaveBeenCalledOnce()
+  vi.advanceTimersByTime(5_000)
+  expect(actions.end).toHaveBeenCalledOnce()
+  expect(actions.open).toHaveBeenCalledTimes(2)
+  vi.advanceTimersByTime(20_000)
+  expect(actions.failed).toHaveBeenCalledOnce()
+  expect(actions.open).toHaveBeenCalledTimes(2)
+  expect(pane.phase).toBe('closed')
+})
+
+it('retries again if a responsive but undrawn frame dies outside the retry window', () => {
+  const { pane, actions } = frame(false)
+  pane.died()
+  vi.advanceTimersByTime(60_001)
+  pane.died()
+  expect(actions.open).toHaveBeenCalledTimes(3)
+  expect(actions.failed).not.toHaveBeenCalled()
+  pane.close()
 })
 
 it('adds adjacent wheels, preserves key order and discards expired input', () => {

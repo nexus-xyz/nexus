@@ -173,7 +173,7 @@ async function runProcess(job: Job) {
   let failed = false
   let drawn = false
   const reader = new Pane(host, { source, path: job.path, file: job.path, forAgent: job.path }, {
-    drawn: () => { drawn = true }, fallback: () => { failed = true }, link: () => {},
+    drawn: () => { drawn = true }, failed: () => { failed = true }, link: () => {},
   })
   const wait = async (until: () => boolean) => {
     const since = now()
