@@ -25,15 +25,17 @@ export function keepRows(id: string, left: Left | undefined) {
   else notebooks.delete(id)
 }
 
-export function rowsLeft(id: string, version: string | undefined) {
+/** The rows that were left, if they still have these heights. */
+export function rowsLeft(id: string, version: string | undefined, width: number) {
   const left = notebooks.get(id)
-  if (left && left.version === version) return left
+  if (left && left.version === version && left.width === width) return left.rows
 }
 
-/** The top of the row at `index`: the heights that were measured, and `estimate` for every other row. */
-export function startOf(cells: readonly { key: string }[], measured: readonly { key: unknown; size: number }[], index: number, estimate: number) {
+/** Where to open: `into` the row at `index`. A row that was not measured has the height `estimate`. */
+export function openAt(cells: readonly { key: string }[], measured: readonly { key: unknown; size: number }[], index: number, into: number, estimate: number) {
   const sizes = new Map(measured.map((row) => [row.key, row.size]))
   let top = 0
   for (let i = 0; i < index; i++) top += sizes.get(cells[i]!.key) ?? estimate
-  return top
+  // Far into a row that has only an estimate is past its end. The list would not draw it, and never learn its height.
+  return sizes.has(cells[index]!.key) ? top + into : top
 }

@@ -6,7 +6,7 @@ import { takeFocus } from '@/models/workbench/files'
 import { Button, EmptyState, IconButton } from '@/ui'
 import { askAbout } from '../ask'
 import { openNotebook } from '../read'
-import { keepRows, rowsLeft, startOf } from '../layout'
+import { keepRows, openAt, rowsLeft } from '../layout'
 import type { Notebook as Book } from '../notebook'
 import { Cell } from './Cell'
 import { FindBar } from './FindBar'
@@ -28,7 +28,11 @@ export interface Props {
 export function Notebook(props: Props) {
   const { text, cut, showSource } = props
   const opened = useMemo(() => (cut ? undefined : openNotebook(text)), [cut, text])
-  if (opened?.kind === 'notebook' && opened.notebook.cells.length) return <Cells {...props} book={opened.notebook} />
+  // The list needs its width before it draws: the heights it kept hold for one width.
+  const [pane, setPane] = useState<HTMLDivElement | null>(null)
+  if (opened?.kind === 'notebook' && opened.notebook.cells.length) {
+    return <div ref={setPane} className="h-full">{pane && <Cells {...props} pane={pane} book={opened.notebook} />}</div>
+  }
   let title = "Couldn't read this notebook"
   let description = "This file isn't a valid Jupyter notebook."
   if (!opened) description = 'This notebook exceeds the 64 MB preview limit.'
@@ -42,7 +46,7 @@ export function Notebook(props: Props) {
 
 const ESTIMATE = 132
 
-function Cells({ book: { cells, language }, session, path, version, image, forAgent, onAsk }: Props & { book: Book }) {
+function Cells({ book: { cells, language }, pane, session, path, version, image, forAgent, onAsk }: Props & { book: Book; pane: HTMLElement }) {
   const scroller = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     // A slow file can arrive after the person has already moved back to the chat.
@@ -60,8 +64,9 @@ function Cells({ book: { cells, language }, session, path, version, image, forAg
     const kept = placeOf(session).files
     const index = Math.min(kept?.[row] ?? 0, cells.length - 1)
     const into = kept?.[offset] ?? 0
-    const left = rowsLeft(id, version)
-    return { index, key: cells[index]!.key, offset: into, left, version, top: startOf(cells, left?.rows ?? [], index, ESTIMATE) + into }
+    const width = pane.clientWidth
+    const rows = rowsLeft(id, version, width)
+    return { index, key: cells[index]!.key, offset: into, version, width, rows, top: openAt(cells, rows ?? [], index, into, ESTIMATE) }
   })
   const anchor = useRef<{ index: number; key: string; offset: number }>(initial)
   const key = useCallback((index: number) => cells[index]!.key, [cells])
@@ -72,33 +77,27 @@ function Cells({ book: { cells, language }, session, path, version, image, forAg
     getItemKey: key,
     estimateSize: () => ESTIMATE,
     overscan: 3,
-    initialMeasurementsCache: initial.left?.rows,
+    initialMeasurementsCache: initial.rows,
     initialOffset: initial.top,
   })
   // Heights hold for one width and one version of the file. Rows that are not mounted keep theirs when either changes,
   // so nothing of such a visit is kept.
-  const pane = useRef({ width: 0, changed: false })
-  useLayoutEffect(() => {
-    const view = scroller.current!
-    const width = view.clientWidth
-    pane.current.width = width
-    if (initial.left && initial.left.width !== width) {
-      list.measure()
-      view.querySelectorAll<HTMLDivElement>('[role=listitem]').forEach(list.measureElement)
-    }
+  const changed = useRef(false)
+  useEffect(() => {
     const observer = new ResizeObserver(() => {
       // Zero is a view that is going away, not one that is narrower.
-      if (view.clientWidth && view.clientWidth !== width) pane.current.changed = true
+      if (pane.clientWidth && pane.clientWidth !== initial.width) changed.current = true
     })
-    observer.observe(view)
+    observer.observe(pane)
     return () => observer.disconnect()
-  }, [initial, list])
+  }, [initial, pane])
   useEffect(() => {
-    if (version !== initial.version) pane.current.changed = true
+    if (version !== initial.version) changed.current = true
   }, [version, initial])
   useEffect(() => () => {
-    const { width, changed } = pane.current
-    keepRows(id, initial.version && !changed ? { version: initial.version, width, rows: list.takeSnapshot() } : undefined)
+    // A row of a hidden view was measured as zero.
+    const rows = list.takeSnapshot().filter((row) => row.size)
+    keepRows(id, initial.version && !changed.current ? { version: initial.version, width: initial.width, rows } : undefined)
   }, [id, initial, list])
   useLayoutEffect(() => {
     // A file watch can insert cells above the one that was being read.

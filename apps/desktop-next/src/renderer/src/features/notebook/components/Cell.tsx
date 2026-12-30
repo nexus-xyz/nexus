@@ -39,10 +39,12 @@ function LocalImage({ session, path, type, alt }: { session: string; path: strin
   const src = useMemo(() => data && !data.cut ? URL.createObjectURL(new Blob([data.bytes as BlobPart], { type })) : undefined, [data, type])
   useEffect(() => () => { if (src) URL.revokeObjectURL(src) }, [src])
   const name = session + '\0' + path
+  useEffect(() => {
+    if (src) missing.delete(name)
+    else if (!isPending) put(missing, name, true, PICTURES)
+  }, [src, isPending, name])
   if (isPending) return missing.has(name) ? <MissingImage path={path} /> : <div style={{ height: heldHeight(name) }} />
-  if (src) return <Picture src={src} alt={alt} path={path} name={name} />
-  put(missing, name, true, PICTURES)
-  return <MissingImage path={path} />
+  return src ? <Picture src={src} alt={alt} path={path} name={name} /> : <MissingImage path={path} />
 }
 
 const plain = 'selectable overflow-x-auto font-mono text-sm whitespace-pre-wrap break-words'
