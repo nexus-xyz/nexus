@@ -65,8 +65,13 @@ impl LocalRoutes for LocalChildren {
         self.0.queue(computer)
     }
 
-    fn take(&self, session: String, computer: String) -> BoxFuture<'static, Result<i64, CloudRefusal>> {
-        self.0.take(session, computer)
+    fn take(
+        &self,
+        session: String,
+        computer: String,
+        seen: Option<i64>,
+    ) -> BoxFuture<'static, Result<i64, CloudRefusal>> {
+        self.0.take(session, computer, seen)
     }
 
     fn delivered(&self, session: String, mut delivered: Delivered) -> BoxFuture<'static, Result<(), CloudRefusal>> {

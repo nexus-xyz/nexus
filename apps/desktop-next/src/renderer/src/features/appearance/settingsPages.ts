@@ -12,5 +12,6 @@ const APPEARANCE = [
   { anchor: 'team', label: 'Show team in sidebar', words: 'online teammates' },
   { anchor: 'replies', label: 'Reply streaming', words: 'show replies word paragraph' },
   { anchor: 'width', label: 'Conversation width', words: 'wide narrow full width column characters line length' },
+  { anchor: 'default-interface', label: 'Default interface', words: 'restore reset safe mode layout background theme colors broken' },
 ]
 defineSettingsSection({ id: 'appearance', label: 'Appearance', row: 'appearance', order: 10, words: 'preferences look display', rows: APPEARANCE, component: part(() => import('./Appearance').then((m) => m.Appearance)) })

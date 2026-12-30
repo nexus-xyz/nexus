@@ -151,7 +151,7 @@ The new-session screen centers one column (`new_code.rs:1096-1110`).
 - Title: "What should we build?", mt 8, 20/28, normal weight, centered.
 - Composer, then its row (see Composer), then the plan line until it is closed or three starts are done.
 - "Start from an example": rows of 32, 40 below.
-- "Background" button in the corner: None (default), Daily, or one of seven arts, drawn by `features/backgrounds`: the six of GPUI and Meadow, which is this app's own. It moves at 20 frames a second and only in a focused window, and never with reduced motion.
+- "Background" button in the corner: None (default), Daily, or one of seven arts, drawn by `features/backgrounds`: the six of GPUI and Meadow, which is this app's own. The arts are drawn in the theme's ink. Meadow alone has a "Coloured" switch in the picker: its sky, clouds, hills and grass then take `--color-meadow-*`, over any Transparency, with nothing new blurred. Daily goes on through the same seven. It moves at 20 frames a second and only in a focused window, and never with reduced motion.
 - Recents card, 32 to 40 below: p 6, r 16, bg `surface`. Rows h 32, px 8, r 6, 13/18.
 - Recents strings: "Pick up where you left off", "All sessions".
 

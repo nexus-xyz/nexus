@@ -2,8 +2,9 @@
 //!
 //! A sender whose answer was lost cannot know if its message arrived, so it sends it again with the same id. The id is
 //! kept in `sent_messages` (store/sent_messages.rs) in the transaction that logs the message's `User` row
-//! ([`Workbench::log_person`]). So an id is taken exactly when its message is in the log: a send that fails before
-//! that leaves no id, and its retry goes through. A host that crashes after it logs the row keeps the id too.
+//! ([`Workbench::log_person`]). A send that fails before that leaves no id, and its retry goes through. So does the
+//! retry of a message that was logged and then refused, before the agent was given it ([`Workbench::refuse_owed`]). A
+//! host that crashes after it logs the row keeps the id too.
 
 use crate::event::WbEvent;
 use crate::session_commands::plain_name;

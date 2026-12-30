@@ -71,4 +71,23 @@ impl Workbench {
             Ok((count, rows))
         })
     }
+
+    /// Message `seq` was refused after it was logged, and its sender has the error. If it is still owed, this logs its
+    /// `QueueDropped` and forgets its id, so the same message sent again reaches the agent. One that is owed no more was
+    /// given to the agent or taken back: its id stays. So does the id of an input to a session Gateway owns: its receipt
+    /// says that it was cancelled ([`crate::bot_turns`]).
+    pub(crate) fn refuse_owed(&self, thread_id: &str, seq: i64) -> Result<()> {
+        self.append_atomic(|store| {
+            if !store.settle_turn(thread_id, seq)? {
+                return Ok(((), Vec::new()));
+            }
+            let mut rows = vec![store.append(thread_id, now_ms(), &WbEvent::QueueDropped { seq })?];
+            if crate::bot_turns::owned(store, thread_id)? {
+                rows.extend(crate::bot_turns::settle_dropped(store, thread_id, &[seq], now_ms())?);
+            } else {
+                store.forget_sent(thread_id, seq)?;
+            }
+            Ok(((), rows))
+        })
+    }
 }

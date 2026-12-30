@@ -1,12 +1,34 @@
 import { expect, test } from 'vitest'
 import { ARTS, artOf, choiceOf } from './choice'
-import { BAYER, drawer, gridOf } from './fields'
+import { BAYER, drawer, gridOf, MEADOW_PARTS } from './fields'
 
 test('None is the usual, and what cannot be read is the usual', () => {
-  const usual = { pick: 'none', strength: 'normal', motion: true }
+  const usual = { pick: 'none', strength: 'normal', motion: true, coloured: false }
   expect(choiceOf({})).toEqual(usual)
-  expect(choiceOf({ pick: 'aurora', strength: 9, motion: 'yes' })).toEqual(usual)
-  expect(choiceOf({ pick: 'daily', strength: 'bold', motion: false })).toEqual({ pick: 'daily', strength: 'bold', motion: false })
+  expect(choiceOf({ pick: 'aurora', strength: 9, motion: 'yes', coloured: 'yes' })).toEqual(usual)
+  expect(choiceOf({ pick: 'daily', strength: 'bold', motion: false })).toEqual({ pick: 'daily', strength: 'bold', motion: false, coloured: false })
+  expect(choiceOf({ pick: 'meadow', coloured: true })).toMatchObject({ pick: 'meadow', coloured: true })
+})
+
+test('Daily picks the same art on each day as before Meadow had colours', () => {
+  // Days 20 000 to 20 013 since 1970: two turns of the seven.
+  const days = Array.from({ length: 14 }, (_, day) => artOf('daily', (20_000 + day) * 86_400_000 + 3_600_000))
+  expect(days).toEqual(['lattice', 'orbits', 'convergence', 'moire', 'horizon', 'meadow', 'eclipse', 'lattice', 'orbits', 'convergence', 'moire', 'horizon', 'meadow', 'eclipse'])
+})
+
+test('coloured Meadow tells each dot its part: sky and clouds above, grass below', () => {
+  const grid = gridOf(640, 400)
+  const levels = drawer('meadow', grid)
+  levels(0)
+  const parts = levels.parts!
+  expect(parts).toHaveLength(grid.cols * grid.rows)
+  const at = (part: (typeof MEADOW_PARTS)[number]) => MEADOW_PARTS.indexOf(part)
+  const row = (r: number) => [...parts.slice(r * grid.cols, (r + 1) * grid.cols)]
+  expect(row(0).every((p) => p === at('sky') || p === at('cloud'))).toBe(true)
+  expect(row(grid.rows - 1).every((p) => p === at('grass'))).toBe(true)
+  for (const part of MEADOW_PARTS) expect(parts.includes(at(part))).toBe(true)
+  // The other arts have one ink.
+  for (const art of ARTS) if (art !== 'meadow') expect(drawer(art, grid).parts).toBeUndefined()
 })
 
 test('Daily shows each art once in seven days', () => {
@@ -40,6 +62,16 @@ test('in Meadow the clouds drift and the grass sways', () => {
   const changed = (from: number, to: number) => first.slice(from * grid.cols, to * grid.cols).some((v, i) => v !== later[from * grid.cols + i])
   expect(changed(0, Math.floor(grid.rows * 0.35))).toBe(true)
   expect(changed(Math.floor(grid.rows * 0.75), grid.rows)).toBe(true)
+})
+
+test('coloured Meadow has more dots in its sky and hills, and stays quiet', () => {
+  const grid = gridOf(640, 400)
+  const lit = (levels: Uint8Array, from: number, to: number) => levels.slice(from * grid.cols, to * grid.cols).reduce((sum, v) => sum + (v > 5 ? 1 : 0), 0)
+  const sky = Math.floor(grid.rows * 0.4)
+  const plain = drawer('meadow', grid)(0).slice()
+  const coloured = drawer('meadow', grid, true)(0)
+  expect(lit(coloured, 0, sky)).toBeGreaterThan(1.5 * lit(plain, 0, sky))
+  expect(lit(coloured, 0, grid.rows) / coloured.length).toBeLessThan(0.35)
 })
 
 test.each(ARTS)('%s lights some dots, moves, and draws the same time the same way', (art) => {
