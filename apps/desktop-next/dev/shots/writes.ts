@@ -131,8 +131,8 @@ export default {
     await click(page, 'triage')
     await click(page, 'Reject…')
     await page.getByLabel('Reason').fill('It sends issue text elsewhere.')
-    await click(page, 'Confirm')
-    await see(page, 'Refused')
+    await click(page, 'Reject request')
+    await see(page, 'Rejected')
   }) },
   catalog: write('catalog', async (page) => {
     await click(page, 'Review kit')
