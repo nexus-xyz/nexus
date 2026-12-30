@@ -36,6 +36,13 @@ describe('Timeline', () => {
     expect(tool(rows[1])).toMatchObject({ state: 'done', output: 'ok' })
   })
 
+  it('knows how long a call took, without the time it waited for the person', () => {
+    const at = (second: number, event: Record<string, unknown>) => ({ at: `2026-12-21T07:00:${String(second).padStart(2, '0')}Z`, event })
+    const timeline = new Timeline()
+    timeline.read([at(0, call), at(1, { kind: 'approval', requestId: 'r', toolUseId: 't1', tool: 'Bash', input: {} }), at(31, { kind: 'approvalResolved', requestId: 'r', decision: 'allow' }), at(34, { kind: 'toolResult', id: 't1', output: 'ok' })].map((one, n) => ({ ...one, seq: n + 1 })) as unknown as StoredEvent[])
+    expect(tool(timeline.rows[0]).ms).toBe(4_000)
+  })
+
   it('says a refusal once when the agent gives it as its answer too', () => {
     const refusal = 'API Error: 402 person limit: this call may cost up to $2.728100'
     const { rows } = read({ kind: 'user', text: refusal }, { kind: 'turnStart', turnId: 'a' }, { kind: 'text', id: 'x', text: refusal, parent: null }, { kind: 'turnEnd', turnId: 'a', status: 'error', durationMs: 5, error: refusal })

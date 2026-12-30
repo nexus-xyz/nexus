@@ -16,6 +16,7 @@ export { type Saved, type SavedRow, useHasSaved, useHeard, useSaved } from './sa
 export { useWorkspaceProject } from './noProject'
 export { keepPayer, useKeeps, useMoved, useNamed } from './ranOn'
 export { findSessions, holdSidebar, listsOf, sessionOf, useOpenSession, useSidebar } from './sidebar'
+export { sourcesOf } from './timeline'
 export type { Ask, Lost, Picture, Row, ToolState } from './timeline'
 export { cancelSignInOnceMore, markStopped, signInOnceMore, usePersonOnly, usePlanStopped, useSigningInAgain } from './personOnly'
 export * from './requests'
