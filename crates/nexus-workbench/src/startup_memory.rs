@@ -155,6 +155,10 @@ pub(crate) async fn cloud(
     instructions: Instructions,
     review: bool,
 ) -> Cloud {
+    // An incognito session reads no memory.
+    if crate::incognito::is(&record.summary.id) {
+        return Cloud::none(instructions);
+    }
     let session = &record.summary;
     let picked = workbench.store().cloud_projects(&record.scope);
     let project = match picked {

@@ -159,7 +159,7 @@ fn launch_of(args: &[&str]) -> Launch {
 #[test]
 fn an_incognito_launch_shares_no_memory_and_takes_its_agents_flags() {
     let mut launch = launch_of(&["-p"]);
-    super::launch("t_flags", SessionAgent::Claude, true, &mut launch).expect("Claude runs incognito");
+    agent_launch("t_flags", SessionAgent::Claude, true, &mut launch).expect("Claude runs incognito");
     let env = &launch.spawn.env;
     assert_eq!(
         env.get(nexus_agent_memory::tools::SHARING_ENV).map(String::as_str),
@@ -180,6 +180,6 @@ fn an_agent_that_keeps_its_own_history_is_refused() {
     assert!(admits(SessionAgent::Opencode, false).is_ok());
     assert!(admits(SessionAgent::Opencode, true).is_err());
     let mut launch = launch_of(&[]);
-    assert!(super::launch("t_own", SessionAgent::Opencode, true, &mut launch).is_err());
+    assert!(agent_launch("t_own", SessionAgent::Opencode, true, &mut launch).is_err());
     forget("t_own");
 }

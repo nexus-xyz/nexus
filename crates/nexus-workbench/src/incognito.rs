@@ -82,9 +82,61 @@ fn refusal(agent: SessionAgent) -> String {
     }
 }
 
-/// Changes the launch of incognito session `id` so that it keeps nothing: no usage report, no shared memory, and the
-/// agent's own no-history flags.
-pub(crate) fn launch(id: &str, agent: SessionAgent, own_login: bool, launch: &mut Launch) -> Result<()> {
+/// Refuses a copy of session `id` (a fork, side chat or handoff) when it is incognito.
+pub(crate) fn copyable(id: &str) -> Result<()> {
+    if is(id) { Err(NO_COPY.into()) } else { Ok(()) }
+}
+
+/// Whether session `record` goes on from its agent's own conversation. An incognito agent kept none, so it can't.
+pub(crate) fn resumed(record: &crate::store::ThreadRecord) -> Result<bool> {
+    let goes_on = record.native_started || record.fork_from.is_some();
+    if goes_on && is(&record.summary.id) {
+        Err(ENDED.into())
+    } else {
+        Ok(record.native_started)
+    }
+}
+
+/// The shared memory of session `id`: none when it is incognito.
+pub(crate) fn sharing(id: &str, chosen: nexus_agent_memory::Sharing) -> nexus_agent_memory::Sharing {
+    if is(id) {
+        nexus_agent_memory::Sharing::Off
+    } else {
+        chosen
+    }
+}
+
+/// The text that names session `id` and its branch: none of an incognito session's messages.
+pub(crate) fn named_from<'a>(id: &str, text: &'a str) -> &'a str {
+    if is(id) { "" } else { text }
+}
+
+/// The title of incognito session `id`; None for another.
+pub(crate) fn title(id: &str) -> Option<String> {
+    is(id).then(|| TITLE.to_owned())
+}
+
+/// Deletes session `id` from `store`. An incognito one is overwritten, and its folder goes too.
+pub(crate) fn delete(store: &crate::store::Store, id: &str) -> Result<()> {
+    if !is(id) {
+        return store.delete_thread(id);
+    }
+    store.delete_incognito(id)?;
+    forget(id);
+    Ok(())
+}
+
+/// Changes the launch of session `id`, when it is incognito, so that it keeps nothing: no usage report, no shared
+/// memory, and the agent's own no-history flags.
+pub(crate) fn launch(id: &str, summary: &crate::event::ThreadSummary, launch: &mut Launch) -> Result<()> {
+    if !is(id) {
+        return Ok(());
+    }
+    let own_login = summary.via == crate::event::Via::Subscription && summary.provider.is_none();
+    agent_launch(id, summary.agent, own_login, launch)
+}
+
+fn agent_launch(id: &str, agent: SessionAgent, own_login: bool, launch: &mut Launch) -> Result<()> {
     launch.subscription_usage = None;
     let env = &mut launch.spawn.env;
     env.insert(
@@ -115,8 +167,10 @@ pub(crate) struct Begun {
 }
 
 impl Begun {
+    /// Marks new session `id` incognito, before it is bound to sync or shown.
     pub(crate) fn new(workbench: &Workbench, id: &str) -> Result<Begun> {
-        workbench.begin_incognito(id)?;
+        workbench.store().mark_incognito(id)?;
+        sessions().insert(id.to_owned());
         Ok(Begun {
             workbench: Some(workbench.clone()),
             id: id.to_owned(),
@@ -131,37 +185,27 @@ impl Begun {
 
 impl Drop for Begun {
     fn drop(&mut self) {
-        if let Some(workbench) = self.workbench.take() {
-            workbench.end_incognito(&self.id);
+        let Some(workbench) = self.workbench.take() else {
+            return;
+        };
+        if let Err(error) = workbench.store().delete_incognito(&self.id) {
+            eprintln!(
+                "nexus-workbench: {}: could not delete the incognito session: {error}",
+                self.id
+            );
         }
+        forget(&self.id);
     }
 }
 
-impl Workbench {
-    /// Marks new session `id` incognito, before it is bound to sync or shown.
-    pub(crate) fn begin_incognito(&self, id: &str) -> Result<()> {
-        self.store().mark_incognito(id)?;
-        sessions().insert(id.to_owned());
-        Ok(())
+/// Deletes the incognito sessions that a crash or a quit left in `store`, then answers its open sessions. Runs once,
+/// as the workbench opens to own the store: a workbench beside the owner must not, since the owner may run them.
+pub(crate) fn recover(store: &crate::store::Store) -> Result<Vec<(String, i64)>> {
+    for id in store.incognito_sessions()? {
+        store.delete_incognito(&id)?;
+        forget(&id);
     }
-
-    /// Deletes incognito session `id` and all it left.
-    pub(crate) fn end_incognito(&self, id: &str) {
-        if let Err(error) = self.store().delete_incognito(id) {
-            eprintln!("nexus-workbench: {id}: could not delete the incognito session: {error}");
-        }
-        forget(id);
-    }
-
-    /// Deletes the incognito sessions that a crash or a quit left. Runs once, as the workbench opens.
-    pub(crate) fn sweep_incognito(&self) -> Result<()> {
-        let left = self.store().incognito_sessions()?;
-        for id in left {
-            self.store().delete_incognito(&id)?;
-            forget(&id);
-        }
-        Ok(())
-    }
+    store.open_sessions()
 }
 
 #[cfg(test)]

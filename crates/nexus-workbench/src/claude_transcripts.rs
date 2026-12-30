@@ -299,6 +299,26 @@ pub fn forget(copies: &Path, thread_id: &str) {
 }
 
 impl crate::Workbench {
+    /// Where the Claude Code of `spawn` keeps session `thread_id`'s transcript. When `restore` names the conversation
+    /// it goes on from, that is put back there first. None for another agent, and for an incognito session, whose
+    /// agent writes no transcript and of which the workbench keeps no copy.
+    pub(crate) async fn claude_transcript(
+        &self,
+        thread_id: &str,
+        agent: crate::event::SessionAgent,
+        spawn: &crate::process::Spawn,
+        restore: Option<&str>,
+    ) -> Option<Option<Place>> {
+        if agent != crate::event::SessionAgent::Claude || crate::incognito::is(thread_id) {
+            return None;
+        }
+        let place = Place::of(&spawn.env, &spawn.cwd);
+        if let (Some(place), Some(id)) = (place.clone(), restore) {
+            self.restore_transcript(thread_id, place, id).await;
+        }
+        Some(place)
+    }
+
     /// Before a resume: puts conversation `id` back where this run's Claude Code will look, when it is elsewhere.
     pub(crate) async fn restore_transcript(&self, thread_id: &str, place: Place, id: &str) {
         let config = self.config();
