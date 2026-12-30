@@ -51,7 +51,7 @@ export function MarkdownPreview({ path, text, onOpen }: { path: string; text: st
     [path, onOpen],
   )
   return (
-    <div className="scroll-y h-full overflow-y-auto px-5 py-4">
+    <div tabIndex={-1} className="scroll-y h-full overflow-y-auto px-5 py-4">
       <FileOpener value={open}>
         <Markdown text={text} />
       </FileOpener>

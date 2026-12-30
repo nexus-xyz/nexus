@@ -21,7 +21,7 @@ function SubsessionLine({ id, title, status }: { id: string; title: string; stat
     <button
       type="button"
       onClick={() => navigate('session', { session: id })}
-      className="focus-ring transition-state flex w-full min-w-0 items-center gap-2 rounded-md bg-well px-3 py-2 text-left text-sm hover:bg-hover"
+      className="focus-ring transition-state flex w-full min-w-0 items-center gap-2 rounded-md bg-well px-3 py-2 text-left text-sm hover:bg-muted"
     >
       <Icon icon={GitBranch} size={14} className="text-faint" />
       <span title={title} className="min-w-0 flex-1 truncate text-foreground">{title}</span>

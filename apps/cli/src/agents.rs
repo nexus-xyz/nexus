@@ -633,9 +633,6 @@ pub(crate) fn launch_available(agent: Agent) -> bool {
 }
 
 pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Config, style: &Style) -> Result<i32> {
-    if let Some(reason) = agent.entry().platform_refusal(Platform::current()) {
-        return Err(CliError::usage(reason, None).into());
-    }
     if !launch_available(agent) {
         return Err(CliError::usage(
             format!(
@@ -691,6 +688,10 @@ pub fn launch_agent(agent: Agent, argv: &[String], ctx: &Context, config: &Confi
             }
         }
         return Ok(0);
+    }
+    // Help describes the command on every platform; only a launch needs one the agent supports.
+    if let Some(reason) = agent.entry().platform_refusal(Platform::current()) {
+        return Err(CliError::usage(reason, None).into());
     }
 
     if args.conflict {

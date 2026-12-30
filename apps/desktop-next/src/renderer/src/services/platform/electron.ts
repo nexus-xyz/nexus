@@ -75,7 +75,7 @@ export function electronPlatform(): Platform {
   return {
     kind: 'electron',
     os,
-    has: { localEngine: true, folderPicker: true, revealInFolder: true, newWindow: true, ownTitleBar: true, glass: bridge.glass, signIn: true, withoutAccount: true, nexus: true, allowLogins: true, pointing: true, desktop: true },
+    has: { localEngine: true, folderPicker: true, revealInFolder: true, newWindow: true, ownTitleBar: true, glass: bridge.glass, signIn: true, withoutAccount: true, nexus: true, allowLogins: true, pointing: true, film: false, desktop: true },
     call: (method, ...args) =>
       bridge.call(method, ...args).catch((refusal) => {
         throw refused(refusal)
@@ -84,6 +84,7 @@ export function electronPlatform(): Platform {
     onConnected: (listener) => bridge.onConnected(listener),
     core: (server) => messagePortTransport(() => connect(server)),
     speech,
+    film: async () => null,
     setZoom: (factor) => bridge.setZoom(factor),
   }
 }

@@ -10,6 +10,7 @@ import { type Phrase, type Speech, SPEECH_TOKEN, voiceFile } from './fake/speech
 import { launch, needScreen } from './launch'
 import { buildPage } from './page'
 import { hashOf } from './hash'
+import { still } from './still'
 
 // `npx tsx dev/voice.ts [browser|electron] [words of a check's name]`: dictation and voice calls, with a microphone that
 // plays a sound file and a speech service that knows its sounds (dev/fake/speech.ts). In a browser, and in the real
@@ -102,6 +103,10 @@ const checks: Record<string, Check> = {
       assert.equal(await box(page).getAttribute('placeholder'), 'Speak now')
       assert.deepEqual((await page.evaluate(() => (window as { said?: string[] }).said))?.slice(0, 2), ['Starting…', 'Speak now'])
       await shot('dictation-speak-now')
+      await button(page, 'Stop dictating').hover()
+      const hint = await page.getByRole('tooltip').innerText()
+      await shot('dictation-stop')
+      assert.match(hint, /Stop dictating/)
       await until(async () => assert.match(await box(page).inputValue(), /^fix the/i))
       await shot('dictation-voice')
       await button(page, 'Stop dictating').click()
@@ -129,8 +134,7 @@ const checks: Record<string, Check> = {
       await button(page, /^Dictate/).click()
       await page.locator('[data-dictation-note]').getByText('No sound from this microphone').waitFor()
       await shot('dictation-silent')
-      await button(page, 'Stop dictating').click()
-      await button(page, 'Choose a microphone').first().click()
+      await page.locator('[data-dictation-note]').getByRole('button', { name: 'Choose a microphone' }).click()
       await page.getByRole('menuitemcheckbox', { name: /^System default/ }).waitFor()
       await until(async () => assert.ok((await page.getByRole('menuitemcheckbox').count()) >= 2))
       await shot('dictation-microphones')
@@ -218,6 +222,11 @@ const checks: Record<string, Check> = {
       await page.locator('[data-dictation-note]').getByText("Nexus can't use the microphone").waitFor()
       assert.equal(await page.locator('[data-dictation-note] button').count(), 0, 'a web page cannot open the system settings')
       await shot('dictation-refused')
+      await page.setViewportSize({ width: 390, height: 844 })
+      await shot('dictation-refused-phone')
+      const note = page.locator('[data-dictation-note]')
+      assert.match(await note.innerText(), /browser's site settings/)
+      assert.ok(await note.evaluate((el) => el.scrollWidth <= el.clientWidth))
     },
   },
   'voice: a spoken turn goes to the session, and the answer is said as it comes': {
@@ -228,6 +237,7 @@ const checks: Record<string, Check> = {
       await pace(shots ? 12 : 4)
       await talk(lab)
       await word(page, 'Listening')
+      await pane(page).getByText(/Mic is on/).waitFor()
       await shot('voice-listening')
       await page.locator('[data-voice-heard]').getByText('Fix the login redirect').waitFor()
       await page.getByRole('log').getByText('Fix the login redirect', { exact: true }).last().waitFor()
@@ -277,8 +287,11 @@ const checks: Record<string, Check> = {
       await page.getByRole('textbox', { name: 'Type to Nexus' }).fill('Fix it')
       await page.keyboard.press('Enter')
       await page.keyboard.press('Escape')
+      await foot(page, 'Mute').click()
+      await foot(page, 'Unmute').click()
       await word(page, 'Speaking')
       await page.keyboard.press('Space')
+      assert.equal(await foot(page, 'Unmute').count(), 0, 'Space muted the call instead of interrupting')
       // Then it listens. This microphone gives no sound at all, and the call says so after a while.
       await word(page, /^(Listening|Can't hear you)$/)
       assert.ok(await page.evaluate(() => (window as { words?: string[] }).words!.some((all) => all.includes('Interrupted'))), 'it was not interrupted')
@@ -388,7 +401,23 @@ const checks: Record<string, Check> = {
       await talk(lab)
       await word(page, 'Poor connection')
       await shot('voice-poor')
-      await page.getByRole('button', { name: 'Switch to text?' }).click()
+      assert.equal(await pane(page).getByText(/Mic is on/).count(), 0)
+      for (const button of [page.locator('[data-voice-mode]'), foot(page, 'Mute'), foot(page, 'Type'), foot(page, 'End')]) {
+        const fill = () => button.evaluate((el) => {
+          const style = getComputedStyle(el.hasAttribute('data-voice-mode') ? el : el.firstElementChild!)
+          return [style.backgroundColor, style.opacity]
+        })
+        await button.hover()
+        await still(button)
+        const hover = await fill()
+        await page.mouse.down()
+        await still(button)
+        assert.notDeepEqual(await fill(), hover, 'Press should look different from hover')
+        await page.mouse.move(0, 0)
+        await page.mouse.up()
+      }
+      await page.getByRole('button', { name: /Leave voice/ }).waitFor()
+      await page.getByRole('button', { name: 'End call and type' }).click()
       await pane(page).waitFor({ state: 'detached' })
       await until(async () => assert.ok(await box(page).evaluate((field) => field === document.activeElement)))
     },
@@ -413,8 +442,9 @@ const checks: Record<string, Check> = {
       const { page, shot } = lab
       await talk(lab)
       await word(page, "Can't hear you")
-      await page.getByRole('button', { name: 'Type instead' }).waitFor()
       await shot('voice-refused')
+      assert.ok(await page.getByRole('button', { name: 'End call and type' }).isVisible())
+      assert.equal(await pane(page).getByText(/Mic is on/).count(), 0)
     },
   },
 }

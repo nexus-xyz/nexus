@@ -134,9 +134,9 @@ export interface Outcome {
 }
 const REASONS: Record<string, string> = {
   waiting_for_computer: 'Waiting for your computer',
-  no_plan: 'Waiting for your Claude plan',
+  no_plan: 'Waiting for your plan',
   plan_unsupported: 'No plan can run this agent in the cloud',
-  plan_used_up: 'Your Claude plan is used up',
+  plan_used_up: 'Your plan is used up',
   budget_limit: "You've reached your monthly limit",
   cloud_unavailable: "Cloud machines aren't available right now",
   start_failed: "Didn't start",

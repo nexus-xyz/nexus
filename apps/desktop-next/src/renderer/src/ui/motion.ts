@@ -3,7 +3,7 @@ import { useLayoutEffect } from 'react'
 // Motion that CSS cannot do alone: what React has already taken out of the page, and what changes place. Durations and
 // curves are the named ones of tokens.css, so reduced motion holds here too.
 
-export type Motion = 'press' | 'hover' | 'pop' | 'pop-out' | 'quick' | 'move' | 'reveal' | 'reveal-out' | 'panel' | 'panel-out' | 'turn' | 'swap' | 'swap-out' | 'toast-out'
+export type Motion = 'press' | 'hover' | 'pop' | 'pop-out' | 'quick' | 'move' | 'reveal' | 'reveal-out' | 'flow' | 'blend' | 'panel' | 'panel-out' | 'turn' | 'swap' | 'swap-out' | 'toast-out'
 
 /** `element.animate(frames, motion('move'))`: the duration and curve as tokens.css has them now. */
 export function motion(name: Motion, at: Element = document.documentElement): { duration: number; easing: string } {
@@ -146,9 +146,9 @@ export function comeFrom(element: HTMLElement, x: number, y = 0, seen = 0) {
 
 /** A box whose content is another now: it goes from the height it had to the one it has, also when more comes on the way.
  *  The box says `interpolate-size: allow-keywords`. */
-export function growFrom(element: HTMLElement, height: number) {
+export function growFrom(element: HTMLElement, height: number, name: Motion = 'panel') {
   if (!travels() || height === element.offsetHeight) return
-  element.animate([{ height: `${height}px` }, { height: 'auto' }], motion('panel'))
+  element.animate([{ height: `${height}px` }, { height: 'auto' }], motion(name))
 }
 
 /** Slides an element that closes `x` px away, then says so. Where nothing travels it fades. Answers how to take it back: that says how far it was. */

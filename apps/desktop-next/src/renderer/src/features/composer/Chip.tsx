@@ -14,7 +14,8 @@ export const Chip = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButto
     >
       {mark}
       {icon && <Icon icon={icon} size={15} className="text-icon" />}
-      <span className={cn('fade-end', spare && '@max-[600px]:sr-only')}>{children}</span>
+      {/* New session has a place picker beside the project and branch, so it needs more room. */}
+      <span className={cn('fade-end', spare && '@max-[420px]:sr-only @max-[600px]:in-[[data-strip]:has([data-place])]:sr-only')}>{children}</span>
       {after}
     </button>
   )

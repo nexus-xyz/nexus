@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { confirm, Loaded, Row, Section, useSave } from '@/features/settings'
+import { useAccess } from '@/models/access'
 import { failed, notify } from '@/models/notices'
 import { call } from '@/services/platform'
 import { Badge, Button, Input, Select } from '@/ui'
@@ -47,6 +48,7 @@ function Waiting({ live, plans, held }: { live: LivePlan; plans: Plan[]; held: b
       title: 'Keep your plan as it is?',
       body: `The ${live.ends || live.pending?.plan === 'free' ? 'cancellation' : 'scheduled change'} is removed, and your plan renews as before. Nothing is charged today.`,
       action: 'Keep my plan',
+      cancel: 'Not now',
       run: async () => {
         await call('billing.keepPlan')
         notify('Your plan stays as it is.', { tone: 'success' })
@@ -61,11 +63,30 @@ function Waiting({ live, plans, held }: { live: LivePlan; plans: Plan[]; held: b
   )
 }
 
+/** Reading a price or opening checkout does not save a change. */
+function usePreview() {
+  const client = useQueryClient()
+  const [busy, setBusy] = useState<string>()
+  const start = async (key: string, problem: string, read: () => Promise<void>) => {
+    if (busy) return
+    setBusy(key)
+    try {
+      await read()
+    } catch (error) {
+      failed(problem)(error)
+    } finally {
+      await client.invalidateQueries({ queryKey: ['billing'] })
+      setBusy(undefined)
+    }
+  }
+  return { busy, start }
+}
+
 export function Plans({ data }: { data: Billing }) {
   const plans = useQuery({ queryKey: ['billing', 'plans'], queryFn: () => call('billing.plans') })
   const [billed, setBilled] = useState<'month' | 'year' | null>(null)
   const interval = billed ?? data.live?.interval ?? 'month'
-  const save = useSave(['billing'])
+  const price = usePreview()
   const stripe = useStripe()
   const done = useDone()
   const live = data.live
@@ -73,7 +94,7 @@ export function Plans({ data }: { data: Billing }) {
   const held = !!data.planHold
 
   const choose = (plan: Plan) =>
-    void save.save(async () => {
+    void price.start(plan.key, live ? "Couldn't load the price" : "Couldn't open Stripe", async () => {
       const ask: PlanAsk = { plan: plan.key, interval, ...(plan.perSeat && { seats: live?.seats || plan.minSeats }) }
       if (!live) {
         const { url } = await call('billing.startPlan', ask)
@@ -90,24 +111,22 @@ export function Plans({ data }: { data: Billing }) {
     })
 
   /** The preview first: its day is what the person agrees to. Nothing is saved by it, so it says nothing but a refusal. */
-  const cancel = () => {
-    const ask: PlanAsk = { plan: 'free', interval: 'month' }
-    void call('billing.changePlan', { ...ask, dryRun: true }).then(
-      ({ at }) =>
-        confirm({
-          title: 'Cancel your plan?',
-          body: cancelWords(data.cancels!, day(at)),
-          action: 'Cancel plan',
-          cancel: 'Keep plan',
-          danger: true,
-          run: async () => {
-            await call('billing.changePlan', { ...ask, dryRun: false })
-            notify(`Your plan ends on ${day(at)}.`, { tone: 'success' })
-          },
-        }),
-      failed("Couldn't cancel the plan"),
-    )
-  }
+  const cancel = () =>
+    void price.start('free', "Couldn't load the cancellation date", async () => {
+      const ask: PlanAsk = { plan: 'free', interval: 'month' }
+      const { at } = await call('billing.changePlan', { ...ask, dryRun: true })
+      confirm({
+        title: 'Cancel your plan?',
+        body: cancelWords(data.cancels!, day(at)),
+        action: 'Cancel plan',
+        cancel: 'Keep plan',
+        danger: true,
+        run: async () => {
+          await call('billing.changePlan', { ...ask, dryRun: false })
+          notify(`Your plan ends on ${day(at)}.`, { tone: 'success' })
+        },
+      })
+    })
 
   return (
     <Section
@@ -116,20 +135,19 @@ export function Plans({ data }: { data: Billing }) {
       hint={live?.ends ? 'Keep your plan to change it.' : undefined}
       action={
         <div className="flex items-center gap-2">
-          {save.status}
-          <Select label="Billed" value={interval} onValueChange={(v) => setBilled(v as 'month' | 'year')} options={[{ value: 'month', label: 'Monthly' }, { value: 'year', label: 'Yearly' }]} />
+          <Select label="Billed" disabled={!!price.busy} value={interval} onValueChange={(v) => setBilled(v as 'month' | 'year')} options={[{ value: 'month', label: 'Monthly' }, { value: 'year', label: 'Yearly' }]} />
         </div>
       }
     >
       {data.planHold && <Row label={holdWords[data.planHold]} />}
       {live?.discount && <Row label={`Your plan: ${discountWords(live.discount)}`} hint="Prices here are before the discount." />}
-      {live && <Waiting live={live} plans={plans.data ?? []} held={held} />}
+      {live && <Waiting live={live} plans={plans.data ?? []} held={held || !!price.busy} />}
       <Loaded query={plans} what="the plans">
         {(all) => {
           const sold = all.filter((p) => p.includedHours > 0)
           if (!sold.length) return <Row label="No plans are available." />
           return sold.map((plan) => {
-            const price = plan.prices.find((p) => p.interval === interval) ?? plan.prices[0]
+            const rate = plan.prices.find((p) => p.interval === interval) ?? plan.prices[0]
             const current = live?.plan === plan.key && live.interval === interval
             return (
               <Row
@@ -140,10 +158,10 @@ export function Plans({ data }: { data: Billing }) {
                     {current && <Badge tone="neutral">Current</Badge>}
                   </span>
                 }
-                hint={price ? `${usd(Number(price.amountUsd))} ${plan.perSeat ? 'per seat ' : ''}per ${price.interval} · ${plan.includedHours} cloud hours and ${usd(Number(price.includedUsd))} of AI ${plan.perSeat ? 'per seat ' : ''}each month` : undefined}
+                hint={rate ? `${usd(Number(rate.amountUsd))} ${plan.perSeat ? 'per seat ' : ''}per ${rate.interval} · ${plan.includedHours} cloud hours and ${usd(Number(rate.includedUsd))} of AI ${plan.perSeat ? 'per seat ' : ''}each month` : undefined}
               >
                 {!current && (
-                  <Button size="sm" disabled={held || !!live?.ends || save.busy} aria-label={`${live ? 'Switch to' : 'Subscribe to'} ${plan.name}`} onClick={() => choose(plan)}>
+                  <Button size="sm" disabled={held || !!live?.ends || !!price.busy} loading={price.busy === plan.key} aria-label={`${live ? 'Switch to' : 'Subscribe to'} ${plan.name}`} onClick={() => choose(plan)}>
                     {live ? 'Switch' : 'Subscribe'}
                   </Button>
                 )}
@@ -154,7 +172,7 @@ export function Plans({ data }: { data: Billing }) {
       </Loaded>
       {canCancel(data) && (
         <Row label="Cancellation" hint="The plan stays until the end of the period.">
-          <Button size="sm" variant="ghost" disabled={held} onClick={cancel}>
+          <Button size="sm" variant="ghost" disabled={held || !!price.busy} loading={price.busy === 'free'} onClick={cancel}>
             Cancel plan
           </Button>
         </Row>
@@ -164,18 +182,27 @@ export function Plans({ data }: { data: Billing }) {
 }
 
 /** Seats: bought on the plan with a priced preview, then given to members. */
-export function SeatsSection({ data }: { data: Billing }) {
+/** Without `data` the person may not change the number. An admin gives seats out, and each member sees whether they have one. */
+export function SeatsSection({ data }: { data?: Billing }) {
+  const access = useAccess()
   const client = useQueryClient()
   const seats = useQuery({ queryKey: ['billing', 'seats'], queryFn: () => call('billing.seats') })
   const save = useSave(['billing'])
   const done = useDone()
   const [typed, setTyped] = useState<string | null>(null)
+  const price = usePreview()
   const s = seats.data
+  if (!s && seats.isError) return (
+    <Section title="Seats" anchor="seats">
+      <Loaded query={seats} what="the seats">{() => null}</Loaded>
+    </Section>
+  )
   if (!s || s.limit === null) return null
+  const mine = s.members.find((m) => m.userId === access.userId)
   const next = Number(typed ?? s.limit)
   const valid = Number.isInteger(next) && next >= 1 && next <= s.max
   const review = () =>
-    void save.save(async () => {
+    void price.start('seats', "Couldn't load the price", async () => {
       const change = await call('billing.buySeats', { seats: next, dryRun: true })
       confirm({
         title: `Change to ${next} seat${next === 1 ? '' : 's'}?`,
@@ -190,25 +217,27 @@ export function SeatsSection({ data }: { data: Billing }) {
     })
   return (
     <Section title="Seats" anchor="seats" hint={`${s.assigned} of ${s.limit} in use · ${s.free > 0 ? `${s.free} free` : 'none free'}`} action={save.status}>
-      {s.source === 'stripe' && data.live ? (
+      {s.source === 'stripe' && data?.live ? (
         <Row label="Number of seats" hint="You see the price before you confirm.">
           <form
             className="flex items-center gap-2"
             onSubmit={(e) => {
               e.preventDefault()
-              if (valid && next !== s.limit) review()
+              if (valid && next !== s.limit && !save.busy) review()
             }}
           >
-            <div className="w-20"><Input aria-label="Number of seats" inputMode="numeric" value={typed ?? String(s.limit)} aria-invalid={!valid} onChange={(e) => setTyped(e.target.value)} /></div>
-            <Button size="sm" type="submit" disabled={!valid || next === s.limit} loading={save.busy}>
+            <div className="w-20"><Input aria-label="Number of seats" disabled={!!price.busy} inputMode="numeric" value={typed ?? String(s.limit)} aria-invalid={!valid} onChange={(e) => setTyped(e.target.value)} /></div>
+            <Button size="sm" type="submit" disabled={!valid || next === s.limit || save.busy} loading={!!price.busy}>
               Review
             </Button>
           </form>
         </Row>
-      ) : (
-        <Row label="Nexus sets your number of seats. Ask your Nexus contact to change it." />
+      ) : access.role === 'member' ? (
+        <Row label={mine?.holdsSeat ? 'You have a seat' : "You don't have a seat"} hint={mine?.holdsSeat ? undefined : 'The plan pays only for people with a seat. An admin can give you one.'} />
+      ) : s.source === 'stripe' && access.can('org.billing') ? null : (
+        <Row label={s.source === 'stripe' ? 'An owner changes the number of seats.' : 'Nexus sets your number of seats. Ask your Nexus contact to change it.'} />
       )}
-      {[...s.members].sort((a, b) => Number(a.holdsSeat) - Number(b.holdsSeat) || a.name.localeCompare(b.name)).map((m) => (
+      {access.role !== 'member' && [...s.members].sort((a, b) => Number(a.holdsSeat) - Number(b.holdsSeat) || a.name.localeCompare(b.name)).map((m) => (
         <Row key={m.userId} label={m.name} hint={m.holdsSeat ? 'Has a seat' : 'No seat · no plan allowance'}>
           <Button size="sm" disabled={!m.holdsSeat && s.free === 0} aria-label={`${m.holdsSeat ? 'Remove the seat of' : 'Give a seat to'} ${m.name}`} onClick={() => void save.save(() => call('billing.setSeat', { userId: m.userId, holds: !m.holdsSeat }))}>
             {m.holdsSeat ? 'Remove seat' : 'Give seat'}

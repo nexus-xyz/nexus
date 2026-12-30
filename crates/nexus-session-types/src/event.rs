@@ -7,7 +7,9 @@ use serde_json::Value;
 mod inbox;
 pub use inbox::{InboxRelation, InboxStatus};
 pub mod notice;
-pub use notice::{AppActionNotice, AppActionTarget, Cut, NoticeAudience, NoticeKind, Resumed, WatchEnd, WatchNotice};
+pub use notice::{
+    AppActionNotice, AppActionTarget, Cut, NoticeAudience, NoticeKind, Resumed, SilentNotice, WatchEnd, WatchNotice,
+};
 
 /// The agent a session runs: a coding agent ([`nexus_agents::Agent`], [`SessionAgent::coding`]) or Nexus's own agent,
 /// which only sessions have. Its id ([`SessionAgent::as_str`]) is its serde value, on the wire and in stored rows.
@@ -179,8 +181,9 @@ impl SessionAgent {
             .and_then(|agent| agent.entry().platform_refusal(nexus_agents::Platform::current()))
     }
 
-    /// Whether Nexus prices this agent's model calls, so its cost in dollars means something. Nexus's own agent and
-    /// ACP agents are priced from their usage.
+    /// Whether Nexus prices this agent's model calls, so its cost in dollars means something. Nexus's own agent and a
+    /// generic ACP agent are priced from their usage. A coding agent is priced only when its entry says so
+    /// (`estimates_call_cost`): Vibe, Copilot and Muse are ACP agents that are not.
     pub fn estimates_call_cost(self) -> bool {
         self.coding()
             .is_none_or(|agent| agent.entry().billing.estimates_call_cost)

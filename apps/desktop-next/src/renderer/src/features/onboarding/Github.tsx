@@ -11,7 +11,7 @@ const REASONS: { icon: LucideIcon; title: string; about: string }[] = [
 ]
 /** One button and one way through the browser: which repositories, and who the person is there. */
 export function Github() {
-  const { app, accounts, own, need, unread, waits, asked, done, error, start, open, again, stop } = useGithubTrip()
+  const { app, accounts, own, need, unread, waits, asked, done, error, start, open, again, canReopen, stop } = useGithubTrip()
   const next = () => {
     settled('github')
     on('github')
@@ -32,7 +32,9 @@ export function Github() {
           ? { label: 'Continue', run: next }
           : unread
             ? { label: 'Try again', run: () => void Promise.all([app.refetch(), accounts.refetch()]), busy: app.isFetching || accounts.isFetching }
-            : { label: waits ? 'Waiting for GitHub…' : 'Connect GitHub', run: start, busy: waits, disabled: !need }
+            : waits
+              ? { label: 'Open again', run: again, disabled: !canReopen }
+              : { label: 'Connect GitHub', run: start, disabled: !need }
       }
       body={
         off ? (
@@ -75,9 +77,6 @@ export function Github() {
                   <Spinner size={14} />
                   {need === 'account' && asked ? 'Approve access in your browser' : 'Choose repositories in your browser'}
                 </p>
-                <Button size="sm" icon={ExternalLink} onClick={again}>
-                  Open again
-                </Button>
                 <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={stop}>
                   Cancel
                 </Button>

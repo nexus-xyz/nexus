@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import type { Page } from 'playwright-core'
 import type { Shots } from './shots'
 
@@ -6,6 +7,11 @@ const calls = {
   run: async (page: Page) => {
     await page.getByRole('table', { name: 'Calls' }).waitFor()
     await page.getByRole('button', { name: 'Older' }).waitFor()
+    const table = page.getByRole('table', { name: 'Calls' })
+    assert.match(await table.innerText(), /Opus 5\.6/)
+    const find = page.getByRole('textbox', { name: 'Find a call by ID' })
+    const download = page.getByRole('button', { name: 'Export', exact: true })
+    assert.equal((await find.boundingBox())?.height, (await download.boundingBox())?.height)
   },
 }
 
@@ -31,6 +37,20 @@ const notFound = {
 
 export default {
   wide: calls,
+  details: {
+    ...calls,
+    run: async (page) => {
+      const find = page.getByRole('textbox', { name: 'Find a call by ID' })
+      await find.fill('call_4')
+      await find.press('Enter')
+      const dialog = page.getByRole('dialog')
+      await dialog.getByText('The limit that stopped it').waitFor()
+      assert.match(await dialog.innerText(), /Coding agents/)
+      assert.match(await dialog.innerText(), /Person limit reached/)
+      assert.match(await dialog.innerText(), /Month/)
+      assert.match(await dialog.innerText(), /claude-opus-5-6/)
+    },
+  },
   middle: { ...calls, size: [860, 900] },
   phone: { ...calls, size: [390, 844] },
   'not-found': notFound,

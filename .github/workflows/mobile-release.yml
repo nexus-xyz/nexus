@@ -582,7 +582,7 @@ jobs:
           cache: npm
           cache-dependency-path: |
             apps/mobile/package-lock.json
-            .github/tools/eas-cli/package-lock.json
+            tools/eas-cli/package-lock.json
       - name: Install the app's dependencies
         working-directory: apps/mobile
         run: npm ci --no-audit --no-fund
@@ -650,7 +650,7 @@ jobs:
       # the Expo token and the App Store Connect key. No install script runs.
       - name: Install eas-cli from its lockfile
         if: env.MODE == 'release'
-        run: npm ci --prefix .github/tools/eas-cli --ignore-scripts --no-audit --no-fund
+        run: npm ci --prefix tools/eas-cli --ignore-scripts --no-audit --no-fund
       - name: Build on EAS and submit to TestFlight
         if: env.MODE == 'release'
         working-directory: apps/mobile
@@ -666,7 +666,7 @@ jobs:
           (umask 077 && printf '%s\n' "$APPLE_API_KEY_P8" > "$NEXUS_ASC_KEY_PATH")
           out="$RUNNER_TEMP/eas-ios.json"
           # --no-wait: EAS keeps the build and its submission; this job does not wait on the queue.
-          "$GITHUB_WORKSPACE/.github/tools/eas-cli/node_modules/.bin/eas" build --platform ios --profile production \
+          "$GITHUB_WORKSPACE/tools/eas-cli/node_modules/.bin/eas" build --platform ios --profile production \
             --non-interactive --auto-submit --no-wait --json > "$out"
           jq -r '.[0] | "Nexus for iPhone \(.appVersion) (\(.appBuildVersion)) is queued on EAS, which submits it to TestFlight when it finishes."' \
             "$out" >> "$GITHUB_STEP_SUMMARY"

@@ -31,7 +31,7 @@ A path is relative to the crate named next to it: `src/lib.rs` in `nexus-agents`
 - `nexus-agents` (this crate): the type, the `Agent` variant and the facts.
 - `nexus-local-agents`: what this machine has of the agent: its sign-in check, its launch and its models.
 - `nexus-client` re-exports `Agent`, `AgentEntry`, its parts and `GatewayBinding` in `nexus_client::agent_entries`.
-  The CLI and the desktop read them there.
+  The CLI and `nexus-host` read them there.
 - `nexus-workbench`: the session engine, which runs the agent in a session.
 - `nexus-host` and the desktop app: where the agent runs, and what the desktop shows of it.
 - The server side, maintained by Nexus: the agent's route through Nexus Gateway, the agent ids in the API contract,
@@ -128,19 +128,22 @@ Read `crates/nexus-credentials/ADDING-CREDENTIALS.md` when a sign-in reaches a c
    Return a reason from `CloudAgent::refused` for each unsupported route. Set `SessionFeatures::local_only` when
    neither cloud machines nor remote servers may run the agent. The host enforces routes in
    `nexus-host`'s `src/agent_files.rs` independently of desktop preflight.
-2. Implement `AgentUi` in `nexus-desktop-agents/src/<agent>.rs`. Add its dispatch in that crate's `src/lib.rs`.
-   This gives the desktop the agent's words, account controls, sign-in fields and server setup.
-3. Choose supported platforms in the entry. Run the desktop and check that the agent appears on the machines
-   where it can run. Check both the in-app launch and the desktop's local background service.
+2. Check the agent's install status, plan, accounts and supported actions in `nexus-host/src/v2/agents.rs`.
+   Nexus Desktop reads these through `watchAgents` in `apps/desktop-next/src/renderer/src/models/agents.ts`.
+3. In `apps/desktop-next/src/renderer/src/lib/format.ts`, add the agent's display name to `AGENTS`.
+   Check the account choices in `apps/desktop-next/src/renderer/src/features/model-picker/accounts.ts`.
+4. On each supported platform, check Settings › Agents and plans. Start a session with the agent from the model picker.
 
 ### 5. Fixtures and the other readers
 
 1. Regenerate the CLI's capability fixture, from the root of the CLI's workspace, with
    `AGENT_CAPABILITIES_BLESS=1 cargo test --locked -p nexus-cli --lib agent_capabilities`.
 2. Check the client readers. Older readers must still accept existing ids and stored rows.
-3. Check the desktop icon maker in the desktop app's `src/workspace/new_code.rs` and phone capability filtering in
-   `nexus-workbench`'s `src/computer/settings.rs`. Keep the older readers' fallback for unknown agents.
-   Check `nexus-host`'s `src/agent_files.rs` for the agent's config files.
+3. Check the agent's icon in `apps/desktop-next/src/renderer/src/ui/AgentMark.tsx`.
+   To reuse a provider's icon, map the agent id to that provider in `SAME`.
+   Keep the fallback icon for agents without a mark.
+   Check phone capability filtering in `nexus-workbench/src/computer/settings.rs`.
+   Check `nexus-host/src/agent_files.rs` for the agent's config files.
 4. When you publish a CLI launcher, update `ALIASES` in `nexus-cli`'s `src/tui/agent/knowledge.rs` and its pinned topic lists.
    Update the agent's own topic or its section in `coding-agents.md` or `plan-agents.md`.
 

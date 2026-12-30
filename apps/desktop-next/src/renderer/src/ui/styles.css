@@ -145,6 +145,31 @@ body,
     overflow var(--revealed) allow-discrete;
 }
 
+.collapse-box[data-fades] {
+  overflow: clip;
+  transition: height var(--flow);
+}
+.collapse-box[data-fades] > * {
+  transition: opacity var(--blend);
+}
+.collapse-box[data-fades]:not([data-open]) > * {
+  opacity: 0;
+}
+
+/* The overlapping marks of ui/MarkStack.tsx: what stands after them gives way as one more joins. */
+.mark-stack {
+  transition: width var(--flow);
+}
+.mark-stack > [data-joins] {
+  transition:
+    scale var(--flow),
+    opacity var(--blend);
+  @starting-style {
+    scale: 0.4;
+    opacity: 0;
+  }
+}
+
 /* The fill behind the picked one (ui/Highlight.tsx). Its size changes too, but it is one empty box out of the flow. */
 .highlight {
   transition:

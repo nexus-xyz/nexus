@@ -1,10 +1,11 @@
-import { type KeyboardEvent, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronLeft, ChevronRight, Globe, Square } from 'lucide-react'
 import { openAddress, useServers } from '@/features/browser'
 import { platform } from '@/services/platform'
 import { navigate } from '@/models/navigation'
 import { openTool } from '@/models/pane'
 import { useLive, useSessionRow, useWhole } from '@/models/sessions'
+import { askedOf, toolDetail, toolWords } from '@/lib/toolWords'
 import { offers } from '@/models/workbench/server'
 import { changeTerminal, isCommand, isOpen, useTerminals } from '@/models/workbench/terminals'
 import { failed } from '@/models/notices'
@@ -12,17 +13,19 @@ import { now } from '@/services/core'
 import { useTick } from '@/lib/useTick'
 import { agentName, duration, modelName } from '@/lib/format'
 import { cn } from '@/lib/cn'
-import { Button, Icon, IconButton, Spinner, type Status, StatusMark } from '@/ui'
-import { type AgentNode, flat, linesOf, stepLine } from '../crewTree'
+import { AnimatedList, Button, Icon, IconButton, Spinner, Swap } from '@/ui'
+import { type AgentNode, doing, flat, linesOf, stepLine, tally } from '../crewTree'
 import { goTo } from '../find'
+import { type Hue, hueOf, huesOf } from '../hues'
 import { forPerson, isPlan, isSecret } from '../prompts'
 import { isQuestion } from '../questions'
 import { live } from '../subsessions'
-import { CrewMap, stateWord } from './CrewMap'
+import { AgentMark, stateWord } from './AgentStatus'
+import { CrewMap } from './CrewMap'
+import { Pulse } from './Pulse'
 import { Requests } from './Permission'
 import { stopCrew } from './CrewLine'
-
-const MARK: Record<AgentNode['state'], Status> = { running: 'running', needs: 'you', failed: 'failed', completed: 'idle', stopped: 'idle' }
+import { Section } from './Section'
 
 /** Waiting cards pinned on top of the list. */
 const WAITING = 2
@@ -30,43 +33,69 @@ const WAITING = 2
 const span = (node: AgentNode) => (node.from ? duration(Math.max(0, (node.to ? Date.parse(node.to) : now()) - Date.parse(node.from))) : undefined)
 const meta = (node: AgentNode) => [node.kind === 'session' && node.agent && agentName(node.agent), node.role, !!node.steps && (node.steps === 1 ? '1 step' : `${node.steps} steps`), node.cost && `$${node.cost.toFixed(2)}`, span(node)].filter(Boolean).join(' · ')
 
-/** The agents as a list, a map or one agent's detail. */
-export function Crew({ session, root }: { session: string; root: AgentNode }) {
-  const [view, setView] = useState<'list' | 'map'>('list')
+export type CrewView = 'list' | 'map'
+
+/** What the agents do, for the head of their section: what wants a look first, then what works and what is done. */
+export function crewSummary(root: AgentNode, at = now()) {
+  const { look, working, done } = tally(root, at)
+  const words = [look > 0 && `${look} need${look === 1 ? 's' : ''} you`, working > 0 && `${working} working`, done > 0 && `${done} done`].filter(Boolean).join(' · ')
+  // The words count up and down in place.
+  return words ? <Swap of={words}>{words}</Swap> : undefined
+}
+
+/** The model it runs on, or for a subsession without one its agent. */
+const modelOf = (node: AgentNode) => (node.model ? modelName(node.model) : node.kind === 'session' && node.agent ? agentName(node.agent) : undefined)
+
+/** The agents as a list, a map or one agent's detail. The pane's switch picks the list or the map. */
+export function Crew({ session, root, view, onView }: { session: string; root: AgentNode; view: CrewView; onView(view: CrewView): void }) {
   const [detail, setDetail] = useState<string>()
   const [picked, setPicked] = useState(root.id)
   useTick(1000)
   const all = flat(root)
+  const hues = huesOf(root)
   const shown = all.find((node) => node.id === detail)
+  const panel = useRef<HTMLDivElement>(null)
+  const restore = useRef(false)
+  useLayoutEffect(() => {
+    if (!restore.current) return
+    restore.current = false
+    panel.current?.querySelector<HTMLElement>('[data-node][tabindex="0"]')?.focus()
+  }, [view, detail])
+  const switchTo = (next: CrewView, keyboard: boolean) => {
+    restore.current = keyboard
+    setDetail(undefined)
+    onView(next)
+  }
   if (shown)
-    return <Detail node={shown} root={session} back={() => setDetail(undefined)} />
+    return <Detail node={shown} root={session} back={(keyboard) => switchTo(view, keyboard)} />
   if (view === 'map')
     return (
-      <div className="flex min-h-64 flex-1 flex-col gap-1.5">
-        <Button size="sm" variant="ghost" icon={ChevronLeft} className="self-start" onClick={() => setView('list')}>
-          Back to Agents
-        </Button>
-        <CrewMap root={root} selected={picked} onSelect={setPicked} onOpen={(id) => (setPicked(id), setDetail(id))} onClose={() => setView('list')} />
+      <div
+        ref={panel}
+        className="flex min-h-64 flex-1 flex-col gap-1.5"
+        onKeyDown={(e) => {
+          if (e.key !== 'Escape' || e.defaultPrevented || e.nativeEvent.isComposing || e.target instanceof HTMLInputElement) return
+          e.preventDefault()
+          e.stopPropagation()
+          switchTo('list', true)
+        }}
+      >
+        <CrewMap root={root} hues={hues} selected={picked} onSelect={setPicked} onOpen={(id) => (setPicked(id), setDetail(id))} />
       </div>
     )
   return (
-    <div className="flex flex-col gap-2">
+    <div ref={panel} className="flex flex-col gap-2">
       <Waiting root={root} />
-      {root.children.length > 0 && (
-        <Button size="sm" variant="ghost" className="self-end font-normal text-muted-foreground hover:text-foreground" onClick={() => setView('map')}>
-          Show as a map
-        </Button>
-      )}
-      <Tree root={root} picked={picked} pick={setPicked} open={setDetail} />
+      <Tree root={root} hues={hues} picked={picked} pick={setPicked} open={setDetail} />
       {root.children.length === 0 && <p className="px-3 text-xs text-faint">Sub-agents and subsessions show here when the main agent starts them.</p>}
     </div>
   )
 }
 
-function Tree({ root, picked, pick, open }: { root: AgentNode; picked: string; pick(id: string): void; open(id: string): void }) {
+function Tree({ root, hues, picked, pick, open }: { root: AgentNode; hues: ReadonlyMap<string, Hue>; picked: string; pick(id: string): void; open(id: string): void }) {
   const [folded, setFolded] = useState<ReadonlySet<string>>(new Set())
   const [peek, setPeek] = useState<string>()
-  const list = useRef<HTMLUListElement>(null)
+  const list = useRef<HTMLDivElement>(null)
   const lines = linesOf(root, folded)
   const at = Math.max(0, lines.findIndex(({ node }) => node.id === picked))
   const go = (to: number) => {
@@ -89,9 +118,15 @@ function Tree({ root, picked, pick, open }: { root: AgentNode; picked: string; p
     else return
     event.preventDefault()
   }
+  const time = now()
   return (
-    <ul ref={list} role="tree" aria-label="Agents" onKeyDown={press} className="flex flex-col">
-      {lines.map(({ node, depth }, i) => (
+    <div ref={list}>
+    {/* A helper that starts drops in under the agent that started it; one that goes leaves softly. */}
+    <AnimatedList as="ul" role="tree" aria-label="Agents" onKeyDown={press} className="flex flex-col">
+      {lines.map(({ node, depth }, i) => {
+        const say = doing(node, time)
+        const model = modelOf(node)
+        return (
         <li key={node.id} role="none">
           <div className="flex items-stretch" style={{ paddingLeft: Math.max(0, depth - 1) * 14 }}>
             {depth > 0 && <span aria-hidden className="ml-2 w-2.5 shrink-0 border-l border-border" />}
@@ -105,29 +140,36 @@ function Tree({ root, picked, pick, open }: { root: AgentNode; picked: string; p
               tabIndex={i === at ? 0 : -1}
               onFocus={() => pick(node.id)}
               onClick={() => open(node.id)}
-              className="focus-ring transition-state flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-hover"
+              title={meta(node)}
+              className="focus-ring transition-state flex min-w-0 flex-1 items-center gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-hover"
             >
-              <StatusMark mark={MARK[node.state]} />
+              <AgentMark node={node} />
               <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate text-sm text-foreground">{node.name}</span>
-                <span className="truncate text-xs text-faint">{meta(node)}</span>
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="truncate text-sm text-foreground">{node.name}</span>
+                  {model && <span className="shrink-0 rounded-sm px-1 text-xs text-muted-foreground ring-1 ring-border ring-inset">{model}</span>}
+                </span>
+                {/* What it does now, in a few words. One state takes the other's place in the same row. */}
+                <Swap of={say.words} line soft className={cn('text-xs', say.look ? 'text-foreground' : 'text-faint')}>
+                  <span className="truncate">{say.words}</span>
+                </Swap>
               </span>
-              {/* A mark says what runs and what is done; words are for what wants a look. */}
-              <span className={cn('shrink-0 text-xs', node.state === 'needs' ? 'text-waiting' : node.state === 'failed' ? 'text-destructive' : node.state === 'stopped' ? 'text-faint' : 'sr-only')}>{stateWord(node)}</span>
+              {/* How busy it was lately, in its colour as on the map. Once it rests: how long it took. */}
+              {node.state === 'running' && node.beats.length > 0 ? <Pulse beats={node.beats} at={time} hue={hueOf(hues, node.id)} /> : <span className="shrink-0 text-xs text-faint tabular-nums">{span(node)}</span>}
             </button>
             {node.children.length > 0 && <IconButton size="sm" tabIndex={-1} icon={folded.has(node.id) ? ChevronRight : ChevronDown} label={folded.has(node.id) ? `Show what ${node.name} started` : `Hide what ${node.name} started`} onClick={() => fold(node.id, !folded.has(node.id))} />}
           </div>
           {peek === node.id && (
             <div className="flex" style={{ paddingLeft: Math.max(0, depth - 1) * 14 }}>
               {depth > 0 && <span aria-hidden className="ml-2 w-2.5 shrink-0 border-l border-border" />}
-              <ul className="animate-fade min-w-0 flex-1 pb-1.5 pl-6.5 text-xs text-muted-foreground">
-                {node.latest.length === 0 ? <li>Nothing yet.</li> : node.latest.slice(-3).map((step, n) => <li key={n} className="truncate font-mono">{step}</li>)}
-              </ul>
+              <Peek node={node} />
             </div>
           )}
         </li>
-      ))}
-    </ul>
+        )
+      })}
+    </AnimatedList>
+    </div>
   )
 }
 
@@ -168,13 +210,33 @@ function Need({ node }: { node: AgentNode }) {
   )
 }
 
-function Detail({ node, root, back }: { node: AgentNode; root: string; back(): void }) {
+function useSteps(node: AgentNode) {
   const rows = useLive(node.session, (s) => s.rows)
-  const counted = useWhole(node.session, node.kind === 'session') === 'whole'
-  const own = node.kind === 'session' ? rows.filter((row) => row.kind === 'tool').map(stepLine) : node.latest
+  const state = useWhole(node.session, node.kind === 'session')
+  if (node.kind !== 'session') return { own: node.latest, empty: 'Nothing yet.', count: node.steps }
+  const own = rows.filter((row) => row.kind === 'tool').map((row) => {
+    if (row.state !== 'waiting' && row.state !== 'denied' && row.state !== 'running') return stepLine(row)
+    const words = toolWords(row.name, row.input)
+    return `${row.state === 'running' ? words.now : words.verb} ${toolDetail(askedOf(row.name, row.input))}`.trim()
+  })
+  const empty = state === 'reading' ? 'Loading…' : state === 'failed' ? "Couldn't load the steps." : 'Nothing yet.'
+  return { own, empty, count: state === 'whole' ? own.length : undefined }
+}
+
+function Peek({ node }: { node: AgentNode }) {
+  const { own, empty } = useSteps(node)
+  return (
+    <ul className="animate-fade min-w-0 flex-1 pb-1.5 pl-6.5 text-xs text-muted-foreground">
+      {own.length === 0 ? <li>{empty}</li> : own.slice(-3).map((step, n) => <li key={n} className="truncate font-mono">{step}</li>)}
+    </ul>
+  )
+}
+
+function Detail({ node, root, back }: { node: AgentNode; root: string; back(keyboard: boolean): void }) {
+  const { own, empty, count } = useSteps(node)
   const facts: [string, string | number | undefined][] = [
     ['Status', stateWord(node)],
-    ['Steps', node.kind === 'session' ? (counted ? own.length : undefined) : node.steps],
+    ['Steps', count],
     ['Elapsed', span(node)],
     ['Model', node.model && modelName(node.model)],
     ['Cost', node.cost && `$${node.cost.toFixed(2)}`],
@@ -185,12 +247,13 @@ function Detail({ node, root, back }: { node: AgentNode; root: string; back(): v
       aria-label={node.name}
       className="flex flex-col gap-2 px-1"
       onKeyDown={(e) => {
-        if (e.key !== 'Escape') return
+        if (e.key !== 'Escape' || e.defaultPrevented || e.nativeEvent.isComposing) return
+        e.preventDefault()
         e.stopPropagation()
-        back()
+        back(true)
       }}
     >
-      <Button size="sm" variant="ghost" icon={ChevronLeft} autoFocus className="self-start" onClick={back}>
+      <Button size="sm" variant="ghost" icon={ChevronLeft} autoFocus className="self-start" onClick={(e) => back(e.detail === 0)}>
         Back to Agents
       </Button>
       <h3 className="selectable px-2 font-medium text-foreground">{node.name}</h3>
@@ -207,7 +270,7 @@ function Detail({ node, root, back }: { node: AgentNode; root: string; back(): v
       </dl>
       <h4 className="px-2 text-xs text-muted-foreground">Latest</h4>
       {own.length === 0 ? (
-        <p className="px-2 text-sm text-faint">Nothing yet.</p>
+        <p className="px-2 text-sm text-faint">{empty}</p>
       ) : (
         <ul className="flex flex-col gap-0.5 px-2 font-mono text-xs text-muted-foreground">
           {own.slice(-8).map((step, n) => (
@@ -250,11 +313,13 @@ export function CrewCommands({ session }: { session: string }) {
   const here = useSessionRow(session)?.where.kind === 'local' && platform().has.desktop
   const servers = useServers(session, here)
   if (running.length === 0 && servers.length === 0) return terminals.isLoading ? <Spinner size={14} className="mx-auto text-faint" /> : null
+  const stoppable = running.filter((one) => !one.record && !one.stopping)
+  const longest = Math.max(0, ...running.map((one) => now() - Date.parse(one.createdAt)))
+  const stopAll = () => void Promise.all(stoppable.map((one) => changeTerminal(session, one.id, { kind: 'stop' }))).catch(failed("Couldn't stop the commands"))
   return (
     <>
     {servers.length > 0 && (
-      <section aria-label="Servers" className="flex flex-col gap-1">
-        <h3 className="px-3 text-xs text-muted-foreground">Servers</h3>
+      <Section session={session} id="servers" name="Servers" count={servers.length}>
         {servers.map(({ url, title }) => (
           <button key={url} type="button" onClick={() => (openTool(session, 'browser'), void openAddress(session, url, true))} title="Open in Browser" className="focus-ring flex min-w-0 items-center gap-2 rounded-md px-3 py-1.5 text-left hover:bg-hover">
             <Icon icon={Globe} size={14} className="text-faint" />
@@ -262,11 +327,21 @@ export function CrewCommands({ session }: { session: string }) {
             <span className="min-w-0 truncate text-xs text-muted-foreground">{title}</span>
           </button>
         ))}
-      </section>
+      </Section>
     )}
     {running.length > 0 && (
-    <section aria-label="Commands" className="flex flex-col gap-1">
-      <h3 className="px-3 text-xs text-muted-foreground">Commands</h3>
+    <Section
+      session={session}
+      id="commands"
+      name="Commands"
+      count={running.length}
+      summary={`${running.length} running · longest ${duration(longest)}`}
+      action={stoppable.length > 1 && (
+        <Button size="sm" variant="ghost" className="font-normal text-muted-foreground hover:text-foreground" onClick={stopAll}>
+          Stop all
+        </Button>
+      )}
+    >
       {(all ? running : running.slice(0, SHOWN)).map((one) => (
         <div key={one.id} className="flex items-center gap-2 rounded-md pr-1 hover:bg-hover">
           <button type="button" onClick={() => openTool(session, 'commands')} className="focus-ring flex min-w-0 flex-1 items-center gap-2 rounded-md px-3 py-1.5 text-left">
@@ -281,7 +356,7 @@ export function CrewCommands({ session }: { session: string }) {
           {all ? 'Fewer commands' : `${running.length - SHOWN} more commands`}
         </Button>
       )}
-    </section>
+    </Section>
     )}
     </>
   )

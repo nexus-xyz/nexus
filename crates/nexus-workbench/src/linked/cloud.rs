@@ -138,6 +138,12 @@ pub(crate) const NO_ARCHIVE: &str = "Only the person can archive a cloud session
 /// The Gateway code of a start that the person's cloud machines leave no place for. Machines that sleep count too.
 const MACHINE_LIMIT: &str = "cloud_machine_limit";
 
+/// The Gateway code of a start whose key already made a session from another body.
+const KEY_REUSED: &str = "idempotency_key_reused";
+
+/// How many of the parent's earlier Nexus sessions a refused start is sent again under.
+const MAX_EARLIER_PARENTS: usize = 8;
+
 /// What an agent reads then. Only the person can make a place, so it says what to tell them, and to try no more.
 pub(crate) const MACHINE_LIMIT_WORDS: &str = "The person has reached their limit of cloud machines, so no cloud \
                                               subsession can start. Do not try again: only the person can make a \
@@ -221,6 +227,41 @@ fn start_error(refusal: CloudRefusal) -> OrchError {
         error.message = MACHINE_LIMIT_WORDS.into();
     }
     error
+}
+
+/// Starts the cloud child, or answers the session that an earlier try with its key already made.
+///
+/// Each launch of the parent has a Nexus session of its own, and Gateway compares `startedBy` when a key comes again.
+/// So a retry after a relaunch is refused as [`KEY_REUSED`], though the first try's answer never got here. It is then
+/// sent again under each of the parent's `earlier` sessions, newest first. That makes no second child: with this code
+/// the key has its session already, and Gateway answers that one or refuses.
+async fn start_or_find(
+    sessions: &dyn CloudSessions,
+    start: &CloudStart,
+    earlier: &[String],
+) -> Result<CloudSession, CloudRefusal> {
+    let reused = match sessions.start(start.clone()).await {
+        Err(refusal) if refusal.code.as_deref() == Some(KEY_REUSED) => refusal,
+        answer => return answer,
+    };
+    let parents: Vec<StartedBy> = earlier
+        .iter()
+        .rev()
+        .map(|id| StartedBy::session(id.as_str()))
+        .filter(|parent| *parent != start.started_by)
+        .take(MAX_EARLIER_PARENTS)
+        .collect();
+    for started_by in parents {
+        let again = CloudStart {
+            started_by,
+            ..start.clone()
+        };
+        match sessions.start(again).await {
+            Err(refusal) if refusal.code.as_deref() == Some(KEY_REUSED) => {}
+            answer => return answer,
+        }
+    }
+    Err(reused)
 }
 
 /// The mode a cloud child runs in: the one it asked for, else its parent's ceiling, and never above that ceiling.
@@ -330,7 +371,9 @@ impl Workbench {
         // Gateway derives the session's id from the person and the key: the parent's id keeps two parents' keys apart.
         let wire_key = super::keyed_id(parent_id, &key);
         let start = cloud_start(&child, &project.remotes, started_by, wire_key, ceiling)?;
-        let session = sessions.start(start.clone()).await.map_err(start_error)?;
+        let session = start_or_find(&*sessions, &start, &parent.summary.nexus_sessions)
+            .await
+            .map_err(start_error)?;
         let row = CloudChild {
             id: session.id,
             parent_id: parent_id.to_string(),

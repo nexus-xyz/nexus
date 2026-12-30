@@ -199,6 +199,8 @@ fn way_back(events: &[StoredEvent], target: &AgentSwitch) -> Option<(i64, String
     let (mut at, left) = switches.next()?;
     let left = left.filter(|left| left.via == target.via && left.account == target.account)?;
     // A way back taken and left again before its agent answered: its conversation still ends where it was first left.
+    // A way back always starts as a fork under a new id (an agent that cannot fork refuses it), and an answered fork
+    // is left under that id, so the same id means the agent never answered.
     for (seq, earlier) in switches {
         if !earlier.is_some_and(|earlier| earlier.native_id == left.native_id) {
             break;

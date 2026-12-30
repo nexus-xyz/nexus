@@ -47,18 +47,30 @@ TestFlight ("TestFlight" below).
   foreground, the screen loses focus, or the person changes organizations or signs out.
 - **Web sources:** a chat shows when it searches the web. Tap a site under the answer to see all sources.
   Tap a source in the list to open it in the browser.
+- **Incognito chats**: an empty new chat shows the incognito toggle at the top right when the organization's settings
+  report `incognito` as `allowed`. With `required`, every new chat is incognito. Without the field, or with `off`,
+  there is no toggle. The phone keeps an incognito chat in memory only: no `cache:`, `draft:` or `place:` key, and no
+  stored images. It sends the prior turns with each message, since Gateway keeps none. The chat ends after 30 minutes
+  idle, and leaving one with messages asks first. The model picker locks models with `zdr: false`
+  (`src/incognito.ts`, `src/incognito-chat.tsx`, `src/use-incognito.ts`).
 - **The Assistant's name**: the Assistant goes by the name the person chose for their own agent profile,
   Nexus by default, in its bar, its profile header, the first open and the chat's labels (`src/use-assistant-name.ts`).
   "Sent using Nexus" and "Review in Nexus" name the product and stay. The approval card shows an email's subject, the
   body and its signature apart (A7·a), and a written result with a title gets its own row with Open (A7·f).
-- **Voice mode** (Assistant A18 and A25): a build with `EXPO_PUBLIC_NEXUS_AGENT_VOICE=on` (the release workflow sets it from the `mobile-release` environment's `NEXUS_MOBILE_AGENT_VOICE`) shows a voice
-  button in the Assistant. The Nexus mark is the Talk button: tap it to talk and tap again to send, or hold it while you
-  talk. Mute, Type and End sit under the captions as three round buttons, each name under its button.
-  The words go as a normal ask, marked as spoken, and Nexus says the answer as it streams. Each sentence is said as
-  soon as it is written (`src/voice-sentences.ts`). The Gateway's voice fetches the next sentence while one plays
-  (`src/voice-gateway.ts`). The caption shows only the words already said, the current one emphasized.
-  The voice says no Markdown, code or links. A refusal is one short line, and its next step shows on screen in the
-  phone's words; the call then waits on you. A failed ask is one short line too, and the detail is in the thread. The Nexus mark shows the state (`src/voice-mark.tsx`), and `src/voice.ts` runs the turns. The phone's own recognizer makes the words (expo-speech-recognition), on the phone when it can. When it
+- **Voice calls in the composer** (Assistant A18): a build with `EXPO_PUBLIC_NEXUS_AGENT_VOICE=on` (the release workflow sets it from the `mobile-release` environment's `NEXUS_MOBILE_AGENT_VOICE`) shows a round
+  voice button in Send's place while the box is empty, in the Assistant and in Chat. During a call the composer is the
+  call bar (`src/voice-composer.tsx`). The state word stands in for the placeholder. The mic becomes Talk: tap it to
+  talk and tap again to send, or hold it while you talk. There is no Mute: the mic is on only after a tap. End, with
+  three dots that show the state, ends the call. The state words are the desktop's (`src/voice-call.ts`), with
+  Working and Reconnecting where the screen knows them.
+  Typing still works, and Send puts the text in the same conversation. The thread is the transcript: each spoken turn is
+  your message, marked Spoken, and Nexus's answer shows only the words already said while it speaks, each word fading
+  in as it begins.
+  Each sentence is said as soon as it is written (`src/voice-sentences.ts`). The Gateway's voice fetches the next
+  sentence while one plays (`src/voice-gateway.ts`). The voice says no Markdown, code or links. A refusal is one short
+  line, and its next step shows in the thread; the call then waits on you. A failed ask is one short line too, and the
+  detail is in the thread. A refused microphone, a recognizer error, a poor connection or used-up voice minutes shows
+  a notice above the composer (`src/voice-notice.tsx`). `src/voice.ts` runs the turns. The phone's own recognizer makes the words (expo-speech-recognition), on the phone when it can. When it
   cannot, Apple's or the phone's speech service hears the audio, and the first press says so. iOS speaks in a
   playback session, so the silent switch does not mute the answer. Android speaks at the media volume. A tone picks one of A17's
   voices, as a pitch and a rate. Until the app reads the profile's tone, Calm's voice speaks. A build without the
@@ -92,9 +104,11 @@ TestFlight ("TestFlight" below).
   The rules follow the desktop's (`src/bot-rules.ts`, `src/bot-run-line.ts`, `src/bot-triggers.ts`).
 - **Sign-in:** Apple, Google and email open the system sign-in sheet and use an authorization code with PKCE.
   On iOS 17.4 and later, the sheet returns directly to Nexus through its verified HTTPS callback on `nexus.inc`.
-  iOS uses a private browser session so people can switch accounts after they sign out.
   Android and older iOS return through `xyz.nexus.app:/auth` after a confirmation in the browser.
-  Android shares its browser session. To switch accounts, tap "Use another account" on the Continue page.
+  The sheet shares the system browser's session: Safari's on iOS, the default browser's Custom Tab on Android.
+  The person picks an account they already use there. iOS first asks whether Nexus may use nexus.inc to sign in.
+  To switch accounts, tap "Use another account" on the Continue page.
+  Signing out of the app revokes its token. It does not sign the browser out of Nexus UI or of Google.
   Email opens the identity provider's email form, including codes and passwords for accounts that have one.
   The identity provider handles password recovery, device verification and MFA.
   Deploy Gateway and Nexus UI before releasing a mobile build that uses the new HTTPS callback.

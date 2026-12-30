@@ -14,6 +14,7 @@ export const nexus = {
   unanswered: undefined,
   greeted: false,
   watches: undefined,
+  routines: undefined,
   notes: [
     { id: 'n1', kind: 'people', text: 'Kim leads design. Ana leads finance.', createdAt: day(1), audience: 'dm', source: { kind: 'conversation', surface: 'slack' } },
     { id: 'n2', kind: 'preferences', text: 'Short answers, and no meetings before 10:00.', createdAt: day(3), audience: 'dm', source: { kind: 'added' } },

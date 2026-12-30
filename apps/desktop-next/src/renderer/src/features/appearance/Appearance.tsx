@@ -2,12 +2,16 @@ import { Colours } from './Colours'
 import { Minus, Plus } from 'lucide-react'
 import type { Theme } from '@shared/contract'
 import type { ReplyStreaming } from '@shared/view-models'
+import { useReduced } from '@/features/backgrounds'
 import { Block, Row, Section } from '@/features/settings'
 import { useTeam } from '@/features/team'
-import { charsIn, customColumn, RAIL, setPinPrompt, setReduceMotion, setReplies, setSounds, setTeam, setTheme, setWidth, setWidthChars, setWidthShare, setZoom, useSettings, WIDTH_CHARS, WIDTH_SHARE, ZOOM, zoomBy } from '@/models/settings'
+import { charsIn, customColumn, RAIL, setPinPrompt, setReduceMotion, setReplies, setSounds, setTeam, setTheme, setWidth, setWidthChars, setWidthShare, setZoom, useSettings, useSidebarOver, WIDTH_CHARS, WIDTH_SHARE, ZOOM, zoomBy } from '@/models/settings'
+import { useWindowWidth } from '@/models/workbench/panel'
+import { defaultInterface, leaveDefaultInterface, restoreDefaultInterface } from '@/models/interface'
 import { platform } from '@/services/platform'
 import { Button, Collapse, Switch } from '@/ui'
 import { Range } from './Range'
+import { chooseMode, type ModeId, MODES, useMode } from './modes'
 import { MiniWindow, ReplyPicture, Tiles, WidthPicture } from './Tiles'
 import { Transparency } from './Transparency'
 
@@ -35,6 +39,7 @@ const systemReduces = typeof matchMedia === 'function' ? matchMedia('(prefers-re
 export function Appearance() {
   const { theme, replies, reduceMotion, pinPrompt, sounds, team } = useSettings()
   const { account } = useTeam()
+  const reduced = useReduced()
   return (
     <>
       <Section>
@@ -51,6 +56,7 @@ export function Appearance() {
         <Row label="Agent logos" anchor="agent-logos"><Switch label="Agent logos" checked={useSettings((s) => s.agentLogos)} onCheckedChange={(agentLogos) => useSettings.setState({ agentLogos })} /></Row>
       </Section>
       <Colours />
+      <WorkMode />
       <Section title="Conversation">
         <Width />
         <Block label="Reply streaming" anchor="replies">
@@ -64,14 +70,30 @@ export function Appearance() {
         <Row label="Reduce motion" anchor="motion" hint={systemReduces?.matches ? 'Also turned on in your system settings.' : undefined}>
           <Switch label="Reduce motion" checked={reduceMotion} onCheckedChange={setReduceMotion} />
         </Row>
-        <Row label="Sounds" anchor="sounds" hint={reduceMotion || systemReduces?.matches ? 'Off while motion is reduced.' : 'When you send a message and when an answer is ready.'}>
-          <Switch label="Sounds" checked={sounds} onCheckedChange={setSounds} />
+        <Row label="Sounds" anchor="sounds" hint={reduced ? 'Off while motion is reduced.' : 'When you send a message and when an answer is ready.'}>
+          <Switch label="Sounds" disabled={reduced} checked={sounds && !reduced} onCheckedChange={setSounds} />
         </Row>
         {account && (
           <Row label="Show team in sidebar" anchor="team">
             <Switch label="Show team in sidebar" checked={team} onCheckedChange={setTeam} />
           </Row>
         )}
+      </Section>
+      <Section>
+        <Row
+          label="Default interface"
+          anchor="default-interface"
+          hint={defaultInterface ? "Nexus doesn't use your colors, layout or background until you reopen it normally." : 'Use the Nexus colors, layout and background on this device. Your themes stay in your account.'}
+        >
+          {defaultInterface && (
+            <Button size="sm" variant="ghost" onClick={leaveDefaultInterface}>
+              Reopen normally
+            </Button>
+          )}
+          <Button size="sm" onClick={restoreDefaultInterface}>
+            Restore
+          </Button>
+        </Row>
       </Section>
     </>
   )
@@ -87,10 +109,31 @@ const Halves = () => (
   </>
 )
 
+const MODE_TILES = [
+  { value: 'none' as const, label: 'None', picture: <MiniWindow /> },
+  ...(Object.keys(MODES) as ModeId[]).map((value) => ({ value, label: MODES[value].label, picture: <MiniWindow /> })),
+]
+
+/** A layout and a background for a way of working. Hidden tools stay in the palette's search. */
+function WorkMode() {
+  const mode = useMode((s) => s.mode)
+  return (
+    <Section>
+      <Block
+        label="Work mode"
+        anchor="work-mode"
+        hint={mode ? MODES[mode].about : 'Fit the layout and background to a way of working. Your colors stay the same.'}
+      >
+        <Tiles low label="Work mode" value={mode ?? 'none'} onPick={chooseMode} options={MODE_TILES} />
+      </Block>
+    </Section>
+  )
+}
+
 function TextSize() {
   const zoom = useSettings((s) => s.zoom)
   return (
-    <Row label="Text size" anchor="text-size" hint={<span className="text-base text-foreground">Applies to replies and code.</span>}>
+    <Row label="Text size" anchor="text-size" hint="Changes the size of everything in the window.">
       {zoom !== 1 && (
         <Button size="sm" variant="ghost" onClick={() => setZoom(1)}>
           Reset
@@ -107,7 +150,9 @@ function TextSize() {
 
 function Width() {
   const { width, widthShare, widthChars, sidebar, sidebarWidth } = useSettings()
-  const column = customColumn(window.innerWidth - (sidebar ? sidebarWidth : RAIL) - 8, widthShare, widthChars)
+  const windowWidth = useWindowWidth()
+  const room = useSidebarOver() ? windowWidth : windowWidth - (sidebar ? sidebarWidth : RAIL) - 8
+  const column = customColumn(room, widthShare, widthChars)
   return (
     <Block label="Conversation width" anchor="width">
       <Tiles low label="Conversation width" value={width} onPick={setWidth} options={WIDTHS.map((one) => ({ ...one, picture: <WidthPicture width={one.value} /> }))} />

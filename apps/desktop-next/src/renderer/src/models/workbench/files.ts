@@ -74,6 +74,8 @@ export function useFileStatus(session: string) {
 
 /** Text that the editor opens and saves. */
 export const TEXT_LIMIT = 1024 * 1024
+const NOTEBOOK_LIMIT = 64 * 1024 * 1024
+export const isNotebookPath = (path: string) => /\.ipynb$/i.test(path)
 /** Pictures and PDFs for the preview. */
 export const MEDIA_LIMIT = 16 * 1024 * 1024
 export const VIDEO_LIMIT = 50 * 1024 * 1024
@@ -116,12 +118,16 @@ export function assemble(frames: readonly string[]): Uint8Array {
   return bytes
 }
 
+type FileUse = 'peek' | 'open'
+
 /** Read up to the preview limit. Start over if the file changes between ranges. */
-export async function readFile(session: string, path: string, tries = 0): Promise<FileContent> {
+export async function readFile(session: string, path: string, use: FileUse = 'peek', tries = 0): Promise<FileContent> {
   const pdf = isPdfPath(path)
-  const most = VIDEO.test(path) ? VIDEO_LIMIT : pdf ? PDF_LIMIT : MEDIA.test(path) ? MEDIA_LIMIT : TEXT_LIMIT
   const first = await inSession(session, 'readSessionFile', { path, offset: 0 })
   const { size, sha256, mediaType } = first
+  // Above the notebook limit only the beginning of its source is useful.
+  const notebook = use === 'open' && isNotebookPath(path) && size <= NOTEBOOK_LIMIT
+  const most = notebook ? NOTEBOOK_LIMIT : VIDEO.test(path) ? VIDEO_LIMIT : pdf ? PDF_LIMIT : MEDIA.test(path) ? MEDIA_LIMIT : TEXT_LIMIT
   if (pdf && size > PDF_LIMIT) {
     return { bytes: new Uint8Array(0), sha256, size, mediaType: mediaType ?? undefined, cut: true }
   }
@@ -171,10 +177,10 @@ export async function readFile(session: string, path: string, tries = 0): Promis
     }
     if (stopped) {
       if (tries > 2) throw new Error('The file keeps changing. Try again in a moment.')
-      return readFile(session, path, tries + 1)
+      return readFile(session, path, use, tries + 1)
     }
   }
-  const cut = first.nextOffset != null && size > most
+  const cut = (isNotebookPath(path) || first.nextOffset != null) && size > most
   return { bytes, text: pdf ? undefined : asText(bytes, cut), sha256, size, mediaType: mediaType ?? undefined, cut }
 }
 
@@ -190,16 +196,17 @@ function asText(bytes: Uint8Array, cut: boolean): string | undefined {
 
 const PREFETCH_FRESH_MS = 5_000
 
-const fileQuery = (session: string, path: string) => ({
-  queryKey: key(session, 'file', path),
-  queryFn: () => readFile(session, path),
+const fileQuery = (session: string, path: string, use: FileUse = 'peek') => ({
+  // A notebook's source prefix and its full contents must never share a cache entry.
+  queryKey: key(session, use === 'peek' && isNotebookPath(path) ? 'prefix' : 'file', path),
+  queryFn: () => readFile(session, path, use),
   staleTime: isPdfPath(path) ? PREFETCH_FRESH_MS : 0,
   gcTime: isPdfPath(path) ? PREFETCH_FRESH_MS : 60_000,
   retry: false,
 })
 
 export const prefetchFile = (session: string, path: string) => queryClient.fetchQuery(fileQuery(session, path))
-export const useFile = (session: string, path: string) => useQuery(fileQuery(session, path))
+export const useFile = (session: string, path: string, use?: FileUse) => useQuery(fileQuery(session, path, use))
 
 export async function writeFile(session: string, path: string, text: string, baseSha256: string | null) {
   const most = Math.min(TEXT_LIMIT, limit(session, 'fileBytes', TEXT_LIMIT))
@@ -269,9 +276,35 @@ export interface FilesView {
 const fresh: FilesView = { tabs: [], closed: [], expanded: {}, query: '', by: 'name', all: false, preview: true, drafts: {} }
 const MAX_TABS = 20
 
-/** A file that was opened to be typed in: its editor takes the cursor once it is drawn, if that is soon. */
+/** A file that was asked for by hand: its view takes the cursor once it is drawn, if that is soon. */
 export const useCursor = scopedStore<{ path?: string; asked: number }>(() => ({ asked: -Infinity }))
-export const focusFile = (path: string) => useCursor.setState({ path, asked: performance.now() })
+// A person who types after asking keeps the cursor where they type.
+const stopAsking = () => useCursor.setState({ asked: -Infinity })
+export function focusFile(path: string) {
+  globalThis.window?.addEventListener('input', stopAsking, { capture: true, once: true })
+  useCursor.setState({ path, asked: performance.now() })
+}
+
+/** Gives `target` the focus when its file is asked for. Returns how to stop listening. */
+export function takeFocus(path: string, target: { readonly current: { focus(options?: FocusOptions): void } | null }) {
+  let later: ReturnType<typeof setTimeout> | undefined
+  function look() {
+    clearTimeout(later)
+    const { path: wanted, asked } = useCursor.getState()
+    if (wanted !== path || performance.now() - asked > 5_000) return
+    // After the dialog that asked has given the focus back.
+    later = setTimeout(() => {
+      target.current?.focus({ preventScroll: true })
+      stopAsking()
+    }, 80)
+  }
+  look()
+  const stop = useCursor.subscribe(look)
+  return () => {
+    stop()
+    clearTimeout(later)
+  }
+}
 
 export const useFilesViews = scopedStore<Record<string, FilesView>>(() => ({}))
 export const useFilesView = (session: string): FilesView => useFilesViews((s) => s[session]) ?? fresh

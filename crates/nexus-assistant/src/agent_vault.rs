@@ -1,6 +1,5 @@
 //! Passwords and payments for a native shell: the agent API's `/agent/vault` routes, read
-//! strictly as the kit's `agent-vault.ts` reads them, and the words each row shows. Nexus GPUI draws it
-//! (`desktop-gpui/src/pages/assistant_views/vault.rs`).
+//! strictly as the kit's `agent-vault.ts` reads them, and the words each row shows.
 //!
 //! The rule: Nexus never sees, stores or repeats a password or a card number. The person's password manager fills a
 //! login in, and the card's own page takes a payment. The agent API sends names, sites, masked accounts and grants only.

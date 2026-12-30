@@ -3,7 +3,7 @@ import { useScopeEpoch } from '@/models/scope'
 import { useNexusOffered } from '@/models/nexus'
 import { call } from '@/services/platform'
 
-/** The settings of the page "Permissions" that a link and the search find. The words hold the names GPUI had. */
+/** The settings of the page "Permissions" that a link and the search find. The words hold the names the desktop app had. */
 export const PERMISSIONS = [
   { anchor: 'pause', label: 'Pause Nexus', words: 'stop resume turn off disable assistant agent' },
   { anchor: 'runs-on', label: 'Runs on', words: 'where nexus runs cloud my computer own machine server' },
@@ -33,7 +33,7 @@ export const MEMORY = [
   { anchor: 'export', label: 'Export memory', words: 'download save copy backup zip markdown' },
 ] as const
 
-/** One read of the agent service. `null`: it is not there or does not offer this, so the website's page is the way. */
+/** One read of the agent service. `null`: it is not there or does not offer this. */
 function useNexus<T>(name: string, read: () => Promise<T>) {
   const epoch = useScopeEpoch()
   return useQuery({ queryKey: ['nexus', name, epoch], queryFn: read, retry: false })

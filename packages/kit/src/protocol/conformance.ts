@@ -47,6 +47,8 @@ export interface SetupWorkspace {
   repository?: boolean;
   /** The folders right inside that have a repository of their own. Only with no `repository`. */
   repositories?: string[];
+  /** The `origin` of a repository, as GitHub's `owner/name`: the folder's own by "", or one of `repositories` by its name. */
+  origins?: Record<string, string>;
   files?: Record<string, SetupFile>;
   /** Symbolic links: each path and its target, as the link holds it. */
   links?: Record<string, string>;
@@ -91,6 +93,8 @@ export interface Setup {
   orgs?: JsonObject[];
   /** The projects the person can see. */
   projects?: JsonObject[];
+  /** The folders of some of `projects`, by project id, for a fake: a real engine has the person's own. */
+  projectFolders?: Record<string, SetupWorkspace>;
   /** The person's cloud machines. */
   machines?: JsonObject[];
   /** The schedules of the engine's computer, for a fake: a real engine makes its own. */

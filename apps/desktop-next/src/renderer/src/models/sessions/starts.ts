@@ -82,7 +82,7 @@ export function rowOf(id: string, one: Begun): SessionRow {
   if (!row) {
     const at = new Date(one.at).toISOString()
     const waits = !!one.failed && !one.failed.pays
-    row = { id, kind: one.chat ? 'chat' : 'code', title: nameOf(one.text), state: waits ? 'failed' : 'starting', busy: false, openPrompts: 0, queued: 0, where: { kind: one.cloud ? 'cloud' : 'local' }, project: one.project, agent: one.agent, model: one.model, archived: false, createdAt: at, updatedAt: at, actedAt: at }
+    row = { id, kind: one.chat ? 'chat' : 'code', title: nameOf(one.text), state: waits ? 'failed' : 'starting', busy: false, openPrompts: one.failed?.pays ? 1 : 0, queued: 0, where: { kind: one.cloud ? 'cloud' : 'local' }, project: one.project, agent: one.agent, model: one.model, archived: false, createdAt: at, updatedAt: at, actedAt: at }
     rows.set(one, row)
   }
   return row

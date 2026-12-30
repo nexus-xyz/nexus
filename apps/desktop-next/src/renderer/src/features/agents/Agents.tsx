@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { LocalBanner } from '@/features/local-banner'
 import { allLimits, readBefore } from '@/lib/limits'
 import { AllowDevice, bareAgent, InstallStep, inOrder, isHere, type Manages, nameOf, openWhen, PlanRow, PlanWaiting, runsWhere, useConnecting } from '@/features/plans'
@@ -46,6 +46,7 @@ function MyPlans({ allowed }: { allowed: boolean }) {
   const connects = useConnecting(makers)
   const signInAgain = useSignInAgain()
   const ownCloud = useOwnCloud()
+  const cloud = signedIn && !signInAgain && !ownCloud
   const engine = useConnection((s) => s.state)
   const statuses = useAgents((s) => s.agents)
   /** Those that run on no plan of their own. */
@@ -133,7 +134,7 @@ function MyPlans({ allowed }: { allowed: boolean }) {
         <LocalBanner />
       </div>
       {up && (
-        <Section title="Your plans" anchor="plans" foot={off ? "Your organization doesn't allow personal plans. An owner or admin can turn them on in General." : signedIn && ownCloud ? `Your sessions on this computer run on a connected plan. ${OWN_CLOUD}` : [runsWhere(makers, signedIn), signedIn && openWhen(makers, !platform().has.localEngine)].filter(Boolean).join(' ')}>
+        <Section title="Your plans" anchor="plans" foot={off ? "Your organization doesn't allow personal plans. An owner or admin can turn them on in General." : signedIn && ownCloud ? `Your sessions on this computer run on a connected plan. ${OWN_CLOUD}` : [runsWhere(makers, cloud), cloud && openWhen(makers, !platform().has.localEngine)].filter(Boolean).join(' ')}>
           {signInAgain && <SignInAgain />}
           <Allow />
           {waits && slow ? (
@@ -144,7 +145,7 @@ function MyPlans({ allowed }: { allowed: boolean }) {
             </Row>
           ) : (
             <ul aria-label="Your plans" className="divide-y divide-border">
-              {makers ? makers.map((maker) => <PlanRow key={maker.agent} maker={maker} connects={connects} locked={off} cloudToo={signedIn && !ownCloud && cloudToo.includes(maker.agent)} manage={manage} />) : [0, 1].map((one) => <PlanWaiting key={one} limits />)}
+              {makers ? makers.map((maker) => <PlanRow key={maker.agent} maker={maker} connects={connects} locked={off} cloudToo={cloud && cloudToo.includes(maker.agent)} manage={manage} />) : [0, 1].map((one) => <PlanWaiting key={one} limits />)}
             </ul>
           )}
         </Section>
@@ -188,15 +189,17 @@ function TerminalSetup() {
   const [agent, setAgent] = useState<'claude' | 'codex'>()
   const gateway = useSignedIn()?.gateway
   return (
-    <Section title="Set up any terminal" foot="The test request uses Nexus Gateway and may incur a charge.">
+    <Section title="Set up any terminal" anchor="terminal" foot="The test request goes through Nexus and may cost money.">
       {(['claude', 'codex'] as const).map((id) => (
-        <Row key={id} label={id === 'claude' ? 'Claude Code' : 'Codex'} lead={<AgentMark of={id} />}>
-          <Button size="sm" aria-expanded={agent === id} onClick={() => setAgent(agent === id ? undefined : id)}>
-            {agent === id ? 'Hide steps' : 'Show steps'}
-          </Button>
-        </Row>
+        <Fragment key={id}>
+          <Row label={id === 'claude' ? 'Claude Code' : 'Codex'} lead={<AgentMark of={id} />}>
+            <Button size="sm" aria-expanded={agent === id} onClick={() => setAgent(agent === id ? undefined : id)}>
+              {agent === id ? 'Hide steps' : 'Show steps'}
+            </Button>
+          </Row>
+          {agent === id && <Commands agent={id} gateway={gateway} />}
+        </Fragment>
       ))}
-      {agent && <Commands agent={agent} gateway={gateway} />}
     </Section>
   )
 }
@@ -211,12 +214,12 @@ function Commands({ agent, gateway }: { agent: 'claude' | 'codex'; gateway?: str
       ? 'nexus claude --api --model claude-haiku-5-5 -p "Reply with the single word pong"'
       : 'nexus codex --api exec -m gpt-6-luna --skip-git-repo-check "Reply with the single word pong"'],
     [`Look for ${agent} in your spending`, 'nexus spend'],
-    ['Start through Nexus Gateway', `nexus ${agent} --api`],
+    ['Start through Nexus', `nexus ${agent} --api`],
     ['Go back to your usual settings', agent],
   ]
   if (origin.startsWith('https://') && !origin.includes("'")) steps.unshift(['Install Nexus with Node.js 22.6 or later', `curl -fsSL '${origin}/install.sh' | bash`])
   return steps.map(([label, text]) => (
-    <Row key={label} label={label} hint={<code className="selectable break-words font-hint">{text}</code>}>
+    <Row key={label} nested label={label} hint={<code className="selectable break-words font-hint">{text}</code>}>
       <Button size="sm" aria-label={`Copy command: ${label}`} onClick={() => void navigator.clipboard.writeText(text).then(() => notify('Copied'), failed("Couldn't copy the command"))}>
         Copy
       </Button>

@@ -42,6 +42,11 @@ impl Pins {
         }
     }
 
+    /// The threads with events that went out and that Gateway has not acknowledged.
+    pub(super) fn threads(&self) -> impl Iterator<Item = &String> {
+        self.0.keys()
+    }
+
     pub(super) fn forget(&mut self, id: &str) {
         self.0.remove(id);
     }

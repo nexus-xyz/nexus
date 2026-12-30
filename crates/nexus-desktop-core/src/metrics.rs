@@ -12,9 +12,9 @@ use serde::Serialize;
 
 /// The process started: the first mark, made by [`Metrics::new`].
 pub const PROCESS: &str = "process";
-/// The main window exists (Nexus GPUI).
+/// The main window exists.
 pub const WINDOW: &str = "window";
-/// The first frame is on screen: GPUI's first presented frame.
+/// The first frame is on screen: the desktop app's first presented frame.
 pub const FIRST_FRAME: &str = "first-frame";
 /// Signed in, with the organization and its recent sessions shown.
 pub const INTERACTIVE: &str = "interactive";

@@ -2,8 +2,8 @@ import { resourceOf } from '@/features/connector-actions'
 import { matches } from '@shared/view-models/find'
 import type { Ability, ChatWrite } from '@shared/rest/connections'
 
-// What Nexus may change with one connector: how the choices are grouped, and what a choice saves. The rules
-// are GPUI's (connectors/write_groups.rs, policy.rs). Only exact ids go to Gateway.
+// What Nexus may change with one connector: how the choices are grouped, and what a choice saves.
+// Only exact ids go to Gateway.
 
 const capital = (text: string) => text.replace(/^./, (first) => first.toUpperCase())
 

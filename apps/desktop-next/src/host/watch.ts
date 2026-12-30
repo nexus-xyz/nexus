@@ -1,3 +1,4 @@
+import { VIDEO } from '@shared/film/video'
 import type { AccountChanged, Project, SessionRow, SessionsChanged, UiRequest } from '@shared/nexus-kit/protocol/types'
 import { Client, type Transport, type Watch, type WatchItem } from '@shared/nexus-kit/protocol/client'
 import { AccountList, SessionList } from '@shared/nexus-kit/protocol/session-store'
@@ -31,11 +32,17 @@ interface Source {
 /** `error`: why, in the agent's words. */
 type End = { status: string; error: string | null }
 type Tool = Extract<HostToMain, { kind: 'tool' | 'tool-over' }>
+interface WaitingTool {
+  source: Source
+  session: string
+  listed: boolean
+  video?: { command: string; expires: ReturnType<typeof setTimeout>; reply?: { answer: unknown } }
+}
 
 export class NewsWatch {
   readonly #sources = new Map<Name, Source>()
-  /** Browser tools the agents wait for. `listed`: the session's prompts had it once, so its absence means it is over. */
-  readonly #tools = new Map<string, { source: Source; session: string; listed: boolean }>()
+  /** Browser and Video tools the agents wait for. `listed`: the session's prompts had it once, so its absence means it is over. */
+  readonly #tools = new Map<string, WaitingTool>()
   #timer: ReturnType<typeof setTimeout> | undefined
 
   constructor(
@@ -53,7 +60,9 @@ export class NewsWatch {
       if (token === null) throw new Error('Signed out.')
       return token
     })
-    const client = new Client({ client: { name: 'nexus-desktop-electron-news', version: this.version }, tokens, screenWork: { browser: (request) => this.#asked(source, request) } }, away ? heldTransport(away, this.transport(() => away.open())) : (server as Transport))
+    const receive = (request: UiRequest) => this.#asked(source, request)
+    const screenWork = VIDEO && name === 'local' ? { browser: receive, video: receive } : { browser: receive }
+    const client = new Client({ client: { name: 'nexus-desktop-electron-news', version: this.version }, tokens, screenWork }, away ? heldTransport(away, this.transport(() => away.open())) : (server as Transport))
     const source: Source = { client, sessions: new SessionList(), unsure: false, projects: [], watches: [], prompts: new Map(), busy: new Set(), ending: new Set(), ends: new Map() }
     this.#sources.set(name, source)
     source.watches.push(
@@ -133,26 +142,49 @@ export class NewsWatch {
     source?.client.call('answerSessionPrompt', { session, requestId, decision: 'allow', idempotencyKey: Client.newKey() }).catch((error: Error) => log('warn', `allow: ${error.message}`))
   }
 
-  // ---- Browser tools -------------------------------------------------------------------------------------------
+  // ---- Browser and Video tools -------------------------------------------------------------------------------------------
 
   #asked(source: Source, { id, session, feature, command, args }: UiRequest) {
     // The engine sends one that waits again after each reconnect.
-    if (feature !== 'browser' || !session || this.#tools.has(id)) return
-    this.#tools.set(id, { source, session, listed: false })
-    this.tool({ kind: 'tool', id, session, tool: command, args: args ?? {} })
+    const which = feature === 'browser' ? 'browser' : feature === 'video' ? 'video' : null
+    if (!which || !session || typeof session !== 'string' || !id || typeof command !== 'string') return
+    const previous = this.#tools.get(id)
+    if (which === 'video' && command === 'video_cancel') {
+      if (previous?.video && previous.source === source && previous.session === session) this.#over(id)
+      return
+    }
+    if (previous) {
+      // The connection may have dropped after an export started but before the engine received its id.
+      if (which === 'video' && previous.source === source && previous.session === session && previous.video?.command === command && previous.video.reply)
+        this.#reply(id, previous, previous.video.reply.answer)
+      return
+    }
+    // Video has no prompt to disappear when the engine stops waiting.
+    const video = which === 'video' ? { command, expires: setTimeout(() => this.#over(id), 45_000) } : undefined
+    this.#tools.set(id, { source, session, listed: false, video })
+    this.tool({ kind: 'tool', feature: which, id, session, tool: command, args: video ? args : args ?? {} })
   }
   answer(id: string, answer: unknown) {
     const tool = this.#tools.get(id)
-    this.#tools.delete(id)
-    tool?.source.client.call('answerUiRequest', { request: id, answer }).catch((error: Error) => log('warn', `a browser tool: ${error.message}`))
+    if (!tool || tool.video?.reply) return
+    if (tool.video) tool.video.reply = { answer }
+    else this.#tools.delete(id)
+    this.#reply(id, tool, answer)
+  }
+  #reply(id: string, tool: WaitingTool, answer: unknown) {
+    tool.source.client.call('answerUiRequest', { request: id, answer }).then(() => {
+      if (tool.video && this.#tools.get(id) === tool) this.#over(id)
+    }, (error: Error) => log('warn', `a session tool: ${error.message}`))
   }
   #over(id: string) {
+    const tool = this.#tools.get(id)
+    clearTimeout(tool?.video?.expires)
     this.#tools.delete(id)
-    this.tool({ kind: 'tool-over', id })
+    if (tool && !tool.video?.reply) this.tool({ kind: 'tool-over', id })
   }
   #readTools(session: string, prompts: readonly { requestId: string }[]) {
     for (const [id, tool] of this.#tools) {
-      if (tool.session !== session) continue
+      if (tool.video || tool.session !== session) continue
       if (prompts.some(({ requestId }) => requestId === id)) tool.listed = true
       else if (tool.listed) this.#over(id)
     }
@@ -200,7 +232,7 @@ export class NewsWatch {
         source.client.call('getSession', { session: id }).then(
           async ({ prompts }) => {
             this.#readTools(id, prompts)
-            // An app answers a `browser` or `window` request by itself, in a moment. The person has nothing to do.
+            // An app answers a Browser, Video or window request by itself, in a moment. The person has nothing to do.
             const open = prompts.filter(({ kind, feature }) => kind !== 'ui' || feature === 'secret' || feature === WRITE_FEATURE)
             const inputs = await requests(source.client, id).catch(() => new Map<string, Asked>())
             entry.list = open.map(({ requestId, summary }) => {

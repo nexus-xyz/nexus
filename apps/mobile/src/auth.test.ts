@@ -53,7 +53,7 @@ it.each(["apple", "google", "email"] as const)("completes %s sign-in through the
     expect(request.searchParams.get("provider")).toBe(provider);
     expect(request.searchParams.get("redirect_uri")).toBe(redirect);
     expect(redirect).toBe("https://nexus.inc/app/device/authorize/done");
-    expect(options).toMatchObject({ preferUniversalLinks: true, preferEphemeralSession: true });
+    expect(options).toMatchObject({ preferUniversalLinks: true, preferEphemeralSession: false });
     return { type: "success", url: `${redirect}?code=nxa_returned&state=${request.searchParams.get("state")}` };
   });
   wire.mockImplementation(async (input, init) => {

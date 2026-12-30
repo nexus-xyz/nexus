@@ -51,13 +51,14 @@ pub(super) struct Place {
 
 /// One repository to clone: `owner/name`, and its folder's name in the project's folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Repository {
-    source: String,
-    folder: String,
+pub(super) struct Repository {
+    pub(super) source: String,
+    pub(super) folder: String,
 }
 
-/// Each repository's folder: its name. Two owners' repositories with the same name have the owner in front.
-fn repositories(sources: &[String]) -> Result<Vec<Repository>, String> {
+/// Each repository's folder: its name. Two owners' repositories with the same name have the owner in front. A cloud
+/// machine names a project's repositories' folders the same way.
+pub(super) fn repositories(sources: &[String]) -> Result<Vec<Repository>, String> {
     let mut named = Vec::new();
     for source in sources {
         let Ok(clone::Source::GitHub { owner, repo }) = clone::parse(source) else {
@@ -96,7 +97,7 @@ fn folder_name(name: &str) -> String {
 
 /// Whether `folder` is a whole clone of GitHub's `source`. Its own config says so: git itself would also find a
 /// repository around the folder.
-fn is_clone_of(folder: &Path, source: &str) -> bool {
+pub(super) fn is_clone_of(folder: &Path, source: &str) -> bool {
     let config = std::fs::read_to_string(folder.join(".git/config")).unwrap_or_default();
     let mut lines = config.lines().map(str::trim);
     let origin = lines
@@ -327,7 +328,9 @@ impl Api {
         } = run;
         let path = self.machine.tool_path();
         let (api, clone_id, place) = (self.clone(), id.to_owned(), folder.clone());
-        let project = blocking(move || {
+        let (project, new) = blocking(move || {
+            // A folder that was there can hold more than what is cloned now.
+            let new = !place.exists();
             let cloner = |source: &str, made: &Path, hear: &dyn Fn(Progress)| {
                 clone::clone(&clone::plan(&clone::parse(source)?, &path)?, made, &path, hear)
             };
@@ -358,9 +361,15 @@ impl Api {
                 .map(|repository| repository.source.to_ascii_lowercase());
             let key = key.map(|name| format!("github.com/{name}")).unwrap_or_default();
             api.workbench().store().change_cloud(&project.id, &key, &link)?;
-            Ok(project.id)
+            let clones: Vec<PathBuf> = repositories.iter().map(|one| place.join(&one.folder)).collect();
+            Ok((project.id, new.then_some(clones)))
         })
         .await?;
+        if let Some(clones) = new
+            && let Err(error) = crate::claude_trust::own_clones::trust(self.workbench(), &project, clones).await
+        {
+            eprintln!("nexus-workbench: could not say whether the new clones are the organization's: {error}");
+        }
         self.on_clone(id, |kept| kept.clone.stage = Some("Setting up".into()));
         let error = self.sets_up(&folder).await;
         self.on_clone(id, |kept| kept.clone.setup_error = error);

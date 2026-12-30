@@ -1,4 +1,4 @@
-# The shared crates in crates/ and the web app: format, clippy, tests and cargo-deny. No secrets: every job here runs on forks too.
+# The shared crates in crates/: format, clippy, tests and cargo-deny. No secrets: every job here runs on forks too.
 name: crates
 
 on:
@@ -9,7 +9,7 @@ on:
     types: [checks_requested]
   push:
     branches: [main]
-    paths: ["crates/**", "apps/web/**", "vendor/**", "docs/protocol/README.md", "packages/kit/src/fixtures/served-requests.json", "apps/desktop-next/src/host/carry/copy.ts", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/crates.yml", ".github/scripts/ci_changed.py", ".github/scripts/queue_proof.py"]
+    paths: ["crates/**", "VERSION", "PRIVACY.md", "apps/cli/tests/fixtures/agent-handshake.json", "apps/cli/tests/fixtures/interfaces/antigravity-usage.json", "apps/desktop-next/packaging/notice/testdata/**", "packages/kit/src/link/*.fixture.json", "packages/kit/scripts/agent-control.ts", "packages/kit/scripts/second-client.ts", "packages/kit/scripts/run-ts.mjs", "docs/protocol/README.md", "packages/kit/src/fixtures/served-requests.json", "packages/kit/fixtures/theme-rules/**", "apps/desktop-next/src/host/carry/copy.ts", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", ".config/nextest.toml", "build/**", ".github/workflows/crates.yml", ".github/scripts/ci_changed.py", ".github/scripts/queue_proof.py", ".github/scripts/cargo_closure.py"]
 
 permissions:
   contents: read
@@ -17,45 +17,45 @@ permissions:
 # A pull request run cancels the one it replaces. A run on main never does: a release needs a finished green run
 # on the exact commit, so each push to main gets its own group.
 concurrency:
-  group: crates-${{ github.event_name == 'push' && github.sha || github.ref }}
+  # full-ci.yml's run on a ready pull request has its own group: it must not cancel the run with the required check.
+  group: crates-${{ github.event_name == 'push' && github.sha || github.ref }}${{ github.event.action == 'labeled' && !github.event.pull_request.draft && '-full-ci' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # The paths whose change runs this workflow, the same as push's `paths:` above. Read by the job's first step.
   CI_PATHS: >-
-    crates/** apps/web/** vendor/** docs/protocol/README.md packages/kit/src/fixtures/served-requests.json apps/desktop-next/src/host/carry/copy.ts Cargo.toml apps/*/Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml deny.toml .cargo/** build/** .github/workflows/crates.yml .github/scripts/ci_changed.py
-    .github/scripts/queue_proof.py
+    crates/** VERSION PRIVACY.md apps/cli/tests/fixtures/agent-handshake.json apps/cli/tests/fixtures/interfaces/antigravity-usage.json apps/desktop-next/packaging/notice/testdata/** packages/kit/src/link/*.fixture.json packages/kit/scripts/agent-control.ts packages/kit/scripts/second-client.ts packages/kit/scripts/run-ts.mjs
+    docs/protocol/README.md packages/kit/src/fixtures/served-requests.json packages/kit/fixtures/theme-rules/** apps/desktop-next/src/host/carry/copy.ts Cargo.toml apps/*/Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml deny.toml .cargo/** .config/nextest.toml build/** .github/workflows/crates.yml .github/scripts/ci_changed.py
+    .github/scripts/queue_proof.py .github/scripts/cargo_closure.py
   # A push skips when a green merge queue run of this workflow on the same commit passed these (`job` or
   # `job :: step`), and the push changes neither the Rust cache key's inputs nor this file (.github/scripts/queue_proof.py).
   # When the push's last commits touch no path, the run on an earlier commit of the push counts (push_ran).
-  # A step proves the checks ran: the job concludes success when its decision skipped them. In the queue every
-  # check step has the same condition, so a failed one skips the rest, and the job's success covers the steps after it.
-  CI_QUEUE_PROOF: "crates :: cargo nextest"
+  # Require all three test parts from one queue run. The image job also runs lint.
+  CI_QUEUE_PROOF: |-
+    crates (image) :: cargo clippy
+    crates (image) :: cargo nextest
+    crates (workbench) :: cargo nextest
+    crates (other) :: cargo nextest
   CARGO_TERM_COLOR: always
   # No debuginfo: with it, the test binaries filled the runner's disk and the linker died with SIGBUS (signal 7).
   CARGO_PROFILE_DEV_DEBUG: 0
-  # Every crate in crates/ and the web app (apps/web), whose native clippy and tests run only here: the workspace minus
-  # the desktop app and the CLI, which have their own workflows.
-  CRATES: --workspace --exclude nexus-desktop-gpui --exclude nexus-cli
+  # Every crate in crates/, whose native clippy and tests run only here: the workspace minus the CLI, which has its
+  # own workflow.
+  CRATES: --workspace --exclude nexus-cli
   # Crates that other repositories pin by git revision and build with their own toolchain. They may claim WIRE_RUST
   # instead of rust-toolchain.toml's version.
   WIRE_CRATES: nexus-protocol nexus-session-types nexus-agents nexus-providers nexus-theme-rules
   WIRE_RUST: "1.94"
 
 jobs:
-  # The required check `crates`. The required checks must report on every pull request and merge group, so those
-  # events have no `paths:` filter: the first step decides whether this change touches CI_PATHS
-  # (.github/scripts/ci_changed.py), and every later step runs only when it does. A skipped change passes with its steps
-  # skipped, in one runner start. A decision that fails or times out runs the checks: only an explicit run=false skips
-  # them. rust-cache's step is skipped with the rest, so its post step never saves a cache over the good one.
-  crates:
-    name: crates
-    # Boat (RUNNER_OPEN_M, 4 vCPU and 8 GB; RUNNER_OPEN_L while that variable is unset) for a push to main or a merge
-    # group (reviewed code, as on main), or a pull request whose author and whoever started the run are both in
-    # NEXUS_DEV_LOGINS. Everything else, and NEXUS_DEV_LOGINS or both sizes unset: ubuntu-latest. This picks a machine;
-    # it is not a security boundary.
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_M || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
-    timeout-minutes: 60
+  changes:
+    name: crates changes
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_XS || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.paths.outputs.run }}
+      draft: ${{ steps.paths.outputs.draft }}
+      attempt: ${{ github.run_attempt }}
     permissions:
       contents: read
       actions: read # the merge queue's run on this commit, read by the decision on a push
@@ -77,49 +77,83 @@ jobs:
           # A draft asks the API whether the pull request is still one (ci_changed.py).
           CI_DRAFT_TOKEN: ${{ github.event.pull_request.draft && github.token || '' }}
         run: python3 .github/scripts/ci_changed.py "$BASE"
+
+  # Keep the job id for the Rust cache. Main fills it in one job, including both lint and test dependencies.
+  # Give the two slowest test binaries their own jobs. Run lint with image tests and browser tests with workbench.
+  crates:
+    name: crates (${{ matrix.part }})
+    needs: changes
+    if: needs.changes.outputs.run != 'false'
+    strategy:
+      fail-fast: false
+      matrix: >-
+        ${{ fromJSON(github.event_name != 'push' && needs.changes.outputs.draft != 'true'
+          && '{"part":["workbench","image","other"]}' || '{"part":["all"]}') }}
+    # Boat (RUNNER_OPEN_M, 4 vCPU and 8 GB; RUNNER_OPEN_L while that variable is unset) for a push to main or a merge
+    # group (reviewed code, as on main), or a pull request whose author and whoever started the run are both in
+    # NEXUS_DEV_LOGINS. Everything else, and NEXUS_DEV_LOGINS or both sizes unset: ubuntu-latest. This picks a machine;
+    # it is not a security boundary.
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_M || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          # A pull request's merge commit and its first parent, the base branch. A merge group fetches its base.
+          fetch-depth: 2
+          persist-credentials: false
+      # Whether the browser tests run: the change touches nexus-protocol-client or a crate its browser test builds.
+      # A decision that fails runs them too.
+      - id: browser
+        if: ${{ (matrix.part == 'workbench' || matrix.part == 'all') && needs.changes.outputs.draft != 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          BASE: ${{ github.event_name == 'push' && (github.event.before || 'none') || github.event.merge_group.base_sha || 'HEAD^1' }}
+          CI_CARGO_CLOSURE: crates/nexus-protocol-client
+          CI_PATHS: Cargo.toml Cargo.lock rust-toolchain.toml .cargo/** .github/workflows/crates.yml .github/scripts/ci_changed.py .github/scripts/cargo_closure.py
+        run: python3 .github/scripts/ci_changed.py "$BASE"
       - name: "Tests deferred: draft PR"
-        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft == 'true' }}
+        if: ${{ needs.changes.outputs.draft == 'true' }}
         run: |
-          message='tests deferred: draft PR; mark ready or add the `full-ci` label'
+          message='tests deferred: draft PR; mark ready or add the full-ci label'
           echo "::notice title=crates::$message"
           echo "crates: $message" >> "$GITHUB_STEP_SUMMARY"
       - name: Install Rust
-        if: ${{ steps.paths.outputs.run != 'false' }}
         run: |
-          rustup toolchain install 1.100 --profile minimal --component rustfmt,clippy --no-self-update
+          rustup toolchain install 1.100 --profile minimal --component rustfmt,clippy --target wasm32-unknown-unknown --no-self-update
           rustup default 1.100
-      - name: Linux packages GPUI needs
-        if: ${{ steps.paths.outputs.run != 'false' }}
+      - name: Linux packages the build needs
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends build-essential clang cmake ninja-build pkg-config \
-            libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
-            libvulkan1 libasound2-dev libgtk-3-dev libayatana-appindicator3-dev
+            libfontconfig-dev libfreetype-dev
       - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
-        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
+        if: ${{ needs.changes.outputs.draft != 'true' }}
         with:
           tool: cargo-nextest@0.9.146,cargo-deny@0.20.2
-      # CEF's distribution goes outside target/, as in desktop.yml: since nexus-desktop-web is a crate here, this job
-      # builds cef-dll-sys too, and rust-cache deletes the files of a saved target/cef. A run on that cache then failed
-      # with no archive.json.
-      - name: CEF outside target
-        if: ${{ steps.paths.outputs.run != 'false' }}
-        run: echo "CEF_PATH=${{ runner.temp }}/cef" >> "$GITHUB_ENV"
+      - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
+        # For the protocol client's browser tests.
+        if: ${{ (matrix.part == 'workbench' || matrix.part == 'all') && needs.changes.outputs.draft != 'true' && steps.browser.outputs.run != 'false' }}
+        with:
+          tool: wasm-bindgen-cli@0.2.130
       # Caches ~/.cargo and target/. Saves on main only, so pull requests from forks only read it.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        if: ${{ steps.paths.outputs.run != 'false' }}
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: cargo fmt
-        if: ${{ steps.paths.outputs.run != 'false' }}
+        if: (matrix.part == 'image' || matrix.part == 'all')
         run: cargo fmt --all -- --check
       # CI builds every crate with rust-toolchain.toml's toolchain, so that is the rust-version a crate can claim.
-      # WIRE_CRATES can claim WIRE_RUST instead, and the next step builds those with it.
+      # WIRE_CRATES can claim WIRE_RUST instead. The wire build checks that toolchain.
       - name: rust-version equals rust-toolchain.toml
-        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
+        if: ${{ (matrix.part == 'image' || matrix.part == 'all') && needs.changes.outputs.draft != 'true' }}
         run: |
           channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
-          wrong="$(cargo metadata --locked --no-deps --format-version 1 \
+          metadata="$(cargo metadata --locked --no-deps --format-version 1)"
+          # An unlisted crate would miss every workspace check. Compare the manifests with Cargo's actual members.
+          diff -u <(printf '%s\n' apps/*/Cargo.toml crates/*/Cargo.toml | sort) \
+            <(jq -r '.workspace_root as $root | .packages[].manifest_path | ltrimstr($root + "/")' <<< "$metadata" | sort)
+          wrong="$(printf '%s\n' "$metadata" \
             | jq -r --arg channel "$channel" --arg wire "$WIRE_RUST" --arg crates "$WIRE_CRATES" '
               .packages[]
               | select(.rust_version != $channel)
@@ -130,8 +164,20 @@ jobs:
             echo "$wrong"
             exit 1
           fi
+      # Check whether the pull request touches the wire crates, their dependencies, or build files.
+      - id: wire
+        if: ${{ (matrix.part == 'image' || matrix.part == 'all') && needs.changes.outputs.draft != 'true' && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          CI_PATHS: Cargo.toml Cargo.lock rust-toolchain.toml .cargo/** .github/workflows/crates.yml .github/scripts/ci_changed.py .github/scripts/cargo_closure.py
+        run: |
+          read -r -a wire_crates <<< "$WIRE_CRATES"
+          export CI_CARGO_CLOSURE="${wire_crates[*]/#/crates/}"
+          python3 .github/scripts/ci_changed.py HEAD^1
+      # Only an explicit run=false from the wire decision skips this build.
       - name: Wire crates build with their own rust-version
-        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
+        if: ${{ (matrix.part == 'image' || matrix.part == 'all') && needs.changes.outputs.draft != 'true' && steps.wire.outputs.run != 'false' }}
         run: |
           mapfile -t wire < <(cargo metadata --locked --no-deps --format-version 1 \
             | jq -r --arg wire "$WIRE_RUST" '.packages[] | select(.rust_version == $wire) | .name')
@@ -141,13 +187,15 @@ jobs:
           fi
       # --all-features turns on each crate's test fakes. crates/clippy.toml bans Command::new where it matters.
       - name: cargo clippy
-        if: ${{ steps.paths.outputs.run != 'false' }}
-        run: cargo clippy --locked $CRATES --all-targets --all-features -- -D warnings
+        if: (matrix.part == 'image' || matrix.part == 'all')
+        run: |
+          read -r -a crates <<< "$CRATES"
+          cargo clippy --locked "${crates[@]}" --all-targets --all-features -- -D warnings
       # The base's crates/nexus-protocol/protocol.json, for the breaking-change test in that crate (tests/checks.rs).
       # A run without a base, or a base without the file, gets `{}`, which the test passes. A base that cannot be
       # fetched fails the job: a check that did not run must not look green.
       - name: protocol.json on the base
-        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
+        if: ${{ (matrix.part == 'other' || matrix.part == 'all') && needs.changes.outputs.draft != 'true' }}
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: |
@@ -164,17 +212,81 @@ jobs:
             fi
           fi
           echo "NEXUS_PROTOCOL_BASE=$out" >> "$GITHUB_ENV"
-      # A step of its own: the workspace builds without it, so the cloud image does not have it.
-      - name: A home folder on FUSE, for the tests of a machine's first setup
-        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
-        run: sudo apt-get install -y --no-install-recommends bindfs
+      # bindfs: a home folder on FUSE, for the tests of a machine's first setup. bubblewrap: nexus-host's agent sandbox tests
+      # run commands under bwrap, and pass without a check when it is missing.
+      # A step of its own: the workspace builds without them, so the cloud image does not have them.
+      - name: Packages only the tests need
+        if: ${{ needs.changes.outputs.draft != 'true' }}
+        run: sudo apt-get install -y --no-install-recommends bindfs bubblewrap
       # 8 threads on 4 cores too: many of these tests only wait. With nextest's default, one thread per core, this
       # step's tests take almost twice as long on RUNNER_OPEN_M.
       - name: cargo nextest
-        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
+        if: needs.changes.outputs.draft != 'true'
         env:
           NEXTEST_TEST_THREADS: "8"
-        run: cargo nextest run --locked $CRATES --all-features
+          PART: ${{ matrix.part }}
+        run: |
+          # Cargo selects the same workspace and features. Build just the named test target where possible.
+          # nexus-client also has a target called it. Nextest selects the exact binary and its complement.
+          workbench='binary_id(=nexus-workbench::it)'
+          image='binary_id(=nexus-cloud::image)'
+          targets=()
+          case "$PART" in
+            workbench) targets=(--test it); filter="$workbench" ;;
+            image) targets=(--test image); filter="$image" ;;
+            other) filter="not ($workbench | $image)" ;;
+            all) filter='all()' ;;
+            *) exit 1 ;;
+          esac
+          read -r -a crates <<< "$CRATES"
+          cargo nextest run --locked "${crates[@]}" --all-features "${targets[@]}" -E "$filter"
+      - name: Browser tests
+        if: ${{ (matrix.part == 'workbench' || matrix.part == 'all') && needs.changes.outputs.draft != 'true' && steps.browser.outputs.run != 'false' }}
+        # The protocol client over the browser's WebSocket, against its fake server. Chrome for Testing and its
+        # driver come at one pinned version.
+        env:
+          CHROME_URL: https://storage.googleapis.com/chrome-for-testing-public/151.0.7922.34/linux64
+          CHROME_SHA256: 3cfc2bd00d1bafcf8a68dc74c9c92bb7150ddc8d26ade948a776316e1cec4f14
+          DRIVER_SHA256: 3c2b6780156f44f3a26db5bee4a3b193d608eda55644de5287e6edf4aef2f4ac
+        run: |
+          # The libraries headless Chrome loads.
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libnss3 libatk1.0-0 libatk-bridge2.0-0 libatspi2.0-0 \
+            libasound2-dev libgbm1 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libxkbcommon0 libfontconfig1
+          cd "$RUNNER_TEMP"
+          curl -sSfL --retry 3 --remote-name-all "$CHROME_URL"/{chrome-headless-shell,chromedriver}-linux64.zip
+          echo "$CHROME_SHA256  chrome-headless-shell-linux64.zip" | sha256sum -c
+          echo "$DRIVER_SHA256  chromedriver-linux64.zip" | sha256sum -c
+          for zip in chrome-headless-shell chromedriver; do python3 -m zipfile -e "$zip-linux64.zip" .; done
+          chmod +x chrome-headless-shell-linux64/chrome-headless-shell chromedriver-linux64/chromedriver
+          export CHROME="$PWD/chrome-headless-shell-linux64/chrome-headless-shell"
+          export CHROMEDRIVER="$PWD/chromedriver-linux64/chromedriver"
+          cd "$GITHUB_WORKSPACE"
+          PATH="$HOME/.cargo/bin:$PATH" crates/nexus-protocol-client/scripts/browser-test.sh
       - name: cargo deny (licenses and sources)
-        if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
+        if: ${{ (matrix.part == 'image' || matrix.part == 'all') && needs.changes.outputs.draft != 'true' }}
         run: cargo deny --locked check licenses sources
+
+  # The required check reports even when no path matched. Never accept a missing part or a stale draft decision.
+  crates-all:
+    name: crates
+    needs: [changes, crates]
+    if: always()
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_XS || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    steps:
+      - name: All crate checks passed or no path matched
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          CRATES_RESULT: ${{ needs.crates.result }}
+          RUN: ${{ needs.changes.outputs.run }}
+          DRAFT: ${{ needs.changes.outputs.draft }}
+          ATTEMPT: ${{ needs.changes.outputs.attempt }}
+        run: |
+          if [[ "$CHANGES" != success ]]; then exit 1; fi
+          if [[ "$DRAFT" == true && "$ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]]; then
+            echo "::error::Re-run all jobs to check whether the pull request is still a draft."
+            exit 1
+          fi
+          if [[ "$CRATES_RESULT" == success ]]; then exit 0; fi
+          [[ "$CRATES_RESULT" == skipped && "$RUN" == false ]]

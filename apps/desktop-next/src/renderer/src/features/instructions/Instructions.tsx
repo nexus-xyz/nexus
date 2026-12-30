@@ -2,19 +2,21 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Loaded, useSave } from '@/features/settings'
 import { call } from '@/services/platform'
-import { Button, Textarea } from '@/ui'
+import { Button, EmptyState, Textarea } from '@/ui'
 import type { Instructions as Saved } from '@shared/rest/instructions'
 
 const MAX = 64 * 1024
 
 export function Instructions() {
   const saved = useQuery({ queryKey: ['instructions'], queryFn: () => call('instructions.get'), staleTime: Infinity })
+  // Across the desktop bridge only the message distinguishes a server without this feature.
+  if (!saved.data && saved.error?.message === "Instructions aren't turned on for your account. Ask your admin to turn them on.") {
+    return <EmptyState title="Instructions aren't turned on" description="Ask your admin to turn them on for your account." />
+  }
   return (
-    <>
-      <Loaded query={saved} what="your instructions">
-        {(data) => <Editor key={data.version} saved={data} />}
-      </Loaded>
-    </>
+    <Loaded query={saved} what="your instructions">
+      {(data) => <Editor key={data.version} saved={data} />}
+    </Loaded>
   )
 }
 
@@ -37,7 +39,7 @@ function Editor({ saved }: { saved: Saved }) {
           variant="primary"
           loading={save.busy}
           disabled={long || text === saved.text}
-          onClick={() => void save.save(async () => client.setQueryData(['instructions'], await call('instructions.set', { text, version: saved.version })), 'Saved. New sessions will use them.')}
+          onClick={() => void save.save(async () => client.setQueryData(['instructions'], await call('instructions.set', { text, version: saved.version })), 'Saved. New cloud sessions will use them.')}
         >
           Save
         </Button>

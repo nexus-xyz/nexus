@@ -37,5 +37,5 @@ it('a start that the server had before is its session, none, or not known', asyn
   await expect(had()).rejects.toMatchObject({ code: 'plan_login_other_start' })
 })
 it('says that a start was under way when its person stopped everything', async () => {
-  await expect(handlers['planStart.run']!({ project: 'p', agent: 'claude', text: 'Go', key: 'k' }, { post: async () => Promise.reject(new GatewayError('login', 409, 'plan_login_session_stopped', null)) } as never)).rejects.toMatchObject({ message: expect.stringContaining('Send your message again'), status: 409 })
+  await expect(handlers['planStart.run']!({ project: 'p', agent: 'claude', text: 'Go', key: 'k' }, { post: async () => Promise.reject(new GatewayError('login', 409, 'plan_login_session_stopped', null)) } as never)).rejects.toMatchObject({ message: expect.stringContaining('Try again to start a new one.'), status: 409 })
 })

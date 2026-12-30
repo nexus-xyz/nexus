@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 import type { Prompt } from '@/models/sessions'
-import { AIMING, ARMING, commandOf, folderOf, lineOf, mayAllow, mayClick, needsLabel, placeLine } from './approval'
+import { AIMING, ARMING, mayAllow, mayClick } from './approval'
+import { commandOf, folderOf, lineOf, needsLabel, placeLine } from './request'
 import { windowCameUp } from '@/ui/aim'
 
 const prompt = (tool: string, input: Record<string, unknown>) => ({ requestId: tool, kind: 'permission', summary: 'Do it', options: [], ask: { id: 't', tool, input } }) as unknown as Prompt
@@ -25,7 +26,7 @@ it('writes hidden characters out, and wants such a command read in its card', ()
   expect(lineOf('claude', prompt('Bash', { command: 'echo 👩‍💻 ok' })).whole).toBe(true)
 })
 
-// The cases of the GPUI app's fixture (crates/nexus-session-types/fixtures/approval_preview.json).
+// The cases of the desktop app's fixture (crates/nexus-session-types/fixtures/approval_preview.json).
 it.each([
   ['claude', 'Bash', { command: 'make check', description: 'Run the checks', timeout: 2000, run_in_background: false }, 'make check', undefined],
   ['codex', 'Bash', { command: 'cargo test', cwd: '/work', environmentId: 'local', timeout_ms: 1000, justification: 'Run tests' }, 'cargo test', '/work'],

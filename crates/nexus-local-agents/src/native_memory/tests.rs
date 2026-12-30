@@ -19,7 +19,7 @@ fn claude_project_slugs_match_the_installed_folder_format() {
 #[test]
 fn claude_import_reads_worktrees_and_profiles_and_exports_to_the_primary_checkout() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
-    let root = dir.path().canonicalize()?;
+    let root = canonical(dir.path())?;
     let repo = repository(&root, "repo")?;
     let worktree = root.join("second checkout");
     git(
@@ -96,7 +96,7 @@ fn claude_import_reads_worktrees_and_profiles_and_exports_to_the_primary_checkou
 #[test]
 fn claude_import_preserves_metadata_from_malformed_frontmatter() -> io::Result<()> {
     let tmp = tempfile::tempdir()?;
-    let checkout = repository(tmp.path(), "repo")?.canonicalize()?;
+    let checkout = canonical(&repository(tmp.path(), "repo")?)?;
     let profile = tmp.path().join("profile");
     let folder = profile
         .join("projects")
@@ -269,6 +269,16 @@ fn codex_export_has_exact_content_and_drops_other_repository_blocks() -> io::Res
     Ok(())
 }
 
+/// `path` with its links resolved (macOS's `/var`), in the form git and the agents use: on Windows, canonicalize gives
+/// `\\?\C:\...`, which git cannot make a worktree in and which no agent names its project folder after.
+fn canonical(path: &Path) -> io::Result<PathBuf> {
+    let path = path.canonicalize()?;
+    Ok(match path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        Some(plain) => PathBuf::from(plain),
+        None => path,
+    })
+}
+
 fn repository(root: &Path, name: &str) -> io::Result<PathBuf> {
     let path = root.join(name);
     fs::create_dir(&path)?;
@@ -316,13 +326,13 @@ fn scoped_exchange_uses_global_agent_files_for_shared_notes() -> io::Result<()> 
 #[test]
 fn scoped_claude_import_merges_worktrees_and_export_uses_the_main_checkout() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
-    let checkout = repository(temp.path(), "first")?.canonicalize()?;
-    let worktree = temp.path().canonicalize()?.join("second");
+    let checkout = canonical(&repository(temp.path(), "first")?)?;
+    let worktree = canonical(temp.path())?.join("second");
     git(
         &checkout,
         &["worktree", "add", "--detach", worktree.to_str().expect("worktree path")],
     );
-    let other_clone = repository(temp.path(), "other-clone")?.canonicalize()?;
+    let other_clone = canonical(&repository(temp.path(), "other-clone")?)?;
     for clone in [&checkout, &other_clone] {
         git(
             clone,
@@ -373,13 +383,13 @@ fn scoped_claude_import_merges_worktrees_and_export_uses_the_main_checkout() -> 
 #[test]
 fn scoped_codex_import_merges_worktrees_and_export_uses_the_main_checkout() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
-    let checkout = repository(temp.path(), "first")?.canonicalize()?;
-    let worktree = temp.path().canonicalize()?.join("second");
+    let checkout = canonical(&repository(temp.path(), "first")?)?;
+    let worktree = canonical(temp.path())?.join("second");
     git(
         &checkout,
         &["worktree", "add", "--detach", worktree.to_str().expect("worktree path")],
     );
-    let other_clone = repository(temp.path(), "other-clone")?.canonicalize()?;
+    let other_clone = canonical(&repository(temp.path(), "other-clone")?)?;
     for clone in [&checkout, &other_clone] {
         git(
             clone,

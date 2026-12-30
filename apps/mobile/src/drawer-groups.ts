@@ -1,5 +1,5 @@
 /**
- * The drawer's sessions as the desktop's sidebar groups them (GPUI `sidebar_groups.rs`): Projects, then
+ * The drawer's sessions as the desktop's sidebar groups them: Projects, then
  * Recent. A Code session whose title this phone opened sits under its project; a chat, and a Code session whose title
  * is locked or still opening, sit in Recent. Locked ones at rest share one row there. A session is in one place, never
  * two. No React Native, so vitest runs it.
@@ -9,7 +9,7 @@ import { cloudTrees, type CloudListRow } from "./cloud-sessions";
 import { agentName, type TitleState } from "./code-sessions";
 
 /**
- * A session's state as its mark shows it (GPUI `sidebar.rs` `status_mark`). `working`: the agent runs. `needsYou`: it
+ * A session's state as its mark shows it. `working`: the agent runs. `needsYou`: it
  * waits on an approval or a question. `failed`: it ended in an error. `idle`: anything else, a chat included.
  */
 export type RowState = "working" | "needsYou" | "failed" | "idle";

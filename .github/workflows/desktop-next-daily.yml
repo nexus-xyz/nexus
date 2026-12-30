@@ -2,12 +2,19 @@
 # Too slow for every pull request, so a pull request runs them only when it changes this file. Anyone can start them by
 # hand on any branch. On Linux, but for the older homes, which are tried on three systems. No secrets, no real account, and nobody gets a message: a red run is on the Actions page.
 name: desktop-next-daily
-run-name: ${{ github.event_name == 'schedule' && 'Every long check of desktop-next on main' || format('Every long check of desktop-next on {0}', github.head_ref || github.ref_name) }}
+run-name: >-
+  ${{ inputs.candidate && format('Release candidate checks at {0}', github.sha)
+  || format('Every long check of desktop-next on {0}', github.head_ref || github.ref_name) }}
 
 on:
   schedule:
     - cron: '17 4 * * *'
   workflow_dispatch:
+    inputs:
+      candidate:
+        description: 'Release candidate: main for its current tip, or its exact 40-character SHA. Leave empty for ordinary checks.'
+        type: string
+        default: ''
   pull_request:
     paths: [.github/workflows/desktop-next-daily.yml]
 
@@ -16,8 +23,9 @@ permissions:
   actions: read
 
 concurrency:
-  group: desktop-next-daily-${{ github.ref }}
-  cancel-in-progress: true
+  # A schedule or a later candidate must not cancel the checks for a chosen commit.
+  group: desktop-next-daily-${{ github.ref }}${{ inputs.candidate && format('-candidate-{0}', github.sha) || '' }}
+  cancel-in-progress: ${{ !inputs.candidate }}
 
 defaults:
   run:
@@ -31,9 +39,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      go: ${{ steps.look.outputs.go }}
+      go: ${{ steps.candidate.outputs.go || steps.look.outputs.go }}
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        if: inputs.candidate != ''
+        with:
+          persist-credentials: false
+      - id: candidate
+        if: inputs.candidate != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASKED_SHA: ${{ inputs.candidate }}
+        run: node scripts/release/plan.mjs --candidate
       - id: look
+        if: inputs.candidate == ''
         env:
           GH_TOKEN: ${{ github.token }}
           AUTHOR: ${{ github.event.pull_request.user.login }}
@@ -46,8 +65,9 @@ jobs:
           fi
           go=yes
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            # A rejected candidate did not check the app. Do not let it suppress the next scheduled run.
             last=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/desktop-next-daily.yml/runs?branch=main&status=completed&per_page=30" \
-              --jq '[.workflow_runs[] | select(.conclusion == "success" or .conclusion == "failure")][0].head_sha // ""')
+              --jq '[.workflow_runs[] | select(.conclusion == "success" or (.conclusion == "failure" and (.display_title | startswith("Release candidate checks at ") | not)))][0].head_sha // ""')
             since=$(gh api "repos/$GITHUB_REPOSITORY/commits?path=apps/desktop-next&sha=$GITHUB_SHA&per_page=1" --jq '.[0].sha // ""')
             if [ -n "$last" ] && [ -n "$since" ]; then
               # `behind` or `identical`: the last run had the newest change of the app already.

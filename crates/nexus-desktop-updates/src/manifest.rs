@@ -1,4 +1,4 @@
-//! A channel's `latest.json`, as `desktop/scripts/updater-manifest.mjs` writes it: a static updater manifest
+//! A channel's `latest.json`: a static updater manifest
 //! (`version`, `platforms` with each update file's URL and signature) plus `downloads`, every installer by kind.
 //! Nexus for desktop reads it here, under its package key ([`package_target`]). Older Nexus installs read the same
 //! feed under `<os>-<arch>-<installer>` and then the bare `<os>-<arch>` ([`target`]). The feed lists neither: they find

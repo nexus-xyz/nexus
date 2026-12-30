@@ -1,6 +1,6 @@
 import { MAX_FILE } from '@shared/rest/board'
 import { failed, notify } from '@/models/notices'
-import { scopedStore } from '@/models/scope'
+import { samePerson, scopedStore } from '@/models/scope'
 import { beforeLeaving } from '@/services/leaving'
 import { call } from '@/services/platform'
 
@@ -43,12 +43,17 @@ export function attach(at: string, files: Iterable<File>) {
       notify(`${file.name} is over 4 MB`, { description: 'A file can be 4 MB at most.' })
       continue
     }
+    const current = samePerson()
     const key = ++next
     change(at, (all) => [...all, { name: file.name, key }])
     void read(file)
-      .then((data) => call('board.upload', { name: file.name, type: file.type || 'application/octet-stream', data }))
-      .then(({ id }) => change(at, (all) => all.map((one) => (one.key === key ? { ...one, id } : one))))
+      .then(async (data) => {
+        if (!current() || !useFiles.getState()[at]?.some((one) => one.key === key)) return
+        const { id } = await call('board.upload', { name: file.name, type: file.type || 'application/octet-stream', data })
+        if (current()) change(at, (all) => all.map((one) => (one.key === key ? { ...one, id } : one)))
+      })
       .catch((error) => {
+        if (!current()) return
         dropFile(at, key)
         failed(`Couldn't attach ${file.name}`)(error)
       })
@@ -56,10 +61,11 @@ export function attach(at: string, files: Iterable<File>) {
 }
 
 export async function download(id: string, name: string) {
+  const current = samePerson()
   try {
     const { data } = await call('board.download', { id })
-    await call('app.saveFile', { name, data })
+    if (current()) await call('app.saveFile', { name, data })
   } catch (error) {
-    failed(`Couldn't download ${name}`)(error)
+    if (current()) failed(`Couldn't download ${name}`)(error)
   }
 }

@@ -1,14 +1,117 @@
-import { type KeyboardEvent, useEffect, useRef, useState } from 'react'
+import { type KeyboardEvent, useContext, useEffect, useRef, useState } from 'react'
 import { showHidden } from '@shared/links'
 import { agentName } from '@/lib/format'
 import { cn } from '@/lib/cn'
 import { Button, Input } from '@/ui'
+import { useAim } from '@/ui/aim'
 import { nextStep, type Question, questionsOf, receipt } from '../questions'
-import { Card, type CardProps, useAnswer, useArrive } from './Card'
+import { Card, type CardProps, OnPage, useAnswer, useArrive } from './Card'
 
-/** What the agent asks, one question at a time. Several end with a review. */
-export function Questions({ session, prompt, more, agent }: CardProps) {
+/** What the agent asks. On a page with cards of many sessions one question with choices takes one press. */
+export function Questions(props: CardProps) {
+  const page = useContext(OnPage)
+  const [one, ...more] = questionsOf(props.prompt)
+  return page && one && more.length === 0 && one.options.length > 0 && !one.many && !one.secret ? <OnePress {...props} one={one} /> : <Whole {...props} />
+}
+
+/** A choice that fits on a button. */
+const SHORT = 28
+
+/** The question is the title, and each choice is its answer: a press sends it. */
+function OnePress({ session, prompt, more, agent, one }: CardProps & { one: Question }) {
   const { sent, error, answer, sending } = useAnswer(session, prompt.requestId)
+  const [own, setOwn] = useState<string>()
+  const aim = useAim(prompt.requestId)
+  const send = (words: string) => {
+    const answers = { [one.id]: [words] }
+    void answer('allow', { answers, message: receipt([one], answers) })
+  }
+  const buttons = one.options.length <= 4 && one.options.every(({ label, description }) => !description && label.length <= SHORT)
+  const field = useRef<HTMLInputElement>(null)
+  const reply = useRef<HTMLButtonElement>(null)
+  const cancel = () => {
+    setOwn(undefined)
+    requestAnimationFrame(() => reply.current?.focus())
+  }
+  return (
+    <Card
+      agent={agent}
+      title={showHidden(one.question)}
+      error={error}
+      more={more}
+      note={sent ? sending : undefined}
+      footer={
+        own === undefined && (
+          <>
+            <Button size="sm" variant="ghost" disabled={sent} onClick={() => void answer('deny', { message: 'The person skipped the question.' })}>
+              Skip
+            </Button>
+            <Button ref={reply} size="sm" variant="ghost" disabled={sent} onClick={() => (setOwn(''), requestAnimationFrame(() => field.current?.focus()))}>
+              Reply
+            </Button>
+            {buttons && (
+              <span className="flex flex-row-reverse flex-wrap-reverse justify-end gap-2">
+                {one.options.toReversed().map(({ label }) => (
+                  <Button key={label} size="sm" disabled={sent} {...aim(() => send(label))}>
+                    {showHidden(label)}
+                  </Button>
+                ))}
+              </span>
+            )}
+          </>
+        )
+      }
+    >
+      {own === undefined && !buttons && (
+        <div className="scroll-y -m-1 flex min-h-0 flex-col gap-1.5 p-1">
+          {one.options.map(({ label, description }) => (
+            <button key={label} type="button" disabled={sent} {...aim(() => send(label))} className="transition-state press flex min-h-9 shrink-0 flex-col justify-center rounded-control bg-control px-3 py-1.5 text-left text-sm text-foreground shadow-raised hover:bg-control-hover disabled:opacity-50">
+              {showHidden(label)}
+              {description && <span className="text-xs text-muted-foreground">{showHidden(description)}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+      {own !== undefined && (
+        <form
+          className="flex flex-wrap gap-2"
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (own.trim() && !sent) send(own.trim())
+          }}
+        >
+          <Input
+            ref={field}
+            aria-label={`Your own answer to: ${one.question}`}
+            placeholder="Write your answer…"
+            value={own}
+            disabled={sent}
+            onChange={(event) => setOwn(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== 'Escape' || own || event.nativeEvent.isComposing) return
+              event.preventDefault()
+              event.stopPropagation()
+              cancel()
+            }}
+            className="w-full"
+          />
+          <Button type="button" size="sm" variant="ghost" disabled={sent} onClick={cancel}>
+            Cancel
+          </Button>
+          <Button type="submit" size="sm" variant="primary" disabled={sent || !own.trim()}>
+            Send
+          </Button>
+        </form>
+      )}
+    </Card>
+  )
+}
+
+/** One question at a time. Several end with a review. */
+function Whole({ session, prompt, more, agent }: CardProps) {
+  const { sent, error, answer, sending } = useAnswer(session, prompt.requestId)
+  // There the question itself is the title, as on the cards beside it.
+  const page = useContext(OnPage) !== undefined
   const element = useRef<HTMLElement>(null)
   const questions = questionsOf(prompt)
   const [step, setStep] = useState(0)
@@ -45,6 +148,7 @@ export function Questions({ session, prompt, more, agent }: CardProps) {
   useEffect(() => {
     if (!keys.current) return
     keys.current = false
+    element.current?.querySelector('[role=tab][aria-selected=true]')?.scrollIntoView({ block: 'nearest' })
     ;(element.current?.querySelector<HTMLElement>('[data-first]') ?? element.current)?.focus({ preventScroll: true })
   }, [step])
   const go = (to: number) => {
@@ -81,33 +185,33 @@ export function Questions({ session, prompt, more, agent }: CardProps) {
       element={element}
       agent={agent}
       onKeyDown={press}
-      title={several ? `${agentName(agent)} has ${questions.length} questions` : `${agentName(agent)} has a question`}
+      title={page && now ? showHidden(now.question) : page && review ? 'Send these answers?' : several ? `${agentName(agent)} has ${questions.length} questions` : `${agentName(agent)} has a question`}
       note={sent ? sending : several ? `${done} of ${questions.length} answered` : waits}
       error={error}
       more={more}
       footer={
-        <>
-          <Button disabled={sent} onClick={() => void answer('deny', { message: 'The person skipped the question.' })}>
+        <span className={page ? 'flex flex-row-reverse flex-wrap-reverse justify-end gap-2' : 'contents'}>
+          <Button size={page ? 'sm' : undefined} variant={page ? 'ghost' : undefined} disabled={sent} onClick={() => void answer('deny', { message: 'The person skipped the question.' })}>
             Skip
           </Button>
           {questions.length > 0 && (
-            <Button variant="primary" disabled={sent || !ready} onClick={forward}>
+            <Button size={page ? 'sm' : undefined} variant="primary" disabled={sent || !ready} onClick={forward}>
               {several && !review ? 'Next' : 'Submit answer'}
             </Button>
           )}
-        </>
+        </span>
       }
     >
       {several && (
-        <div role="tablist" aria-label="Questions" className="scroll-x -ml-1 flex shrink-0 gap-1">
+        <div role="tablist" aria-label="Questions" className="scroll-y -ml-1 flex max-h-24 shrink-0 flex-wrap gap-1">
           {[...questions.map(({ header }, at) => header ?? `Question ${at + 1}`), 'Review'].map((name, at) => (
-            <button key={at} type="button" role="tab" aria-selected={at === step} onClick={() => setStep(at)} className={cn('transition-state h-7 shrink-0 rounded-sm px-2.5 text-sm hover:bg-hover', at === step ? 'bg-selected text-foreground' : 'text-muted-foreground')}>
+            <button key={at} type="button" role="tab" aria-selected={at === step} onClick={() => setStep(at)} className={cn('transition-state min-h-7 max-w-full shrink-0 rounded-sm px-2.5 text-sm wrap-anywhere hover:bg-hover', at === step ? 'bg-selected text-foreground' : 'text-muted-foreground')}>
               {name}
             </button>
           ))}
         </div>
       )}
-      <div className="scroll-y -mx-1 min-h-0 px-1 pb-0.5">
+      <div className="scroll-y -mx-1 -mt-0.5 min-h-0 px-1 py-0.5">
         {questions.length === 0 && <p className="text-sm text-muted-foreground">Couldn&apos;t show this question. Skip it and the agent can ask again.</p>}
         {review &&
           questions.map((one, at) => (
@@ -118,7 +222,7 @@ export function Questions({ session, prompt, more, agent }: CardProps) {
           ))}
         {now && !review && (
           <fieldset key={now.id} className="flex flex-col gap-1.5">
-            <legend className="selectable mb-2 text-foreground">{showHidden(now.question)}</legend>
+            {!page && <legend className="selectable mb-2 text-foreground">{showHidden(now.question)}</legend>}
             {now.many && <p className="text-xs text-muted-foreground">Choose one or more.</p>}
             {now.options.map(({ label, description }, at) => {
               const on = picked[now.id]?.includes(label) ?? false

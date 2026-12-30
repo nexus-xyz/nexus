@@ -1,11 +1,13 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { CreditCard } from 'lucide-react'
-import { useState } from 'react'
-import { confirm, Figure, Loaded, Note, Row, SaveButton, Section, Table, useSave, useWeb } from '@/features/settings'
+import { ArrowUpRight, CreditCard } from 'lucide-react'
+import { type CSSProperties, type ReactNode, useState } from 'react'
+import { confirm, Loaded, Row, SaveButton, Section, Status, useSave, useWeb } from '@/features/settings'
+import { cn } from '@/lib/cn'
 import { useAccess } from '@/models/access'
 import { notify } from '@/models/notices'
 import { call } from '@/services/platform'
-import { Badge, Button, Collapse, EmptyState, Input, Switch } from '@/ui'
+import { Button, Collapse, EmptyState, Icon, Input, Switch } from '@/ui'
+import { Meter } from '@/ui/Meter'
 import type { Billing as Summary, CardOnFile, Receipt } from '@shared/rest/billing'
 import { limitProblem, purchaseProblem, topupProblem } from '@shared/rest/billingRules'
 import { billingNotices, brand, cardName } from './billingNotices'
@@ -129,141 +131,157 @@ function Sections({ data }: { data: Summary }) {
     })
   const pending = sending ? undefined : unanswered
 
-  return (
+  const pricing = `${data.pricing.markupPercent === undefined ? '' : `AI that Nexus runs costs the provider's price${data.pricing.markupPercent ? ` plus ${data.pricing.markupPercent}%` : ''}. `}Your own plans and keys are free and never use this balance.`
+  const buying = pending ? (
     <>
-      {data.testMode && <Note>Stripe test mode: no real money moves.</Note>}
-      {data.pricingChange && (
-        <Note>
-          Nexus pricing and the Customer Terms {Date.parse(data.pricingChange) > now.getTime() ? 'change' : 'changed'} on {utcDay(data.pricingChange)}.{' '}
-          <button type="button" className="underline" onClick={() => web.openSite('/pricing')}>
-            See the new prices
-          </button>{' '}
-          and the{' '}
-          <button type="button" className="underline" onClick={() => web.openSite('/legal/customer-terms')}>
-            Customer Terms
-          </button>
-          .
-        </Note>
+      <span role="status" className="basis-full text-sm text-warning">
+        {canRepeat(pending) ? `No answer yet for your $${pending.amountUsd} purchase.` : `We don't know if your $${pending.amountUsd} purchase of ${day(new Date(pending.at).toISOString())} went through. Check your receipts.`}
+      </span>
+      {canRepeat(pending) && (
+        <Button size="sm" variant="primary" loading={again.busy} onClick={() => void again.save(() => purchase(pending.amountUsd))}>
+          Try again
+        </Button>
       )}
-      {data.pastDue && (
-        <Note tone="danger">
-          The invoice for {data.pastDue.period} is unpaid. {data.pastDue.blockedFrom && `Model calls stop on ${day(data.pastDue.blockedFrom)} unless it is paid. `}
-          {data.pastDue.invoiceUrl && (
-            <button type="button" className="underline" onClick={() => stripe(data.pastDue!.invoiceUrl)}>
-              Pay it
-            </button>
-          )}
-        </Note>
-      )}
-      {charge && (
-        <Note tone={charge.stops ? 'danger' : charge.action ? 'warning' : undefined}>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <div className="min-w-60 flex-1">
-              <p>{charge.title}</p>
-              {charge.body && <p className="text-muted-foreground">{charge.body}</p>}
-            </div>
-            {charge.action && (
-              <Button size="sm" disabled={save.busy} onClick={() => settle(charge.action!)}>
-                {ACTIONS[charge.action]}
-              </Button>
-            )}
-          </div>
-        </Note>
-      )}
-      {notices.map((one) => (
-        <Note key={one.id} tone="warning">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <p className="min-w-60 flex-1">{one.text}</p>
-            {(one.action === 'card' || one.action === 'another') && (
-              <Button size="sm" disabled={save.busy} onClick={() => saveCard(one.action === 'another')}>
-                {one.action === 'another' ? 'Add another card' : 'Update card'}
-              </Button>
-            )}
-          </div>
-        </Note>
+      <Button size="sm" variant="ghost" onClick={checked}>
+        I checked my receipts
+      </Button>
+      {again.status}
+    </>
+  ) : (
+    <>
+      {['10', '25', '100'].map((preset) => (
+        <Button key={preset} size="sm" variant={!other && amount === preset ? 'secondary' : 'ghost'} aria-pressed={!other && amount === preset} onClick={() => (setOther(false), setAmount(preset))}>
+          ${preset}
+        </Button>
       ))}
-      <FreePeriod data={data} />
-      {meters.length > 0 && (
-        <Section title="Included this month" anchor="included" foot={data.allowance?.resetsAt && `Resets ${day(data.allowance.resetsAt)}.`}>
-          <Meters meters={meters} stops={!data.credits?.remainingUsd && !data.after?.enabled} />
-        </Section>
+      {other ? (
+        <div className="w-20 animate-fade">
+          <Input autoFocus unit="$" aria-label="Amount in US dollars" inputMode="decimal" value={amount} onFocus={(e) => e.target.select()} onChange={(e) => setAmount(e.target.value)} aria-invalid={!!problem} />
+        </div>
+      ) : (
+        <Button size="sm" variant="ghost" onClick={() => setOther(true)}>
+          Other
+        </Button>
       )}
-      <Section title="Balance" anchor="balance">
-        <Figure value={usd(data.credits?.remainingUsd ?? 0)} of={data.credits ? `of ${usd(data.credits.purchasedUsd)} bought${data.promotionalUsd ? ` · ${usd(data.promotionalUsd)} promotional` : ''}` : 'No credits bought yet'} />
-        {pending ? (
-          <Row
-            label="Buy credits"
-            anchor="buy"
-            hint={
-              <span role="status" className="text-warning">
-                {canRepeat(pending) ? `No answer yet for your $${pending.amountUsd} purchase.` : `We don't know if your $${pending.amountUsd} purchase of ${day(new Date(pending.at).toISOString())} went through. Check your receipts.`}
-              </span>
-            }
-          >
-            {again.status}
-            <Button size="sm" variant="ghost" onClick={checked}>
-              I checked my receipts
+      <Button size="sm" variant="primary" disabled={!!problem} onClick={buy}>
+        {problem ? 'Buy' : `Buy $${amount.trim()}…`}
+      </Button>
+      {problem && (
+        <span role="alert" className="basis-full text-sm text-destructive">
+          {problem}
+        </span>
+      )}
+    </>
+  )
+
+  return (
+    <div className="@container/billing">
+      {(data.pricingChange || data.pastDue || charge || notices.length > 0) && (
+        <div className="mb-5 flex flex-col gap-2">
+          {data.pricingChange && (
+            <Banner>
+              Nexus pricing and the Customer Terms {Date.parse(data.pricingChange) > now.getTime() ? 'change' : 'changed'} on {utcDay(data.pricingChange)}.{' '}
+              <button type="button" className="underline decoration-border underline-offset-3" onClick={() => web.openSite('/pricing')}>
+                See the new prices
+              </button>{' '}
+              and the{' '}
+              <button type="button" className="underline decoration-border underline-offset-3" onClick={() => web.openSite('/legal/customer-terms')}>
+                Customer Terms
+              </button>
+              .
+            </Banner>
+          )}
+          {data.pastDue && (
+            <Banner
+              tone="danger"
+              action={
+                data.pastDue.invoiceUrl && (
+                  <Button size="sm" onClick={() => stripe(data.pastDue!.invoiceUrl)}>
+                    Pay it
+                  </Button>
+                )
+              }
+            >
+              The invoice for {data.pastDue.period} is unpaid. {data.pastDue.blockedFrom && <span className="text-muted-foreground">Model calls stop on {day(data.pastDue.blockedFrom)} unless it is paid.</span>}
+            </Banner>
+          )}
+          {charge && (
+            <Banner
+              tone={charge.stops ? 'danger' : charge.action ? 'warning' : undefined}
+              action={
+                charge.action && (
+                  <Button size="sm" disabled={save.busy} onClick={() => settle(charge.action!)}>
+                    {ACTIONS[charge.action]}
+                  </Button>
+                )
+              }
+            >
+              {charge.title} {charge.body && <span className="text-muted-foreground">{charge.body}</span>}
+            </Banner>
+          )}
+          {notices.map((one) => (
+            <Banner
+              key={one.id}
+              tone="warning"
+              action={
+                (one.action === 'card' || one.action === 'another') && (
+                  <Button size="sm" disabled={save.busy} onClick={() => saveCard(one.action === 'another')}>
+                    {one.action === 'another' ? 'Add another card' : 'Update card'}
+                  </Button>
+                )
+              }
+            >
+              {one.text}
+            </Banner>
+          ))}
+        </div>
+      )}
+      <FreePeriod data={data} />
+      <section aria-label="Balance" data-anchor="balance" className="mb-5 grid overflow-hidden rounded-md bg-card shadow-sm ring-1 ring-ring-panel @min-[600px]/billing:has-[>dl]:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
+        <div data-anchor="buy" className="flex flex-col gap-1.5 px-7 pt-6 pb-6">
+          <span className="text-sm text-muted-foreground">Nexus credits</span>
+          <span className="font-mono text-figure tracking-[-0.02em] break-all text-foreground tabular-nums">
+            {usd(data.credits?.remainingUsd ?? 0)}
+            <span className="ml-1.5 text-[0.5em] tracking-normal text-faint">USD</span>
+          </span>
+          <span className="text-sm text-muted-foreground">{data.credits ? `of ${usd(data.credits.purchasedUsd)} bought${data.promotionalUsd ? ` · ${usd(data.promotionalUsd)} promotional` : ''}` : 'No credits bought yet'}</span>
+          {data.testMode && <span className="mt-1 self-start rounded-full px-2 py-1 font-mono text-xs tracking-[0.06em] text-faint uppercase ring-1 ring-border ring-inset">Stripe test mode</span>}
+          <div aria-label="Buy credits" role="group" className="mt-4 flex flex-wrap items-center gap-2">
+            {buying}
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
+            <Button size="sm" onClick={portal}>
+              Manage in Stripe
+              <Icon icon={ArrowUpRight} size={13} className="text-faint" />
             </Button>
-            {canRepeat(pending) && (
-              <Button size="sm" variant="primary" loading={again.busy} onClick={() => void again.save(() => purchase(pending.amountUsd))}>
-                Try again
-              </Button>
+            <span className="text-hint text-muted-foreground">Credits are one payment. You confirm it first.</span>
+          </div>
+        </div>
+        {(data.after?.enabled || data.card) && (
+          <dl className="m-0 flex flex-col border-t border-border @min-[600px]/billing:border-t-0 @min-[600px]/billing:border-l">
+            {data.after?.enabled && (
+              <Fact label="Pay as you go" value={`${usd(data.after.monthSpentUsd)}`} of={`/ ${usd(data.after.limitUsd)}`} note={`${usd(data.after.leftUsd)} left this month`}>
+                <Meter big used={data.after.limitUsd ? Math.round((data.after.monthSpentUsd / data.after.limitUsd) * 100) : 0} low={data.after.limitUsd > 0 && data.after.monthSpentUsd / data.after.limitUsd >= 0.8} className="col-span-full my-1.5" />
+              </Fact>
             )}
-          </Row>
-        ) : (
-          <Row label="Buy credits" anchor="buy" hint="One payment. You confirm it first.">
-            {['10', '25', '100'].map((preset) => (
-              <Button key={preset} size="sm" variant={!other && amount === preset ? 'secondary' : 'ghost'} aria-pressed={!other && amount === preset} onClick={() => (setOther(false), setAmount(preset))}>
-                ${preset}
-              </Button>
-            ))}
-            {other ? (
-              <div className="w-20 animate-fade">
-                <Input autoFocus unit="$" aria-label="Amount in US dollars" inputMode="decimal" value={amount} onFocus={(e) => e.target.select()} onChange={(e) => setAmount(e.target.value)} aria-invalid={!!problem} />
-              </div>
-            ) : (
-              <Button size="sm" variant="ghost" onClick={() => setOther(true)}>
-                Other
-              </Button>
-            )}
-            {problem && <span role="alert" className="text-sm text-destructive">{problem}</span>}
-            <Button size="sm" variant="primary" disabled={!!problem} onClick={buy}>
-              {problem ? 'Buy' : `Buy $${amount.trim()}…`}
-            </Button>
-          </Row>
+            {data.card && <Fact label="Main card" value={`${brand(data.card.brand)} •• ${data.card.last4}`} note={data.card.expYear ? `Expires ${String(data.card.expMonth).padStart(2, '0')}/${String(data.card.expYear).slice(-2)}` : undefined} />}
+          </dl>
         )}
-        <Row
-          label="Pricing"
+      </section>
+      <div className="grid items-start gap-x-4 @min-[800px]/billing:grid-cols-2 @min-[800px]/billing:*:mt-0!">
+        <Section
+          title="Pay as you go"
           anchor="pricing"
-          hint={`${data.pricing.markupPercent === undefined ? '' : `AI that Nexus runs costs the provider's price${data.pricing.markupPercent ? ` plus ${data.pricing.markupPercent}%` : ''}. `}Your own plans and keys are free and never use this balance.`}
-          open={() => web.openSite('/pricing')}
-          away
-        />
-      </Section>
-      <Section title="Payment method" anchor="payment" action={save.status}>
-        <Row label="Card" hint={data.card ? expires(data.card) : 'You enter it on Stripe in your browser. Nexus never sees the number.'}>
-          <Button size="sm" onClick={portal}>
-            Manage in Stripe
-          </Button>
-        </Row>
-        {data.card && data.backup !== undefined && (
-          <Row label="Backup card" anchor="backup-card" hint={data.backup ? `${expires(data.backup)}. Charged when the main card is declined.` : 'Charged when the main card is declined, so calls keep running.'}>
-            {data.backup && (
-              <>
-                <Button size="sm" variant="ghost" onClick={removeBackup}>
-                  Remove
-                </Button>
-                <Button size="sm" variant="ghost" onClick={swap}>
-                  Make main card
-                </Button>
-              </>
-            )}
-            <Button size="sm" disabled={save.busy} onClick={() => saveCard(true)}>
-              {data.backup ? 'Update' : 'Add backup card'}
+          foot={pricing}
+          action={
+            <Button size="sm" variant="ghost" className="-my-1" onClick={() => web.openSite('/pricing')}>
+              Pricing
+              <Icon icon={ArrowUpRight} size={13} className="text-faint" />
             </Button>
-          </Row>
-        )}
-        {data.topup && (
+          }
+        >
+          {!data.topup && !data.after && <Row label="Credits pay first" hint="Buy credits above. Nothing is charged after them." />}
+          {data.topup && (
           <div>
             <Row label="Auto top-up" anchor="auto-top-up" hint={data.topup.enabled ? `Adds ${usd(data.topup.addUsd)} when credits fall below ${usd(data.topup.belowUsd)}.` : 'Buys credits automatically before you run out.'}>
               <Switch
@@ -325,16 +343,75 @@ function Sections({ data }: { data: Summary }) {
             run={([limitUsd]) => call('billing.setAfterTheFact', { enabled: data.after!.enabled, limitUsd })}
           />
         )}
-        <Row label="Company, address and tax ID" anchor="company" hint="Printed on every receipt. Stripe keeps them, with the billing email.">
-          <Button size="sm" disabled={save.busy} onClick={portal}>
-            Edit in Stripe
-          </Button>
-        </Row>
-        {/* An older server tells nothing of a backup card. */}
-        {data.backup === undefined && <Row label="Backup card" open={() => web.open('/settings/billing')} away />}
-      </Section>
+        </Section>
+        <Section title="Payment method" anchor="payment" action={save.status} foot={data.card && data.backup !== undefined ? 'Auto top-ups and usage charges the main card declines are tried once on the backup card.' : undefined}>
+          <Row
+            icon={CreditCard}
+            label={data.card ? <CardLabel card={data.card} tag="Main" /> : 'No card yet'}
+            hint={data.card ? expiry(data.card) : 'You enter it on Stripe in your browser. Nexus never sees the number.'}
+          >
+            <Button size="sm" disabled={save.busy} onClick={() => saveCard()}>
+              {data.card ? 'Update' : 'Add card'}
+            </Button>
+          </Row>
+          {data.card && data.backup !== undefined && (
+            <Row
+              icon={CreditCard}
+              anchor="backup-card"
+              label={data.backup ? <CardLabel card={data.backup} tag="Backup" /> : 'Backup card'}
+              hint={data.backup ? expiry(data.backup) : 'Charged when the main card is declined, so calls keep running.'}
+            >
+              {data.backup && (
+                <>
+                  <Button size="sm" variant="ghost" onClick={swap}>
+                    Make main card
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={removeBackup}>
+                    Remove
+                  </Button>
+                </>
+              )}
+              {!data.backup && (
+                <Button size="sm" disabled={save.busy} onClick={() => saveCard(true)}>
+                  Add backup card
+                </Button>
+              )}
+            </Row>
+          )}
+          {/* An older server tells nothing of a backup card. */}
+          {data.backup === undefined && <Row label="Backup card" open={() => web.open('/settings/billing')} away />}
+        </Section>
+      </div>
+      {meters.length > 0 && (
+        <Section title="Included this month" anchor="included" foot={data.allowance?.resetsAt && `Resets ${day(data.allowance.resetsAt)}.`}>
+          <Meters meters={meters} stops={!data.credits?.remainingUsd && !data.after?.enabled} />
+        </Section>
+      )}
       <Plans data={data} />
       <SeatsSection data={data} />
+      <Section
+        title={receipts.data?.length ? `Receipts · ${receipts.data.length} ${receipts.data.length === 1 ? 'payment' : 'payments'}` : 'Receipts'}
+        anchor="receipts"
+        action={
+          receipts.data?.length ? (
+            <Button size="sm" variant="ghost" className="-my-1" onClick={() => void navigator.clipboard.writeText(csv(receipts.data)).then(() => notify('Copied the receipts as CSV'))}>
+              Copy as CSV
+            </Button>
+          ) : null
+        }
+      >
+        <Loaded query={receipts} what="receipts">
+          {(all) => <Receipts rows={all} empty={noReceipts(data.after)} open={(r) => void openReceipt(r)} />}
+        </Loaded>
+      </Section>
+      <Section anchor="company">
+        <Row label="Billing details" hint="Company, address and tax ID, printed on every receipt. Stripe keeps them, with the billing email.">
+          <Button size="sm" disabled={save.busy} onClick={portal}>
+            Edit in Stripe
+            <Icon icon={ArrowUpRight} size={13} className="text-faint" />
+          </Button>
+        </Row>
+      </Section>
       <Section title="Promo code" anchor="code">
         <form
           className="flex flex-wrap gap-2 py-3"
@@ -349,37 +426,97 @@ function Sections({ data }: { data: Summary }) {
           </Button>
         </form>
       </Section>
-      <Section title="Receipts" anchor="receipts" action={receipts.data?.length ? <Button size="sm" onClick={() => void navigator.clipboard.writeText(csv(receipts.data)).then(() => notify('Copied the receipts as CSV'))}>Copy as CSV</Button> : null}>
-        <Loaded query={receipts} what="receipts">
-          {(all) => (
-            <Table
-              label="Receipts"
-              rows={all}
-              rowKey={(r) => r.id}
-              empty={noReceipts(data.after)}
-              columns={[
-                { head: 'Receipt', grow: true, cell: (r) => `${day(r.at)} · ${r.what}` },
-                { head: 'Amount', end: true, cell: (r) => usd(r.amountUsd) },
-                { head: 'Status', cell: (r) => <Badge tone={r.status === 'paid' ? 'success' : 'warning'} className="capitalize">{r.status}</Badge> },
-                {
-                  head: '',
-                  cell: (r) =>
-                    (r.url || r.receipt) && (
-                      <Button size="sm" onClick={() => void openReceipt(r)}>
-                        {r.url ? (r.status === 'paid' || r.status === 'void' ? 'Invoice' : 'Pay') : 'Receipt'}
-                      </Button>
-                    ),
-                },
-              ]}
-            />
-          )}
-        </Loaded>
-      </Section>
-    </>
+    </div>
   )
 }
 
-const expires = (card: CardOnFile) => `${cardName(card)}${card.expYear ? `, expires ${card.expMonth}/${card.expYear}` : ''}`
+const expiry = (card: CardOnFile) => (card.expYear ? `Expires ${String(card.expMonth).padStart(2, '0')}/${String(card.expYear).slice(-2)}` : '')
+
+/** A card's name, and which of the two it is. */
+const CardLabel = ({ card, tag }: { card: CardOnFile; tag: string }) => (
+  <>
+    {cardName(card)}
+    <span className="ml-2 font-mono text-xs tracking-[0.06em] text-faint uppercase">{tag}</span>
+  </>
+)
+
+/**
+ * What needs the person, over the page: a dot and a sentence, with its one way out at the end. Amber when someone must
+ * act, red when calls stop (and only that dot pulses), quiet when it only tells. It rises into place when it arrives.
+ */
+function Banner({ tone, action, children }: { tone?: 'warning' | 'danger'; action?: ReactNode; children: ReactNode }) {
+  const hue = tone === 'danger' ? 'var(--color-failed)' : 'var(--color-waiting)'
+  return (
+    <div
+      role={tone === 'danger' ? 'alert' : undefined}
+      className={cn('flex animate-arrive flex-wrap items-center gap-x-3.5 gap-y-2 rounded-control py-3 pr-3 pl-4 text-base', tone ? 'bg-(--tint) ring-1 ring-(--edge) ring-inset' : 'bg-card shadow-sm ring-1 ring-ring-panel')}
+      style={tone ? ({ '--tint': `color-mix(in srgb, ${hue} 7%, var(--color-card))`, '--edge': `color-mix(in srgb, ${hue} 28%, var(--color-border))` } as CSSProperties) : undefined}
+    >
+      <span aria-hidden className={cn('size-[7px] shrink-0 rounded-full', tone === 'danger' ? 'animate-breathe bg-failed' : tone ? 'bg-waiting' : 'bg-icon')} />
+      <p className="min-w-60 flex-1 text-pretty text-foreground">{children}</p>
+      {action}
+    </div>
+  )
+}
+
+/** One fact beside the credits: a name, its value in figures, and one short line. */
+const Fact = ({ label, value, of, note, children }: { label: string; value: string; of?: string; note?: string; children?: ReactNode }) => (
+  <div className="grid flex-1 grid-cols-[minmax(0,1fr)_auto] content-center items-center gap-x-4 gap-y-0.5 px-6 py-4 not-first:border-t not-first:border-border">
+    <dt className="text-sm text-muted-foreground">{label}</dt>
+    <dd className="m-0 text-right font-mono text-title text-foreground tabular-nums">
+      {value}
+      {of && <span className="text-faint"> {of}</span>}
+    </dd>
+    {children}
+    {note && <dd className="col-span-full m-0 text-sm text-faint">{note}</dd>}
+  </div>
+)
+
+const STATUS: Record<string, 'good' | 'waiting' | 'bad' | 'quiet'> = { paid: 'good', succeeded: 'good', open: 'waiting', pending: 'waiting', processing: 'waiting', failed: 'bad', uncollectible: 'bad' }
+
+/** One row a payment: when, what for, how it stands, how much, and its paper. In a narrow place the status goes. */
+function Receipts({ rows, empty, open }: { rows: readonly Receipt[]; empty: string; open(r: Receipt): void }) {
+  if (rows.length === 0) return <div className="py-6 text-center text-sm text-muted-foreground">{empty}</div>
+  const narrow = '@max-md/receipts:hidden'
+  return (
+    <div className="@container/receipts -mx-4 overflow-x-auto">
+      <table aria-label="Receipts" className="selectable w-full text-left text-base">
+        <thead>
+          <tr className="border-b border-border font-mono text-xs tracking-[0.06em] text-faint uppercase">
+            <th className="py-3 pr-3 pl-4 font-normal">Date</th>
+            <th className="py-3 pr-3 font-normal">For</th>
+            <th className={cn('py-3 pr-3 font-normal', narrow)}>Status</th>
+            <th className="py-3 pr-3 text-right font-normal">Amount</th>
+            <th className="py-3 pr-4">
+              <span className="sr-only">Open</span>
+            </th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-border">
+          {rows.map((r) => (
+            <tr key={r.id} className="transition-state hover:bg-hover">
+              <td className="h-12 pr-3 pl-4 font-mono text-sm whitespace-nowrap text-muted-foreground">{day(r.at)}</td>
+              <td className="w-full max-w-0 min-w-32 pr-3 text-foreground [overflow-wrap:anywhere]">{r.what}</td>
+              <td className={cn('pr-3', narrow)}>
+                <Status tone={STATUS[r.status] ?? 'quiet'}>
+                  <span className="text-sm capitalize">{r.status}</span>
+                </Status>
+              </td>
+              <td className="pr-3 text-right font-mono whitespace-nowrap text-foreground tabular-nums">{usd(r.amountUsd)}</td>
+              <td className="pr-4 text-right whitespace-nowrap">
+                {(r.url || r.receipt) && (
+                  <Button size="sm" variant="ghost" onClick={() => open(r)}>
+                    {r.url ? (r.status === 'paid' || r.status === 'void' ? 'Invoice' : 'Pay') : 'Receipt'}
+                  </Button>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
 
 const csv = (rows: Receipt[]) => {
   const cell = (text: string) => (/[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text)

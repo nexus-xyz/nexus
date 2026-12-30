@@ -164,7 +164,7 @@ try {
     if (got.phase !== 'available' || got.version !== NEW) throw new Error(`It says ${JSON.stringify(got)}`)
     await wait(3_000)
     if (asked.some((path) => path.endsWith('.deb'))) throw new Error('It fetched the file by itself.')
-    await page.evaluate(() => globalThis.location.assign('#/settings?section=computer'))
+    await page.evaluate(() => globalThis.location.assign('#/settings?section=about'))
     await page.getByRole('button', { name: 'Download' }).first().waitFor()
     await page.screenshot({ path: 'update.png' })
     console.log(`✓ A .deb hears of ${NEW} and offers its download. It fetches and installs nothing by itself.`)

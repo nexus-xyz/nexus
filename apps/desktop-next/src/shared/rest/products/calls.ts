@@ -12,7 +12,7 @@ export default defineRest<'products'>({
         const answer = obj(await rest.get(path(m.product, m.capability)))
         const cap = obj(answer.cap)
         const limitUsd = num(cap.limitUsd) ?? num(cap.monthlyUsd)
-        const budget = limitUsd === undefined ? null : { limitUsd, spentUsd: num(cap.spentUsd) ?? 0, reservedUsd: num(cap.reservedUsd) ?? 0, period: cap.every === 'day' ? ('day' as const) : cap.every === 'week' ? ('week' as const) : ('month' as const) }
+        const budget = limitUsd === undefined ? null : { limitUsd, spentUsd: num(cap.spentUsd) ?? 0, reservedUsd: num(cap.reservedUsd) ?? 0, period: cap.every === 'day' ? ('day' as const) : cap.every === 'week' ? ('week' as const) : ('month' as const), resetsAt: str(cap.resetsAt) }
         return { ...m, canManage: bool(answer.canManage), budget }
       }),
     )

@@ -7,8 +7,11 @@ import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { answerDialogs, call, type Checks, desk, pause, said, secondLaunch, until, windows } from './lab'
+import { engine, newcomer, saved } from '../env'
 import { hashOf } from '../hash'
 import { madeUpKey, signWith, statement } from '../../scripts/release/statement.mjs'
+
+export { engine, newcomer, saved }
 
 // Notifications, links, updates, keeping awake, and the first run.
 
@@ -37,14 +40,6 @@ const firstMessage = async (page: Page) => {
   await page.getByText('I looked at the code and made a small change.').first().waitFor()
 }
 const go = (page: Page, to: string) => page.evaluate((to) => void (location.hash = to), to)
-export const engine = (base: string) => ({ NEXUS_ELECTRON_ENGINE_URL: `${base.replace('http', 'ws')}/engine` })
-/** Starts the app with these settings of this computer. */
-export const saved = (prefs: object) => async (home: string, base: string) => {
-  await writeFile(join(home, 'electron', 'desktop.json'), JSON.stringify({ shortcut: null, keepAgents: true, onboarding: 'done', ...prefs }))
-  return engine(base)
-}
-/** Nobody was signed in on this computer before. */
-export const newcomer = async (home: string, base: string) => ({ ...(await saved({ onboarding: null })(home, base)), NEXUS_API_KEY: '' })
 const notes = async () => Object.entries(await desk.notes()).map(([id, note]) => ({ id, ...note }))
 const note = (body: RegExp) =>
   until(async () => {
@@ -100,6 +95,23 @@ export const desktop: Checks = {
       await poke()
       await pause(4_000)
       assert.deepEqual((await notes()).filter(({ body }) => body === 'Poke back'), [])
+    },
+  },
+
+  'plans: a cloud session that its person leaves at once still gets their Claude plan, once its machine is up': {
+    world: 'slow-start-connects',
+    async run({ app, page }) {
+      await keepOpened(app)
+      const plans = () => call(page, 'plans.state')
+      await call(page, 'plans.approve', { agent: 'claude', account: '', email: 'ana@acme.test' })
+      await until(async () => assert.equal((await plans()).approvals.length, 1), 15_000)
+      await go(page, '/?project=pr_docs')
+      await page.locator('main').getByRole('button', { name: 'Cloud', exact: true }).waitFor()
+      await say(page, 'Make the quick start shorter')
+      await until(async () => assert.match(await hash(page), /session/))
+      await go(page, '/settings')
+      await until(async () => assert.deepEqual(Object.values((await plans()).machines ?? {}).map(({ state }) => state), ['given']), 20_000)
+      assert.match(await hash(page), /settings/)
     },
   },
 
@@ -296,7 +308,9 @@ export const desktop: Checks = {
     async run({ page, home }) {
       await go(page, '/settings?section=about')
       await page.getByRole('button', { name: 'Check for updates' }).click()
-      await page.getByText('so it was deleted').waitFor()
+      const reason = page.getByRole('status').filter({ hasText: 'so it was deleted' })
+      await reason.waitFor()
+      assert.equal(await reason.innerText(), 'The download was damaged or not signed by Nexus, so it was deleted.')
       assert.match(await readFile(join(home, APPIMAGE), 'utf8'), /exit 0/)
       // Beta takes the newer release of both channels, so neither may have one.
       await writeFile(join(home, 'no-release'), '')
@@ -455,7 +469,7 @@ export const desktop: Checks = {
       await page.getByRole('button', { name: 'Theme' }).click()
       await page.getByRole('menuitemcheckbox', { name: 'Dark' }).click()
       assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
-      await page.getByRole('button', { name: 'Skip' }).click()
+      await page.getByRole('button', { name: 'Continue', exact: true }).click()
       await title('Connect GitHub')
       await page.getByRole('button', { name: 'Skip' }).click()
       await title('Connect your work')

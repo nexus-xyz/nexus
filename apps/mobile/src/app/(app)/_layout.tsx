@@ -4,6 +4,7 @@ import { useReducedMotion } from "react-native-reanimated";
 import { useAuth } from "@/auth";
 import { isSettingsSheet } from "@/settings-sheet";
 import { useTheme } from "@/theme";
+import { useCloudStartResults } from "@/cloud-start-result";
 import { useGatewayDevice } from "@/code-reader";
 import { useComputerLinksOwner } from "@/use-computer-links";
 import { useShareInboxPrompt } from "@/use-share-inbox";
@@ -39,6 +40,7 @@ export default function AppLayout() {
   useRemoteControlConsent();
   usePush();
   useDeviceReset();
+  useCloudStartResults(useAuth().core);
   useColourThemeSync();
   return (
     <Stack screenOptions={{ statusBarStyle: dark ? "light" : "dark", headerShown: false, contentStyle: { backgroundColor: theme.screen } }}>

@@ -3,8 +3,7 @@ import { Splitter, spokenIn } from './sentences'
 import { clip } from './spoken'
 
 // An answer said as it streams, sentence by sentence, within a budget: once that is spent the voice stops, and at the
-// turn's end it says where the rest is. What was left out is kept for "say more". A port of
-// crates/nexus-desktop-voice/src/stream.rs.
+// turn's end it says where the rest is. What was left out is kept for "say more".
 
 /** An answer is said up to the sentence that passes this many characters. */
 export const BRIEF = 280

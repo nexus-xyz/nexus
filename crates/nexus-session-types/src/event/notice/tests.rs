@@ -97,6 +97,66 @@ fn old_rows_read_as_the_kinds_their_words_had() {
 }
 
 #[test]
+fn a_silent_row_says_the_command_and_its_last_line_on_the_wire() {
+    let notice = SilentNotice {
+        id: "cmd-1".into(),
+        name: "cargo test".into(),
+        minutes: 15,
+        last: Some("Continue? [y/N]".into()),
+        delivered: true,
+    };
+    let wire = json!({"type":"silent","id":"cmd-1","name":"cargo test","minutes":15,"last":"Continue? [y/N]","delivered":true});
+    assert_eq!(
+        serde_json::to_value(NoticeKind::Silent(notice.clone())).expect("json"),
+        wire
+    );
+    let no_line = json!({"type":"silent","id":"cmd-1","name":"","minutes":15,"delivered":false});
+    assert_eq!(
+        serde_json::from_value::<NoticeKind>(no_line).expect("kind"),
+        NoticeKind::Silent(SilentNotice {
+            name: String::new(),
+            last: None,
+            delivered: false,
+            ..notice
+        })
+    );
+}
+
+#[test]
+fn an_old_silent_row_reads_as_the_command_and_its_minutes() {
+    let silent = |name: &str, delivered| {
+        Some(NoticeKind::Silent(SilentNotice {
+            id: "cmd-1".into(),
+            name: name.into(),
+            minutes: 15,
+            last: None,
+            delivered,
+        }))
+    };
+    let cases = [
+        (
+            "The watched command \"cargo test\" (cmd-1) has printed nothing for 15 min; it may be hung. Check it with \
+             terminal_read, or stop it with terminal_stop.",
+            silent("cargo test", true),
+        ),
+        (
+            "The watched command cmd-1 has printed nothing for 15 min; it may be hung. Check it with terminal_read, or \
+             stop it with terminal_stop. The agent was not told: the session was halted or its agent was not running. \
+             Send a message to tell it.",
+            silent("", false),
+        ),
+        (
+            "The watched command cmd-1 has printed nothing for 15 min; it may be hung. Check it with terminal_read, or \
+             stop it with terminal_stop. Then more.",
+            None,
+        ),
+    ];
+    for (text, kind) in cases {
+        assert_eq!(legacy::kind(text), kind, "{text}");
+    }
+}
+
+#[test]
 fn an_old_watch_row_reads_as_the_command_and_how_it_ended() {
     let watch = |id: &str, name: &str, end, delivered| {
         Some(NoticeKind::Watch(WatchNotice {

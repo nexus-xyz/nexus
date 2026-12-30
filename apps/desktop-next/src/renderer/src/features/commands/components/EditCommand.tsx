@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { ProjectCommand } from '@shared/nexus-kit/protocol/types'
+import { keysLabel } from '@/models/keys'
 import { shortcutOf } from '@/models/workbench/commands'
 import { platform } from '@/services/platform'
 import { Button, Dialog, FieldLabel, Input } from '@/ui'
@@ -44,14 +45,14 @@ export function EditCommand({ had, others, onClose, onSave }: { had?: ProjectCom
           submit()
         }}
       >
-        <FieldLabel label="Name" hint={used ? 'Another command has this name.' : undefined}>
-          <Input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Tests" maxLength={48} />
+        <FieldLabel label="Name" error={used ? 'Another command has this name.' : undefined}>
+          <Input autoFocus aria-invalid={used} value={name} onChange={(e) => setName(e.target.value)} placeholder="Tests" maxLength={48} />
         </FieldLabel>
         <FieldLabel label="Command">
           <Input value={command} onChange={(e) => setCommand(e.target.value)} placeholder="npm test" className="font-mono" />
         </FieldLabel>
-        <FieldLabel label="Shortcut" hint={keyTaken ? 'Another command uses this shortcut.' : 'Press the keys. Backspace clears it.'}>
-          <Input value={shortcut.replace(/Key|Digit/g, '')} onKeyDown={press} onChange={() => {}} placeholder="None" />
+        <FieldLabel label="Shortcut" hint="Press the keys. Backspace clears it." error={keyTaken ? 'Another command uses this shortcut.' : undefined}>
+          <Input aria-invalid={keyTaken} value={shortcut ? keysLabel(shortcut.replace(/Key|Digit/g, '')) : ''} onKeyDown={press} onChange={() => {}} placeholder="None" />
         </FieldLabel>
         <button type="submit" hidden />
       </form>

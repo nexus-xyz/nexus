@@ -10,7 +10,7 @@ import { filesView, setFilesView } from './workbench/files'
 import { useWindowWidth } from './workbench/panel'
 import { isProjectPlace, placeOfProject, useHomeProject } from './workbench/place'
 
-// The IDE: the files and the editor take the page, with the session beside them (GPUI workspace/ide.rs). Which places
+// The IDE: the files and the editor take the page, with the session beside them. Which places
 // have it open, and the widths, stay on this device.
 
 export interface IdeSizes {

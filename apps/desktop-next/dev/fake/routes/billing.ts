@@ -3,6 +3,7 @@ import { part, Refused, type Routes } from '../routes'
 import type { World } from '../world'
 
 const make = () => ({
+  canManageBilling: true,
   mode: 'test',
   planCancelable: true as boolean,
   plan: { plan: 'teams_pro_v4', status: 'active', interval: 'month', seats: 3, cancelAtPeriodEnd: false, pendingChange: null as object | null } as { plan: string; status: string; interval: string; seats: number; cancelAtPeriodEnd: boolean; pendingChange: object | null } | null,
@@ -47,7 +48,13 @@ export default {
   // `rest.billing`: what is not as usual, such as a charge that failed.
   'GET /v1/billing': ({ world }) => {
     if ((world.rest?.billing as { off?: true } | undefined)?.off) throw new Refused(503, 'not_configured', 'Stripe needs a key on this server.')
-    return part(world, 'billing', () => ({ ...make(), ...(world.rest?.billing as object) }))
+    const all = part(world, 'billing', () => ({ ...make(), ...(world.rest?.billing as object) })) as ReturnType<typeof make> & { trial?: object; planAllowance?: object }
+    // Who may not change billing reads only the free period, and nothing when there is none.
+    if ((world.rest?.org as { id?: string } | undefined)?.id === 'org_beta' || (world.rest?.admin as { bills: boolean } | undefined)?.bills === false) {
+      if (!all.trial) throw new Refused(403, 'role_required', "Only an owner can see the organization's billing.")
+      return { mode: all.mode, trial: all.trial, planAllowance: all.planAllowance }
+    }
+    return all
   },
   'GET /v1/billing/receipts': ({ world }) => billed(world) && !billed(world)!.credits ? { receipts: [] } : ({ receipts: [{ id: 'pi_1', at: '2026-12-02T10:00:00Z', kind: 'credits', description: 'Credits', amountUsd: '50.000000', status: 'paid', url: null, receipt: true }] }),
   'GET /v1/billing/receipts/:id': () => ({ url: 'https://pay.stripe.example/r/1' }),

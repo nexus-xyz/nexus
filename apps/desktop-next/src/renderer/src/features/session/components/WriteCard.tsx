@@ -3,15 +3,15 @@ import { ExternalLink } from 'lucide-react'
 import type { Decision } from '@shared/nexus-kit/protocol/types'
 import type { Write } from '@shared/nexus-agent/cards'
 import { showHidden } from '@shared/links'
+import { cn } from '@/lib/cn'
 import { connectorName } from '@/lib/names'
 import { useTick } from '@/lib/useTick'
-import { keyCaps } from '@/models/keys'
 import { failed } from '@/models/notices'
 import { now } from '@/services/core'
 import { call } from '@/services/platform'
-import { Button, FieldLabel, Input, Keys, Menu, MenuContent, MenuItem, MenuTrigger, Textarea } from '@/ui'
+import { Button, FieldLabel, Input, MenuItem, SplitButton, Textarea } from '@/ui'
 import { amountOf, changesOf, expiresIn, fieldsOf, restOf } from '../nexusWrite'
-import { Card, type CardProps, useAnswer, useGuard, useWhole } from './Card'
+import { Card, type CardProps, useAnswer, useGuard, useWhole, YesKeys } from './Card'
 import { ServiceLogo } from './ServiceLogo'
 
 /**
@@ -41,25 +41,11 @@ export function WriteCard({ session, prompt, more, write }: CardProps & { write:
       more={more}
       footer={
         <>
-          <div className="mr-auto -ml-2.5 flex flex-wrap empty:hidden">
+          <div className={cn('flex flex-wrap empty:hidden', !sent && !expires && 'mr-auto -ml-2.5')}>
             {write.edit.length > 0 && (
               <Button size="sm" variant="ghost" disabled={sent} className="text-muted-foreground" onClick={() => setEditing(true)}>
                 Edit
               </Button>
-            )}
-            {whole && write.mayAlways && (
-              <Menu>
-                <MenuTrigger asChild>
-                  <Button size="sm" variant="ghost" disabled={sent} className="text-muted-foreground">
-                    Allow always…
-                  </Button>
-                </MenuTrigger>
-                <MenuContent side="top">
-                  <MenuItem hint={to.length ? showHidden(to.map(({ name }) => name).join(', ')) : undefined} onSelect={() => aimed() && void answer('allowAlways')}>
-                    Allow, and do not ask for this kind again
-                  </MenuItem>
-                </MenuContent>
-              </Menu>
             )}
           </div>
           {write.mayDecline && (
@@ -78,9 +64,22 @@ export function WriteCard({ session, prompt, more, write }: CardProps & { write:
             </Button>
           )}
           {whole && write.mayApprove && (
-            <Button variant="primary" disabled={sent} {...allowing}>
-              Allow<Keys quiet caps={keyCaps('Mod+Enter')} className="text-current! opacity-80" />
-            </Button>
+            <SplitButton
+              variant="primary"
+              disabled={sent}
+              {...allowing}
+              more="More ways to allow"
+              menu={
+                write.mayAlways && (
+                  <MenuItem hint={to.length ? showHidden(to.map(({ name }) => name).join(', ')) : undefined} onSelect={() => aimed() && void answer('allowAlways')}>
+                    Allow always
+                  </MenuItem>
+                )
+              }
+            >
+              Allow
+              <YesKeys />
+            </SplitButton>
           )}
           {!write.mayApprove && approveUrl && (
             <Button variant="primary" icon={ExternalLink} onClick={review}>
@@ -153,6 +152,13 @@ function Edit({ element, write, sent, error, more, onCancel, onSave }: { element
     <Card
       element={element}
       title="Edit before it goes"
+      onKeyDown={(event) => {
+        if (event.key !== 'Enter' || event.defaultPrevented || event.nativeEvent.isComposing || event.repeat || sent) return
+        if (!(event.target instanceof HTMLInputElement || (event.target instanceof HTMLTextAreaElement && (event.metaKey || event.ctrlKey)))) return
+        event.preventDefault()
+        event.stopPropagation()
+        save()
+      }}
       agent="nexus"
       logo={write.connector && <ServiceLogo connector={write.connector} />}
       note="Nothing is sent yet. Nexus asks for your approval again."

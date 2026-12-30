@@ -1,7 +1,7 @@
 //! The pull request page, with no UI toolkit: a session's pull request with its checks, its review threads
 //! and their comments, a reply, resolving a thread, and the merge. Everything goes through `gh`
 //! ([`pull_request::run`]), each call under a deadline, and every failure is a [`PullError`] the
-//! page shows by its kind. Nexus GPUI draws it.
+//! page shows by its kind. The desktop app draws it.
 //!
 //! The page reads the pull request as the watch does (`pull_request::read_with`), then its threads, the repository's
 //! merge methods, auto-merge, the merge queue and which checks are required, in one GraphQL query. [`plan`] says what

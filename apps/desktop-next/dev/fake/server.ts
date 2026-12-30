@@ -118,7 +118,7 @@ export async function startFake({ port = 0, pace, page }: Options = {}): Promise
     const [local, cloud] = await Promise.all([one('local'), one('cloud')])
     for (const { agent } of [local, cloud]) agent.writePage = (page) => writeVersion(world, page)
     // The clock of the engine's fake stands still by itself. `clockOf(world)` is the same time for the rest.
-    const clock = setInterval(() => controls.forEach((control) => void control.do({ advance: 1000 })), 1000)
+    const clock = setInterval(() => controls.forEach((control) => void control.do({ advance: 200 })), 200)
     const hubs = { local: new Hub(local.url, local.agent, named, new Git(world.remotes ?? {}), world.listDelay, undefined, world.local?.agents && new Plans(world), world.repositories && new Clones(world.repositories, world.downloadRepos), world.branches, world.lacks, before(world), world.filesBack, new Notes(world.noteRepositories ?? {})), cloud: new Hub(cloud.url, cloud.agent, named, new Git(world.remotes ?? {}), world.listDelay, world.pushesMachines ? new Pushed(() => machines(world)) : undefined, world.cloud?.agents && new Plans(world, world.cloud.agents), undefined, world.branches, [...(world.lacks ?? []), ...NOT_EVERYWHERE.filter((one) => !world.cloudCan?.includes(one))], [], undefined, undefined, world.startStep, world.spare === undefined ? undefined : cloudProjects(world), world.keepsWaiting) }
     hubs.cloud.olderMachines = new Set(world.olderMachines)
     hubs.cloud.unread = new Set(world.unread)
@@ -177,7 +177,10 @@ export async function startFake({ port = 0, pace, page }: Options = {}): Promise
       const version = async () => {
         const read = find(table, `GET ${path}`)
         if (!read) return undefined
-        return `"${createHash('sha256').update(JSON.stringify(await read.run({ ...asked, params: read.params }) ?? {})).digest('hex').slice(0, 16)}"`
+        const now = await read.run({ ...asked, params: read.params }) ?? {}
+        // The themes count their versions, and the count is the ETag.
+        if (path === '/v1/theme') return `"${(now as { version: number }).version}"`
+        return `"${createHash('sha256').update(JSON.stringify(now)).digest('hex').slice(0, 16)}"`
       }
       // As a Gateway that enforces it (dev does): a POST without a key is refused.
       if (request.method === 'POST' && path.startsWith('/v1/') && !KEYLESS.test(path) && !request.headers['idempotency-key']) throw new Refused(428, 'idempotency_key_required', 'this request changes state: send an Idempotency-Key header')

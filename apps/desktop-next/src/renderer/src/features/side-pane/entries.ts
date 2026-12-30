@@ -5,7 +5,7 @@ import { useHasMachine, useLive, useProject, useSessionRow } from '@/models/sess
 import { offers } from '@/models/workbench/server'
 import { isCommand, useTerminals } from '@/models/workbench/terminals'
 
-// What the pane can open for a session: the list that its tabs, "+" and the menu beside the pane's button share (GPUI
+// What the pane can open for a session: the list that its tabs, "+" and the menu beside the pane's button share (the desktop app
 // side_pane/entries.rs).
 
 /** The tools there are for a session: the ones always there, then the rest. */

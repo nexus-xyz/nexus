@@ -24,9 +24,16 @@ async function serialized(pdf: PDFDocumentProxy, mark: Written, id: string): Pro
   const view = page.getViewport({ scale: 1 })
   const at = (x: number, y: number) => view.convertToPdfPoint(x, y) as [number, number]
   const rectOf = (boxes: readonly Box[]) => {
-    const points = boxes.flatMap(([l, t, r, b]) => [at(l, t), at(r, b)])
-    const [xs, ys] = [points.map(([x]) => x), points.map(([, y]) => y)]
-    return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity
+    for (const [l, t, r, b] of boxes) {
+      const [x1, y1] = at(l, t)
+      const [x2, y2] = at(r, b)
+      left = Math.min(left, x1, x2)
+      top = Math.min(top, y1, y2)
+      right = Math.max(right, x1, x2)
+      bottom = Math.max(bottom, y1, y2)
+    }
+    return [left, top, right, bottom]
   }
   const note = (words: string | undefined, rect: number[]) => (words ? { popup: { contents: words, rect: [rect[2]!, rect[3]! - 100, rect[2]! + 180, rect[3]!] } } : {})
   const common = { annotationType: TYPES[mark.kind], pageIndex: mark.page - 1, user: AUTHOR, date: new Date(), rotation: 0 }

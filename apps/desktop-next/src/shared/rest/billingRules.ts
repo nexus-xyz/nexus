@@ -1,4 +1,4 @@
-// What Gateway takes for an amount, in GPUI's words (nexus-desktop-pages billing/model.rs). The fake refuses with the same.
+// What Gateway takes for an amount, in the desktop app's words. The fake refuses with the same.
 
 export const MAX_LIMIT_USD = 100_000
 

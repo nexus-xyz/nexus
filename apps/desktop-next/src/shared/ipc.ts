@@ -32,7 +32,9 @@ export type MainToHost =
   | { kind: 'at-work' }
   /** The person quits, and wants the agents of this computer to stop. `agents-stopped` answers it. */
   | { kind: 'stop-agents' }
-  /** What a browser tool gives back to the agent that asked (`tool`). */
+  /** Asks for the folder of a session. `film-place` answers it. */
+  | { kind: 'film-place'; id: number; session: string }
+  /** What a tool gives back to the agent that asked (`tool`). */
   | { kind: 'tool-answer'; id: string; answer: unknown }
   /** The person stopped the agent from the Browser. */
   | { kind: 'stop-session'; session: string }
@@ -45,6 +47,12 @@ export type MainToHost =
   /** Answers `old-secret`. */
   | { kind: 'old-secret'; id: number; text: string | null }
 
+/** The folder that a session works in, by its real path. `trusted`: the person said that its own settings may run. */
+export interface FilmPlace {
+  folder: string
+  trusted: boolean
+}
+
 /** Host → main. */
 export type HostToMain =
   | { kind: 'open-external'; url: string }
@@ -52,12 +60,14 @@ export type HostToMain =
   /** Who is signed in: `scope` names them without a secret. Null: nobody. `fresh`: they signed in just now. */
   | { kind: 'account'; scope: string | null; fresh: boolean }
   | { kind: 'agents-stopped' }
+  /** Answers `film-place`. Null: it is not on this computer. */
+  | { kind: 'film-place'; id: number; place: FilmPlace | null }
   /** Null: the engine did not say. */
   | { kind: 'at-work'; count: number | null }
   /** Something broke here. */
   | { kind: 'error'; seen: ErrorSeen }
-  /** A session's agent uses the Browser (src/main/web). */
-  | { kind: 'tool'; id: string; session: string; tool: string; args: unknown }
+  /** A session's agent uses the Browser (src/main/web) or Video (src/main/film). */
+  | { kind: 'tool'; feature: 'browser' | 'video'; id: string; session: string; tool: string; args: unknown }
   /** It does not wait any more. */
   | { kind: 'tool-over'; id: string }
   /** The person says that they copied a plan's token. `copied-token` answers it. */

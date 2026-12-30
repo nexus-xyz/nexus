@@ -13,7 +13,7 @@ export function CloudButton({ session }: { session: string }) {
     <Popover>
       <Tooltip label="Cloud. Preview, share and watch">
         <PopoverTrigger asChild>
-          <IconButton icon={Cloud} label="Cloud" />
+          <IconButton icon={Cloud} label="Cloud" tooltip={false} />
         </PopoverTrigger>
       </Tooltip>
       <PopoverContent align="end" className="flex max-h-[min(520px,70vh)] w-80 flex-col gap-3 overflow-y-auto p-3">

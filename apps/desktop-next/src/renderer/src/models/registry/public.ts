@@ -37,6 +37,7 @@ export const PUBLIC_IDS: readonly string[] = [
     'voice.start',
     'dictation.toggle',
     'settings.open',
+    'interface.restore',
   ]),
   ...all('menu', ['session.editor', 'session.terminal', 'session.share', 'session.fork', 'session.copy-branch', 'session.remove-worktree', 'session.menu.export']),
 ]
