@@ -24,16 +24,24 @@ export function stamp(file: string, before = Infinity) {
 // the watch event arrives, so compare their inputs before publishing.
 export function registrationInputs(folder: string) {
   const files = new Map<string, string | null>()
-  function record(path: string, before?: number) {
-    const file = resolve(folder, path)
-    files.set(file, stamp(file, before))
-  }
   return {
-    reset(paths: string[], started: number) {
-      files.clear()
-      for (const path of paths) record(path, started)
+    beforeRead() {
+      const known = new Map<string, string | null>()
+      for (const file of files.keys()) known.set(file, stamp(file))
+      const started = Date.now()
+      return (paths: string[]) => {
+        files.clear()
+        for (const path of paths) {
+          const file = resolve(folder, path)
+          // Only a new input needs a clock comparison. A retry already knows the file.
+          files.set(file, known.has(file) ? known.get(file)! : stamp(file, started))
+        }
+      }
     },
-    record,
+    record(path: string) {
+      const file = resolve(folder, path)
+      files.set(file, stamp(file))
+    },
     current() {
       for (const [file, value] of files) if (!value || value !== stamp(file)) return false
       return true

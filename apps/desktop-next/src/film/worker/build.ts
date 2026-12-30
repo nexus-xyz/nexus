@@ -66,12 +66,11 @@ export function builder(folder: string, cache: string) {
       // Listing can finish first. Surface a vendor error when a film needs it.
       void runtime.catch(() => {})
     }
-    // The graph is unknown until the first read. Keep sub-millisecond precision for a save just before it.
-    const started = performance.timeOrigin + performance.now()
+    const recordInputs = registeredInputs.beforeRead()
     const result = await root.rebuild()
     rootDone()
     files = [...common, ...own(result.metafile)]
-    registeredInputs.reset(files, started)
+    recordInputs(files)
     styles(result)
     check(result.metafile)
     const registerDone = start('register')

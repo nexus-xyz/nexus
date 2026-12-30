@@ -70,6 +70,7 @@ beforeEach(() => {
   file('package.json', '{"dependencies":{"remotion":"4"}}')
 })
 afterEach(async () => {
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   await build?.close()
   build = undefined
@@ -411,9 +412,38 @@ it('registers just once after a save immediately before a build', async () => {
   const registered = vi.fn()
   vi.stubGlobal('registered', registered)
   file(root, readFileSync(join(folder, root), 'utf8').replace('function Root() {', 'function Root() { globalThis.registered()'))
+  await build.compile('Wrap')
+  registered.mockClear()
   file('src/Card.tsx', source.replace('First', 'Second'))
-  const result = (await build.compile('Wrap'))!
+  const result = (await build.compile('Wrap', ['src/Card.tsx', root]))!
   expect(registered).toHaveBeenCalledOnce()
   expect(readFileSync(join(cache, result.built.film), 'utf8')).toContain('Second')
   expect(cached(folder, cache)?.built).toEqual(result.built)
+})
+
+it.each([false, true])('uses pre-read stamps when the disk clock is hours ahead (warm: %s)', async (warm) => {
+  build = project()
+  const root = 'src/Root.tsx'
+  const registered = vi.fn()
+  vi.stubGlobal('registered', registered)
+  file(root, readFileSync(join(folder, root), 'utf8').replace('function Root() {', 'function Root() { globalThis.registered()'))
+  if (warm) await build.compile('Wrap')
+  registered.mockClear()
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() - 3_600_000 * 6)
+  file('src/Card.tsx', source.replace('First', 'Second'))
+  const result = (await build.compile('Wrap', ['src/Card.tsx', root]))!
+  expect(registered).toHaveBeenCalledTimes(warm ? 1 : 2)
+  expect(readFileSync(join(cache, result.built.film), 'utf8')).toContain('Second')
+  expect(cached(folder, cache)?.built).toEqual(result.built)
+})
+
+it('refuses another save during the retry without caching either build', async () => {
+  build = project()
+  const root = 'src/Root.tsx'
+  let count = 0
+  vi.stubGlobal('saveCard', () => file('src/Card.tsx', source + ' '.repeat(++count)))
+  file(root, readFileSync(join(folder, root), 'utf8').replace('function Root() {', 'function Root() { globalThis.saveCard()'))
+  await expect(build.compile('Wrap')).rejects.toThrow('The film changed again during the build.')
+  expect(count).toBe(2)
+  expect(cached(folder, cache)).toBeUndefined()
 })
