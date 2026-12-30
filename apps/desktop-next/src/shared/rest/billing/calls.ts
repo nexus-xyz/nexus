@@ -67,6 +67,8 @@ export default defineRest<'billing'>({
     const a = obj(await rest.get('/v1/billing'))
     const [credits, free, topup, after, due] = [a.credits, a.freeStart, a.autoTopup, a.afterTheFact, a.pastDue].map((v) => (v ? obj(v) : null))
     return {
+      // A server from before billing managers answers owners only, and says nothing.
+      manages: a.canManageBilling === undefined ? 'pricing' in a : bool(a.canManageBilling),
       testMode: a.mode === 'test',
       credits: credits ? { purchasedUsd: num(credits.purchasedUsd) ?? 0, remainingUsd: num(credits.remainingUsd) ?? 0 } : null,
       promotionalUsd: num(a.promotionalCreditUsd) ?? 0,

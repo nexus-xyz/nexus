@@ -4,13 +4,38 @@ import type { CoreServerName } from '@/services/core'
 import { pickRepository } from '@/models/repositories'
 import { kept } from '@/models/kept'
 import { scopedStore, useScopeEpoch } from '@/models/scope'
+import { scopeKey } from '@/models/account'
 import type { Saved, SavedRow, StartArgs } from '@/models/sessions'
+import { forget, readJson, writeJson } from '@/services/persist'
+import { site } from '@/services/site'
 
 /** What the next New session begins with: the project of the last one. */
 const useBegins = kept<string>('new-session', { was: { project: 'home.project' } })
 /** Stands for the project when the person picked "No project". */
 export const NONE = 'none'
-export const lastProject = () => useBegins.getState().project ?? ''
+export const lastProject = () => useBegins.getState().project ?? shownBefore()?.id ?? ''
+
+type Shown = Saved['projects'][number]
+/** The website's document says whose page it is, long before the server does. So the project that New session showed them
+ *  last can stand there from the first frame. A sign-out forgets it (services/forgetPerson.ts). */
+const SHOWN = 'shown-project'
+const whose = site && JSON.stringify([site.person, site.org])
+const shownBefore = () => {
+  if (!whose || scopeKey() !== undefined) return undefined
+  const kept = readJson<{ whose: string; project: Shown } | null>(SHOWN, null)
+  return kept?.whose === whose ? kept.project : undefined
+}
+/** Undefined: it shows none. */
+export function keepShown(project: Shown | undefined) {
+  if (!whose || scopeKey() === undefined) return
+  if (project) writeJson(SHOWN, { whose, project: { id: project.id, name: project.name, server: project.server } })
+  else forget(SHOWN)
+}
+/** The lists of the last run. Until the server says who it is, only the project that was shown. */
+export function savedNow(saved: Saved): Saved {
+  const shown = shownBefore()
+  return shown ? { sessions: [], projects: [shown] } : saved
+}
 /** As it was when the page opened: another window's session does not move this page. It is read again once the app knows who it is. */
 export function useLastProject(): [string, (project: string) => void] {
   const epoch = useScopeEpoch()
@@ -49,6 +74,15 @@ export function opensWith<P extends { id: string }>(projects: P[], { asked, last
   if (asked && named(asked)) return named(asked)
   if (last === NONE) return undefined
   return named(asked ?? before ?? last) ?? (comes ? undefined : (named(last) ?? named(recent) ?? projects[0]))
+}
+
+/** A message that was sent before the lists were in, and the project that would take it now. It goes where they saw it go.
+ *  When New session showed none yet, it goes to the one they mean without saying it: that of the address, the last one,
+ *  the one they worked in last, or the only one. */
+export function goesNow(shown: string | undefined, now: string | undefined, projects: { id: string }[], { asked, last, recent }: { asked?: string; last: string; recent?: string }): boolean {
+  if (shown !== undefined) return shown === now
+  const there = projects.find(({ id }) => id === recent)?.id
+  return now === (asked ?? (last || there || (projects.length === 1 ? projects[0]!.id : undefined)))
 }
 
 /** What the person chose for the next session. The server fills in the rest: their habits, the project's, the rules. */

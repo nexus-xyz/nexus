@@ -92,6 +92,7 @@ test('each page of Settings that the website has too is at its address', () => {
   }
   expect(fromSite('/members')).toBe('/settings?section=members')
   expect(fromSite('/usage/breakdown', '?by=team')).toBe('/settings?by=team&section=usage')
+  expect(fromSite('/repositories/review', '?repo=acme%2Fapi')).toBe('/settings?row=acme%2Fapi&section=repositories')
   expect(fromSite('/spend')).toBe('/settings?section=usage&by=product')
   expect(fromSite('/products/wiki')).toBe('/settings?section=usage&by=product')
   expect(fromSite('/spend/calls/call_9')).toBe('/settings?section=usage-calls&call=call_9')

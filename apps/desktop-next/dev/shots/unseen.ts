@@ -106,7 +106,7 @@ export default {
     },
   },
   'promotions-mine': at(settings('skill-requests'), async (page) => {
-    await see(page, 'Waiting for my approval')
+    await see(page, 'All requests')
     await page.getByText('My requests').click()
     await see(page, /No requests here/)
   }),

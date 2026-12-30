@@ -15,6 +15,10 @@ export function Shortcut({ value, problem }: { value: string | null; problem: st
   const [recording, setRecording] = useState(false)
   const [error, setError] = useState<string>()
 
+  const stop = () => {
+    setError(undefined)
+    setRecording(false)
+  }
   const save = async (shortcut: string | null) => {
     try {
       useDesktop.setState({ state: await call('app.desktop.setPrefs', { shortcut }) })
@@ -32,7 +36,7 @@ export function Shortcut({ value, problem }: { value: string | null; problem: st
       event.preventDefault()
       event.stopPropagation()
       if (event.repeat || ['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) return
-      if (event.key === 'Escape') return setRecording(false)
+      if (event.key === 'Escape') return stop()
       const keys = globalKeys(event, platform().os === 'mac')
       if (!keys) return setError(`Press ${modifierNames()} together with another key.`)
       // It would take these keys from the app itself, or from every text box.
@@ -43,7 +47,6 @@ export function Shortcut({ value, problem }: { value: string | null; problem: st
       setRecording(false)
       void save(keys)
     }
-    const stop = () => setRecording(false)
     window.addEventListener('keydown', press, true)
     window.addEventListener('blur', stop)
     return () => {
@@ -53,12 +56,12 @@ export function Shortcut({ value, problem }: { value: string | null; problem: st
     }
   }, [recording])
 
-  const wrong = error ?? problem
+  const wrong = error ?? (recording ? null : problem)
   return (
     <Row
       anchor="shortcut"
       label="Global shortcut"
-      hint={recording ? (error ?? 'Press the new shortcut, or Esc to cancel.') : wrong ? <span role="alert" className="text-destructive">{wrong}</span> : 'Opens a small Ask Nexus window on top of any app.'}
+      hint={wrong ? <span role="alert" className="text-destructive">{wrong}</span> : recording ? 'Press the new shortcut, or Esc to cancel.' : 'Opens a small Ask Nexus window on top of any app.'}
     >
       {value !== null && !recording && (
         <Button size="sm" variant="ghost" onClick={() => void save(null)}>
@@ -79,7 +82,7 @@ export function Shortcut({ value, problem }: { value: string | null; problem: st
           setError(undefined)
           setRecording(true)
         }}
-        onBlur={() => setRecording(false)}
+        onBlur={() => recording && stop()}
       >
         {recording ? 'Press keys…' : value ? <Keys caps={keyCaps(keysOfGlobal(value))} /> : 'Off'}
       </Button>

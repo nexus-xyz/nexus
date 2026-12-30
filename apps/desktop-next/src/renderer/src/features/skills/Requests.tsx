@@ -2,6 +2,7 @@ import { useInfiniteQuery, useQuery, type UseQueryResult } from '@tanstack/react
 import { RefreshCw } from 'lucide-react'
 import { Fragment, useState } from 'react'
 import { Loaded, Note, One, Row, Section, useSave } from '@/features/settings'
+import { useAim } from '@/ui/aim'
 import { brief } from '@/lib/brief'
 import { visible } from '@/lib/visible'
 import { useAccess, type Access } from '@/models/access'
@@ -12,7 +13,7 @@ import { allows, approver, diff, reads, requests } from './promotions'
 
 const STATES = ['held', 'approved', 'refused', 'withdrawn', 'all']
 /** Gateway's words for a request's state, in a person's. */
-const SAID: Record<string, string> = { held: 'Waiting', approved: 'Approved', refused: 'Refused', withdrawn: 'Withdrawn', all: 'All statuses' }
+const SAID: Record<string, string> = { held: 'Waiting', approved: 'Approved', refused: 'Rejected', withdrawn: 'Withdrawn', all: 'All statuses' }
 const said = (state: string) => SAID[state] ?? state
 const block = 'selectable scroll-y max-h-80 rounded-md border border-border p-3 font-hint text-sm whitespace-pre-wrap'
 
@@ -84,7 +85,7 @@ export function Requests({ open, setOpen, mine: own }: { open: string; setOpen(i
         <Tabs value={mine ? 'mine' : 'reach'} onValueChange={setScope}>
           <TabsList>
             <TabsTrigger value="mine">My requests</TabsTrigger>
-            <TabsTrigger value="reach">Waiting for my approval</TabsTrigger>
+            <TabsTrigger value="reach">All requests</TabsTrigger>
           </TabsList>
         </Tabs>
         <Select label="State" value={state} onValueChange={setState} options={STATES.map((value) => ({ value, label: said(value) }))} />
@@ -117,11 +118,11 @@ export function Requests({ open, setOpen, mine: own }: { open: string; setOpen(i
   )
 }
 
-const STEPS: Record<Decision, { button: string; title: string; body: string; reason?: string }> = {
-  approve: { button: 'Approve…', title: 'Approve exactly this version?', body: "New sessions of the people it's shared with will use it. The author's own skill doesn't change." },
-  refuse: { button: 'Reject…', title: 'Reject this request?', body: 'Give a reason, so the author knows what to change.', reason: 'Reason, so the author knows what to change' },
-  withdraw: { button: 'Withdraw…', title: 'Withdraw this request or approved version?', body: 'If you withdraw an approved version, new sessions use the latest version that is still approved, if there is one. Sessions that already use it keep it.', reason: 'Why (optional)' },
-  withdrawAll: { button: 'Withdraw all versions…', title: 'Withdraw every approved version of this library skill?', body: 'New sessions stop using this library skill. Sessions that already use it keep it.', reason: 'Why (optional)' },
+const STEPS: Record<Decision, { button: string; confirm: string; title: string; body: string; reason?: string }> = {
+  approve: { button: 'Approve…', confirm: 'Approve version', title: 'Approve exactly this version?', body: "New sessions of the people it's shared with will use it. The author's own skill doesn't change." },
+  refuse: { button: 'Reject…', confirm: 'Reject request', title: 'Reject this request?', body: 'Give a reason, so the author knows what to change.', reason: 'Reason, so the author knows what to change' },
+  withdraw: { button: 'Withdraw…', confirm: 'Withdraw request', title: 'Withdraw this request?', body: "This ends the review. The request won't add this version to the library.", reason: 'Why (optional)' },
+  withdrawAll: { button: 'Withdraw all versions…', confirm: 'Withdraw all versions', title: 'Withdraw every approved version of this library skill?', body: 'New sessions stop using this library skill. Sessions that already use it keep it.', reason: 'Why (optional)' },
 }
 
 function Detail({ id, back }: { id: string; back(): void }) {
@@ -157,22 +158,31 @@ function Snapshot({ p }: { p: PromotionDetail }) {
     queryKey: ['skills', 'names'],
     queryFn: async () => [...((await call('catalog.library')) ?? []).map((s) => ({ name: s.name, place: 'in the library' })), ...(await call('catalog.mine')).map((s) => ({ name: s.name, place: 'one of your skills' }))],
   })
+  const members = useQuery({ queryKey: ['members'], queryFn: () => call('members.list'), retry: false })
+  const person = (id: string) => {
+    const member = members.data?.find((one) => one.userId === id)
+    return visible(member?.name || member?.email || id)
+  }
   const team = access.teams.find((t) => t.id === p.teamId)?.name ?? p.teamId
+  const question = step === 'withdraw' && p.state === 'approved'
+    ? { ...STEPS.withdraw, confirm: 'Withdraw version', title: 'Withdraw this approved version?', body: 'New sessions use the latest version that is still approved, if there is one. Sessions that already use this version keep it.' }
+    : step && STEPS[step]
+  const aim = useAim(step === 'approve' ? p.id : undefined)
   const matches = (names.data ?? []).filter((n) => reads(n.name) === reads(p.name))
   const decide = () => {
+    if (!step || !allows(p, step, access)) return
     if (step === 'refuse' && !reason.trim()) return setProblem('Reason, so the author knows what to change.')
     setProblem('')
-    void save.save(() => call('catalog.decide', { id: p.id, action: step!, reason })).then((ok) => ok && (setStep(null), setReason('')))
+    void save.save(() => call('catalog.decide', { id: p.id, action: step, reason })).then((ok) => ok && (setStep(null), setReason('')))
   }
   const facts: [string, string][] = [
     ['For', p.scope === 'team' ? `Team ${visible(team)} and the teams inside it` : 'The organization'],
-    ['Requested by', p.requestedBy + (p.requestedAt ? `, ${new Date(p.requestedAt).toLocaleDateString(undefined, { dateStyle: 'medium' })}` : '')],
+    ['Requested by', person(p.requestedBy) + (p.requestedAt ? `, ${new Date(p.requestedAt).toLocaleDateString(undefined, { dateStyle: 'medium' })}` : '')],
     ['Version', `${p.sourceVersion} of ${p.name}`],
-    ['Request', p.id],
     ['Size', `${p.bytes} bytes · SHA-256 ${p.sha256}`],
     ['Note', p.note ? visible(p.note) : 'None'],
-    ...(p.decidedBy ? ([['Decided by', `${p.decidedBy}: ${visible(p.decisionReason) || 'No reason'}`]] as [string, string][]) : []),
-    ...(p.withdrawnBy ? ([['Withdrawn by', `${p.withdrawnBy}: ${visible(p.withdrawnReason) || 'No reason'}`]] as [string, string][]) : []),
+    ...(p.decidedBy ? ([['Decided by', `${person(p.decidedBy)}: ${visible(p.decisionReason) || 'No reason'}`]] as [string, string][]) : []),
+    ...(p.withdrawnBy ? ([['Withdrawn by', `${person(p.withdrawnBy)}: ${visible(p.withdrawnReason) || 'No reason'}`]] as [string, string][]) : []),
     ...(p.libraryVersion ? ([['Library', `version ${p.libraryVersion}`]] as [string, string][]) : []),
   ]
   return (
@@ -186,7 +196,7 @@ function Snapshot({ p }: { p: PromotionDetail }) {
         ))}
       </dl>
       <div className="flex flex-col gap-3 py-3">
-        <Note>Read this carefully before you approve it: agents will follow it. Hidden characters are shown as codes.</Note>
+        {allows(p, 'approve', access) && <Note>Read this carefully before you approve it: agents will follow it.</Note>}
         {matches.map((n) => (
           <Note key={n.place + n.name}>
             {n.name === p.name ? `${visible(n.name)} is already ${n.place}.` : `${visible(n.name)} is ${n.place}, and the two names look the same.`} A skill with a look-alike name can be mistaken for another. Check that this name is intended.
@@ -194,16 +204,17 @@ function Snapshot({ p }: { p: PromotionDetail }) {
         ))}
         {names.isError && <Note>Couldn&apos;t compare this name with the library or your skills. Check yourself that no other skill uses it.</Note>}
         <div className="flex flex-wrap gap-2">
-          <Button size="sm" aria-pressed={shown === 'content'} onClick={() => setShown(shown === 'content' ? '' : 'content')}>
+          <Button size="sm" className="aria-pressed:bg-selected" aria-pressed={shown === 'content'} onClick={() => setShown(shown === 'content' ? '' : 'content')}>
             Show full SKILL.md
           </Button>
           {p.previous && (
-            <Button size="sm" aria-pressed={shown === 'diff'} onClick={() => setShown(shown === 'diff' ? '' : 'diff')}>
+            <Button size="sm" className="aria-pressed:bg-selected" aria-pressed={shown === 'diff'} onClick={() => setShown(shown === 'diff' ? '' : 'diff')}>
               Show changes from approved version
             </Button>
           )}
         </div>
         {!p.previous && <Note>There is no earlier approved version to compare with. Read the full file.</Note>}
+        {shown && <Note>Hidden characters are shown as codes.</Note>}
         {shown === 'content' && <pre className={block}>{visible(p.content)}</pre>}
         {shown === 'diff' && p.previous && (
           <>
@@ -213,28 +224,37 @@ function Snapshot({ p }: { p: PromotionDetail }) {
             <pre className={block}>{visible(diff(p.previous.content, p.content))}</pre>
           </>
         )}
-        {step ? (
+        {question ? (
           <form
-            aria-label={STEPS[step].title}
+            aria-label={question.title}
             className="flex flex-col gap-2 rounded-md border border-border p-3"
-            onSubmit={(e) => (e.preventDefault(), decide())}
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (step !== 'approve') decide()
+            }}
             onKeyDown={(e) => e.key === 'Escape' && (e.stopPropagation(), setStep(null))}
           >
-            <h3 className="text-sm font-medium">{STEPS[step].title}</h3>
-            <Note>{STEPS[step].body}</Note>
-            {STEPS[step].reason && <Input autoFocus maxLength={500} aria-label="Reason" placeholder={STEPS[step].reason} value={reason} onChange={(e) => (setReason(e.target.value), setProblem(''))} />}
+            <h3 className="text-sm font-medium">{question.title}</h3>
+            <Note>{question.body}</Note>
+            {question.reason && <Input autoFocus maxLength={500} aria-label="Reason" placeholder={question.reason} value={reason} onChange={(e) => (setReason(e.target.value), setProblem(''))} />}
             {problem && (
               <p role="alert" className="text-sm text-destructive">
                 {problem}
               </p>
             )}
-            <div className="flex justify-end gap-2">
-              <Button variant="ghost" onClick={() => setStep(null)}>
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button type="button" variant="ghost" onClick={() => setStep(null)}>
                 Cancel
               </Button>
-              <Button type="submit" variant="primary" autoFocus={!STEPS[step].reason} loading={save.busy}>
-                Confirm
-              </Button>
+              {step === 'approve' ? (
+                <Button type="button" variant="primary" autoFocus loading={save.busy} {...aim(decide)}>
+                  {question.confirm}
+                </Button>
+              ) : (
+                <Button type="submit" variant={step === 'refuse' ? 'primary' : 'danger'} loading={save.busy}>
+                  {question.confirm}
+                </Button>
+              )}
             </div>
           </form>
         ) : (

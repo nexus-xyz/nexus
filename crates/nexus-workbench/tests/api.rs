@@ -1835,6 +1835,8 @@ impl nexus_workbench::cloud_setup::TokenSource for Withdrawn {
 
 /// Try again after the setup script failed, with its clone kept, runs on that clone without asking Gateway for a token:
 /// after the grant's hour Gateway refuses one, and the setup must not go `withdrawn` and leave the app a taken folder.
+/// Unix only: the machine's setup runs on cloud machines (Linux), as a `#!/bin/sh` script that `sh` writes.
+#[cfg(unix)]
 #[tokio::test]
 async fn try_again_after_a_failed_setup_script_needs_no_token() {
     let s = setup("cloud-setup-retry");
@@ -2098,7 +2100,8 @@ async fn works_while_the_setup_runs(once: bool) {
 }
 
 /// A host that takes over in the middle of the setup closes the session's row, and opens it again when the setup runs
-/// once more: the row does not say failed meanwhile.
+/// once more: the row does not say failed meanwhile. Unix only, as the machine's setup is (see above).
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_shows_that_its_setup_runs_again_after_a_restart() {
     let s = setup("cloud-setup-again");
@@ -2779,10 +2782,13 @@ async fn a_cloned_repository_opens_as_a_project() {
     };
     git(&["init", "--quiet", "--initial-branch", "main"]);
     git(&["commit", "--quiet", "--allow-empty", "-m", "one"]);
-    let source = format!("file://{}", s.repo.display());
+    // A real file URL: `file:///C:/...` on Windows, where `file://C:\...` names no repository.
+    let source = url::Url::from_file_path(&s.repo)
+        .unwrap_or_else(|()| panic!("not absolute: {}", s.repo.display()))
+        .to_string();
     let args = json!({ "source": source, "parent": "~/code", "requestId": "c1" });
     let project = call(&s.api, "wb_project_clone", args.clone()).await;
-    let dest = s.root.join("home/code/repo");
+    let dest = s.root.join("home").join("code").join("repo");
     assert_eq!(project["path"], dest.to_string_lossy().as_ref());
     assert_eq!(project["branch"], "main");
     assert!(dest.join(".git").is_dir());

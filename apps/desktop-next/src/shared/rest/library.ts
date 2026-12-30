@@ -77,7 +77,7 @@ declare module './api' {
     /** Null: there is none, and asking again changes nothing. */
     'library.preview': { params: { page: string; version: number; format: string; outside: boolean }; result: Preview | null }
     /** `live`: the latest version, with what its editors typed since. */
-    'library.frame': { params: { kind: 'share' | 'page'; id: string; version?: number; live?: true }; result: { url: string; title: string } }
+    'library.frame': { params: { kind: 'share' | 'page'; id: string; version?: number; live?: true }; result: { url: string; title: string; version?: number } }
     'library.markdown': { params: { id: string }; result: string }
     'library.stopSharing': { params: { id: string }; result: void }
     'library.deletePage': { params: { id: string }; result: void }

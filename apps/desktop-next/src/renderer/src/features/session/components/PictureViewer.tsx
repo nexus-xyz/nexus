@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, Copy, Download, X } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, Copy, Download, X } from 'lucide-react'
 import { useState } from 'react'
 import { failed } from '@/models/notices'
 import type { Picture } from '@/models/sessions'
@@ -19,7 +19,8 @@ const size = (count: number) => (count < 1024 ? `${count} B` : count < 1024 * 10
 /** One picture at full size. Left and right step through the message's pictures; Esc or a click outside closes. */
 export function PictureViewer({ pictures, at, move, close }: Shown) {
   const [pixels, setPixels] = useState<string>()
-  const [copied, setCopied] = useState(false)
+  const [copiedAt, setCopiedAt] = useState<number>()
+  const copied = copiedAt === at
   const one = pictures[at]!
   const name = named(one, at)
   const step = (by: number) => {
@@ -33,8 +34,8 @@ export function PictureViewer({ pictures, at, move, close }: Shown) {
     const canvas = new OffscreenCanvas(picture.width, picture.height)
     canvas.getContext('2d')!.drawImage(picture, 0, 0)
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': await canvas.convertToBlob({ type: 'image/png' }) })])
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1400)
+    setCopiedAt(at)
+    setTimeout(() => setCopiedAt((current) => current === at ? undefined : current), 1400)
   }
   return (
     <Modal title={name} onClose={close} className="top-1/2 flex h-[min(720px,calc(100vh-64px))] w-[min(960px,calc(100vw-48px))] -translate-y-1/2 flex-col">
@@ -49,7 +50,7 @@ export function PictureViewer({ pictures, at, move, close }: Shown) {
             {pictures.length > 1 && <IconButton icon={ChevronLeft} label="Previous" onClick={() => step(-1)} />}
             {pictures.length > 1 && <IconButton icon={ChevronRight} label="Next" onClick={() => step(1)} />}
             <IconButton icon={Download} label="Download" onClick={() => void call('app.saveImage', { name, data: one.data! }).catch(failed("Couldn't save the image"))} />
-            <IconButton icon={Copy} label={copied ? 'Copied' : 'Copy'} onClick={() => void copy().catch(failed("Couldn't copy the image"))} />
+            <IconButton icon={copied ? Check : Copy} label={copied ? 'Copied' : 'Copy'} onClick={() => void copy().catch(failed("Couldn't copy the image"))} />
             <IconButton icon={X} label="Close" onClick={close} />
           </div>
         </div>

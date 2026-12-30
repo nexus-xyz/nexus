@@ -8,7 +8,7 @@ use nexus_workbench::browser_routing::machine::{EVENT, Tabs};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
-use super::launch::{Launch, Launched, active_port, program};
+use super::launch::{Launch, Launched, program};
 use super::*;
 
 /// The calls the fake browser took: method and, for `Runtime.evaluate`, the page call it made.
@@ -576,13 +576,6 @@ fn the_browser_is_found_in_the_image_and_its_port_read() {
     );
     let _ = std::fs::remove_dir_all(&home);
 
-    assert_eq!(
-        active_port("9222\n/devtools/browser/abc\n").as_deref(),
-        Some("ws://127.0.0.1:9222/devtools/browser/abc")
-    );
-    for text in ["", "0\n/devtools/browser/x", "9222\n/json", "port\n/devtools/browser/x"] {
-        assert_eq!(active_port(text), None, "{text:?}");
-    }
     assert!(super::devtools::loopback("ws://127.0.0.1:9222/devtools/browser/x").is_ok());
     for url in [
         "ws://example.com:9222/x",
@@ -593,10 +586,12 @@ fn the_browser_is_found_in_the_image_and_its_port_read() {
     }
     let flags = super::launch::arguments(std::path::Path::new("/tmp/p"));
     assert!(flags.contains(&"--headless=new".to_string()));
-    #[cfg(unix)]
+    assert!(flags.contains(&"--remote-debugging-pipe".to_string()));
     assert!(
-        !flags.iter().any(|flag| flag.contains("remote-debugging-port")),
-        "no port that another user of the machine can reach"
+        !flags
+            .iter()
+            .any(|flag| flag.contains("remote-debugging-port") || flag.contains("remote-debugging-address")),
+        "the browser opens no port"
     );
     assert!(
         !flags.iter().any(|flag| flag.contains("no-sandbox")),
@@ -630,9 +625,8 @@ while True:
             reply = reply[os.write(4, reply):]
 "#,
     );
-    let mut command = super::launch::command(&program, home.path());
-    let mut process = command.kill_on_drop(true).spawn().expect("a process");
-    let devtools = super::launch::ready(&mut process, home.path()).await.expect("ready");
+    let (mut process, devtools) = super::launch::start(&program, home.path()).expect("a process");
+    let devtools = super::launch::ready(devtools).await.expect("ready");
     let mut events = devtools.events();
     let result = devtools.call(None, "Page.enable", json!({})).await.expect("an answer");
     assert_eq!(result["text"].as_str().map(|text| text.chars().count()), Some(200_000));
@@ -643,12 +637,55 @@ while True:
 
     // One that stops before it answers is no browser, and says so at once.
     nexus_workbench::process::write_fake_script(&program, "#!/bin/sh\nexit 6\n");
-    let mut process = super::launch::command(&program, home.path())
-        .spawn()
-        .expect("a process");
+    let (_process, devtools) = super::launch::start(&program, home.path()).expect("a process");
     let started = std::time::Instant::now();
-    assert!(super::launch::ready(&mut process, home.path()).await.is_none());
+    assert!(super::launch::ready(devtools).await.is_none());
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
+
+/// The real Chromium of this computer answers over its pipes and opens no DevTools port: Chromium writes
+/// `DevToolsActivePort` to its profile only when it listens on one. CI runners may have no browser, or one without a
+/// usable sandbox, so run it by hand: `cargo nextest run -p nexus-host --run-ignored only real_chromium`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Chrome or Chromium with a working sandbox"]
+async fn real_chromium_answers_over_pipes_and_opens_no_port() {
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default();
+    let program = program(
+        std::env::var_os(super::launch::PROGRAM_VAR).map(std::path::PathBuf::from),
+        std::env::var_os("PATH").unwrap_or_default(),
+        Vec::new(),
+        &home,
+    )
+    .or_else(|| {
+        ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .flat_map(|folder| {
+                [
+                    "Google/Chrome/Application/chrome.exe",
+                    "Microsoft/Edge/Application/msedge.exe",
+                ]
+                .map(|inner| std::path::Path::new(&folder).join(inner))
+            })
+            .find(|candidate| candidate.is_file())
+    })
+    .expect("a browser: set NEXUS_BROWSER");
+    let profile = tempfile::tempdir().expect("a folder");
+    let (mut process, devtools) = super::launch::start(&program, profile.path()).expect("a process");
+    let devtools = super::launch::ready(devtools).await.expect("an answer over the pipes");
+    let version = devtools
+        .call(None, "Browser.getVersion", json!({}))
+        .await
+        .expect("a version");
+    assert!(version["product"].is_string(), "{version}");
+    assert!(
+        !profile.path().join("DevToolsActivePort").exists(),
+        "the browser listens on a port"
+    );
+    drop(devtools);
+    let _ = process.kill().await;
 }
 
 #[cfg(unix)]

@@ -7,7 +7,7 @@ const view = (setup: RemoteSetup | null): RemoteView => ({ device: { state: 'tru
 
 describe('why phones cannot reach this computer', () => {
   it("says the setup's reason instead of the network's", () => {
-    expect(linkLine({ state: 'error', reason: 'network' }, "confirm this computer's approver by its code").text).toBe("Can't be reached: confirm this computer's approver by its code")
+    expect(linkLine({ state: 'error', reason: 'network' }, 'confirm the code below').text).toBe("Can't be reached: confirm the code below")
     expect(linkLine({ state: 'error', reason: 'network' }).text).toBe("Can't be reached: Nexus can't be reached")
     // The engine's own reason stands.
     expect(linkLine({ state: 'error', reason: 'revoked' }, 'anything').text).toBe("Can't be reached: this computer is not a trusted device")

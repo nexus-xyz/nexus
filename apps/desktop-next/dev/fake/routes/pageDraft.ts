@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { EventStream, part, Refused, type Routes } from '../routes'
+import { boardProblem } from '../whiteboard'
 import type { World } from '../world'
 import { pageNow, textOf, typedText, writeText } from './library'
 
@@ -21,6 +22,10 @@ const versionOf = (world: World, id: string) => {
 /** Larger than Gateway takes in one update. */
 const MOST = 256 * 1024 * (4 / 3)
 
+const looked = (world: World, id: string, text: string) => {
+  const bad = pageNow(world, id).format === 'board' && boardProblem(text)
+  if (bad) throw new Refused(422, 'page_board_invalid', bad)
+}
 /** A version, by anybody: every editor and reader hears of it. */
 export function write(world: World, id: string, text: string) {
   writeText(world, id, text)
@@ -75,6 +80,7 @@ export default {
   'PUT /v1/pages/:id/preview': ({ world, params, body }) => {
     const { baseVersion, content } = body as { baseVersion: number; content: string }
     if (baseVersion !== pageNow(world, params.id!).latestVersion) throw new Refused(409, 'page_version_conflict', 'The page has a newer version.')
+    looked(world, params.id!, content)
     typedText(world, params.id!, content)
     const said = { version: baseVersion, contentSha256: shaOf(content) }
     tell(world, params.id!, 'preview', said)
@@ -88,6 +94,7 @@ export default {
     if (typeof content !== 'string' || !content.trim()) throw new Refused(400, 'invalid_request', 'A page needs content.')
     if (content.includes('refuse me')) throw new Refused(422, 'page_blocked', 'It has something that looks like a password.')
     if (baseVersion !== undefined && baseVersion !== latestVersion) throw new Refused(409, 'page_version_conflict', 'The page has a newer version.', { latestVersion })
+    looked(world, id, content)
     return { page: { id, title }, version: write(world, id, content) }
   },
 } satisfies Routes

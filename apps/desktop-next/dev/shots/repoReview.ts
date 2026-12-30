@@ -8,10 +8,15 @@ const review = {
       contract: 1, viewer: { can: { configure: false } },
       repository: { repo: new URL(route.request().url()).searchParams.get('repo'), connected: true, intent: { enabled: true, mode: 'shadow' } },
       effective: { headline: 'Reviews run without posting to GitHub.' },
+      warnings: [
+        { code: 'grant_missing', message: 'Review cannot comment on pull requests.', fix: { who: 'owner_or_admin', action: 'Allow it in the connector rules.' } },
+        { code: 'no_sandbox', message: 'Deep reviews run as quick ones here.', fix: { who: 'operator', action: 'Turn on the sandbox.' } },
+      ],
       organization: { grants: [{ action: 'pull_review', granted: false }] },
     } }))
     await page.getByRole('button', { name: 'Review settings' }).first().click()
     await page.getByText('Not allowed').waitFor()
+    await page.getByText('You can fix this: Allow it in the connector rules.').waitFor()
     if (await page.getByRole('switch', { name: 'Automatic reviews' }).isEnabled()) throw new Error('Can edit without permission')
   },
 }

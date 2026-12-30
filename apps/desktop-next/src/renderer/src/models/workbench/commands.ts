@@ -86,24 +86,28 @@ export const editCommand = (terminal: string, text: string | undefined) => useEd
 /** The commands a person allowed here, so their end is worth a card. */
 export const accepted = new Set<string>()
 
-/** Runs a waiting command: the edited text when there is one. It does not run when its text changed meanwhile. */
-export async function runCommand(session: string, command: Terminal) {
-  const edited = useEdits.getState()[command.id]
-  const read = command.command
-  accepted.add(command.id)
+/** The same request can be open both above the composer and in Commands. */
+type Answer = 'run' | 'decline'
+export const useSending = scopedStore<Record<string, Answer | undefined>>(() => ({}))
+
+async function answer(session: string, { id, command }: Terminal, kind: Answer) {
+  if (useSending.getState()[id]) return
+  useSending.setState({ [id]: kind })
+  if (kind === 'run') accepted.add(id)
   try {
-    await changeTerminal(session, command.id, { kind: 'run', command: edited ?? read, expected: read })
-    editCommand(command.id, undefined)
+    const edited = useEdits.getState()[id]
+    await changeTerminal(session, id, kind === 'run' ? { kind, command: edited ?? command, expected: command } : { kind })
+    editCommand(id, undefined)
   } catch (error) {
-    accepted.delete(command.id)
+    if (kind === 'run') accepted.delete(id)
     throw error
+  } finally {
+    useSending.setState({ [id]: undefined })
   }
 }
 
-export async function declineCommand(session: string, command: Terminal) {
-  await changeTerminal(session, command.id, { kind: 'decline' })
-  editCommand(command.id, undefined)
-}
+export const runCommand = (session: string, command: Terminal) => answer(session, command, 'run')
+export const declineCommand = (session: string, command: Terminal) => answer(session, command, 'decline')
 
 /** Runs a saved command in a shell of its own, which the Terminal tool then shows. */
 export async function runSaved(session: string, one: { command: string; name?: string }) {

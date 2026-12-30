@@ -14,6 +14,7 @@ import type { Exported } from './Export'
 import { fileName, type Units } from './exports'
 import { pageOf } from './items'
 import { dropOpened } from './opened'
+import { FRAMES } from './PageFrame'
 import { ShareDialog } from './Share'
 import { Versions } from './Versions'
 
@@ -71,7 +72,7 @@ function useActions(row: LibraryRow, open?: Open) {
       <Item onSelect={browser}>Open in browser</Item>
       {!row.revoked && <Item onSelect={() => setShows('add')}>Add to a session…</Item>}
       {(row.own || row.link) && !row.revoked && <Item onSelect={() => void copy().catch(failed("Couldn't load this item."))}>Copy link</Item>}
-      {open && row.page && <Item onSelect={() => void client.invalidateQueries({ queryKey: ['library', 'frame'] })}>Reload</Item>}
+      {open && row.page && <Item onSelect={() => void client.invalidateQueries({ queryKey: FRAMES })}>Reload</Item>}
       {(row.own || (!row.page && !row.revoked)) && <Line />}
       {row.own && <Item onSelect={() => setShows('share')}>Share…</Item>}
       {row.own && <Item onSelect={() => setShows('export')}>Export…</Item>}

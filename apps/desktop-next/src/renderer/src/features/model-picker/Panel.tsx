@@ -20,6 +20,7 @@ import { leftOf, modelSpent } from './goesOn'
 import { Connect } from './Connect'
 import { effortsOf } from './efforts'
 import { useOffers } from './offers'
+import { notify } from '@/models/notices'
 import { MOST, togglePin, usePins } from './pins'
 import { PINS, Rail } from './Rail'
 import { accountRows, foundRows, isPinned, olderOf, type PickRow, pinOf, pinRows, shownRows } from './rows'
@@ -28,6 +29,7 @@ import type { PickerProps } from './types'
 /** Where the arrow keys are: Left and Right go from one to the next. */
 type Zone = 'rail' | 'models'
 const MORE = 'more'
+const LIMIT = `You can pin up to ${MOST} models. Unpin one to add another.`
 
 export type PanelProps = PickerProps & { onClose(): void }
 
@@ -100,7 +102,9 @@ export function Panel({ at, agent, model, effort, fast, provider, account, sessi
     onPick(same ? { model: row.model } : { ...(row.agent !== agent && { agent: row.agent }), model: row.model, payer: row.account.agent ? 'subscription' : 'gateway', provider: named(row.account, row.agent), account: row.account.id })
     return true
   }
-  const pin = (row: PickRow | undefined) => row && togglePin(pinOf(row))
+  const pin = (row: PickRow | undefined) => {
+    if (row && !togglePin(pinOf(row))) notify(LIMIT)
+  }
 
   const step = (by: number) => {
     const next = <T,>(list: readonly T[], from: T | undefined) => list[(list.indexOf(from as T) + by + list.length) % list.length]
@@ -205,9 +209,10 @@ export function Panel({ at, agent, model, effort, fast, provider, account, sessi
                             icon={pinned ? PinOff : Pin}
                             size="sm"
                             tabIndex={-1}
-                            label={pinned ? 'Unpin' : pins.length >= MOST ? `You can pin up to ${MOST} models. Unpin one to add another.` : 'Pin'}
+                            label={pinned ? 'Unpin' : pins.length >= MOST ? LIMIT : 'Pin'}
                             shortcut={keyCaps('Mod+Enter')}
-                            disabled={!pinned && pins.length >= MOST}
+                            aria-disabled={!pinned && pins.length >= MOST}
+                            className="aria-disabled:opacity-40"
                             onClick={() => pin(row)}
                           />
                         }

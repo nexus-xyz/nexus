@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest'
-import { MAX_FILE, readAttachment } from './board'
+import { MAX_FILE } from './board'
+import { readAttachment } from './board/calls'
 
 it('reads a multi-part attachment up to the file limit', async () => {
   const body = new ReadableStream<Uint8Array>({

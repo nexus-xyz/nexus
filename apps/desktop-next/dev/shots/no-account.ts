@@ -69,7 +69,18 @@ export default {
   settings: { ...none, path: '/settings?section=appearance', run: (page) => page.getByRole('heading', { name: 'Appearance' }).first().waitFor() },
   agents: { world: 'no-account-new', search: '&none', alone: true, path: '/settings?section=agents', run: (page) => page.getByRole('button', { name: 'Connect Claude' }).waitFor() },
   account: { ...none, path: '/settings?section=account', run: (page) => card(page, /without an account/).waitFor() },
-  locked: { ...none, path: '/settings?section=instructions', run: (page) => card(page, /needs a Nexus account/).waitFor() },
+  locked: {
+    ...none,
+    path: '/settings?section=instructions',
+    run: async (page) => {
+      await card(page, /needs a Nexus account/).waitFor()
+      const nav = page.getByRole('navigation', { name: 'Settings' })
+      if (await nav.isVisible()) {
+        const row = nav.getByRole('button', { name: 'Instructions Sign in' })
+        if (await row.evaluate((el) => getComputedStyle(el).opacity !== '1')) throw new Error('Keep Sign in at full contrast')
+      }
+    },
+  },
   // Every page of the settings, one after the other.
   crawl: {
     ...none,

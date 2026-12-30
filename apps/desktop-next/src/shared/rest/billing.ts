@@ -45,6 +45,8 @@ export interface CardOnFile {
   expYear: number
 }
 export interface Billing {
+  /** The person may change billing. False: this is only the free period, which each member may read. */
+  manages: boolean
   testMode: boolean
   /** Why the plan can't be changed now: Stripe's answer is still on its way, or plan controls are down. */
   planHold?: 'settling' | 'unavailable'

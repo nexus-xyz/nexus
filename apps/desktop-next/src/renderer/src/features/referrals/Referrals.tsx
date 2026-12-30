@@ -1,12 +1,12 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Check, ChevronRight, Circle, CircleCheck, Copy } from 'lucide-react'
-import { Fragment, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { Loaded, Row, Section, Table, useSave, useWeb } from '@/features/settings'
 import { cn } from '@/lib/cn'
 import { useSignedIn } from '@/models/account'
 import { failed, notify } from '@/models/notices'
 import { call } from '@/services/platform'
-import { Button, EmptyState, Icon, Input } from '@/ui'
+import { Button, EmptyState, Icon, Input, Swap } from '@/ui'
 import type { Joined, Referrals } from '@shared/rest/referrals'
 import { figureEdges } from './layout'
 import { closed, type Count, countsOf, dollars, linkOf, missionsOf, nameOf, onX, progressOf, rewardOf, termsOf } from './words'
@@ -63,6 +63,11 @@ function Offer({ data, joined, more }: { data: Referrals; joined: number; more: 
   const web = useWeb()
   const me = useSignedIn()?.userName
   const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    if (!copied) return
+    const timer = setTimeout(() => setCopied(false), 2_000)
+    return () => clearTimeout(timer)
+  }, [copied])
   const terms = termsOf(data.program)
   const why = closed(data)
   const link = linkOf(web.site, data.code)
@@ -90,9 +95,9 @@ function Offer({ data, joined, more }: { data: Referrals; joined: number; more: 
           <div className="flex flex-wrap items-center gap-2">
             <span className="selectable flex h-8 min-w-60 flex-1 items-center truncate rounded-control bg-well px-3 font-mono text-xs text-foreground">{link.replace(/^https?:\/\//, '')}</span>
             <Button onClick={() => web.openUrl(onX(link))}>Share on X</Button>
-            <Button variant="primary" onClick={() => void copy()}>
+            <Button variant="primary" className="min-w-28" onClick={() => void copy()}>
               <Icon icon={copied ? Check : Copy} size={15} />
-              {copied ? 'Copied' : 'Copy link'}
+              <Swap of={copied}>{copied ? 'Copied' : 'Copy link'}</Swap>
             </Button>
           </div>
           <ol aria-label="How it works" className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-hint text-muted-foreground">

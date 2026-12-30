@@ -6,6 +6,7 @@ import { openAgain, readBack, readOn, type Row, rowAt, useLive, useServerOf, use
 import { part } from '@/models/registry'
 import { cn } from '@/lib/cn'
 import { Button, glideFrom, IconButton, Skeleton } from '@/ui'
+import { travels } from '@/ui/motion'
 import { anyOf, goTo, later, mark, moved, onJump, patternOf, useTarget } from '../find'
 import { fold, type Item, sameItem } from '../folds'
 import { useEditing } from '../editing'
@@ -498,7 +499,7 @@ export function Transcript({ session }: { session: string }) {
   }
 
   const go = useCallback((key: string) => goTo(session, key), [session])
-  const toEnd = useCallback(() => list.scrollToEnd({ behavior: 'smooth' }), [list])
+  const toEnd = useCallback(() => list.scrollToEnd({ behavior: travels() ? 'smooth' : 'auto' }), [list])
   const reading = marks.length > 1 ? read() : 0
   // Only once the prompt itself has scrolled out of sight.
   const above = () => startOf(places[reading] ?? 0) < (list.scrollOffset ?? 0) - 24

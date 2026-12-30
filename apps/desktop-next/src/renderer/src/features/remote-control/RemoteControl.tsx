@@ -1,4 +1,6 @@
 import { useState } from 'react'
+import { useAim } from '@/ui/aim'
+import { showHidden } from '@shared/links'
 import type { RemoteController, RemoteLink, RemoteShown, RemoteView } from '@shared/contract'
 import { Row, Section, Status } from '@/features/settings'
 import { signIn } from '@/models/account'
@@ -9,7 +11,7 @@ import { answerDevice, approveDevice, confirmApprover, requestApproval, sameNetw
 import { ago, nameOf, STORED } from './questions'
 import { useRemote } from './state'
 
-// Settings › This computer › Remote control: the desktop app's Settings › Devices, "Phone control".
+// Settings › Remote control.
 // The window reads the state on its own (./state.ts).
 
 const REASONS: Record<string, string> = {
@@ -37,7 +39,7 @@ export function stepOf(view: RemoteView): Step | null {
 /** Why phones can't reach this computer, when its trust setup is the cause. The engine says only "network" then. */
 function setupReason(view: RemoteView): string | undefined {
   const step = stepOf(view)
-  if (step?.kind === 'confirm') return "confirm this computer's approver by its code"
+  if (step?.kind === 'confirm') return 'confirm the code below'
   if (step?.kind === 'opt-in') return 'choose how your devices are trusted'
   if (view.setup?.approver.state === 'untrusted') return REASONS.revoked
   return undefined
@@ -96,7 +98,7 @@ function Blocked({ why }: { why: NonNullable<RemoteView['blocked']> }) {
   return (
     <Section>
       <Row label={words.label} hint={words.hint}>
-        {why === 'signed-out' && <Button onClick={() => void signIn()}>Sign in</Button>}
+        {why === 'signed-out' && <Button size="sm" onClick={() => void signIn()}>Sign in</Button>}
       </Row>
     </Section>
   )
@@ -118,7 +120,7 @@ function useAct() {
     }
   }
   const said = refused ? (
-    <p role="alert" className="text-sm text-destructive">
+    <p role="alert" className="py-2.5 text-sm text-destructive">
       {refused}
     </p>
   ) : null
@@ -138,7 +140,7 @@ function Switches({ view }: { view: RemoteView }) {
   const stepRow = step && <TrustStep step={step} busy={busy === 'step'} disabled={!!busy} act={(run) => void act('step', run)()} />
   return (
     <Section
-      foot={on ? 'On your phone, open Nexus and sign in with the same account. This computer shows up there.' : undefined}
+      foot={on && !older ? 'On your phone, open Nexus and sign in with the same account. This computer shows up there.' : undefined}
     >
       {setUp && <SetUp view={view} busy={busy === 'setup'} request={act('setup', requestApproval)} />}
       {!on && stepRow}
@@ -148,7 +150,7 @@ function Switches({ view }: { view: RemoteView }) {
       </Row>
       {older && (
         <Row label="Your phone can't reach this computer yet" hint={STORED}>
-          <Button loading={busy === 'older'} disabled={!!busy} onClick={() => void act('older', () => turnOn(view))()}>
+          <Button size="sm" loading={busy === 'older'} disabled={!!busy} onClick={() => void act('older', () => turnOn(view))()}>
             Finish turning on
           </Button>
         </Row>
@@ -186,14 +188,14 @@ function SetUp({ view, busy, request }: { view: RemoteView; busy: boolean; reque
   const code = view.device.code && grouped(view.device.code)
   if (view.device.state === 'pending') {
     return (
-      <Row label="Waiting for approval" hint={`Approve this computer in Nexus on your phone or another computer you use.${code ? ` It shows the code ${code}.` : ''}`}>
+      <Row label="Waiting for approval" hint={<>Approve this computer in Nexus on your phone or another computer you use.{code && <span className="block font-mono text-sm whitespace-nowrap text-foreground tabular-nums">{code}</span>}</>}>
         <Status tone="waiting">Waiting</Status>
       </Row>
     )
   }
   return (
     <Row label="Connect this computer to your devices" hint="Approve it once on your phone or another computer you use. Then it can be controlled from there.">
-      <Button loading={busy} onClick={request}>
+      <Button size="sm" loading={busy} onClick={request}>
         Request approval
       </Button>
     </Row>
@@ -209,7 +211,7 @@ function TrustStep({ step, busy, disabled, act }: { step: Step; busy: boolean; d
         label="Trust the devices you sign in on"
         hint="Nexus can vouch for each device you sign in on with this account. Then your phone can control this computer without codes to compare. Until you choose this, you approve each new device here."
       >
-        <Button variant="primary" loading={busy} disabled={disabled} onClick={() => act(trustGateway)}>
+        <Button size="sm" variant="primary" loading={busy} disabled={disabled} onClick={() => act(trustGateway)}>
           Trust signed-in devices
         </Button>
       </Row>
@@ -224,7 +226,7 @@ function TrustStep({ step, busy, disabled, act }: { step: Step; busy: boolean; d
       hint={`${name} approved this computer. Check that ${approver.name || 'it'} shows this code in Nexus. Your phone reaches this computer only after you confirm. If the code is different, don't confirm.`}
     >
       <span className="font-mono text-sm tabular-nums">{grouped(approver.code)}</span>
-      <Button variant="primary" loading={busy} disabled={disabled} onClick={() => act(() => confirmApprover(approver.id))}>
+      <Button size="sm" variant="primary" loading={busy} disabled={disabled} onClick={() => act(() => confirmApprover(approver.id))}>
         Confirm
       </Button>
     </Row>
@@ -246,7 +248,7 @@ function ApproveDevice({ busy, disabled, act }: { busy: boolean; disabled: boole
     <Row anchor="remote-approve" label="Approve a new device" hint={approved ? `${approved} is approved.` : 'Sign in to Nexus on it with the same account. Then type the code it shows.'}>
       <Input
         aria-label="Code of the new device"
-        className="w-48 font-mono"
+        className="w-48! font-mono"
         placeholder="XXXX XXXX XXXX XXXX"
         value={code}
         spellCheck={false}
@@ -254,7 +256,7 @@ function ApproveDevice({ busy, disabled, act }: { busy: boolean; disabled: boole
         onChange={(event) => setCode(event.target.value)}
         onKeyDown={(event) => event.key === 'Enter' && code.trim() && !disabled && approve()}
       />
-      <Button loading={busy} disabled={disabled || !code.trim()} onClick={approve}>
+      <Button size="sm" loading={busy} disabled={disabled || !code.trim()} onClick={approve}>
         Approve
       </Button>
     </Row>
@@ -270,18 +272,16 @@ function Devices({ view }: { view: RemoteView }) {
   return (
     <Section title="Devices that can control this computer" anchor="remote-devices">
       {approves && <ApproveDevice busy={busy === 'approve'} disabled={!!busy} act={(run) => void act('approve', run)()} />}
-      {asks.map((ask) => (
-        <Row key={`ask-${ask.deviceId}`} label={nameOf(ask)} hint={`Asked ${ago(ask.askedAt)} to control this computer`}>
-          <Button disabled={!!busy} onClick={() => void act(ask.deviceId, () => answerDevice(ask.deviceId, 'decline'))()}>
+      {asks.map((ask, index) => (
+        <Row key={`ask-${ask.deviceId}`} label={showHidden(nameOf(ask))} hint={`Asked ${ago(ask.askedAt)} to control this computer`}>
+          <Button size="sm" loading={busy === `decline:${ask.deviceId}`} disabled={!!busy} onClick={act(`decline:${ask.deviceId}`, () => answerDevice(ask.deviceId, 'decline'))}>
             Don't allow
           </Button>
-          <Button variant="primary" loading={busy === ask.deviceId} disabled={!!busy} onClick={() => void act(ask.deviceId, () => answerDevice(ask.deviceId, 'allow'))()}>
-            Allow
-          </Button>
+          <Allow position={`${ask.deviceId}:${ask.askedAt}:${approves}:${index}`} primary busy={busy === `allow:${ask.deviceId}`} disabled={!!busy} run={act(`allow:${ask.deviceId}`, () => answerDevice(ask.deviceId, 'allow'))} />
         </Row>
       ))}
-      {controllers.map((one) => (
-        <Controller key={one.deviceId} one={one} name={view.names[one.deviceId]} busy={busy === one.deviceId} disabled={!!busy} answer={(answer) => void act(one.deviceId, () => answerDevice(one.deviceId, answer))()} />
+      {controllers.map((one, index) => (
+        <Controller key={one.deviceId} position={`${one.deviceId}:${approves}:${asks.length}:${index}`} one={one} name={view.names[one.deviceId]} busy={busy === one.deviceId} disabled={!!busy} answer={(answer) => void act(one.deviceId, () => answerDevice(one.deviceId, answer))()} />
       ))}
       {asks.length === 0 && controllers.length === 0 && <Row label="No other device can control this computer yet" hint={approves ? 'Sign in to Nexus on your phone with the same account. Then approve it above with the code it shows.' : 'Sign in to Nexus on your phone with the same account.'} />}
       {said}
@@ -289,14 +289,22 @@ function Devices({ view }: { view: RemoteView }) {
   )
 }
 
-function Controller({ one, name, busy, disabled, answer }: { one: RemoteController; name?: string; busy: boolean; disabled: boolean; answer(answer: 'allow' | 'remove'): void }) {
+/** Give each device a fresh press when its row moves or becomes available again. */
+function Allow({ position, primary, busy, disabled, run }: { position: string; primary?: boolean; busy: boolean; disabled: boolean; run(): void }) {
+  const aim = useAim(position, !disabled)
+  return <Button size="sm" variant={primary ? 'primary' : 'secondary'} loading={busy} disabled={disabled} {...aim(run)}>Allow</Button>
+}
+
+function Controller({ one, name, position, busy, disabled, answer }: { position: string; one: RemoteController; name?: string; busy: boolean; disabled: boolean; answer(answer: 'allow' | 'remove'): void }) {
   const facts = [one.connectedHere && 'Connected here', one.lastUsed && `Last used ${ago(one.lastUsed)}`, !one.lastUsed && one.lastLinked && `Last connected ${ago(one.lastLinked)}`].filter(Boolean).join(' · ')
   return (
-    <Row label={name || (one.browser ? 'A browser' : 'A device')} hint={facts || undefined}>
+    <Row label={name ? showHidden(name) : (one.browser ? 'A browser' : 'A device')} hint={facts || undefined}>
       <Status tone={one.allowed ? 'good' : 'quiet'}>{one.allowed ? 'Can control' : "Can't control now"}</Status>
-      <Button loading={busy} disabled={disabled} onClick={() => answer(one.allowed ? 'remove' : 'allow')}>
-        {one.allowed ? 'Remove' : 'Allow'}
-      </Button>
+      {one.allowed ? (
+        <Button size="sm" loading={busy} disabled={disabled} onClick={() => answer('remove')}>Remove</Button>
+      ) : (
+        <Allow position={position} busy={busy} disabled={disabled} run={() => answer('allow')} />
+      )}
     </Row>
   )
 }

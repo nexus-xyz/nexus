@@ -4753,7 +4753,7 @@ async fn runs_a_session_in_its_own_worktree_and_removes_it_only_when_safe() {
     assert!(
         worktree
             .path
-            .starts_with(&*s.root.join("worktrees/repo").to_string_lossy())
+            .starts_with(&*s.root.join("worktrees").join("repo").to_string_lossy())
     );
     wait_for(&workbench, &created.id, |e| turn_ends(e).len() == 1).await;
     let launched = s
@@ -5990,6 +5990,9 @@ async fn deleting_a_session_whose_worktree_folder_was_removed_by_hand_still_work
     let created = workbench.create_thread(new).await.unwrap_or_else(|e| panic!("{e}"));
     let worktree = created.worktree.clone().unwrap_or_else(|| panic!("a worktree"));
     wait_for(&workbench, &created.id, |e| turn_ends(e).len() == 1).await;
+    // Windows deletes no folder that a running process works in (os error 32), so the person stops the agent first.
+    workbench.stop(&created.id).unwrap_or_else(|e| panic!("{e}"));
+    until_stopped(&workbench, &created.id).await;
     // Gone from the disk, but git still lists it: its branch counts as checked out until the worktree is pruned.
     std::fs::remove_dir_all(&worktree.path).unwrap_or_else(|e| panic!("{e}"));
     workbench

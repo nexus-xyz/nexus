@@ -43,6 +43,7 @@ const OLD: readonly (readonly [site: string, app: string])[] = [
   ['/settings/data', '/settings?section=data'],
   ['/members', '/settings?section=members'],
   ['/repositories', '/settings?section=repositories'],
+  ['/repositories/review', '/settings?section=repositories'],
   ['/usage/breakdown', '/settings?section=usage'],
   ['/usage/adoption', '/settings?section=usage'],
   ['/usage/limits', '/settings?section=usage-limits'],
@@ -176,6 +177,11 @@ export function fromSite(path: string, search = '', hash = ''): string | undefin
   if (page === '/apps' && query.get('app')) {
     anchor = query.get('app')!
     query.delete('app')
+  }
+  // One repository's review settings.
+  if (page === '/repositories/review' && query.get('repo')) {
+    anchor = query.get('repo')!
+    query.delete('repo')
   }
   for (const [site, app] of [...OLD, ...PAGES]) {
     const named = fit(site, page)
