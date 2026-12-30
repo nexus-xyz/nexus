@@ -5801,7 +5801,7 @@ impl Workbench {
         };
         let mut lead = lead.unwrap_or_default();
         // A watched command Nexus closed on: the agent hears it before this message (`terminal::watch::restart`).
-        if !alone && let Some(owed) = self.inner.terminals.take_owed_notices(thread_id) {
+        if !alone && let Some(owed) = self.take_restart_notices(thread_id) {
             lead = format!("{owed}\n\n{lead}");
         }
         if let Some(batch) = &batch {

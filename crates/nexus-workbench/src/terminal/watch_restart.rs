@@ -2,11 +2,13 @@
 //! would ever come. Closing marks each watched command (`Info::nexus_closed`); the next start ends it `interrupted`
 //! (`Store::terminal_recover`), and its session hears that it ended with Nexus. A subsession's agent is started with
 //! the notice, so its parent is not left waiting. Any other session gets it with its next message, and its transcript
-//! says so at once.
+//! says so at once. That row is also what a later start goes by, when Nexus restarts again before the message
+//! ([`unheard`]).
 
 use super::super::{Execution, Info, Terminals};
 use super::notice_name;
 use crate::Workbench;
+use crate::event::{StoredEvent, WbEvent};
 use nexus_task::SpawnBoxed;
 
 /// A watched command Nexus closed on, found at startup.
@@ -27,9 +29,33 @@ pub(crate) fn restart_notice(info: &Info) -> String {
     } else {
         "Run it again if you still need its result."
     };
-    format!(
-        "The watched command {command} ended when Nexus restarted, so no exit notice came and its output is gone. {retry}"
-    )
+    format!("{COMMAND}{command}{ENDED} and its output is gone. {retry}")
+}
+
+/// How a restart notice starts, and what each one says: [`unheard`] finds them in the log by it.
+const COMMAND: &str = "The watched command ";
+const ENDED: &str = " ended when Nexus restarted, so no exit notice came";
+/// How many of a session's last rows its first message after a start reads for them.
+const TAIL: i64 = 64;
+
+/// The restart notices at the end of `events`, a session's last rows, that its agent has not heard: no message and no
+/// turn came after them. Each once, oldest first.
+fn unheard(events: &[StoredEvent]) -> Vec<String> {
+    let mut texts: Vec<String> = Vec::new();
+    let since = events
+        .iter()
+        .rposition(|stored| matches!(stored.event, WbEvent::TurnStart { .. } | WbEvent::User { .. }))
+        .map_or(0, |at| at + 1);
+    for stored in &events[since..] {
+        if let WbEvent::Notice { text, .. } = &stored.event
+            && text.starts_with(COMMAND)
+            && text.contains(ENDED)
+            && !texts.contains(text)
+        {
+            texts.push(text.clone());
+        }
+    }
+    texts
 }
 
 /// What a subsession is asked after it hears of a restart: its parent waits on its result.
@@ -62,14 +88,35 @@ impl Terminals {
         registry.owed_notices.entry(thread.into()).or_default().push(text);
     }
 
-    /// The restart notices session `thread` is owed, taken: said to its agent before its next message.
-    pub(crate) fn take_owed_notices(&self, thread: &str) -> Option<String> {
+    /// The restart notices this run of Nexus owes session `thread`, taken. True with them the first time: an earlier
+    /// run can owe it some too.
+    fn take_owed_notices(&self, thread: &str) -> (Vec<String>, bool) {
         let mut registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        registry.owed_notices.remove(thread).map(|texts| texts.join("\n"))
+        let owed = registry.owed_notices.remove(thread).unwrap_or_default();
+        (owed, registry.owed_read.insert(thread.into()))
     }
 }
 
 impl Workbench {
+    /// The restart notices session `thread` is owed, taken: said to its agent before its next message, which is not in
+    /// the log yet. The log has those of an earlier run, and this run's own.
+    pub(crate) fn take_restart_notices(&self, thread: &str) -> Option<String> {
+        let (owed, first) = self.inner.terminals.take_owed_notices(thread);
+        let logged = match first {
+            true => self.reader().last_events(thread, TAIL).map(|rows| unheard(&rows)),
+            false => Ok(Vec::new()),
+        };
+        let texts = match logged {
+            Ok(logged) if !logged.is_empty() => logged,
+            Ok(_) => owed,
+            Err(error) => {
+                eprintln!("nexus-workbench: {thread}: could not read its restart notices: {error}");
+                owed
+            }
+        };
+        (!texts.is_empty()).then(|| texts.join("\n"))
+    }
+
     /// Tells each session of the current scope whose watched command Nexus closed on, once. It runs with the scope's
     /// cut turns (`Workbench::resume_cut_turns`): at startup, and when a service that started with no sign-in gets one.
     pub(crate) fn tell_restarted_watches(&self) {
@@ -107,9 +154,7 @@ impl Workbench {
     async fn wake_restarted(&self, thread: &str, text: String) {
         let said = format!("{text}\n{REPORT_IT}");
         let context = crate::SendContext {
-            by_nexus: Some(crate::ByNexus::Notice(Box::new(crate::event::WbEvent::notice(
-                text.clone(),
-            )))),
+            by_nexus: Some(crate::ByNexus::Notice(Box::new(WbEvent::notice(text.clone())))),
             ..crate::SendContext::default()
         };
         let sent = self.send_with(thread, &said, vec![], None, false, context).await;
@@ -121,7 +166,46 @@ impl Workbench {
 
     /// The transcript says it now; the agent hears it with the session's next message.
     fn owe_restart_notice(&self, thread: &str, text: String) {
-        self.note_watch(thread, crate::event::WbEvent::notice(text.clone()));
+        self.note_watch(thread, WbEvent::notice(text.clone()));
         self.inner.terminals.owe_notice(thread, text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows(events: Vec<WbEvent>) -> Vec<StoredEvent> {
+        let row = |(seq, event)| StoredEvent {
+            thread_id: "t".into(),
+            seq,
+            at: seq,
+            event,
+        };
+        (1..).zip(events).map(row).collect()
+    }
+
+    #[test]
+    fn a_restart_notice_is_unheard_until_a_message_or_a_turn_follows_it() {
+        let ended = |name: &str| format!("{COMMAND}\"{name}\"{ENDED} and its output is gone.");
+        let notice = |name: &str| WbEvent::notice(ended(name));
+        let turn = || WbEvent::TurnStart { turn_id: "turn".into() };
+        let message = || WbEvent::User {
+            text: "Go on".into(),
+            images: vec![],
+            from: None,
+            inbox_ids: vec![],
+        };
+        assert_eq!(unheard(&rows(vec![turn(), notice("a")])), [ended("a")]);
+        assert_eq!(
+            unheard(&rows(vec![notice("a"), notice("b"), notice("a")])),
+            [ended("a"), ended("b")]
+        );
+        assert_eq!(
+            unheard(&rows(vec![notice("a"), WbEvent::notice("Other words.")])),
+            [ended("a")]
+        );
+        assert!(unheard(&rows(vec![notice("a"), message()])).is_empty());
+        assert!(unheard(&rows(vec![notice("a"), turn()])).is_empty());
     }
 }
