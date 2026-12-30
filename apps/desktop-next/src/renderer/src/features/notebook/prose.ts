@@ -3,6 +3,7 @@ import { markdownLanguage } from '@codemirror/lang-markdown'
 import { fileReference } from '@/lib/fileLinks'
 import type { Picture } from './notebook'
 import { unnumbered } from './output/equations'
+import { tooHeavy } from './weight'
 
 type Part =
   | { kind: 'markdown'; text: string; plain?: boolean }
@@ -160,7 +161,7 @@ function contents(html: string) {
 
 const label = (text: string) => text.replace(/[\r\n]+/g, ' ').replace(/[[\]\\|]/g, '\\$&')
 
-// Return long prose as plain text to bound the work of both Markdown parsers.
+// Return long prose as plain text to bound the work of both Markdown parsers. `tooHeavy` bounds the rest.
 const PROSE_LIMIT = 64 * 1024
 
 export function splitProse(source: string, attachments: ReadonlyMap<string, Picture>): Part[] {
@@ -177,6 +178,7 @@ export function splitProse(source: string, attachments: ReadonlyMap<string, Pict
     }
     return [{ kind: 'markdown', text: source, plain: true }]
   }
+  if (tooHeavy(source)) return [{ kind: 'markdown', text: source, plain: true }]
   if (!/[<$\\!]/.test(source)) return [{ kind: 'markdown', text: source }]
   const parts: Part[] = []
   let from = 0
