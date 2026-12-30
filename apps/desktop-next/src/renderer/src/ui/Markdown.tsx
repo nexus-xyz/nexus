@@ -1,5 +1,6 @@
 import { type ComponentProps, createContext, memo, type ReactNode, useContext, useEffect, useState, useSyncExternalStore } from 'react'
-import { type PluginConfig, type StreamdownProps, Streamdown } from 'streamdown/core'
+import type { Root, RootContent } from 'mdast'
+import { defaultRemarkPlugins, type DefaultComponents, type PluginConfig, type StreamdownProps, Streamdown } from 'streamdown/core'
 import { codeReference, type FileLink, fileReference } from '@/lib/fileLinks'
 import { pageLink } from '@/lib/pageLinks'
 import { richText, withoutMarks } from '@/lib/richText'
@@ -184,21 +185,48 @@ function External({ children, href, asked, setAsked }: { children: ReactNode; hr
 }
 
 // `main.rs:12` and `file:` links read as unknown schemes, which the sanitizer drops.
-const asPaths = (text: string) => text.replace(/\]\((?=[\w.-]+\.\w+:\d)/g, '](./').replace(/\]\(file:\/\/(?=\/)/g, '](')
+const pathStart = String.raw`\]\((file:\/\/(?=\/)|(?=[\w.-]+\.\w+:\d))`
+const pathStarts = new RegExp(pathStart, 'g')
+const pathAtDestination = new RegExp('^' + pathStart)
+const asPaths = (text: string) => text.replace(pathStarts, (_match, scheme: string) => scheme ? '](' : '](./')
+
+// Normalize parsed notebook links before sanitizing. Code examples keep their literal text.
+const notebookLinks: StreamdownProps['remarkPlugins'] = [...Object.values(defaultRemarkPlugins), () => (tree: Root, file) => {
+  const source = String(file)
+  const nodes: (Root | RootContent)[] = [tree]
+  for (const node of nodes) {
+    if ('children' in node) {
+      for (const child of node.children) nodes.push(child)
+    }
+    if (node.type !== 'link') continue
+    const labelEnd = node.children.at(-1)?.position?.end.offset
+    if (labelEnd === undefined) continue
+    const start = pathAtDestination.exec(source.slice(labelEnd, node.position?.end.offset))
+    if (start) node.url = start[1] ? node.url.slice(start[1].length) : './' + node.url
+  }
+}]
 
 // Only where files open: elsewhere Streamdown's own links and code are used.
 const COMPONENTS: StreamdownProps['components'] = { a: Link, inlineCode: Code, img: RemotePicture }
 const PLAIN: StreamdownProps['components'] = { img: RemotePicture }
 
-export const Markdown = memo(function Markdown({ text, streaming = false }: { text: string; streaming?: boolean }) {
+interface MarkdownProps {
+  text: string
+  streaming?: boolean
+  code?: DefaultComponents['code']
+}
+
+export const Markdown = memo(function Markdown({ text, streaming = false, code }: MarkdownProps) {
   const source = richText(text)
   const plugins = usePlugins(source)
   const files = useContext(FileOpener) !== null
+  const components = files ? COMPONENTS : PLAIN
+  const content = files && !code ? asPaths(source) : source
   return (
     <div className="prose selectable">
-      <Streamdown plugins={plugins} controls={controls} lineNumbers={false} isAnimating={streaming} animated={false} components={files ? COMPONENTS : PLAIN}>
+      <Streamdown plugins={plugins} controls={controls} lineNumbers={false} isAnimating={streaming} animated={false} components={code ? { ...components, code } : components} remarkPlugins={files && code ? notebookLinks : undefined}>
         {/* Until the math library is here, a formula reads as its words, not as dollar signs. */}
-        {withoutMarks(files ? asPaths(source) : source, !!plugins.math)}
+        {withoutMarks(content, !!plugins.math)}
       </Streamdown>
     </div>
   )

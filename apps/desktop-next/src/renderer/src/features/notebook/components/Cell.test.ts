@@ -1,6 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
+import { FileOpener, Markdown } from '@/ui/Markdown'
 import { Cell } from './Cell'
 
 function code(count?: number) {
@@ -17,4 +18,58 @@ it('shows a run number only when present and keeps it outside the selectable cod
   expect(code(1000)).toContain('>1000<')
   expect(code(12345)).toContain('>12345<')
   expect(code(174)).toMatch(/\[174\].*<pre[^>]*>.*2 \+ 3.*<\/pre>.*<pre[^>]*>5<\/pre>/)
+})
+
+function prose(source: string) {
+  return renderToStaticMarkup(createElement(FileOpener.Provider, { value: () => {} }, createElement(Cell, {
+    cell: { kind: 'markdown', key: 'a', at: 1, source, attachments: new Map() },
+    language: 'python', session: 's', image: () => undefined,
+  })))
+}
+
+it('wraps fenced code only in notebook cells and leaves inline code alone', () => {
+  const text = 'Use `rows` here.\n\n```python\nprint(rows)\n```'
+  const cell = prose(text)
+  expect(cell).toContain('data-whole-code')
+  expect(cell).toContain('data-streamdown="inline-code"')
+  expect(cell).toContain('data-streamdown="code-block-copy-button"')
+  const answer = renderToStaticMarkup(createElement(Markdown, { text }))
+  expect(answer).toContain('data-streamdown="code-block-body"')
+  expect(answer).toContain('class="overflow-x-auto"')
+  expect(answer).not.toContain('data-whole-code')
+})
+
+it('keeps unlabelled fences and hostile language names and code as text', () => {
+  for (const language of ['', 'other', '"><img/src=x>']) {
+    const cell = prose('```' + language + '\n<script>never()</script>\n```')
+    expect(cell).toContain('data-whole-code')
+    expect(cell.replaceAll('<wbr/>', '')).toContain('&lt;script&gt;never()&lt;/script&gt;')
+    expect(cell).not.toMatch(/<(?:img|script)\b/i)
+  }
+})
+
+it('offers Copy on a fence without a language tag that could cover code', () => {
+  const cell = prose('```python\nrows\n```')
+  expect(cell).not.toContain('data-streamdown="code-block-header"')
+  expect(cell).toContain('data-streamdown="code-block-copy-button"')
+})
+
+it.each(['', '> ', '    ', '- '])('leaves file link examples untouched in code with prefix %j', (prefix) => {
+  const example = '[notes](file:///notes.txt) [reference](notes.txt:12)'
+  const source = prefix === '    '
+    ? prefix + example
+    : [prefix + '```text', (prefix === '- ' ? '  ' : prefix) + example, (prefix === '- ' ? '  ' : prefix) + '```'].join('\n')
+  const cell = prose(source + '\n\n[open file](file:///notes.txt) [open line](notes.txt:12)')
+  expect(cell.replaceAll('<wbr/>', '')).toContain(example)
+  expect(cell).toContain('title="Open /notes.txt"')
+  expect(cell).toContain('title="Open notes.txt"')
+})
+
+it('keeps file autolinks outside the file opener', () => {
+  expect(prose('<file:///notes.txt>')).not.toContain('title="Open /notes.txt"')
+})
+
+it('keeps an example in a link title from changing its destination', () => {
+  const cell = prose('[website](https://example.test "See [notes](file:///notes.txt)")')
+  expect(cell).toContain('title="https://example.test/"')
 })

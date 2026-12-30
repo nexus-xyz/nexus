@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert'
 import type { Page } from 'playwright-core'
+import { example } from '../fake/notebook'
 import type { Shots } from './shots'
 
 const at = { world: 'notebook', path: '/session/cs_lab', size: [1500, 940] as [number, number], settings: { paneWidth: 760 } }
@@ -14,6 +15,25 @@ async function open(page: Page, name: string) {
 }
 
 export default {
+  fence: {
+    ...at,
+    settings: { paneWidth: 490 },
+    async run(page) {
+      const cells = await open(page, 'instructions')
+      const body = cells.locator('[data-streamdown="code-block-body"]')
+      const lines = body.locator('.code-lines > span')
+      await lines.last().waitFor()
+      assert.ok(await body.evaluate((node) => node.scrollWidth <= node.clientWidth))
+      assert.ok(await lines.evaluateAll(([first, last]) => last!.clientHeight > first!.clientHeight))
+      await page.evaluate(() => {
+        navigator.clipboard.writeText = async (text) => void (document.body.dataset.copied = text)
+      })
+      await body.hover()
+      await cells.locator('[data-streamdown="code-block-copy-button"]').click()
+      assert.equal(await page.evaluate(() => document.body.dataset.copied), example)
+      await page.mouse.move(0, 0)
+    },
+  },
   outputs: {
     ...at,
     async run(page) {

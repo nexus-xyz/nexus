@@ -5,6 +5,7 @@ import type { Cell as Entry } from '../notebook'
 import { splitProse } from '../prose'
 import { Fallback } from '../output/Fallback'
 import { Code } from './Code'
+import { Fence } from './Fence'
 import { Outputs } from './Outputs'
 
 interface Props {
@@ -37,7 +38,7 @@ export const Cell = memo(function Cell({ cell, session, language, image }: Props
     return (
       <div data-prose className="space-y-3 [&_.prose>*>:is(p,ul,ol,blockquote,h1,h2,h3,h4,h5,h6)]:max-w-2xl">
         {splitProse(cell.source, cell.attachments).map((part, i) => {
-          if (part.kind === 'markdown') return part.plain ? <pre key={i} className={plain}>{part.text}</pre> : <Markdown key={i} text={part.text} />
+          if (part.kind === 'markdown') return part.plain ? <pre key={i} className={plain}>{part.text}</pre> : <Markdown key={i} text={part.text} code={Fence} />
           if (part.kind === 'html') return <Fallback key={i} html={part.html} scripts={false} />
           if ('src' in part) return <Picture key={i} src={part.src} alt={part.alt} />
           const file = image(part.path)

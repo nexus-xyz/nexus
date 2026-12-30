@@ -8,6 +8,12 @@ const plot = '<svg xmlns="http://www.w3.org/2000/svg" width="360" height="110" v
   '<path fill="none" stroke="gray" d="M20 8V98H350"/><path fill="none" stroke="teal" stroke-width="3" d="M20 98L100 93L180 76L260 48L340 10"/>' +
   [98, 93, 76, 48, 10].map((y, i) => '<circle fill="teal" r="4" cx="' + (20 + 80 * i) + '" cy="' + y + '"/>').join('') + '</svg>'
 
+export const example = 'def readings(rows):\n    return [row["distance_in_metres"] for row in rows if row["elapsed_seconds"] <= 4]\n'
+export const instructions = notebook({
+  cell_type: 'markdown', metadata: {},
+  source: '# Filter the measurements\n\nUse `readings` to keep the first four seconds.\n\n```python\n' + example + '```',
+})
+
 export const sample = notebook(
   { cell_type: 'markdown', metadata: {}, source: '# Distance over time\n\nA cart starts at rest. Compare the first four seconds.' },
   code(1, 't = np.arange(5)\ndistance = t ** 2\nprint("5 samples")', stream('\r1 sample\r\x1b[32m5 samples\x1b[0m\n')),
