@@ -27,6 +27,18 @@ it('renders stream text literally and shows errors even without a traceback', ()
   expect(html).toContain('KeyError: city')
 })
 
+it('keeps the exception outside the sideways scroll of long source lines', () => {
+  const message = 'ZeroDivisionError: division by zero'
+  const source = '      2    return ' + 'a'.repeat(100) + ' / b'
+  const html = render({ kind: 'error', name: 'ZeroDivisionError', message: 'division by zero', trace: source + '\n' + message })
+  const [stack, exception] = html.split('</pre>')
+  expect(stack).toContain(source)
+  expect(stack).toContain('overflow-x-auto')
+  expect(stack).not.toContain(message)
+  expect(exception).toContain(message)
+  expect(exception).toContain('whitespace-pre-wrap')
+})
+
 it('mutes progress on stderr and reserves the error colour for the exception', () => {
   const progress = render({ kind: 'text', from: 'stderr', text: 'Loading' })
   expect(progress).toContain('text-muted-foreground')
