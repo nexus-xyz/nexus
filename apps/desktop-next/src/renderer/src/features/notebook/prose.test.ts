@@ -43,6 +43,13 @@ it('wraps bare environments and multiline formulas once, leaving inline prices a
   expect(split('a $x$ and $a\n+ b$ then \\$2')).toEqual([md('a $x$ and \n$$\na\n+ b\n$$\n then \\$2')])
 })
 
+it('accepts trailing space in inline math and displays one-line tagged equations', () => {
+  expect(split('Let $u = \\alpha $ vary.')).toEqual([md('Let $u = \\alpha$ vary.')])
+  expect(split('$$p = mv \\tag{B}$$')).toEqual([md('\n$$\np = mv \\tag{B}\n$$\n')])
+  const text = 'Pay $3 or $4. Keep `$u $` and `$$z$$`.'
+  expect(split(text)).toEqual([md(text)])
+})
+
 it('omits automatic equation numbers while keeping author tags and code examples', () => {
   for (const name of ['align', 'alignat', 'gather', 'equation']) {
     const body = 'x = 1\\tag{A}'

@@ -30,9 +30,13 @@ function paragraph(text: string) {
       const end = match.index + mark.length
       let span = unnumbered(text.slice(open.at, end))
       const bare = mark.startsWith('\\end')
-      if (bare || (mark === '$' && span.includes('\n'))) {
-        const body = bare ? span : span.slice(1, -1).trim()
+      // Streamdown treats same-line double dollars as inline, where KaTeX rejects a tag.
+      const tagged = mark === '$$' && !span.includes('\n') && /\\tag\b/.test(span)
+      if (bare || tagged || (mark === '$' && span.includes('\n'))) {
+        const body = bare ? span : span.slice(mark.length, -mark.length).trim()
         span = '\n$$\n' + body + '\n$$\n'
+      } else if (mark === '$' && !/\w/.test(text[end] ?? '') && !/\s/.test(span[1]!)) {
+        span = span.slice(0, -1).trimEnd() + '$'
       }
       out += text.slice(from, open.at) + span
       from = end
