@@ -76,8 +76,8 @@ const bot = async (page: Page) => {
 /** As Safari says it: the page stays as tall as it was, and less of it is seen. */
 const keyboard = (page: Page, height: number, top = 0) =>
   page.evaluate(([height, top]) => {
-    Object.defineProperty(visualViewport!, 'height', { configurable: true, get: () => height })
-    Object.defineProperty(visualViewport!, 'offsetTop', { configurable: true, get: () => top })
+    Object.defineProperty(visualViewport!, 'height', { configurable: true, value: height })
+    Object.defineProperty(visualViewport!, 'offsetTop', { configurable: true, value: top })
     visualViewport!.dispatchEvent(new Event('resize'))
   }, [height, top] as const)
 
