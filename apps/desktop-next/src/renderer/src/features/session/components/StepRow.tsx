@@ -2,19 +2,6 @@ import type { MouseEvent, ReactNode } from 'react'
 import { cn } from '@/lib/cn'
 import { Chevron, type Run, RunMark } from '@/ui'
 
-/**
- * A line of its own that opens, such as a message of another session. Its words start at the edge of the text, and its
- * chevron is at the end, as in a card. Only the fill under the pointer goes further out.
- */
-export function StepRow({ open, onPress, children }: { open: boolean; onPress(event: MouseEvent): void; children: ReactNode }) {
-  return (
-    <button type="button" aria-expanded={open} onClick={onPress} className="group/step transition-state relative -mx-2 flex min-h-7 w-[calc(100%+16px)] items-center gap-2 rounded-sm px-2 py-0.5 text-left text-muted-foreground hover:bg-hover active:bg-pressed">
-      {children}
-      <Chevron end open={open} size={13} className="ml-auto text-faint group-hover/step:text-foreground" />
-    </button>
-  )
-}
-
 /** The ground of what an agent did. */
 export const SURFACE = 'rounded-lg bg-well shadow-panel'
 

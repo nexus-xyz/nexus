@@ -32,7 +32,7 @@ import { GETS_STARTED, STEP } from '@shared/nexus-agent/words'
 import { CitedAnswer, quotesPages } from '@/features/pdf'
 import { serviceNamed } from '@/lib/toolWords'
 import { CallPicture } from './CallLogo'
-import { CardRow, StepRow, SURFACE, UNDER } from './StepRow'
+import { CardRow, SURFACE, UNDER } from './StepRow'
 import { startedOf } from '../subsessions'
 import { writtenPage } from '@/lib/writtenPage'
 import { Made } from './Made'
@@ -296,7 +296,7 @@ function Inbox({ row: { from, relation, text, state, session } }: { row: { from:
         <span className="max-w-full shrink-0 truncate text-foreground">{who}</span>
         {!open && <span className="animate-fade min-w-0 truncate">{text.split('\n')[0]}</span>}
       </CardRow>
-      <Collapse open={open} room="at-once" className={cn('flex flex-col items-start gap-1 pb-2', UNDER)}>
+      <Collapse open={open} room="at-once" className={cn('flex flex-col items-start gap-1 pt-1 pb-2', UNDER)}>
         <div className="selectable text-sm whitespace-pre-wrap text-foreground">{text}</div>
         {session && (
           <button type="button" className="focus-ring rounded-sm text-xs text-muted-foreground hover:text-foreground" onClick={() => navigate('session', { session })}>

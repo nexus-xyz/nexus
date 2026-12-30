@@ -81,7 +81,7 @@ export function SubsessionCard({ child, prompt, more }: { child: string; prompt?
         facts={
           <span className="flex items-center gap-2">
             {row?.agent && <Who row={row} className="@max-[480px]:hidden" />}
-            <Swap of={starting ? 'starting' : state} className={cn(state === 'needs' ? 'text-foreground' : state === 'failed' && 'text-destructive')}>
+            <Swap of={starting ? 'starting' : state} className={cn(state === 'needs' ? 'text-foreground' : state === 'failed' ? 'text-destructive' : state === 'running' && !starting && '-ml-2')}>
               {starting ? <span className="shimmer">Starting in the cloud</span> : WORDS[state]}
             </Swap>
             {time && <span>{time}</span>}
@@ -221,7 +221,7 @@ function Actions({ child, state, more }: { child: string; state: CardState; more
   if (row?.archived) return <p className="text-xs text-faint">Discarded. The branch is kept.</p>
   const actions = actionsOf(state, row)
   return (
-    <div className={cn('flex flex-wrap items-center gap-1', !actions.includes('merge') && '-ml-2')}>
+    <div className={cn('flex flex-wrap items-center gap-1', !actions.includes('merge') && '-ml-2.5')}>
       {actions.map((action) => (
         <Button key={action} size="sm" variant={action === 'merge' ? 'primary' : 'ghost'} title={action === 'discard' ? 'Archives the session and keeps its branch.' : undefined} onClick={() => run(action, child, row)}>
           {ACTION_WORDS[action]}
@@ -253,7 +253,7 @@ function Compare({ attempts }: { attempts: readonly SessionRow[] }) {
           const state = attemptState(row)
           const word = state === 'running' ? timeOf(row, state, now()) : state === 'discarded' ? 'Discarded' : WORDS[state === 'completed' ? 'running' : state] // a finished one says nothing: its numbers do
           return (
-            <li key={row.id} className="flex min-h-9 flex-wrap items-center gap-x-2.5 gap-y-0.5 px-2.5 py-1 text-sm">
+            <li key={row.id} className="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-0.5 px-2.5 py-1 text-sm">
               <Whose row={row} />
               <span className="flex min-w-28 flex-1">
                 <Who row={row} className="shrink! text-foreground" />
