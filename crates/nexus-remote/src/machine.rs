@@ -320,6 +320,7 @@ impl Default for Backoff {
 
 use nexus_workbench::secret_files;
 mod active_secrets;
+pub mod connection_state;
 mod transcript;
 
 pub(crate) use active_secrets::ActiveSecrets;
@@ -346,6 +347,9 @@ struct Inner {
     silent: Mutex<SilentUpdate>,
     /// The connection was dropped to replace the host: connect again at once.
     replacing: AtomicBool,
+    /// A test holds it to stop `run` after a drop and before it publishes the retry.
+    #[cfg(test)]
+    drop_gate: tokio::sync::Mutex<()>,
 }
 
 /// How many times a silent update to one version may fail.
@@ -467,6 +471,8 @@ impl Remote {
             held: AtomicBool::new(false),
             silent: Mutex::new(SilentUpdate::default()),
             replacing: AtomicBool::new(false),
+            #[cfg(test)]
+            drop_gate: tokio::sync::Mutex::new(()),
         });
         nexus_task::spawn(run(inner.clone()));
         Remote { inner }
@@ -738,10 +744,24 @@ impl Inner {
     }
 
     fn set_status_with(&self, status: Status, view_wait: bool) {
+        self.write_status(status, view_wait, false);
+    }
+
+    /// Writes `status` only while the status is `Connected`: a drop publishes its retry this way.
+    /// Hold, update and close set their own status before they end the connection, and that status stays.
+    fn replace_connected(&self, status: Status, view_wait: bool) {
+        self.write_status(status, view_wait, true);
+    }
+
+    /// Checks and writes the status under one lock, then tells the sink after the lock is released.
+    fn write_status(&self, status: Status, view_wait: bool, only_over_connected: bool) {
         if self.closed.load(Ordering::SeqCst) && status != Status::Closed {
             return;
         }
         if let Ok(mut current) = self.status.lock() {
+            if only_over_connected && !matches!(current.0, Status::Connected { .. }) {
+                return;
+            }
             if current.0 == status {
                 current.2 = view_wait;
                 return;
@@ -1045,21 +1065,33 @@ async fn run(inner: Arc<Inner>) {
                 {
                     *current = None;
                 }
-                // A session that ended quickly waits like a failed connect, so a host that drops the stream at
-                // once does not cost a full ensure over ssh in a tight loop.
+                // A session that ended quickly waits, and says Unreachable, like a failed connect, so a host that drops
+                // the stream at once does not cost a full ensure over ssh in a tight loop.
+                #[cfg(test)]
+                drop(inner.drop_gate.lock().await);
                 if inner.replacing.swap(false, Ordering::SeqCst) {
                     attempt = 0;
                 } else if inner.manual_retry {
-                    inner.set_view_wait(Status::Unreachable {
-                        error: "The connection to this computer closed. Click Retry to reconnect.".into(),
-                        retry_in_secs: 0,
-                    });
+                    inner.replace_connected(
+                        Status::Unreachable {
+                            error: "The connection to this computer closed. Click Retry to reconnect.".into(),
+                            retry_in_secs: 0,
+                        },
+                        true,
+                    );
                     inner.wake.notified().await;
                     attempt = 0;
                 } else if started.elapsed() >= inner.backoff.healthy {
                     delay = inner.backoff.first;
                     attempt = 0;
                 } else {
+                    inner.replace_connected(
+                        Status::Unreachable {
+                            error: "The connection to this computer closed.".into(),
+                            retry_in_secs: delay.as_secs().max(1),
+                        },
+                        false,
+                    );
                     tokio::select! {
                         _ = tokio::time::sleep(delay) => {}
                         _ = inner.wake.notified() => {}
@@ -1112,6 +1144,10 @@ mod setup;
 #[cfg(test)]
 #[path = "machine_setup_tests.rs"]
 mod setup_tests;
+
+#[cfg(test)]
+#[path = "machine_drop_tests.rs"]
+mod drop_tests;
 
 #[cfg(test)]
 mod tests {
