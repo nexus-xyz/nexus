@@ -104,9 +104,8 @@ jobs:
       matrix:
         include:
           - { system: mac-arm64, runner: macos-26, target: aarch64-apple-darwin, pack: '--mac dir --arm64' }
-          # For Intel, on an Apple chip, which compiles the engine in half the time. Its Node is the Intel one (Rosetta), so npm
-          # brings the parts for that chip, as on an Intel Mac. `open` below still opens the app on an Intel Mac.
-          - { system: mac-x64, runner: macos-15, target: x86_64-apple-darwin, pack: '--mac dir --x64', node: x64 }
+          # Build both with native Node. The Intel app still opens on an Intel Mac below.
+          - { system: mac-x64, runner: macos-26, target: x86_64-apple-darwin, pack: '--mac dir --x64' }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     permissions: &build-permissions
@@ -181,16 +180,26 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
-          architecture: ${{ matrix.node }}
       - name: The app
         working-directory: apps/desktop-next
-        # No install scripts: the one of Bun stops the Intel build, because it wants the Apple part under Rosetta. The build uses no Bun.
         run: |
           npm ci --ignore-scripts --no-audit --no-fund --loglevel=error
           npm run build
+          # Vite needs native tools. Only the app we pack needs Intel modules. Reuse this job's npm downloads.
+          if [[ "$SYSTEM" == mac-x64 ]]; then
+            npm ci --cpu=x64 --prefer-offline --ignore-scripts --no-audit --no-fund --loglevel=error
+          fi
           npx electron-builder --config electron-builder.release.cjs --publish never ${{ matrix.pack }}
         env:
+          SYSTEM: ${{ matrix.system }}
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Can Intel load the keyring and every native module?
+        if: matrix.system == 'mac-x64'
+        working-directory: apps/desktop-next
+        run: |
+          find dist -name '*.node' -print > "$RUNNER_TEMP/modules"
+          grep '/keyring\.darwin-x64\.node$' "$RUNNER_TEMP/modules"
+          while IFS= read -r module; do lipo "$module" -verify_arch x86_64; done < "$RUNNER_TEMP/modules"
       # Without them nothing in the app says that Channels are missing.
       - name: Are Channels in the packed app?
         working-directory: apps/desktop-next
@@ -235,9 +244,9 @@ jobs:
     strategy:
       matrix:
         include:
-          - { system: windows-x64, runner: windows-2022, target: x86_64-pc-windows-msvc, node: x64, pack: "--win ${{ inputs.place == 'installed' && 'dir' || 'nsis' }} --x64" }
+          - { system: windows-x64, runner: windows-2022, target: x86_64-pc-windows-msvc, pack: "--win ${{ inputs.place == 'installed' && 'dir' || 'nsis' }} --x64" }
           # An old one: what is built there also runs on older systems.
-          - { system: linux-x64, runner: ubuntu-22.04, target: x86_64-unknown-linux-gnu, node: x64, pack: "--linux AppImage ${{ inputs.place == 'beside' && 'deb' || '' }} --x64" }
+          - { system: linux-x64, runner: ubuntu-22.04, target: x86_64-unknown-linux-gnu, pack: "--linux AppImage ${{ inputs.place == 'beside' && 'deb' || '' }} --x64" }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     permissions: *build-permissions
