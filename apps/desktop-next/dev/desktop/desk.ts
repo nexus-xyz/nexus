@@ -467,7 +467,7 @@ export const desktop: Checks = {
       await page.getByRole('button', { name: 'Theme' }).click()
       await page.getByRole('menuitemcheckbox', { name: 'Dark' }).click()
       assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
-      await page.getByRole('button', { name: 'Skip' }).click()
+      await page.getByRole('button', { name: 'Continue', exact: true }).click()
       await title('Connect GitHub')
       await page.getByRole('button', { name: 'Skip' }).click()
       await title('Connect your work')

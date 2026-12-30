@@ -80,7 +80,7 @@ function Organization() {
   const { data: orgs } = useOrgs()
   useStayPinned()
   if (!account || !orgs || orgs.length < 2) return null
-  return <Select label="Organization" className="max-w-48" value={account.org ?? ''} options={orgs.map((org) => ({ value: org.id, label: orgName(org) }))} onValueChange={(org) => org !== account.org && pickOrg(org)} />
+  return <Select label="Organization" className="h-7! max-w-48 rounded-sm!" value={account.org ?? ''} options={orgs.map((org) => ({ value: org.id, label: orgName(org) }))} onValueChange={(org) => org !== account.org && pickOrg(org)} />
 }
 
 const BODIES: Record<Step, () => ReactNode> = { plan: Plans, github: Github, work: Work }
