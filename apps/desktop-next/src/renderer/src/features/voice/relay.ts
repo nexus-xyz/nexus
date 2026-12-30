@@ -5,7 +5,7 @@ import type { Answer, Ending } from './stream'
 
 // One spoken turn on its way through the session: the rows are the only source. It waits for the person's message, then
 // reads the turn after it. Only the agent's prose is said: never its tools, their output, its thinking or a sub-agent's
-// work. A port of crates/nexus-desktop-voice/src/relay.rs.
+// work.
 
 const STOPPED = 'The agent stopped before it finished.'
 export const PLACE = 'session'

@@ -1,6 +1,8 @@
 # Nexus Desktop on Electron
 
 This is the Nexus app people install on Mac, Windows and Linux. The same page also runs in a browser.
+The app uses Electron for its windows, menus, tray and Browser.
+Its sessions run in a separate Rust service, `nexus-host`, so they go on when a window closes.
 
 **New here? [docs/START.md](docs/START.md)**: from a clone to the running app in a few minutes, the daily loop, and how to send a pull request.
 
@@ -16,6 +18,10 @@ npm run check         # types, lint, tests and speed
 
 [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) has the other commands and says how to add a feature.
 Built apps to install, also for Intel Macs, are on each nightly run of [build](https://github.com/nexus-xyz/nexus/actions/workflows/desktop-next-build.yml) for a week. They are not signed.
+To install a release, see [docs/INSTALL.md](docs/INSTALL.md).
+
+The older GPUI app updates to Nexus Desktop through `latest.json` and its `next` entry.
+[docs/RELEASE.md](docs/RELEASE.md) says how releases and the switch work.
 
 ## The engine
 
@@ -35,20 +41,19 @@ npm run package       # dmg and zip on macOS, nsis on Windows, AppImage and deb 
 ```
 
 What this makes is for trying: it never updates itself.
-The bundle id is `xyz.nexus.desktop-electron`, so this build installs beside the GPUI app and never takes its updates.
+The bundle id is `xyz.nexus.desktop-electron`, so this build installs beside the older GPUI app and never takes its updates.
 
 ## How it is built
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) has the processes, the layers and where state lives.
 [docs/CORE-PROTOCOL.md](docs/CORE-PROTOCOL.md) describes how the page talks to Gateway and to the local service.
-[docs/VISUAL-SPEC.md](docs/VISUAL-SPEC.md) lists the measurements taken from the GPUI views.
+[docs/VISUAL-SPEC.md](docs/VISUAL-SPEC.md) lists the layout, sizes and UI strings the app follows.
 [docs/WEB.md](docs/WEB.md) says how the page runs on a website, and [docs/WORDS.md](docs/WORDS.md) how it names things.
 
 ## Decisions to reassess
 
-- The app has its own sign-in, settings, service and session store, apart from the installed Nexus app's.
-  A person signs in to each, and the local sessions of one do not show in the other.
-- With the engine of the installed Nexus app, agents have no Nexus tools: with them, that app's settings file would change.
+- A release made for the older app's place takes its id, file names and folders, so the older updater installs it.
+  A build beside it has its own id and state.
 - Requests to Gateway carry the client name `desktop-electron/<version>`, so its traffic is easy to separate.
 
 ## Licence

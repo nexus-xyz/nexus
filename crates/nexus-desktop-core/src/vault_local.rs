@@ -30,7 +30,7 @@ use crate::agent_vault::{self as words, Flag, Grant, ManagerKind, holds_secret};
 pub use crate::agent_vault::{HINT_MAX, MAX_ACTIVITY, MAX_LOGINS, Refusal, check_index_body};
 use crate::own_keychain::Store;
 
-/// The keychain service Nexus GPUI keeps the vault under, apart from the sign-in's.
+/// The keychain service the desktop app keeps the vault under, apart from the sign-in's.
 pub const SERVICE: &str = "xyz.nexus.desktop-gpui.vault";
 /// The vault's one keychain item.
 pub const ACCOUNT: &str = "logins-v1";

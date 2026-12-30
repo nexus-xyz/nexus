@@ -18,7 +18,7 @@ use serde_json::{Map, Value};
 use super::super::code_dock::{question_answers, questions_of};
 use super::super::{View, Workspace};
 use super::{Place, SessionVoice};
-use crate::voice::VoicePane;
+use crate::voice::VoiceCall;
 use crate::voice::cards::{Card, CardAnswer};
 
 impl SessionVoice {
@@ -30,7 +30,7 @@ impl SessionVoice {
     }
 
     /// The card the call's turn `turn` waits on now, with its session, if its request id is `request_id`.
-    fn bound(&self, pane: &Entity<VoicePane>, turn: u64, request_id: &str) -> Option<(String, Card)> {
+    fn bound(&self, pane: &Entity<VoiceCall>, turn: u64, request_id: &str) -> Option<(String, Card)> {
         let call = self.call.as_ref().filter(|call| &call.pane == pane)?;
         let Place::Session(session) = &call.place else {
             return None;
@@ -46,7 +46,7 @@ impl SessionVoice {
 /// The call answered card `request_id` in turn `turn`: send it, if that card still waits.
 pub(super) fn answer(
     ws: &mut Workspace,
-    pane: &Entity<VoicePane>,
+    pane: &Entity<VoiceCall>,
     turn: u64,
     request_id: &str,
     answer: &CardAnswer,

@@ -54,7 +54,7 @@ pub fn rename_org(path: &Path, gateway: &str, from: &str, to: &str) -> rusqlite:
 }
 
 /// Whether `key` is a Projects mode key of `handle` on the gateway `base`: `<base>|<person>|<handle>`. The same shape
-/// as the rename's move of the Projects mode file (`org_rename::carry` in nexus-desktop-services).
+/// as the rename's move of the Projects mode file.
 fn old_link_key(key: &str, base: &str, handle: &str) -> bool {
     key.strip_prefix(base)
         .and_then(|rest| rest.strip_suffix(&format!("|{handle}")))

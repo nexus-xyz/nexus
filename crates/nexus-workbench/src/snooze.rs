@@ -4,8 +4,7 @@
 //!
 //! A snooze is a wake time, stored with the session: the session is snoozed while the clock is before it, so it comes
 //! back at its time with nothing to run. It comes back early when it needs the person (`Workbench::change_at` clears it
-//! when the session asks for an approval or a question) and when its pull request watch tells news (`Workbench::wake`,
-//! from the app's pr_watch.rs).
+//! when the session asks for an approval or a question) and when its pull request watch tells news (`Workbench::wake`).
 //!
 //! Settling reads the merge the app's pull request watch already reads: no lookup of its own. A merged pull request
 //! settles its session once (`settled_by` keeps its number), so a session the person resumed on the same branch is not

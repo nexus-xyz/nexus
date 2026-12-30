@@ -27,10 +27,10 @@ fn a_spoken_turn_the_side_chat_cannot_take_is_refused_with_the_reason() {
     );
 }
 
-/// Fake ears and voice: the tests type the turns (`VoicePane::type_words`).
+/// Fake ears and voice: the tests type the turns (`VoiceCall::type_words`).
 struct Quiet;
 
-impl nexus_desktop_voice::pane::Senses for Quiet {
+impl nexus_desktop_voice::Senses for Quiet {
     fn hear(&self) -> nexus_desktop_voice::Hearing {
         let (out, events) = futures::channel::mpsc::unbounded();
         std::mem::forget(out);
@@ -117,7 +117,7 @@ fn a_spoken_turn_goes_through_the_side_chats_send_and_its_answer_is_said(cx: &mu
             .update(cx, |input, cx| input.set_value("half typed", window, cx));
         chat.start_voice_with(Rc::new(Quiet), Box::new(Quiet), window, cx);
     });
-    let pane = chat.read_with(cx, |chat, cx| chat.voice_pane(cx).expect("the pane opens"));
+    let pane = chat.read_with(cx, |chat, cx| chat.voice_call(cx).expect("the call starts"));
     pane.update(cx, |pane, cx| pane.type_words("Why did the test fail?", cx));
     cx.run_until_parked();
     let sent = args(&calls, "wb_send_files").expect("the side chat's send");
@@ -173,7 +173,7 @@ fn a_spoken_turn_goes_through_the_side_chats_send_and_its_answer_is_said(cx: &mu
     cx.run_until_parked();
     let card = args(&calls, "wb_voice_call").expect("the card's typed event");
     assert_eq!(card["threadId"], "side");
-    chat.read_with(cx, |chat, cx| assert!(chat.voice_pane(cx).is_none(), "the pane closes"));
+    chat.read_with(cx, |chat, cx| assert!(chat.voice_call(cx).is_none(), "the call ends"));
 }
 
 /// A side chat waiting on a card does not take a spoken turn: the call says why, and nothing is sent.
@@ -187,7 +187,7 @@ fn a_side_chat_waiting_on_a_card_refuses_a_spoken_turn(cx: &mut TestAppContext) 
         chat.request = Some("r1".into());
         chat.start_voice_with(Rc::new(Quiet), Box::new(Quiet), window, cx);
     });
-    let pane = chat.read_with(cx, |chat, cx| chat.voice_pane(cx).expect("the pane opens"));
+    let pane = chat.read_with(cx, |chat, cx| chat.voice_call(cx).expect("the call starts"));
     pane.update(cx, |pane, cx| pane.type_words("Go on", cx));
     cx.run_until_parked();
     assert!(args(&calls, "wb_send_files").is_none(), "nothing sent");
@@ -196,16 +196,12 @@ fn a_side_chat_waiting_on_a_card_refuses_a_spoken_turn(cx: &mut TestAppContext) 
     });
     // Hidden, the side chat ends its call.
     chat.update_in(cx, |chat, window, cx| chat.active(false, window, cx));
-    chat.read_with(cx, |chat, cx| assert!(chat.voice_pane(cx).is_none()));
+    chat.read_with(cx, |chat, cx| assert!(chat.voice_call(cx).is_none()));
 }
 
 /// A side chat's call, with a voice that records what it is told, following turn 1 sent after event 0.
-fn streamed_call(
-    chat: &mut SideChat,
-    window: &mut Window,
-    cx: &mut Context<SideChat>,
-) -> nexus_desktop_voice::fakes::Recorder {
-    let (pane, voice) = nexus_desktop_voice::fakes::relayed_pane(PLACE, "Why did the test fail?", window, cx);
+fn streamed_call(chat: &mut SideChat, cx: &mut Context<SideChat>) -> nexus_desktop_voice::fakes::Recorder {
+    let (pane, voice) = nexus_desktop_voice::fakes::relayed_call(PLACE, "Why did the test fail?", cx);
     chat.voice.call = Some(SideCall {
         pane: pane.clone(),
         relay: Some(Relay::in_place(1, 0, PLACE)),
@@ -221,8 +217,8 @@ fn the_side_agents_answer_is_said_as_it_streams(cx: &mut TestAppContext) {
     init(cx);
     let runs = recording(&Calls::default());
     let (chat, cx) = cx.add_window_view(|window, cx| SideChat::new(summary(), "Parent".into(), runs, window, cx));
-    let voice = chat.update_in(cx, |chat, window, cx| {
-        let voice = streamed_call(chat, window, cx);
+    let voice = chat.update(cx, |chat, cx| {
+        let voice = streamed_call(chat, cx);
         chat.blocks = vec![user(1, "Why did the test fail?")];
         chat.set_stream(Some("A timeout in the fixture. The".into()), cx);
         voice
@@ -262,8 +258,8 @@ fn the_side_chats_card_is_announced_and_a_silent_turn_says_done(cx: &mut TestApp
     init(cx);
     let runs = recording(&Calls::default());
     let (chat, cx) = cx.add_window_view(|window, cx| SideChat::new(summary(), "Parent".into(), runs, window, cx));
-    let voice = chat.update_in(cx, |chat, window, cx| {
-        let voice = streamed_call(chat, window, cx);
+    let voice = chat.update(cx, |chat, cx| {
+        let voice = streamed_call(chat, cx);
         chat.blocks = vec![user(1, "Clean up."), approval("r1", "rm -rf build", None)];
         chat.follow_voice(cx);
         chat.follow_voice(cx);

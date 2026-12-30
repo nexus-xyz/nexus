@@ -10,6 +10,18 @@ const add = async (on: Page, kind: string) => {
   await on.getByRole('menuitem', { name: kind }).click()
   await on.getByRole('dialog', { name: kind }).waitFor()
 }
+const triggerDraft = async (on: Page) => {
+  const sheet = on.getByRole('dialog', { name: 'Schedule' })
+  const instructions = sheet.getByLabel('Trigger instructions')
+  const text = 'Look at every open pull request.'
+  await add(on, 'Schedule')
+  await instructions.fill(text)
+  await instructions.press('Escape')
+  assert.ok(await sheet.isVisible(), 'Escape discarded the draft')
+  await on.mouse.click(4, 100)
+  assert.ok(await sheet.isVisible(), 'A press outside discarded the draft')
+  assert.equal(await instructions.inputValue(), text)
+}
 const newBot = async (on: Page) => {
   await on.getByRole('region', { name: 'Bots' }).getByRole('button', { name: 'New bot' }).click()
   await on.getByRole('dialog', { name: 'New bot' }).waitFor()
@@ -482,6 +494,27 @@ export default {
       await add(on, 'Schedule')
       await on.getByRole('radio', { name: 'Cron' }).or(on.getByRole('tab', { name: 'Cron' })).first().click()
       await on.getByLabel('Cron expression').fill('0 25 * * 1-5')
+    },
+  },
+  'trigger-draft': { world, path: page('bot_triage', 'overview'), run: triggerDraft },
+  'trigger-draft-phone': { world, path: page('bot_triage', 'overview'), size: [390, 844], run: triggerDraft },
+  'trigger-dismiss': {
+    world,
+    path: page('bot_triage', 'overview'),
+    run: async (on) => {
+      const sheet = on.getByRole('dialog', { name: 'Schedule' })
+      const instructions = sheet.getByLabel('Trigger instructions')
+      for (const name of ['Cancel', 'Close']) {
+        await add(on, 'Schedule')
+        await instructions.fill('Discard this draft.')
+        await sheet.getByRole('button', { name, exact: true }).click()
+        await sheet.waitFor({ state: 'hidden' })
+      }
+      await add(on, 'Schedule')
+      await instructions.fill('Undo this.')
+      await instructions.clear()
+      await instructions.press('Escape')
+      await sheet.waitFor({ state: 'hidden' })
     },
   },
   'trigger-saved': {

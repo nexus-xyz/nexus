@@ -2,7 +2,7 @@ import { aside, Blocks } from './blocks'
 import type { Glyph } from './glyphs'
 import { broken, newLine, parted, resumes, type Span, startsLower } from './text'
 
-// One page's text as find and notes compare it. The GPUI app's `PageIndex` (nexus #2541, #2796): a note's place counts
+// One page's text as find and notes compare it. The desktop app's `PageIndex` (nexus #2541, #2796): a note's place counts
 // in this text, so what it does to a page may not change without losing the notes that were made.
 
 const LIGATURES: Record<string, string> = { '\ufb00': 'ff', '\ufb01': 'fi', '\ufb02': 'fl', '\ufb03': 'ffi', '\ufb04': 'ffl', '\ufb05': 'st', '\ufb06': 'st', '\u2018': "'", '\u2019': "'", '\u201c': '"', '\u201d': '"' }

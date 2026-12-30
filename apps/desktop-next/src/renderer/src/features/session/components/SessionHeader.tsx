@@ -1,10 +1,13 @@
 import { type KeyboardEvent, useState } from 'react'
 import { ListTree, MoreHorizontal } from 'lucide-react'
+import { GETS_STARTED } from '@shared/nexus-agent/words'
+import { splitRefs } from '@/lib/artifactRefs'
 import { EntryItems } from '@/features/menus'
 import { navigate } from '@/models/navigation'
 import { Slot } from '@/models/registry/Slot'
 import { isStart, liveNow, updateSession, useLive, useProject, useSessionRow, useWhole } from '@/models/sessions'
 import { IconButton, Input, Menu, MenuContent, MenuItem, MenuTrigger, ViewBar } from '@/ui'
+import { splitSent } from '../sent'
 import { goTo } from '../find'
 import { useRenaming } from '../renaming'
 
@@ -75,22 +78,28 @@ function Jump({ session }: { session: string }) {
         {/* Very narrow, the title needs the room more: Ctrl+F still finds a message. */}
         <IconButton icon={ListTree} label="Jump to a message" className="@max-[400px]:hidden" />
       </MenuTrigger>
-      <MenuContent align="end">{open && <Messages session={session} />}</MenuContent>
+      <MenuContent align="end" className="max-w-80">{open && <Messages session={session} />}</MenuContent>
     </Menu>
   )
+}
+
+function messageLabel(text: string) {
+  const sent = splitSent(text)
+  const { body, refs } = splitRefs(sent.text)
+  return body.split('\n', 1)[0] || sent.files[0]?.name || refs[0]?.title || 'Attachments'
 }
 
 /** Read only while the menu is open, so a streaming answer does not draw the header. */
 function Messages({ session }: { session: string }) {
   const whole = useWhole(session)
-  const mine = (liveNow(session)?.rows ?? []).filter((row) => row.kind === 'user')
+  const mine = (liveNow(session)?.rows ?? []).filter((row) => row.kind === 'user').filter((row) => !row.from && row.finds !== GETS_STARTED)
   if (mine.length === 0 && whole === 'whole') return <MenuItem disabled>No messages yet</MenuItem>
   return (
     <>
       {whole !== 'whole' && <MenuItem disabled>{whole === 'failed' ? "Couldn't load earlier messages" : 'Loading earlier messages…'}</MenuItem>}
       {mine.map((row) => (
         <MenuItem key={row.key} onSelect={() => goTo(session, row.key)}>
-          {row.text.split('\n')[0] || 'Attachments'}
+          {messageLabel(row.text)}
         </MenuItem>
       ))}
     </>
@@ -105,6 +114,7 @@ export function Title({ session, title, label = 'Session title' }: { session: st
     if (text.trim() && text.trim() !== title) void updateSession(session, { title: text.trim() })
   }
   const press = (e: KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return
     if (e.key === 'Enter') save()
     else if (e.key === 'Escape') close()
     else return

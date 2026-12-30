@@ -185,7 +185,7 @@ function List({ session }: { session: string }) {
   )
 }
 
-/** What a command's state leaves unsaid (GPUI shared_terminals/rows.rs). */
+/** What a command's state leaves unsaid. */
 function notes({ record, bypass, bypassCode, background, state }: Terminal): string[] {
   const said: string[] = []
   if (bypass) said.push(`Run by the agent outside the Nexus terminal (${bypassCode ?? 'native'}): ${bypass}`, "See the conversation for its output. Nexus didn't run it again.")
@@ -255,7 +255,7 @@ function Command({ session, command, open, onToggle }: { session: string; comman
         {command.private && <Badge>Hidden from agent</Badge>}
         <Badge tone={status.tone}>{status.word}</Badge>
         <span className="shrink-0 text-xs text-faint">{age(Date.parse(command.createdAt), now())}</span>
-        {!running && !waits && <IconButton size="sm" icon={Trash2} label="Delete from command history" onClick={() => void remove()} className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100" />}
+        {!running && !waits && <IconButton size="sm" icon={Trash2} label="Delete from command history" onClick={() => void remove()} className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100" />}
         {running && !command.record && <IconButton size="sm" icon={Square} label="Stop" disabled={!!command.stopping} onClick={() => void change({ kind: 'stop' })} />}
         <Menu>
           <MenuTrigger asChild>
@@ -314,7 +314,7 @@ function Command({ session, command, open, onToggle }: { session: string; comman
   )
 }
 
-/** What the agent typed into the command, folded. The text comes when it is opened (GPUI shared_terminals). */
+/** What the agent typed into the command, folded. The text comes when it is opened. */
 function AgentInputs({ session, terminal, count }: { session: string; terminal: string; count: number }) {
   const [shown, setShown] = useState(false)
   const read = useQuery({ queryKey: ['session', session, 'inputs', terminal, count], queryFn: () => inSession(session, 'listAgentInputs', { terminal }), enabled: shown, retry: false })

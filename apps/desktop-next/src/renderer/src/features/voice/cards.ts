@@ -2,8 +2,7 @@ import { cleanPrompt } from '@shared/links'
 import { commandOf, folderOf } from '@/features/session'
 import { clip, sentence } from './spoken'
 
-// Voice answers a card (an approval, a question), behind "Answer cards by voice", off by default. A port of
-// crates/nexus-desktop-voice/src/cards.rs, and never looser than it:
+// Voice answers a card (an approval, a question), behind "Answer cards by voice", off by default. It is never looser:
 //
 // - A low-risk approval (`voice`) takes a clear spoken verb. Anything else is asked again once, then left for the screen.
 // - Any other approval (`confirm`) may be denied by voice. To approve it takes Touch ID too: voice alone never does.

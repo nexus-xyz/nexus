@@ -88,7 +88,7 @@ const ROW = 'group/row transition-state relative flex min-h-8 shrink-0 items-cen
 
 /** What a row says. It makes room for the buttons while they show. */
 const Words = ({ onEdit, children, end }: { onEdit(): void; children: ReactNode; end?: ReactNode }) => (
-  <span className="flex min-w-0 flex-1 items-center gap-2 group-has-focus-visible/row:mr-38 group-hover/row:mr-38">
+  <span className="flex min-w-0 flex-1 items-center gap-2 group-has-focus-visible/row:mr-38 group-hover/row:mr-38 [@media(hover:none)]:mr-38 [@media(hover:none)]:grid [@media(hover:none)]:grid-cols-1 [@media(hover:none)]:gap-0">
     <span title={typeof children === 'string' ? children : undefined} className="min-w-0 flex-1 fade-end text-foreground" onDoubleClick={onEdit}>
       {children}
     </span>
@@ -96,9 +96,9 @@ const Words = ({ onEdit, children, end }: { onEdit(): void; children: ReactNode;
   </span>
 )
 
-/** The buttons of a row, while the pointer or the keyboard is on it. */
+/** On a screen without hover, keep the buttons in view beside the message. */
 const Actions = ({ onEdit, onSend, onRemove, children }: { onEdit(): void; onSend?(): void; onRemove(): void; children?: ReactNode }) => (
-  <span className="transition-state absolute inset-y-0 right-1 flex items-center gap-0.5 opacity-0 group-has-focus-visible/row:opacity-100 group-hover/row:opacity-100">
+  <span className="transition-state absolute inset-y-0 right-1 flex items-center gap-0.5 opacity-0 group-has-focus-visible/row:opacity-100 group-hover/row:opacity-100 [@media(hover:none)]:opacity-100">
     {onSend && (
       <Button size="sm" variant="ghost" className="mr-0.5" onClick={onSend}>
         Send now
@@ -218,7 +218,7 @@ function Item({ session, one: { turn, text, held, error }, place, paused, theirs
         onEdit={start}
         end={
           error ? (
-            <span className="shrink-0 text-xs text-destructive" title={error.message}>
+            <span className="shrink-0 text-xs text-destructive [@media(hover:none)]:wrap-anywhere" title={error.message}>
               {error.message}
             </span>
           ) : (

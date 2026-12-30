@@ -263,6 +263,24 @@ pub struct ComposerBody {
     pub chips: Option<AnyElement>,
     /// The buttons that act on the text, left to right, each with its own gap or slot.
     pub tools: Vec<AnyElement>,
+    /// Laid over the empty box's first line in place of its placeholder: a voice call's state word.
+    pub overlay: Option<AnyElement>,
+}
+
+/// Where the text area draws its first line inside its own box.
+pub const TEXT_INSET_X: f32 = 12.;
+pub const TEXT_INSET_Y: f32 = 8.;
+
+/// `input` with `overlay` over its first line, `x` and `y` in from the input's own edge.
+pub fn with_overlay(input: Div, overlay: Option<AnyElement>, x: f32, y: f32) -> Div {
+    input.relative().children(overlay.map(|overlay| {
+        div()
+            .absolute()
+            .top(px(y + TEXT_INSET_Y))
+            .left(px(x + TEXT_INSET_X))
+            .right(px(x + TEXT_INSET_X))
+            .child(overlay)
+    }))
 }
 
 /// The rows of a composer's box that hold its text: one line with attach, the text and the tools (`minimal`), or the
@@ -302,12 +320,12 @@ pub fn composer_body(minimal: bool, body: ComposerBody) -> Vec<AnyElement> {
         .size_full();
         let line = composer_line()
             .children(attach)
-            .child(composer_line_input(body.textarea).relative().child(measure))
+            .child(with_overlay(composer_line_input(body.textarea), body.overlay, 0., 0.).child(measure))
             .child(tools);
         return vec![line.into_any_element()];
     }
     vec![
-        classic_input(body.textarea).into_any_element(),
+        with_overlay(classic_input(body.textarea), body.overlay, 6., 6.).into_any_element(),
         classic_toolbar()
             .w_full()
             .gap(px(3.))

@@ -12,8 +12,8 @@ use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use super::*;
 use crate::gateway::Event;
 use crate::voice::Hearing;
+use crate::voice::Senses;
 use crate::voice::ears::Heard;
-use crate::voice::pane::Senses;
 use crate::voice::speaker::{BUILT, Speaker};
 use crate::workspace::gateway_chat::tests::{Probe, fixture};
 
@@ -91,36 +91,29 @@ fn call(panel: &Entity<Workspace>, fake: &Fake, cx: &mut VisualTestContext) {
 }
 
 #[gpui_kit::test]
-fn the_panels_composer_has_the_voice_button_and_a_call_takes_the_chats_place(cx: &mut TestAppContext) {
+fn a_call_lives_in_the_panels_composer(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);
     let probe = Probe::new();
     let (panel, cx) = panel(cx, &probe);
     draw(cx);
     assert_eq!(
-        cx.debug_bounds("panel-voice").is_some(),
+        cx.debug_bounds("panel-voice-voice").is_some(),
         BUILT,
         "the voice button shows on a build with voice (macOS) only"
     );
-    assert!(cx.debug_bounds("voice-pane").is_none());
+    assert!(cx.debug_bounds("voice-state-word").is_none());
 
     let fake = Fake::default();
     call(&panel, &fake, cx);
-    let pane = cx.debug_bounds("voice-pane").expect("the call view shows");
-    // In place of the chat: the bounds of the panel's body, under its head, measured in the same frame. Off macOS the
-    // content drops in as the panel opens (`panel_motion::WINDOW`), so the frame's offset applies to both.
-    let body = cx.debug_bounds("panel-body").expect("the panel's body");
-    assert_eq!(pane, body);
-    let window = cx.update(|window, _| window.viewport_size());
-    assert_eq!(pane.size.width, window.width);
-    if crate::panel_motion::WINDOW {
-        // Where the window moves instead of its content, the body reaches the window's foot.
-        assert_eq!(pane.bottom(), window.height);
-    }
-    assert!(cx.debug_bounds("voice-end").is_some(), "Mute · Type · End");
     assert!(
-        cx.debug_bounds("panel-voice").is_none(),
-        "the composer is under the call"
+        cx.debug_bounds("voice-state-word").is_some(),
+        "the call's state stands in the empty box"
     );
+    assert!(cx.debug_bounds("panel-body").is_some(), "the chat stays");
+    let focused = panel.update_in(cx, |workspace, window, cx| {
+        workspace.composer.text.focus_handle(cx).is_focused(window)
+    });
+    assert!(focused, "the composer takes the keys, so Enter types into the call");
 }
 
 /// The panel's chat is also a `View::Chat`, as the main chat's composer that `session_voice.rs` serves. The panel's own
@@ -132,12 +125,12 @@ fn the_panels_composer_has_one_voice_button(cx: &mut TestAppContext) {
     let (_panel, cx) = panel(cx, &probe);
     draw(cx);
     assert_eq!(
-        cx.debug_bounds("panel-voice").is_some(),
+        cx.debug_bounds("panel-voice-voice").is_some(),
         BUILT,
         "the panel's voice button"
     );
     assert!(
-        cx.debug_bounds("code-voice").is_none(),
+        cx.debug_bounds("code-voice-voice").is_none(),
         "no second voice button beside the panel's"
     );
 }
@@ -188,20 +181,18 @@ fn esc_ends_the_call_before_it_closes_the_panel(cx: &mut TestAppContext) {
     let (panel, cx) = panel(cx, &probe);
     let fake = Fake::default();
     call(&panel, &fake, cx);
-    assert!(cx.debug_bounds("voice-pane").is_some());
+    assert!(panel.read_with(cx, |workspace, cx| pane(workspace, cx).is_some()));
 
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     draw(cx);
-    assert!(cx.debug_bounds("voice-pane").is_none(), "Esc ended the call");
-    assert!(panel.read_with(cx, |workspace, cx| pane(workspace, cx).is_none()));
+    assert!(
+        panel.read_with(cx, |workspace, cx| pane(workspace, cx).is_none()),
+        "Esc ended the call"
+    );
+    assert!(cx.debug_bounds("voice-state-word").is_none());
     let closing = cx.cx.update(|cx| crate::windows::panel_state(cx).is_closing());
     assert!(!closing, "the panel stays open");
-    assert_eq!(
-        cx.debug_bounds("panel-voice").is_some(),
-        BUILT,
-        "the chat is back, with its voice button on a build with voice"
-    );
 
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
@@ -212,13 +203,13 @@ fn esc_ends_the_call_before_it_closes_the_panel(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn esc_outside_the_pane_ends_the_call_too(cx: &mut TestAppContext) {
+fn esc_outside_the_composer_ends_the_call_too(cx: &mut TestAppContext) {
     let _agents = crate::code_run::fixture_agents(vec![]);
     let probe = Probe::new();
     let (panel, cx) = panel(cx, &probe);
     let fake = Fake::default();
     call(&panel, &fake, cx);
-    // The focus left the pane (a click on the panel's head).
+    // The focus left the composer (a click on the panel's head).
     panel.update_in(cx, |workspace, window, cx| window.focus(&workspace.focus, cx));
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();

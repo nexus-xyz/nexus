@@ -1,8 +1,8 @@
 import { cn } from '@/lib/cn'
 import google from './assets/google.svg?url&no-inline'
 
-// The marks of the services that connectors reach. One of a single colour is a shape from the GPUI app
-// (apps/desktop/assets/connectors in this repository), and one of many is drawn as it is. Each is a trademark of its owner: see NOTICE. A service without
+// The marks of the services that connectors reach. One of a single colour is a shape from the desktop app,
+// and one of many is drawn as it is. Each is a trademark of its owner: see NOTICE. A service without
 // one gets the mark that Gateway's catalog has for it, else the first letter of its name. Imported from here, not from `ui`: they are no part of the first load.
 
 const FILES = import.meta.glob<string>('./assets/services/*.svg', { query: '?url&no-inline', import: 'default', eager: true })

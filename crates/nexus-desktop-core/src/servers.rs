@@ -1,5 +1,5 @@
 //! A server's check, for "Test connection" and its settings: what nexus-remote's probe read there, in the shape
-//! Nexus GPUI's Servers page shows.
+//! The desktop app's Servers page shows.
 
 use nexus_client::agent_entries::Agent as ClientAgent;
 use nexus_local_agents::agents::local;

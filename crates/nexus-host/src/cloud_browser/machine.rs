@@ -4,7 +4,8 @@
 //! so the console is kept from the page's start.
 //!
 //! The app's safety rules hold, with nobody to hand the browser to: `browser_type` on a password, card or ID field is
-//! refused.
+//! refused. A JavaScript dialog stops its page until somebody answers it, and nobody can here: Nexus answers each one
+//! ([`dialog_answer`]), and the agent hears of it.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -29,6 +30,9 @@ const SCRIPT_WAIT: Duration = Duration::from_secs(4);
 const CAPTURE_BYTES: usize = 10 * 1024 * 1024;
 /// The largest frame the app gets, in base64: well under Gateway's per-event cap.
 pub(crate) const FRAME_BYTES: usize = 192 * 1024;
+/// How many dialogs one answer names, and how much of each one's text: a page can open them without end.
+const DIALOGS: usize = 5;
+const DIALOG_CHARS: usize = 500;
 
 #[derive(Debug, Clone)]
 struct TabState {
@@ -45,6 +49,8 @@ struct State {
     tabs: Vec<TabState>,
     active: Option<String>,
     next: u64,
+    /// The dialogs Nexus answered that the agent has not heard of.
+    dialogs: Vec<Value>,
 }
 
 impl State {
@@ -95,7 +101,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// A session's browser: its DevTools connection, its tabs, and its process and profile, which go with it.
 pub(crate) struct Machine {
-    devtools: Devtools,
+    devtools: Arc<Devtools>,
     state: Arc<Mutex<State>>,
     process: Mutex<Option<tokio::process::Child>>,
     watcher: tokio::task::JoinHandle<()>,
@@ -105,14 +111,26 @@ pub(crate) struct Machine {
 impl Machine {
     /// Follows the pages of a started browser. `profile` goes when the browser does.
     pub(crate) async fn start(launched: Launched, profile: Option<tempfile::TempDir>) -> Result<Machine, String> {
-        let devtools = launched.devtools;
+        let devtools = Arc::new(launched.devtools);
         let state = Arc::new(Mutex::new(State::default()));
         let mut events = devtools.events();
         let followed = state.clone();
+        let answering = devtools.clone();
         let watcher = nexus_task::spawn(async move {
             loop {
                 match events.recv().await {
-                    Ok(event) => follow(&mut lock(&followed), &event),
+                    Ok(event) => {
+                        follow(&mut lock(&followed), &event);
+                        if let Some((session, params)) = dialog_answer(&event) {
+                            let devtools = answering.clone();
+                            nexus_task::spawn(async move {
+                                let method = "Page.handleJavaScriptDialog";
+                                if let Err(error) = devtools.call(Some(&session), method, params).await {
+                                    eprintln!("nexus-host: a page's dialog was not answered: {error}");
+                                }
+                            });
+                        }
+                    }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(_) => break,
                 }
@@ -195,8 +213,29 @@ impl Machine {
         }
     }
 
-    /// Runs the agent's tool `name` with `args`.
+    /// Runs the agent's tool `name` with `args`. The answer names each dialog Nexus answered since the last one. A
+    /// screenshot has no place for them, so they wait for the next answer.
     pub(crate) async fn perform(&self, name: &str, args: &Value) -> Result<Value, String> {
+        let result = self.act(name, args).await;
+        if name == "browser_screenshot" && result.is_ok() {
+            return result;
+        }
+        let dialogs = std::mem::take(&mut lock(&self.state).dialogs);
+        if dialogs.is_empty() {
+            return result;
+        }
+        match result {
+            Ok(mut value) => {
+                if let Some(object) = value.as_object_mut() {
+                    object.insert("dialogs".into(), json!(dialogs));
+                }
+                Ok(value)
+            }
+            Err(error) => Err(format!("{error} Nexus answered the page's dialogs: {}", json!(dialogs))),
+        }
+    }
+
+    async fn act(&self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
             "browser_tabs" => return Ok(self.tabs_value()),
             "browser_new_tab" => {
@@ -517,7 +556,17 @@ impl Drop for Machine {
 
 const STILL_LOADING: &str = "The website is still loading. Try reading it again shortly.";
 
-/// Follows one browser event: pages opened, changed and closed, and a page's main frame loading.
+/// The answer to a dialog that `event` opens, and its page's session: no to `confirm` and `prompt`, as when a person
+/// closes one. A page that asks whether to leave it is left, because the agent asked to go.
+fn dialog_answer(event: &Value) -> Option<(String, Value)> {
+    if event["method"] != "Page.javascriptDialogOpening" {
+        return None;
+    }
+    let accept = event["params"]["type"] == "beforeunload";
+    Some((event["sessionId"].as_str()?.to_string(), json!({"accept": accept})))
+}
+
+/// Follows one browser event: pages opened, changed and closed, a page's main frame loading, and its dialogs.
 fn follow(state: &mut State, event: &Value) {
     let params = &event["params"];
     match event["method"].as_str().unwrap_or_default() {
@@ -564,6 +613,18 @@ fn follow(state: &mut State, event: &Value) {
                     tab.session = None;
                 }
             }
+        }
+        "Page.javascriptDialogOpening" if state.dialogs.len() < DIALOGS => {
+            let session = event["sessionId"].as_str();
+            let message = params["message"].as_str().unwrap_or_default();
+            let tab = state.tabs.iter().find(|tab| tab.session.as_deref() == session);
+            let leaves = params["type"] == "beforeunload";
+            state.dialogs.push(json!({
+                "tab": tab.map(|tab| tab.id.clone()),
+                "type": params["type"],
+                "message": message.chars().take(DIALOG_CHARS).collect::<String>(),
+                "answer": if leaves { "accepted" } else { "dismissed" },
+            }));
         }
         method @ ("Page.frameStartedLoading" | "Page.frameStoppedLoading") => {
             // A page's main frame has its target's id.

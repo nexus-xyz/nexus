@@ -3,8 +3,9 @@
 //! A message waits in the `inbox` table (`store/inbox.rs`) as `pending` until its recipient is idle. Then the pump
 //! takes up to [`BATCH`] of them, frames them ([`frame`]), and sends them as one automatic turn. The person's queued
 //! messages go first. On an idle live run, the inbox and pending child results take turns, with the inbox first.
-//! The pump runs on a send, at a turn's end, when a paused queue empties, at startup, and when a halt clears.
-//! It never delivers to a halted, stopping, starting or archived session.
+//! The pump runs on a send, at a turn's end, when a paused queue empties, at startup, and when a halt or a tree's
+//! pause ends. It never delivers to a halted, stopping, starting or archived session, or in a tree that the spend cap
+//! or empty waits paused.
 //!
 //! One rule keeps it exactly once: a message becomes `delivered` in the same transaction that logs the `User` row
 //! carrying it (`WbEvent::User::inbox_ids`). Every change is logged in the recipient's log as it is made
@@ -390,11 +391,16 @@ impl Workbench {
 
     /// Every session with a message or a subscribed result waiting gets it.
     pub(crate) fn poke_waiting_inboxes(&self) {
+        self.poke_waiting_messages();
+        self.resume_peer_results();
+    }
+
+    /// Every session with a message waiting gets it.
+    pub(super) fn poke_waiting_messages(&self) {
         match self.reader().inbox_recipients() {
             Ok(ids) => ids.iter().for_each(|id| self.poke_inbox(id)),
             Err(error) => eprintln!("nexus-workbench: inbox: {error}"),
         }
-        self.resume_peer_results();
     }
 
     /// The pump, under the session's message gate. The ids it delivered.
@@ -467,8 +473,15 @@ impl Workbench {
         Ok(Vec::new())
     }
 
-    /// Whether the session may take its inbox now: not halted, dormant (archived or settled), stopping or starting, and
-    /// idle.
+    /// Whether the messages waiting in the tree of `root` stay in their inboxes: the spend cap or empty waits paused it.
+    /// The limit on automatic turns alone does not hold them, because each was counted when it was sent.
+    fn tree_holds_inbox(&self, root: &str) -> bool {
+        let limits = self.config().orchestration;
+        self.trees().get(root).is_some_and(|tree| tree.stuck(&limits))
+    }
+
+    /// Whether the session may take its inbox now: not halted, dormant (archived or settled), stopping or starting, not
+    /// in a tree that holds its messages ([`Workbench::tree_holds_inbox`]), and idle.
     fn inbox_open(&self, thread_id: &str) -> crate::Result<bool> {
         if self.shutting_down() {
             return Ok(false);
@@ -476,7 +489,7 @@ impl Workbench {
         let Some(record) = self.reader().thread(thread_id)? else {
             return Ok(false);
         };
-        if record.summary.dormant() || Halt::of(&record).is_some() {
+        if record.summary.dormant() || Halt::of(&record).is_some() || self.tree_holds_inbox(&self.root_of(&record)?) {
             return Ok(false);
         }
         Ok(match self.live(thread_id) {

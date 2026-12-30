@@ -1,7 +1,7 @@
 # nexus-client
 
 `nexus-client` is the Rust client core for Nexus Gateway.
-Native Nexus clients (such as Nexus Desktop and the `nexus` CLI) use it to talk to the Nexus API.
+The `nexus` CLI and the Rust services, including `nexus-host`, use it to talk to the Nexus API.
 
 The crate handles transport, sign-in, configuration, streaming, and end-to-end encryption.
 It performs no terminal I/O and leaves presentation to the caller.
@@ -58,7 +58,7 @@ Every surface reads it: the CLI, Desktop, its terminals and its agents.
 
 - Turn it off: `git config --global hook.nexus-commit-trailer.enabled false`.
 - Turn it on again: `git config --global --unset hook.nexus-commit-trailer.enabled`.
-- In Nexus Desktop, use Settings › This computer › App › Credit Nexus as co-author.
+- In Nexus Desktop, use Settings › This computer › Credit Nexus as co-author.
 - In code, use `commit_trailer::enabled()` and `commit_trailer::set_enabled(on)`.
 
 ## License

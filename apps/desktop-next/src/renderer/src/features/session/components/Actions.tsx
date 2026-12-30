@@ -96,7 +96,7 @@ export function MessageActions({ session, text, images, seq, at }: { session: st
     if (started) notify('Started in a subsession', { tone: 'success', action: { label: 'Open', run: () => navigate('session', { session: started }) } })
   }
   return (
-    <div className="transition-state flex gap-0.5 opacity-0 group-focus-within/message:opacity-100 group-hover/message:opacity-100">
+    <div className="transition-state flex gap-0.5 opacity-0 group-focus-within/message:opacity-100 group-hover/message:opacity-100 [@media(hover:none)]:opacity-100">
       {at && <span className="self-center px-1 text-xs text-faint" title={exactTime(at)}>{timeOfDay(at)}</span>}
       <CopyButton label="Copy message" text={() => text} />
       {may && text && <IconButton icon={GitBranch} label="Run in a subsession" size="sm" disabled={starting} onClick={() => void handOver()} />}

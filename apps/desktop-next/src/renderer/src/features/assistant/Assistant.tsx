@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
-import { Block, confirm, Loaded, Row, SaveButton, Section, useSave, useWeb } from '@/features/settings'
+import { Block, confirm, Loaded, Row, SaveButton, Section, useSave } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { askPauseNexus } from '@/models/nexusState'
 import { notify } from '@/models/notices'
@@ -19,7 +19,6 @@ const done = (text: string) => notify(text, { tone: 'success' })
 
 /** What Nexus may do alone, what it asks for, and what it can reach. */
 export function Permissions() {
-  const web = useWeb()
   const approvals = useApprovals()
   const privacy = usePrivacy()
   const [alert, setAlert] = useState<string>()
@@ -32,12 +31,12 @@ export function Permissions() {
       <RunsOn />
       <Meetings />
       <Loaded query={approvals} what="the approvals" rows={5}>
-        {(view) => (view ? <Approvals view={view} /> : <Section><Row anchor="approvals" label="Approvals" open={() => web.open('/agent?view=approvals')} away /></Section>)}
+        {(view) => view && <Approvals view={view} />}
       </Loaded>
       <MorningLook />
       <Alerts open={setAlert} />
       <Loaded query={privacy} what="the connected accounts">
-        {(view) => (view ? <Accounts view={view} /> : <Section><Row anchor="privacy" label="Connected accounts" open={() => web.open('/agent?view=privacy')} away /></Section>)}
+        {(view) => view && <Accounts view={view} />}
       </Loaded>
       <VaultRow open={() => setVault(true)} />
     </>
