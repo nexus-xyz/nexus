@@ -1,6 +1,7 @@
 import { bounded, noteOf, type Note } from '@shared/pdfNotes'
 import { notify } from '@/models/notices'
 import { call } from '@/services/platform'
+import type { Params } from '@shared/contract'
 
 interface FileNotes { key: string; id?: string; file: string }
 export const retryAfter = (attempt: number) => Math.min(30_000, 1000 * 2 ** attempt)
@@ -27,10 +28,28 @@ export function mergeNotes(saved: readonly Note[], local: readonly Note[]) {
   return bounded([...all.values()])
 }
 
+interface Writes { sent: number; pending: Set<Promise<unknown>> }
+const writes = new Map<string, Writes>()
+
+export function keepNotes(params: Params<'app.pdf.keepNotes'>) {
+  let file = writes.get(params.file)
+  if (!file) writes.set(params.file, file = { sent: 0, pending: new Set() })
+  const { pending } = file
+  file.sent++
+  const saved = call('app.pdf.keepNotes', params)
+  pending.add(saved)
+  const settled = () => { pending.delete(saved) }
+  void saved.then(settled, settled)
+  return saved
+}
+
 export async function readNotes(of: FileNotes) {
+  const file = writes.get(of.file)
+  while (file?.pending.size) await Promise.allSettled(file.pending)
+  const sent = file?.sent ?? 0
   const { notes, carried } = await call('app.pdf.notes', of)
   readSucceeded(of.file)
-  return { of, notes: notes.flatMap(note => noteOf(note) ?? []), carried }
+  return { of, notes: notes.flatMap(note => noteOf(note) ?? []), carried, sent }
 }
 
 // A quick reopen can claim a closed tab's edits while its read is still in flight.
@@ -68,15 +87,20 @@ function saveWaiting(file: string, edits: readonly Note[], identity: () => Promi
   const finish = async () => {
     if (waiting.get(file) !== edits) return
     try {
-      if (!reading) {
-        const of = await identity()
-        identity = async () => of
-        reading = readNotes(of)
+      let loaded
+      for (;;) {
+        if (!reading) {
+          const of = await identity()
+          identity = async () => of
+          reading = readNotes(of)
+        }
+        loaded = await reading
+        if (waiting.get(file) !== edits) return
+        if (loaded.sent === (writes.get(file)?.sent ?? 0)) break
+        reading = undefined
       }
-      const loaded = await reading
-      if (waiting.get(file) !== edits) return
       const notes = mergeNotes(loaded.notes, edits)
-      const result = await call('app.pdf.keepNotes', { ...loaded.of, notes }).catch(() => undefined)
+      const result = await keepNotes({ ...loaded.of, notes }).catch(() => undefined)
       if (waiting.get(file) !== edits) return
       if (result !== true && attempt < 3) {
         setTimeout(finish, retryAfter(attempt++))

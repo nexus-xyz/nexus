@@ -10,7 +10,7 @@ import type { Box } from './read/glyphs'
 import { cachedMarks, saveMarks } from './cache'
 import type { PdfSource } from './source'
 import { idOf, keyOf, sourceIdentity } from './read/key'
-import { fileChanged, finishNotes, mergeNotes, readFailed, readNotes, retryAfter, takeNotes } from './noteSaving'
+import { fileChanged, finishNotes, keepNotes, mergeNotes, readFailed, readNotes, retryAfter, takeNotes } from './noteSaving'
 import { inPageOrder, pointOf } from './read/notesList'
 import { glyphsUnder, type OtherMark, sameNote } from './read/marks'
 import { foldedRange, foldedStart, glyphsIn } from './read/pageIndex'
@@ -306,7 +306,7 @@ export class Notebook {
     clearTimeout(this.timer)
     this.dirty = false
     const notes = this.state.notes
-    const result = await call('app.pdf.keepNotes', { ...this.of, notes }).catch(() => false)
+    const result = await keepNotes({ ...this.of, notes }).catch(() => false)
     if (this.gone || this.state.notes !== notes) return
     this.dirty = result === false
     this.set({ saved: result !== false })

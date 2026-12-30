@@ -360,6 +360,9 @@ it('leaves early words for the next reader if the closing file changed', async (
   expect(next.ports[0]!.postMessage).toHaveBeenCalledWith(expect.objectContaining({
     kind: 'answer', id: 7, ok: true, value: { notes: [expect.objectContaining({ id: 'oak' })], carried: true },
   }))
+  invoke.mockResolvedValueOnce(true)
+  next.ports[0]!.receive({ ...read, method: 'app.pdf.keepNotes', params: { key, notes: [card] } })
+  await vi.advanceTimersByTimeAsync(0)
   next.pane.close()
 })
 
@@ -488,4 +491,32 @@ it('keeps the still during a failed wake and retries the frame once', async () =
   ports[2]!.receive({ kind: 'failed' })
   expect(view.failed).toHaveBeenCalledOnce()
   pane.close()
+})
+
+it('does not restore a deleted saved note when an older pane hands off a different draft', async () => {
+  const old = closing()
+  const next = closing()
+  const draft = { ...card, id: 'birch', card: { ...card.card, text: 'Birch' } }
+  const oldRead = Promise.withResolvers<{ notes: (typeof card)[]; carried: boolean }>()
+  const saving = Promise.withResolvers<boolean>()
+  const initial = { notes: [card], carried: false }
+  invoke.mockResolvedValueOnce(initial).mockReturnValueOnce(oldRead.promise)
+    .mockReturnValueOnce(saving.promise).mockResolvedValueOnce(empty).mockResolvedValueOnce(true)
+  next.port.receive(read)
+  await vi.advanceTimersByTimeAsync(0)
+
+  old.pane.close()
+  old.port.receive({ kind: 'drafts', notes: [draft] })
+  await vi.advanceTimersByTimeAsync(0)
+  next.port.receive({ ...read, method: 'app.pdf.keepNotes', params: { key, notes: [] } })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(invoke).toHaveBeenLastCalledWith('app.pdf.keepNotes', expect.objectContaining({ notes: [] }))
+
+  oldRead.resolve(initial)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(invoke).toHaveBeenLastCalledWith('app.pdf.keepNotes', expect.objectContaining({ notes: [] }))
+  saving.resolve(true)
+  await vi.advanceTimersByTimeAsync(0)
+  const saved = invoke.mock.calls.at(-1)?.[1] as { notes?: Array<{ id: string }> }
+  expect(saved.notes?.map(note => note.id)).toEqual(['birch'])
 })

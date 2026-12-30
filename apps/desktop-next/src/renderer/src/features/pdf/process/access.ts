@@ -5,7 +5,7 @@ import { cachedIdentity } from '../read/alias'
 import { sourceIdentity } from '../read/key'
 import { readingOf } from '../reading'
 import { PdfSource } from '../source'
-import { borrowNotes, finishNotes, mergeNotes, readSucceeded } from '../noteSaving'
+import { borrowNotes, finishNotes, keepNotes, mergeNotes, readSucceeded } from '../noteSaving'
 import type { Drafts, Request } from './protocol'
 
 // The next reader can draw while a closing reader hands off its last edit.
@@ -62,7 +62,7 @@ export function access(source: PdfHead, file: string) {
     }
     if (method === 'app.pdf.keepNotes') {
       const pending = borrowed
-      const answer = await call(method, { ...params, file } as Params<typeof method>)
+      const answer = await keepNotes({ ...params, file } as Params<typeof method>)
       pending?.saved()
       if (borrowed === pending) borrowed = undefined
       return answer
