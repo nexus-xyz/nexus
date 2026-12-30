@@ -37,7 +37,7 @@ export default {
     await see(page, 'Copied')
   }),
   'keys-sign-out': at(settings('api-keys'), async (page) => {
-    await press(page, /^Sign out (the other|all)/)
+    await press(page, 'Sign out “laptop”')
     await page.getByRole('dialog').waitFor()
   }),
   'developer-apps': at(settings('api-keys'), async (page) => {

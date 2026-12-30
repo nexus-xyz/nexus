@@ -546,7 +546,7 @@ export default {
     await see(page, /is ready/)
     await click(page, 'Revoke')
     await confirm(page, 'Revoke key')
-    await click(page, /^Sign out the other/)
+    await click(page, 'Sign out “laptop”')
     await confirm(page, 'Sign out')
   }),
   notifications: write('notifications', async (page) => {

@@ -97,7 +97,7 @@ export function ApiKeys() {
           const keys = all.filter((one) => one.kind === 'api')
           const apps = all.filter((one) => one.kind !== 'api')
           const others = apps.filter((one) => !one.current)
-          const those = others.length === 1 ? 'the other one' : `the other ${others.length}`
+          const those = others.length === 1 ? `“${others[0]!.label || others[0]!.prefix}”` : `${others.length} other apps`
           return (
             <>
               <Section title="Your keys" anchor="keys">
@@ -122,7 +122,7 @@ export function ApiKeys() {
                 }
               >
                 {apps.map((one) => (
-                  <Row key={one.id} label={one.label || one.prefix} hint={`${one.kind.toUpperCase()} · since ${day(one.createdAt)}${one.current ? ' · this app' : ''}`}>
+                  <Row key={one.id} label={one.label || one.prefix} hint={`Since ${day(one.createdAt)}${one.current ? ' · this app' : ''}`}>
                     {!one.current && (
                       <Button size="sm" onClick={() => revoke([one], `Sign out “${one.label || one.prefix}”?`, 'That app will need to sign in again.', 'Sign out')}>
                         Sign out
