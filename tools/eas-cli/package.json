@@ -3,6 +3,6 @@
   "private": true,
   "description": "eas-cli for mobile-release.yml's iOS job, pinned with its whole dependency tree.",
   "dependencies": {
-    "eas-cli": "27.1.0"
+    "eas-cli": "27.11.0"
   }
 }
