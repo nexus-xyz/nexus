@@ -246,6 +246,12 @@ async fn builds_the_image_saves_it_twice_keeps_three_versions_and_deletes_every_
         home.join(".config/systemd/user/default.target.wants/nexus-host.service")
             .is_symlink()
     );
+    // Each boot reads the agent's program, and nothing waits for it.
+    let units = home.join(".config/systemd/user");
+    let read = std::fs::read_to_string(units.join("nexus-agent-read.service")).unwrap_or_default();
+    assert!(read.contains("ExecStart=-/bin/cat %h/.local/bin/claude"));
+    assert!(units.join("default.target.wants/nexus-agent-read.service").is_symlink());
+    assert!(!unit.contains("nexus-agent-read"));
     assert!(home.join(".linger").exists(), "linger enabled");
     assert!(!home.join(".nexus/host/token").exists(), "the host was never started");
     let claude = nexus_workbench::process::command(home.join(".local/bin/claude"))

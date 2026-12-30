@@ -18,6 +18,14 @@ const sendUntil = async (page: Page, then: Locator) => {
   if (await start.isVisible()) await start.click()
   await then.waitFor()
 }
+const until = async (check: () => void) => {
+  for (const end = Date.now() + 8_000; ; await new Promise((resolve) => setTimeout(resolve, 60)))
+    try {
+      return check()
+    } catch (error) {
+      if (Date.now() > end) throw error
+    }
+}
 const card = (page: Page) => page.getByRole('region', { name: 'Connect Claude' })
 /** The browser's tab was closed: the person ends the wait, and can sign in again at once. */
 const cancelsAndSignsInAgain = async (page: Page) => {
@@ -137,6 +145,19 @@ export default {
       await card(page).getByRole('button', { name: 'Connect Claude' }).click()
       await page.waitForURL(/#\/session\/(?!new_)/)
       assert.match(starts[0]!, /"payer":"plan","planAccount":"device"/)
+    },
+  },
+  // They send it and go somewhere else at once: its machine still gets the plan.
+  leaves: {
+    world: 'slow-start-plan',
+    path: '/?project=pr_docs',
+    run: async (page) => {
+      const given: string[] = []
+      page.on('request', (request) => request.method() === 'POST' && request.url().endsWith('/plan-login/machine') && given.push(request.url()))
+      await sendUntil(page, page.getByText('Waiting for a machine').or(page.getByText('Getting a machine')).first())
+      await page.evaluate(() => void (location.hash = '#/settings?section=agents'))
+      await page.getByText('Keep Nexus open here').waitFor()
+      await until(() => assert.ok(given.length > 0))
     },
   },
   // ChatGPT ended it: the person connects it again.

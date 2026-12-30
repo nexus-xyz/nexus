@@ -161,6 +161,20 @@ function Toast({ item: t, paused, onDismiss }: { item: ToastItem; paused: boolea
   )
 }
 
+/** Leave the actions in the active view in reach, but only in the column under the notices. */
+function aboveActions(stack: HTMLElement, height: number) {
+  const { left, right } = stack.getBoundingClientRect()
+  let top = window.innerHeight
+  for (const bar of document.querySelectorAll('[data-bottom-bar]')) {
+    if (bar.closest('[inert]')) continue
+    const box = bar.getBoundingClientRect()
+    if (box.height && box.left < right && box.right > left && box.bottom > window.innerHeight - 96) top = Math.min(top, box.top)
+  }
+  const lift = top === window.innerHeight ? 0 : window.innerHeight - top + GAP
+  const room = window.innerHeight - height - GAP
+  stack.style.setProperty('--above-actions', `${Math.max(0, Math.min(lift, room))}px`)
+}
+
 export function Toaster({ items, onDismiss }: { items: readonly ToastItem[]; onDismiss(id: number): void }) {
   const list = useRef<HTMLOListElement>(null)
   const lying = useRef(new Map<string, Lies>())
@@ -191,6 +205,7 @@ export function Toaster({ items, onDismiss }: { items: readonly ToastItem[]; onD
     const place = () => {
       const all = nodes()
       const heights = bodies().map((body) => body.offsetHeight)
+      if (all.length) aboveActions(stack, (open ? heights.reduce((sum, h) => sum + h, 0) : heights[0]!) + GAP * (all.length - 1))
       let under = 0
       lying.current = new Map(
         all.map((node, at) => {
@@ -212,9 +227,28 @@ export function Toaster({ items, onDismiss }: { items: readonly ToastItem[]; onD
     place()
     for (const [id, one] of was) if (!one.node.isConnected && !lying.current.has(id)) leave(stack, one)
     // A turn of a phone or a late font: another height.
+    if (!ids) return
     const sizes = new ResizeObserver(place)
-    for (const body of bodies()) sizes.observe(body)
-    return () => sizes.disconnect()
+    const watch = () => {
+      sizes.disconnect()
+      for (const body of bodies()) sizes.observe(body)
+      for (const bar of document.querySelectorAll('[data-bottom-bar]')) sizes.observe(bar)
+    }
+    watch()
+    // A notice can outlive the view that sent it. Only follow the bars while something is showing.
+    const hasBar = (node: Node) => node instanceof Element && (node.matches('[data-bottom-bar]') || node.querySelector('[data-bottom-bar]'))
+    const changes = new MutationObserver((records) => {
+      if (!records.some((change) => change.type === 'attributes' || [...change.addedNodes, ...change.removedNodes].some(hasBar))) return
+      watch()
+      place()
+    })
+    changes.observe(document.body, { subtree: true, childList: true, attributeFilter: ['inert'] })
+    window.addEventListener('resize', place)
+    return () => {
+      sizes.disconnect()
+      changes.disconnect()
+      window.removeEventListener('resize', place)
+    }
   }, [ids, open])
 
   useEffect(() => {
@@ -283,7 +317,7 @@ export function Toaster({ items, onDismiss }: { items: readonly ToastItem[]; onD
         tabIndex={-1}
         aria-live="polite"
         aria-relevant="additions"
-        className="pointer-events-none fixed right-6 bottom-6 z-100 h-0 w-89 outline-none max-sm:right-4 max-sm:bottom-[max(16px,env(safe-area-inset-bottom))] max-sm:left-4 max-sm:w-auto"
+        className="pointer-events-none fixed right-6 bottom-[max(--spacing(6),var(--above-actions,0px))] z-100 h-0 w-89 outline-none max-sm:right-4 max-sm:bottom-[max(16px,env(safe-area-inset-bottom),var(--above-actions,0px))] max-sm:left-4 max-sm:w-auto"
       >
         {shown.map((t) => (
           <Toast key={t.id} item={t} paused={open || away.blurred || away.hidden} onDismiss={close} />

@@ -20,7 +20,7 @@ export function Account() {
   const [asks, setAsks] = useState(false)
   if (!account) {
     return (
-      <NeedsAccount what="account" />
+      <NeedsAccount what="account" className="mb-5" />
     )
   }
   const here = account.org ?? ''

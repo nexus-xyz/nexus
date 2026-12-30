@@ -132,7 +132,7 @@ export default {
         ['rules', 'Access', 'Access'],
         ['slack', 'Slack', 'Slack'],
         ['linear', 'Linear bots', 'Linear bots'],
-        ['grants', 'Connector grants', 'Connector grants'],
+        ['grants', 'Connector grants', 'Bots and automations'],
       ] as const) {
         await page.evaluate(() => (location.hash = '#/settings?section=appearance'))
         await page.getByLabel('Search settings').fill(query)

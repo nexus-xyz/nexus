@@ -125,18 +125,19 @@ pub type WindowRun = fn(&dyn Targets, &Map<String, Value>) -> Result<WindowComma
 
 /// The refusal when no window takes the command.
 pub fn unavailable() -> OrchError {
-    OrchError::new(
+    OrchError::unavailable_here(
         OrchCode::UiUnavailable,
-        "No Nexus window is open. Do it without the window, or send the person a notification instead.",
+        "No Nexus window is open.",
+        "Do it without the window, or send the person a notification instead.",
     )
 }
 
 /// The refusal on a server or a cloud machine when no Nexus app is connected to it: no window can take the command.
 pub fn app_away() -> OrchError {
-    OrchError::new(
+    OrchError::unavailable_here(
         OrchCode::UiUnavailable,
-        "The Nexus app is not connected to this machine. Do it without the window, or send the person a \
-         notification instead.",
+        "The Nexus app is not connected to this machine.",
+        "Do it without the window, or send the person a notification instead.",
     )
 }
 

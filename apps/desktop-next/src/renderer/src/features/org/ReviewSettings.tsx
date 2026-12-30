@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { actionName } from '@/features/connector-actions'
-import { Loaded, One, Row, Section, useSave } from '@/features/settings'
+import { Block, Loaded, Note, One, Row, Section, useSave } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { navigate } from '@/models/navigation'
 import { call } from '@/services/platform'
@@ -25,8 +25,10 @@ export function ReviewSettings({ repo, back }: { repo: string; back(): void }) {
           const edit = state.configure && access.can('review.configure')
           const config = { ...state.config, ...draft }
           const locked = !edit || save.busy
+          const checksOff = config.mode === 'comment_and_check' && state.grants.some(({ action, granted }) => action === 'check_run' && granted === false)
           return (
             <>
+              {access.known && !edit && <Note>You can read these review settings but can&apos;t change them.</Note>}
               {state.warnings.length > 0 && (
                 <Section title="Saved, but not running">
                   {state.warnings.map((warning) => (
@@ -38,7 +40,7 @@ export function ReviewSettings({ repo, back }: { repo: string; back(): void }) {
                 <Row label="Automatic reviews">
                   <Switch label="Automatic reviews" disabled={locked} checked={config.enabled} onCheckedChange={(enabled) => setDraft({ ...draft, enabled })} />
                 </Row>
-                <Row label="On GitHub">
+                <Row label="On GitHub" hint={checksOff ? `Nexus isn’t allowed to create checks.${access.can('policy.manage') ? ' Change permissions below.' : ''}` : undefined}>
                   <Select label="On GitHub" disabled={locked} value={config.mode} options={[
                     // eslint-disable-next-line no-restricted-syntax -- Gateway calls the mode that never posts to GitHub shadow.
                     { value: 'shadow', label: 'Post nothing' }, { value: 'comment', label: 'Comment' }, { value: 'comment_and_check', label: 'Comment and check' },
@@ -52,9 +54,9 @@ export function ReviewSettings({ repo, back }: { repo: string; back(): void }) {
                 <Row label="Include draft pull requests">
                   <Switch label="Include draft pull requests" disabled={locked} checked={config.include_drafts} onCheckedChange={(include_drafts) => setDraft({ ...draft, include_drafts })} />
                 </Row>
-                <div className="py-3">
-                  <Textarea aria-label="Review instructions" placeholder="Review instructions" disabled={locked} value={config.instructions ?? ''} onChange={(event) => setDraft({ ...draft, instructions: event.target.value || null })} />
-                </div>
+                <Block label="Review instructions">
+                  <Textarea aria-label="Review instructions" disabled={locked} value={config.instructions ?? ''} onChange={(event) => setDraft({ ...draft, instructions: event.target.value || null })} />
+                </Block>
               </Section>
               <ReviewMore fields={fields} repo={repo} config={config} locked={locked} connected={state.connected} set={(change) => setDraft({ ...draft, ...change })} />
               {edit && (

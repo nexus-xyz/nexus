@@ -128,7 +128,7 @@ const steps: Record<string, () => Promise<unknown>> = {
       await page.getByRole('menuitem', { name: 'New project from a folder…' }).click()
       const group = list(page).getByRole('region', { name: 'bakery', exact: true })
       await group.waitFor()
-      await group.getByRole('button', { name: 'New session in bakery' }).click({ force: true })
+      await group.getByRole('button', { name: 'New session in bakery' }).click()
       const box = page.locator('main textarea:not([inert] *)')
       await box.fill('alpha bread')
       await box.press('Enter')

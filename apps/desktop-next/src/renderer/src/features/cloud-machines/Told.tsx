@@ -9,7 +9,9 @@ import { useMachineAction } from './actions'
 import { useMachine, useMachines, useUsual } from './machines'
 import { Done, Elapsed } from './Elapsed'
 import { lineOf } from './words'
-import { useLive, useReadOnly, useSessionRow } from '@/models/sessions'
+import { useLive, usePersonOnly, useReadOnly, useSessionRow } from '@/models/sessions'
+import { useKept } from '@/models/cloudPlans'
+import { forPerson, useSessionLogin } from '@/features/session'
 
 /** A machine that answers again after a sleep: what was read from it is read again. */
 function useRereadOnWake(state: string | undefined) {
@@ -31,32 +33,39 @@ export function Told({ session }: { session: string }) {
   const usual = useUsual()
   const state = useSessionRow(session)?.state
   const unstarted = useLive(session, (s) => s.loaded && s.settled.length === 0) && (state === 'starting' || state === 'failed')
-  // No message wakes it from here, and reading needs no machine.
-  if (useReadOnly(session)) return null
-  const line = unstarted || !machine ? undefined : lineOf(machine, now(), usual)
+  const readOnly = useReadOnly(session)
+  const personOnly = usePersonOnly(session)
+  const confirm = useKept(({ view }) => view?.confirm)
+  const login = useSessionLogin(session)
+  const asking = useLive(session, (s) => s.prompts.some(forPerson))
+  // Show the step the person can take first. Reading needs no machine.
+  if (readOnly || personOnly || (confirm && login)) return null
+  const line = unstarted || !machine ? undefined : lineOf(machine, now(), usual, asking)
   if (!line) return null
   return (
-    <Pill role="status">
+    <Pill role="status" className={line.settings ? 'flex-wrap justify-end' : undefined}>
       <span className="flex size-3.5 shrink-0 items-center justify-center">
         {line.tone === 'coming' ? <Spinner size={14} /> : line.tone === 'failed' ? <Icon icon={CircleAlert} size={14} className="text-destructive" /> : <StatusMark mark="asleep" />}
       </span>
-      <span className="min-w-0 flex-1 py-1 break-words">
+      <span className={line.settings ? 'min-w-0 grow basis-56 py-1 wrap-anywhere' : 'min-w-0 flex-1 py-1 break-words'}>
         {error ?? line.text}
-        {!error && line.detail && <span className="text-faint"> · {line.detail}</span>}
+        {!error && line.detail && (line.settings ? <span className="block text-faint">{line.detail}</span> : <span className="text-faint"> · {line.detail}</span>)}
         {!error && line.raw && <Details text={scrub(line.raw)} />}
         <Done of={line} />
       </span>
-      {line.since !== undefined && <Elapsed since={line.since} />}
-      {line.settings && (
-        <Button size="sm" variant="ghost" onClick={() => navigate('settings', { section: 'cloud-sleep' })}>
-          Settings
-        </Button>
-      )}
-      {line.wake && machine && (
-        <Button size="sm" disabled={!!busy} onClick={() => void act('wake', machine.id)}>
-          {line.wake}
-        </Button>
-      )}
+      <span className="flex items-center gap-2 empty:hidden">
+        {line.since !== undefined && <Elapsed since={line.since} />}
+        {line.settings && (
+          <Button size="sm" variant="ghost" onClick={() => navigate('settings', { section: 'cloud-sleep' })}>
+            Settings
+          </Button>
+        )}
+        {line.wake && machine && (
+          <Button size="sm" disabled={!!busy} onClick={() => void act('wake', machine.id)}>
+            {line.wake}
+          </Button>
+        )}
+      </span>
     </Pill>
   )
 }

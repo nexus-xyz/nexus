@@ -98,6 +98,23 @@ export const desktop: Checks = {
     },
   },
 
+  'plans: a cloud session that its person leaves at once still gets their Claude plan, once its machine is up': {
+    world: 'slow-start-connects',
+    async run({ app, page }) {
+      await keepOpened(app)
+      const plans = () => call(page, 'plans.state')
+      await call(page, 'plans.approve', { agent: 'claude', account: '', email: 'ana@acme.test' })
+      await until(async () => assert.equal((await plans()).approvals.length, 1), 15_000)
+      await go(page, '/?project=pr_docs')
+      await page.locator('main').getByRole('button', { name: 'Cloud', exact: true }).waitFor()
+      await say(page, 'Make the quick start shorter')
+      await until(async () => assert.match(await hash(page), /session/))
+      await go(page, '/settings')
+      await until(async () => assert.deepEqual(Object.values((await plans()).machines ?? {}).map(({ state }) => state), ['given']), 20_000)
+      assert.match(await hash(page), /settings/)
+    },
+  },
+
   'errors: the code and status of a refused call reach the page': async ({ page }) => {
     const refusal = await page.evaluate(() => (window.nexus!.call as (method: string, params: unknown) => Promise<unknown>)('agents.route', { agent: 'none', route: 'gateway' }).catch((error: unknown) => error))
     assert.deepEqual(refusal, { message: 'No such agent or route.', code: 'invalid_request', status: 400 })

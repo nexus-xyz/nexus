@@ -2,13 +2,14 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { ArrowDown, ArrowUp, ChevronRight, X } from 'lucide-react'
 import { Fragment, useEffect, useState } from 'react'
 import { Loaded, Section, Table } from '@/features/settings'
+import { modelName } from '@/lib/format'
 import { useSignedIn } from '@/models/account'
 import { navigate } from '@/models/navigation'
 import { call } from '@/services/platform'
 import { Badge, Button, Dialog, IconButton, SearchField, Segmented } from '@/ui'
 import type { Call } from '@shared/rest/usage'
 import { count, tokens, when } from './format'
-import { callSource, fundedBy } from './runWords'
+import { callSource, capital, fundedBy, PRODUCTS } from './runWords'
 import { type CallFilters, daysOf, RangeSelect, useAsked, useView } from './usageDays'
 import { Export } from './UsageExport'
 import { FILTER_GRID, Pick, PickTeam, setFilters, WIDE } from './UsageFilters'
@@ -137,7 +138,7 @@ function ModelCalls() {
                         {person(c.userId)}
                         {/* A narrow page has no room for more columns: what they say goes under the name. */}
                         <span className="hidden flex-wrap items-center gap-x-2 text-xs text-muted-foreground @max-3xl:flex">
-                          {when(c.at)} · {source(c)} · {c.model || '–'} <Status call={c} />
+                          {when(c.at)} · {source(c)} · {c.model ? modelName(c.model) : '–'} <Status call={c} />
                         </span>
                       </>
                     ),
@@ -148,7 +149,7 @@ function ModelCalls() {
                     cell: (c) => (
                       <>
                         {source(c)}
-                        <span className="block text-xs text-muted-foreground">{c.model || '–'}</span>
+                        <span className="block text-xs text-muted-foreground">{c.model ? modelName(c.model) : '–'}</span>
                       </>
                     ),
                   },
@@ -226,7 +227,7 @@ function FindCall({ said, found }: { /** Of the one that the address names. */ s
           setId(e.target.value)
           setState({})
         }}
-        className="h-7 min-w-0 flex-1"
+        className="h-7! min-w-0 flex-1"
       />
       {(state.said ?? said) && (
         <span role="status" className="basis-full text-sm break-words text-muted-foreground">
@@ -262,7 +263,7 @@ function CallDetail({ call: c, from, person, team, place, close }: { call: Call;
     ['Team', team],
     ['Status', stateOf(c)],
     ['From', from],
-    ['Product', [c.product, c.capability].filter(Boolean).join(' › ')],
+    ['Product', [PRODUCTS[c.product] ?? c.product, c.capability].filter(Boolean).join(' › ')],
     ['Model', c.model],
     ['Provider', c.provider],
     ['Paid by', fundedBy(c.fundedBy)],
@@ -274,12 +275,12 @@ function CallDetail({ call: c, from, person, team, place, close }: { call: Call;
     ['Call ID', c.id],
   ]
   const why: [string, string][] = [
-    ['Reason', c.why.reason],
-    ['Level', c.level],
+    ['Reason', capital(c.why.reason)],
+    ['Level', capital(c.level)],
     ['Limit', amount(c.why.limitUsd)],
     ['Asked to hold', amount(c.why.askedUsd)],
     ['Over by', amount(c.why.overUsd)],
-    ['Period', c.why.period],
+    ['Period', capital(c.why.period)],
   ]
   const session = c.agentSessionId
   return (

@@ -82,7 +82,8 @@ export async function openOnEngine(host: string, fake: Fake, rounds: number, who
         for (const [at, first] of [true, false].entries()) {
           const name = names[(round + at) % names.length]!
           all.push({ rows: name, first, ...(await opens(again, window, ...made.get(name)!)) })
-          await window.waitForTimeout(3_000)
+          // Let the first session settle before measuring the next. After the second we go straight home.
+          if (first) await window.waitForTimeout(3_000)
         }
         // It starts with the session that was open last.
         await rest(window)

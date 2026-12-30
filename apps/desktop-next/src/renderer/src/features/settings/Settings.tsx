@@ -92,7 +92,7 @@ export function Settings({ section, row: asked }: { section?: string; row?: stri
 
   const under = open?.under !== undefined
   const wide = isWide(place, open)
-  const links = under ? [] : [...(place?.under ?? []), ...(place?.web.filter((one) => one.listed !== false) ?? [])]
+  const links = under ? [] : [...(place?.under.filter((one) => access.signedIn || !one.account) ?? []), ...(place?.web.filter((one) => one.listed !== false) ?? [])]
   return (
     <>
       <ViewBar>
@@ -123,7 +123,7 @@ export function Settings({ section, row: asked }: { section?: string; row?: stri
             </Tabs>
           )}
           {open?.account && !access.signedIn ? (
-            <NeedsAccount what="setting" />
+            <NeedsAccount what="setting" className="mb-5" />
           ) : (
             <div>
               <Suspense fallback={<Waiting />}>{Section && <Section key={`${open.id}:${access.org}:${turns}`} />}</Suspense>

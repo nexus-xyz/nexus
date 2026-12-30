@@ -1156,6 +1156,7 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
                 "mcp__nexus_app__list_schedules",
                 "mcp__nexus_app__request_schedule_enable",
                 "mcp__nexus_app__check_usage",
+                "mcp__nexus_app__whoami",
             ]
         );
         assert_eq!(at.token.len(), 64);

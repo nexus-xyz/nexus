@@ -141,7 +141,7 @@ function Preview({ session, path, onBack, outside, file }: ViewerProps & { file:
       return (
         <EmptyState
           className="h-full"
-          title={codeOf(file.error) === 'not_found' ? 'File not found' : "Couldn't open this file"}
+          title={codeOf(file.error) === 'file_not_found' ? 'File not found' : "Couldn't open this file"}
           description={sayError(file.error)}
           action={
             <div className="flex gap-2">

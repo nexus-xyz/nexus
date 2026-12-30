@@ -51,6 +51,6 @@ fn check_usage_definition_is_read_only_and_has_only_optional_filters() {
             "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true}
         })
     );
-    assert_eq!(NAMES.len(), 21);
+    assert_eq!(NAMES.len(), 22);
     assert!(!ASKS.contains(&CHECK_USAGE));
 }

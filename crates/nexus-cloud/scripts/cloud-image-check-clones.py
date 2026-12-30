@@ -10,7 +10,8 @@ changed. Then the same setup once more, on the folder that came, says what the f
 
 `place` sets nothing up: how fast the agent's program is read and starts from the home folder and from outside it, as
 the machine starts and again once the folder changed. `start` sets nothing up either: a session without a project, asked for
-as soon as the host answers, and then the first look at each large program that nothing opened yet. `home` runs cloud-image-check-home.sh in place of all this.
+as soon as the host answers, whose agent has to launch within COLD_LAUNCH seconds, and then the first look at each large
+program that nothing opened yet. `home` runs cloud-image-check-home.sh in place of all this.
 
 Without it, once boat changed what is mounted at the home folder (at most SECONDS), the host sets up a project ROUNDS times with the
 primary alone and ROUNDS times with all of REPOS, in turn, each time as on a new machine. The host's own log lines say
@@ -22,7 +23,6 @@ import base64
 import glob
 import json
 import os
-import random
 import re
 import shutil
 import statistics
@@ -43,6 +43,9 @@ SCRIPT = f"#!/bin/sh\ncd nexus 2>/dev/null\nmkdir -p node_modules && echo made >
 FIRST = {"small": (SMALL, None), "one": (REPOS[:1], SCRIPT), "five": (REPOS, SCRIPT)}
 AT_ONCE = 4
 ROUNDS = 3
+# Seconds an agent may take to launch on a machine that just came, where nothing opened its program before.
+COLD_LAUNCH = 5
+LAUNCH = re.compile(r"\blaunch ([\d.]+) (ms|s)\b")
 # As the host clones on a cloud machine.
 CLONE = ["clone", "-q", "--filter=blob:none", "--depth=1", "--single-branch", "--no-tags"]
 LINE = re.compile(r"setup: clone (\d+) of (\d+): began at (\d+) ms(?:, token (\d+) ms)?, clone (\d+) ms(, not done)?")
@@ -117,8 +120,9 @@ def round_(name, repos, script=SCRIPT, all_steps=False):
     return clones
 
 
-def first_answer(ready):
-    """Starts an agent and waits for its first step. A start that the app would not wait for fails, and is timed on."""
+def first_answer(ready, limit=None):
+    """Starts an agent and waits for its first step. A start that the app would not wait for fails, and is timed on.
+    With a limit, so does an agent that took more seconds than that to launch."""
     thread = None
     with Waits("the start"):
         began, asked, busy = uptime(), time.time(), disk()
@@ -140,8 +144,12 @@ def first_answer(ready):
             at, _, said = line.partition(" ")
             if re.fullmatch(r"\d+\.\d+", at) and float(at) >= asked - 0.1:
                 meanwhile.append((float(at) - asked, re.sub(r"^\S+ (?=\S+\[\d+\]: )", "", said)))
+    launch = next((found for _, said in meanwhile if (found := LAUNCH.search(said))), None)
     for at, said in sorted(meanwhile)[:60]:
         say(f"{at:.1f} s after the session was asked for:", re.sub(r"([0-9]{1,3}\.){3}[0-9]{1,3}|[0-9a-f]{12,}", "*", said)[:300])
+    if limit and check(launch is not None, "the host said how long the agent took to launch"):
+        took = float(launch[1]) / (1000 if launch[2] == "ms" else 1)
+        check(took <= limit, f"the agent launched within {limit} s ({took:.2f} s)")
     open(RELEASE, "w").close()
     if thread:
         wait_for("the end of the turn", 60, lambda: ends(thread))
@@ -270,7 +278,9 @@ def as_sent():
         return
     asked = uptime()
     say(f"the session is asked for {asked - at:.1f} s after the machine got its files, which received {received():.0f} MB until then")
-    first_answer(asked)
+    first_answer(asked, COLD_LAUNCH)
+    unit = shell("systemctl", "--user", "show", "nexus-agent-read.service", "-p", "LoadState,ActiveState,Result,ExecMainStartTimestampMonotonic,ExecMainExitTimestampMonotonic")[1]
+    say("the early read of the agent's program:", " ".join(unit.split()))
     say(f"the first answer was there {uptime() - at:.1f} s after the machine got its files")
     say("the home folder", "is still the first one" if change.at is None else f"changed at up {change.at:.1f} s")
     for what in ("codex", "opencode", "uv"):
@@ -348,14 +358,6 @@ def main():
     if sys.argv[3:] == ["home"]:
         # As early as it can, so without the stand-in.
         return subprocess.run(["bash", FOLDER + "/home.sh", str(SECONDS)], stderr=subprocess.STDOUT, check=False).returncode
-    if sys.argv[3:] == ["start"]:
-        # Before the stand-in, which takes a moment to start, as a person's first message comes a moment after the host.
-        # On about half of the machines something opens the agent's program at once, before anybody asks for a session. Drawn
-        # on each machine, so that both kinds run at the same time from the same image.
-        early = random.random() < 0.5
-        if early:
-            subprocess.Popen(["cat", HOME + "/.local/bin/claude"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        say("this machine:", "the agent's program is opened at once" if early else "nothing opens the agent's program before the session")
     first = home()
     with open(FOLDER + "/public", "w") as file:
         file.write("\n".join(REPOS + SMALL))

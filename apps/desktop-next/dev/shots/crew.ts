@@ -246,7 +246,7 @@ export default {
     run: async (page) => {
       const card = page.getByRole('group', { name: 'Claude Code wants to run a command in a terminal you can see' })
       await card.getByText('--host 127.0.0.1').waitFor()
-      await card.getByText('request_id').waitFor()
+      await card.getByText('Request ID').waitFor()
     },
   },
 } satisfies Shots
