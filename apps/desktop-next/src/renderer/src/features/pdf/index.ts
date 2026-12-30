@@ -1,5 +1,5 @@
 import { lazy } from 'react'
-import { part } from '@/models/registry'
+import { part, whole } from '@/models/registry'
 import type { prepare as preparePage } from './prepare'
 
 /** Load the reader alongside the page so its chunk does not delay a press. Both load apart from the session's page. */
@@ -8,7 +8,8 @@ export function prepare(...args: Parameters<typeof preparePage>) {
   void import('./prepare').then((m) => m.prepare(...args)).catch(() => {})
 }
 
-export const PdfReader = lazy(() => import('./process/PdfPane').then((m) => ({ default: m.PdfPane })))
+/** Not a `lazy`: that one shows its stand-in for 300 ms, also when the code is there. */
+export const PdfReader = whole(part(() => import('./process/PdfPane').then((m) => m.PdfPane)))
 /** An answer that quotes a PDF. */
 export const CitedAnswer = part<{ session: string; at: string; text: string }>(() => import('./components/CitedAnswer').then((m) => m.CitedAnswer))
 /** Whether an answer has a quote with its page: [p.5: "words"]. */
