@@ -1,5 +1,5 @@
 //! The built-in `nexus` server's own tools that the app answers, as data: their names, limits and `tools/list`
-//! definitions. The pull request watch (`nexus-pull-requests`) and `request_secret` (`nexus-desktop-mcp`) re-export
+//! definitions. The pull request watch (`nexus-pull-requests`) and `request_secret` re-export
 //! them; `nexus-host` lists and relays them on a person's own server, where no desktop crate builds.
 
 use std::time::Duration;

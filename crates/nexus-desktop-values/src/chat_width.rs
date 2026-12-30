@@ -1,5 +1,5 @@
 //! How wide the conversation and the composer are: a share of the room beside the sidebar and the side
-//! pane, held between a least and a most line length in characters. Nexus GPUI calls
+//! pane, held between a least and a most line length in characters. The desktop app calls
 //! [`widths`].
 //!
 //! The default is [`Preset::Standard`], a fixed 720 px lane (45rem). It does not grow with
@@ -231,7 +231,7 @@ mod tests {
         let standard = ChatWidth::default();
         assert_eq!(standard.preset, Preset::Standard);
         for (window, zoom) in [(1440., 1.), (1920., 1.), (2560., 1.), (2560., 1.5), (3840., 1.)] {
-            // Whatever a character measures: the GPUI app measures DM Sans's "0" wider than CH_PX.
+            // Whatever a character measures: the desktop app measures DM Sans's "0" wider than CH_PX.
             for ch in [CH_PX, 9.2] {
                 let lane = widths(standard.shape(), window / zoom - SIDEBAR, ch);
                 assert_eq!((lane.column, lane.wide, lane.composer), (720., 720., 720.));

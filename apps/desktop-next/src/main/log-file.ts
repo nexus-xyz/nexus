@@ -1,6 +1,5 @@
 // The app's own log on disk, so a bug can be read after it happened: a packaged app's console goes nowhere.
-// `desktop.log` and the one before it, `desktop.1.log`. Secret shapes are taken out before a line reaches the disk
-// (the list of the GPUI app's redact.rs).
+// `desktop.log` and the one before it, `desktop.1.log`. Secret shapes are taken out before a line reaches the disk.
 
 import { appendFileSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { appendFile } from 'node:fs/promises'

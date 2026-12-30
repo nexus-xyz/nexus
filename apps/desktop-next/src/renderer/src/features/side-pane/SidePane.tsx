@@ -78,7 +78,7 @@ export function SidePane({ session, tool, drawer }: { session: string; tool: str
         ) : (
           <>
         {/* In the IDE the pane is under the session's bar, not beside it. */}
-        <ViewBar border className={cn('pl-2!', ide && !max && 'h-head! pt-0!')}>
+        <ViewBar border className={cn('[--bar-pad:8px]', ide && !max && 'h-head! pt-0!')}>
           <TabStrip session={session} tool={tool} onPick={takeOver} />
           {platform().has.newWindow && DETACHABLE.has(tool) && !away && <IconButton icon={ExternalLink} label="Move to window" onClick={() => void detach(session, tool).catch(failed("Couldn't open the window"))} />}
           {/* The IDE's files have the row (Ide.tsx); a maximized pane covers them. */}

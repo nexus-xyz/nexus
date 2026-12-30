@@ -60,7 +60,7 @@ pub(in crate::workspace) fn facts(node: &AgentNode, status: &str, now: i64, usd:
     [
         Some(status.to_string()),
         Some(steps),
-        node.cost_usd.filter(|_| usd).map(|cost| format!("${cost:.2}")),
+        crate::workspace::agents_tool::model::shown_cost(node, usd).map(|cost| format!("${cost:.2}")),
         Some(ran(node, now)),
         node.model.clone(),
         node.role.clone(),

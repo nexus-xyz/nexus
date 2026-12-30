@@ -1,6 +1,5 @@
 //! The Assistant's watches for a native shell: the agent API's `/agent/watches` routes read
-//! strictly, as the kit's `agent-watches.ts`, with the board's words. Nexus GPUI draws them
-//! (`desktop-gpui/src/pages/assistant_views/watches.rs`, and the proposal card in the thread).
+//! strictly, as the kit's `agent-watches.ts`, with the board's words.
 //!
 //! - A watch is a standing instruction: a condition, how often it is checked, a limit, and where it tells you. It
 //!   tells and asks; it never acts on its own.

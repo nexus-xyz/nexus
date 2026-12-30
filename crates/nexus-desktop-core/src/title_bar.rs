@@ -1,7 +1,7 @@
-//! What a double click on a window's title bar does, as the person's system says. Nexus GPUI reads it here.
+//! What a double click on a window's title bar does, as the person's system says. The desktop app reads it here.
 //!
 //! - macOS: System Settings › Desktop & Dock ([`mac`]).
-//! - Linux: KDE Plasma's KWin setting, or GNOME's ([`linux`]). Nexus GPUI draws its own title bar and reads the
+//! - Linux: KDE Plasma's KWin setting, or GNOME's ([`linux`]). The desktop app draws its own title bar and reads the
 //!   setting here.
 //! - Windows has no such setting: the double click maximizes the window or restores it.
 //!
@@ -29,7 +29,7 @@ pub fn mac(action: Option<&str>, minimize: bool) -> DoubleClick {
 }
 
 /// KWin's command for the title bar's double click (System Settings › Window Management › Titlebar Actions), as
-/// `kwinrc` names it. KWin's default is Maximize. GPUI cannot shade, lower, close or pin a window from here, so those
+/// `kwinrc` names it. KWin's default is Maximize. The desktop app cannot shade, lower, close or pin a window from here, so those
 /// do nothing; a maximize in one direction fills the screen.
 pub fn kde_command(value: &str) -> DoubleClick {
     match value.trim() {

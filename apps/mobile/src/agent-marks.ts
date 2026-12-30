@@ -1,6 +1,6 @@
 /**
  * Coding agents' own marks, for the agents whose maker key (`agentMaker`) has no model provider's mark: the desktop's
- * colored marks (`apps/desktop/assets/marks/*`, NOTICE), unaltered, as layers of one view box. Each mark has a light
+ * colored marks, unaltered, as layers of one view box. Each mark has a light
  * and a dark drawing, as the desktop picks per theme.
  */
 export type AgentMarkLayer = { d: string; light: string; dark: string };

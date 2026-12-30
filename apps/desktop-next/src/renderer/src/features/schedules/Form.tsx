@@ -98,6 +98,14 @@ function Fields({ start, id, projects, close }: { start: Draft; id: string; proj
           <Select className="w-full" label="Project" value={project} onValueChange={(next) => set({ project: next, model: undefined, effort: undefined, repo: '' })} options={projects.some(({ value }) => value === project) || !project ? projects : [{ value: project, label: 'Closed project' }, ...projects]} />
         </Field>
         <Times draft={draft} set={set} />
+        {offer.isError && (
+          <div role="alert" className="flex items-center gap-2">
+            <p className="flex-1 text-sm text-destructive">Couldn&apos;t load the agent choices. {plainError(offer.error.message).words}</p>
+            <Button size="sm" loading={offer.isFetching} onClick={() => void offer.refetch()}>
+              Try again
+            </Button>
+          </div>
+        )}
         <Field label="Agent">
           <Select className="w-full" label="Agent" value={agentNow} onValueChange={(next) => set({ agent: next, model: undefined, effort: undefined, provider: undefined, mode: undefined })} options={named(choices?.agent, agentNow)} />
         </Field>

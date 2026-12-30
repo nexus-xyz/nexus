@@ -7,13 +7,14 @@ import { navigate } from '@/models/navigation'
 import { call } from '@/services/platform'
 import { Badge, Button, EmptyState, Select, Switch, Textarea } from '@/ui'
 import type { ReviewChoices } from '@shared/rest/repoReview'
-import { ReviewMore } from './ReviewMore'
+import { ReviewMore, useReviewFields } from './ReviewMore'
 
 export function ReviewSettings({ repo, back }: { repo: string; back(): void }) {
   const queryKey = ['repository-review', repo]
   const read = useQuery({ queryKey, queryFn: () => call('repoReview.status', { repo }) })
   const access = useAccess()
   const save = useSave(queryKey)
+  const fields = useReviewFields()
   const [draft, setDraft] = useState<Partial<ReviewChoices>>({})
   return (
     <One title={repo} from="Repositories" back={back}>
@@ -47,13 +48,18 @@ export function ReviewSettings({ repo, back }: { repo: string; back(): void }) {
                   <Textarea aria-label="Review instructions" placeholder="Review instructions" disabled={locked} value={config.instructions ?? ''} onChange={(event) => setDraft({ ...draft, instructions: event.target.value || null })} />
                 </div>
               </Section>
-              <ReviewMore repo={repo} config={config} locked={locked} connected={state.connected} set={(change) => setDraft({ ...draft, ...change })} />
+              <ReviewMore fields={fields} repo={repo} config={config} locked={locked} connected={state.connected} set={(change) => setDraft({ ...draft, ...change })} />
               {edit && (
                 <div className="mb-5 flex items-center gap-3">
-                  <Button variant="primary" loading={save.busy} disabled={state.connected && !Object.keys(draft).length} onClick={() => {
-                    void save.save(() => call('repoReview.save', { repo, config: state.connected ? draft : config })).then((ok) => ok && setDraft({}))
+                  <Button variant="primary" loading={save.busy} disabled={fields.invalid || (state.connected && !Object.keys(draft).length)} onClick={() => {
+                    void save.save(() => call('repoReview.save', { repo, config: state.connected ? draft : config })).then((ok) => {
+                      if (ok) {
+                        fields.clear()
+                        setDraft({})
+                      }
+                    })
                   }}>{state.connected ? 'Save' : 'Set up Review'}</Button>
-                  {save.status}
+                  {fields.invalid ? <span role="status" className="text-sm text-destructive">Check the limits in More options.</span> : save.status}
                 </div>
               )}
               <Section title="GitHub permissions">

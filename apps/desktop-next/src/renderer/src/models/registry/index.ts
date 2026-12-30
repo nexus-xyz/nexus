@@ -8,7 +8,7 @@ import { ahead, whole } from './part'
 import { createRegistry } from './registry'
 
 export { ahead, holdParts, idle, loadPart, part, preloadParts, sessionParts, tryAgain, type Part, whole } from './part'
-export { type Arrangement, setArrangement } from './registry'
+export { type Arrangement, currentArrangement, setArrangement, setThemeArrangement } from './registry'
 export { ARRANGEMENT_VERSION, PUBLIC_IDS } from './public'
 
 // A layout may hide and order the entries of commands, tools, menus, slots and the rail by `<registry>:<id>`, such as
@@ -89,7 +89,7 @@ export interface SettingsSection {
   order?: number
   /** Words that the settings search also finds it by. */
   words?: string
-  /** Tables: the page is as wide as GPUI makes those. */
+  /** Tables: the page is as wide as the desktop app makes those. */
   wide?: boolean
   /** False: the person may not see it, so the list leaves it out. */
   visible?(access: Access): boolean

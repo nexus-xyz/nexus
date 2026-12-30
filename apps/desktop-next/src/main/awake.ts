@@ -7,7 +7,7 @@ import { onRemoteOn, remoteOn } from './remoteOn'
 // The computer does not fall asleep by itself while its agents work. The screen may still turn off unless the person
 // asked for it to stay on, and closing the lid still sleeps.
 //
-// Remote control has its own rule, as in the GPUI app (crates/nexus-desktop-keep-awake): while it is on, any agent turn
+// Remote control has its own rule, as in the desktop app: while it is on, any agent turn
 // here holds the computer, also with "keep awake" off, so a phone's turn is not cut by idle sleep. "Keep this computer
 // awake while Remote control is on" holds it the whole time; on a laptop only while on power.
 

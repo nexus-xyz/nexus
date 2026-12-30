@@ -8,6 +8,7 @@ export interface Picked {
   quote: string
   /** Where the passage is on the screen. */
   top: number
+  bottom: number
   left: number
 }
 
@@ -20,7 +21,7 @@ function pickedIn(within: HTMLElement | null): Picked | undefined {
   const quote = selection.toString()
   if (!answer || !within.contains(answer) || answerOf(selection.focusNode) !== answer || !quoteBlock(quote) || quote.length > QUOTE_MAX) return undefined
   const box = selection.getRangeAt(0).getBoundingClientRect()
-  return { quote, top: box.top, left: box.left + box.width / 2 }
+  return { quote, top: box.top, bottom: box.bottom, left: box.left + box.width / 2 }
 }
 
 /** What can be done with a selected passage of an answer: reply to it with the next message, or ask on the side. */

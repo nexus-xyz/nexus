@@ -32,7 +32,14 @@ export default {
       scope: own ? 'member' : 'org',
       totals: { ...(own ? counts(18, 15, 1, 2, 0, 540_000) : counts(279, 222, 22, 26, 4, 610_000)), people: own ? 1 : 3 },
       groups: own ? [{ key: query.get('groupBy') === 'via' ? 'nexus' : 'claude', ...counts(18, 15, 1, 2, 0, 540_000) }] : SESSIONS[query.get('groupBy') ?? ''],
-      series: series(query, (n) => ({ started: n < 2 ? null : (n * 7) % 19 })),
+      measuredFrom: null,
+      series: series(query, (n) => {
+        const started = (n * 7) % 19
+        const failed = Math.floor(started / 7)
+        const interrupted = Math.floor(started / 6)
+        const lost = n % 9 === 4 && started > 3 ? 1 : 0
+        return n < 2 ? { started: null, succeeded: null, failed: null, interrupted: null, lost: null } : { started, failed, interrupted, lost, succeeded: started - failed - interrupted - lost }
+      }),
     }
   },
   'GET /v1/analytics/agents': ({ world, query }) => {
@@ -48,7 +55,7 @@ export default {
   },
   'GET /v1/analytics/agents/pull-requests': ({ world }) => {
     ownersOnly(world, 'spend.read_all')
-    const pulls = (pullRequests: number, merged: number, linesAdded: number | null, linesRemoved: number | null) => ({ pullRequests, merged, measured: pullRequests, linesAdded, linesRemoved })
+    const pulls = (pullRequests: number, merged: number, linesAdded: number | null, linesRemoved: number | null) => ({ pullRequests, merged, measured: Math.round(pullRequests * 0.9), linesAdded, linesRemoved })
     return { totals: pulls(48, 31, 12_840, 4_210), groups: [{ key: 'claude', ...pulls(39, 27, 11_300, 3_900) }, { key: 'codex', ...pulls(9, 4, 1_540, 310) }], series: [] }
   },
   'GET /v1/analytics/agents/subscription': ({ world }) => {
@@ -72,6 +79,8 @@ export default {
       byAudience: [['org', 19], ['teams', 7], ['people', 4], ['external', 2], ['public', 1]].map(([audience, count]) => ({ audience, count })),
       topAuthors: [{ userId: 'u_ana', count: 18 }, { userId: 'u_sam', count: 12 }, { userId: 'u_kim', count: 3 }],
       series: series(query, (n) => ({ published: (n * 3) % 5 })),
+      pages: { created: 14, versionsWritten: 61 },
+      views: { measuredFrom: null, series: series(query, (n) => (n < 2 ? { member: null, external: null, public: null } : { member: 4 + ((n * 5) % 17), external: n % 3, public: (n * 3) % 8 })) },
       external: { opens: 57, readers: 4, requests: 1, reports: 0 },
     }
   },

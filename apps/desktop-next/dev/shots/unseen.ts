@@ -178,7 +178,7 @@ export default {
     await press(page, /^Withdraw/)
     await page.getByRole('alertdialog').or(page.getByRole('dialog')).or(page.getByText(/Withdraw this request|Withdraw every/)).first().waitFor()
   }),
-  'team-usage-by-person': at(settings('usage') + '&row=team%3Aplatform', (page) => see(page, /Only the team/)),
+  'team-usage-by-person': at(settings('usage') + '&row=team%3Aplatform', (page) => see(page, 'With the teams under it.')),
   'usage-agents-narrow': at(settings('usage-agents'), (page) => see(page, 'Personal subscriptions'), { size: [900, 640] }),
   'usage-agents-phone': at(settings('usage-agents'), (page) => see(page, 'By agent'), { size: [390, 800] }),
   'usage-cloud-narrow': at(settings('usage-cloud'), (page) => see(page, 'By person'), { size: [900, 640] }),

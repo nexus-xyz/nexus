@@ -3,7 +3,7 @@
 //!
 //! The text is data, never instructions: a line that reads as an order to the assistant is held back, and a line shaped
 //! like a password, a key or a card number is dropped before review. An error names a note by its number and never
-//! quotes it. Nexus GPUI draws the sheet (`apps/desktop/src/pages/assistant_views/memory/import.rs`).
+//! quotes it.
 
 use serde_json::{Value, json};
 

@@ -154,6 +154,12 @@ fn origin_of(dest: &Path, path: &str) -> Option<Origin> {
     })
 }
 
+/// The addresses of `dest`'s `origin` as git takes them, `insteadOf` followed. Empty when it does not say.
+pub(crate) fn origin_urls(dest: &Path, path: &str) -> Vec<String> {
+    let urls = origin_of(dest, path).map(|origin| origin.urls).unwrap_or_default();
+    urls.lines().map(String::from).collect()
+}
+
 /// The clones a setup run took and has not yet given back clean: taken back from its OS user, and its planted git
 /// config and hooks taken out ([`run_setup`]). A fetch as the host's user runs neither on files it does not own nor
 /// with what the setup planted. A run that stops midway leaves its clones here.
@@ -938,6 +944,28 @@ fn take_copy(
             None
         }
     }
+}
+
+/// Brings the clone of GitHub's `source`, at `dest`, to the newest commit of `at`'s branch, else of the default one.
+/// `dest` stays where it is. What git does not track stays too.
+pub(crate) fn refresh_at(
+    source: &Source,
+    at: &Checkout,
+    dest: &Path,
+    path: &str,
+    auth: &GithubAuth,
+) -> Result<(), String> {
+    let (Some(parent), Some(name)) = (dest.parent(), dest.file_name().and_then(|name| name.to_str())) else {
+        return Err("no folder name".into());
+    };
+    let at = Checkout {
+        folder: Some(name.to_string()),
+        branch: at.branch.clone(),
+    };
+    let parent = parent.to_string_lossy();
+    refresh(source, &at, dest, &parent, Path::new("/"), path, Some(auth), &|_| {})
+        .map(drop)
+        .map_err(|(_, error)| error)
 }
 
 /// Moves the saved copy at `copy` to the clone's folder (`at`'s, else the repository's name), and fetches and checks

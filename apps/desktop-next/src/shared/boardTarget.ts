@@ -1,4 +1,4 @@
-// Where the pilot organization's Board is in a released app (crates/nexus-desktop-services/src/config/board.rs). The
+// Where the pilot organization's Board is in a released app. The
 // address and a hash of the organization's id come from the environment of the build, never from the repository.
 
 export interface Pilot {

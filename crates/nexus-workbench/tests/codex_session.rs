@@ -194,16 +194,9 @@ fn thread(workbench: &Workbench, id: &str) -> ThreadSummary {
         .unwrap_or_else(|| panic!("no thread {id}"))
 }
 
-/// Waits (up to ten seconds) until the session's stored events satisfy `done`.
+/// Waits (up to [`crate::support::WAIT`]) until the session's stored events satisfy `done`.
 async fn wait_for(workbench: &Workbench, id: &str, done: impl Fn(&[StoredEvent]) -> bool) -> Vec<StoredEvent> {
-    for _ in 0..400 {
-        let events = workbench.events(id, 0).unwrap_or_default();
-        if done(&events) {
-            return events;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    panic!("timed out; events: {:#?}", workbench.events(id, 0).unwrap_or_default());
+    crate::support::wait_for(workbench, id, done).await
 }
 
 fn turn_ends(events: &[StoredEvent]) -> Vec<TurnStatus> {
@@ -747,7 +740,8 @@ async fn an_accepted_codex_steer_confirms_after_an_identical_successor_prompt() 
 
 #[tokio::test]
 async fn burst_followups_keep_order_images_and_one_read_receipt_each() {
-    let s = setup("steer-burst", &[]);
+    // The probe works on until the interrupt below: 20 sends can take longer than its usual 10 s on a busy machine.
+    let s = setup("steer-burst", &[("FAKE_CODEX_PROBE_MS", "600000")]);
     let id = create(&s, "queue-probe", None).await;
     wait_for(&s.workbench, &id, |events| {
         events.iter().any(|event| matches!(event.event, WbEvent::Tool { .. }))
@@ -1643,13 +1637,7 @@ async fn a_child_after_the_turn_keeps_its_work_and_bills_no_turn() {
 }
 
 async fn until_stopped(workbench: &Workbench, id: &str) {
-    for _ in 0..400 {
-        if !workbench.is_live(id) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    panic!("the agent of {id} is still running");
+    crate::support::until_stopped(workbench, id).await;
 }
 
 /// The task rows the core wrote when the agent's process ended, by task id.

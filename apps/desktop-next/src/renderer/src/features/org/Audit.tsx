@@ -127,7 +127,7 @@ function Event({ event }: { event: AuditEvent }) {
             </Button>
           )}
         </div>
-        {meta && <pre className="selectable scroll-y mt-3 max-h-60 overflow-x-auto rounded-control bg-sunk p-3 font-hint text-xs shadow-sunk">{JSON.stringify(event.metadata, null, 2)}</pre>}
+        {meta && <pre className="selectable mt-3 max-h-60 overflow-auto rounded-control bg-sunk p-3 font-hint text-xs shadow-sunk">{JSON.stringify(event.metadata, null, 2)}</pre>}
       </Sheet>
     </>
   )

@@ -7,7 +7,7 @@ import { TextBox } from './TextBox'
 // Text fields: `field` fill, a control ring that darkens on hover, and a soft one around the field the cursor is in.
 
 const field =
-  'transition-state w-full rounded-control bg-field px-2.5 text-sm text-foreground ring-1 ring-ring-control ring-inset placeholder:text-faint hover:ring-ring-control-hover focus:shadow-field focus:ring-ring-field focus:outline-none disabled:opacity-50 aria-invalid:ring-destructive'
+  'transition-state w-full rounded-control bg-field px-2.5 text-sm text-foreground pointer-coarse:text-md/5 ring-1 ring-ring-control ring-inset placeholder:text-faint hover:ring-ring-control-hover focus:shadow-field focus:ring-ring-field focus:outline-none disabled:opacity-50 aria-invalid:ring-destructive'
 
 /** `unit`: a sign that stands in the field before what is typed, such as `$`. The label says it in words. */
 export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement> & { unit?: string }>(function Input({ className, unit, ...rest }, ref) {
@@ -32,7 +32,7 @@ export const SearchField = forwardRef<HTMLInputElement, InputHTMLAttributes<HTML
   return (
     <label className={cn('transition-state flex h-8 cursor-text items-center gap-2 rounded-control bg-sunk px-2.5 text-icon shadow-sunk focus-within:bg-field focus-within:text-foreground focus-within:shadow-field focus-within:ring-1 focus-within:ring-ring-field focus-within:ring-inset', className)}>
       <Icon icon={Search} size={15} />
-      <input ref={ref} type="text" autoComplete="off" spellCheck={false} className="selectable h-full min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-faint" {...rest} />
+      <input ref={ref} type="text" autoComplete="off" spellCheck={false} className="selectable h-full min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-faint pointer-coarse:text-md" {...rest} />
       {trailing}
     </label>
   )

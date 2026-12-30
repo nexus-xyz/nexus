@@ -4,7 +4,7 @@ import { navigate } from '@/models/navigation'
 import { openOverlay } from '@/models/overlay'
 import { setTeamOpen, useSettings } from '@/models/settings'
 import { cn } from '@/lib/cn'
-import { Chevron, Icon, IconButton } from '@/ui'
+import { Chevron, Icon, IconButton, Popover, PopoverContent, PopoverTrigger } from '@/ui'
 import type { Teammate } from '@shared/rest/team'
 import { useTeam } from './presence'
 import { useWatching } from './watching'
@@ -34,7 +34,12 @@ export function TeamSection() {
           {online > 0 && <span className="text-xs font-normal text-faint">{online} online</span>}
           <Chevron open={open} className="-mr-0.5 -ml-1 text-faint" />
         </button>
-        <IconButton icon={Info} label={SHARING} aria-label="What teammates see" size="sm" />
+        <Popover>
+          <PopoverTrigger asChild>
+            <IconButton icon={Info} label="What teammates see" tooltip={false} size="sm" />
+          </PopoverTrigger>
+          <PopoverContent aria-label="What teammates see" side="top">{SHARING}</PopoverContent>
+        </Popover>
       </div>
       {open && (
         <>

@@ -4,11 +4,15 @@ import { Button, Pill } from '@/ui'
 import { type Paying, usePaying } from './Gauge'
 import { closeWarning, useClosedWarnings, warningOf, warningWords } from './plan'
 
-/** Says that little of the plan is left. Closed, it stays away until that limit resets, or runs out. */
-export function LowPlan(of: Paying) {
+/**
+ * Says that little of the plan is left. Closed, it stays away until that limit resets, or runs out. `onlyOut`: before a
+ * session starts it speaks only once nothing is left, as the ring in the tray already shows the number.
+ */
+export function LowPlan({ onlyOut, ...of }: Paying & { onlyOut?: boolean }) {
   const { plan } = usePaying(of)
   const closed = useClosedWarnings()
   if (!plan?.low || !of.agent || of.session?.limited || of.session?.onCredits) return null
+  if (onlyOut && plan.left > 0) return null
   const id = warningOf(of.agent, of.session ? of.session.account : of.account, plan)
   // eslint-disable-next-line react-hooks/purity -- a clock
   const now = Date.now()

@@ -26,7 +26,9 @@ import shutil
 import stat
 import subprocess
 
-from sandbox_profile import DEFAULT_GATEWAY, Fail, read_json, write_json
+from sandbox_profile import Fail, import_cli, read_json, write_json
+
+DEFAULT_GATEWAY = "https://api.nexus.inc"
 
 ELECTRON_ID = "xyz.nexus.desktop-electron"
 GPUI_ID = "xyz.nexus.desktop"
@@ -50,6 +52,7 @@ class ElectronSource:
         home = home or os.path.expanduser("~")
         self.env = env
         self.config = env.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
+        self.cli_config = env.get("NEXUS_CONFIG") or os.path.join(home, ".nexus", "factory", "config.json")
 
     def own(self, *parts):
         return os.path.join(self.config, ELECTRON_ID, *parts)
@@ -139,6 +142,7 @@ def profile_prefs(profile):
 
 def prepare(profile, source, sign_in=True):
     """Makes the Electron app's folders and imports what it takes from the person. Answers a summary."""
+    profile.make()
     for private in (os.path.join("config", ELECTRON_ID), os.path.join("config", PREFS_FOLDER),
                     os.path.join("data", ELECTRON_ID)):
         os.makedirs(profile.path(private), exist_ok=True)
@@ -148,6 +152,7 @@ def prepare(profile, source, sign_in=True):
         found = import_sign_in(profile, source)
         summary.update(signedIn=found is not None, signIn=found)
         import_settings(profile, source)
+        import_cli(profile, source)
     write_prefs(profile, source)
     return summary
 

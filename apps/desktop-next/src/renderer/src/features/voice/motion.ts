@@ -1,7 +1,7 @@
 import type { VoiceState } from './call'
 
-// How the mark shows a call, as plain functions: its light and its ring carry the state and the voices. A port of
-// crates/nexus-desktop-voice/src/motion.rs, which has them from the web kit. `clock` and `since` are in ms.
+// How the mark shows a call, as plain functions: its light and its ring carry the state and the voices, with them from
+// the web kit. `clock` and `since` are in ms.
 
 /** The mark's layers, from the rim (0) to the eye. */
 export const LAYERS = 11

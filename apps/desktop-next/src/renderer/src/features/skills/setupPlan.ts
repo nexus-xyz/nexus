@@ -1,4 +1,4 @@
-// From the picked rows to what to save (GPUI's nexus-importers plan.rs): a row Nexus already has is skipped, never
+// From the picked rows to what to save: a row Nexus already has is skipped, never
 // overwritten.
 import type { SetupFound } from '@shared/contract/setup'
 

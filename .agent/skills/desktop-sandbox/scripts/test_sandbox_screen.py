@@ -8,8 +8,8 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
-import sandbox_screen as screen  # noqa: E402
-from sandbox_profile import Fail  # noqa: E402
+import sandbox_screen as screen
+from sandbox_profile import Fail
 
 
 def installed(*tools):
@@ -81,7 +81,7 @@ class DisplayFileTests(unittest.TestCase):
         """Runs the real script lines in sh, with a stand-in app, and reads the file back."""
         with tempfile.TemporaryDirectory() as run:
             script = os.path.join(run, "session.sh")
-            lines = screen.session_lines(screen.XVFB, ["XDG_DATA_HOME"], "/bin/true")
+            lines = screen.session_lines(screen.XVFB, ["XDG_DATA_HOME"], ["/bin/true"])
             # dbus-update-activation-environment is not needed for the test: the script ignores its failure.
             with open(script, "w", encoding="utf-8") as file:
                 file.write("\n".join(lines) + "\n")
@@ -94,7 +94,7 @@ class DisplayFileTests(unittest.TestCase):
                          {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/x", "DISPLAY": ":99", "XAUTHORITY": "/tmp/xa b"})
 
     def test_kwin_scripts_write_no_display_file(self):
-        lines = screen.session_lines(screen.KWIN, [], "/app")
+        lines = screen.session_lines(screen.KWIN, [], ["/app"])
         self.assertFalse(any(screen.DISPLAY_FILE in line for line in lines))
         self.assertIn("WAYLAND_DISPLAY", lines[1])
         self.assertEqual(lines[-1], "exec '/app'")

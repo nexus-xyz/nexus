@@ -1,6 +1,6 @@
 //! A dev server's port on a remote machine, reached from this computer: an
 //! `ssh -N -L` child ([`Target::forward`]) from a free port on this computer's loopback to the port on the machine.
-//! A cloud machine's Preview (nexus-cloud) and a server session's Browser (Nexus GPUI) both keep theirs here.
+//! A cloud machine's Preview (nexus-cloud) and a server session's Browser both keep theirs here.
 //!
 //! [`Forwards`] holds one machine's forwards by remote port. It reuses a live one, starts a new one when its child
 //! died, and closes them all when the machine goes away (dropped or [`Forwards::close`]): each child is killed when

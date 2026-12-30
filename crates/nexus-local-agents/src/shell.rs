@@ -138,7 +138,8 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755));
         }
-        let path = format!("/nonexistent:{}", dir.display());
+        let path = std::env::join_paths([Path::new("/nonexistent"), &dir]).expect("a PATH");
+        let path = path.to_string_lossy();
         let found = find_agent(Agent::Claude, &map(&[("PATH", &path)]), false, Path::new("/"));
         assert_eq!(found, Ok(Some(bin.clone())));
         assert_eq!(

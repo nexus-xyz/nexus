@@ -1,7 +1,7 @@
 import { defineLater } from './api'
 import type { Obj } from './read'
 
-// The audit log (crates/nexus-desktop-pages/src/audit.rs).
+// The audit log.
 
 export interface AuditEvent {
   id: string

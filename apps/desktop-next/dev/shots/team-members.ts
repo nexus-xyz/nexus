@@ -33,14 +33,20 @@ const open = async (page: Page) => {
   await page.getByRole('table', { name: 'Members of the team' }).waitFor()
   await page.getByRole('button', { name: 'Remove Alexandria Montgomery-Fitzgerald' }).waitFor()
   await page.getByRole('table', { name: 'Members of the team' }).evaluate((table) => table.scrollIntoView({ block: 'center' }))
-  const off = await page.getByRole('table', { name: 'Members of the team' }).evaluate((table) => table.parentElement!.scrollWidth > table.parentElement!.clientWidth)
-  if (off) throw new Error('The members table runs off its card')
+  const table = page.getByRole('table', { name: 'Members of the team' })
+  const lead = table.getByRole('row').filter({ hasText: 'Ana Lima' }).getByText('Lead', { exact: true })
+  if ((await lead.filter({ visible: true }).count()) !== 1) throw new Error('Show the role exactly once')
+  if (await table.evaluate((el) => el.parentElement!.scrollWidth > el.parentElement!.clientWidth)) throw new Error('The members table runs off its card')
+  for (const text of [team.memberList[2]!.name, team.memberList[2]!.email, team.pendingList[0]!.email]) {
+    if (await table.getByText(text, { exact: true }).evaluate((el) => el.scrollWidth > el.clientWidth)) throw new Error('The member identity is cut off')
+  }
 }
 
 const shot = (size?: [number, number]) => ({ path: '/settings?section=teams', size, run: open })
 
 export default {
   members: shot([1280, 800]),
+  'members-1000': shot([1000, 900]),
   'members-860': shot([860, 900]),
   'members-390': shot([390, 844]),
 } satisfies Shots

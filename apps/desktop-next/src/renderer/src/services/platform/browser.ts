@@ -1,5 +1,6 @@
 import { readJson, writeJson } from '../persist'
 import type { Api, AuthState, CloudOff, DesktopData, EventName, Events, Method, PlansView } from '@shared/contract'
+import { withDefaultInterface } from '@shared/defaultInterface'
 import { Gateway, GatewayError } from '@shared/gateway'
 import { type Socket, type Transport, webSocketTransport } from '@shared/nexus-kit/protocol/client'
 import { restHandlers } from '@shared/rest'
@@ -230,6 +231,9 @@ export function browserPlatform(): Platform {
     'app.newWindow': () => void window.open(location.href, '_blank', 'noopener'),
     'app.setTheme': () => {},
     'app.setGlass': () => {},
+    'app.leaveDefaultInterface': () => location.replace(withDefaultInterface(location.href, false)),
+    // A browser has this page only.
+    'app.restoreDefaultInterface': () => emit('app.restoreDefaultInterface', null),
     'app.cue': () => false,
     'app.takeCrash': () => null,
     'app.takeErrors': () => [],
