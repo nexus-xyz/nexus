@@ -25,7 +25,7 @@ const pickWay = async (page: Page) => {
 const off = async (page: Page) => {
   await waits(page)
   await page.getByRole('button', { name: 'More for this limit' }).click()
-  await page.getByRole('menuitem', { name: 'Turn off' }).waitFor()
+  await page.getByRole('menuitem', { name: "Don't continue at reset" }).waitFor({ timeout: 4000 })
 }
 const on = async (page: Page) => {
   await page.getByText(/^On Nexus credits until your plan resets at /).waitFor()
