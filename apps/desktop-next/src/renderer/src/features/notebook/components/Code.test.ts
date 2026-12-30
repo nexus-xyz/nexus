@@ -43,3 +43,12 @@ it('keeps snake case names whole when they fit on the next line', () => {
   const html = renderToStaticMarkup(codeLines('is_id_in_test_set(id_column, test_ratio)'))
   expect(html).toContain('is_id_in_test_set(<wbr/>id_column,<wbr/> test_ratio)')
 })
+
+it('breaks after an assignment before it breaks inside its value, keeping operators whole', () => {
+  const source = 'Dense(100,activation="relu",penalty="he_normal",use=a==b,f=x=>x)'
+  const html = renderToStaticMarkup(codeLines(source))
+  expect(html).toContain('penalty=<wbr/>&quot;he_normal&quot;')
+  expect(html).toContain('a==<wbr/>b')
+  expect(html).toContain('x=&gt;x')
+  expect(parser.parseFromString(html, 'text/html').documentElement?.textContent).toBe(source)
+})
