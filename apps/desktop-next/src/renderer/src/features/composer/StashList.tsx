@@ -36,7 +36,7 @@ export function StashList({ drafts, draft, open, onOpenChange }: StashProps & { 
           }}
         >
           {drafts.map(({ id, text }) => (
-            <li key={id} className="group/stash flex items-center min-h-8 gap-1 rounded-control pr-1 focus-within:bg-hover hover:bg-hover">
+            <li key={id} className="group/stash flex items-center min-h-8 gap-1 rounded-control pr-1 focus-within:bg-hover hover:bg-hover has-[[data-row]:focus-visible]:outline-2 has-[[data-row]:focus-visible]:-outline-offset-2 has-[[data-row]:focus-visible]:outline-focus">
               <button
                 type="button"
                 data-row

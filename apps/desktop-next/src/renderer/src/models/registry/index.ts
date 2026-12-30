@@ -89,7 +89,7 @@ export interface SettingsSection {
   order?: number
   /** Words that the settings search also finds it by. */
   words?: string
-  /** Tables: the page is as wide as GPUI makes those. */
+  /** Tables: the page is as wide as the desktop app makes those. */
   wide?: boolean
   /** False: the person may not see it, so the list leaves it out. */
   visible?(access: Access): boolean

@@ -5,8 +5,12 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 type AttachJob = fn(u32) -> io::Result<Box<dyn crate::probe::WindowsJob>>;
 
+/// Holds a command's process suspended until it is in its job.
 #[cfg(windows)]
-pub(crate) static JOB_HOOKS: std::sync::OnceLock<(fn(&mut Command), AttachJob)> = std::sync::OnceLock::new();
+type SuspendJob = fn(&mut Command);
+
+#[cfg(windows)]
+pub(crate) static JOB_HOOKS: std::sync::OnceLock<(SuspendJob, AttachJob)> = std::sync::OnceLock::new();
 
 pub(crate) struct Start {
     grouped: bool,

@@ -42,5 +42,5 @@ queryClient.getQueryCache().subscribe((event) => {
 export function sayNoSideChat() {
   const title = "Couldn't open a side chat"
   dropNotices(title)
-  notify(title, { tone: 'error', description: OLDER, stays: true })
+  notify(title, { tone: 'error', description: OLDER })
 }

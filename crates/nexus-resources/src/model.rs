@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
-    /// The desktop app's own process: GPUI, its views and its threads.
+    /// The desktop app's own process: the app, its views and its threads.
     App,
     /// Chromium's processes for the app's web views (CEF): renderers, GPU, network.
     Web,

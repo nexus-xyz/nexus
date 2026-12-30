@@ -1,5 +1,5 @@
 //! Nexus UI's paths, `/app/<org>/<page>`: [`split_org_path`] and [`app_path`] as `ui/src/lib/org-path.ts` has them.
-//! Nexus GPUI writes each app window's place in its settings file with them.
+//! The desktop app writes each app window's place in its settings file with them.
 
 /// The first segments after `/app` that are Nexus UI's own pages, never an organization (`RESERVED_SEGMENTS`).
 pub const RESERVED_SEGMENTS: [&str; 10] = [

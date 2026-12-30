@@ -364,7 +364,7 @@ export function Home({ project: asked }: { project?: string }) {
           )}
           {paying && (
             <Pills className="mt-2">
-              <LowPlan {...paying} />
+              <LowPlan {...paying} onlyOut />
             </Pills>
           )}
           {/* Each waits in its own place. Without it the page is hidden while one loads, and what is typed goes nowhere. */}

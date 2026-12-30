@@ -1,6 +1,6 @@
 import { newIdempotencyKey } from '../../nexus-kit/idempotency-key'
 import { defineRest } from '../api'
-import { list, obj, str } from '../read'
+import { list, nullIfMissing, obj, str } from '../read'
 
 function profile(value: unknown) {
   const item = obj(value)
@@ -13,7 +13,7 @@ function profile(value: unknown) {
 }
 
 export default defineRest<'profile'>({
-  'profile.read': (_, rest) => rest.get('/v1/profile').then(profile).catch(() => null),
+  'profile.read': (_, rest) => rest.get('/v1/profile').then(profile).catch(nullIfMissing),
   'profile.update': async (change, rest) => profile(await rest.patch('/v1/profile', change)),
   'profile.handle': async (body, rest) => { await rest.put('/v1/people/me/handle', body) },
   'profile.photo': async ({ data }, rest) => {

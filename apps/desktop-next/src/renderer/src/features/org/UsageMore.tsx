@@ -13,7 +13,7 @@ import { Export } from './UsageExport'
 import { hours, percent, spell } from './usageWords'
 import { outcomeDone, outcomeRest, runningCount } from './tableFolds'
 
-// Usage › Coding agents, Cloud and Artifacts: counts from the same addresses that GPUI and the website read.
+// Usage › Coding agents, Cloud and Artifacts: counts from the same addresses that the desktop app and the website read.
 
 export const useAgentUsage = (enabled = true) => {
   const range = useView((s) => s.range)

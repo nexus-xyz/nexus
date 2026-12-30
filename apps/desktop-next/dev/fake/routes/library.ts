@@ -8,7 +8,7 @@ import { chatShare, endChatShare } from './chat'
 const BORN = Date.now()
 const ago = (hours: number) => new Date(START + Date.now() - BORN - hours * 3_600_000).toISOString()
 const share = (id: string, title: string, hours: number, extra: object = {}) => ({ id, kind: 'page', pageId: `pag_${id}`, pageFormat: 'html', title, author: { name: 'Ana Lima', email: 'ana@example.com' }, mine: false, external: false, status: 'active', audience: { kind: 'org' }, createdAt: ago(hours), ...extra })
-const withMe = () => [share('art_1', 'Launch plan', 3, { pageFormat: 'md', pageVersion: 2 }), share('art_2', 'Why sign-up is slow', 40, { kind: 'chat', version: 3, pageId: undefined, pageFormat: undefined })]
+const withMe = () => [share('art_1', 'Launch plan', 3, { pageFormat: 'md', pageRole: 'edit' }), share('art_2', 'Why sign-up is slow', 40, { kind: 'chat', version: 3, pageId: undefined, pageFormat: undefined })]
 const byMe = () => [share('art_3', 'Spend dashboard', 8, { mine: true, author: { name: 'Sam Example' }, publicUrl: 'https://nexus.example/a/tok', audience: { kind: 'public' } })]
 /** A colleague's link for people outside: Gateway reads it by its id and lists it for nobody else. */
 const unlisted = (world: World) => part(world, 'unlisted', () => [share('art_9', 'Press kit', 30, { variant: 'member', author: { name: 'Jonas Weber' }, audience: { kind: 'external', people: ['kim@partner.example'] } })])
@@ -42,6 +42,34 @@ const bodyOf = (title: string, version: number, format: string) =>
   format === 'board'
     ? `<div data-board style="position:relative;width:300px;height:420px;margin:24px auto;border:1px solid #ddd;border-radius:16px;padding:28px;box-sizing:border-box"><h1 data-layer="Title" style="font-size:22px">Welcome to Acme</h1><p data-layer="Intro">Bring your team in three steps.</p><div data-layer="Start button" style="background:#111;color:#fff;border-radius:8px;padding:12px;text-align:center">Start</div></div><p style="text-align:center"><button data-full>Full view</button> <button data-ask>3 variants</button></p><script>${BOARD}</script>`
     : `<h1 style="font-size:24px;margin:0 0 4px">${title}</h1><p style="color:#666;margin:0 0 20px">November 2026, version ${version}</p>${version > 4 ? '<h2 style="font-size:16px">By team</h2>' : ''}<div style="display:flex;gap:12px;align-items:flex-end;height:160px">${BARS}</div><p id="words">Spend went up by 12% this month, most of it in the last week.</p><button style="font:inherit;padding:6px 14px">Set a budget</button><script>${SELECT}</script><script>${POINTING}</script>`
+/** What people wrote in a page here, by version, and what its editors typed since the last. */
+const written = (world: World, id: string) => part(world, `text:${id}`, (): { versions: Record<number, string>; typed?: string } => ({ versions: {} }))
+/** A page's source: what somebody wrote, or what it had from the start. */
+export function textOf(world: World, id: string, version: number): string {
+  const mine = written(world, id).versions[version]
+  if (mine !== undefined) return mine
+  const page = insideOf(world, id)
+  if (page.format === 'md') return DOC(page.title)
+  return `<h1 style="font-size:24px;margin:0 0 4px">${page.title}</h1>\n<p style="color:#666;margin:0 0 20px">November 2026</p>\n${version > 4 ? '<h2 style="font-size:16px">By team</h2>\n' : ''}<div style="display:flex;gap:12px;align-items:flex-end;height:160px">\n${BARS.replaceAll('</div>', '</div>\n')}</div>\n<p>Spend went up by 12% this month, most of it in the last week.</p>\n<button style="font:inherit;padding:6px 14px">Set a budget</button>\n`
+}
+export function writeText(world: World, id: string, text: string) {
+  const page = insideOf(world, id)
+  page.latestVersion++
+  const here = written(world, id)
+  here.versions[page.latestVersion] = text
+  here.typed = undefined
+}
+export const typedText = (world: World, id: string, text: string) => void (written(world, id).typed = text)
+export const pageNow = (world: World, id: string) => insideOf(world, id)
+/** Enough of Markdown for a page to look like one. */
+const drawn = (text: string, format: string) =>
+  format !== 'md'
+    ? text
+    : text
+        .split(/\n{2,}/)
+        .map((block) => (/^#/.test(block) ? block.replace(/^(#+) (.*)$/s, (_, marks: string, words: string) => `<h${marks.length}>${words}</h${marks.length}>`) : /^- /.test(block) ? `<ul>${block.replace(/^- (.*)$/gm, '<li>$1</li>')}</ul>` : `<p>${block}</p>`).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>'))
+        .join('')
+const frameOf = (inside: string) => ({ url: `data:text/html,${encodeURIComponent(`<!doctype html><meta charset="utf-8"><script>${LOADED};${PICTURE}</script><body style="font:15px system-ui;margin:32px;background:#fff;color:#111">${inside}<script>${SELECT}</script>`)}` })
 const frame = (title: string, version = 1, format = 'html') => ({ title, url: `data:text/html,${encodeURIComponent(`<!doctype html><meta charset="utf-8"><script>${LOADED};${PICTURE}</script><body style="font:15px system-ui;margin:32px;background:#fff;color:#111">${bodyOf(title, version, format)}<p style="color:#888;font-size:12px" id="out"></p><script>document.getElementById('out').append('Scripts run; the app is out of reach: ' + (window.origin === 'null'))</script>`)}` })
 /** What the agent's page tool does: one version more. */
 export function writeVersion(world: World, id: string) {
@@ -72,12 +100,12 @@ const shape = (type: string, x: number, y: number, w: number, h: number, z: stri
 const line = (from: string, to: string, z: string) => ({ type: 'connector', from: { shape: from }, to: { shape: to }, z, color: 'gray', arrows: 'end' })
 const WHITEBOARD = { kind: 'board', version: 1, shapes: { t: shape('text', 0, -70, 500, 40, 'a', 'ink', 'From the invitation to the first session', { size: 'l' }), a: shape('rect', 0, 20, 170, 80, 'b', 'ice', 'Opens the link'), b: shape('rect', 270, 20, 170, 80, 'c', 'ice', 'Signs in'), c: shape('diamond', 530, -10, 190, 140, 'd', 'apricot', 'Has a project?'), d: shape('rect', 530, 220, 190, 80, 'e', 'mint', 'Starts a session', { fill: 'solid' }), e: shape('sticky', 0, 180, 170, 150, 'f', 'iris', 'Most people stop here on a phone'), f: shape('sticky', 220, 200, 170, 150, 'g', 'orchid', 'Ask for the name later'), ab: line('a', 'b', 'h'), bc: line('b', 'c', 'i'), cd: line('c', 'd', 'j') } }
 /** The page behind an id: one of the person's own, or one that somebody shared. */
-const insideOf = (world: World, id?: string) => {
+const insideOf = (world: World, id?: string): Pick<FakePage, 'title' | 'format' | 'latestVersion' | 'poster'> => {
   const mine = part(world, 'pages', pages).find((one) => one.id === id)
   if (mine) return mine
   const given = (part(world, 'sharedWithMe', withMe) as { pageId?: string; title: string; pageFormat?: string; poster?: string }[]).find((one) => one.pageId === id)
   if (!given) throw new Refused(404, 'not_found', 'This page is gone.')
-  return { title: given.title, format: given.pageFormat ?? 'html', latestVersion: 2, poster: given.poster }
+  return part(world, `given:${id}`, () => ({ title: given.title, format: given.pageFormat ?? 'html', latestVersion: 2, poster: given.poster }))
 }
 
 export default {
@@ -138,8 +166,7 @@ export default {
     if (params.version !== 'latest' && !(Number(params.version) >= 1 && Number(params.version) <= page.latestVersion)) throw new Refused(404, 'not_found', 'No such version.')
     if (page.format === 'sheet') return SHEET
     if (page.format === 'board') return WHITEBOARD
-    if (page.format === 'md') return DOC(page.title)
-    return `<h1>${page.title}</h1>\n<!-- version ${params.version} -->`
+    return new Bytes(Buffer.from(textOf(world, params.id!, params.version === 'latest' ? page.latestVersion : Number(params.version))), 'text/plain; charset=utf-8')
   },
   'GET /v1/pages/:id/comments': ({ world, params }) => ({ comments: commentsOf(world, params.id), owner: true }),
   'POST /v1/pages/:id/comments': ({ world, params, body }) => {
@@ -172,9 +199,16 @@ export default {
   'GET /v1/pages': ({ world, query }) => partOf('pages', part(world, 'pages', pages), query),
   'GET /v1/pages/:id/versions/:version/frame': ({ world, params }) => {
     const page = insideOf(world, params.id)
-    return frame(page.title, params.version === 'latest' ? page.latestVersion : Number(params.version), page.format)
+    const version = Number(params.version) || page.latestVersion
+    const { versions, typed } = written(world, params.id!)
+    if (params.version === 'live' || versions[version] !== undefined) return { title: page.title, ...frameOf(drawn((params.version === 'live' ? typed : undefined) ?? textOf(world, params.id!, version), page.format)) }
+    return frame(page.title, version, page.format)
   },
-  'GET /v1/artifacts/:id/frame': ({ world, params }) => frame(part(world, 'sharedWithMe', withMe).concat(unlisted(world)).find((a) => a.id === params.id)?.title ?? 'Page'),
+  'GET /v1/artifacts/:id/frame': ({ world, params }) => {
+    const found = part(world, 'sharedWithMe', withMe).concat(unlisted(world)).find((a) => a.id === params.id)
+    const text = found?.pageId && Object.values(written(world, found.pageId).versions).at(-1)
+    return text ? { title: found.title, ...frameOf(drawn(text, found.pageFormat ?? 'html')) } : frame(found?.title ?? 'Page')
+  },
   'GET /v1/artifacts/:id': ({ world, params }) => {
     const chat = chatShare(world, params.id)
     if (chat) return { ...chat, messages: [] }

@@ -9,7 +9,7 @@ Rules, commands and guides are not here. They are in the docs that people read t
 
 1. [AGENTS.md](../AGENTS.md): the shared engineering rules, and the read order for this repository's docs.
 2. [docs/engineering/rules.md](../docs/engineering/rules.md) and the guide of the part you change, such as
-   [apps/desktop/docs/code-guide.md](../apps/desktop/docs/code-guide.md).
+   [apps/desktop-next/AGENTS.md](../apps/desktop-next/AGENTS.md).
 3. [memory/INDEX.md](memory/INDEX.md): what earlier agents learned here.
 4. The skill or workflow that matches your task.
 
@@ -25,8 +25,5 @@ Rules, commands and guides are not here. They are in the docs that people read t
 
 ## Skills
 
-- [desktop-odd-behavior](skills/desktop-odd-behavior/SKILL.md): turn an odd look or behavior in the desktop app into a
-  design page and a change proposal.
-- [desktop-sandbox](skills/desktop-sandbox/SKILL.md): run, drive and screenshot a desktop build in a headless sandbox,
-  signed in as the person. The Electron app by default; the GPUI app with `--shell gpui`.
-- [gpui-dev](skills/gpui-dev/SKILL.md): the dev build of the desktop app, `origin/main` plus an include list.
+- [desktop-sandbox](skills/desktop-sandbox/SKILL.md): run, drive and screenshot the Electron app in a headless sandbox.
+- [desktop-dev](skills/desktop-dev/SKILL.md): the Electron app's dev build, `origin/main` plus an include list.

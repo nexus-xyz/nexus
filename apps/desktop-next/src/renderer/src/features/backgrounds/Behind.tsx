@@ -4,7 +4,7 @@ import type { Art, Strength } from './choice'
 import { draw, type Drawing } from './draw'
 import { useLookedAt, useReduced } from './motion'
 
-/** GPUI lays a veil of the page's ground over the art: this is what comes through it. */
+/** The desktop app lays a veil of the page's ground over the art: this is what comes through it. */
 const THROUGH: Record<Strength, number> = { faint: 0.45, normal: 0.85, bold: 1 }
 
 /** The art thins out behind the message box: 30% in the middle of the page, all of it from an oval on. */

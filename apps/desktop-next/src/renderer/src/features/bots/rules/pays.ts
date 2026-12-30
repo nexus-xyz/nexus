@@ -1,7 +1,7 @@
 import type { Bot } from '@shared/rest/bots'
 import { agentOf, BOT_AGENTS } from './bots'
 
-// Who pays for a bot's runs, and why it cannot be the other. A port of crates/nexus-desktop-pages/src/bots/who_pays.rs.
+// Who pays for a bot's runs, and why it cannot be the other.
 
 export type Payer = 'plan' | 'budget'
 export interface PaysFor {

@@ -168,7 +168,7 @@ export function Shell() {
       aria-hidden={!tool || undefined}
       className={cn(shown.drawer ? 'absolute inset-y-0 right-0 z-20 flex bg-cover shadow-pop' : cn('z-1 flex min-w-70 shrink', tool ? 'relative' : 'absolute inset-y-0 right-0'), shown.max && 'min-w-0 flex-1', !tool && shown.max && 'w-full bg-sheet')}
       style={{
-        // GPUI's drawer sizes: a page takes more than the other tools.
+        // The desktop app's drawer sizes: a page takes more than the other tools.
         width: shown.drawer ? `min(${shown.tool === 'artifacts' ? '600px' : '380px'}, calc(100% * ${shown.tool === 'artifacts' ? 1 : 0.92}))` : undefined,
         '--bar-lead': shown.max && !docked && !ide ? lead : '0px',
         '--bar-trail': ide ? '0px' : trail,

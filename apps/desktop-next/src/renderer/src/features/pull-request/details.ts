@@ -1,5 +1,5 @@
 // What the pull request page needs beyond `gh pr view`: which methods the repository allows, auto-merge, the merge
-// queue, the required checks and the review comments. GPUI asks GitHub's GraphQL the same (nexus-pull-requests
+// queue, the required checks and the review comments. The desktop app asks GitHub's GraphQL the same (nexus-pull-requests
 // pull_page.rs).
 
 import type { MergeMethod, Pull } from './gh'

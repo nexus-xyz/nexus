@@ -1,5 +1,5 @@
 //! "Write it"'s call: the commit message or the pull request's text drafted from a [`draft::Context`] by a model
-//! through Nexus Gateway, with the person's token. Nexus GPUI's commit and pull request
+//! through Nexus Gateway, with the person's token. The desktop app's commit and pull request
 //! forms make it. The app's own, never a remote host's: a host has no token to call
 //! Gateway with.
 

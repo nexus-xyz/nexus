@@ -40,13 +40,13 @@ export function chargeNotice(a: AfterTheFact, minFinalUsd: number): ChargeNotice
   const said = (title: string, paused: string, afterIt: string, action: ChargeNotice['action']): ChargeNotice => ({ title, body: last ? afterIt : `${paused} ${KEEPS}`, action, stops: !last })
   switch (phaseOf(a)) {
     case 'failed':
-      return said(`${charge} didn't go through${a.failed && WHY[a.failed] ? `: ${WHY[a.failed]}` : ''}.`, 'Models that run on Nexus credits are paused until a charge goes through.', 'Nothing else runs on the card.', 'fix')
+      return said(`${charge} didn't go through${a.failed && WHY[a.failed] ? `: ${WHY[a.failed]}` : ''}.`, 'Models that the card pays for are paused until a charge goes through.', 'Nothing else runs on the card.', 'fix')
     case 'retrying':
-      return said(`${charge} didn't go through. Nexus is trying it again now.`, "Models that run on Nexus credits stay paused until it's paid.", 'Nothing else runs on the card.', 'fix')
+      return said(`${charge} didn't go through. Nexus is trying it again now.`, "Models that the card pays for stay paused until it's paid.", 'Nothing else runs on the card.', 'fix')
     case 'needs_confirmation':
-      return said(`The ${last ? 'final charge' : 'charge'}${of(a.unpaidUsd)} needs the cardholder's confirmation.`, 'Until then, models that run on Nexus credits are paused.', "Confirm it on the bank's page.", 'confirm')
+      return said(`The ${last ? 'final charge' : 'charge'}${of(a.unpaidUsd)} needs the cardholder's confirmation.`, 'Until then, models that the card pays for are paused.', "Confirm it on the bank's page.", 'confirm')
     case 'disputed':
-      return said('A payment on the card was disputed.', 'Models that run on Nexus credits are paused until you add another card.', 'Add another card so the final charge goes through.', 'another')
+      return said('A payment on the card was disputed.', 'Models that the card pays for are paused until you add another card.', 'Add another card so the final charge goes through.', 'another')
     case 'charging':
       return { title: `${last ? 'The final charge' : 'A charge'}${of(a.chargeUsd)} is going through.`, stops: false }
     case 'off_owing':

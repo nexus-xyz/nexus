@@ -4,7 +4,7 @@ import { ModelChip, useStartWithoutProject } from '@/features/no-project'
 import { Composer } from '@/features/composer'
 import { SessionView } from '@/features/session'
 import { useAccount } from '@/models/account'
-import { writeDraft } from '@/models/drafts'
+import { addToDraft } from '@/models/drafts'
 import { keyCaps, keysOf } from '@/models/keys'
 import { pathOf, useNavigation } from '@/models/navigation'
 import { failed } from '@/models/notices'
@@ -175,7 +175,7 @@ function Fresh({ name, onStart }: { name: string | null; onStart(chat: string): 
         </p>
         <div className="flex flex-col items-center gap-1.5">
           {IDEAS.map((idea) => (
-            <Button key={idea} size="sm" onClick={() => writeDraft(DRAFT, idea)}>
+            <Button key={idea} size="sm" onClick={() => addToDraft(DRAFT, idea)}>
               {idea}
             </Button>
           ))}

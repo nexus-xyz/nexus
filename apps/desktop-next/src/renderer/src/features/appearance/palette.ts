@@ -1,54 +1,118 @@
 import type { Palette } from '@shared/rest/colours'
+import { check, type ThemeRulesAnswer } from '@shared/nexus-kit/theme-rules'
 import { fromVsCode, isVsCode, plainJson } from './vscode'
 
-// Only these colour properties can change. Text, fonts and layout stay with the app.
-const tokens: Record<string, [string, string]> = {
-  'nx-frame': ['ground', 'window'], 'nx-bg': ['background', 'main'], 'nx-bg-subtle': ['sidebar', 'sidebar'],
-  'nx-bg-raised': ['surface', 'raised'], 'nx-bg-sunken': ['field', 'input'], 'nx-code-well': ['well', 'code'],
-  'nx-hover': ['hover', 'hover'], 'nx-control-on': ['selected', 'selected'], 'nx-line': ['border', 'hairline'],
-  'nx-icon': ['icon', 'icon'], 'nx-fg': ['foreground', 'text'], 'nx-fg-muted': ['muted-foreground', 'text-2'],
-  'nx-fg-faint': ['faint', 'text-3'], 'nx-primary': ['primary', 'primary'], 'nx-on-primary': ['primary-foreground', 'on-primary'],
+/**
+ * The one map from a theme's colour tokens to the colours of ui/tokens.css (`--color-<name>`). Its keys are every token
+ * the theme rules accept for a theme kept on the account (ACCOUNT in nexus-kit/theme-rules/tokens.ts), no more and no
+ * less. A token with no colour here is checked and kept in the theme, and this app does not show it. When two tokens
+ * paint one colour, the later row wins: Nexus UI's own `nx-` tokens over the shared ones. Text, fonts and layout stay
+ * with the app.
+ */
+export const PAINTS: Readonly<Record<string, readonly string[]>> = {
+  background: ['background'],
+  foreground: ['foreground'],
+  card: ['card'],
+  'card-foreground': [],
+  popover: ['menu'],
+  'popover-foreground': [],
+  primary: ['primary'],
+  'primary-foreground': ['primary-foreground'],
+  secondary: [],
+  'secondary-foreground': [],
+  muted: ['muted'],
+  'muted-foreground': ['muted-foreground'],
+  accent: ['hover'],
+  'accent-foreground': [],
+  border: ['border'],
+  input: [],
+  ring: ['focus'],
+  'selection-background': [],
+  'selection-foreground': [],
+  'nx-frame': ['ground'],
+  'nx-bg': ['background'],
+  'nx-bg-subtle': ['sidebar'],
+  'nx-bg-sunken': ['field', 'sunk'],
+  'nx-bg-raised': ['surface'],
+  'nx-code-well': ['well'],
+  'nx-terminal': [],
+  'nx-terminal-text': [],
+  'nx-fill': ['muted'],
+  'nx-fill-strong': ['bubble'],
+  'nx-hover': ['hover'],
+  'nx-control-fill': ['control'],
+  'nx-control-on': ['selected'],
+  'nx-edge': ['ring-control'],
+  'nx-edge-strong': ['ring-control-hover'],
+  'nx-line': ['border'],
+  'nx-line-strong': [],
+  'nx-fg': ['foreground', 'secondary'],
+  'nx-fg-strong': ['strong'],
+  'nx-fg-soft': ['secondary'],
+  'nx-fg-muted': ['muted-foreground'],
+  'nx-fg-faint': ['faint'],
+  'nx-icon': ['icon'],
+  'nx-primary': ['primary'],
+  'nx-on-primary': ['primary-foreground'],
+  'nx-ring': ['focus'],
+}
+const properties = [...new Set(Object.values(PAINTS).flat())].map((name) => `--color-${name}`)
+
+// A published theme's manifest names (CATALOG in nexus-kit/theme-rules/tokens.ts).
+const catalog: Record<string, string> = {
+  'nx-frame': 'window', 'nx-bg': 'main', 'nx-bg-subtle': 'sidebar', 'nx-bg-raised': 'raised', 'nx-bg-sunken': 'input',
+  'nx-code-well': 'code', 'nx-hover': 'hover', 'nx-control-on': 'selected', 'nx-line': 'hairline', 'nx-icon': 'icon',
+  'nx-fg': 'text', 'nx-fg-muted': 'text-2', 'nx-fg-faint': 'text-3', 'nx-primary': 'primary', 'nx-on-primary': 'on-primary',
 }
 const modes = ['light', 'dark'] as const
-const hex = /^#[\da-f]{6}([\da-f]{2})?$/i
+const hex = /^#[\da-f]{6}([\da-f]{2})?$/
 
-function color(value: string) {
-  if (hex.test(value)) return value
-  if (/^(?:rgb|oklch)\([\d.,% /+-]+\)$/i.test(value) && CSS.supports('color', value)) {
-    const canvas = document.createElement('canvas')
-    canvas.width = canvas.height = 1
-    const context = canvas.getContext('2d')
-    if (context) {
-      context.fillStyle = value
-      context.fillRect(0, 0, 1, 1)
-      return '#' + Array.from(context.getImageData(0, 0, 1, 1).data, (v) => v.toString(16).padStart(2, '0')).join('').replace(/^(#.{6})ff$/, '$1')
-    }
-  }
-  throw new Error('Use hex, RGB or OKLCH colors.')
+type Mode = Record<string, string>
+type Checked = { ok: true; light: Mode | null; dark: Mode | null; json: Palette }
+
+/** The theme as the rules answer for it: each mode in lower-case hex, or why it is refused. */
+const rules = (theme: unknown) => check('account_theme', theme) as (ThemeRulesAnswer & { ok: false }) | Checked
+
+const reasons: Record<string, string> = {
+  low_contrast: 'Some text is too hard to read on its background.',
+  bad_colour: 'Use hex, RGB or OKLCH colors.',
+  translucent_text: 'Text colors and the colors under them must be solid.',
+  unknown_token: 'Nexus doesn\'t use one of its color names.',
+  unknown_field: 'The file has a field that Nexus doesn\'t use.',
+  bad_name: 'Give the theme a name of up to 40 letters, numbers and spaces.',
+  bad_description: 'Use a plain description of up to 120 characters.',
 }
 
+/** Why the rules refuse `theme`, in words, then the code and where it applies; undefined when they accept it. */
+export function refusal(theme: unknown): string | undefined {
+  const answer = rules(theme)
+  return answer.ok ? undefined : words(answer)
+}
+function words({ code, at }: { code: string; at: string }) {
+  const reason = reasons[code] ?? (at.startsWith('layout') ? 'Nexus can\'t use the layout in this theme.' : 'Choose a Nexus theme file with light or dark colors.')
+  return `${reason} (${code}${at ? ` at ${at}` : ''})`
+}
+
+/**
+ * A theme file, Nexus's or VS Code's (comments allowed), as the rules keep it: lower-case hex colours, its layout kept
+ * as it came. A VS Code theme becomes one of ours first (vscode.ts), then the rules check it like any other. Throws why
+ * it is refused.
+ */
 export function readPalette(raw: string): Palette {
   const read: unknown = JSON.parse(plainJson(raw))
-  const theme = isVsCode(read) ? fromVsCode(read) : (read as Palette)
-  if (theme?.version !== 1 || typeof theme.name !== 'string' || !theme.name.trim()) throw new Error('Choose a named Nexus or VS Code theme.')
-  let found = false
-  for (const mode of modes) {
-    for (const [name, value] of Object.entries(theme[mode] ?? {})) {
-      if (typeof value !== 'string') throw new Error('Choose a file with color values.')
-      theme[mode]![name] = color(value)
-      if (Object.hasOwn(tokens, name)) found = true
-    }
-  }
-  if (!found) throw new Error('This file has no supported colors.')
-  return theme
+  const answer = rules(isVsCode(read) ? fromVsCode(read) : read)
+  if (!answer.ok) throw new Error(`Couldn't import this theme. ${words(answer)}`)
+  return answer.json
 }
 
 export function manifest(theme: Palette) {
+  const answer = rules(theme)
   const result: Record<string, Record<string, string>> = {}
+  if (!answer.ok) return result
   for (const mode of modes) {
     const colours: Record<string, string> = {}
-    for (const [name, [, target]] of Object.entries(tokens)) {
-      const value = theme[mode]?.[name]
+    for (const [name, target] of Object.entries(catalog)) {
+      const value = answer[mode]?.[name]
       if (value && hex.test(value)) colours[target] = value.slice(0, 7)
     }
     if (Object.keys(colours).length) result[mode] = colours
@@ -56,16 +120,28 @@ export function manifest(theme: Palette) {
   return result
 }
 
-export function apply(theme?: Palette) {
-  const root = document.documentElement.style
-  for (const [name, [target]] of Object.entries(tokens)) {
-    const light = theme?.light?.[name]
-    const dark = theme?.dark?.[name]
+/**
+ * Wears `theme`, checked again each time: a theme from the server or from another window is untrusted too. A refused
+ * theme, or none, leaves Nexus's own colours. Answers whether the theme is worn.
+ */
+export function apply(theme?: unknown): boolean {
+  const element = document.documentElement
+  for (const property of properties) element.style.removeProperty(property)
+  if (theme === undefined || theme === null) return false
+  const answer = rules(theme)
+  if (!answer.ok) return false
+  const painted = new Map<string, Partial<Record<(typeof modes)[number], string>>>()
+  for (const [token, targets] of Object.entries(PAINTS))
+    for (const target of targets)
+      for (const mode of modes) {
+        const value = answer[mode]?.[token]
+        if (value && hex.test(value)) painted.set(target, { ...painted.get(target), [mode]: value })
+      }
+  for (const [target, { light, dark }] of painted) {
     const property = `--color-${target}`
-    root.removeProperty(property)
-    if (!light && !dark) continue
-    const base = getComputedStyle(document.documentElement).getPropertyValue(property)
-    const value = (one?: string) => one && typeof one === 'string' && hex.test(one) ? one : base
-    root.setProperty(property, `light-dark(${value(light)}, ${value(dark)})`)
+    const base = getComputedStyle(element).getPropertyValue(property).trim()
+    if ((!light || !dark) && !base) continue
+    element.style.setProperty(property, `light-dark(${light ?? base}, ${dark ?? base})`)
   }
+  return true
 }

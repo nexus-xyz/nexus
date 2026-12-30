@@ -77,6 +77,7 @@ export function sessionSteps({ page, home, project, say, until, worktree }: Cont
     'loads a folder’s own settings once the person trusts it': async () => {
       const mark = await hooked('mill')
       await newSession('mill')
+      await main.getByRole('button', { name: 'Review' }).click()
       await trust.waitFor()
       assert.ok(!existsSync(mark), 'the hook ran before the person answered')
       await page.waitForTimeout(1000)

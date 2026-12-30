@@ -37,6 +37,11 @@ test('old addresses open what they were for', () => {
   expect(fromSite('/settings/connectors', '?view=requests')).toBe('/settings?section=connector-rules')
   expect(fromSite('/pages')).toBe('/library?tab=yours')
   expect(fromSite('/artifacts/external')).toBe('/settings?section=external-shares')
+  expect(fromSite('/meetings/mtg_1')).toBe('/meeting/mtg_1')
+  expect(toSite('/meeting/mtg_1')).toBe('/meetings/mtg_1')
+  expect(fromSite('/meetings/notes')).toBe('/meetings?tab=notes')
+  expect(fromSite('/meetings/series')).toBe('/meetings?tab=recurring')
+  expect(toSite('/meetings?tab=notes')).toBe('/meetings?tab=notes')
   expect(fromSite('/apps')).toBe('/settings?section=apps')
   expect(fromSite('/apps', '?app=app_1')).toBe('/settings?section=apps&row=app_1')
   expect(toSite('/settings?section=apps&row=app_1')).toBe('/apps#app_1')
@@ -58,7 +63,7 @@ test('old addresses open what they were for', () => {
 })
 
 test('what the app has no view for stays unknown, and nothing throws', () => {
-  for (const path of ['/meetings/m_1', '/agent/x', '/a/b/c/d']) expect(fromSite(path)).toBeUndefined()
+  for (const path of ['/meetings/m_1/x', '/agent/x', '/a/b/c/d']) expect(fromSite(path)).toBeUndefined()
   expect(fromSite('/settings/%')).toBeUndefined()
   expect(toSite('/gallery')).toBeUndefined()
 })

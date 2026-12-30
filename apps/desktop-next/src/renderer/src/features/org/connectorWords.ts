@@ -1,8 +1,8 @@
 import { matches } from '@shared/view-models/find'
 import type { Availability, Connection, Connector, ConnectorRequest } from '@shared/rest/connections'
 
-// Where a connector sits and how its row reads. The access rules are GPUI's (crates/nexus-desktop-pages/src/connectors/
-// shelves.rs). It has eight shelves; here the row says what sets it apart from the others on its shelf.
+// Where a connector sits and how its row reads. It has eight shelves; here the row says what sets it apart from the
+// others on its shelf.
 
 export type Shelf = 'connected' | 'byOrg' | 'discover' | 'unavailable' | 'preview'
 export const SHELVES: { id: Shelf; title: string; note?: string }[] = [

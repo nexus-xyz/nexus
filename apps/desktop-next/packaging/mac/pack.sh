@@ -31,7 +31,7 @@ mkdir "$work/disk"
 ditto "$app" "$work/disk/$(basename "$app")"
 ln -s /Applications "$work/disk/Applications"
 if [[ -n "${MAKE_DMG:-}" ]]; then "$MAKE_DMG" "$work/disk" "$out/$name.dmg"
-else hdiutil create -quiet -fs HFS+ -volname Nexus -srcfolder "$work/disk" -format UDZO "$out/$name.dmg"; fi
+else "$here/image.sh" "$work/disk" UDZO "$out/$name.dmg"; fi
 if [[ "$SIGN_AS" == 'Developer ID'* ]]; then
   codesign --force --sign "$SIGN_AS" ${SIGN_KEYCHAIN:+--keychain "$SIGN_KEYCHAIN"} --timestamp "$out/$name.dmg"
   known "$out/$name.dmg" "$out/$name.dmg"
