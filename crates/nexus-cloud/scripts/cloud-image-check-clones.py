@@ -22,6 +22,7 @@ import base64
 import glob
 import json
 import os
+import random
 import re
 import shutil
 import statistics
@@ -260,6 +261,12 @@ def as_sent():
     """A first message without a project, on a machine that just came."""
     change = Change()
     change.start()
+    # On about half of the machines something opens the agent's program at once, before anybody asks for a session. Drawn
+    # on each machine, so that both kinds run at the same time from the same image.
+    early = random.random() < 0.5
+    if early:
+        subprocess.Popen(["cat", HOME + "/.local/bin/claude"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    say("this machine:", "the agent's program is opened at once" if early else "nothing opens the agent's program before the session")
     files = time.time() - os.stat(HOST + "/cloud.json").st_mtime
     at = uptime() - files
     began = shell("systemctl", "--user", "show", "nexus-host.service", "-p", "ExecMainStartTimestampMonotonic", "--value")[1]

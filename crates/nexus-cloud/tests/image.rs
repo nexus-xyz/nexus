@@ -878,7 +878,10 @@ async fn a_check_of_the_clones_that_cannot_run_fails_and_still_deletes_its_machi
         ("five", "at once: five"),
         ("place", "at once: place"),
         ("start", "at once: start"),
-        ("2", "CHECK_CLONES is 1, small, one, five, place, start, home or nothing"),
+        (
+            "2",
+            "CHECK_CLONES is 1, small, one, five, place, start, home or nothing",
+        ),
     ] {
         // Here no systemd starts the stand-in, so nothing is asked of GitHub.
         let output = nexus_workbench::process::async_command("sh")
