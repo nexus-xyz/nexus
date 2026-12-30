@@ -2,7 +2,7 @@
   "name": "nexus-desktop-electron",
   "productName": "Nexus",
   "version": "0.1.0",
-  "versionInstalled": "0.16.1",
+  "versionInstalled": "0.16.2",
   "private": true,
   "description": "The Nexus app for Mac, Windows and Linux, built with Electron. Its page also runs in a browser.",
   "homepage": "https://nexus.inc/",
