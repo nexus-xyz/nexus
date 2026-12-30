@@ -38,9 +38,6 @@ pub(crate) mod opencode_skills;
 #[cfg(feature = "vibe")]
 pub(crate) mod vibe;
 
-#[cfg(feature = "opencode")]
-pub use opencode_mcp::opencode_read_actions;
-
 #[cfg(test)]
 mod mcp_delivery_tests;
 

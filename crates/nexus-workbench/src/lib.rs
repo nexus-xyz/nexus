@@ -134,6 +134,7 @@ pub mod muse;
 mod new_session;
 pub mod nexus;
 pub mod nexus_runtime;
+pub mod nexus_tools;
 pub mod open;
 pub mod open_prompts;
 pub mod opencode_catalog;
@@ -3943,13 +3944,6 @@ impl Workbench {
         })
     }
 
-    /// OpenCode reads permissions at launch. A message sent between turns resumes with the new choice.
-    fn opencode_rules_changed(&self, live: &Live) -> bool {
-        let allowed = live.state().opencode_mcp_reads;
-        allowed
-            .is_some_and(|allowed| Self::between_turns(live) && allowed != self.inner.host.opencode_allow_mcp_reads())
-    }
-
     /// The person's plan stopped the session's turn at its usage limit, which resets at `resets_at`. None: another of
     /// the person's accounts has room ([`rotate`] goes first), and the turn continues there now. Else the stop the
     /// session shows, set to continue at the reset ([`limit_stop::after`]).
@@ -5772,7 +5766,6 @@ impl Workbench {
             if (Self::between_turns(&live) && plan_then_key::other_payer(&summary, &live))
                 || self.must_move(&summary, &live)
                 || self.antigravity_args_changed(&summary, &live)
-                || self.opencode_rules_changed(&live)
             {
                 // A pick moves the session where the person said: the log says so, as a rotation's move does.
                 if Self::between_turns(&live) && new_login::other_account(&summary, &live) {
@@ -7389,20 +7382,10 @@ impl Workbench {
                 && (launch.session_mcp.has_builtin_nexus() || app_tools.is_some()))
             .then(|| self.inner.host.opencode_allow_mcp_reads());
             live.state().opencode_mcp_reads = reads_setting;
-            if reads_setting == Some(false)
-                && app_tools.is_some_and(|tools| tools.report)
-                && !record.summary.permission_mode.allows_unasked()
-            {
-                let text = harness::opencode::CHILD_READS_NOTICE;
-                if let Err(error) = self.append(&thread_id, WbEvent::notice(text)) {
-                    eprintln!("nexus-workbench: {thread_id}: {error}");
-                }
-            }
             harness::opencode::with_mode(
                 &mut launch.spawn.env,
                 record.summary.permission_mode,
                 &launch.session_mcp,
-                reads_setting.unwrap_or(false),
             );
             startup_memory::opencode_files(
                 &mut launch.spawn.env,

@@ -94,12 +94,24 @@ pub fn args(mode: PermissionMode, sandbox: bool, auto: Option<bool>) -> Vec<Stri
     if launch.sandbox {
         args.push(SANDBOX_FLAG.to_string());
     }
+    let mut settings = json!({ "permissions": { "allow": allow_rules() } });
     if let Some(permission) = launch.permission {
-        args.push("--settings".to_string());
-        args.push(json!({ "toolPermission": permission }).to_string());
+        settings["toolPermission"] = json!(permission);
     }
+    args.push("--settings".to_string());
+    args.push(settings.to_string());
     args.push("acp".to_string());
     args
+}
+
+/// agy's allow rules for every tool of Nexus's own servers, one rule for each server (agy's `mcp(<server>/*)`). Nexus
+/// decides each call of these tools by the session's mode ([`crate::nexus_tools`]), so agy does not ask about them as
+/// well. A rule covers new tools of these servers without a change here.
+pub(crate) fn allow_rules() -> Vec<String> {
+    crate::nexus_tools::SERVERS
+        .iter()
+        .map(|server| format!("mcp({server}/*)"))
+        .collect()
 }
 
 /// Settings agy reads once, before ACP opens the conversation.
