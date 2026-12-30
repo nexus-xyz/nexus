@@ -89,7 +89,15 @@ export default {
   'panel-gone': machinePanel('gone'),
   'panel-error': machinePanel('error'),
   'panel-retry': machinePanel('retry'),
-  'start-notes': { world: 'notes-to-cloud', path: '/?project=pr_docs', run: notesGo },
+  'start-notes': {
+    world: 'notes-to-cloud',
+    path: '/?project=pr_docs',
+    run: async (page) => {
+      await notesGo(page)
+      const hint = page.getByText(/plan at no extra cost/)
+      assert.ok(await hint.evaluate((el) => el.scrollWidth <= el.clientWidth), 'the plan hint is clipped')
+    },
+  },
   // They go once, only the ones that agents share for this project, and none stays in what the app keeps of the start.
   'start-notes-sent': {
     world: 'notes-to-cloud',

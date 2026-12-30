@@ -336,7 +336,14 @@ export default {
     },
   },
   // An older engine put it on another account than the person's: the session says so at once.
-  nowOn: { ...leavesOld, run: goesAway },
+  nowOn: {
+    ...leavesOld,
+    run: async (page) => {
+      await goesAway(page)
+      const message = page.getByText('It was on ana@acme.com.')
+      assert.ok(await message.evaluate((el) => el.clientWidth > el.clientHeight), 'account actions squeezed the notice into a column')
+    },
+  },
   nowOnSpent: {
     ...leaves,
     world: 'accounts-leaves-spent',
