@@ -6,6 +6,7 @@ import { canBlur } from '@shared/blur'
 import { MAX_WAITING } from '@shared/links'
 import { barHeight, lightsAt } from '@shared/titleBar'
 import { contextMenu } from './context-menu'
+import { addressFor, enterDefaultInterface } from './defaultInterface'
 import { log } from './log'
 import { recoverPage } from './recover'
 import { isTrusted, pageUrl, surfaceFor, trust, type Surface } from './security'
@@ -112,12 +113,13 @@ export function pageWindow(surface: Surface, options: Electron.BrowserWindowCons
   win.on('show', show)
   win.on('restore', show)
   win.on('closed', () => live.gone(id))
-  void win.loadURL(pageUrl(search)).catch((error: Error) => log('error', `a page didn't load: ${error.message}`))
+  void win.loadURL(addressFor(pageUrl(search))).catch((error: Error) => log('error', `a page didn't load: ${error.message}`))
   return win
 }
 
-/** `address`: the view it opens on, as in the page's own links. */
-export function newWindow({ address, hidden = false }: { address?: string; hidden?: boolean } = {}): BrowserWindow {
+/** `address`: the view it opens on, as in the page's own links. `plain`: the default interface from now on in this run (./defaultInterface.ts). */
+export function newWindow({ address, hidden = false, plain = false }: { address?: string; hidden?: boolean; plain?: boolean } = {}): BrowserWindow {
+  if (plain) enterDefaultInterface()
   const { bounds, maximized } = windowState.load()
   const front = frontWindow()
   // A second window does not hide the first one.

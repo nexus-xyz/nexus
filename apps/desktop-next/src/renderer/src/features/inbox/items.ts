@@ -90,7 +90,7 @@ export function targetOf(item: Notification): Target | undefined {
     return { settings: 'skill-requests', row: only && item.count <= 1 ? `request:${only}` : kind.endsWith('requested') ? undefined : 'mine' }
   }
   if (item.subject.type === 'artifact' && item.subject.id) return { artifact: item.subject.id }
-  if (type === 'app_hosting' && source?.appId) return { web: `/apps?app=${encodeURIComponent(source.appId)}` }
+  if (type === 'app_hosting' && source?.appId) return { settings: 'apps', row: source.appId }
   if (type === 'meeting' && source?.meetingId) return { web: `/meetings/${encodeURIComponent(source.meetingId)}` }
   if (type === 'limit_change') return { settings: 'usage-limits' }
   if (type === 'spend' || type === 'usage_month' || kind === 'usage.hard_stop_reached' || kind === 'usage.month_report') return { settings: 'usage' }

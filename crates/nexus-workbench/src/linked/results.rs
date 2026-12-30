@@ -474,6 +474,8 @@ pub(crate) struct Links {
     blocked: HashMap<String, Vec<(String, BlockReason)>>,
     /// The turn a watched command held, by session ([`stalls`]).
     held_ends: HashMap<String, stalls::HeldEnd>,
+    /// The last turn end of each cloud child when its parent last sent it a message ([`cloud_ways`]).
+    messaged: HashMap<String, i64>,
 }
 
 /// Shared by direct report delivery and sweeps. A slot lasts through the launch, and overflow stays queued.

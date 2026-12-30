@@ -33,6 +33,8 @@ export function choose(change: Partial<Choice>) {
   useChoice.setState(change)
   writeJson(KEY, useChoice.getState())
 }
+/** No art, as the app comes. */
+export const chooseDefault = () => choose(choiceOf({}))
 
 /** The art of the choice on a day: Daily has another each day, and each one once in as many days as there are arts. */
 export function artOf(pick: Pick, now = Date.now()): Art | undefined {

@@ -5,6 +5,7 @@ import type { ReplyStreaming } from '@shared/view-models'
 import { Block, Row, Section } from '@/features/settings'
 import { useTeam } from '@/features/team'
 import { charsIn, customColumn, RAIL, setPinPrompt, setReduceMotion, setReplies, setSounds, setTeam, setTheme, setWidth, setWidthChars, setWidthShare, setZoom, useSettings, WIDTH_CHARS, WIDTH_SHARE, ZOOM, zoomBy } from '@/models/settings'
+import { defaultInterface, leaveDefaultInterface, restoreDefaultInterface } from '@/models/interface'
 import { platform } from '@/services/platform'
 import { Button, Collapse, Switch } from '@/ui'
 import { Range } from './Range'
@@ -72,6 +73,22 @@ export function Appearance() {
             <Switch label="Show team in sidebar" checked={team} onCheckedChange={setTeam} />
           </Row>
         )}
+      </Section>
+      <Section>
+        <Row
+          label="Default interface"
+          anchor="default-interface"
+          hint={defaultInterface ? "Nexus doesn't use your colors, layout or background until you reopen it normally." : 'Use the Nexus colors, layout and background on this device. Your themes stay in your account.'}
+        >
+          {defaultInterface && (
+            <Button size="sm" variant="ghost" onClick={leaveDefaultInterface}>
+              Reopen normally
+            </Button>
+          )}
+          <Button size="sm" onClick={restoreDefaultInterface}>
+            Restore
+          </Button>
+        </Row>
       </Section>
     </>
   )

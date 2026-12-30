@@ -13,7 +13,9 @@ use nexus_protocol::turns::TurnState;
 use nexus_workbench::event::{PermissionMode, SessionAgent, SetupStatus, StoredEvent, TurnStatus, Usage, Via, WbEvent};
 use nexus_workbench::process::{self, Spawn};
 use nexus_workbench::store::Store;
-use nexus_workbench::{Config, Emit, Host, Launch, LaunchRequest, NewThread, NewWorktree, ProcessEnd, Workbench};
+use nexus_workbench::{
+    Config, Emit, Host, Launch, LaunchRequest, NewThread, NewWorktree, ProcessEnd, ThreadPatch, Workbench,
+};
 
 #[derive(Default)]
 struct TestHost {
@@ -627,5 +629,59 @@ async fn a_first_message_that_cannot_go_after_the_setup_is_kept() {
     .await;
     assert_eq!(said_and_started(&events), (vec!["First"], vec![]));
     assert_eq!(state(&b.workbench, &session, &turn).await, TurnState::Queued);
+    let _ = std::fs::remove_dir_all(&b.root);
+}
+
+/// Every prompt the agents were given.
+fn prompts(root: &Path) -> Vec<String> {
+    let files = std::fs::read_dir(root.join("memory")).into_iter().flatten().flatten();
+    files
+        .filter(|file| file.path().extension().is_some_and(|ext| ext == "prompts"))
+        .flat_map(|file| {
+            let said = std::fs::read_to_string(file.path()).unwrap_or_default();
+            said.lines().map(String::from).collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// The person archives the session while a message waits for the setup, so the message is refused after it was logged.
+/// The sender still has it, and sends it again with the same id.
+#[tokio::test]
+async fn a_message_refused_after_the_setup_reaches_the_agent_when_sent_again_with_its_id() {
+    let b = bench("refused");
+    b.workbench
+        .set_project_setup(&b.project, Some(UNTIL_TOLD))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let (session, _) = start(&b.workbench, &b.root, &b.project).await;
+    // The first message's own task gets in line for the setup: it would bring an archived session back.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let send = || {
+        b.workbench
+            .send_message_once(&session, "Second", vec![], "", false, Some("m-1"))
+    };
+    let archive = async {
+        wait_for(&b.workbench, &session, |events| {
+            said_and_started(events).0.contains(&"Second")
+        })
+        .await;
+        let patch = ThreadPatch {
+            archived: Some(true),
+            ..Default::default()
+        };
+        b.workbench.update(&session, patch).unwrap_or_else(|e| panic!("{e}"));
+        end_setup(&b.root);
+    };
+    let (refused, ()) = tokio::join!(send(), archive);
+    assert!(refused.is_err(), "an archived session starts no agent");
+    assert!(!prompts(&b.root).contains(&"Second".to_string()));
+
+    send().await.unwrap_or_else(|e| panic!("{e}"));
+    let given = |_: &[StoredEvent]| prompts(&b.root).iter().any(|prompt| prompt == "Second");
+    wait_for(&b.workbench, &session, given).await;
+    // Sent once more, it is the same message.
+    send().await.unwrap_or_else(|e| panic!("{e}"));
+    let events = b.workbench.events(&session, 0).unwrap_or_default();
+    let rows = said_and_started(&events).0.into_iter().filter(|text| *text == "Second");
+    assert_eq!(rows.count(), 2, "the refused row and the one the agent got");
     let _ = std::fs::remove_dir_all(&b.root);
 }
