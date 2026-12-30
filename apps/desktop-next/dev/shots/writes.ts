@@ -84,8 +84,36 @@ export default {
   appearance: write('appearance', async (page) => {
     await page.getByRole('radio', { name: 'Fit window' }).click()
     await page.locator(':root[data-width=fit]').waitFor()
-    await page.getByRole('switch', { name: 'Reduce motion' }).click()
+    const motion = page.getByRole('switch', { name: 'Reduce motion' })
+    const sounds = page.getByRole('switch', { name: 'Sounds' })
+    await motion.click()
     await page.locator(':root[data-reduce-motion]').waitFor()
+    assert.equal(await sounds.isChecked(), false, 'Reduced motion silences sounds')
+    assert.ok(await sounds.isDisabled())
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    assert.ok(await sounds.isDisabled())
+    await motion.click()
+    await sounds.and(page.locator(':enabled')).waitFor()
+    assert.ok(await sounds.isChecked(), 'The saved sound preference returns')
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await sounds.and(page.locator(':disabled')).waitFor()
+    assert.equal(await sounds.isChecked(), false)
+    await motion.click()
+    await sounds.scrollIntoViewIfNeeded()
+  }),
+  'conversation-width': write('appearance', async (page) => {
+    await page.getByRole('radio', { name: 'Custom' }).click()
+    await page.getByRole('slider', { name: 'Share of the window' }).fill('100')
+    const line = page.getByText(/In this window: column/)
+    await line.scrollIntoViewIfNeeded()
+    const size = page.viewportSize()!
+    if (size.width === 390) {
+      assert.match(await line.innerText(), /column 342 px/)
+      await page.setViewportSize({ ...size, width: 500 })
+      await page.getByText(/column 452 px/).waitFor()
+      await page.setViewportSize(size)
+      await page.getByText(/column 342 px/).waitFor()
+    }
   }),
   devices: write('cloud-machines', async (page) => {
     await choose(page, 'Your computer for cloud sessions', 'Build box')
