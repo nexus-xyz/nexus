@@ -212,7 +212,7 @@ export default {
       await page.screenshot({ path: 'out/shots/daily/fix-it-offered.png' })
       await page.getByRole('button', { name: 'Ask the agent to fix it' }).click()
       await page.getByText('This step failed: Ran npm run build').waitFor()
-      await page.waitForTimeout(500)
+      assert.equal(await page.getByRole('button', { name: 'Ask the agent to fix it' }).count(), 0)
     },
   },
   background: {
