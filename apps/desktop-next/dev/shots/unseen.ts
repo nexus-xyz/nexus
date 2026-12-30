@@ -37,7 +37,7 @@ export default {
     await see(page, 'Copied')
   }),
   'keys-sign-out': at(settings('api-keys'), async (page) => {
-    await press(page, /^Sign out (the other|all)/)
+    await press(page, 'Sign out “laptop”')
     await page.getByRole('dialog').waitFor()
   }),
   'developer-apps': at(settings('api-keys'), async (page) => {
@@ -66,6 +66,16 @@ export default {
       await answer(page, '/v1/policies/review-events', 500)
       await go(page, settings('general'))
       await page.getByText(/Couldn't load the code review settings/).scrollIntoViewIfNeeded()
+    },
+  },
+  'review-recovered': {
+    refused: 'status of',
+    run: async (page: Page) => {
+      await page.route('**/v1/policies/review-events', (route) => route.fulfill({ status: 500, json: {} }), { times: 1 })
+      await go(page, settings('general'))
+      await page.getByText(/Couldn't load the code review settings/).waitFor()
+      await page.getByRole('region', { name: 'Code review', exact: true }).getByRole('button', { name: 'Try again' }).click({ timeout: 4000 })
+      await page.getByRole('combobox', { name: 'Automated reviews' }).waitFor()
     },
   },
   'devices-approvals': at(settings('general'), async (page) => {

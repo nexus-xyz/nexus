@@ -83,6 +83,21 @@ it('gives a machine that waits the token, sealed, and one that has it nothing', 
   expect(posts()).toHaveLength(1)
 })
 
+it('waits for a machine that a message wakes, and leaves one that only sleeps alone', async () => {
+  const machine = { id: 'cm_1', sessionId: 'cs_1', state: 'sleeping', hostOnline: false }
+  const { plans, calls, kept } = page({ ...MACHINE, 'GET /v1/cloud/machines': () => [200, { machines: [machine] }], [`GET ${AT}`]: () => [200, { machine: 'cm_1', key: RFC_7748_BOB, wanted: true }], [`POST ${AT}`]: () => [204, null] })
+  kept.set('u_ana', PlanToken.of(TOKEN)!)
+  const looks = () => calls.filter(({ call }) => call === 'GET /v1/cloud/machines').length
+  plans.give('cs_1')
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  expect(looks()).toBe(1)
+  plans.give('cs_1', true)
+  await vi.waitFor(() => expect(looks()).toBeGreaterThan(2))
+  Object.assign(machine, { state: 'ready', hostOnline: true })
+  await vi.waitFor(() => expect(plans.machines().cs_1?.state).toBe('given'))
+  expect(calls.filter(({ call }) => call.startsWith('POST'))).toHaveLength(1)
+})
+
 it('says in our words why a machine may not have it, and sends nothing', async () => {
   const { plans, calls } = page({ ...MACHINE, [`GET ${AT}`]: refused(403, 'agent_subscriptions_off') })
   plans.give('cs_1')

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Book } from './book'
+import * as keys from './read/key'
 import { FRESH } from './reading'
 import { cachedIndex, saveIndex } from './cache'
 
@@ -54,6 +55,18 @@ afterEach(() => {
   book.close()
   vi.unstubAllGlobals()
   vi.clearAllMocks()
+})
+
+it('can retry a failed key lookup for the same open PDF', async () => {
+  const lookup = vi.spyOn(keys, 'keyOf').mockRejectedValueOnce(new Error('Unavailable'))
+  book.close()
+  try {
+    book = new Book(document.createElement('div'), Uint8Array.of(1), FRESH)
+    await expect(book.key).rejects.toThrow('Unavailable')
+    await expect(book.key).resolves.toMatch(/^1-/)
+  } finally {
+    lookup.mockRestore()
+  }
 })
 
 it('detaches the document and releases the viewer before closing the file', async () => {
@@ -113,4 +126,19 @@ it('discards a page that finishes indexing after close', async () => {
   await reading
   expect(book.index).toHaveLength(0)
   expect(saveIndex).not.toHaveBeenCalled()
+})
+
+it('finds a word in a page already on screen when the PDF turns the line clockwise', async () => {
+  fake.page.mockResolvedValueOnce({
+    getViewport: () => ({ width: 800, height: 600, transform: [0, 1, 1, 0, 0, 0] }),
+    getTextContent: async () => ({
+      items: [{ str: 'Aster', transform: [20, 0, 0, 20, 120, 405], width: 46.68, fontName: 'body' }],
+      styles: {},
+    }),
+  })
+  await book.text(1)
+  book.findAgain('aster', true)
+  await book.readAll()
+  expect(book.state.matches?.hits).toMatchObject([{ page: 0, first: 0, last: 4, found: 'Aster' }])
+  expect(book.leaf(1)?.text).toBe('a s t e r')
 })

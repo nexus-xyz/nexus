@@ -19,21 +19,30 @@ const api = (path, look) => JSON.parse(execFileSync('gh', ['api', `repos/${repo}
 /** Two rows of numbers: 0.1.0-beta.N was never a version of today's app, and the one that takes its place goes on with its
  *  tags `v…`. Both numbers are in package.json. */
 const [TAG, NUMBER] = PLACE === 'installed' ? ['v', 'versionInstalled'] : ['desktop-next-v', 'version']
-/** The checks of every push, and the long ones. A day on which nothing changed has a green run of the long ones that ran none. */
-const NEEDS = [
-  { file: 'desktop-next.yml', event: '&event=push', jobs: ['types and lint', 'tests', 'smoke'] },
-  { file: 'desktop-next-daily.yml', event: '', jobs: ['desktop, part 1 of 4', 'real engine, everyday work', 'an older home (windows-x64, d9155b9f40d1cf6c4d480e1d6a22679a11094680)'] },
-]
+const checks = ['types and lint', 'tests', 'smoke']
+const queueChecks = checks.map((name) => `desktop-next / ${name}`)
+const daily = ['desktop, part 1 of 4', 'real engine, everyday work', 'an older home (windows-x64, d9155b9f40d1cf6c4d480e1d6a22679a11094680)']
 /** Commits from before releases have no way to sign one. */
 const canRelease = (sha) => git('ls-tree', '--name-only', sha, 'packaging/mac/pack.sh') !== ''
-function missing(sha) {
-  return NEEDS.filter(({ file, event, jobs }) => {
-    const runs = api(`actions/workflows/${file}/runs?head_sha=${sha}&branch=main&status=success&per_page=10${event}`, '[.workflow_runs[].id]')
-    return !runs.some((id) => {
-      const green = api(`actions/runs/${id}/jobs?per_page=100`, '[.jobs[] | select(.conclusion == "success") | .name]')
-      return jobs.every((job) => green.includes(job))
-    })
-  }).map(({ file }) => file)
+// A green workflow can skip jobs. Require all the named jobs in one run, on the selected commit.
+function passed(sha, file, jobs, event) {
+  const query = new URLSearchParams({ head_sha: sha, status: 'success', per_page: '10' })
+  if (event) query.set('event', event)
+  if (event !== 'merge_group') query.set('branch', 'main')
+  const runs = api(`actions/workflows/${file}/runs?${query}`, '[.workflow_runs[] | {id, head_sha, head_branch, path, event, conclusion, repo: .repository.full_name, head: .head_repository.full_name}]')
+  return runs.some((run) => {
+    if (!Number.isSafeInteger(run.id) || run.head_sha !== sha || run.path !== `.github/workflows/${file}` || run.conclusion !== 'success') return false
+    if (run.repo !== repo || run.head !== repo || (event && run.event !== event)) return false
+    if (event !== 'merge_group' && run.head_branch !== 'main') return false
+    const results = api(`actions/runs/${run.id}/jobs?per_page=100`, '[.jobs[] | {run_id, head_sha, name, conclusion}]')
+    return jobs.every((name) => results.some((job) => job.run_id === run.id && job.head_sha === sha && job.name === name && job.conclusion === 'success'))
+  })
+}
+function checked(sha) {
+  return passed(sha, 'desktop-next.yml', checks, 'push') || passed(sha, 'desktop.yml', queueChecks, 'merge_group')
+}
+function longChecks(sha) {
+  return passed(sha, 'desktop-next-daily.yml', daily)
 }
 const onMain = (sha) => {
   try {
@@ -52,9 +61,8 @@ function candidate() {
   }
   // Look for active runs first. A push can finish while we look up the successful jobs.
   const running = api(`actions/workflows/desktop-next.yml/runs?head_sha=${sha}&branch=main&event=push&per_page=10`, '[.workflow_runs[] | select(.status == "queued" or .status == "in_progress" or .status == "pending")] | length')
-  const not = missing(sha)
-  if (!running && not.includes('desktop-next.yml')) throw new Error(`${sha} has no running or green desktop-next push checks on main.`)
-  const go = not.includes('desktop-next-daily.yml')
+  if (!running && !checked(sha)) throw new Error(`${sha} has no running or green desktop-next checks on main or in the merge queue.`)
+  const go = !longChecks(sha)
   say('GITHUB_OUTPUT', `go=${go ? 'yes' : 'no'}`)
   say('GITHUB_STEP_SUMMARY', `Candidate ${sha}. ${go ? 'Starting the long checks.' : 'The long checks already passed.'} Use this exact commit for the release after both workflows pass.`)
 }
@@ -77,10 +85,13 @@ function plan() {
     if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error('The commit needs all 40 letters.')
     onMain(sha)
     if (!canRelease(sha)) throw new Error(`${sha} is from before releases: it has no way to sign one.`)
-    const not = dry ? [] : missing(sha)
-    if (not.length) throw new Error(`${sha} has no green run of ${not.join(' and ')} on main. If it is still the tip of main, run desktop-next-daily with candidate=${sha}. Otherwise leave the commit empty for the newest one that has both.`)
+    if (!dry && !checked(sha)) throw new Error(`${sha} has no green run of the desktop-next checks on main or in the merge queue.`)
+    if (!dry && !longChecks(sha)) throw new Error(`${sha} has no green run of desktop-next-daily.yml on main. If main still points to it, run desktop-next-daily with candidate=${sha}. Otherwise leave the commit empty.`)
   } else {
-    sha = git('rev-list', '--first-parent', '-n', '60', 'origin/main').split('\n').find((one) => canRelease(one) && (dry || !missing(one).length))
+    // Most commits have no daily run. Check that first before asking for push and queue jobs.
+    sha = git('rev-list', '--first-parent', '-n', '60', 'origin/main')
+      .split('\n')
+      .find((one) => canRelease(one) && (dry || (longChecks(one) && checked(one))))
     if (!sha) throw new Error('None of the last 60 commits on main has green checks and green long checks. Run desktop-next-daily with candidate=main when the push checks start on main.')
   }
   // The engine that this app was made for and is tested with.

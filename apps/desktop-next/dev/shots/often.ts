@@ -234,7 +234,7 @@ export default {
     path: '/session/cs_lead',
     run: async (page) => {
       await page.getByRole('button', { name: /agents? running/ }).click()
-      await page.getByRole('button', { name: 'Show as a map' }).click()
+      await page.getByRole('radio', { name: 'Map' }).click()
       const map = page.getByRole('group', { name: 'Map of the agents' })
       await map.getByRole('button', { name: /Limits per route/ }).click()
       await page.getByRole('region', { name: 'Limits per route' }).waitFor()

@@ -1,8 +1,16 @@
-import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
+import { promises as fs } from 'node:fs'
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { pdfFiles } from './pdfFiles'
+
+vi.mock(import('node:fs/promises'), async (original) => {
+  const fs = await original()
+  return { ...fs, rename: vi.fn(fs.rename) }
+})
+
+afterEach(() => { vi.mocked(rename).mockReset() })
 
 const reading = { spot: { page: 70, down: 0.25 }, zoom: { scale: 1.5 }, mode: 'book', contents: { open: true, width: 300 }, theme: 'dark' }
 async function start(saving = true) {
@@ -131,4 +139,143 @@ it("keeps which marks were imported as today's app does, and reads what it kept"
   expect(JSON.parse(await readFile(join(own, 'pdf-imports', `${key}.json`), 'utf8'))).toEqual({ not_now: false, imported: ['a', 'b'] })
   expect(await open().imports(key)).toEqual({ notNow: false, imported: ['a', 'b'] })
   expect(await open().imports('../../x')).toEqual({ notNow: false, imported: [] })
+})
+
+it('reports an unreadable notes file under the current key and both earlier keys', async () => {
+  const { own, open } = await start()
+  const id = '0123456789abcdef'
+  await mkdir(fileOf(own), { recursive: true })
+  await writeFile(fileOf(own, 'paths'), JSON.stringify({ [book.file]: { key, id, at: 1 } }))
+  for (const ofBook of [book, { key: other, file: book.file }, { key: other, file: '/moved.pdf', id }]) {
+    await expect(open().notes(ofBook)).rejects.toMatchObject({ code: 'EISDIR' })
+  }
+})
+
+it('can save when the older app cannot be read, without bringing deleted notes back', async () => {
+  const { own, todays, open } = await start()
+  await mkdir(fileOf(todays), { recursive: true })
+  await writeFile(fileOf(todays, 'paths'), JSON.stringify({ [book.file]: { key, at: 1 } }))
+  expect((await open().notes(book)).notes).toEqual([])
+  expect((await open().notes({ ...book, key: other })).notes).toEqual([])
+  expect(await open().keepNotes(book, kinds)).toBe(true)
+  expect(await open().keepNotes(book, [])).toBe(true)
+  await rm(fileOf(todays), { recursive: true })
+  await writeFile(fileOf(todays), JSON.stringify({ version: 1, key, notes: kinds }))
+  expect((await open().notes(book)).notes).toEqual([])
+  expect(JSON.parse(await readFile(fileOf(own), 'utf8')).notes).toEqual([])
+})
+
+it.each(['{', JSON.stringify({ notes: [kinds[0], null] })])('refuses to replace damaged notes when the backup fails (%#)', async text => {
+  const { own, open } = await start()
+  await mkdir(join(own, 'pdf-notes'), { recursive: true })
+  await writeFile(fileOf(own), text)
+  vi.mocked(rename).mockRejectedValueOnce(new Error('Could not move notes'))
+  await expect(open().notes(book)).rejects.toThrow()
+  expect(await readFile(fileOf(own), 'utf8')).toBe(text)
+})
+
+it('reports an unreadable path list only in the writable folder', async () => {
+  const { own, todays, open } = await start()
+  await mkdir(fileOf(todays, 'paths'), { recursive: true })
+  expect((await open().notes(book)).notes).toEqual([])
+  await mkdir(fileOf(own, 'paths'), { recursive: true })
+  await expect(open().notes(book)).rejects.toMatchObject({ code: 'EISDIR' })
+  expect(await open().keepNotes(book, kinds)).toBe('notes-only')
+  expect(await readdir(fileOf(own, 'paths'))).toEqual([])
+  expect(JSON.parse(await readFile(fileOf(own), 'utf8')).notes).toEqual(kinds)
+})
+
+it('does not replace a damaged path list when it cannot be moved aside', async () => {
+  const { own, open } = await start()
+  await mkdir(join(own, 'pdf-notes'), { recursive: true })
+  await writeFile(fileOf(own, 'paths'), '{')
+  vi.mocked(rename).mockRejectedValueOnce(new Error('Could not move paths'))
+  await expect(open().notes(book)).rejects.toThrow('Could not move paths')
+  vi.mocked(rename).mockRejectedValueOnce(new Error('Could not move paths'))
+  expect(await open().keepNotes(book, [])).toBe('notes-only')
+  expect(await readFile(fileOf(own, 'paths'), 'utf8')).toBe('{')
+})
+
+it('can read and save notes after moving a damaged path list aside', async () => {
+  const { own, open } = await start()
+  const folder = join(own, 'pdf-notes')
+  await mkdir(folder, { recursive: true })
+  await writeFile(fileOf(own, 'paths'), '{')
+  expect((await open().notes(book)).notes).toEqual([])
+  expect(await open().keepNotes(book, kinds)).toBe(true)
+  const backup = (await readdir(folder)).find(name => name.startsWith('paths.aside-'))
+  expect(await readFile(join(folder, backup!), 'utf8')).toBe('{')
+  expect((await open().notes(book)).notes).toEqual(kinds)
+})
+
+it('leaves a damaged path list alone when saving is off', async () => {
+  const { own, open } = await start(false)
+  await mkdir(join(own, 'pdf-notes'), { recursive: true })
+  await writeFile(fileOf(own, 'paths'), '{')
+  expect((await open().notes(book)).notes).toEqual([])
+  expect(await readFile(fileOf(own, 'paths'), 'utf8')).toBe('{')
+})
+
+it('returns the readable notes when writing the repaired file fails', async () => {
+  const { own, open } = await start()
+  const folder = join(own, 'pdf-notes')
+  await mkdir(folder, { recursive: true })
+  const damaged = JSON.stringify({ notes: [kinds[0], null] })
+  await writeFile(fileOf(own), damaged)
+  vi.mocked(rename).mockImplementationOnce(fs.rename).mockRejectedValueOnce(new Error('Could not write notes'))
+  const { notes } = await open().notes(book)
+  expect(notes).toEqual([kinds[0]])
+  const backup = (await readdir(folder)).find(name => name.startsWith(key + '.aside-'))
+  expect(await readFile(join(folder, backup!), 'utf8')).toBe(damaged)
+  expect(await open().keepNotes(book, notes)).toBe(true)
+  expect((await open().notes(book)).notes).toEqual(notes)
+})
+
+it('repairs a missing list entry on open and finds those notes after the file changes', async () => {
+  const { own, open } = await start()
+  await mkdir(fileOf(own, 'paths'), { recursive: true })
+  expect(await open().keepNotes(book, kinds)).toBe('notes-only')
+  await rm(fileOf(own, 'paths'), { recursive: true })
+  const restarted = open()
+  expect((await restarted.notes(book)).notes).toEqual(kinds)
+  expect(await restarted.notes({ ...book, key: other })).toEqual({ notes: kinds, carried: true })
+})
+
+it('keeps a failed write through close, and reads from disk again after saving', async () => {
+  const { own, open } = await start()
+  const files = open()
+  await files.keepNotes(book, kinds.slice(1))
+  vi.mocked(rename).mockRejectedValueOnce(new Error('Disk full'))
+  expect(await files.keepNotes(book, kinds)).toBe(false)
+  expect((await files.notes(book)).notes).toEqual(kinds)
+  expect((await open().notes(book)).notes).toEqual(kinds.slice(1))
+  expect(await files.keepNotes(book, kinds)).toBe(true)
+  expect(JSON.parse(await readFile(fileOf(own), 'utf8')).notes).toEqual(kinds)
+  await open().keepNotes(book, kinds.slice(2))
+  expect((await files.notes(book)).notes).toEqual(kinds.slice(2))
+})
+
+it('retains edits in memory when a damaged original cannot be moved aside', async () => {
+  const { own, open } = await start()
+  const files = open()
+  await mkdir(join(own, 'pdf-notes'), { recursive: true })
+  await writeFile(fileOf(own), '{')
+  vi.mocked(rename).mockRejectedValueOnce(new Error('Backup failed'))
+  expect(await files.keepNotes(book, kinds)).toBe(false)
+  expect((await files.notes(book)).notes).toEqual(kinds)
+  expect(await readFile(fileOf(own), 'utf8')).toBe('{')
+})
+
+it('preserves an unread damaged file before accepting a direct save', async () => {
+  const { own, open } = await start()
+  const folder = join(own, 'pdf-notes')
+  await mkdir(folder, { recursive: true })
+  await writeFile(fileOf(own), '{')
+  vi.mocked(rename).mockRejectedValueOnce(new Error('Backup failed'))
+  expect(await open().keepNotes(book, kinds)).toBe(false)
+  expect(await readFile(fileOf(own), 'utf8')).toBe('{')
+  expect(await open().keepNotes(book, kinds)).toBe(true)
+  const aside = (await readdir(folder)).find(name => name.startsWith(key + '.aside-'))
+  expect(await readFile(join(folder, aside!), 'utf8')).toBe('{')
+  expect((await open().notes(book)).notes).toEqual(kinds)
 })

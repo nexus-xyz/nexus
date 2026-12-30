@@ -1,6 +1,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { confirm, Row, Section, useSave } from '@/features/settings'
+import { useStanding } from '@/models/account'
+import { navigate } from '@/models/navigation'
+import { notify } from '@/models/notices'
 import { call } from '@/services/platform'
 import { Button, Select } from '@/ui'
 import type { Choices, Palette } from '@shared/rest/colours'
@@ -10,9 +13,18 @@ import { askBeforeWearing } from './themeLayout'
 
 const queryKey = ['colour-themes']
 export function Colours() {
+  if (useStanding() === 'none') return (
+    <Section title="Color themes" anchor="colours">
+      <Row label="Sign in to use color themes" open={() => navigate('settings', { section: 'account' })} />
+    </Section>
+  )
+  return <AccountColours />
+}
+
+function AccountColours() {
   const cache = useQueryClient()
   const file = useRef<HTMLInputElement>(null)
-  const { data } = useQuery({ queryKey, queryFn: () => call('colours.read') })
+  const { data, isError, isFetching, refetch } = useQuery({ queryKey, queryFn: () => call('colours.read') })
   const save = useSave()
   const nexusHere = nexusColours((s) => s.on === true)
   useEffect(() => {
@@ -22,7 +34,15 @@ export function Colours() {
   }, [data, nexusHere])
   const [preview, setPreview] = useState<Palette>()
   const [error, setError] = useState('')
-  if (!data) return <Section title="Color themes" anchor="colours"><Row label={data === null ? 'Color themes are unavailable' : 'Loading themes…'} /></Section>
+  if (!data) return (
+    <Section title="Color themes" anchor="colours">
+      {isError || data === null ? (
+        <Row label={<span role="alert">Couldn&apos;t load color themes.</span>}>
+          <Button size="sm" loading={isFetching} onClick={() => void refetch()}>Try again</Button>
+        </Row>
+      ) : <Row label="Loading themes…" />}
+    </Section>
+  )
   const themes = [...BUILT_IN, ...data.imported]
   /** One that the person brought: only that can be published or removed. */
   const current = data.imported.find((entry) => entry.id === data.selected)
@@ -80,6 +100,7 @@ export function Colours() {
           title: 'Publish this theme?', body: 'Anyone can find and use these colors.', action: 'Publish',
           run: async () => {
             await call('colours.publish', { slug: current.id, title: current.theme.name, summary: current.theme.description || current.theme.name, manifest: manifest(current.theme) })
+            notify('Theme published', { tone: 'success' })
           },
         })}>Publish</Button>
         <Button size="sm" disabled={save.busy} onClick={() => confirm({

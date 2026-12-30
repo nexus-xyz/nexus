@@ -86,3 +86,12 @@ it('offers no mark that is empty', () => {
   const told = { id: '1R', rect: [0, 0, 1, 1] }
   expect(['Highlight', 'Ink', 'Text', 'FreeText'].map((subtype) => markOf({ ...told, subtype }, 1, view))).toEqual([undefined, undefined, undefined, undefined])
 })
+
+it('saves both ends of a highlight with more corners than one call can take', async () => {
+  const boxes = Array.from({ length: 200_000 }, (_, i) => [i % 300, 10, i % 300 + 1, 11] as const)
+  const bytes = await withMarks(book(false), [{ kind: 'highlight', page: 1, hue: 'ice', boxes }])
+  const [mark] = await marksOf(bytes)
+  if (mark?.kind !== 'highlight') throw new Error('Missing highlight')
+  expect(mark.boxes).toHaveLength(boxes.length)
+  expect(mark.boxes.at(-1)).toEqual(boxes.at(-1))
+})

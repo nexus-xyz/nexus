@@ -14,7 +14,7 @@ const SKIN = `<style>
 /** Runs in the frame. Both kinds: the parts, and what is said of their changes. */
 const PARTS = `
   const say = (m) => parent.postMessage({ nexusDesign: 1, ...m }, '*'), at = (e) => +e.dataset.nxAt
-  const place = new URLSearchParams(location.hash.slice(1)), edits = new Map(), values = {}, moves = []
+  const place = new URLSearchParams(location.hash.slice(1)), edits = new Map(), values = {}, moves = [], set = {}
   let live = false, seq = 0, dirty = new Set()
   const shape = (e) => ({ translate: e.style.translate, width: e.style.width, height: e.style.height })
   const all = () => say({ type: 'edits', edits: [...moves, ...edits.values()] })
@@ -51,7 +51,8 @@ const PARTS = `
       if (shape) Object.assign(p.style, shape)
     }
     if (data.ack >= seq) dirty.clear()
-    for (const [name, value] of Object.entries(data.tweaks)) { document.documentElement.style.setProperty(name, value); const c = document.querySelector('[name="' + name + '"]'); if (c) c.value = parseFloat(value) }
+    // A setting that the person changed since then stays theirs.
+    for (const [name, value] of Object.entries(data.tweaks)) { if (set[name] > data.ack) continue; document.documentElement.style.setProperty(name, value); const c = document.querySelector('[name="' + name + '"]'); if (c) c.value = parseFloat(value) }
   })
   addEventListener('keydown', (e) => e.key === 'Escape' && say({ type: 'escape' }))`
 
@@ -61,7 +62,7 @@ const DESIGN = `
   addEventListener('wheel', (e) => { view.x -= e.deltaX; view.y -= e.deltaY; draw() })
   const gap = document.querySelector('[name="--gap"]')
   gap.value = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--gap'))
-  gap.oninput = () => { values['--gap'] = gap.value + 'px'; document.documentElement.style.setProperty('--gap', values['--gap']); if (live) say({ type: 'change', seq: ++seq, parts: [], tweaks: { '--gap': values['--gap'] } }); say({ type: 'tweaks', values }) }
+  gap.oninput = () => { values['--gap'] = gap.value + 'px'; document.documentElement.style.setProperty('--gap', values['--gap']); if (live) say({ type: 'change', seq: (set['--gap'] = ++seq), parts: [], tweaks: { '--gap': values['--gap'] } }); say({ type: 'tweaks', values }) }
   say({ type: 'ready', artboards: [...document.querySelectorAll('[data-artboard]')].map((b) => b.dataset.artboard), source: SOURCE }); draw()`
 
 const DECK = `

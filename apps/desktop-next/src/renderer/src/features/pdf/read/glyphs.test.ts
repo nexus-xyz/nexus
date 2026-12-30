@@ -1,7 +1,8 @@
 import type { TextContent, TextItem } from 'pdfjs-dist/types/src/display/api'
 import { expect, it } from 'vitest'
 import { composeAccents, glyphAtOffset, pageText, swallowed, type Glyph } from './glyphs'
-import { indexPage } from './pageIndex'
+import { DocText } from './anchor'
+import { glyphsIn, indexForReader, indexPage, indexToBytes } from './pageIndex'
 import { textBetween } from './text'
 
 const g = (text: string, left: number, right: number, top = 700): Glyph => ({ text, box: [left, top, right, top + 10], em: 10 })
@@ -77,4 +78,40 @@ it('pdf.js runs of a TeX accent read as one word', () => {
   expect(textBetween(page.glyphs, 0, Infinity)).toBe('Björck')
   expect(page.runs.map(run => run.first)).toEqual([0, 3])
   expect(page.glyphs[glyphAtOffset(page, 1, 1)]?.text).toBe('r')
+})
+
+const clockwise = { width: 800, height: 600, transform: [0, 1, 1, 0, 0, 0] }
+const upright = item('Revenue per year', 100, 80)
+const turned = { ...upright, transform: [0, 10, -10, 0, 100, 100] }
+const vertical = content(item('日本語', 100, 30))
+vertical.styles.f!.vertical = true
+
+it.each<[string, typeof view, TextContent]>([
+  ['a landscape table the page rotation puts upright', clockwise, content(turned)],
+  ['a turned table heading', clockwise, content(turned, item('Year', 40, 20))],
+  ['an arXiv stamp in the margin', view, content(upright, { ...turned, str: 'arXiv' })],
+  ['vertical writing', clockwise, vertical],
+  ['a half turn', { ...view, transform: [-1, 0, 0, 1, 600, 0] }, content(upright)],
+  ['a counterclockwise turn', { ...clockwise, transform: [0, -1, -1, 0, 800, 600] }, content(upright)],
+])('keeps the same index for %s', (_, viewport, words) => {
+  const page = pageText(words, viewport, even)
+  expect(indexToBytes([indexForReader(page)])).toEqual(indexToBytes([indexPage(page.glyphs)]))
+})
+
+it.each([
+  [view, 'aster', 'orchid cobalt ', ' continue turn-0-light.pdf', 14],
+  [clockwise, 'a s t e r', 'o r c h i d c o b a l t ', ' c o n t i n u e t u r n - 9 0 -', 24],
+] as const)('keeps a saved passage on its letters and copies the same text for %s', (viewport, exact, prefix, suffix, start) => {
+  const words = ['Orchid', 'Cobalt', 'Aster', 'Continue', viewport === view ? 'turn-0-light.pdf' : 'turn-90-light.pdf']
+  const items = words.map((word, n) => ({
+    ...item(word, 120, word.length * 10), transform: [20, 0, 0, 20, n === 4 ? 70 : 120, [590, 490, 405, 275, 90][n]!],
+  }))
+  const page = pageText(content(...items), viewport, even)
+  const index = indexForReader(page)
+  const doc = new DocText([{ text: index.folded, lead: index.lead }], 1)
+  const anchor = { quote: { exact, prefix, suffix }, position: { page: 1, start } }
+  const found = doc.locate(anchor, 'position')!
+  expect(glyphsIn(index, found.start[1], found.end[1])).toEqual([12, 16])
+  expect(doc.anchor(found.start, found.end)).toEqual(anchor)
+  expect(textBetween(page.glyphs, 12, 16).toLowerCase()).toBe(exact)
 })

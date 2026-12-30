@@ -350,6 +350,10 @@ pub struct OrchError {
     /// Where a refused start was to run (`cloud`), so the parent's card names the place the person picked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
+    /// For a tool that can't work where this session runs: what would make it work. With it, the tool answers
+    /// `{code, why, fix}` ([`crate::orchestra::tools::result`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix: Option<Box<str>>,
 }
 
 impl OrchError {
@@ -360,6 +364,15 @@ impl OrchError {
             gateway_code: None,
             candidates: None,
             location: None,
+            fix: None,
+        }
+    }
+
+    /// A tool that can't work here: `why` it can't, and the `fix` that would make it work.
+    pub fn unavailable_here(code: OrchCode, why: impl Into<String>, fix: impl Into<String>) -> OrchError {
+        OrchError {
+            fix: Some(Into::<String>::into(fix).into_boxed_str()),
+            ..OrchError::new(code, why)
         }
     }
 }

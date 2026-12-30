@@ -186,3 +186,104 @@ describe('undo in the message box', () => {
     expect(await box().inputValue()).toBe('')
   })
 })
+
+describe('closing a link question in a preview', () => {
+  let preview: string
+  beforeAll(async () => {
+    const built = await build({
+      stdin: {
+        resolveDir: resolve(import.meta.dirname, '../src/renderer/src'),
+        loader: 'tsx',
+        contents: `
+          import { createRoot } from 'react-dom/client'
+          import { FileOpener, Markdown } from './ui/Markdown'
+          window.open = href => { document.body.dataset.opened = href }
+          const root = createRoot(document.getElementById('card'))
+          function show(visible) {
+            root.render(
+              <div id="preview" tabIndex={-1}>
+                {visible && <div tabIndex={-1} id="row">
+                  <FileOpener value={() => {}}><Markdown text="[Guide](https://example.org/guide)" /></FileOpener>
+                </div>}
+              </div>
+            )
+          }
+          show(true)
+          window.addEventListener('remove-row', () => show(false))
+        `,
+      },
+      tsconfig: 'tsconfig.web.json',
+      bundle: true,
+      write: false,
+      format: 'iife',
+      jsx: 'automatic',
+      external: ['@streamdown/math', '@streamdown/mermaid', 'katex', 'katex/*'],
+      define: { 'process.env.NODE_ENV': '"production"' },
+    })
+    preview = built.outputFiles[0]!.text
+  })
+
+  const link = () => page.getByRole('button', { name: 'Guide' })
+  async function ask(mouse: boolean) {
+    await page.addScriptTag({ content: preview })
+    await box().click()
+    await link().waitFor({ timeout: 5000 })
+    if (mouse) await link().click()
+    else {
+      await page.keyboard.press('Tab')
+      expect(await link().evaluate(node => node === document.activeElement)).toBe(true)
+      await page.keyboard.press('Enter')
+    }
+    await page.getByRole('dialog', { name: 'Open this link?' }).waitFor({ timeout: 5000 })
+  }
+
+  it.each(['Escape', 'Cancel'])('returns to the link after %s', async (action) => {
+    await ask(action === 'Cancel')
+    if (action === 'Escape') await page.keyboard.press('Escape')
+    else await page.getByRole('button', { name: 'Cancel' }).click()
+    await settled()
+    expect(await page.evaluate(() => document.activeElement?.getAttribute('title') ?? document.activeElement?.tagName)).toBe('https://example.org/guide')
+  })
+
+  it('returns to the preview when the link has gone', async () => {
+    await ask(true)
+    await page.locator('#row').evaluate(node => node.remove())
+    await page.keyboard.press('Escape')
+    await settled()
+    expect(await where()).toBe('preview')
+  })
+
+  it('keeps the preview focused when removing a row also unmounts its dialog', async () => {
+    await ask(true)
+    await page.evaluate(() => window.dispatchEvent(new Event('remove-row')))
+    await page.getByRole('dialog').waitFor({ state: 'detached' })
+    await settled()
+    expect(await where()).toBe('preview')
+  })
+
+  it('respects a new focus target chosen while the dialog closes', async () => {
+    await ask(false)
+    await page.evaluate(() => {
+      const field = document.createElement('input')
+      field.id = 'search'
+      document.body.append(field)
+      const observer = new MutationObserver(() => {
+        if (document.querySelector('[role="dialog"]')) return
+        observer.disconnect()
+        field.focus()
+      })
+      observer.observe(document.body, { childList: true })
+    })
+    await page.keyboard.press('Escape')
+    await settled()
+    expect(await where()).toBe('search')
+  })
+
+  it('lets the outside browser open without focusing the link again', async () => {
+    await ask(false)
+    await page.locator('[data-streamdown="link"]').evaluate(node => node.addEventListener('focus', () => { document.body.dataset.returned = 'yes' }))
+    await page.getByRole('button', { name: 'Open link' }).click()
+    await settled()
+    expect(await page.evaluate(() => [document.body.dataset.opened, document.body.dataset.returned])).toEqual(['https://example.org/guide', undefined])
+  })
+})

@@ -28,6 +28,7 @@ const pick = (page: Page, name: string) => main(page).getByText(name, { exact: t
 
 export default {
   admin: {
+    world: 'own-clouds',
     path,
     size: [1280, 1100],
     run: async (page) => {
@@ -45,6 +46,8 @@ export default {
       await ready(page)
       assert.equal(await minutes(page).isDisabled(), true)
       assert.equal(await radio(page, /^Open/).isDisabled(), true)
+      assert.ok(await radio(page, /^Open/).evaluate((el) => Number(getComputedStyle(el.nextElementSibling!).opacity) < 1), 'Show that the network rule is locked')
+      assert.equal(await minutes(page).evaluate((el) => getComputedStyle(el).opacity), '1', 'The fieldset already dims the input')
       assert.equal(await main(page).getByText('Where machines run').count(), 0)
       assert.equal(await main(page).getByRole('button', { name: 'Save' }).count(), 0)
     },

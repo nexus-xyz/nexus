@@ -18,6 +18,14 @@ const sendUntil = async (page: Page, then: Locator) => {
   if (await start.isVisible()) await start.click()
   await then.waitFor()
 }
+const until = async (check: () => void) => {
+  for (const end = Date.now() + 8_000; ; await new Promise((resolve) => setTimeout(resolve, 60)))
+    try {
+      return check()
+    } catch (error) {
+      if (Date.now() > end) throw error
+    }
+}
 const card = (page: Page) => page.getByRole('region', { name: 'Connect Claude' })
 /** The browser's tab was closed: the person ends the wait, and can sign in again at once. */
 const cancelsAndSignsInAgain = async (page: Page) => {
@@ -56,6 +64,36 @@ const signsOut = async (page: Page) => {
   await page.getByRole('button', { name: /^Sam Example/ }).click()
   await page.getByRole('menuitem', { name: 'Sign out' }).click()
 }
+const removed = (keyboard: boolean) => ({
+  world: 'cloud-devices',
+  path: '/settings?section=agents',
+  run: async (page: Page) => {
+    const remove = page.getByRole('button', { name: 'Remove Studio Mac' })
+    const stop = page.getByRole('checkbox', { name: 'Stop these sessions too' })
+    const confirm = page.getByRole('dialog').getByRole('button', { name: 'Remove' })
+    if (keyboard) {
+      await remove.press('Enter')
+      await stop.press('Space')
+    } else {
+      await remove.click()
+      await stop.click()
+    }
+    const sent = page.waitForRequest((request) => request.url().includes('/devices/tok_1/remove'))
+    if (keyboard) await confirm.press('Enter')
+    else await confirm.click()
+    assert.equal((await sent).postData(), '{"stopSessions":true}')
+    await page.getByText("Couldn't stop 1 session", { exact: true }).waitFor()
+    await page.getByText('Studio Mac').waitFor({ state: 'detached' })
+    await page.getByText(/Check “Move the docs build to the new runner”/).waitFor()
+    const open = page.getByRole('button', { name: 'Open session', exact: true })
+    await open.waitFor()
+    if (keyboard) {
+      await open.press('Enter')
+      await page.waitForURL(/#\/session\/cs_deploy/)
+      await page.getByText('The runner has no Node 22 image.').waitFor()
+    }
+  },
+})
 /** Words in the box of a session on a plan, and then all of those stop. */
 const stopsAll = async (page: Page) => {
   await page.locator('main textarea:not([inert] *)').fill('Also shorten the title')
@@ -137,6 +175,19 @@ export default {
       await card(page).getByRole('button', { name: 'Connect Claude' }).click()
       await page.waitForURL(/#\/session\/(?!new_)/)
       assert.match(starts[0]!, /"payer":"plan","planAccount":"device"/)
+    },
+  },
+  // They send it and go somewhere else at once: its machine still gets the plan.
+  leaves: {
+    world: 'slow-start-plan',
+    path: '/?project=pr_docs',
+    run: async (page) => {
+      const given: string[] = []
+      page.on('request', (request) => request.method() === 'POST' && request.url().endsWith('/plan-login/machine') && given.push(request.url()))
+      await sendUntil(page, page.getByText('Waiting for a machine').or(page.getByText('Getting a machine')).first())
+      await page.evaluate(() => void (location.hash = '#/settings?section=agents'))
+      await page.getByText('Keep Nexus open here').waitFor()
+      await until(() => assert.ok(given.length > 0))
     },
   },
   // ChatGPT ended it: the person connects it again.
@@ -269,19 +320,8 @@ export default {
       await page.getByRole('dialog').getByText('Shorten the quick start').waitFor()
     },
   },
-  devicesRemoved: {
-    world: 'cloud-devices',
-    path: '/settings?section=agents',
-    run: async (page) => {
-      await page.getByRole('button', { name: 'Remove Studio Mac' }).click()
-      await page.getByRole('checkbox', { name: 'Stop these sessions too' }).click()
-      const sent = page.waitForRequest((request) => request.url().includes('/devices/tok_1/remove'))
-      await page.getByRole('dialog').getByRole('button', { name: 'Remove' }).click()
-      assert.equal((await sent).postData(), '{"stopSessions":true}')
-      await page.getByText("Couldn't stop 1 session", { exact: true }).waitFor()
-      await page.getByText('Studio Mac').waitFor({ state: 'detached' })
-    },
-  },
+  devicesRemoved: removed(false),
+  devicesKeyboard: removed(true),
   // Only a device with a yes takes one away: where to say it, and then the same button again.
   devicesAsk: {
     world: 'cloud-devices-ask',

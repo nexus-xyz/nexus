@@ -1,0 +1,25 @@
+{
+  "name": "video-request",
+  "about": "Only an app with Video gets the request. It returns a numbered sheet without opening a prompt or saving an event.",
+  "covers": ["ui", "prompts"],
+  "needs": ["engine", "tools", "clock"],
+  "setup": {"sessions": [{"row": {"id": "cs_a", "kind": "code", "title": "Cut the opening", "state": "running", "busy": true, "openPrompts": 0, "queued": 0, "where": {"kind": "local"}, "org": "org_1", "project": null, "agent": "claude", "model": null, "parent": null, "archived": false, "createdAt": "2026-12-21T06:30:00Z", "updatedAt": "2026-12-21T06:59:00Z"}}]},
+  "steps": [
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}, "features": ["browser"]}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"emit": {"session": "cs_a", "ui": {"id": "rq_1", "feature": "video", "command": "video_frames", "args": {"around": 10}, "summary": "video_frames", "waitMs": 60000}}},
+    {"expectQuiet": null},
+    {"send": {"id": 1, "call": "answerUiRequest", "args": {"request": "rq_1", "answer": {}}}},
+    {"expect": {"id": 1, "error": {"code": "feature_required"}}},
+    {"reconnect": null},
+    {"send": {"hello": {"protocol": 2, "token": "$var:token", "client": {"name": "conformance", "version": "1"}, "features": ["video"]}}},
+    {"expect": {"hello": {"protocol": 2}}},
+    {"expect": {"event": "uiRequest", "payload": {"id": "rq_1", "session": "cs_a", "feature": "video", "command": "video_frames", "args": {"around": 10}}}},
+    {"send": {"id": 2, "call": "getSession", "args": {"session": "cs_a"}}},
+    {"expect": {"id": 2, "ok": {"row": {"openPrompts": 0}, "prompts": []}}},
+    {"send": {"id": 3, "call": "answerUiRequest", "args": {"request": "rq_1", "answer": {"text": "Intro, revision aabbccdd", "image": {"data": "/9j/2Q==", "mimeType": "image/jpeg"}}}}},
+    {"expect": {"id": 3, "ok": {}}},
+    {"send": {"id": 4, "call": "listSessionEvents", "args": {"session": "cs_a"}}},
+    {"expect": {"id": 4, "ok": {"events": [], "head": 0}}}
+  ]
+}
