@@ -7036,7 +7036,7 @@ impl Workbench {
                     detail: Option<launch_failure::Detail>|
          -> Result<bool> {
             drop(steps);
-            sign_in_prompt::close(&this, &thread_id, &live, false);
+            sign_in_prompt::close(this, &thread_id, &live, false);
             let said = text.clone();
             let (opener, kept, changes, stopped) = {
                 let _turn_order = live.turn_order();
