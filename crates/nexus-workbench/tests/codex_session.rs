@@ -510,8 +510,20 @@ async fn a_message_queued_at_a_restart_follows_the_resumed_turn_once() {
     }
 }
 
-#[tokio::test]
-async fn another_build_cannot_recover_a_running_owners_session() {
+/// The fixture goes once the runtime does: the workbench's tasks hold its store open until then, and Windows deletes no
+/// open file (os error 32).
+#[test]
+fn another_build_cannot_recover_a_running_owners_session() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let root = runtime.block_on(running_owner_holds_its_session());
+    drop(runtime);
+    std::fs::remove_dir_all(&root).expect("remove fixture");
+}
+
+async fn running_owner_holds_its_session() -> PathBuf {
     let s = setup("second-build", &[]);
     let owner = nexus_workbench::owner::StoreOwner::take(&s.root).expect("first build owns its store");
     let id = create(&s, "slow", None).await;
@@ -532,7 +544,7 @@ async fn another_build_cannot_recover_a_running_owners_session() {
     drop(owner);
     let next = nexus_workbench::owner::StoreOwner::take(&s.root).expect("next build may recover after exit");
     drop(next);
-    std::fs::remove_dir_all(&s.root).expect("remove fixture");
+    s.root.clone()
 }
 
 #[tokio::test]
