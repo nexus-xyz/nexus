@@ -589,6 +589,18 @@ pub(crate) fn plan_only_labels(agents: SubsessionAgents) -> Vec<&'static str> {
 }
 
 impl Workbench {
+    /// Refuses a child of `child` under a `parent` session when the person turned cross-agent subsessions off and the
+    /// agents differ, or turned `child` off for subsessions. A local and a cloud start both check it.
+    pub(crate) fn child_agent_allowed(&self, parent: SessionAgent, child: SessionAgent) -> Result<(), OrchError> {
+        if child != parent && self.config().cross_agent_off {
+            return refuse(
+                OrchCode::AgentNotAllowed,
+                cross_agent_refusal(parent, "starts only {agent} subsessions"),
+            );
+        }
+        self.subsession_agent_allowed(child)
+    }
+
     /// Refuses `agent` when the person turned it off for subsessions ([`SubsessionAgents`]): `start_session`,
     /// `schedule_session` and `handoff_session` check it.
     pub(crate) fn subsession_agent_allowed(&self, agent: SessionAgent) -> Result<(), OrchError> {
@@ -1097,13 +1109,7 @@ impl Workbench {
         }
         // Any agent, on either route, unless the person turned cross-agent subsessions off. A child of another agent runs
         // on that agent's account chosen in Settings ([`child_via`], `account` below).
-        if child.agent != p.agent && self.config().cross_agent_off {
-            return refuse(
-                OrchCode::AgentNotAllowed,
-                cross_agent_refusal(p.agent, "starts only {agent} subsessions"),
-            );
-        }
-        self.subsession_agent_allowed(child.agent)?;
+        self.child_agent_allowed(p.agent, child.agent)?;
         if link.spawned_by == SPAWNED_BY_AGENT {
             agent_may_spend(p, child.agent)?;
         }

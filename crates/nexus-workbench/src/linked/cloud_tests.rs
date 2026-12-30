@@ -435,6 +435,38 @@ async fn a_cloud_child_keeps_the_parents_checks() {
     assert!(s.gateway.starts.lock().expect("starts").is_empty());
 }
 
+#[tokio::test]
+async fn a_cloud_child_keeps_the_subsessions_settings() {
+    use crate::linked::{SubsessionAgents, Subsessions};
+    let s = setup("agents", true, &["ns_1"], "acceptEdits");
+    s.workbench.set_subsessions(Subsessions {
+        agents: SubsessionAgents::all().with(SessionAgent::Codex, false),
+        ..Subsessions::default()
+    });
+    let refused = gateway_start(&s, child("Build it.", Some("off")))
+        .await
+        .expect_err("agent off");
+    assert_eq!(refused.code, OrchCode::AgentNotAllowed, "{}", refused.message);
+
+    s.workbench.set_subsessions(Subsessions {
+        cross_agent_off: true,
+        ..Subsessions::default()
+    });
+    let refused = gateway_start(&s, child("Build it.", Some("cross")))
+        .await
+        .expect_err("cross-agent off");
+    assert_eq!(refused.code, OrchCode::AgentNotAllowed, "{}", refused.message);
+    assert!(s.gateway.starts.lock().expect("starts").is_empty());
+
+    let same = StartChild {
+        agent: SessionAgent::Claude,
+        model: None,
+        ..child("Build it.", Some("same"))
+    };
+    gateway_start(&s, same).await.expect("a same-agent child starts");
+    assert_eq!(s.gateway.starts.lock().expect("starts").len(), 1);
+}
+
 /// Gateway takes a prompt of 100,000 characters, so a long one reaches it whole; only a longer one is refused here.
 #[tokio::test]
 async fn a_cloud_childs_prompt_is_as_long_as_gateway_takes() {
