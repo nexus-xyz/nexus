@@ -246,13 +246,14 @@ def first_files():
         told = json.loads(text)
     except ValueError:
         told = None
-    kinds = {key: type(value).__name__ + (f" of {len(value)}" if isinstance(value, (list, dict)) else "") for key, value in told.items()} if isinstance(told, dict) else type(told).__name__
-    say(f"the list of first files: {len(text)} bytes, {kinds}")
+    say(f"the list of first files: {len(text)} bytes, {type(told).__name__}")
+    # Only the image's own programs are named here, and everything else is counted.
     paths = re.findall(r'"([^"]*/[^"]*)"', text)
-    for name in ("nexus-host", "claude", "codex", "opencode", "nexus"):
-        at = [place for place, path in enumerate(paths) if path.rsplit("/", 1)[-1].startswith(name)]
-        say(f"the list of first files has {len(paths)} paths;", f"{name}: at {at[:5]}, such as {paths[at[0]][-90:]}" if at else f"{name}: not in it")
-    say("the list of first files begins with:", "; ".join(path[-70:] for path in paths[:12]))
+    ours = [place for place, path in enumerate(paths) if re.search(r"(^|/)(\.nexus|\.local|\.ascii|usr|opt|etc|lib)/", path)]
+    say(f"the list of first files has {len(paths)} paths, {len(ours)} of them in the image's own folders")
+    for name, own in (("nexus-host", r"\.nexus/host/[^/]+/nexus-host$"), ("claude", r"\.local/(bin|lib)/.*claude[^/]*$"), ("codex", r"\.local/(bin|lib)/.*codex[^/]*$")):
+        at = [place for place, path in enumerate(paths) if re.search(own, path)]
+        say(f"the list of first files: {name}", f"at {at[:5]}" if at else "is not in it")
 
 
 def as_sent():
