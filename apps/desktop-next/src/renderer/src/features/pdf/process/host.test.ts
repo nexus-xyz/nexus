@@ -45,6 +45,8 @@ class Port extends EventTarget {
 
 const source = { bytes: new Uint8Array(4), sha256: 'abc', width: 4, size: 4, cut: false, block: vi.fn() }
 const props = { source, file: '/a.pdf', path: 'a.pdf', forAgent: 'a.pdf' }
+const panes = new Set<Pane>()
+const channels = new Set<Port>()
 
 function setup() {
   vi.useFakeTimers()
@@ -73,10 +75,11 @@ function setup() {
   vi.stubGlobal('MessageChannel', class {
     port1 = new Port()
     port2 = {}
-    constructor() { ports.push(this.port1) }
+    constructor() { ports.push(this.port1); channels.add(this.port1) }
   })
   const view = { link: vi.fn(), drawn: vi.fn(), fallback: vi.fn() }
   const pane = new Pane(host as unknown as HTMLElement, props, view)
+  panes.add(pane)
   const port = ports[0]!
   port.receive({ kind: 'drawn' })
   async function park() {
@@ -92,7 +95,18 @@ function setup() {
   }
   return { pane, frames, host, ports, pictures, park, view }
 }
-afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks(); invoke.mockReset(); identity.mockReset() })
+afterEach(async () => {
+  for (const pane of panes) pane.close()
+  for (const port of channels) port.dispatchEvent(new Event('close'))
+  panes.clear()
+  channels.clear()
+  await vi.advanceTimersByTimeAsync(0)
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  vi.clearAllMocks()
+  invoke.mockReset()
+  identity.mockReset()
+})
 
 const card = { id: 'oak', kind: { kind: 'spot', at: { page: 1, x: 32, y: 95 } }, hue: 'mint', card: { text: 'Oak', offset: [0, 0], size: [150, 96] }, created: 1, edited: 1 }
 const drafts = { kind: 'drafts', notes: [card] }
@@ -101,7 +115,7 @@ function closing() {
   frames[0]!.isConnected = true
   Object.assign(document, { body: { moveBefore: vi.fn() } })
   const port = ports[0]!
-  return { pane, port, frame: frames[0]! }
+  return { pane, port, ports, frame: frames[0]! }
 }
 
 const read = { kind: 'call', method: 'app.pdf.notes', id: 7, params: { key } }
@@ -181,6 +195,31 @@ it('accepts drafts during the grace period after a reader error, even as its rep
   pane.close()
 })
 
+it('hands a late draft to its replacement before the replacement can save', async () => {
+  const { pane, port, ports } = closing()
+  const disk = Promise.withResolvers<typeof empty>()
+  port.receive({ kind: 'failed' })
+  // The new frame can open, but its notes must include the old frame's last edit.
+  const next = ports[1]!
+  invoke.mockReturnValueOnce(disk.promise).mockResolvedValueOnce({ ...empty, damaged: true }).mockResolvedValueOnce(true)
+  next.receive(read)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(invoke).not.toHaveBeenCalled()
+  port.receive(drafts)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(next.postMessage).toHaveBeenCalledWith(expect.objectContaining({
+    value: expect.objectContaining({ notes: [expect.objectContaining({ id: 'oak' })], carried: true, damaged: true }),
+  }))
+  next.receive({ ...read, method: 'app.pdf.keepNotes', params: { key, notes: [] } })
+  await vi.advanceTimersByTimeAsync(0)
+  disk.resolve(empty)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(invoke.mock.calls.filter(([method]) => method === 'app.pdf.keepNotes')).toEqual([
+    ['app.pdf.keepNotes', expect.objectContaining({ notes: [] })],
+  ])
+  pane.close()
+})
+
 it.each([true, false, 'notes-only'])('does not repeat a handed edit after the new save answered %s', async result => {
   const disk = await closingWithDraft()
   const second = closing()
@@ -194,6 +233,42 @@ it.each([true, false, 'notes-only'])('does not repeat a handed edit after the ne
   await vi.advanceTimersByTimeAsync(3000)
   expect(invoke).toHaveBeenCalledTimes(3)
   expect(invoke).toHaveBeenLastCalledWith('app.pdf.keepNotes', expect.objectContaining({ notes: [] }))
+})
+
+it("waits for the closing port's final save before reading in the new frame", async () => {
+  const { pane, port, ports } = closing()
+  const saving = Promise.withResolvers<boolean>()
+  const last = { ...empty, notes: [card] }
+  invoke.mockReturnValueOnce(saving.promise).mockResolvedValueOnce(last)
+  port.receive({ kind: 'failed' })
+  ports[1]!.receive(read)
+  port.receive({ ...read, method: 'app.pdf.keepNotes', params: { key, notes: [card] } })
+  port.dispatchEvent(new Event('close'))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('app.pdf.keepNotes', oak)
+  saving.resolve(true)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(ports[1]!.postMessage).toHaveBeenCalledWith(expect.objectContaining({ value: last }))
+  pane.close()
+})
+
+it('finishes a carried draft when the reader dies with a rejected save in flight', async () => {
+  const disk = await closingWithDraft()
+  const { pane, port } = closing()
+  const saving = Promise.withResolvers<boolean>()
+  invoke.mockResolvedValueOnce(empty).mockReturnValueOnce(saving.promise).mockResolvedValueOnce(empty).mockResolvedValueOnce(true)
+  port.receive(read)
+  await vi.advanceTimersByTimeAsync(0)
+  port.receive({ ...read, method: 'app.pdf.keepNotes', params: { key, notes: [card] } })
+  port.dispatchEvent(new Event('close'))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(invoke.mock.calls.filter(([method]) => method === 'app.pdf.keepNotes')).toHaveLength(1)
+  saving.reject(new Error('Disconnected'))
+  disk.resolve(empty)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(invoke.mock.calls.filter(([method]) => method === 'app.pdf.keepNotes')).toHaveLength(2)
+  expect(invoke).toHaveBeenLastCalledWith('app.pdf.keepNotes', oak)
+  pane.close()
 })
 
 it('accepts a final save after the timer save was already on its way', async () => {

@@ -8,6 +8,10 @@ import { PdfSource } from '../source'
 import { borrowNotes, finishNotes, mergeNotes, readSucceeded } from '../noteSaving'
 import type { Drafts, Request } from './protocol'
 
+// The next reader can draw while a closing reader hands off its last edit.
+let nextReader = 0
+const closing = new Map<string, Map<number, Promise<void>>>()
+
 /** Bind every persistent record to the file in this pane, including records addressed by content. */
 export function access(source: PdfHead, file: string) {
   let known: ReturnType<typeof sourceIdentity> | undefined
@@ -24,9 +28,10 @@ export function access(source: PdfHead, file: string) {
     })
   }
   const identity = async () => ({ ...await lookup(), file })
+  const reader = nextReader++
+  const saves = new Set<Promise<unknown>>()
   let ended = false
   let borrowed: ReturnType<typeof borrowNotes>
-  let saving = 0
   const run = async (request: Request) => {
     if (request.kind === 'block') return source.block(request.offset)
     const { method, params } = request
@@ -43,32 +48,50 @@ export function access(source: PdfHead, file: string) {
       const identity = await lookup()
       if (params.key !== identity.key || ('id' in params && params.id !== identity.id)) throw new Error('Wrong PDF')
     }
+    if (method === 'app.pdf.notes' || method === 'app.pdf.keepNotes') {
+      const earlier = [...(closing.get(file) ?? [])].filter(([other]) => other < reader)
+      if (earlier.length) await Promise.all(earlier.map(([, handoff]) => handoff))
+      if (ended && method === 'app.pdf.notes') return
+    }
     if (method === 'app.pdf.notes') {
       const result = await call(method, { ...params, file } as Params<typeof method>)
       readSucceeded(file)
       if (ended) return result
       borrowed ??= borrowNotes(file, identity)
-      return borrowed ? { notes: mergeNotes(result.notes, borrowed.notes), carried: true } : result
+      return borrowed ? { ...result, notes: mergeNotes(result.notes, borrowed.notes), carried: true } : result
     }
     if (method === 'app.pdf.keepNotes') {
       const pending = borrowed
-      saving++
-      try {
-        const answer = await call(method, { ...params, file } as Params<typeof method>)
-        pending?.saved()
-        if (borrowed === pending) borrowed = undefined
-        return answer
-      } finally {
-        if (!--saving && ended) borrowed?.finish()
-      }
+      const answer = await call(method, { ...params, file } as Params<typeof method>)
+      pending?.saved()
+      if (borrowed === pending) borrowed = undefined
+      return answer
     }
     const bound = method === 'app.pdf.reading'
     return call(method, (bound ? { ...params, file } : params) as Params<typeof method>)
   }
-  return Object.assign(run, {
-    end() {
+  function request(data: Request) {
+    const result = run(data)
+    if (data.kind === 'call' && data.method === 'app.pdf.keepNotes') {
+      saves.add(result)
+      const settled = () => { saves.delete(result) }
+      void result.then(settled, settled)
+    }
+    return result
+  }
+  return Object.assign(request, {
+    end(grace: Promise<void>) {
       ended = true
-      if (!saving) borrowed?.finish()
+      let readers = closing.get(file)
+      if (!readers) closing.set(file, readers = new Map())
+      const handoffs = readers
+      const handed = grace.then(async () => {
+        await Promise.allSettled(saves)
+        borrowed?.finish()
+        handoffs.delete(reader)
+        if (!handoffs.size) closing.delete(file)
+      })
+      handoffs.set(reader, handed)
     },
     finish({ notes }: Drafts) {
       finishNotes(file, notes, identity)

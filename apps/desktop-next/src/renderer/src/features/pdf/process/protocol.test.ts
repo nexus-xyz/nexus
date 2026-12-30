@@ -61,3 +61,12 @@ it('rejects malformed parent commands and mismatched replies', () => {
     expect(validAnswer(method, 'bad')).toBe(false)
   }
 })
+
+it('accepts a damaged notes flag only when it is true or absent', () => {
+  const answer = { notes: [], carried: false }
+  expect(validAnswer('app.pdf.notes', answer)).toBe(true)
+  expect(validAnswer('app.pdf.notes', { ...answer, damaged: true })).toBe(true)
+  for (const damaged of [false, 'true', null]) {
+    expect(validAnswer('app.pdf.notes', { ...answer, damaged })).toBe(false)
+  }
+})

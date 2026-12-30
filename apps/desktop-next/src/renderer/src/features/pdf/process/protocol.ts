@@ -163,6 +163,7 @@ export function validAnswer(method: string, value: unknown) {
     case 'app.pdf.cacheGet': return value === null || value instanceof Uint8Array
     case 'app.pdf.reading': return value == null || object(value)
     case 'app.pdf.notes': return object(value) && notes(value.notes) && bool(value.carried)
+      && (value.damaged === undefined || value.damaged === true)
     case 'app.pdf.imports': return object(value) && Array.isArray(value.imported) && value.imported.every(text) && bool(value.notNow)
     case 'app.pdf.ocr': return value === null || validLines(value)
     case 'app.pdf.keepNotes': return bool(value) || value === 'notes-only'

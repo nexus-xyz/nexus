@@ -169,14 +169,18 @@ export class Pane {
         if (data.kind === 'call' || data.kind === 'block') {
           const { id } = data
           void request(data).then(
-            value => port1.postMessage({ kind: 'answer', id, ok: true, value } satisfies ToReader),
-            () => port1.postMessage({ kind: 'answer', id, ok: false } satisfies ToReader),
+            value => { if (this.port === port1) port1.postMessage({ kind: 'answer', id, ok: true, value } satisfies ToReader) },
+            () => { if (this.port === port1) port1.postMessage({ kind: 'answer', id, ok: false } satisfies ToReader) },
           )
         } else this.receive(data)
       }
       port1.onmessageerror = () => { if (this.port === port1) this.life.died() }
       // The browser closes the port when the frame's process ends.
-      port1.addEventListener('close', () => { if (this.port === port1) this.life.died() })
+      port1.addEventListener('close', () => {
+        if (this.port !== port1) return
+        this.port = undefined
+        this.life.died()
+      })
       frame.contentWindow.postMessage({
         kind: 'open', source: { bytes, size, sha256, width, cut, mediaType }, path, forAgent, ask: !!onAsk,
         outside: !!openOutside, os: platform().os, look: this.look(), visit: this.visit, password: this.#password,
@@ -274,7 +278,6 @@ export class Pane {
   private end() {
     const request = this.request
     this.request = undefined
-    request?.end()
     this.confirm?.(false)
     this.confirm = undefined
     const frame = this.frame
@@ -286,21 +289,31 @@ export class Pane {
       frame.hidden = true
       document.body.moveBefore(frame, null)
       const source = this.props.source
-      let received = false
+      const grace = Promise.withResolvers<void>()
+      request.end(grace.promise)
       port.onmessage = ({ data }) => {
-        const drafts = !received && closingNotes(data)
+        const drafts = closingNotes(data)
         if (drafts) {
-          received = true
-          return request.finish(drafts)
+          request.finish(drafts)
+          port.onmessage = null
+          grace.resolve()
+          return
         }
         if (!fromReader(data, source) || data.kind !== 'call') return
         if (data.method !== 'app.pdf.keepNotes' && data.method !== 'app.pdf.keepReading') return
         void request(data).catch(() => {})
       }
-      const dispose = () => { port.onmessage = null; port.close(); frame.remove() }
+      const dispose = () => {
+        clearTimeout(timer)
+        port.onmessage = null
+        port.close()
+        frame.remove()
+        grace.resolve()
+      }
+      const timer = setTimeout(dispose, CLOSE_GRACE_MS)
       port.addEventListener('close', dispose, { once: true })
-      setTimeout(dispose, CLOSE_GRACE_MS)
     } else {
+      request?.end(Promise.resolve())
       port?.close()
       frame?.remove()
     }
