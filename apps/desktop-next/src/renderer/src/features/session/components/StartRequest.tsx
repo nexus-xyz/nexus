@@ -41,6 +41,7 @@ function Counted({ session }: { session: string }) {
   const [answered, setAnswered] = useState<string[]>([])
   const unsaid = useUnsaid(session, found.data?.length === 0)
   if (!count) return null
+  if (readable && found.isError) return <Unlisted session={session} count={count} retry={() => void found.refetch()} />
   const request = found.data?.find(({ id }) => !answered.includes(id))
   if (request)
     return (

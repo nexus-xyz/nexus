@@ -2304,6 +2304,7 @@ mod tests {
         clone::clone_with(plan, dest, path, auth, &AtomicBool::new(false), progress)
     }
 
+    #[cfg(unix)]
     fn at(folder: &str, branch: Option<&str>) -> Checkout {
         Checkout {
             folder: Some(folder.into()),
@@ -2452,7 +2453,8 @@ mod tests {
     }
 
     /// A folder or branch git must not be handed: the primary's fails the setup before anything is cloned, and a
-    /// sibling's leaves it out.
+    /// sibling's leaves it out. Unix only: a machine's setup runs on cloud machines, and writes its script with `sh`.
+    #[cfg(unix)]
     #[test]
     fn a_bad_base_fails_the_primary_and_leaves_out_a_sibling() {
         let root = dir("bad-base");

@@ -34,13 +34,13 @@ function Line({ source, name, kind, title, time, faint, open, press }: { source:
       {press && <Icon icon={ChevronRight} size={14} className={cn('transition-state shrink-0 text-faint', open && 'rotate-90')} />}
     </>
   )
-  const look = cn('flex h-8 w-full items-center gap-2 text-left text-sm', faint ? 'text-muted-foreground' : 'text-foreground')
+  const look = cn('flex h-8 items-center gap-2 text-left text-sm', faint ? 'text-muted-foreground' : 'text-foreground')
   return press ? (
     <button type="button" aria-expanded={open} onClick={press} className={cn(look, 'transition-state -mx-2 w-[calc(100%+16px)] rounded-control px-2 hover:bg-hover active:bg-pressed')}>
       {words}
     </button>
   ) : (
-    <div className={look}>{words}</div>
+    <div className={cn(look, 'w-full')}>{words}</div>
   )
 }
 

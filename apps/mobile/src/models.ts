@@ -6,7 +6,7 @@ import { useStored, type useCore } from "./auth";
 type Core = ReturnType<typeof useCore>;
 /** `pricing`: what marks the models the free start pays for (`freeStartPays`); absent from a catalog cached by an older build. */
 export type Model = Pick<ModelEntry, "id" | "name" | "owned_by" | "provider" | "default_for" | "context_window" | "pricing" | "input" | "reasoning" | "max_output_tokens" | "note">
-  & Partial<Pick<ModelEntry, "allowed">>;
+  & Partial<Pick<ModelEntry, "allowed" | "zdr">>;
 
 const AUTO_MODEL: Model = { id: AUTO, name: "Auto", owned_by: "nexus" };
 // One list per signed-in client: the catalog barely changes, and every screen reads it.

@@ -140,7 +140,7 @@ const mine = (request: Request, s: State) => {
 function begin(s: State, bot: string, run: FakeRun) {
   s.runs[bot] = [run, ...(s.runs[bot] ?? [])]
   if (s.runs[bot]!.some(({ status }) => status === 'running')) return
-  if (s.onPlan && s.bots.find(({ id }) => id === bot)?.pays === 'plan') return void (run.reason = { code: 'waiting_for_computer' })
+  if (s.onPlan && s.bots.find(({ id, agent }) => id === bot && agent !== 'codex')?.pays === 'plan') return void (run.reason = { code: 'waiting_for_computer' })
   soon(s, bot, run)
 }
 function soon(s: State, bot: string, run: FakeRun) {
@@ -252,7 +252,7 @@ export default {
     const { agents } = only(request.body, 'computerId', 'agents', 'usedUpUntilMs')
     s.onPlan = true
     if (!(agents as string[]).length) return
-    for (const bot of s.bots.filter(({ pays, ownerKind }) => pays === 'plan' && ownerKind === 'person')) {
+    for (const bot of s.bots.filter(({ pays, ownerKind, agent }) => pays === 'plan' && ownerKind === 'person' && (agents as unknown[]).includes(agent))) {
       const run = s.runs[bot.id]?.findLast(({ status }) => status === 'queued')
       if (!run || s.runs[bot.id]!.some(({ status }) => status === 'running') || s.moves.some((move) => move.run === run.id)) continue
       delete run.reason

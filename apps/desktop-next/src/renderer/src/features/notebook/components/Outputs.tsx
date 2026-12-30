@@ -21,7 +21,7 @@ function Result({ output, at }: { output: Output; at: number }) {
     case 'text':
       return <Text text={output.text} muted={output.from === 'stderr'} />
     case 'error':
-      return <Text text={output.trace || [output.name, output.message].filter(Boolean).join(': ') || 'Error'} errorName={output.name} />
+      return <Text text={output.trace || [output.name, output.message].filter(Boolean).join(': ') || 'Error'} errorName={output.name} errorMessage={output.message} />
     case 'picture':
       return <NotebookImage picture={output.picture} alt={output.plain || 'Image in cell ' + at} plain={output.plain} />
     case 'latex':

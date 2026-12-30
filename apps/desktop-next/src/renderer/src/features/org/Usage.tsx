@@ -148,6 +148,7 @@ function Left({ spend: s }: { spend: Spend }) {
   // Their own limit is one of those caps. Without the answer the figure above still holds.
   const own = useQuery({ queryKey: ['usage', 'budgets'], queryFn: () => call('usage.budgets') }).data
   const me = own?.scope === 'own' ? own.people[0] : undefined
+  const atLimit = me && me.limitUsd !== null && (me.atLimit || me.spentUsd >= me.limitUsd)
   const left = s.remainingUsd
   const until = s.resetsAt ? ` · resets ${resetDay(s.resetsAt)}` : ''
   const said =
@@ -155,7 +156,7 @@ function Left({ spend: s }: { spend: Spend }) {
       ? 'You have no spending limit here.'
       : left > 0
         ? `${usd(left)} left for you this ${name}${until}`
-        : `Used up. New calls are blocked ${s.resetsAt ? `until ${resetDay(s.resetsAt)}` : `for the rest of the ${name}`}, unless an owner or admin raises your limit. Your own plans and keys keep working.`
+        : `Used up. New calls are blocked ${s.resetsAt ? `until ${resetDay(s.resetsAt)}` : `for the rest of the ${name}`}, unless an owner or admin raises ${atLimit ? 'your limit' : 'the budget that ran out'}. Your own plans and keys keep working.`
   // Gateway tells a member nothing of the organization's spend: what they used is in their own line of the budgets.
   if (!me) return <Section>{left !== null && left > 0 ? <Figure label={`Left for you this ${name}`} value={usd(left)} of={s.resetsAt && `Resets ${resetDay(s.resetsAt)}`} /> : <Row label={said} />}</Section>
   return (

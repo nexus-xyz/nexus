@@ -12,24 +12,38 @@ import type { Theme } from "@/theme";
 /**
  * The floating composer: Liquid Glass on iOS 26 (`glass.tsx` has the stand-ins), over a fade of the screen, in the
  * desktop's frame. `footer` sits under the pill, above the home indicator
- * (the Assistant's line).
+ * (the Assistant's line). `edge` lies over the pill's edge (an incognito chat's dashed one), and `note` is a line in
+ * the room under the pill while the keyboard is down. `fade`: the ground the screen fades to, when not the screen's.
  */
-export function Composer({ theme, focused, box, footer, children }: { theme: Theme; focused: boolean; box: boolean; footer?: React.ReactNode; children: React.ReactNode }) {
+export function Composer({ theme, focused, box, footer, edge, note, fade, children }: {
+  theme: Theme;
+  focused: boolean;
+  box: boolean;
+  footer?: React.ReactNode;
+  edge?: React.ReactNode;
+  note?: React.ReactNode;
+  fade?: string;
+  children: React.ReactNode;
+}) {
   const insets = useSafeAreaInsets();
   // The home indicator's inset below the pill while the keyboard is down, 8 pt above it while up, eased with the
   // keyboard's own progress on the UI thread rather than switched when it starts to move. The sidebar's keyboard leaves it.
   const { progress } = useReanimatedKeyboardAnimation();
   const owns = useScreenOwnsKeyboard();
-  const closed = Math.max(insets.bottom, 12);
+  // A note needs a caption's room under the pill, even on a phone with no home indicator.
+  const closed = Math.max(insets.bottom, note ? 28 : 12);
   const bottom = useAnimatedStyle(() => ({ paddingBottom: owns ? interpolate(progress.value, [0, 1], [closed, 8]) : closed }));
+  const noteShown = useAnimatedStyle(() => ({ height: closed, opacity: owns ? 1 - progress.value : 1 }));
   return (
     <Reanimated.View style={[styles.composer, bottom]}>
-      <EdgeFade color={theme.screen} edge="bottom" style={[StyleSheet.absoluteFill, { top: -20 }]} />
+      <EdgeFade color={fade ?? theme.screen} edge="bottom" style={[StyleSheet.absoluteFill, { top: -20 }]} />
       <View>
         <Glass style={[styles.pill, box && styles.box]}>{children}</Glass>
         <ComposerRing focused={focused} box={box} />
+        {edge}
       </View>
       {footer}
+      {note ? <Reanimated.View pointerEvents="none" style={[styles.note, noteShown]}>{note}</Reanimated.View> : null}
     </Reanimated.View>
   );
 }
@@ -60,4 +74,5 @@ const styles = StyleSheet.create({
   pill: { borderRadius: 28, borderCurve: "continuous", paddingHorizontal: 6, paddingTop: 4, paddingBottom: 6 },
   ring: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, borderRadius: 28, borderCurve: "continuous", borderWidth: 1 },
   box: { borderRadius: 20 },
+  note: { position: "absolute", left: 12, right: 12, bottom: 0, paddingTop: 4 },
 });

@@ -35,6 +35,9 @@ function Editor({ data, handle }: { data: Profile; handle?: string }) {
   const [title, setTitle] = useState<string>()
   const [links, setLinks] = useState<string[]>()
   const urls = links ?? Array.from({ length: 4 }, (_, i) => data.links[i]?.url ?? '')
+  const newHandle = next?.trim()
+  const canRename = !!newHandle && newHandle !== handle && !rename.busy
+  const canSave = !busy && (title !== undefined || !!links)
   const update = (by: typeof visibility, change: () => Promise<Profile>) => by.save(async () => {
     const result = await change()
     cache.setQueryData(queryKey, result)
@@ -53,12 +56,13 @@ function Editor({ data, handle }: { data: Profile; handle?: string }) {
     <>
       {handle && (
         <Section title="Handle" action={rename.status} foot="Your personal address changes too. Old links redirect for 90 days.">
-          <div className="flex gap-2 py-3">
+          <form className="flex gap-2 py-3" onSubmit={(event) => {
+            event.preventDefault()
+            if (canRename) void rename.save(() => call('profile.handle', { handle: newHandle })).then((ok) => ok && setNext(undefined))
+          }}>
             <Input aria-label="Handle" value={next ?? handle} disabled={rename.busy} onChange={(e) => setNext(e.target.value)} />
-            <Button disabled={!next?.trim() || next.trim() === handle} loading={rename.busy} onClick={() => {
-              if (next) void rename.save(() => call('profile.handle', { handle: next.trim() })).then((ok) => ok && setNext(undefined))
-            }}>Change</Button>
-          </div>
+            <Button type="submit" disabled={!canRename} loading={rename.busy}>Change</Button>
+          </form>
         </Section>
       )}
       <Section title="Visibility" action={visibility.status}>
@@ -76,16 +80,19 @@ function Editor({ data, handle }: { data: Profile; handle?: string }) {
         </Row>
       </Section>
       <Section title="Title and links">
-        <div className="space-y-2 py-3">
+        <form className="space-y-2 py-3" onSubmit={(event) => {
+          event.preventDefault()
+          if (canSave) void details()
+        }}>
           <Input aria-label="Title" placeholder="Title" disabled={busy} maxLength={160} value={title ?? data.title} onChange={(e) => setTitle(e.target.value)} />
           {urls.map((url, i) => (
             <Input key={i} aria-label={`Link ${i + 1}`} placeholder="https://" disabled={busy} value={url} onChange={(e) => setLinks(urls.map((one, at) => at === i ? e.target.value : one))} />
           ))}
           <div className="flex items-center gap-2">
-            <Button loading={about.busy} disabled={busy || (title === undefined && !links)} onClick={() => void details()}>Save</Button>
+            <Button type="submit" loading={about.busy} disabled={!canSave}>Save</Button>
             {!about.busy && about.status}
           </div>
-        </div>
+        </form>
       </Section>
       <PublishedItems />
     </>

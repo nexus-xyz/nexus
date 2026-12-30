@@ -1,12 +1,14 @@
 import { EventEmitter } from 'node:events'
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { BrowserWindow } from 'electron'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { ToPage } from '@shared/film/messages'
+import { clock } from '../../film/page/clock'
 import { partsOf, reply } from './draw'
 import { Stage } from './stage'
+import { Looker } from './looker'
 
 // A page answers only when the test tells it to. No timer can stand in for a draw.
 class Port extends EventEmitter {
@@ -135,6 +137,48 @@ afterEach(() => {
   expect(pages.every((page) => page.destroyed)).toBe(true)
   pages.length = windows.length = captures.length = 0
   vi.useRealTimers()
+})
+
+it('waits for the requested pixels, caches one sheet and retires the muted window after 30 seconds', async () => {
+  const store = new Map<string, Buffer>()
+  const looker = new Looker(files, {
+    get: async (key) => store.get(key) ?? null,
+    put: async (key, bytes) => { store.set(key, bytes) },
+  })
+  const take = () => looker.take({}, built, [2, 7, 93, 119], 160, 'sheet')
+  const result = take()
+  await flush()
+  const page = pages[0]!
+  expect(page.muted).toBe(true)
+  const ask = page.requests[0]!
+  expect(ask).toMatchObject({ kind: 'sheet', numbers: true, columns: 2 })
+  page.paint(ask, 'bbbb2222')
+  await flush()
+  expect(captures).toEqual([])
+  page.paint(ask)
+  expect(await result).toEqual(Buffer.from(built.revision))
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(windows[0]?.destroyed).toBe(true)
+  expect(await take()).toEqual(Buffer.from(built.revision))
+  expect(windows).toHaveLength(1)
+  expect(captures).toEqual([built.revision])
+  looker.close()
+})
+
+it('returns no picture on timeout or close, even when the old page later replies', async () => {
+  const looker = new Looker(files, { get: async () => null, put: vi.fn() })
+  const take = () => looker.take({}, built, [93], 320, 'look')
+  const first = take()
+  await vi.advanceTimersByTimeAsync(5_001)
+  expect(await first).toBeNull()
+  const second = take()
+  await flush()
+  pages[0]!.paint(pages[0]!.requests[0]!)
+  looker.close()
+  expect(await second).toBeNull()
+  await flush()
+  expect(captures).toEqual([])
+  expect(windows.every((win) => win.destroyed)).toBe(true)
 })
 
 function host() {
@@ -299,6 +343,62 @@ it.each(['problem', 'failed'])('stops playback under the still after a %s, inclu
   stage.close()
 })
 
+it('switches both scheme handlers to the saved files even when the same revision is cached live', async () => {
+  const { holder } = host()
+  const stage = new Stage('s', { visible: vi.fn(), failed: vi.fn(), say: vi.fn(), drawn: vi.fn() })
+  const saved = { ...files, kept: vi.fn(() => null) }
+  const looker = new Looker(files, { get: async () => Buffer.from('live'), put: vi.fn() })
+  try {
+    stage.place(holder as unknown as BrowserWindow, { session: 's', rect: { x: 0, y: 0, width: 320, height: 180 } })
+    stage.show(files, built)
+    await flush()
+    pages[0]!.paint(pages[0]!.requests[0]!)
+    await flush()
+    stage.show(saved, built)
+    await flush()
+    const picture = looker.take({}, built, [3], 320, 'look', null, saved)
+    await flush()
+    const active = pages.filter((page) => !page.destroyed)
+    expect(active).toHaveLength(2)
+    for (const page of active) {
+      const res = await routes.get(page.url)!(new Request(page.url + 'clip.mp4'))
+      expect(res.status).toBe(404)
+      page.paint(page.requests.at(-1)!)
+    }
+    expect(saved.kept.mock.calls).toEqual([['public/clip.mp4'], ['public/clip.mp4']])
+    expect(await picture).toEqual(Buffer.from(built.revision))
+  } finally {
+    stage.close()
+    looker.close()
+    await flush()
+  }
+})
+
+it('attributes requests on a reused capture page to the session and revision being drawn', async () => {
+  const folder = await realpath(await mkdtemp(join(tmpdir(), 'video ')))
+  const looker = new Looker(files, { get: async () => null, put: vi.fn() })
+  try {
+    await mkdir(join(folder, 'images'))
+    await writeFile(join(folder, 'images', 'image.png'), 'image')
+    const first = { ...files, folder, used: vi.fn() }
+    const second = { ...first, used: vi.fn() }
+    for (const [source, revision] of [[first, 'aaaa1111'], [second, 'bbbb2222']] as const) {
+      const picture = looker.take({}, { ...built, revision, assets: 'images' }, [3], 320, 'look', null, source)
+      await flush()
+      const page = pages.at(-1)!
+      const res = await routes.get(page.url)!(new Request(page.url + 'image.png'))
+      expect(await res.text()).toBe('image')
+      page.paint(page.requests.at(-1)!)
+      await picture
+      expect(source.used.mock.calls).toEqual([[revision, 'images/image.png']])
+    }
+    expect(first.used).toHaveBeenCalledOnce()
+  } finally {
+    looker.close()
+    await rm(folder, { recursive: true, force: true })
+  }
+})
+
 it('a late problem from the previous revision cannot cancel the new draw', async () => {
   const { holder } = host()
   const drawn = vi.fn()
@@ -394,6 +494,40 @@ it('keeps the last picture and frame through edit 61 and reconnects only on requ
     expect(visible.at(-1)).toBe(edit(61).revision)
   } finally {
     stage.close()
+  }
+})
+
+it('finishes every capture of 60 loaded revisions before starting edit 61 on a fresh looker', async () => {
+  const looker = new Looker(files, { get: async () => null, put: vi.fn() })
+  const take = (n: number) => looker.take({}, edit(n), [93], 320, 'look')
+  try {
+    for (let n = 1; n <= 60; n++) {
+      const result = take(n)
+      await flush()
+      const page = pages.at(-1)!
+      page.paint(page.requests.at(-1)!)
+      expect(await result).toEqual(Buffer.from(edit(n).revision))
+    }
+    const again = take(60)
+    const next = take(61)
+    await flush()
+    expect(windows).toHaveLength(1)
+    const first = pages[0]!
+    expect(first.destroyed).toBe(false)
+    expect(first.requests.at(-1)).toMatchObject({ frames: [93], parts: { revision: edit(60).revision } })
+    first.paint(first.requests.at(-1)!)
+    expect(await again).toEqual(Buffer.from(edit(60).revision))
+    await flush()
+    expect(windows).toHaveLength(2)
+    expect(first.destroyed).toBe(true)
+    expect(windows[0]!.destroyed).toBe(true)
+    const second = pages[1]!
+    expect(second.requests[0]).toMatchObject({ frames: [93], parts: { revision: edit(61).revision } })
+    second.paint(second.requests[0]!)
+    expect(await next).toEqual(Buffer.from(edit(61).revision))
+  } finally {
+    looker.close()
+    await flush()
   }
 })
 
@@ -505,6 +639,59 @@ it('counts only revisions sent to the page when edits arrive before it is ready'
     expect(pages).toHaveLength(1)
     expect(pages[0]!.requests.map((ask) => ask.parts.revision)).toEqual([edit(61).revision])
   } finally {
+    stage.close()
+  }
+})
+
+it.each([false, true])('latches the last commit between clock ticks and checks the clamped draw on replacement %s', async (replace) => {
+  const { holder, children } = host()
+  const drawn = vi.fn()
+  const stage = new Stage('s', { visible: vi.fn(), failed: vi.fn(), say: vi.fn(), drawn })
+  const send = vi.fn()
+  const transport = clock(send)
+  let playing = false
+  const screen = {
+    revision: built.revision, composition: built.composition, frame: 0, waiting: false, broken: false,
+    player: {
+      play() { playing = true }, pause() { playing = false }, isPlaying: () => playing,
+      setVolume() {}, unmute() {},
+    },
+  }
+  try {
+    stage.place(holder as unknown as BrowserWindow, { session: 's', rect: { x: 0, y: 0, width: 320, height: 180 } })
+    stage.show(files, built)
+    await flush()
+    const page = pages[0]!
+    page.paint(page.requests[0]!)
+    await flush()
+    transport.resume(screen as unknown as Parameters<typeof transport.resume>[0])
+    transport.change({ kind: 'play' })
+    page.hold = transport.hold
+    send.mockClear()
+    for (let frame = 1; frame <= 12; frame++) {
+      screen.frame = frame
+      transport.commit(frame, frame - 1)
+    }
+    expect(send).not.toHaveBeenCalled()
+    const next = { ...edit(2), vendor: replace ? '1111222233334444.js' : built.vendor,
+      composition: { ...built.composition, duration: replace ? 9 : 120 } }
+    stage.show(files, next)
+    await flush()
+    const active = pages.at(-1)!
+    const ask = active.requests.at(-1)!
+    expect(ask).toMatchObject({ kind: 'show', frame: replace ? 8 : 12 })
+    if (replace) expect(ask).toMatchObject({ playing: true })
+    expect(playing).toBe(false)
+    active.port.postMessage({ kind: 'drawn', id: ask.id, frames: [0], revision: next.revision, width: 320, height: 180 })
+    await flush()
+    expect(children).toHaveLength(2)
+    expect(drawn).toHaveBeenCalledOnce()
+    active.paint(ask)
+    await flush()
+    expect(drawn).toHaveBeenLastCalledWith(next)
+    expect(children).toHaveLength(1)
+  } finally {
+    transport.close()
     stage.close()
   }
 })

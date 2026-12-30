@@ -27,10 +27,10 @@ export function TeamBudgets() {
             {byNeed(teams, now).map(({ slug, name, budget, pace }) => (
               <div key={slug} className="flex flex-col gap-2 py-3">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-                  <span className="text-foreground">{name}</span>
+                  <span className="text-base leading-5 text-foreground">{name}</span>
                   {BADGES[pace.state] && <Badge tone={pace.state === 'at' ? 'danger' : 'warning'}>{BADGES[pace.state]}</Badge>}
                   <span className="ml-auto flex items-center gap-2">
-                    <span className="text-hint text-muted-foreground tabular-nums">{spentWords(budget)}</span>
+                    <span className="text-sm text-muted-foreground tabular-nums">{spentWords(budget)}</span>
                     {can && editing !== slug && (
                       <Button size="sm" aria-label={`Change the budget of ${name}`} onClick={() => setEditing(slug)}>
                         Change
@@ -46,7 +46,7 @@ export function TeamBudgets() {
             {unset.map(({ slug, name }) =>
               editing === slug ? (
                 <div key={slug} className="flex flex-col gap-2 py-3">
-                  <span className="text-sm text-foreground">{name}</span>
+                  <span className="text-base leading-5 text-foreground">{name}</span>
                   <SetTeamBudget slug={slug} name={name} close={() => setEditing(null)} />
                 </div>
               ) : (

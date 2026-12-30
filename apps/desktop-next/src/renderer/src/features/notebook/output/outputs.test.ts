@@ -57,8 +57,9 @@ it.each([256, 257])('bounds the exception search for a name of length %i', (leng
   const name = 'x'.repeat(length)
   const trace = name + ': first line\nlast line'
   const html = render({ kind: 'error', name, message: 'first line\nlast line', trace })
-  const summary = length === 256 ? trace : 'last line'
-  expect(html).toContain('<span class="text-destructive font-bold">' + summary + '</span>')
+  expect(html).toContain('<span class="text-destructive font-bold">' + trace + '</span>')
+  // Past the bound no line is found, so the notebook's own words stand above the trace.
+  expect(html.includes('data-notice')).toBe(length === 257)
 })
 
 it('reads tracebacks from the end within the same line and expansion bounds', () => {

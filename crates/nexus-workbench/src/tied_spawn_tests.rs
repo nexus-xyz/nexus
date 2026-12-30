@@ -2,10 +2,16 @@ use std::collections::HashMap;
 
 use super::*;
 
+/// `script` in `/bin/sh` on Unix and in `cmd` on Windows.
 fn shell(script: &str) -> Spawn {
+    let (program, flag) = if cfg!(windows) {
+        ("cmd", "/C")
+    } else {
+        ("/bin/sh", "-c")
+    };
     Spawn {
-        program: "/bin/sh".into(),
-        args: vec!["-c".into(), script.into()],
+        program: program.into(),
+        args: vec![flag.into(), script.into()],
         env: HashMap::from([("PATH".into(), std::env::var("PATH").unwrap_or_default())]),
         cwd: std::env::temp_dir(),
     }
@@ -16,7 +22,8 @@ async fn a_tied_agent_runs_and_is_reaped_like_any_other() {
     let child = spawn_tied(&shell("echo tied")).unwrap_or_else(|e| panic!("spawn: {e}"));
     let output = child.wait_with_output().await.unwrap_or_else(|e| panic!("wait: {e}"));
     assert!(output.status.success());
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "tied\n");
+    // cmd ends its lines with `\r\n`.
+    assert_eq!(String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"), "tied\n");
 }
 
 #[tokio::test]
