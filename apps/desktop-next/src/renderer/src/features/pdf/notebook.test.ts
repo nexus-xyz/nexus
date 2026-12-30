@@ -505,3 +505,13 @@ it('caches an empty scan but never saves a scan interrupted by close', async () 
   await notebookOn(reopened)
   expect(scan).not.toHaveBeenCalled()
 })
+
+it('says the damaged file was kept and leaves the recovered notes available', async () => {
+  disk.read.mockResolvedValueOnce({ notes: [earlier], carried: false, damaged: true })
+  const first = await notebookOn(bookOf(LINES))
+  expect(first.state.notes).toEqual([earlier])
+  expect(disk.warn).toHaveBeenCalledExactlyOnceWith("Couldn't read all your notes. Nexus kept the damaged file.", { tone: 'error' })
+  first.close()
+  await notebookOn(bookOf(LINES))
+  expect(disk.warn).toHaveBeenCalledOnce()
+})
