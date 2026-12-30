@@ -3433,6 +3433,8 @@ export interface ModelEntry {
   max_output_tokens?: number;
   /** Rust gateway only: one hosted web search's list price in dollars, when the model can run a chat's search. */
   web_search_usd?: number;
+  /** Whether at least one host of the model keeps no data for this organization. An incognito chat uses only these. */
+  zdr?: boolean;
   /** Rust gateway only, supported models: how it reasons (`nexus-catalog`'s spec). */
   reasoning?: {
     mode: "effort" | "budget" | "none";
@@ -3875,6 +3877,8 @@ export interface ChatSessionSummary extends ChatSessionState {
   costUsd: number;
   createdAt: string;
   updatedAt: string;
+  /** Whether Gateway keeps nothing of it but its metadata. Absent from a Gateway without incognito chats. */
+  incognito?: boolean;
 }
 
 /** What a stored chat 402 keeps of its details: short codes and ways forward, and amounts as decimal strings. */
@@ -4071,6 +4075,17 @@ export interface CreateChatSessionRequest {
   team?: string;
   /** Rust gateway only: let the model search the web in this session (default `true`). */
   webSearch?: boolean;
+  /**
+   * An incognito session (default `false`): Gateway keeps only its metadata, no title and no messages, and routes it
+   * only to zero-retention hosts. 403 `incognito_off` while the organization's `incognito` is `off`.
+   */
+  incognito?: boolean;
+}
+
+/** A prior turn of an incognito chat, which the client holds and sends back with each message. */
+export interface ChatHistoryTurn {
+  role: "user" | "assistant";
+  content: string;
 }
 
 export interface SendChatMessageRequest {
@@ -4084,6 +4099,11 @@ export interface SendChatMessageRequest {
   model?: string;
   mode?: ChatMode;
   team?: string;
+  /**
+   * Incognito sessions only: the prior turns, oldest first, at most 100. Gateway stores none of it. On any other
+   * session it is a 400 `history_not_allowed`.
+   */
+  history?: ChatHistoryTurn[];
 }
 
 /**
@@ -4226,6 +4246,9 @@ export interface OrgRecoveryKeyState {
 
 export type MobilePlace = "assistant" | "artifacts" | "customize";
 
+/** The organization's incognito chat policy (`OrgSettings.incognito`). */
+export type ChatIncognitoPolicy = "allowed" | "required" | "off";
+
 /**
  * `GET|PUT /v1/orgs/settings`. The Rust gateway adds the `artifacts.external*` settings (Nexus Artifacts
  * outside the organization, an internal decision limits): see `ArtifactSharingSettings`. It adds the `webSearch.*` settings too.
@@ -4258,6 +4281,11 @@ export interface OrgSettings extends Partial<ArtifactSharingSettings>, Partial<W
    * default). On, the session server refuses an unapproved device: 409 `device_approval_required`.
    */
   requireDeviceApprovals?: boolean;
+  /**
+   * Incognito chats: `allowed` (the default), `required` (every new chat is incognito) or `off`. Absent from a Gateway
+   * without incognito chats: a client then shows no incognito toggle.
+   */
+  incognito?: ChatIncognitoPolicy;
   defaults: { chatRetentionDays: number; agentSubscriptions: boolean; growthEvents?: boolean; chatSuggestions?: boolean; hiddenMobilePlaces?: MobilePlace[]; sessionContent?: SessionContent; multiplayerSessions?: boolean; cloudHistory?: boolean; webSessionViewer?: boolean; requireDeviceApprovals?: boolean } & Partial<ArtifactSharingSettings> &
     Partial<WebSearchSettings>;
   updatedAt?: string;

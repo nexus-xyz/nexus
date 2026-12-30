@@ -17,6 +17,18 @@ function formulas(text: string) {
   return text.split(/(\r?\n[ \t]*\r?\n)/).map(paragraph).join('')
 }
 
+// The quote and list marks before a formula. A line that a display adds needs them too.
+const CONTAINER = /^[ \t]*(?:>[ \t]*)*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?/
+const LINE_END = /[ \t]*(?=\r?\n|$)/y
+
+// The parser draws a display only when each pair of dollars has its own line. It drops text beside the first pair.
+function display(body: string, cont: string) {
+  return '\n' + cont + '$$\n' + body + '\n' + cont + '$$\n' + cont
+}
+
+// The chat reads `$x$` as a formula and adds dollars. Inside a formula's words that breaks it. TeX ignores the spaces.
+const inner = (tex: string) => tex.replace(/(?<![\\$])\$(?![\s$])((?:\\.|[^\\$\n])+?)(?<!\s)\$(?!\$)/g, '$$ $1 $$')
+
 function paragraph(text: string) {
   let out = ''
   let from = 0
@@ -30,12 +42,26 @@ function paragraph(text: string) {
     } else if (mark === open.end) {
       const end = match.index + mark.length
       let span = unnumbered(text.slice(open.at, end))
+      if (open.end !== '$') span = inner(span)
       const bare = mark.startsWith('\\end')
       // Streamdown treats same-line double dollars as inline, where KaTeX rejects a tag.
       const tagged = mark === '$$' && !span.includes('\n') && /\\tag\b/.test(span)
-      if (bare || tagged || (mark === '$' && span.includes('\n'))) {
-        const body = bare ? span : span.slice(mark.length, -mark.length).trim()
-        span = '\n$$\n' + body + '\n$$\n'
+      const split = mark === '$$' && span.includes('\n')
+      if (bare || tagged || split || (mark === '$' && span.includes('\n'))) {
+        const before = text.slice(text.lastIndexOf('\n', open.at) + 1, open.at)
+        const prefix = CONTAINER.exec(before)![0]
+        const cont = prefix.replace(/[-*+\d.)]/g, ' ')
+        LINE_END.lastIndex = end
+        if (!split || before !== prefix || !/^\$\$[ \t]*\r?\n/.test(span) || !/\n[ \t>]*\$\$$/.test(span) || !LINE_END.test(text)) {
+          let body = bare ? span : span.slice(mark.length, -mark.length)
+          if (split) {
+            body = body.replace(/\n[ \t>]*$/, '')
+            // A first line of its own already has its marks.
+            const own = /^[ \t]*\r?\n/.exec(body)
+            body = own ? body.slice(own[0].length) : cont + body.trimStart()
+          } else body = cont + body.trim()
+          span = display(body, cont)
+        }
       } else if (mark === '$' && !/\w/.test(text[end] ?? '') && !/\s/.test(span[1]!)) {
         span = span.slice(0, -1).trimEnd() + '$'
       }

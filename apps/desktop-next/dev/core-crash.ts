@@ -65,7 +65,7 @@ const waits = async (...texts: string[]) => {
   // Before the words comes the row's place, after them its buttons.
   assert.deepEqual((await list.getByRole('listitem').allInnerTexts()).map((text) => text.trim().split('\n').find((line) => !/^\d+$/.test(line))), texts)
 }
-const allow = page.getByRole('button', { name: /^Allow Ctrl/ })
+const allow = page.getByRole('button', { name: /^Allow( Ctrl.*)?$/ })
 let ok = true
 try {
   await page.getByText('What should we build?').waitFor()

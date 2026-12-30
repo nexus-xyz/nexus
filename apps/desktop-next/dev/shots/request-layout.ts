@@ -2,12 +2,24 @@ import assert from 'node:assert/strict'
 import type { Page } from 'playwright-core'
 import approvals from './approvals'
 import composer from './composer'
+import { ready, say } from './often'
 import type { Shots } from './shots'
 
 const request = (page: Page) => page.getByRole('region', { name: 'The full request' })
 
+/** Its row is scrolled out of view, so the card over the composer asks. */
+const away = async (page: Page) => {
+  await ready(page)
+  await say(page, 'ask permission')
+  const log = page.getByRole('log')
+  await log.getByRole('button', { name: 'Allow', exact: true }).waitFor()
+  await page.waitForTimeout(1300)
+  await log.evaluate((one) => (one.scrollTop = 0))
+  await page.locator('[data-prompts]').getByRole('group').waitFor()
+}
+
 const copy = (key: boolean) => async (page: Page) => {
-  await composer.permission.run(page)
+  await away(page)
   const button = page.getByRole('button', { name: 'Copy the request' })
   await button.waitFor()
   const text = request(page).locator('pre')
@@ -22,8 +34,8 @@ const copy = (key: boolean) => async (page: Page) => {
 }
 
 export default {
-  click: { ...composer.permission, run: copy(false) },
-  enter: { ...composer.permission, size: [390, 844], run: copy(true) },
+  click: { path: '/session/cs_login', size: [1280, 560], run: copy(false) },
+  enter: { path: '/session/cs_login', size: [390, 640], run: copy(true) },
   choices: {
     ...composer.permission,
     size: [760, 800],
@@ -41,7 +53,7 @@ export default {
       await approvals.always.run(page)
       const box = (await page.locator('[data-request]').boundingBox())!
       const menu = (await page.getByRole('menu').boundingBox())!
-      assert.ok(menu.y >= box.y + box.height, 'the menu should leave the request readable')
+      assert.ok(menu.y >= box.y + box.height || menu.y + menu.height <= box.y, 'the menu should leave the request readable')
     },
   },
 } satisfies Shots

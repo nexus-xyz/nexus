@@ -58,13 +58,14 @@ test('a saved schedule comes back from its form as it was', () => {
 
 test('the form says what to fix', () => {
   const draft = { ...emptyDraft('pr_a'), prompt: 'Look.' }
-  expect(typeof requestOf(draft)).toBe('object')
-  expect(requestOf({ ...draft, prompt: ' ' })).toMatch(/message/)
-  expect(requestOf({ ...draft, days: [] })).toMatch(/at least one day/)
-  expect(requestOf({ ...draft, at: '25:00' })).toMatch(/09:00/)
-  expect(requestOf({ ...draft, kind: 'interval', every: '5', unit: 'minutes' })).toMatch(/10 minutes/)
-  expect(requestOf({ ...draft, runsPerDay: '49' })).toMatch(/1 to 48/)
-  expect(requestOf({ ...draft, timeout: '2000' })).toMatch(/1440/)
+  expect(requestOf(draft)).toHaveProperty('when')
+  expect(requestOf({ ...draft, project: '' })).toMatchObject({ field: 'project' })
+  expect(requestOf({ ...draft, prompt: ' ' })).toMatchObject({ field: 'prompt', message: expect.stringMatching(/message/) })
+  expect(requestOf({ ...draft, days: [] })).toMatchObject({ field: 'days', message: expect.stringMatching(/at least one day/) })
+  expect(requestOf({ ...draft, at: '25:00' })).toMatchObject({ field: 'at', message: expect.stringMatching(/09:00/) })
+  expect(requestOf({ ...draft, kind: 'interval', every: '5', unit: 'minutes' })).toMatchObject({ field: 'every', message: expect.stringMatching(/10 minutes/) })
+  expect(requestOf({ ...draft, runsPerDay: '49' })).toMatchObject({ field: 'runsPerDay', message: expect.stringMatching(/1 to 48/) })
+  expect(requestOf({ ...draft, timeout: '2000' })).toMatchObject({ field: 'timeout', message: expect.stringMatching(/1440/) })
 })
 
 test('a token cannot end its quotes in the copied command', () => {

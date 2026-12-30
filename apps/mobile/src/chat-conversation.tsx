@@ -3,7 +3,7 @@ import * as Clipboard from "expo-clipboard";
 import { randomUUID } from "expo-crypto";
 import { haptic } from "@/haptics";
 import { router, useLocalSearchParams, useNavigation } from "expo-router";
-import { DrawerActions, useNavigationState } from "expo-router/react-navigation";
+import { DrawerActions, useNavigationState, usePreventRemove } from "expo-router/react-navigation";
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { AccessibilityInfo, Alert, FlatList, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import Reanimated, { interpolate, LayoutAnimationConfig, useAnimatedStyle, useSharedValue, withTiming } from "react-native-reanimated";
@@ -82,6 +82,9 @@ import { BAR_HEIGHT, EdgeFade, SidebarButton, TopBar } from "@/top-bar";
 import { font, text, useTheme, type Theme } from "@/theme";
 import { ACCESSIBILITY_FONT_SCALE, CHROME_FONT_SCALE, isAccessibilitySize } from "@/text-size";
 import { usePlan } from "@/use-plan";
+import { ANNOUNCE_OFF, ANNOUNCE_ON, confirmsLeave, createBody, inMemoryOnly, lockReason, messageBody, privatePlaceholder } from "@/incognito";
+import { IncognitoButton, IncognitoEdge, IncognitoGround, IncognitoNote, IncognitoStage, IncognitoTitle, LeaveIncognitoSheet } from "@/incognito-chat";
+import { useIncognitoIdle, useIncognitoPolicy } from "@/use-incognito";
 
 /** How long Analyze Photo waits for the new chat's transition before it opens the camera. */
 const CAMERA_DELAY_MS = 500;
@@ -137,14 +140,22 @@ export default function Session() {
   const params = useLocalSearchParams<{ id: string; receiveShare?: string }>();
   // The home (`index`, no id) and `session/new` are a new chat.
   const [id, setId] = useState(!params.id || params.id === "new" ? null : params.id);
+  // Incognito, for a new chat only: whether the organization offers it, and whether this chat is one. Gateway keeps
+  // none of an incognito chat, and neither does the phone: its stores below read and write nothing (`incognito.ts`).
+  const incognitoPolicy = useIncognitoPolicy(core);
+  const [incognito, setIncognito] = useState(false);
   // What this chat showed last time: it opens with it, then refreshes; with the unsent message and where you
   // were reading. A new chat's are under `new` until its first send names it.
-  const cache = useStored<{ title: string; model: string; team?: string; messages: Shown[] }>("cache", `chat:${id ?? "new"}`);
-  const kept = useStored<string>("draft", id ?? "new");
-  const keptQuotes = useStored<DraftQuote[]>("draft", `quotes:${id ?? "new"}`);
+  const storedCache = useStored<{ title: string; model: string; team?: string; messages: Shown[] }>("cache", `chat:${id ?? "new"}`);
+  const cache = useMemo(() => inMemoryOnly(storedCache, incognito), [storedCache, incognito]);
+  const storedDraft = useStored<string>("draft", id ?? "new");
+  const kept = useMemo(() => inMemoryOnly(storedDraft, incognito), [storedDraft, incognito]);
+  const storedQuotes = useStored<DraftQuote[]>("draft", `quotes:${id ?? "new"}`);
+  const keptQuotes = useMemo(() => inMemoryOnly(storedQuotes, incognito), [storedQuotes, incognito]);
   const [quotes, setQuotes] = useState<DraftQuote[]>(() => keptQuotes.load() ?? []);
   const [openQuote, setOpenQuote] = useState<DraftQuote>();
-  const place = useStored<number>("place", id ?? "new");
+  const storedPlace = useStored<number>("place", id ?? "new");
+  const place = useMemo(() => inMemoryOnly(storedPlace, incognito), [storedPlace, incognito]);
   const [shown] = useState(() => (id ? cache.load() : undefined));
   const restored = useRef(false);
   const navigation = useNavigation();
@@ -206,7 +217,8 @@ export default function Session() {
   const skills = useSkills();
   // Queue or interrupt (P51): what waits for the answer to end, kept with the session; how the last answer ended, since
   // only one that finished picks up the queue; and Send's long-press menu.
-  const queueStore = useStored<StoredQueue | string[]>("draft", `queue:${id ?? "new"}`);
+  const storedQueueKey = useStored<StoredQueue | string[]>("draft", `queue:${id ?? "new"}`);
+  const queueStore = useMemo(() => inMemoryOnly(storedQueueKey, incognito), [storedQueueKey, incognito]);
   const [storedQueue] = useState(() => queueStore.load());
   const [queue, setQueue] = useState<Queued[]>(() => restoreQueue(storedQueue, randomUUID));
   const queueItems = useRef(queue);
@@ -295,10 +307,12 @@ export default function Session() {
   // moves it once).
   const [dock, setDock] = useState(() => ONE_LINE_COMPOSER + Math.max(insets.bottom, 12));
   const [listHeight, setListHeight] = useState<number>();
-  const largeText = isAccessibilitySize(useWindowDimensions().fontScale);
-  const suggestionsVisible = !id && !messages.length && !draft && !attached.images.length && !pastes.length && !largeText;
+  const { fontScale, width: screenWidth } = useWindowDimensions();
+  const largeText = isAccessibilitySize(fontScale);
+  const suggestionsVisible = !id && !incognito && !messages.length && !draft && !attached.images.length && !pastes.length && !largeText;
   /** This chat's stored images, read once each. */
-  const images = useMemo<ImageSource | undefined>(() => (id ? { key: `session:${id}`, load: (attachment) => core.chatAttachment(id, attachment) } : undefined), [core, id]);
+  // An incognito chat's images stay with its questions: Gateway keeps none.
+  const images = useMemo<ImageSource | undefined>(() => (id && !incognito ? { key: `session:${id}`, load: (attachment) => core.chatAttachment(id, attachment) } : undefined), [core, id, incognito]);
   const sendable = (!!draft.trim() || attached.images.length > 0 || pastes.length > 0 || quotes.length > 0) && !attached.preparing && !referencePending;
   const newChat = () => router.replace({ pathname: "/session/[id]", params: { id: "new" } });
 
@@ -407,11 +421,13 @@ export default function Session() {
       updateQueue((items) => items.filter((item) => item.id !== queued.id));
     };
     try {
-      const sessionId = id ?? (await core.createChatSession({ model: using, mode: "chat", team })).id;
+      const sessionId = id ?? (await core.createChatSession(createBody({ model: using, mode: "chat", team }, incognito))).id;
       setId(sessionId);
+      touchIncognito();
       const done = await core.streamChatMessage(
         sessionId,
-        { content, ...request, ...(sent.length ? { images: sent.map(toInput) } : {}), ...(files.length ? { files: files.map((f) => f.input) } : {}) },
+        // An incognito chat sends its prior turns each time: Gateway keeps none.
+        messageBody({ content, ...request, ...(sent.length ? { images: sent.map(toInput) } : {}), ...(files.length ? { files: files.map((f) => f.input) } : {}) }, incognito, messages),
         (chunk) => {
           if (chunk.nexus?.question) acceptQueued();
           const delta = chunk.choices[0]?.delta.content;
@@ -428,8 +444,10 @@ export default function Session() {
       acceptQueued();
       setRefreshed({ core, id: sessionId });
       setTitle(done.session.title);
-      keepSent(sessionId, done.question.attachments, sent);
-      setMessages((m) => [...m.filter((x) => x.id !== "question" && x.id !== "answer"), { ...done.question, spoken }, done.message]);
+      touchIncognito();
+      if (!incognito) keepSent(sessionId, done.question.attachments, sent);
+      const question = incognito && sent.length ? { ...done.question, spoken, previews: sent } : { ...done.question, spoken };
+      setMessages((m) => [...m.filter((x) => x.id !== "question" && x.id !== "answer"), question, done.message]);
       ended.current = "done";
       haptic("success");
       AccessibilityInfo.announceForAccessibility("Answer ready.");
@@ -517,7 +535,8 @@ export default function Session() {
     }
   }
   // A sent question with Gateway's id; never the one still being sent.
-  const restorable = (m: Shown) => !!id && !busy && !m.id.startsWith("question");
+  // Not in an incognito chat: Gateway keeps none of it to go back to.
+  const restorable = (m: Shown) => !!id && !incognito && !busy && !m.id.startsWith("question");
   // What the menu opens (a sheet) waits for iOS's context menu to finish closing: iOS drops a modal presented meanwhile.
   const afterMenu = (open: () => void) => setTimeout(open, Platform.OS === "ios" ? 350 : 0);
   /** A question's long-press menu (P47, P52): Copy, Restore to here, Retry for the last one, and Share. */
@@ -533,7 +552,7 @@ export default function Session() {
         onPress: () => afterMenu(() => setRestoring({ id: m.id, content: m.content, createdAt: m.createdAt })),
       },
       last && { key: "retry", label: "Retry", icon: { ios: "arrow.clockwise", android: "refresh" }, onPress: () => void retry() },
-      !!id && { key: "share", label: "Share", icon: { ios: "square.and.arrow.up", android: "share" }, onPress: () => afterMenu(() => setSheet(shareActions(id))) },
+      !!id && !incognito && { key: "share", label: "Share", icon: { ios: "square.and.arrow.up", android: "share" }, onPress: () => afterMenu(() => setSheet(shareActions(id))) },
     ];
     return actions.filter((a): a is MessageAction => !!a);
   };
@@ -903,7 +922,7 @@ export default function Session() {
 
   const top = insets.top + BAR_HEIGHT;
   const last = messages[messages.length - 1];
-  const nextModel = id === refreshed?.id && core === refreshed?.core && screenFocused && !busy && !stale
+  const nextModel = id === refreshed?.id && core === refreshed?.core && screenFocused && !busy && !stale && !incognito
     ? nextStepModel(last)
     : undefined;
   // Not twice: an explained used-up refusal at the end already says what the notice would.
@@ -947,7 +966,8 @@ export default function Session() {
     setCaret(e.nativeEvent.selection.end);
   };
   const modelSheet = (
-    <ModelSheet visible={!!picking} largerThan={picking === "larger" ? context?.window : undefined} models={catalog} latest={picker.current} selected={model} onPick={setModel} onClose={() => setPicking(undefined)} appliesNextTurn={!!id} freeStartMaxUsd={freeStart} />
+    <ModelSheet visible={!!picking} largerThan={picking === "larger" ? context?.window : undefined} models={catalog} latest={picker.current} selected={model} onPick={setModel} onClose={() => setPicking(undefined)} appliesNextTurn={!!id} freeStartMaxUsd={freeStart}
+      locked={incognito ? (m) => lockReason(true, m) : undefined} />
   );
   /**
    * The primary button, as Nexus UI's .composer-send: Black on light, White on dark, faint until there is something to
@@ -1034,16 +1054,81 @@ export default function Session() {
   // A new chat is empty until its first message. The first one a launch shows plays the app's opening, and its message
   // field takes focus as the screen opens, after the opening.
   const empty = !id && !messages.length;
+
+  // Incognito. `required` makes every new chat incognito; `allowed` shows the toggle on an empty new chat.
+  useEffect(() => {
+    if (incognitoPolicy !== "required" || !empty) return;
+    setIncognito(true);
+    storedDraft.remove();
+    storedQuotes.remove();
+  }, [incognitoPolicy]);
+  const toggleIncognito = () => {
+    const next = !incognito;
+    setIncognito(next);
+    AccessibilityInfo.announceForAccessibility(next ? ANNOUNCE_ON : ANNOUNCE_OFF);
+    // The unsent words go with the chat: out of the device while incognito, back onto it after.
+    if (next) {
+      storedDraft.remove();
+      storedQuotes.remove();
+      const current = models.find((m) => m.id === model);
+      if (current && lockReason(true, current)) setModel(AUTO);
+    } else {
+      if (draft) storedDraft.save(draft);
+      if (quotes.length) storedQuotes.save(quotes);
+    }
+  };
+  // The incognito session Gateway holds, deleted when the chat goes: on leaving, after 30 minutes idle, on sign-out.
+  const incognitoSession = useRef<string | null>(null);
+  incognitoSession.current = incognito ? id : null;
+  const dropIncognito = () => {
+    const session = incognitoSession.current;
+    incognitoSession.current = null;
+    if (session) void core.deleteChatSession(session).catch(() => undefined);
+  };
+  useEffect(() => () => {
+    const session = incognitoSession.current;
+    if (session) void core.deleteChatSession(session).catch(() => undefined);
+  }, [core]);
+  /** After 30 minutes idle the chat ends in place, and the screen is a new chat again. */
+  const touchIncognito = useIncognitoIdle(incognito && !!id, () => {
+    answering.current?.abort();
+    dropIncognito();
+    setMessages([]);
+    setId(null);
+    setTitle("");
+    setDraft("");
+    setQuotes([]);
+    clearAttachments();
+    queueItems.current = [];
+    setQueue([]);
+    setIncognito(incognitoPolicy === "required");
+    AccessibilityInfo.announceForAccessibility("The incognito chat ended after 30 minutes.");
+  });
+  // Leaving an incognito chat with messages asks first (P3), whatever leaves it: New, Back or the sidebar.
+  // After Delete and leave, the screen stops holding on, then goes where it was going.
+  const [leaving, setLeaving] = useState<(() => void) | null>(null);
+  const [left, setLeft] = useState<{ go: () => void } | null>(null);
+  usePreventRemove(!left && confirmsLeave(incognito, messages), ({ data }) => {
+    setLeaving(() => () => {
+      answering.current?.abort();
+      dropIncognito();
+      setLeft({ go: () => navigation.dispatch(data.action) });
+    });
+  });
+  useEffect(() => left?.go(), [left]);
+  const groundFrom = { x: screenWidth - 16 - 22, y: insets.top + BAR_HEIGHT / 2 };
   const opening = useOpening(!id);
   const greetingArrives = useArrival(opening, OPENING.textAt, OPENING.text, OPENING.textRise);
   const dockArrives = useArrival(opening, OPENING.dockAt, OPENING.dock, OPENING.dockRise);
-  const overlay = !!(sheet || answerMenu || question || picking || attaching || editing || editorAttach || sendMenu || choosingTeam || openQuote || restoring || showContext);
+  const overlay = !!(leaving || sheet || answerMenu || question || picking || attaching || editing || editorAttach || sendMenu || choosingTeam || openQuote || restoring || showContext);
   useFocusOnOpen(editorInput, empty && screenFocused && !overlay, opening.playing ? OPENING.afterSplash + OPENING.total : undefined);
 
   return (
     <ScreenKeyboardAvoidingView style={styles.screen}>
       {/* The content above the keyboard; the dropdowns are drawn in it, over the list and the composer. */}
       <View ref={content} style={styles.screen}>
+        {/* The incognito ground spreads from the toggle's centre: the bar's 16 pt margin and half the 44 pt button. */}
+        {incognito || incognitoPolicy !== "hidden" ? <IncognitoGround on={incognito} x={groundFrom.x} y={groundFrom.y} /> : null}
         <FlatList
           ref={list}
           data={messages}
@@ -1078,7 +1163,11 @@ export default function Session() {
             scrolledFor.current = messages.length;
             if (atBottom.current) list.current?.scrollToEnd({ animated: added });
           }}
-          ListEmptyComponent={id ? undefined : <Greeting theme={theme} opening={opening} arrives={greetingArrives} name={name} planLine={usage?.usedUp ? undefined : freeLine} room={listHeight === undefined ? undefined : listHeight - top - 4 - dock - 8} />}
+          ListEmptyComponent={id ? undefined : (
+            <IncognitoStage on={incognito}>
+              <Greeting theme={theme} opening={opening} arrives={greetingArrives} name={name} planLine={usage?.usedUp ? undefined : freeLine} room={listHeight === undefined ? undefined : listHeight - top - 4 - dock - 8} />
+            </IncognitoStage>
+          )}
           keyboardShouldPersistTaps="handled"
           ListFooterComponent={id && last && nextModel ? (
             <ChatNextStep key={`${id}:${last.id}`} core={core} sessionId={id} consent={(signal) => consented(nextModel, signal)}
@@ -1166,8 +1255,11 @@ export default function Session() {
               <SidebarButton onPress={() => navigation.dispatch(DrawerActions.openDrawer())} />
             )
           }
+          fade={incognito ? theme.incognito : undefined}
           center={
-            id ? (
+            id && incognito ? (
+              <IncognitoTitle on />
+            ) : id ? (
               // The title, and under it what it runs on (P18: where it runs sits under the title).
               <View style={styles.heading} accessible accessibilityRole="header" accessibilityLabel={`${title}, ${nameOf(models, model)}`}>
                 <Text style={[styles.title, { color: theme.foreground }]} numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_SCALE}>
@@ -1178,12 +1270,19 @@ export default function Session() {
                 </Text>
               </View>
             ) : (
-              <Text style={[styles.title, { color: theme.foreground }]} accessibilityRole="header" maxFontSizeMultiplier={CHROME_FONT_SCALE}>
-                {Platform.OS === "ios" ? "New" : "New session"}
-              </Text>
+              <IncognitoTitle on={incognito}>
+                <Text style={[styles.title, { color: theme.foreground }]} accessibilityRole="header" maxFontSizeMultiplier={CHROME_FONT_SCALE}>
+                  {Platform.OS === "ios" ? "New" : "New session"}
+                </Text>
+              </IncognitoTitle>
             )
           }
-          right={id ? <ChatActions theme={theme} onShare={() => setSheet(shareActions(id))} onNew={newChat} /> : null}
+          right={id ? (
+            // An incognito chat cannot be shared: only New.
+            <ChatActions theme={theme} onShare={incognito ? undefined : () => setSheet(shareActions(id))} onNew={newChat} />
+          ) : incognitoPolicy === "optional" && !messages.length ? (
+            <IncognitoButton on={incognito} onToggle={toggleIncognito} />
+          ) : null}
           centerInset={id ? 112 : 64}
           centered={!id}
         />
@@ -1210,8 +1309,16 @@ export default function Session() {
             onText={voice.close}
             onDismiss={voice.dismissUsedUp}
           />
-          <Composer theme={theme} focused={focused} box={lines > 1 || pastes.length > 0}>
-            {!id ? <RunOn canRunOnComputer={!attached.images.length && !pastes.length} draft={draft}
+          <Composer
+            theme={theme}
+            focused={focused}
+            box={lines > 1 || pastes.length > 0}
+            fade={incognito ? theme.incognito : undefined}
+            edge={incognito || incognitoPolicy !== "hidden" ? <IncognitoEdge on={incognito} box={lines > 1 || pastes.length > 0} /> : undefined}
+            note={incognito || incognitoPolicy !== "hidden" ? <IncognitoNote on={incognito} /> : undefined}
+          >
+            {/* An incognito chat is never handed to a session. */}
+            {!id && !incognito ? <RunOn canRunOnComputer={!attached.images.length && !pastes.length} draft={draft}
               attachments={() => cloudDraftAttachments(attached.images, pastes)} disabled={attached.preparing || referencePending}
               onLeaveChat={() => kept.remove()} onCloudStarted={() => clearStartedDraft(draft, attached.images, pastes)} /> : null}
             <ImageTray images={attached.images} problem={attached.problem} preparing={attached.preparing} onRemove={removeImage} theme={theme} />
@@ -1233,7 +1340,7 @@ export default function Session() {
                   onChangeText={changeDraft}
                   // What works: skills after a slash. @ for context comes when the phone has it. During a call the state
                   // word stands in for it.
-                  placeholder={calling ? undefined : "Build anything · @ context · / skills"}
+                  placeholder={calling ? undefined : incognito ? privatePlaceholder(messages.length > 0) : "Build anything · @ context · / skills"}
                   accessibilityHint={calling ? callWord(voice.state, "Nexus", callFlags) : undefined}
                   placeholderTextColor={theme.muted}
                   multiline
@@ -1327,6 +1434,15 @@ export default function Session() {
             </View>
           </Composer>
         </Reanimated.View>
+        <LeaveIncognitoSheet
+          visible={!!leaving}
+          onStay={() => setLeaving(null)}
+          onLeave={() => {
+            const leave = leaving;
+            setLeaving(null);
+            leave?.();
+          }}
+        />
         <RestoreSheet question={restoring} onClose={() => setRestoring(null)} onRestore={(q) => void restore(q)} />
         <ShareSheet actions={sheet} onClose={() => setSheet(null)} onError={(message) => Alert.alert("Couldn't do that", message)} />
         <AnswerSheet
@@ -1455,14 +1571,16 @@ export default function Session() {
 }
 
 /** The chat's actions in one glass capsule, as iOS 26 groups a bar's buttons: Share, then New chat. */
-function ChatActions({ theme, onShare, onNew }: { theme: Theme; onShare: () => void; onNew: () => void }) {
+function ChatActions({ theme, onShare, onNew }: { theme: Theme; onShare?: () => void; onNew: () => void }) {
   const glass = useGlass();
   const action = ({ pressed }: { pressed: boolean }) => [styles.action, pressed && !glass && styles.actionPressed];
   return (
     <Glass interactive style={styles.actions}>
-      <Pressable accessibilityRole="button" style={action} onPress={onShare} accessibilityLabel="Share" hitSlop={4}>
-        <Icon name="share" size={18} color={theme.foreground} />
-      </Pressable>
+      {onShare ? (
+        <Pressable accessibilityRole="button" style={action} onPress={onShare} accessibilityLabel="Share" hitSlop={4}>
+          <Icon name="share" size={18} color={theme.foreground} />
+        </Pressable>
+      ) : null}
       <Pressable accessibilityRole="button" style={action} onPress={onNew} accessibilityLabel="New session" hitSlop={4}>
         <Icon name="compose" size={18} color={theme.foreground} />
       </Pressable>

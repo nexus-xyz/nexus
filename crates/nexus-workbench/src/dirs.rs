@@ -159,14 +159,17 @@ mod tests {
 
     #[test]
     fn a_home_relative_path_resolves_and_a_relative_one_is_refused() {
-        let home = Path::new("/home/ada");
-        assert_eq!(resolve("~", home).expect("~"), PathBuf::from("/home/ada"));
-        assert_eq!(resolve("", home).expect("empty"), PathBuf::from("/home/ada"));
+        use crate::test_paths::abs;
+        let home = PathBuf::from(abs("/home/ada"));
+        let home = home.as_path();
+        assert_eq!(resolve("~", home).expect("~"), PathBuf::from(abs("/home/ada")));
+        assert_eq!(resolve("", home).expect("empty"), PathBuf::from(abs("/home/ada")));
         assert_eq!(
             resolve("~/code/", home).expect("~/code/"),
-            PathBuf::from("/home/ada/code/")
+            PathBuf::from(abs("/home/ada/code/"))
         );
-        assert_eq!(resolve("/srv", home).expect("/srv"), PathBuf::from("/srv"));
+        let srv = abs("/srv");
+        assert_eq!(resolve(&srv, home).expect("/srv"), PathBuf::from(&srv));
         assert!(resolve("code", home).is_err());
     }
 

@@ -82,12 +82,14 @@ export function tool(name: string, input: object, output?: string, isError = fal
   const start = { kind: 'tool', id: call, name, input, parent: null }
   return output === undefined ? [start] : [start, { kind: 'toolResult', id: call, output, isError, truncated: false, parent: null }]
 }
+/** The agent can remember the answer until the session ends. */
+export const FOR_SESSION = { type: 'addRules', raw: { type: 'addRules', behavior: 'allow', destination: 'session' } }
 /** A call that waits for the person to allow it. */
-export function asks(name: string, input: object, description: string | null = null): Event[] {
+export function asks(name: string, input: object, description: string | null = null, suggestions: object[] = []): Event[] {
   const call = id('tool')
   return [
     { kind: 'tool', id: call, name, input, parent: null },
-    { kind: 'approval', requestId: id('rq'), toolUseId: call, tool: name, input, description, suggestions: [] },
+    { kind: 'approval', requestId: id('rq'), toolUseId: call, tool: name, input, description, suggestions },
   ]
 }
 /** A whole turn: `turn('Fix it', text('Done.'))`. */

@@ -464,9 +464,21 @@ impl Machine {
         }
     }
 
-    /// Opens `url` in tab `tab`. The address it shows already stays, with its page state, as in the app.
+    /// Whether tab `tab` shows the browser's own error page: its last load failed. The tab still has the asked address.
+    async fn failed_to_load(&self, tab: &str) -> Result<bool, String> {
+        let session = self.session_of(tab).await?;
+        let tree = self
+            .devtools
+            .call(Some(&session), "Page.getFrameTree", json!({}))
+            .await?;
+        Ok(tree["frameTree"]["frame"]["unreachableUrl"].is_string())
+    }
+
+    /// Opens `url` in tab `tab`. The address it shows already stays, with its page state, as in the app. One that
+    /// failed to load is loaded again.
     async fn navigate(&self, tab: &str, url: &str) -> Result<(), String> {
-        if lock(&self.state).find(tab).is_some_and(|found| found.url == url) {
+        let shown = lock(&self.state).find(tab).is_some_and(|found| found.url == url);
+        if shown && !self.failed_to_load(tab).await? {
             return Ok(());
         }
         let session = self.session_of(tab).await?;

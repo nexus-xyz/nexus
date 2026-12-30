@@ -12,6 +12,7 @@ import { Facet } from '../Facet'
 import { BotModel } from '../page/BotChips'
 import { useNewPays } from '../page/pay'
 import { BOT_AGENTS, NAME_MAX, PLAN_CANT_PAY, refusalLine } from '../rules/bots'
+import { needsComputer } from '../rules/pays'
 import { nameFix } from '../rules/draft'
 import { LOOKS, lookOf, type Look, nextUnused } from '../rules/facet'
 import { greetingOf } from '../rules/hello'
@@ -42,7 +43,7 @@ export function NewBotDialog({ close, company = false }: { close(): void; compan
 
   const unpaid = cantPay ?? (asked ? missing : undefined)
 
-  const create = async (payer = missing ? undefined : pays) => {
+  const create = async (payer = pays) => {
     if (creating) return
     const wrong = nameFix(
       name,
@@ -71,7 +72,7 @@ export function NewBotDialog({ close, company = false }: { close(): void; compan
     }
     if (!same()) return
     keep(made)
-    if (made.pays === 'plan') startBots(true)
+    if (needsComputer(made)) startBots(true)
     close()
     navigate('bot', { bot: made.id })
   }

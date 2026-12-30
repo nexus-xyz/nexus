@@ -8,8 +8,8 @@ use crate::Context;
 use crate::error::{CliError, Error, Result};
 
 use super::{
-    ACCESS_REFUSED, CALL_WAIT, CONNECT_WAIT, DESKTOP_UNAVAILABLE, NO_ACCESS, NO_ANSWER, NOT_RUNNING, NOT_RUNNING_HINT,
-    SESSION_NOT_FOUND, client_name, in_session, message_of, save_token, saved_token, session_not_found, socket,
+    ACCESS_REFUSED, CALL_WAIT, CONNECT_WAIT, NO_ACCESS, NO_ANSWER, SESSION_NOT_FOUND, client_name, in_session,
+    message_of, save_token, saved_token, session_not_found, socket,
 };
 
 /// One request line to the app and its one reply line.
@@ -20,6 +20,8 @@ pub fn exchange(path: &Path, request: &Value, wait: Duration) -> Result<Value> {
 #[cfg(unix)]
 fn exchange_with(path: &Path, request: &Value, wait: Duration, limited: bool, sent: impl FnOnce()) -> Result<Value> {
     use std::io::{BufRead, BufReader, ErrorKind, Write};
+
+    use super::{DESKTOP_UNAVAILABLE, NOT_RUNNING, NOT_RUNNING_HINT};
 
     let start = Instant::now();
     let socket_error = |error: std::io::Error| {

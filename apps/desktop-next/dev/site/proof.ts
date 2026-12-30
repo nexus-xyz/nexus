@@ -90,6 +90,13 @@ const is = (found: unknown, wanted: unknown, what: string) => {
 const pathOf = (page: Page) => page.url().replace(/^https?:\/\/[^/]+/, '')
 const at = (page: Page, path: string) => page.waitForURL((url) => url.pathname + url.search + url.hash === path)
 const ready = (page: Page) => page.locator('html[data-ready]').waitFor()
+/** Opens an address, once more when the app's own reload was in the way. Safari's engine keeps a file that was cut off,
+ *  because its page was left, as failed. The next page then loads itself again, at most once a minute (services/newBuild.ts). */
+const go = (page: Page, path: string) =>
+  page.goto(path).catch((error: Error) => {
+    if (other !== '--webkit' || !/interrupted by another navigation/.test(error.message)) throw error
+    return page.waitForLoadState().then(() => page.goto(path))
+  })
 const signIn = (page: Page) => page.getByRole('button', { name: 'Continue as Sam' }).click()
 const person = (page: Page) => page.getByRole('button', { name: /, Acme$/ })
 
@@ -106,7 +113,7 @@ async function walk() {
   const [context, page] = await open(site, [1440, 900])
 
   await step('an address opened while signed out comes back after the sign-in', async () => {
-    await page.goto('/app/acme/sessions/cs_docs')
+    await go(page, '/app/acme/sessions/cs_docs')
     is(pathOf(page), '/app/sign-in?redirect_url=%2Fapp%2Facme%2Fsessions%2Fcs_docs', 'sign-in')
     await signIn(page)
     await page.getByText('It is now four steps.').waitFor()
@@ -114,16 +121,15 @@ async function walk() {
   })
   await step('the cookie cannot be read by the page', async () => is(await page.evaluate(() => document.cookie), '', 'cookie'))
   await step('old addresses open what they were for, and say the address of now', async () => {
-    await page.goto('/app/acme/sessions/cloud/cs_docs')
+    await go(page, '/app/acme/sessions/cloud/cs_docs')
     await at(page, '/app/acme/sessions/cs_docs')
     await page.getByText('It is now four steps.').waitFor()
-    await page.goto('/app/acme/sessions/cloud')
+    await go(page, '/app/acme/sessions/cloud')
     await at(page, '/app/acme')
-    // The next step leaves this page. Safari's engine refuses that while the page still comes up.
     await page.locator('main textarea').waitFor()
   })
   await step('a new session starts in the cloud, with an address of its own', async () => {
-    await page.goto('/app/acme')
+    await go(page, '/app/acme')
     await page.getByRole('button', { name: 'Cloud', exact: true }).waitFor()
     is(await page.getByText(/This (computer|Mac)/).count(), 0, '"This computer"')
     await page.locator('main textarea').fill('Add a page about cookies')
@@ -148,7 +154,7 @@ async function walk() {
     await page.locator('main').getByText('Add a page about cookies').first().waitFor()
   })
   await step('a menu stays open, with the rows beside it, when the view behind it comes late', async () => {
-    await page.goto('/app/acme')
+    await go(page, '/app/acme')
     await ready(page)
     await page.locator('main textarea').waitFor()
     await person(page).click()
@@ -164,7 +170,7 @@ async function walk() {
     await page.keyboard.press('Escape')
   })
   await step('a page the website keeps opens in a tab of its own', async () => {
-    await page.goto('/app/acme')
+    await go(page, '/app/acme')
     await person(page).click()
     await page.getByRole('menuitem', { name: 'More on Nexus' }).press('ArrowRight')
     const [tab] = await Promise.all([context.waitForEvent('page'), page.getByRole('menuitem', { name: 'Meetings' }).click()])
@@ -174,7 +180,7 @@ async function walk() {
     await tab.close()
   })
   await step('a file goes up with a message', async () => {
-    await page.goto('/app/acme/sessions/cs_docs')
+    await go(page, '/app/acme/sessions/cs_docs')
     await page.getByText('It is now four steps.').waitFor()
     await page.locator('main input[type=file]').setInputFiles({ name: 'log.txt', mimeType: 'text/plain', buffer: Buffer.from('one line\n') })
     await page.locator('main textarea').fill('Look at this log')
@@ -208,7 +214,7 @@ async function walk() {
     await ready(page)
   })
   await step('an organization that is not the person’s says so', async () => {
-    is((await page.goto('/app/globex'))?.status(), 403, 'status')
+    is((await go(page, '/app/globex'))?.status(), 403, 'status')
     await page.getByText("You don't have access to globex").waitFor()
   })
   await step('the relays take no call of another site, and none without the app’s own header', async () => {
@@ -218,7 +224,7 @@ async function walk() {
     is(other.status, 403, 'from another site')
   })
   await step('a build that is gone loads the page again, once', async () => {
-    await page.goto('/app/acme')
+    await go(page, '/app/acme')
     await ready(page)
     await page.waitForTimeout(3_500)
     await page.evaluate(() => sessionStorage.removeItem('nexus.reloadedAt'))
@@ -236,7 +242,7 @@ async function walk() {
     is(loads, 1, 'loads')
   })
   await step('a sign-in that ends while the page is open says so, and comes back to the same view', async () => {
-    await page.goto('/app/acme/sessions/cs_docs')
+    await go(page, '/app/acme/sessions/cs_docs')
     await page.getByText('It is now four steps.').waitFor()
     await page.locator('main textarea').fill('Half a thought')
     await page.waitForTimeout(800)

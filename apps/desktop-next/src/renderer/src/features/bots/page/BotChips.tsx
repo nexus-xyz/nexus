@@ -26,12 +26,13 @@ export const changeOf = ({ agent, model, effort, fast, payer }: Picked): BotChan
 
 export function BotModel({ bot, unpaid, onPick, words }: { bot: Runs; /** Nobody pays yet. */ unpaid?: boolean; onPick(change: BotChange, offered: Offered | undefined): void; words?: string }) {
   const { offered, project } = useOffered(bot.agent, bot.model, bot.projects)
-  const { org, plansAllowed } = usePayer()
-  const pays = paysFor(bot, org, plansAllowed)
+  const { org, plansAllowed, chatgpt } = usePayer()
+  const pays = paysFor(bot, org, plansAllowed, chatgpt)
   const pick = (picked: Picked) => {
     const change = changeOf(picked)
     // The picker lists the plans that a session can run on. A bot takes fewer.
-    const locked = change.pays === 'plan' && planLocked(paysFor({ ...bot, agent: change.agent ?? bot.agent, pays: 'credits' }, org, plansAllowed))
+    const checkPlan = change.pays === 'plan' || (change.agent && !change.pays && bot.pays === 'plan')
+    const locked = checkPlan && planLocked(paysFor({ ...bot, agent: change.agent ?? bot.agent, pays: 'credits' }, org, plansAllowed, chatgpt), plansAllowed, picked.account)
     if (locked) notify('This bot can’t run on that plan', { description: locked })
     else onPick(change, offered)
   }
@@ -105,6 +106,11 @@ function Payers({ pays, title, onPick, disabled }: { pays: PaysFor; title: strin
           </button>
         ))}
       </div>
+      {pays.agent === 'codex' && pays.payer === 'plan' && plan && !plan.off && (
+        <button type="button" className="focus-ring self-start rounded-sm text-xs font-medium text-secondary hover:text-foreground" disabled={disabled} onClick={() => onPick('plan')}>
+          Authorize the current ChatGPT login
+        </button>
+      )}
       <p className="text-xs text-pretty text-muted-foreground">Applies to all future runs of this bot, including scheduled ones.</p>
       <div className="-mx-1 flex gap-1 border-t border-border pt-2">
         {[

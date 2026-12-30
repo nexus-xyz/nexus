@@ -57,15 +57,26 @@ export function Asked({ session }: { session: string }) {
  * A request that can't be shown, so that the agent never waits in silence. Stop ends a turn that is held on it. It does
  * not take back a request to change something in the app: only an answer does.
  */
-export function Unlisted({ session, count }: { session: string; count: number }) {
+export function Unlisted({ session, count, retry }: { session: string; count: number; retry?(): void }) {
   const running = useLive(session, (s) => s.turn !== undefined)
   return (
     <div role="status" className="flex items-center gap-3 rounded-lg bg-card py-2.5 pr-2.5 pl-3 text-sm ring-1 ring-ring-panel">
       <span className="size-2 shrink-0 rounded-full bg-waiting" />
       <div className="min-w-0 flex-1">
-        <p className="font-medium text-foreground">{count === 1 ? "The agent needs your approval, but this app can't show the request yet." : `The agent needs your approval ${count} times, but this app can't show these requests yet.`}</p>
-        <p className="text-muted-foreground">{running ? 'To cancel, press Stop.' : 'Send a message to continue without it.'}</p>
+        {retry ? (
+          <p className="font-medium text-foreground">Couldn&apos;t load the request.</p>
+        ) : (
+          <>
+            <p className="font-medium text-foreground">{count === 1 ? "The agent needs your approval, but this app can't show the request yet." : `The agent needs your approval ${count} times, but this app can't show these requests yet.`}</p>
+            <p className="text-muted-foreground">{running ? 'To cancel, press Stop.' : 'Send a message to continue without it.'}</p>
+          </>
+        )}
       </div>
+      {retry && (
+        <Button size="sm" onClick={retry}>
+          Try again
+        </Button>
+      )}
       {running && (
         <Button size="sm" onClick={() => stopTurn(session)}>
           Stop

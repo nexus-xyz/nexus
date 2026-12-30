@@ -41,7 +41,22 @@ export async function guards(tools: Parameters<typeof eachOf>[0]) {
         site.away = true
         await page.reload()
         await page.getByRole('heading', { name: "Can't reach Nexus" }).waitFor()
-        await page.getByRole('button', { name: 'Try again' }).waitFor()
+        const retry = page.getByRole('button', { name: 'Try again' })
+        await retry.waitFor()
+        // Hold the next answer so the test sees the button while the page waits.
+        let release!: () => void
+        const held = new Promise<void>((resolve) => (release = resolve))
+        await page.route('**/v1/tenants/me', async (route) => {
+          await held
+          await route.continue()
+        }, { times: 1 })
+        await retry.click()
+        try {
+          await page.getByRole('button', { name: 'Trying again…', disabled: true }).waitFor()
+        } finally {
+          release()
+        }
+        await retry.waitFor()
         site.away = false
         await conversation(page)
         is('the unsent words', await box(page).inputValue(), unsent)

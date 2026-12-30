@@ -1,6 +1,7 @@
 import type { Bot, Conversation, Run, RunReason } from '@shared/rest/bots'
 import { duration, timeOfDay } from '@/lib/format'
 import { pausedByHand, SLOW_START_MS } from './bots'
+import { planName } from './pays'
 import { rankOf } from './turns'
 
 // Where each message of a bot's chat stands, and the one line under its run. A port of bots_run_state.rs,
@@ -38,6 +39,10 @@ export function hoursMinutes(ms: number): string {
 const clockAt = (ms: number) => timeOfDay(new Date(ms).toISOString())
 
 const CAUSES: Record<string, string> = {
+  plan_login_reconnect: 'Reconnect your ChatGPT plan in Settings and authorize it in bot billing.',
+  plan_login_own_cloud: 'ChatGPT plans require Nexus Cloud.',
+  plan_logins_off: 'ChatGPT plans are unavailable for cloud sessions.',
+  agent_subscriptions_off: 'Your organization has disabled personal plans.',
   cloud_capacity: 'No cloud machine was free.',
   cloud_busy: 'The cloud was busy starting machines.',
   cloud_provider_error: 'The cloud provider failed.',
@@ -62,13 +67,15 @@ export function notStarted(run: Run): { title: string; detail: string } | undefi
   return { title, detail: run.attempt === 0 ? 'It waited more than 6 hours.' : tried }
 }
 
-function waitsFor(reason: RunReason | undefined): Note | undefined {
+function waitsFor(reason: RunReason | undefined, agent: string): Note | undefined {
+  const plan = planName(agent)
   switch (reason?.code) {
     case 'plan_used_up':
-      return { trouble: false, title: `Your Claude plan is used up${reason.until === undefined ? '' : ` until ${clockAt(reason.until)}`}`, detail: 'The run starts then. To start it now, change billing.', act: 'switch-account' }
+      return { trouble: false, title: `Your ${plan} is used up${reason.until === undefined ? '' : ` until ${clockAt(reason.until)}`}`, detail: 'The run starts then. To start it now, change billing.', act: 'switch-account' }
     case 'no_plan':
-      return { trouble: false, title: 'Waiting for your Claude plan', detail: 'Connect it and keep the desktop app open, or change billing.', act: 'connect' }
+      return { trouble: false, title: `Waiting for your ${plan}`, detail: agent === 'codex' ? 'Connect it for cloud sessions in Settings, or change billing.' : 'Connect it and keep the desktop app open, or change billing.', act: 'connect' }
     case 'plan_unsupported':
+      if (agent === 'codex') return { trouble: false, title: 'Check your ChatGPT plan', detail: 'Authorize your current cloud login in bot billing, or change who pays.', act: 'switch-account' }
       return { trouble: false, title: 'No plan can run this agent in the cloud', detail: 'Pick another agent, or who pays.', act: 'switch-account' }
     case 'waiting_for_computer':
       return { trouble: false, title: 'Waiting for your computer' }
@@ -127,7 +134,7 @@ export function stand(bot: Bot, run: Run, runs: readonly Run[], read: boolean, n
   switch (run.status) {
     case 'queued': {
       if (held(bot) || !isNext(run, runs)) return { place: 'queue', line: { kind: 'none' } }
-      const waits = waitsFor(run.reason)
+      const waits = waitsFor(run.reason, bot.agent)
       if (waits) return note(waits)
       const line = starting(run, runs, now)
       // That computer can stay off for hours, so a late one can still be cancelled.

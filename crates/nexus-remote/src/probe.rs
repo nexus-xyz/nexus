@@ -534,6 +534,7 @@ mod tests {
 
     /// The agents a [`slow_home`] test looks for: its fake `claude` alone. The probe still adds the folders a real host
     /// needs (`/usr/local/bin`), so looking for `codex` too would find the runner's own.
+    #[cfg(unix)]
     const FAKE: &[&str] = &["claude"];
 
     /// A throwaway home with a fake `claude` on `PATH` that runs `body`. Written by a child `sh`, so this process never

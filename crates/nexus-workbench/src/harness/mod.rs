@@ -381,6 +381,9 @@ pub trait Harness: Sync {
     fn observed_plan(&self, observation: &Value) -> PlanSeen;
     /// Whether a fork may select this agent's subscription.
     fn allows_subscription_fork(&self) -> bool;
+    /// Whether the agent starts a stdio MCP server with only the variables its config names (Codex's `env_vars`),
+    /// not with the agent's whole environment.
+    fn passes_only_named_env(&self) -> bool;
     /// The configured MCP servers and secrets to send at launch.
     fn mcp_servers(&self, servers: &[McpServer], values: &Values) -> McpDelivery;
     /// The configured MCP servers when each local one starts through Nexus's launcher (`program --mcp-launch=<name>`,

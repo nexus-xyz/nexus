@@ -378,6 +378,23 @@ async fn archived_threads_keep_their_history_and_deleted_ones_go() {
     assert_eq!(wait(Outcome::Off, &mut backoff), RECHECK);
 }
 
+/// Gateway stored a new thread's first batch and its answer was lost: no mark names the thread. Deleting it on the
+/// machine still deletes that history, once.
+#[tokio::test]
+async fn a_thread_deleted_before_its_first_answer_leaves_no_history() {
+    let fake = Fake::default();
+    *fake.lose_answer.lock().expect("lose") = true;
+    let mut pusher = Pusher::new(Memory::with(&[("a", 2, false)]), fake);
+    assert_eq!(pusher.round().await, Outcome::Failed);
+    assert_eq!(stored(&pusher, "a"), 2, "Gateway has the batch");
+    pusher.log.threads.lock().expect("threads").clear();
+    calls(&pusher);
+    assert_eq!(pusher.round().await, Outcome::Done);
+    assert_eq!(pusher.round().await, Outcome::Done);
+    assert_eq!(calls(&pusher), ["delete a"]);
+    assert_eq!(stored(&pusher, "a"), 0);
+}
+
 /// A thread whose agent this build does not know (a host rolled back, say) is still in the log: its history stays, and
 /// none of its events go.
 #[tokio::test]

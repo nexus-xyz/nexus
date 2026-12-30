@@ -1730,6 +1730,10 @@ fn forkable(f: &Fixture, id: &str, agent: SessionAgent) {
     crate::git::checkpoint(&repo, &format!("{}{:010}", crate::checkpoint_prefix(id), 0)).expect("checkpoint");
 }
 
+/// How long a fork may take before the test calls it a deadlock. A fork runs git many times: about 2 s on Windows,
+/// where each process starts slowly, and more while other tests run.
+const FORK_DEADLINE: Duration = Duration::from_secs(30);
+
 #[tokio::test]
 async fn forks_inherit_verified_ownership_only_with_an_installed_adapter() {
     for enabled in [true, false] {
@@ -1738,7 +1742,7 @@ async fn forks_inherit_verified_ownership_only_with_an_installed_adapter() {
             *f.host.0.lock().expect("host") = None;
         }
         forkable(&f, "source", SessionAgent::Codex);
-        let fork = tokio::time::timeout(Duration::from_secs(5), f.wb.fork_thread("source", Some(0)))
+        let fork = tokio::time::timeout(FORK_DEADLINE, f.wb.fork_thread("source", Some(0)))
             .await
             .expect("fork does not deadlock")
             .expect("fork");
@@ -1859,7 +1863,7 @@ async fn claude_code_fork_of_unbound_antigravity_session_stays_local() {
         account: None,
     };
     let fork = tokio::time::timeout(
-        Duration::from_secs(5),
+        FORK_DEADLINE,
         f.wb.fork_thread_with_subscription("agy", Some(0), Some(to_claude)),
     )
     .await

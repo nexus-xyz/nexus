@@ -231,6 +231,10 @@ impl Harness for Muse {
         false
     }
 
+    fn passes_only_named_env(&self) -> bool {
+        false
+    }
+
     fn mcp_servers(&self, servers: &[McpServer], values: &Values) -> McpDelivery {
         let mut session = mcp_servers::session_servers(servers, values);
         for (_, server) in mcp_servers::enabled(servers) {

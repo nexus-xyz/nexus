@@ -189,7 +189,7 @@ const steps: Record<string, () => Promise<unknown>> = {
     await allOn('ana@personal.dev', before)
     // The fake agent asks first, and the card takes no press as it appears.
     await page.waitForTimeout(1500)
-    await page.getByRole('button', { name: /^Allow Ctrl|^Allow$/ }).first().click()
+    await page.getByRole('button', { name: /^Allow( (Ctrl|⌘).*)?$/ }).first().click()
     await page.getByRole('button', { name: 'Stop', exact: true }).waitFor({ state: 'detached' })
     await say('and now')
     await log.getByText(/^Message 2 of this session\./).last().waitFor()
