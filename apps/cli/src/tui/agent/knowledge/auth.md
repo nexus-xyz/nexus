@@ -17,8 +17,8 @@ An API key belongs to the person and acts with their role.
 ## Sign in
 
 ```sh
-nexus auth login                 # opens the browser: press Continue there, with no code to type
-nexus auth login --no-browser    # prints a link and a one-time code to type there, for example over SSH
+nexus auth login                 # opens the browser: press Continue there
+nexus auth login --no-browser    # prints a link and a code to type there, for example over SSH
 nexus auth status                # the organization, the person, their role, the Gateway, and whether the token works
 nexus auth logout                # revokes the token and forgets it
 ```
