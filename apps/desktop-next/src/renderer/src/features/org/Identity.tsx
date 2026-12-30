@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { useRef, useState } from 'react'
-import { Note, Row, Section, useSave } from '@/features/settings'
+import { Note, Row, SaveButton, Section, useSave } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { useOrgs } from '@/models/orgs'
 import { call } from '@/services/platform'
@@ -17,7 +17,7 @@ export function Identity() {
   const { busy, save, status } = useSave(['me'], ['orgs'])
   const name = saved?.name ?? access.orgName
   const logo = saved?.logo ?? current?.logo
-  const typed = draft?.trim()
+  const typed = draft?.trim() ?? ''
   if (access.personal || !access.can('org.settings')) return <Row label={access.personal ? 'Personal' : name} lead={<Avatar name={name} src={logo} size={28} />} />
   const update = (change: { name: string } | { imageUrl: null } | File) => save(async () => {
     try {
@@ -32,8 +32,8 @@ export function Identity() {
   return (
     <>
       <Row label="Organization name">
-        <Input className="w-48" aria-label="Organization name" maxLength={80} disabled={busy} value={draft ?? name} onChange={(e) => setDraft(e.target.value)} />
-        {typed && typed !== name && <Button size="sm" disabled={busy} onClick={() => void update({ name: typed })}>Save</Button>}
+        <Input className="w-56!" aria-label="Organization name" maxLength={80} disabled={busy} value={draft ?? name} onChange={(e) => setDraft(e.target.value)} />
+        <SaveButton aria-label="Save organization name" changed={!!typed && typed !== name} disabled={busy} onClick={() => void update({ name: typed })} />
       </Row>
       <Row label="Logo" lead={<Avatar name={name} src={logo} size={28} />} hint="PNG, JPEG or WebP up to 1 MB">
         <input ref={file} type="file" className="hidden" accept="image/png,image/jpeg,image/webp" aria-label="Logo file" onChange={(e) => {
