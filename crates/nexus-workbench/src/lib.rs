@@ -9422,7 +9422,8 @@ impl Workbench {
         mut remember: Option<Value>,
         answers: Option<Map<String, Value>>,
     ) -> Result<()> {
-        if let Some(answered) = tool_policy::ask::answer_call(self, thread_id, request_id, decision, remember.as_ref()) {
+        if let Some(answered) = tool_policy::ask::answer_call(self, thread_id, request_id, decision, remember.as_ref())
+        {
             return answered;
         }
         // The agent stopped before the answer came: its request ended with it, and the next message resumes the

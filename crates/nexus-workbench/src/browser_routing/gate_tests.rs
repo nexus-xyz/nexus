@@ -94,7 +94,12 @@ fn browse<'a>(
 async fn answers(wb: &Workbench, live: &crate::Live, each: Vec<(Decision, Option<Value>)>) {
     for (decision, remember) in each {
         let request = loop {
-            let open = live.state().nexus_asks.keys().next().cloned();
+            let open = live
+                .state()
+                .pending
+                .iter()
+                .find(|(_, asked)| asked.nexus.is_some())
+                .map(|(request, _)| request.clone());
             match open {
                 Some(request) => break request,
                 None => tokio::task::yield_now().await,
