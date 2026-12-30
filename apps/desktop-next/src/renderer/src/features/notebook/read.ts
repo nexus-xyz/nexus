@@ -38,6 +38,8 @@ function display(data: Fields): Output | undefined {
   }
   if (picture) return { kind: 'picture', picture, plain }
   if (html === '' && !plain) return
+  // A script is never run. The view says so, whatever else the output holds as text.
+  if (data['application/javascript'] !== undefined) return { kind: 'unsupported', type: 'application/javascript', plain }
   if (plain !== undefined) return { kind: 'text', from: 'result', text: plain }
   return { kind: 'unsupported', type: other ?? '' }
 }
