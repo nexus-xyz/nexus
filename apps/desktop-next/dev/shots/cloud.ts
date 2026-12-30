@@ -161,7 +161,8 @@ export default {
       await page.locator('main textarea[data-composer]').fill('Then the machine dies')
       await page.locator('main textarea[data-composer]').press('Control+Enter')
       await page.locator('main textarea[data-composer]').fill('And keep the old anchors')
-      await page.getByText('What you wrote here comes along.').waitFor({ timeout: 20_000 })
+      await page.getByRole('status').getByText('This session ended.').waitFor({ timeout: 20_000 })
+      assert.ok(await page.getByText('Your draft moves to the new session.').isVisible(), 'name where the draft goes')
       // What became of the message is asked a moment after the end.
       await page.getByRole('list', { name: 'Messages not sent' }).waitFor({ timeout: 20_000 })
     },
