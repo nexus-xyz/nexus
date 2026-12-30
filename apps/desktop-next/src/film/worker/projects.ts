@@ -13,8 +13,13 @@ export async function madeAt(folder: string) {
     const stat = await handle.stat()
     if (!stat.isFile() || stat.size > 512 * 1024) return null
     const bytes = Buffer.alloc(stat.size)
-    await handle.read(bytes)
-    const json = JSON.parse(bytes.toString())
+    let used = 0
+    while (used < bytes.length) {
+      const { bytesRead } = await handle.read(bytes.subarray(used))
+      if (!bytesRead) break
+      used += bytesRead
+    }
+    const json = JSON.parse(bytes.toString('utf8', 0, used))
     const has = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'].some((key) => typeof json?.[key]?.remotion === 'string')
     return has ? stat.birthtimeMs || stat.mtimeMs : null
   } finally {
