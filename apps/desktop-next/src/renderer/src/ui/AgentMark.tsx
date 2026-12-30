@@ -77,7 +77,7 @@ export function AgentMark({ of, size = 16, className }: { of: string | null | un
 
 /** The same in a tile, for the head of a card. */
 export const AgentTile = ({ of }: { of: string | null | undefined }) => (
-  <span aria-hidden className="flex size-8 shrink-0 items-center justify-center rounded-control bg-control shadow-raised">
+  <span aria-hidden className="flex size-8 shrink-0 items-center justify-center rounded-control bg-control shadow-raised [[data-hide-agent-logos]_&]:hidden">
     <AgentMark of={of} size={18} />
   </span>
 )
