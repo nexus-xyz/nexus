@@ -513,6 +513,29 @@ export default {
       await page.locator('html[data-art=meadow] canvas:not(.opacity-0)').waitFor()
     },
   },
+  // Meadow in its own colours: the choice is on Meadow, and only there.
+  'meadow-coloured': {
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Background' }).click()
+      await page.getByRole('radio', { name: 'Horizon' }).click()
+      if (await page.getByRole('switch', { name: 'Coloured' }).count()) throw new Error('Horizon offers colours')
+      await page.getByRole('radio', { name: 'Meadow' }).click()
+      await page.getByRole('switch', { name: 'Coloured' }).click()
+      await page.keyboard.press('Escape')
+      await page.locator('html[data-art=meadow] canvas:not(.opacity-0)').waitFor()
+      // The worker paints it in the new colours.
+      await page.waitForTimeout(500)
+    },
+  },
+  'meadow-picker': {
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Background' }).click()
+      await page.getByRole('radio', { name: 'Meadow' }).click()
+      await page.getByRole('switch', { name: 'Coloured' }).click()
+      await page.locator('html[data-art=meadow] canvas:not(.opacity-0)').waitFor()
+      await page.waitForTimeout(500)
+    },
+  },
   // It moves only while the person looks at this window, and None leaves nothing behind.
   motion: {
     run: async (page) => {

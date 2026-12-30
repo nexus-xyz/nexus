@@ -177,7 +177,10 @@ export async function startFake({ port = 0, pace, page }: Options = {}): Promise
       const version = async () => {
         const read = find(table, `GET ${path}`)
         if (!read) return undefined
-        return `"${createHash('sha256').update(JSON.stringify(await read.run({ ...asked, params: read.params }) ?? {})).digest('hex').slice(0, 16)}"`
+        const now = await read.run({ ...asked, params: read.params }) ?? {}
+        // The themes count their versions, and the count is the ETag.
+        if (path === '/v1/theme') return `"${(now as { version: number }).version}"`
+        return `"${createHash('sha256').update(JSON.stringify(now)).digest('hex').slice(0, 16)}"`
       }
       // As a Gateway that enforces it (dev does): a POST without a key is refused.
       if (request.method === 'POST' && path.startsWith('/v1/') && !KEYLESS.test(path) && !request.headers['idempotency-key']) throw new Refused(428, 'idempotency_key_required', 'this request changes state: send an Idempotency-Key header')

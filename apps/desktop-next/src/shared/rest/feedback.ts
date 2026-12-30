@@ -1,7 +1,7 @@
 import { deviceOf } from '../device'
 import { defineRest } from './api'
 
-// Feedback to the Nexus team. Shape: crates/nexus-desktop-services/src/feedback.rs.
+// Feedback to the Nexus team.
 
 export const MAX_FEEDBACK = 4_000
 export type FeedbackKind = 'bug' | 'idea' | 'other'

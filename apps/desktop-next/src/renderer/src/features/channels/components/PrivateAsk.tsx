@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import { ArrowUp, Copy, Square, X } from 'lucide-react'
 import type { BoardInfo, BoardMessage } from '@shared/rest/board'
 import { notify } from '@/models/notices'
@@ -23,12 +23,19 @@ export function PrivateAsk({ info, channel, thread, close }: { info: BoardInfo; 
   const [width, setWidth] = useThreadWidth()
   const box = useRef<HTMLTextAreaElement>(null)
   useEffect(() => box.current?.focus(), [at])
+  const log = useRef<HTMLDivElement>(null)
+  const follow = useRef(true)
+  useLayoutEffect(() => {
+    const box = log.current
+    if (box && follow.current) box.scrollTop = box.scrollHeight
+  }, [talk.turns, talk.busy])
   const messages: BoardMessage[] = thread ? (replies ? [replies.message, ...replies.replies] : []) : (roots ?? []).map((one) => one.message)
   const person = (actor: string) => info.people.find((one) => one.actor === actor)
   const loading = thread ? !replies : !roots
   const long = [...talk.draft].length > MAX_QUESTION
   const send = () => {
     if (loading || !talk.draft.trim() || long) return
+    follow.current = true
     const question = talk.draft.trim()
     const message = wire(question, messages, (one) => one.author?.name || person(one.actor)?.name || 'Workspace member', (actor) => person(actor)?.handle)
     void ask(at, question, message)
@@ -49,7 +56,15 @@ export function PrivateAsk({ info, channel, thread, close }: { info: BoardInfo; 
         </h2>
         <IconButton icon={X} label="Close Nexus" size="sm" onClick={close} />
       </div>
-      <div role="log" aria-label="Private answers" className="scroll-y flex min-h-0 flex-1 flex-col gap-4 px-4 py-3">
+      <div
+        ref={log}
+        onScroll={({ currentTarget: box }) => {
+          follow.current = box.scrollHeight - box.scrollTop - box.clientHeight < 2
+        }}
+        role="log"
+        aria-label="Private answers"
+        className="scroll-y flex min-h-0 flex-1 flex-col gap-4 px-4 py-3"
+      >
         {talk.turns.length === 0 && (
           <div className="flex flex-col items-start gap-1.5">
             <p className="text-sm text-muted-foreground">Ask about the recent messages here.</p>

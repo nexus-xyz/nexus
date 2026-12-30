@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useIsMutating, useMutation, useQuery } from '@tanstack/react-query'
 import { ExternalLink, GitPullRequest } from 'lucide-react'
 import type { PullRequest } from '@shared/nexus-kit/protocol/types'
 import { navigate } from '@/models/navigation'
@@ -30,6 +30,15 @@ export function ChipCard({ session, pulls }: { session: string; pulls: PullReque
   const pull = read.data
   const broken = pull?.checks.filter((c) => c.state === 'failed') ?? []
   const unpushed = !!git?.upstream?.ahead
+  // The push can outlive the card. A new card for this session must still show it.
+  const mutationKey = ['workbench', session, 'push']
+  const pushing = useIsMutating({ mutationKey }) > 0
+  const push = useMutation({
+    mutationKey,
+    mutationFn: () => runGit(session, { kind: 'push' }),
+    onSuccess: () => notify('Pushed.', { tone: 'success' }),
+    onError: failed("Couldn't push"),
+  })
   const rows = pull && [
     ['Checks', checksLine(pull)],
     ['Review', reviewLine(pull)],
@@ -77,7 +86,7 @@ export function ChipCard({ session, pulls }: { session: string; pulls: PullReque
       )}
       <div className="flex justify-end gap-2">
         {unpushed && (
-          <Button size="sm" onClick={() => void runGit(session, { kind: 'push' }).then(() => notify('Pushed.', { tone: 'success' }), failed("Couldn't push"))}>
+          <Button size="sm" loading={pushing} onClick={() => push.mutate()}>
             Push changes
           </Button>
         )}

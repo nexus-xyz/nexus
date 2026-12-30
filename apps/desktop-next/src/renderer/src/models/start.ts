@@ -4,6 +4,7 @@ import { setAuth, useAccount } from './account'
 import { setLocal, takeCloudOff, useCloudOff } from './connection'
 import { startDesktop } from './desktop'
 import { surface } from './surface'
+import { restoreHere } from './interface'
 import { startWeb } from './web'
 import { startNavigation, useNavigation } from './navigation'
 import { markSeen, startArrangement } from './sessions/arrangement'
@@ -75,6 +76,8 @@ export function startModels() {
     const known = knownSession(sessionOf(useNavigation.getState().route) ?? '')
     if (known && !document.hidden) markSeen(known.row)
   }
+  // "Restore default interface", from this window or another one (models/interface.ts).
+  on('app.restoreDefaultInterface', restoreHere)
   on('app.woke', () => {
     reconnectCore()
     askAgain()

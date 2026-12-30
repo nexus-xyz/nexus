@@ -14,7 +14,7 @@ use super::super::{Place, SessionCall};
 use super::*;
 use crate::code::Block;
 use crate::voice::cards::{self, CardAnswer};
-use crate::voice::fakes::{Recorder, relayed_pane, user};
+use crate::voice::fakes::{Recorder, relayed_call, user};
 use crate::workspace::machine_source::MachineSource;
 
 const ID: &str = "s1";
@@ -42,7 +42,7 @@ fn setup(
     cx: &mut TestAppContext,
 ) -> (
     Entity<Workspace>,
-    Entity<VoicePane>,
+    Entity<VoiceCall>,
     Recorder,
     Calls,
     &mut VisualTestContext,
@@ -79,7 +79,7 @@ fn setup(
         workspace
     });
     let (pane, voice) = workspace.update_in(cx, |workspace, window, cx| {
-        let (pane, voice) = relayed_pane(crate::voice::relay::SESSION, "Fix the test.", window, cx);
+        let (pane, voice) = relayed_call(crate::voice::relay::SESSION, "Fix the test.", cx);
         pane.update(cx, |pane, _| pane.set_answers_cards(on));
         let subscription = cx.subscribe_in(&pane, window, |this: &mut Workspace, pane, event, window, cx| {
             super::super::on_event(this, pane, event, window, cx)

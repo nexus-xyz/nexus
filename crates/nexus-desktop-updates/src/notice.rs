@@ -141,7 +141,7 @@ impl Notice {
 }
 
 /// Whether the Download button may open `url`: https, no user name or port, and a host of Nexus's, or this
-/// repository's pages on GitHub. The Gateway's notices (`apps/desktop/src/services/client_notices.rs`) follow the same rule.
+/// repository's pages on GitHub. The Gateway's notices follow the same rule.
 pub fn allowed(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://") else {
         return false;

@@ -12,7 +12,7 @@ import { TONE } from './tone'
 
 const Card = part(() => import('./ChipCard').then((m) => m.ChipCard))
 
-/** The session's pull request in its top bar, with how many more it has (GPUI session_pr_chip.rs). */
+/** The session's pull request in its top bar, with how many more it has. */
 export function PullChip({ session }: { session: string }) {
   const row = useSessionRow(session)
   return row && row.kind !== 'chat' ? <Chip session={session} /> : null
@@ -37,7 +37,7 @@ function Chip({ session }: { session: string }) {
           {more.length > 0 && <span className="text-muted-foreground">+{more.length}</span>}
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-96">
+      <PopoverContent align="end" className="w-96 max-w-(--radix-popover-content-available-width)">
         <Card session={session} pulls={pulls} />
       </PopoverContent>
     </Popover>

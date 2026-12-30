@@ -9,8 +9,8 @@ import { answerDevice, approveDevice, confirmApprover, requestApproval, sameNetw
 import { ago, nameOf, STORED } from './questions'
 import { useRemote } from './state'
 
-// Settings › This computer › Remote control: the GPUI app's Settings › Devices, "Phone control"
-// (crates/nexus-desktop-pages/src/devices/view.rs). The window reads the state on its own (./state.ts).
+// Settings › This computer › Remote control: the desktop app's Settings › Devices, "Phone control".
+// The window reads the state on its own (./state.ts).
 
 const REASONS: Record<string, string> = {
   signed_out: 'signed out of Nexus',

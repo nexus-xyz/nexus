@@ -4,7 +4,7 @@ import { call } from '@/services/platform'
 import type { PersonBudget, Spend } from '@shared/rest/usage'
 import { useAccess } from './access'
 
-// The person's own Nexus budget in words, as GPUI's `nexus_budget.rs` says it: never the organization's, which owners
+// The person's own Nexus budget in words: never the organization's, which owners
 // and admins read in Usage.
 
 export interface Budget {

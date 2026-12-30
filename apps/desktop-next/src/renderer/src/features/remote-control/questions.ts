@@ -1,6 +1,6 @@
 import type { ControlledFrom, RemoteAsk, RemoteView } from '@shared/contract'
 
-// What Remote control asks the person, one question at a time and in the GPUI app's words
+// What Remote control asks the person, one question at a time and in the desktop app's words
 // (crates/nexus-workbench/src/device_link/consent.rs, turn_on.rs, session_sync/control.rs).
 
 export type Question =

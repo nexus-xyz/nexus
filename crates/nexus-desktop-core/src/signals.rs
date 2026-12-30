@@ -45,7 +45,7 @@ pub const ERRORS_PATH: &str = "/v1/diagnostics/errors";
 pub enum App {
     /// An older Nexus desktop install.
     Desktop,
-    /// Nexus GPUI.
+    /// The desktop app.
     DesktopGpui,
 }
 
@@ -441,7 +441,7 @@ fn queue_last_crash(dir: &Path, app: App) {
         return;
     }
     let _ = std::fs::write(&counted, &stamp);
-    // An older install aborts on any panic; GPUI ends only when its main thread panics.
+    // Count every panic for App::Desktop and only main thread panics for other builds.
     let fatal = app == App::Desktop || crash.name == "panic" || crash.name == "panic in main";
     let entry = error_entry(
         app,

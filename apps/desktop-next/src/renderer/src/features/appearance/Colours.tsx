@@ -4,7 +4,8 @@ import { confirm, Row, Section, useSave } from '@/features/settings'
 import { call } from '@/services/platform'
 import { Button, Select } from '@/ui'
 import type { Choices, Palette } from '@shared/rest/colours'
-import { chosenPalette } from './chosenPalette'
+import { BUILT_IN } from './builtIn'
+import { chosenPalette, nexusColours } from './chosenPalette'
 import { manifest, readPalette } from './palette'
 
 const queryKey = ['colour-themes']
@@ -13,17 +14,22 @@ export function Colours() {
   const file = useRef<HTMLInputElement>(null)
   const { data } = useQuery({ queryKey, queryFn: () => call('colours.read') })
   const save = useSave()
+  const nexusHere = nexusColours((s) => s.on === true)
   useEffect(() => {
-    if (!data) return
-    const theme = data.imported.find((entry) => entry.id === data.selected)?.theme
+    if (!data || nexusHere) return
+    const theme = [...BUILT_IN, ...data.imported].find((entry) => entry.id === data.selected)?.theme
     chosenPalette.put('current', theme && { version: 1, name: theme.name, light: theme.light, dark: theme.dark })
-  }, [data])
+  }, [data, nexusHere])
   const [preview, setPreview] = useState<Palette>()
   const [error, setError] = useState('')
   if (!data) return <Section title="Color themes" anchor="colours"><Row label={data === null ? 'Color themes are unavailable' : 'Loading themes…'} /></Section>
+  const themes = [...BUILT_IN, ...data.imported]
+  /** One that the person brought: only that can be published or removed. */
   const current = data.imported.find((entry) => entry.id === data.selected)
   const change = (selected: string, imported: Choices['imported'] = data.imported) => void save.save(async () => {
     const result = await call('colours.save', { selected, imported, version: data.version })
+    // A choice of the person's: this device wears it again.
+    nexusColours.put('on', undefined)
     cache.setQueryData(queryKey, result)
     setPreview(undefined)
   })
@@ -31,7 +37,7 @@ export function Colours() {
     setError('')
     setPreview(undefined)
     try {
-      if (chosen.size > 65536) throw new Error('Choose a theme smaller than 64 KB.')
+      if (chosen.size > 2_000_000) throw new Error('Choose a theme smaller than 2 MB.')
       setPreview(readPalette(await chosen.text()))
     } catch (problem) {
       setError(problem instanceof SyntaxError ? 'Choose a JSON theme file.' : (problem as Error).message)
@@ -40,8 +46,9 @@ export function Colours() {
   return (
     <Section title="Color themes" anchor="colours" action={save.status} foot={error || (data.imported.length >= 8 ? 'Remove a theme before importing another.' : undefined)}>
       <Row label="Colors">
-        <Select label="Colors" value={current?.id ?? 'nexus'} disabled={save.busy} onValueChange={(id) => change(id)}
-          options={[{ value: 'nexus', label: 'Nexus' }, ...data.imported.map(({ id, theme }) => ({ value: id, label: theme.name }))]} />
+        <Select label="Colors" value={(!nexusHere && themes.find(({ id }) => id === data.selected)?.id) || 'nexus'} disabled={save.busy} onValueChange={(id) => change(id)}
+          options={[{ value: 'nexus', label: 'Nexus' }, ...themes.map(({ id, theme }) => ({ value: id, label: theme.name }))]} />
+
         <input ref={file} type="file" accept=".json" className="hidden" aria-label="Theme file" onChange={(e) => {
           const chosen = e.target.files?.[0]
           e.target.value = ''

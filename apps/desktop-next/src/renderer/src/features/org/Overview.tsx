@@ -185,12 +185,14 @@ function Runs({ all }: { all: boolean }) {
       {agentName(one.agent) === 'The agent' ? one.agent || '–' : agentName(one.agent)}
     </span>
   )
+  const status = (one: AgentRun) => <Badge tone={one.status === 'failed' ? 'danger' : one.status === 'running' ? 'success' : 'neutral'}>{STATUS[one.status] ?? one.status}</Badge>
   const details = (one: AgentRun) => (
-    <>
-      <span>· {one.model ? modelName(one.model) : '–'}</span>
-      <span>· {PAID[one.access] ?? '–'}</span>
-      <span>· {took(one, runs.dataUpdatedAt)}</span>
-    </>
+    <span className={NARROW}>
+      {all && agentOf(one)}
+      <span>{one.model ? modelName(one.model) : '–'}</span>
+      <span>{PAID[one.access] ?? '–'}</span>
+      <span>{took(one, runs.dataUpdatedAt)}</span>
+    </span>
   )
   return (
     <Section title={all ? 'Newest agent sessions' : 'Your newest agent sessions'} anchor="agent-sessions" action={<Button size="sm" onClick={() => replaceRoute('settings', { section: 'usage-agents' })}>All in Usage</Button>}>
@@ -209,10 +211,11 @@ function Runs({ all }: { all: boolean }) {
                       grow: true,
                       cell: (one: AgentRun) => (
                         <>
-                          {one.person}
-                          <span className={NARROW}>
-                            {agentOf(one)} {details(one)}
+                          <span className="flex flex-wrap items-center gap-x-2">
+                            {one.person}
+                            <span className="hidden @max-xl:inline">{status(one)}</span>
                           </span>
+                          {details(one)}
                         </>
                       ),
                     },
@@ -225,13 +228,13 @@ function Runs({ all }: { all: boolean }) {
                 cell: (one) => (
                   <>
                     {agentOf(one)}
-                    {!all && <span className={NARROW}>{details(one)}</span>}
+                    {!all && details(one)}
                   </>
                 ),
               },
               { head: 'Model', wide: 'very', cell: (one) => (one.model ? modelName(one.model) : '–') },
               { head: 'Paid by', wide: 'very', cell: (one) => PAID[one.access] ?? '–' },
-              { head: 'Status', cell: (one) => <Badge tone={one.status === 'failed' ? 'danger' : one.status === 'running' ? 'success' : 'neutral'}>{STATUS[one.status] ?? one.status}</Badge> },
+              { head: 'Status', wide: all, cell: status },
               ...(all ? [{ head: 'Cost', end: true, cell: (one: AgentRun) => <SessionCost run={one} /> }] : []),
               { head: 'Time', wide: 'very', end: true, cell: (one) => took(one, runs.dataUpdatedAt) },
             ]}

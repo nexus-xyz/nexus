@@ -2,7 +2,7 @@ import { memoryOf, type MemoryView, type Note } from './settings'
 import { KINDS, noteLines } from './memoryImport'
 
 // The export of what Nexus remembers: `nexus-memory.zip`, with a Markdown file for each kind and `memory.json`, as the
-// GPUI app writes and reads it (crates/nexus-assistant/src/agent_memory.rs). Its files are stored, not compressed.
+// desktop app writes and reads it (crates/nexus-assistant/src/agent_memory.rs). Its files are stored, not compressed.
 
 const PLACES: Record<string, string> = { slack: 'Slack', telegram: 'Telegram', api: 'Nexus', nexus: 'Nexus', discord: 'Discord' }
 export const placeName = (slug: string | undefined) => (slug ? PLACES[slug] : undefined)

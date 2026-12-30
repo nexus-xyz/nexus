@@ -9,9 +9,9 @@ Read this page for chat, for sharing a chat as an artifact, and for what chat ca
 - A session is private to the person who starts it. Owners and admins cannot read it.
 - Messages are kept for 90 days by default. Owners and admins choose from 1 to 3650 days.
 - Chat answers with any model the person may use. Nexus Wiki and Ask your code were removed. Their routes answer `404` `wiki_off`. For code, read the workspace's files, or paste what the model needs into Chat.
-- A click on the sidebar's Sessions head folds the list to the four newest sessions. Another click opens it again. The browser or the app keeps the choice. To find an older session while it is folded, the person opens the list or runs `nexus chat sessions`.
-- In the desktop app, Sessions lists chats only, as the web does: 12, then Show more, then All sessions, with Today, This week and Older headings past 12. Folded, its head shows how many sessions it hides. With four sessions or fewer, the head does not fold.
-- In the desktop app, an agent run is listed under its repository's project, wherever it runs. A cloud run shows a cloud. A cloud run on a repository with no project on this device gets a cloud project named for the repository.
+- In Nexus Desktop, the Work sidebar groups sessions by project or section. A chat has no project.
+- Use **Filter the sidebar** to search by session title, project name or branch. Search includes folded groups.
+- Run `nexus chat sessions` to list chats from the terminal.
 
 ```sh
 nexus chat "How should we structure our onboarding docs?"    # continues the last session
@@ -70,7 +70,8 @@ Owners and admins set them with `nexus org settings set <key> <value>`. Everyone
 
 A choice that a setting forbids is refused, and the message says why.
 
-In Nexus GPUI, General holds sharing, live page data and chat retention.
-Settings search opens Sharing and pages or Chat retention at its native control.
-Data addresses also open General. Only people with `org.settings` may change these values.
-Native focus and account-switch flows still need manual platform acceptance.
+In Nexus Desktop, open the organization's Settings › General.
+Search settings for **External sharing**, **Pages** or **Session retention**.
+**Pages** includes **Live data on pages**. An owner must approve each query.
+**Session retention** sets how long to keep messages in chats without a project.
+Only people with `org.settings` can change these settings.

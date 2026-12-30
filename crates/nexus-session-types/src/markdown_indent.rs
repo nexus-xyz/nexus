@@ -84,7 +84,7 @@ fn first_move(text: &str, line_start: usize, item: &Item, outdent: bool) -> (isi
     (delta as isize, fill)
 }
 
-/// Byte offsets match GPUI's text selection. Returns `None` when the key keeps its default
+/// Byte offsets match the desktop app's text selection. Returns `None` when the key keeps its default
 /// behaviour: the selection starts in a code fence, or no selected line is a list item (a blank line under a list
 /// item counts as one).
 pub fn markdown_indent(text: &str, start: usize, end: usize, outdent: bool) -> Option<IndentEdit> {

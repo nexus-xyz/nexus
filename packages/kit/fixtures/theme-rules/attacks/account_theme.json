@@ -1,0 +1,77 @@
+{
+  "suite": "account_theme",
+  "about": "Hostile themes in the account form: each must be refused. A case with `pending` is one the rules still accept; the runners check that it still does, so the flag goes once the rules refuse it.",
+  "cases": [
+    { "name": "a url() as a colour", "input": { "version": 1, "name": "Url", "dark": { "nx-bg": "url(https://example.test/x.png)" } }, "expect": { "ok": false, "code": "bad_colour", "at": "dark.nx-bg" } },
+    { "name": "a var() with a fallback colour", "input": { "version": 1, "name": "Var", "dark": { "nx-bg": "var(--nx-bg, #000000)" } }, "expect": { "ok": false, "code": "bad_colour", "at": "dark.nx-bg" } },
+    { "name": "an expression() as a colour", "input": { "version": 1, "name": "Expr", "dark": { "nx-bg": "expression(alert(1))" } }, "expect": { "ok": false, "code": "bad_colour" } },
+    { "name": "a colour keyword", "input": { "version": 1, "name": "Keyword", "dark": { "nx-bg": "transparent" } }, "expect": { "ok": false, "code": "bad_colour" } },
+    { "name": "currentColor", "input": { "version": 1, "name": "Current", "dark": { "nx-fg": "currentColor" } }, "expect": { "ok": false, "code": "bad_colour" } },
+    { "name": "a colour after a closing parenthesis", "input": { "version": 1, "name": "Tail", "dark": { "nx-bg": "rgb(0 0 0) url(x)" } }, "expect": { "ok": false, "code": "bad_colour" } },
+    { "name": "a colour too long to read", "input": { "version": 1, "name": "Long", "dark": { "nx-bg": "rgb(0                                                                                0 0)" } }, "expect": { "ok": false, "code": "bad_colour" } },
+    { "name": "a key named __proto__", "input": { "version": 1, "name": "Proto", "dark": { "nx-bg": "#101820" }, "__proto__": { "polluted": true } }, "expect": { "ok": false, "code": "unknown_field", "at": "__proto__" } },
+    { "name": "a key named constructor", "input": { "version": 1, "name": "Ctor", "dark": { "nx-bg": "#101820" }, "constructor": 1 }, "expect": { "ok": false, "code": "unknown_field", "at": "constructor" } },
+    { "name": "a token named __proto__", "input": { "version": 1, "name": "Proto", "dark": { "__proto__": "#101820" } }, "expect": { "ok": false, "code": "unknown_token", "at": "dark.__proto__" } },
+    { "name": "a CSS custom property as a token", "input": { "version": 1, "name": "Custom", "dark": { "--nx-bg": "#101820" } }, "expect": { "ok": false, "code": "unknown_token" } },
+    { "name": "a font as a token", "input": { "version": 1, "name": "Font", "dark": { "font-family": "#101820" } }, "expect": { "ok": false, "code": "unknown_token" } },
+    { "name": "a right-to-left override in the name", "input": { "version": 1, "name": "Mine\u202egnp.exe", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_name" } },
+    { "name": "a bidi isolate in the name", "input": { "version": 1, "name": "Mine\u2067x", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_name" } },
+    { "name": "a zero-width space in the name", "input": { "version": 1, "name": "Pa\u200bper", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_name" } },
+    { "name": "a zero-width joiner in the name", "input": { "version": 1, "name": "Pa\u200dper", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_name" } },
+    { "name": "a byte order mark before the name is not white space", "input": { "version": 1, "name": "\ufeffPaper", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_name" } },
+    { "name": "a bell character in the name", "input": { "version": 1, "name": "Pa\u0007per", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_name" } },
+    { "name": "a new line in the name", "input": { "version": 1, "name": "Pa\nper", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_name" } },
+    { "name": "a next-line character around the name is trimmed, as Rust trims it", "input": { "version": 1, "name": "\u0085Paper\u0085", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": true, "name": "Paper" } },
+    { "name": "a closing angle bracket in the description", "input": { "version": 1, "name": "Desc", "description": "a > b", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_description", "at": "description" } },
+    { "name": "an opening angle bracket in the description", "input": { "version": 1, "name": "Desc", "description": "<img src=x onerror=alert(1)", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_description" } },
+    { "name": "a description that is not text", "input": { "version": 1, "name": "Desc", "description": ["<b>"], "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_description" } },
+    {
+      "name": "a right-to-left override in the description",
+      "input": { "version": 1, "name": "Desc", "description": "Calm \u202eblues", "dark": { "nx-bg": "#101820" } },
+      "expect": { "ok": false, "code": "bad_description", "at": "description" }
+    },
+    { "name": "a bidi isolate in the description", "input": { "version": 1, "name": "Desc", "description": "Calm \u2067blues\u2069", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_description" } },
+    { "name": "a zero-width space in the description", "input": { "version": 1, "name": "Desc", "description": "Calm\u200bblues", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_description" } },
+    { "name": "a byte order mark before the description", "input": { "version": 1, "name": "Desc", "description": "\ufeffCalm blues", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_description" } },
+    {
+      "name": "an alpha pair on a text token",
+      "input": { "version": 1, "name": "Alpha", "light": { "nx-fg": "#1c1c1ef0" } },
+      "expect": { "ok": false, "code": "translucent_text", "at": "light.nx-fg" }
+    },
+    {
+      "name": "an alpha on a surface text sits on",
+      "input": { "version": 1, "name": "Alpha", "light": { "nx-bg": "rgba(255, 255, 255, 0.9)" } },
+      "expect": { "ok": false, "code": "translucent_text", "at": "light.nx-bg" }
+    },
+    { "name": "an alpha in oklch on a text token", "input": { "version": 1, "name": "Alpha", "dark": { "nx-on-primary": "oklch(20% 0 0 / 50%)" } }, "expect": { "ok": false, "code": "translucent_text", "at": "dark.nx-on-primary" } },
+    {
+      "name": "text set by its alias on a surface set by its own name: apps paint foreground on nx-bg",
+      "input": { "version": 1, "name": "Alias", "light": { "foreground": "#ffffff", "background": "#000000", "nx-bg": "#ffffff" } },
+      "expect": { "ok": false, "code": "low_contrast", "at": "light.foreground on nx-bg (1.0:1)", "codes": ["low_contrast", "low_contrast"] }
+    },
+    {
+      "name": "text set by its own name on a surface set by its alias: apps paint nx-fg on background",
+      "input": { "version": 1, "name": "Alias", "dark": { "background": "#ffffff", "foreground": "#000000", "nx-fg": "#ffffff" } },
+      "expect": { "ok": false, "code": "low_contrast", "at": "dark.nx-fg on background (1.0:1)", "codes": ["low_contrast", "low_contrast"] }
+    },
+    {
+      "name": "the primary's text set by its alias: apps paint primary-foreground on nx-primary",
+      "input": { "version": 1, "name": "Alias", "light": { "nx-primary": "#000000", "primary": "#ffffff", "primary-foreground": "#000000" } },
+      "expect": { "ok": false, "code": "low_contrast", "at": "light.primary-foreground on nx-primary (1.0:1)", "codes": ["low_contrast"] }
+    },
+    { "name": "muted text set by its alias only, in light mode", "input": { "version": 1, "name": "Alias", "light": { "muted-foreground": "#fbfbfc" } }, "expect": { "ok": false, "code": "low_contrast", "at": "light.muted-foreground on nx-bg (1.0:1)" } },
+    { "name": "muted text set by its alias only, in dark mode", "input": { "version": 1, "name": "Alias", "dark": { "muted-foreground": "#18181a" } }, "expect": { "ok": false, "code": "low_contrast", "at": "dark.muted-foreground on nx-bg (1.0:1)" } },
+    { "name": "an alpha on an alias of a text token", "input": { "version": 1, "name": "Alpha", "light": { "muted-foreground": "#5c5c6080" } }, "expect": { "ok": false, "code": "translucent_text", "at": "light.muted-foreground" } },
+    { "name": "a short hex alpha on a surface","input": { "version": 1, "name": "Alpha", "dark": { "card": "#000a" } }, "expect": { "ok": false, "code": "translucent_text", "at": "dark.card" } },
+    {
+      "name": "a layout that hides the inbox",
+      "input": { "version": 1, "name": "Hide", "dark": { "nx-bg": "#101820" }, "layout": { "sidebar": ["assistant", "new-session", "search", "more"] } },
+      "expect": { "ok": false, "code": "essential_hidden", "at": "layout.sidebar.inbox" }
+    },
+    {
+      "name": "a layout that hides the side chat",
+      "input": { "version": 1, "name": "Hide", "dark": { "nx-bg": "#101820" }, "layout": { "sidePane": { "tabs": ["artifacts", "agents"] } } },
+      "expect": { "ok": false, "code": "essential_hidden", "at": "layout.sidePane.tabs.side-chat" }
+    }
+  ]
+}

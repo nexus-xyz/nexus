@@ -3,7 +3,7 @@ import type { Report } from '@shared/rest/usage'
 /** Reports have six decimal places, and subtraction leaves a fraction of the last one: 0.03 - 0.02 is under a cent (nexus #2805). */
 const difference = (now: number, before: number) => Math.round((now - before) * 1_000_000) / 1_000_000
 
-/** The five that changed most against the days before, among models and teams (GPUI's `movers`). */
+/** The five that changed most against the days before, among models and teams. */
 export function movers(sets: [string, Pick<Report, 'groups'>, Pick<Report, 'groups'>][]) {
   return sets
     .flatMap(([kind, now, before]) =>

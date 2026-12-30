@@ -343,7 +343,7 @@ account_events! {
 
 /// Voice's senses in the app: this account's ears, and the agent API the Assistant asks, both closed once the account
 /// signs out.
-impl crate::voice::pane::Senses for AccountGateway {
+impl crate::voice::Senses for AccountGateway {
     fn hear(&self) -> crate::voice::Hearing {
         AccountGateway::hear(self)
     }

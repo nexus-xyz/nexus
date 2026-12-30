@@ -186,6 +186,7 @@ mod kept_line;
 pub mod key_shapes;
 mod late_answer;
 mod launch_failure;
+mod left_running;
 mod line_owner;
 mod queued_turns;
 pub mod reader;
@@ -3004,10 +3005,15 @@ impl Workbench {
             record.summary.listed_at = Some(now_ms());
             self.store().save_thread(&record)?;
         }
+        // Before any agent starts again. A log it can't read keeps no session from starting.
+        if let Err(error) = wake::crashed::report(self) {
+            eprintln!("nexus-workbench: could not read the wake-ups a dead host lost: {error}");
+        }
+        if let Err(error) = left_running::report(self) {
+            eprintln!("nexus-workbench: could not read the background work a dead host lost: {error}");
+        }
         // Inbox messages that waited when Nexus closed go out now, with no new send (`linked::inbox`).
         self.poke_all_inboxes();
-        // Watched commands Nexus closed on sent no notice: their sessions hear it now (`terminal::watch::restart`).
-        self.tell_restarted_watches();
         // A turn the restart cut goes on by itself, where the host asks for it (`restart_resume`).
         self.resume_cut_turns();
         Ok(())
@@ -5799,7 +5805,7 @@ impl Workbench {
         };
         let mut lead = lead.unwrap_or_default();
         // A watched command Nexus closed on: the agent hears it before this message (`terminal::watch::restart`).
-        if !alone && let Some(owed) = self.inner.terminals.take_owed_notices(thread_id) {
+        if !alone && let Some(owed) = self.take_restart_notices(thread_id) {
             lead = format!("{owed}\n\n{lead}");
         }
         if let Some(batch) = &batch {
@@ -6504,8 +6510,11 @@ impl Workbench {
         if text.trim().is_empty() {
             return Ok(());
         }
-        // A bot's conversation turns only on Gateway's inputs: the notice waits for the next one (`gateway_owned`).
-        if self.gateway_owned(thread_id) {
+        // A bot's conversation turns only on Gateway's inputs: the notice waits for the next one (`gateway_owned`). A
+        // watched command's notice waits too when it would start a turn in a paused tree.
+        if self.gateway_owned(thread_id)
+            || kind == steered_notices::NoticeKind::Watch && self.watch_waits_out_pause(thread_id)
+        {
             let words = nexus_note::words(text);
             let row = row.map_or_else(|| WbEvent::notice(words.to_string()), |row| row.notice(words));
             self.append(thread_id, row)?;

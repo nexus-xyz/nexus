@@ -12,7 +12,7 @@ use nexus_workbench::event::TurnStatus;
 use super::*;
 use crate::code::Block;
 use crate::voice::call::VoiceState;
-use crate::voice::fakes::{Recorder, approval, relayed_pane, tool, turn, user};
+use crate::voice::fakes::{Recorder, approval, relayed_call, tool, turn, user};
 use crate::workspace::Workspace;
 use crate::workspace::machine_source::MachineSource;
 
@@ -47,10 +47,10 @@ fn workspace(view: View, cx: &mut TestAppContext) -> (Entity<Workspace>, &mut Vi
 }
 
 /// A call in `place` that asked "Fix the test." as turn 1, and follows it as `relay` or `chat` says.
-fn call_in(workspace: &Entity<Workspace>, place: Place, cx: &mut VisualTestContext) -> (Entity<VoicePane>, Recorder) {
-    workspace.update_in(cx, |workspace, window, cx| {
+fn call_in(workspace: &Entity<Workspace>, place: Place, cx: &mut VisualTestContext) -> (Entity<VoiceCall>, Recorder) {
+    workspace.update_in(cx, |workspace, _, cx| {
         let spoken = if place == Place::Chat { CHAT } else { SESSION };
-        let (pane, voice) = relayed_pane(spoken, "Fix the test.", window, cx);
+        let (pane, voice) = relayed_call(spoken, "Fix the test.", cx);
         let chat = (place == Place::Chat).then(|| ChatRelay::new(1, 0));
         let relay = (place != Place::Chat).then(|| Relay::new(1, 10));
         workspace.code_state.voice.call = Some(SessionCall {
@@ -79,7 +79,7 @@ fn voice_ends(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-fn state(pane: &Entity<VoicePane>, cx: &mut VisualTestContext) -> VoiceState {
+fn state(pane: &Entity<VoiceCall>, cx: &mut VisualTestContext) -> VoiceState {
     pane.read_with(cx, |pane, _| pane.state())
 }
 

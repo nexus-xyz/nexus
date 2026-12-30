@@ -34,7 +34,8 @@ import { called } from './stoodStill'
 import { hasTray } from './tray'
 import { checkForUpdates, downloadUpdate, restartToUpdate, updateChannels, updatesByHand, updateState } from './updates'
 import { webHandlers } from './web'
-import { ask, bringForward, held, newWindow, pageReady, sendAll, setGlass, showing, titleBarSymbols, unsaved } from './windows'
+import { ask, bringForward, held, newWindow, pageReady, pageWindows, sendAll, setGlass, showing, titleBarSymbols, unsaved } from './windows'
+import { leaveDefaultInterface } from './defaultInterface'
 
 // Main's side of the contract: the `app.*` calls (src/shared/contract/app.ts). One handler per method; a missing or
 // mistyped handler is a type error. A handler checks what it gets: a page that was taken over sends anything.
@@ -65,6 +66,8 @@ const handlers: Handlers = {
   ...microphoneHandlers,
   ...contactsHandlers,
   'app.keepStorage': (_params, { sender }) => sender.session.flushStorageData(),
+  'app.leaveDefaultInterface': () => leaveDefaultInterface(pageWindows()),
+  'app.restoreDefaultInterface': () => sendAll('app.restoreDefaultInterface', null),
   'app.draftFile.keep': ({ scope, id, data }) => drafts().keep(scope, id, data),
   'app.draftFile.read': ({ scope, id }) => drafts().read(scope, id),
   'app.draftFile.drop': ({ scope, id }) => drafts().drop(scope, id),

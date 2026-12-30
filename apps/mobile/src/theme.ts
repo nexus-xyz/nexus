@@ -65,7 +65,7 @@ const light = {
   mark: "#c79a00",
   // Brand v5's amber status dot (P73·H, `--nx-status-waiting`): someone must act on a payment. Never text.
   waiting: "#c79a00",
-  // A Code session's marks, as the desktop draws them (GPUI `palette.rs`, `working` and `waiting`): ice while its agent
+  // A Code session's marks, as the desktop draws them: ice while its agent
   // runs, amber while it waits on you, each darkened in light to keep 3:1 on the drawer. Never text.
   working: "#1d8fcb",
   needsYou: "#b07800",

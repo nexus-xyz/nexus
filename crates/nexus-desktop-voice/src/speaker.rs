@@ -37,6 +37,10 @@ pub trait Speaker {
     fn progress(&self) -> Progress {
         Progress::default()
     }
+    /// The account's voice minutes are used up: the call ends.
+    fn used_up(&self) -> bool {
+        false
+    }
 }
 
 /// Whether this build has voice mode.

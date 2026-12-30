@@ -6,7 +6,7 @@ import { call, on } from '@/services/platform'
 import { proseOf } from './prose'
 
 // What an installed language server knows about the open file: its problems, what a name is, where it comes from, what can
-// follow, and how the file is formatted (GPUI file_view/language.rs). The host runs the server (src/host/code).
+// follow, and how the file is formatted. The host runs the server (src/host/code).
 
 /** Changes go to the server together. A question sends them first. */
 const TELL_MS = 80

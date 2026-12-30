@@ -3,8 +3,7 @@ import type { Row } from '@/models/sessions'
 import { askedOf, toolDetail, toolWords } from '@/lib/toolWords'
 import { type CardState, stateOf } from './subsessions'
 
-// Who works for a session, as one tree: the agent, the sub-agents its calls started and its subsessions
-// (GPUI: agents_tool/model.rs, crew_map/model.rs).
+// Who works for a session, as one tree: the agent, the sub-agents its calls started and its subsessions.
 
 export interface AgentNode {
   id: string
