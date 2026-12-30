@@ -15,7 +15,7 @@ const json = fc.letrec((tie) => ({
 
 /** A valid account theme with one field replaced by hostile input. */
 const mutated = fc.record({
-  key: fc.constantFrom("name", "description", "dark", "layout", "version"),
+  key: fc.constantFrom("name", "description", "dark", "layout", "background", "version"),
   value: json,
 }).map(({ key, value }) => ({ version: 1, name: "Base", dark: { "nx-bg": "#101820", "nx-fg": "#e8e8e8" }, [key]: value }));
 
@@ -34,7 +34,7 @@ describe("the theme rules on hostile input", () => {
       const got = check("account_theme", input);
       if (!got.ok) return;
       const stored = got.json as Record<string, unknown>;
-      expect(Object.keys(stored).every((key) => ["version", "name", "description", "light", "dark", "layout"].includes(key))).toBe(true);
+      expect(Object.keys(stored).every((key) => ["version", "name", "description", "light", "dark", "layout", "background"].includes(key))).toBe(true);
       for (const mode of ["light", "dark"]) {
         for (const colour of Object.values((stored[mode] ?? {}) as Record<string, string>)) expect(colour).toMatch(HEX);
       }

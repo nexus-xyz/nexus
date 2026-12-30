@@ -49,6 +49,7 @@ export function check(change: unknown): { colours: Colours } | { refusals: Refus
   if (!answer.ok) return refuse(answer.code, answer.at)
   // The preview shows colours only, and a part of a change never shows alone.
   if (answer.layout === true) return refuse('unsupported', 'layout')
+  if (answer.background === true) return refuse('unsupported', 'background')
   const mode = (value: unknown) => (value && typeof value === 'object' ? (value as Mode) : undefined)
   const [light, dark] = [mode(answer.light), mode(answer.dark)]
   return { colours: { ...(light && { light }), ...(dark && { dark }) } }
