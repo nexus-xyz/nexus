@@ -169,6 +169,20 @@ it('does not count a tab that closes while the app saves, when its draft reaches
   expect(state.failed).toBe(0)
 })
 
+it('tries once more for a write under way that is then refused', async () => {
+  const write = gate<boolean>()
+  disk.save.mockReturnValueOnce(write.promise)
+  const notebook = await open()
+  card(notebook)
+  await vi.advanceTimersByTimeAsync(1100)
+  const state = leave()
+  await settle()
+  write.resolve(false)
+  await settle()
+  expect(disk.written).toHaveLength(1)
+  expect(state.failed).toBe(0)
+})
+
 it('says when a note starts to wait and when none waits any more', async () => {
   const notebook = await open()
   disk.waiting = []

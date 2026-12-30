@@ -149,7 +149,6 @@ export class Notebook implements Holder {
 
   /** Saves what waits, now. Answers the file when it is not on disk. */
   async leave() {
-    await this.writing
     // Again while the person goes on typing, not after a refusal: that would not end.
     do await this.write()
     while (this.dirty && this.state.saved && !this.gone)
@@ -279,15 +278,7 @@ export class Notebook implements Holder {
     tellWaiting()
   }
 
-  private writing?: Promise<unknown>
-
-  /** An explicit save can also retry a failed read, but cannot pass a pending one. */
-  write(): Promise<void> {
-    const one = this.put()
-    this.writing = Promise.all([this.writing, one])
-    return one
-  }
-  private async put() {
+  async write() {
     if (this.gone || !this.dirty) return
     clearTimeout(this.timer)
     if (!this.of) await this.open()
