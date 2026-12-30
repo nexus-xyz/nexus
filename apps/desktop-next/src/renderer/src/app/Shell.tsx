@@ -6,7 +6,7 @@ import { Sidebar, SidebarRail } from '@/features/sidebar'
 import { TerminalPanel } from '@/features/terminal'
 import { sessionWidth, useIdeRoom, useIdeSizes, useIsIde, usePlace } from '@/models/ide'
 import { useNavigation, useRoute } from '@/models/navigation'
-import { closePane, useMaximized, useOpenTool, usePane } from '@/models/pane'
+import { LAID_OVER, closePane, useMaximized, useOpenTool, usePane } from '@/models/pane'
 import { idle } from '@/models/registry'
 import { useHasMachine, useOpenSession, useSessionRow, useSidebar } from '@/models/sessions'
 import { foldSidebar, RAIL, SIDEBAR, setSidebarWidth, usePhone, useSettings, useSidebarOver, useSidebarShown } from '@/models/settings'
@@ -107,8 +107,8 @@ export function Shell() {
 
   // The pane comes in and goes as one panel, and the page goes with it: its text from its old left edge to the new one.
   // One that took the window leaves the same way, over the page that comes back under it.
-  // Only a press does it: another session has its own pane, there or not. A website is a view of its own that main lays
-  // over the page: it does not slide.
+  // Only a press does it: another session has its own pane, there or not. A website or a film is a view of its own that
+  // main lays over the page: it does not slide.
   const pane = useRef<HTMLDivElement>(null)
   const now = { session, tool, max, drawer }
   const [had, setHad] = useState(now)
@@ -119,7 +119,7 @@ export function Shell() {
   const [leaving, setLeaving] = useState<typeof now>()
   if (had.session !== session || had.tool !== tool || had.max !== max || had.drawer !== drawer) {
     setHad(now)
-    setLeaving(had.tool && !tool && had.session === session && had.tool !== 'browser' ? had : undefined)
+    setLeaving(had.tool && !tool && had.session === session && !LAID_OVER.has(had.tool) ? had : undefined)
   }
   const shown = session && tool ? now : leaving
   const last = useRef({ session, open: !!tool, max })
@@ -136,7 +136,7 @@ export function Shell() {
     // Beside the editor no text has to find its line again.
     if (ide || large) return void (tool || requestAnimationFrame(() => setLeaving(undefined)))
     const width = pane.current?.offsetWidth ?? 0
-    if (tool && tool !== 'browser') slideFrom(pane.current, far ?? width)
+    if (tool && !LAID_OVER.has(tool)) slideFrom(pane.current, far ?? width)
     if (!tool && pane.current)
       comeBack.current = slideAway(pane.current, width, () => {
         comeBack.current = undefined
