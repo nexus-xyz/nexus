@@ -13,10 +13,15 @@ const RESTARTED: &str = "ended when Nexus restarted";
 
 /// The workbench over the same store after a restart, with the shared terminal.
 fn restart(s: &Setup) -> Workbench {
+    restart_in(s, "gw|org")
+}
+
+/// As [`restart`], signed in to the organization of `scope`.
+fn restart_in(s: &Setup, scope: &str) -> Workbench {
     let store =
         nexus_workbench::store::Store::open(&s.root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
     let config = Config {
-        scope: "gw|org".into(),
+        scope: scope.into(),
         worktrees: Some(s.root.join("worktrees")),
         orchestration: bounded(),
         terminal: true,
@@ -84,6 +89,32 @@ async fn a_watched_command_nexus_closed_on_ends_interrupted_and_the_session_is_t
     let events = again.events(&session.id, 0).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(restart_rows(&events), 1);
     again.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// The app's background service starts with no sign-in, and the app signs it in after that.
+#[tokio::test]
+async fn a_session_is_told_when_the_service_is_signed_in_after_the_restart() {
+    let s = setup_terminal("watch-restart-sign-in");
+    let session = idle_session(&s).await;
+    let gate = s.root.join("never");
+    let command = run_watched(&s.workbench, &session.id, "w1", &gated(&gate, "exit 0")).await;
+    s.workbench.shutdown().await;
+
+    let reopened = restart_in(&s, "|");
+    let rows = || restart_rows(&reopened.events(&session.id, 0).unwrap_or_default());
+    assert_eq!(rows(), 0, "nobody is signed in");
+    reopened.set_scope("gw|org");
+    reopened.resume_cut_turns();
+    let events = reopened.events(&session.id, 0).expect("events");
+    assert_eq!(restart_rows(&events), 1);
+    assert!(events.iter().any(
+        |e| matches!(&e.event, WbEvent::Notice { text, .. } if text.contains(RESTARTED) && text.contains(&command))
+    ));
+    // The next sign-in says nothing more.
+    reopened.resume_cut_turns();
+    assert_eq!(rows(), 1);
+    reopened.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
