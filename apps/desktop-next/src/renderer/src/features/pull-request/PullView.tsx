@@ -57,6 +57,7 @@ export function PullView({ session, number }: { session: string; number: string 
   const url = pull?.url ?? brief?.url
   const state = pull?.state ?? brief?.state
   const back = () => navigate('session', { session })
+  const github = () => url && void call('app.openExternal', { url })
 
   // A pane over the whole page would hide what was just opened.
   useEffect(() => setMaximized(session, false), [session, number])
@@ -72,23 +73,28 @@ export function PullView({ session, number }: { session: string; number: string 
   const wrong = read.error ? trouble(read.error) : undefined
   return (
     <>
-      <ViewBar border>
-        <Button size="sm" variant="ghost" icon={ArrowLeft} onClick={back}>
+      <ViewBar border className="@container">
+        <IconButton icon={ArrowLeft} label="Back" className="@md:hidden" onClick={back} />
+        <Button size="sm" variant="ghost" icon={ArrowLeft} onClick={back} className="@max-md:hidden">
           Back
         </Button>
         <h1 className="min-w-0 flex-1 truncate text-sm font-medium" title={`#${number}${title ? ` · ${title}` : ''}`}>
-          #{number} {title && <>· {title}</>}
+          #{number} {title && <span className="max-sm:hidden">· {title}</span>}
         </h1>
         {state && state in STATES && <Badge tone={STATES[state as keyof typeof STATES][1]}>{STATES[state as keyof typeof STATES][0]}</Badge>}
         <IconButton icon={RotateCw} label="Refresh" disabled={!able} onClick={() => void reload()} busy={read.isFetching || more.isFetching} />
         {url && (
-          <Button size="sm" icon={ExternalLink} onClick={() => void call('app.openExternal', { url })}>
-            Open on GitHub
-          </Button>
+          <>
+            <IconButton icon={ExternalLink} label="Open on GitHub" className="@md:hidden" onClick={github} />
+            <Button size="sm" icon={ExternalLink} onClick={github} className="@max-md:hidden">
+              Open on GitHub
+            </Button>
+          </>
         )}
       </ViewBar>
       <div className="scroll-y min-h-0 flex-1">
         <div className="mx-auto flex max-w-lane flex-col gap-3 px-6 py-4">
+          {title && <p className="text-sm font-medium wrap-anywhere sm:hidden">{title}</p>}
           {!known ? (
             <EmptyState title="This session isn't available" />
           ) : older ? (
@@ -162,7 +168,7 @@ function Body({ session, number, pull, talk, failure, comments, reload }: Body) 
                 navigate('session', { session })
               }}
             >
-              Send to agent
+              Draft message to agent
             </Button>
           )
         }
