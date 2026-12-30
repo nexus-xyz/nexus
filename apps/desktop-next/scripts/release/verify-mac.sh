@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Is everything in a Mac release signed by us, notarized and stapled? Of the final files, as a person gets them.
+# Is the app in a Mac release signed by us, notarized and stapled, in the disk image and in the .zip? Of the final files,
+# as a person gets them. The disk image itself is not signed (packaging/mac/pack.sh).
 #
 #   verify-mac.sh <folder with one .dmg and one .zip> <the signing identity: "Developer ID Application: … (TEAM)">
 set -euo pipefail
@@ -47,12 +48,12 @@ app() {
 
 dmg=("$folder"/*.dmg) zip=("$folder"/*.zip)
 [[ ${#dmg[@]} = 1 && ${#zip[@]} = 1 ]] || stop "One .dmg and one .zip are needed."
-signed "${dmg[0]}" 'The disk image'
-xcrun stapler validate "${dmg[0]}"
-spctl --assess --type open --context context:primary-signature --verbose=2 "${dmg[0]}"
+# Signed, but not known to Apple, is the one state that a Mac could refuse.
+says="$(codesign --display "${dmg[0]}" 2>&1)" && stop 'The disk image is signed. Only the app in it is.'
+grep -q 'not signed at all' <<< "$says" || stop "The disk image could not be read: $says"
 disk="$(hdiutil attach -nobrowse -readonly -mountpoint "$work/dmg" "${dmg[0]}" | awk '/^\/dev\// && !one { one = $1 } END { print one }')"
 [[ -n "$disk" ]] || stop "The disk image names no device."
 app "$work/dmg"/*.app
 ditto -x -k "${zip[0]}" "$work/zip"
 app "$work/zip"/*.app
-echo "✓ The app, its engine, the disk image and the update are signed by $team, notarized and stapled."
+echo "✓ The app and its engine are signed by $team, notarized and stapled, in the disk image and in the update."
