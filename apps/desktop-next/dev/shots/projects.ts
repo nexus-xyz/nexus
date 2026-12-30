@@ -2,7 +2,14 @@ import type { Page } from 'playwright-core'
 import type { Shots } from './shots'
 
 const at = (tab: string) => `/project/pr_docs?tab=${tab}`
-const open = async (page: Page) => {
+const open = async (page: Page, reload = false) => {
+  // Home may have read the shared repository list before the test installed its route.
+  if (reload) {
+    await page.reload()
+    await page.locator('html[data-ready]').waitFor()
+  }
+  const sidebar = page.getByRole('button', { name: 'Show sidebar' })
+  if (await sidebar.isVisible()) await sidebar.click()
   await page.getByRole('button', { name: 'New', exact: true }).click()
   await page.getByRole('menuitem', { name: 'New project…' }).click()
   await page.getByRole('dialog', { name: 'New project' }).waitFor()
@@ -17,7 +24,7 @@ const many = ['acme-research-and-development/a-very-long-repository-name-that-go
 const SKY = ['acme/website', 'acme/docs', 'acme/api', 'acme/billing', 'acme/mobile-app', 'acme/design-system', 'acme/infra', 'acme/data-pipeline']
 const listed = (names: readonly string[], then: (page: Page) => Promise<unknown>) => async (page: Page) => {
   await repositories(page, names)
-  await open(page)
+  await open(page, true)
   await then(page)
 }
 
@@ -245,7 +252,7 @@ export default {
   'new-loading': {
     run: async (page) => {
       await page.route('**/v1/github/repositories', () => {})
-      await open(page)
+      await open(page, true)
       await page.getByRole('status', { name: 'Loading repositories' }).waitFor()
     },
   },
@@ -253,14 +260,13 @@ export default {
     refused: '503',
     run: async (page) => {
       await repositories(page, [], 503)
-      await open(page)
+      await open(page, true)
       await page.getByRole('button', { name: 'Try again' }).waitFor()
     },
   },
   'new-phone': {
     size: [390, 760],
     run: async (page) => {
-      await page.getByRole('button', { name: 'Show sidebar' }).click()
       await open(page)
       await row(page, 'acme/website').click()
     },
@@ -273,7 +279,8 @@ export default {
       await row(page, 'acme/unlinked').click()
       await page.getByLabel('Name', { exact: true }).fill('Checkout')
       await page.getByRole('button', { name: 'Create project' }).click()
-      await page.getByRole('dialog', { name: 'Checkout was created' }).waitFor()
+      const dialog = page.getByRole('dialog', { name: 'Checkout was created' })
+      await dialog.getByRole('alert').getByText('Not saved: acme/unlinked').waitFor()
       await page.getByRole('button', { name: 'Try again' }).waitFor()
     },
   },
