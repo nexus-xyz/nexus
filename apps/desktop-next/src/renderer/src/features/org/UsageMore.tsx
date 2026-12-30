@@ -14,7 +14,7 @@ import { artifactsCsv, AUDIENCES, cloudCsv } from './usageFiles'
 import type { Part } from './usageGroups'
 import { hours, percent, spell } from './usageWords'
 import { outcomeDone, outcomeRest, runningCount } from './tableFolds'
-import { costSource } from './runWords'
+import { costSource, PRODUCTS } from './runWords'
 
 // Usage › Coding agents, Cloud and Artifacts: counts from the same addresses that the desktop app and the website read.
 
@@ -188,8 +188,6 @@ function Pulls() {
     </Section>
   )
 }
-
-const PRODUCTS: Record<string, string> = { core: 'API', agents: 'Coding agents', chat: 'Chat' }
 
 /** How many people used Nexus on each day: counts, never who. */
 export function ActivePeople() {
