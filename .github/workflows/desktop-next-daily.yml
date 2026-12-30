@@ -337,7 +337,16 @@ jobs:
           exe=${{ matrix.system == 'windows-x64' && '.exe' || '' }}
           echo "OLD_HOST=engines/$OLD/nexus-host$exe" >> "$GITHUB_ENV"
           echo "NEXUS_HOST_BINARY=engines/$NEW/nexus-host$exe" >> "$GITHUB_ENV"
-      - run: npm run upgrade:check
+      # The restart checks use only the current engine. Give them their own home while the other checks upgrade one.
+      - name: Upgrade and restart
+        shell: bash
+        run: |
+          npm run upgrade:check -- --restarts &
+          restarts=$!
+          status=0
+          npm run upgrade:check -- --upgrades || status=1
+          wait "$restarts" || status=1
+          exit "$status"
       # The installed app of those times has its sessions in an older layout: 2, and 1.
       - name: Its sessions, as those of the installed app
         if: matrix.system == 'linux-x64' && (matrix.old == '23e98f01100eda32c3f6bcee7194146b0115803b' || matrix.old == '295f519d91eddc3c82aaaee69f3854089f566c3a')
