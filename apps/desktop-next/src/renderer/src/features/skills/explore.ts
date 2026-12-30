@@ -1,4 +1,4 @@
-// How the catalog is laid out before anything is searched (crates/nexus-desktop-pages/src/catalog_browse.rs `sections`).
+// How the catalog is laid out before anything is searched.
 
 import type { Card } from '@shared/rest/catalog'
 

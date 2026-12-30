@@ -1,7 +1,7 @@
 import type { BillingBlock } from '@shared/rest/pay'
 
-// What the composer says about paying, before a send is refused: the desktop app's words
-// (nexus-desktop-setup/src/pay_notice.rs). It never blocks sending, since a call on the person's own key still runs.
+// What the composer says about paying, before a send is refused: the desktop app's words.
+// It never blocks sending, since a call on the person's own key still runs.
 
 export type PayNotice =
   /** Nexus cannot pay the next call. */

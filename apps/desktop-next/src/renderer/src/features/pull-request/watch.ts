@@ -12,7 +12,7 @@ import { type Pull, sendsItself } from './gh'
 import { type News, newsSince, troubles } from './news'
 import { readPull } from './read'
 
-// The watch on the pull requests of sessions (GPUI apps/desktop pr_watch). The engine tells what changed (./follow.ts).
+// The watch on the pull requests of sessions. The engine tells what changed (./follow.ts).
 // For a session that it does not cover, the app asks `gh` while it runs: every 2 minutes, waiting longer after an error.
 
 const EVERY = 120_000

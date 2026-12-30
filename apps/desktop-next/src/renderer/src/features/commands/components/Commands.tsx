@@ -185,7 +185,7 @@ function List({ session }: { session: string }) {
   )
 }
 
-/** What a command's state leaves unsaid (GPUI shared_terminals/rows.rs). */
+/** What a command's state leaves unsaid. */
 function notes({ record, bypass, bypassCode, background, state }: Terminal): string[] {
   const said: string[] = []
   if (bypass) said.push(`Run by the agent outside the Nexus terminal (${bypassCode ?? 'native'}): ${bypass}`, "See the conversation for its output. Nexus didn't run it again.")
@@ -314,7 +314,7 @@ function Command({ session, command, open, onToggle }: { session: string; comman
   )
 }
 
-/** What the agent typed into the command, folded. The text comes when it is opened (GPUI shared_terminals). */
+/** What the agent typed into the command, folded. The text comes when it is opened. */
 function AgentInputs({ session, terminal, count }: { session: string; terminal: string; count: number }) {
   const [shown, setShown] = useState(false)
   const read = useQuery({ queryKey: ['session', session, 'inputs', terminal, count], queryFn: () => inSession(session, 'listAgentInputs', { terminal }), enabled: shown, retry: false })

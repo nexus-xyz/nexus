@@ -28,7 +28,7 @@ export function Terminals({ session, trailing, titleBar }: TerminalsProps) {
   const layout = useLayout(session)
   const [refused, setRefused] = useState<string>()
   const [focused, setFocused] = useState<string>()
-  // As in GPUI, the tool opens with a shell. Once: after the person closes the last one, none opens by itself.
+  // Open one shell on first use. Do not reopen it after the person closes the last shell.
   const first = useRef<string>(undefined)
   const { mutate: start, isPending: starting } = useMutation({ mutationFn: newGroup, onSuccess: (made) => setFocused(made.id), onError: failed("The terminal didn't start") })
   useEffect(() => {

@@ -388,7 +388,7 @@
 }
 
 /*
- * A see-through window (models/glass.ts, after GPUI's frost.rs). The desktop, blurred by the system, shows through the
+ * A see-through window. The desktop, blurred by the system, shows through the
  * window's wash; the card with the list and the page lies on that, and is denser: it holds the words. The alphas and the
  * strength of `--glass-more` (0 at Frost, 1 at Glass) come from the page's root, light and dark. What floats lies on a
  * blur of its own, and stays more solid than the page: it covers text. Without `data-glass` nothing here counts, and nothing blurs.

@@ -1,7 +1,6 @@
 import type { Notification } from '@shared/rest/inbox'
 
-// How an update reads and where it leads, as GPUI does it (crates/nexus-desktop-inbox/src/rules.rs). Updates are Gateway's
-// notifications. The person's sessions are cards (./cards.ts).
+// How an update reads and where it leads. Updates are Gateway's notifications. The person's sessions are cards (./cards.ts).
 
 export type View = 'you' | 'later' | 'updates' | 'done'
 export const VIEWS: { id: View; label: string }[] = [

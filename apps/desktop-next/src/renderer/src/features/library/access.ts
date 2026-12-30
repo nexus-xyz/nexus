@@ -1,6 +1,6 @@
 import type { Audience, PageShare, PeopleChange, ShareBody, Sharing } from '@shared/rest/pages'
 
-// Who can open a page, from its links (GPUI page_share_access.rs). Each link has one audience and one role. General
+// Who can open a page, from its links. Each link has one audience and one role. General
 // access is the one link for the organization or for everyone. The others hold the people and the teams. A change says
 // which links hold the new access: the ones that already do stay, so their addresses keep working.
 

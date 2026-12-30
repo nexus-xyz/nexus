@@ -2,8 +2,7 @@ import type { McpServerInput } from '../nexus-kit/protocol/types'
 import { defineLater } from './api'
 
 // The person's skills with their versions, promotion requests, and the public catalog.
-// Shapes: crates/nexus-desktop-pages (skills_model.rs, skills_promotions_model.rs, catalog_browse.rs,
-// import_setup_install/protocol.rs) and crates/nexus-client (profile.rs, skills.rs).
+// Shapes: crates/nexus-client (profile.rs, skills.rs).
 
 export interface MySkill {
   id: string

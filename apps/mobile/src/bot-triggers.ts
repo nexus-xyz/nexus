@@ -1,8 +1,7 @@
 import type { BotTrigger, BotTriggerRequest } from "@nexus/kit";
 
 /**
- * What wakes a bot, as the desktop's "When it runs" offers it (`crates/nexus-desktop-models/src/bots_triggers.rs`,
- * `bot_schedule.rs`, `bot_github.rs`, `bot_slack.rs` and `bot_linear.rs`): a schedule, a GitHub event, a Slack channel
+ * What wakes a bot, as the desktop's "When it runs" offers it: a schedule, a GitHub event, a Slack channel
  * or a Linear event. The filters are the desktop's, so a trigger made on one app reads the same on the other.
  */
 

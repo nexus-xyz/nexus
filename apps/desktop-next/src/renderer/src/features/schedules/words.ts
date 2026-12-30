@@ -1,6 +1,6 @@
 import type { Schedule, ScheduleOverlap, ScheduleRun, ScheduleTimes } from '@shared/nexus-kit/protocol/types'
 
-// What a schedule is, in words. A port of the team's page (nexus-desktop-pages schedules.rs, schedules/rows.rs).
+// What a schedule is, in words. A port of the team's page.
 
 export const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 const DAY = 24 * 60

@@ -1,4 +1,4 @@
-// `If-Match` on an edit of an editable resource, as GPUI does it (crates/nexus-client/src/etag.rs). Gateway refuses
+// `If-Match` on an edit of an editable resource, as the desktop app does it (crates/nexus-client/src/etag.rs). Gateway refuses
 // such an edit without it (428 `if_match_required`), and a stale one with 412 `version_mismatch`.
 
 /** The edits that need `If-Match`. It mirrors Gateway's own list; each path's `GET` serves the `ETag`. */

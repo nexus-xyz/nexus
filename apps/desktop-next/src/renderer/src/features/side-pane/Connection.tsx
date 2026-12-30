@@ -11,7 +11,7 @@ import { type Connection, facts, headline, inventories, notes } from './connecti
 import { hideConnection } from './details'
 import { inSession } from '@/models/change'
 
-/** Who the session's agent runs as, in the tools' place (GPUI side_pane/connection.rs). Asked again while it is open. */
+/** Who the session's agent runs as, in the tools' place. Asked again while it is open. */
 export function ConnectionView({ session }: { session: string }) {
   const row = useSessionRow(session)
   const read = useQuery({

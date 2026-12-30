@@ -20,7 +20,7 @@ interface To {
 const choicesOf = ({ people }: ContactsFound): To[] => people.flatMap(({ name, phones }) => phones.map((phone) => ({ name, ...phone })))
 
 /**
- * A text to somebody that Nexus prepared, on a Mac (GPUI: pages/agent/text_card.rs). It says who gets it and every word
+ * A text to somebody that Nexus prepared, on a Mac. It says who gets it and every word
  * of it. Its button opens Messages with both filled in: the person sends it there, and this app never does.
  */
 export function TextCard({ card }: { card: Draft }) {

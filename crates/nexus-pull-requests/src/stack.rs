@@ -1,6 +1,6 @@
 //! A session's pull requests as stacks. A pull request whose base branch is another's head branch sits on that one,
 //! and merges after it. Pull requests with no such link stand alone. The windows draw each stack as one column, its
-//! top first, and say what must merge first ([`waits_on`]). Nexus GPUI draws them.
+//! top first, and say what must merge first ([`waits_on`]). The desktop app draws them.
 
 use crate::pull_request::PullRequestStatus;
 

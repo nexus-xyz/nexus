@@ -83,7 +83,7 @@ function install(answer: Obj, handle: string, slug: string): Install {
   return { handle, slug, kind, title: str(answer.title), trust: str(answer.trust), version: num(answer.version) ?? 0, revision, contentHash: str(answer.contentHash), skills: files(manifest.skills), rules: files(manifest.rules), servers, source }
 }
 
-/** The hint GPUI adds to Gateway's refusal of a skill. */
+/** The hint the desktop app adds to Gateway's refusal of a skill. */
 const HINTS: Record<string, string> = {
   skill_version_conflict: ' Copy your draft, cancel to reload the latest version, then edit it again.',
   duplicate_name: ' Change the name in the front matter, or open your existing skill.',
