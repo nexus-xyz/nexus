@@ -7,6 +7,7 @@ import { refusalOf } from '@shared/ipc'
 import { startClock } from '@shared/stoodStill'
 import { restHandlers } from '@shared/rest'
 import { servedTransport } from '@shared/served'
+import { filmPlace } from './code/filmPlace'
 import { Auth } from './auth'
 import { Carry } from './carry'
 import { ownFolders } from './carry/own'
@@ -270,6 +271,11 @@ process.parentPort.on('message', ({ data, ports: [port] }) => {
       return void ready.then(({ news }) => news.atWork()).catch(() => null).then((count) => toMain({ kind: 'at-work', count }))
     case 'stop-agents':
       return void ready.then(({ news }) => news.stopAgents()).finally(() => toMain({ kind: 'agents-stopped' }))
+    case 'film-place':
+      return void ready
+        .then(({ context }) => filmPlace(context.code.engine, message.session))
+        .catch(() => null)
+        .then((place) => toMain({ kind: 'film-place', id: message.id, place }))
     case 'tool-answer':
       return void ready.then(({ news }) => news.answer(message.id, message.answer))
     case 'allow':
