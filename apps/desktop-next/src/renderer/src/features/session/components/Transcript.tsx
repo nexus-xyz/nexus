@@ -75,6 +75,8 @@ export function Transcript({ session }: { session: string }) {
   const count = items.length + (busy || begins ? 1 : 0)
   // What came in since the person left the end.
   const newest = rows.at(-1)?.key
+  // A visible command already offers its own action. Only a folded one needs it on the working line.
+  const showsLast = items.at(-1)?.key === newest
   const [readTo, setReadTo] = useState(newest)
   if (atEnd && readTo !== newest) setReadTo(newest)
   // Counted from the end, for older rows come in too.
@@ -513,7 +515,7 @@ export function Transcript({ session }: { session: string }) {
             const item = items[index]
             return (
               <div key={key} data-index={index} ref={list.measureElement} className={cn('transition-state absolute inset-x-6 top-0', editedAt >= 0 && index > editedAt && 'opacity-40')} style={{ paddingTop: gapBefore(items[index - 1], item) }}>
-                <Line id={String(key)} item={item} session={session} seen={seen} begins={!busy && begins} latest={!busy && index === items.length - 1} />
+                <Line id={String(key)} item={item} session={session} seen={seen} begins={!busy && begins} latest={!busy && index === items.length - 1} showsLast={!item && showsLast} />
               </div>
             )
           })}
@@ -550,18 +552,18 @@ export function Transcript({ session }: { session: string }) {
 
 /** One line. The list draws on every scroll and every token, and a line only when what it shows changed. */
 const Line = memo(
-  function Line({ id, item, session, seen, begins, latest }: { id: string; item?: Item; session: string; seen: Set<string>; begins: boolean; latest: boolean }) {
+  function Line({ id, item, session, seen, begins, latest, showsLast }: { id: string; item?: Item; session: string; seen: Set<string>; begins: boolean; latest: boolean; showsLast: boolean }) {
     return (
       <Arrive id={id} seen={seen}>
         {!item ? (
-          begins ? <Suspense fallback={<div className="h-7" />}><StartLine session={session} /></Suspense> : <NowLine session={session} />
+          begins ? <Suspense fallback={<div className="h-7" />}><StartLine session={session} /></Suspense> : <NowLine session={session} showsLast={showsLast} />
         ) : (
           <Depth depth={item.depth}>{item.kind === 'row' ? <RowView row={item.row} session={session} latest={latest} /> : item.kind === 'agents' ? <AgentGroup rows={item.rows} session={session} /> : <FoldRow session={session} item={item} />}</Depth>
         )}
       </Arrive>
     )
   },
-  (was, now) => was.id === now.id && was.session === now.session && was.latest === now.latest && was.seen === now.seen && was.begins === now.begins && sameItem(was.item, now.item),
+  (was, now) => was.id === now.id && was.session === now.session && was.latest === now.latest && was.seen === now.seen && was.begins === now.begins && was.showsLast === now.showsLast && sameItem(was.item, now.item),
 )
 
 /** A scroll this long after what the person did is still theirs, in ms: a wheel and a key glide. */

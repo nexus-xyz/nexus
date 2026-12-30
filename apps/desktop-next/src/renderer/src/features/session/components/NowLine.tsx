@@ -11,7 +11,7 @@ import { callNow, LiveCall, liveCall } from './LiveCall'
 import { canLeave, ToBackground } from './ToBackground'
 
 /** What the agent does right now: "Reading · 0:12  Esc to stop". */
-export function NowLine({ session }: { session: string }) {
+export function NowLine({ session, showsLast }: { session: string; showsLast: boolean }) {
   // A request is only counted on the row. It waits for the person as much as a prompt does.
   const requests = (useSessionRow(session)?.details?.openRequests ?? 0) > 0
   const waits = useLive(session, (s) => requests || s.prompts.length > 0)
@@ -29,10 +29,12 @@ export function NowLine({ session }: { session: string }) {
   useTick(1000)
   if (said && !waits && !stopping) return <div className="h-7" />
   return (
-    <div role="status" className="flex h-7 items-center gap-2">
+    <div className="flex h-7 items-center gap-2">
       {waits ? <StatusMark mark="you" className="mr-0.5 -ml-5" /> : <Spinner size={12} className="-ml-5 shrink-0" />}
-      <LiveCall call={waits ? liveCall('Waiting for you') : stopping ? liveCall('Stopping…') : call} atOnce={waits || stopping} still={waits} className={cn('gap-2', waits && 'text-foreground')} />
-      {slow && !waits && !stopping && <ToBackground key={slow} session={session} call={slow} />}
+      <div role="status" className="flex min-w-0">
+        <LiveCall call={waits ? liveCall('Waiting for you') : stopping ? liveCall('Stopping…') : call} atOnce={waits || stopping} still={waits} className={cn('gap-2', waits && 'text-foreground')} />
+      </div>
+      {slow && !showsLast && !waits && !stopping && <ToBackground key={slow} session={session} call={slow} />}
       {/* At the other end: the words change with each call, and would push it around. */}
       <span className="ml-auto flex shrink-0 gap-2 text-xs text-faint">
         {startedAt && <span className="tabular-nums">{clock(now() - Date.parse(startedAt))}</span>}
