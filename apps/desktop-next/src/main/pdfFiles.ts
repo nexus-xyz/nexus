@@ -58,13 +58,25 @@ export function pdfFiles(own: string, todays: string, saving: boolean) {
       damaged.add(about)
     },
   })
+  // Without the list nothing says which file lost its notes. The older app's list is never ours to tell of.
+  let listLost = false
+  const lostList: Damage = {
+    mend: saving,
+    tell(at) {
+      if (!saving) {
+        if (left.has(at)) return
+        left.add(at)
+      }
+      listLost = true
+    },
+  }
   /** `about`: the key that is asked for, which is not `key` when the file has changed. */
   const notesIn = (folder: string, key: string, about = key) => folder === mineIn
     ? readNotes(folder, key, damage(about, saving))
     : readNotes(folder, key, damage(about, false)).catch(() => undefined)
   async function rememberPath({ key, id, file }: NotesFor) {
     const list = join(mineIn, 'paths.json')
-    const paths = await readPaths(mineIn, damage(key, true))
+    const paths = await readPaths(mineIn, lostList)
     if (Object.hasOwn(paths, file) && paths[file]?.key === key && (!id || paths[file]?.id === id)) return
     const all = [...Object.entries(paths).filter(([path]) => path !== file), [file, { key, at: seconds(), ...(id && { id }) }] as const]
     await writeWhole(list, JSON.stringify(Object.fromEntries(all.sort(([, a], [, b]) => (a?.at ?? 0) - (b?.at ?? 0)).slice(-PATHS))))
@@ -105,9 +117,7 @@ export function pdfFiles(own: string, todays: string, saving: boolean) {
           }
         }
         for (const folder of [mineIn, theirsIn]) {
-          const paths = folder === mineIn
-            ? await readPaths(folder, damage(key, saving))
-            : await readPaths(folder, damage(key, false)).catch((): Paths => ({}))
+          const paths = folder === mineIn ? await readPaths(folder, lostList) : await readPaths(folder).catch((): Paths => ({}))
           const before = Object.hasOwn(paths, file) ? paths[file] : undefined
           const same = id ? Object.values(paths).filter((one) => one?.id === id && one.key !== key).sort((a, b) => b.at - a.at)[0] : undefined
           for (const one of [before, same]) {
@@ -115,6 +125,9 @@ export function pdfFiles(own: string, todays: string, saving: boolean) {
             if (found?.length) return answer(found, true)
           }
         }
+        // A file with no notes at all may be the one that the damaged list led to.
+        if (listLost) damaged.add(key)
+        listLost = false
         return answer([], false)
       })
     },
