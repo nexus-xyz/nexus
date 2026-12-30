@@ -60,12 +60,16 @@ export function RemotePicture({ src = '', alt = '' }: ComponentProps<'img'> & { 
       setState(found ? '' : 'failed')
     })
   }
+  const action = state === 'loads' ? 'Loading from' : state === 'failed' ? "Couldn't load the image from" : 'Load image from'
+  const suffix = state === 'loads' ? '…' : state === 'failed' ? '. Try again' : ''
   return (
     // Not a <button>: a picture can be inside a link, which is one.
     <span
       role="button"
       tabIndex={0}
       title={address}
+      aria-label={action + ' ' + url.host + suffix}
+      aria-description={alt || undefined}
       aria-busy={state === 'loads'}
       className={cn('focus-ring transition-state inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-sm bg-muted px-2 py-0.5 align-middle text-sm text-secondary hover:bg-hover', state === 'loads' && 'opacity-60')}
       onClick={(event) => {
@@ -81,8 +85,15 @@ export function RemotePicture({ src = '', alt = '' }: ComponentProps<'img'> & { 
       }}
     >
       <Icon icon={ImageIcon} size={14} className="shrink-0" />
-      <span className="shrink-0">{state === 'loads' ? `Loading from ${url.host}…` : state === 'failed' ? `Couldn't load the image from ${url.host}. Try again` : `Load image from ${url.host}`}</span>
-      {alt && <span className="min-w-0 truncate text-muted-foreground">{alt}</span>}
+      <span className="flex min-w-0 flex-wrap items-baseline gap-x-1 text-left" dir="ltr">
+        <span>{action}</span>
+        {/* Truncate from the left, but read the host itself from left to right. */}
+        <span className="flex min-w-0 max-w-full">
+          <span dir="rtl" className="truncate"><bdi dir="ltr">{url.host}</bdi></span>
+          {suffix && <span className="shrink-0">{suffix}</span>}
+        </span>
+      </span>
+      {alt && <span className="max-w-1/4 min-w-0 truncate text-muted-foreground">{alt}</span>}
     </span>
   )
 }
