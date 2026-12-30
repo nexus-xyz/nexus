@@ -1,3 +1,15 @@
+# Start the long waits first. The setup test still needs every thread to itself.
+[profile.crates]
+test-threads = 12
+
+[[profile.crates.overrides]]
+filter = '''
+  (binary_id(=nexus-host::remote) & test(=the_bootstrap_installs_starts_reaches_and_updates_the_host))
+  | (binary_id(=nexus-host::desktop_closed) & test(=a_schedule_runs_with_the_desktop_closed))
+  | (binary_id(=nexus-cloud::image) & test(/^(builds_the_image|nothing_is_built_when|a_snapshot_an_environment|a_failed_build_deletes|a_second_build_of|a_check_can_put)/))
+'''
+priority = 100
+
 # This test runs scripts as the machine's one setup user. Other tests end every process of that user, as a host does
 # when it starts, so it runs with no other test beside it.
 [[profile.default.overrides]]
