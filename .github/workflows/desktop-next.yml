@@ -18,6 +18,7 @@ on:
 
 permissions:
   contents: read
+  actions: read # the engine that main built, for `opens`
 
 defaults:
   run:
@@ -26,7 +27,11 @@ defaults:
 jobs:
   code:
     name: types and lint
-    runs-on: ubuntu-latest
+    # Boat for a push to main or a merge group (reviewed code, as on main), or a pull request whose author and whoever
+    # started the run are both in NEXUS_DEV_LOGINS. The short jobs take RUNNER_OPEN_XS and the others RUNNER_OPEN_M, each
+    # RUNNER_OPEN_L while it is unset. Everything else, and no such variable: ubuntu-latest. This picks a machine; it is
+    # not a security boundary.
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_XS || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -40,7 +45,7 @@ jobs:
   # moves to another commit.
   fake:
     if: ${{ inputs.draft != 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_M || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
     timeout-minutes: 40
     outputs:
       commit: ${{ steps.engine.outputs.commit }}
@@ -84,7 +89,7 @@ jobs:
     needs: fake
     if: needs.fake.outputs.built == 'true'
     name: keep the made-up server
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_XS || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -115,7 +120,7 @@ jobs:
           - { name: 'nothing flickers, part 2 of 3', run: 'npm run flicker light 2/3' }
           - { name: 'nothing flickers, part 3 of 3', run: 'npm run flicker light 3/3' }
           - { name: smoke, run: 'npm run build && npm run smoke' }
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_M || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
     timeout-minutes: 15
     env:
       NEXUS_FAKE_SERVE: ${{ github.workspace }}/apps/desktop-next/.fake/serve
@@ -235,7 +240,7 @@ jobs:
     needs: [fake, keep-fake]
     if: ${{ !cancelled() && needs.fake.result == 'success' && (needs.keep-fake.result == 'success' || needs.keep-fake.result == 'skipped') }}
     name: opens in time
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_M || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
     timeout-minutes: 15
     env:
       NEXUS_FAKE_SERVE: ${{ github.workspace }}/apps/desktop-next/.fake/serve
@@ -253,11 +258,30 @@ jobs:
           path: apps/desktop-next/.fake
           key: desktop-next-fake-${{ needs.fake.outputs.commit }}
           fail-on-cache-miss: true
+      # Boat has a cache of its own, which desktop-next-engine.yml does not fill. There the engine comes from the artifact
+      # that main keeps for 90 days.
+      - name: The engine that main built
+        id: fetched
+        if: steps.kept.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PARTS: desktop-next-parts-linux-x64-${{ needs.fake.outputs.commit }}
+        run: |
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$PARTS&per_page=100" \
+            --jq '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_repository_id == .workflow_run.repository_id) | select(.workflow_run.head_branch == "main")] | sort_by(.expires_at) | last | .workflow_run.id // ""')
+          [ -n "$run" ] || exit 0
+          gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "$PARTS" --dir "$RUNNER_TEMP/parts"
+          (cd "$RUNNER_TEMP/parts" && sha256sum -c SHA256SUMS)
+          mkdir -p resources/bin && install -m 755 "$RUNNER_TEMP/parts/nexus-host" resources/bin/
+          echo "got=true" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/desktop-next-set-up
-        if: steps.kept.outputs.cache-hit == 'true'
+        if: steps.kept.outputs.cache-hit == 'true' || steps.fetched.outputs.got == 'true'
+      # Boat's image has none, and without it the measurement ends with no message.
+      - name: A virtual screen
+        run: command -v xvfb-run > /dev/null || { sudo apt-get update -q && sudo apt-get install -yq xvfb; }
       - name: Let Electron make its sandbox
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - if: steps.kept.outputs.cache-hit == 'true'
+      - if: steps.kept.outputs.cache-hit == 'true' || steps.fetched.outputs.got == 'true'
         run: npm run build && npm run perf engine
-      - if: steps.kept.outputs.cache-hit != 'true'
+      - if: steps.kept.outputs.cache-hit != 'true' && steps.fetched.outputs.got != 'true'
         run: echo "::warning::No engine is kept for this commit yet, so nothing was measured."
