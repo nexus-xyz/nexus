@@ -1,5 +1,6 @@
 // Copies what this app shares with the rest of this repository, unchanged:
 // - the core protocol's TypeScript client, its session store and session view model → src/shared/nexus-kit
+// - a sheet's format, formulas and number formats                                 → src/shared/nexus-kit
 // - the fixtures that src/shared/view-models must pass                          → src/shared/view-models/fixtures
 // They come from this checkout, or from the one that NEXUS_REPO names. The commit it is at is also the one that the
 // engine is then built from, so sync from a commit that is on main.
@@ -21,6 +22,7 @@ const add = (file) => {
   for (const [, path] of readFileSync(file, 'utf8').matchAll(/from "(\.[^"]+)"/g)) add(`${resolve(dirname(file), path)}.ts`)
 }
 for (const entry of ['client', 'session-store', 'session', 'limit', 'waiting', 'tool-words', 'steps']) add(join(kit, 'protocol', `${entry}.ts`))
+add(join(kit, 'sheet.ts'))
 
 const to = join(app, 'src', 'shared', 'nexus-kit')
 rmSync(to, { recursive: true, force: true })

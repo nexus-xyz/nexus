@@ -1,5 +1,6 @@
 import * as Y from 'yjs'
 import type { Content } from '../content'
+import { peopleIn, type Person } from '../people'
 import { type Board, parse, type Point, type Shape, type Shapes, sourceOf, whole } from './board'
 import type { Patches } from './moves'
 
@@ -102,19 +103,13 @@ const LETTERS = '0123456789abcdefghijklmnopqrstuvwxyz'
 export const newId = () => `s${Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => LETTERS[byte % LETTERS.length]).join('')}`
 
 /** Somebody else on the board: what their app says of them, looked at. */
-export interface Peer {
-  id: number
-  name: string
-  color: string
+export interface Peer extends Person {
   at?: Point
   selected: readonly string[]
 }
-export function peersOf(states: ReadonlyMap<number, Record<string, unknown>>, mine: ReadonlySet<number>): Peer[] {
-  return [...states].flatMap(([id, state]) => {
-    const { name, color } = (state.user ?? {}) as { name?: unknown; color?: unknown }
-    if (mine.has(id) || typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color)) return []
+export const peersOf = (states: ReadonlyMap<number, Record<string, unknown>>, mine: ReadonlySet<number>): Peer[] =>
+  peopleIn(states, mine, (state) => {
     const at = (state.cursor ?? {}) as { x?: unknown; y?: unknown }
     const selected = Array.isArray(state.selection) ? state.selection.filter((one): one is string => typeof one === 'string').slice(0, 500) : []
-    return [{ id, name: String(name || 'Someone').slice(0, 80), color, ...(Number.isFinite(at.x) && Number.isFinite(at.y) && { at: { x: at.x as number, y: at.y as number } }), selected }]
+    return { ...(Number.isFinite(at.x) && Number.isFinite(at.y) && { at: { x: at.x as number, y: at.y as number } }), selected }
   })
-}

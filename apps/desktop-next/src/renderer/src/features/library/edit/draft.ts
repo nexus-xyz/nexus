@@ -147,6 +147,13 @@ export class Draft {
   async saved(): Promise<boolean> {
     return !this.dirty && !this.saving && (await shaOf(this.text)) === this.#meta.get('baseSha')
   }
+  /** Whether the text says more than the version it is built on. That one can say the same in other letters. */
+  async #edited(): Promise<boolean> {
+    const { content, text } = this
+    if ((await shaOf(text)) === this.#meta.get('baseSha')) return false
+    return !content.tidy || content.tidy(await this.server.source(this.base)) !== text
+  }
+  #tidy = (source: string) => this.content.tidy?.(source) ?? source
   /** Shows the text to readers now, and not in a moment. */
   show = () => this.server.preview(this.text, this.base)
 
@@ -313,7 +320,7 @@ export class Draft {
     if (refused) this.type(this.content.merge(refused.onto, refused.text, this.text))
     // A draft can hold edits of somebody who closed before a pause. Whoever comes next saves them.
     const { doc } = this
-    const dirty = (await shaOf(this.text)) !== this.#meta.get('baseSha')
+    const dirty = await this.#edited()
     if (doc !== this.doc || dirty === this.dirty) return
     this.#set({ dirty })
     if (dirty) this.#again('pause', this.#times.pause, this.#pause)
@@ -331,7 +338,7 @@ export class Draft {
       const { version } = await this.server.latest()
       const theirs = await this.server.source(version)
       const merged = this.content.merge(before, ours, theirs)
-      if (merged === theirs) return false
+      if (merged === this.#tidy(theirs)) return false
       try {
         if ((await this.server.save(merged, version)) !== undefined) return true
       } catch (error) {
@@ -396,13 +403,13 @@ export class Draft {
   /** Saves this draft's edits merged onto a version from elsewhere. False: there are none, or it already has them. */
   async #carry({ version, sha }: PageNow): Promise<boolean> {
     const { doc } = this
-    if ((await shaOf(this.text)) === this.#meta.get('baseSha')) return false
+    if (!(await this.#edited())) return false
     const before = this.#carried?.sha === sha ? this.#carried.from : await this.server.source(this.base)
     const theirs = await this.server.source(version)
     if (doc !== this.doc) return true
     const ours = this.text
     const merged = this.content.merge(before, ours, theirs)
-    if (merged === theirs) return false
+    if (merged === this.#tidy(theirs)) return false
     if (this.#carries >= MAX_CARRIES) {
       this.#later('carry', this.#times.pause, () => ((this.#carries = 0), this.look()))
       return true
