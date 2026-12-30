@@ -5,8 +5,8 @@
   --page-bg-color: var(--color-page);
 }
 /* The graphics card moves finished pages and draws nothing itself. Once it draws a single letter it holds 190 MB more, for
-   as long as anything moves. So a page and its picture are layers, the see-through words are there but not painted, and
-   only a page that is really slow shows that it loads. All of it is needed: each alone saves nothing. */
+   as long as anything moves. So a page and its picture are layers, an empty page too, the see-through words are there but not
+   painted, and only a page that is really slow shows that it loads. All of it is needed: each alone saves nothing. */
 [data-paper] .pdfViewer .page,
 [data-paper] .pdfViewer .page canvas {
   will-change: transform;
