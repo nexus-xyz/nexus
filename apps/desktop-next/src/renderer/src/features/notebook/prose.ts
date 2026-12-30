@@ -2,11 +2,13 @@ import { htmlLanguage } from '@codemirror/lang-html'
 import { markdownLanguage } from '@codemirror/lang-markdown'
 import { fileReference } from '@/lib/fileLinks'
 import type { Picture } from './notebook'
+import { fence, holds } from './inner'
 import { unnumbered } from './output/equations'
 import { tooHeavy } from './weight'
 
-type Part =
-  | { kind: 'markdown'; text: string; plain?: boolean }
+export type Part =
+  /** `inner`: the pictures and HTML that stand in the text as a fence with their index. */
+  | { kind: 'markdown'; text: string; plain?: boolean; inner?: Part[] }
   | { kind: 'html'; html: string }
   | { kind: 'missing'; name: string }
   | { kind: 'picture'; alt: string; src: string; name?: string }
@@ -164,6 +166,21 @@ const label = (text: string) => text.replace(/[\r\n]+/g, ' ').replace(/[[\]\\|]/
 // Return long prose as plain text to bound the work of both Markdown parsers. `tooHeavy` bounds the rest.
 const PROSE_LIMIT = 64 * 1024
 
+// The start of a footnote or of the address of a link, which the words of another part can use.
+const DEFINITION = /^[ \t>*+\-\d.)]*\[[^[\]\n]+\]:/m
+
+// Footnotes have one numbering and one list for the whole cell, so its parts become one text.
+function together(parts: Part[]): Part[] {
+  if (parts.length < 2 || !parts.some(part => part.kind === 'markdown' && DEFINITION.test(part.text))) return parts
+  const inner: Part[] = []
+  let text = ''
+  for (const part of parts) {
+    if (part.kind === 'markdown') text += part.text
+    else text += fence(inner.push(part) - 1)
+  }
+  return holds(text, inner.length) ? [{ kind: 'markdown', text, inner }] : parts
+}
+
 export function splitProse(source: string, attachments: ReadonlyMap<string, Picture>): Part[] {
   if (source.length > PROSE_LIMIT) {
     // A single embedded image can easily exceed the prose budget.
@@ -282,5 +299,5 @@ export function splitProse(source: string, attachments: ReadonlyMap<string, Pict
   })
   words += formulas(source, from, source.slice(from), kept, room)
   flush()
-  return parts
+  return together(parts)
 }

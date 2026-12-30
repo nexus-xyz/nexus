@@ -151,3 +151,27 @@ it('leads from a footnote to its note and back, never to the link dialog', () =>
   expect(cell.match(/title="Go to the footnote"/g)).toHaveLength(2)
   expect(cell.match(/title="Back to the text"/g)).toHaveLength(2)
 })
+
+it('numbers the footnotes of a cell once, across its pictures and HTML', () => {
+  const picture = '![dot](data:image/png;base64,AA==)'
+  const source = 'Before.[^a]\n\n' + picture + '\n\nBetween.[^b] See [the site][s].\n\n<div>In a block</div>\n\nAfter.\n\n[s]: https://x.test/\n[^a]: First note.\n[^b]: Second note.'
+  // The words of HTML need a DOM, which this test has not.
+  const cell = prose(source.replace('<div>In a block</div>', picture))
+  const order = ['Before.', '>1<', 'alt="dot"', 'Between.', '>2<', 'title="https://x.test/"', 'After.', 'First note.', 'Second note.']
+  const places = order.map(words => cell.indexOf(words))
+  expect(places).toEqual([...places].sort((a, b) => a - b))
+  expect(places).not.toContain(-1)
+  for (const hidden of ['[^', '][s]', 'part-']) expect(cell).not.toContain(hidden)
+  const words = (text: string) => [...parts([{ kind: 'markdown', key: 'a', at: 1, source: text, attachments: new Map() }], () => 'In a block')][0]!.text.split(/\s+/).join(' ')
+  expect(words(source)).toBe('Before. Between. See the site. In a block After. First note. Second note.')
+  // Neither the pictures nor their fences make the text too long for the parser of the index.
+  expect(words('**bold**[^a]\n\n' + (picture + '\n\n').repeat(80) + '[^a]: note')).toBe('bold note')
+  expect(words('$$x$$ '.repeat(500) + '\n\n' + source)).not.toContain('part-')
+})
+
+// The parts stay apart: what is open in one would hide all that follows it.
+it.each([' caption ~~~', ' caption ```', ' $$~~~$$', '\n<?open'])('shows every picture after one with an unclosed %j', open => {
+  const cell = prose('[s]: https://x.test/\n\n<img alt="one" src="data:image/png;base64,AA==">' + open + '\n\n![two](data:image/png;base64,AA==)\n\nThe end.')
+  for (const words of ['alt="one"', 'alt="two"', 'The end.']) expect(cell.replaceAll('<wbr/>', '')).toContain(words)
+  expect(cell).not.toContain('part-')
+})
