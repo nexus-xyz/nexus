@@ -37,7 +37,7 @@ function display(data: Fields): Output | undefined {
     if (tex) return { kind: 'latex', tex, plain }
   }
   if (picture) return { kind: 'picture', picture, plain }
-  if (html === '') return
+  if (html === '' && !plain) return
   if (plain !== undefined) return { kind: 'text', from: 'result', text: plain }
   return { kind: 'unsupported', type: other ?? '' }
 }

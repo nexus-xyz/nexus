@@ -98,6 +98,8 @@ it('omits empty HTML displays without hiding another nonempty format', () => {
   expect(outputs(
     { output_type: 'display_data', data: empty },
     { output_type: 'display_data', data: { 'text/html': [] } },
+    { output_type: 'display_data', data: { 'text/html': '', 'text/plain': '' } },
     { output_type: 'display_data', data: { ...empty, 'text/markdown': 'Next' } },
-  )).toEqual([{ kind: 'markdown', text: 'Next' }])
+    { output_type: 'display_data', data: { 'text/html': '', 'text/plain': '42' } },
+  )).toEqual([{ kind: 'markdown', text: 'Next' }, { kind: 'text', from: 'result', text: '42' }])
 })
