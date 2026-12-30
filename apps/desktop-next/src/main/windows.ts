@@ -29,6 +29,9 @@ interface Entry {
   leaving: boolean
   /** The page has a note that is not on disk yet. */
   unwritten: boolean
+  /** Its page is saving before it closes; then it may close. */
+  closing: boolean
+  cleared: boolean
 }
 /** The one in front last comes first. The Ask Nexus panel and a Browser window are not here. */
 let order: Entry[] = []
@@ -148,7 +151,7 @@ export function newWindow({ address, hidden = false, plain = false }: { address?
     if (mac) win.setWindowButtonPosition(lightsAt(zoom))
     else win.setTitleBarOverlay({ color: '#00000000', symbolColor: symbols(), height: barHeight(zoom) })
   })
-  const entry: Entry = { win, ready: false, waiting: [], session: null, unsaved: 0, kept: true, leaving: false, unwritten: false }
+  const entry: Entry = { win, ready: false, waiting: [], session: null, unsaved: 0, kept: true, leaving: false, unwritten: false, closing: false, cleared: false }
   order = [entry, ...order]
   if (maximized && !front && !hidden) win.maximize()
   windowState.track(win)
@@ -163,13 +166,18 @@ export function newWindow({ address, hidden = false, plain = false }: { address?
     if (quitting) return
     // The last one only hides: it is there again at once, with everything as it was.
     if (order.length > 1 || !live.staysOpen()) {
-      if (!entry.unsaved || entry.leaving) return
+      if (entry.cleared) return void (entry.cleared = false)
       event.preventDefault()
-      void mayDiscard(win, entry.unsaved, entry.kept).then((yes) => {
-        if (!yes || win.isDestroyed()) return
-        entry.leaving = true
-        win.close()
-      })
+      // A second click while it saves starts nothing.
+      if (entry.closing) return
+      entry.closing = true
+      void mayClose(entry)
+        .then((yes) => {
+          if (!yes || win.isDestroyed()) return
+          entry.cleared = true
+          win.close()
+        })
+        .finally(() => (entry.closing = false))
       return
     }
     event.preventDefault()
@@ -197,6 +205,16 @@ export function unsavedQuestion(count: number, kept: boolean, verb: 'Close' | 'Q
 }
 async function mayDiscard(win: BrowserWindow, count: number, kept: boolean): Promise<boolean> {
   return (await dialog.showMessageBox(win, unsavedQuestion(count, kept))).response === 0
+}
+
+/** The files with unsaved text first, as the person may still say no; then what the page has not written yet. */
+async function mayClose(entry: Entry): Promise<boolean> {
+  if (entry.unsaved && !entry.leaving) {
+    if (!(await mayDiscard(entry.win, entry.unsaved, entry.kept))) return false
+    entry.leaving = true
+  }
+  const failed = await savePage(entry)
+  return !failed || mayDiscard(entry.win, failed, false)
 }
 
 /** How long a page gets to save: with a note that waits, and with none that main knows of. */

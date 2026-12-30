@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type * as Quit from './quit'
 import type * as Windows from './windows'
 
-// A page saves what waits before it goes: at a quit, and at a restart for an update.
+// A page saves what waits before it goes: at a quit, at a restart for an update, and when its window closes.
 
 type Listen = (...args: unknown[]) => void
 type Win = {
@@ -218,6 +218,33 @@ it('asks the page at shutdown, and does not hold the shutdown', async () => {
   const preventDefault = vi.fn()
   world.app.get('before-quit')!({ preventDefault })
   expect(preventDefault).not.toHaveBeenCalled()
+})
+
+it('closes one of two windows after its page has saved, once for two clicks', async () => {
+  const one = open(), two = open()
+  two.close()
+  two.close()
+  expect(two.gone).toBe(false)
+  await tick()
+  expect([requests(two).length, requests(one).length]).toEqual([1, 0])
+  reply(two)
+  await tick()
+  expect(two.gone).toBe(true)
+  expect(world.asked).toEqual([])
+})
+
+it('keeps a window whose notes are not saved while the person says so, and asks again at the next close', async () => {
+  open()
+  const two = open()
+  world.answers = [1]
+  two.close()
+  await tick()
+  reply(two, 1)
+  await tick()
+  expect([two.gone, world.asked]).toEqual([false, ['A file has unsaved changes']])
+  two.close()
+  await tick()
+  expect(requests(two)).toHaveLength(2)
 })
 
 it('asks nothing when the last window only hides', async () => {
