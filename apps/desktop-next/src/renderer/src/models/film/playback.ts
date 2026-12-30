@@ -199,7 +199,7 @@ export class Playback {
     else this.seek((this.destination ?? this.frame()) + by)
   }
   pauseAt(act: (frame: number) => void) {
-    if (!this.requested && this.clock.confirmed !== undefined) return act(this.clock.confirmed)
+    if (this.requested === undefined && this.clock.confirmed !== undefined) return act(this.clock.confirmed)
     this.play(false)
     this.afterPause = act
     this.expectClock()

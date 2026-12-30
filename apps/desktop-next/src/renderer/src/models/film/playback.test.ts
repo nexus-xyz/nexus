@@ -255,3 +255,17 @@ test('a late clock cannot reverse a pause or speed change on the next page', asy
   expect(next.postMessage).toHaveBeenCalledWith(expect.objectContaining({ kind: 'seek', frame: 11 }))
   stop()
 })
+
+test('a note after Play and Pause waits for the film to answer both', async () => {
+  const { playback, send, end } = await page()
+  const note = vi.fn()
+  playback.play(true)
+  playback.play(false)
+  playback.pauseAt(note)
+  expect(note).not.toHaveBeenCalled()
+  send({ ...clock, frame: 11, playing: true })
+  expect(note).not.toHaveBeenCalled()
+  send({ ...clock, frame: 12 })
+  expect(note).toHaveBeenCalledExactlyOnceWith(12)
+  end()
+})
