@@ -194,3 +194,26 @@ test('reuses a prefetched PDF and drops it after five seconds without an observe
     vi.useRealTimers()
   }
 })
+
+test('reads a notebook beyond the text limit without changing the limit for JSON', async () => {
+  const head = ' '.repeat(TEXT_LIMIT)
+  read.mockImplementation(({ offset }) => ({
+    encoding: 'utf8', content: offset ? '{}' : head, size: TEXT_LIMIT + 2, sha256: 'a', nextOffset: offset ? null : TEXT_LIMIT,
+  }))
+  const notebook = await readFile('s', 'report.IPYNB')
+  expect(notebook.text?.endsWith('{}')).toBe(true)
+  expect(notebook.cut).toBe(false)
+  const json = await readFile('s', 'report.json')
+  expect(json.text?.length).toBe(TEXT_LIMIT)
+  expect(json.cut).toBe(true)
+})
+
+test('stops after the source prefix when a notebook exceeds the preview limit', async () => {
+  read.mockClear().mockReturnValueOnce({
+    encoding: 'utf8', content: ' '.repeat(TEXT_LIMIT), size: 64 * 1024 ** 2 + 1, sha256: 'a', nextOffset: TEXT_LIMIT,
+  })
+  const notebook = await readFile('s', 'report.ipynb')
+  expect(notebook.cut).toBe(true)
+  expect(notebook.text?.length).toBe(TEXT_LIMIT)
+  expect(read).toHaveBeenCalledOnce()
+})

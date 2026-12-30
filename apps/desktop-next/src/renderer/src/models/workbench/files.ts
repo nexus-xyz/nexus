@@ -74,6 +74,8 @@ export function useFileStatus(session: string) {
 
 /** Text that the editor opens and saves. */
 export const TEXT_LIMIT = 1024 * 1024
+const NOTEBOOK_LIMIT = 64 * 1024 * 1024
+export const isNotebookPath = (path: string) => /\.ipynb$/i.test(path)
 /** Pictures and PDFs for the preview. */
 export const MEDIA_LIMIT = 16 * 1024 * 1024
 export const VIDEO_LIMIT = 50 * 1024 * 1024
@@ -119,9 +121,10 @@ export function assemble(frames: readonly string[]): Uint8Array {
 /** Read up to the preview limit. Start over if the file changes between ranges. */
 export async function readFile(session: string, path: string, tries = 0): Promise<FileContent> {
   const pdf = isPdfPath(path)
-  const most = VIDEO.test(path) ? VIDEO_LIMIT : pdf ? PDF_LIMIT : MEDIA.test(path) ? MEDIA_LIMIT : TEXT_LIMIT
   const first = await inSession(session, 'readSessionFile', { path, offset: 0 })
   const { size, sha256, mediaType } = first
+  // Above the notebook limit only the beginning of its source is useful.
+  const most = isNotebookPath(path) && size <= NOTEBOOK_LIMIT ? NOTEBOOK_LIMIT : VIDEO.test(path) ? VIDEO_LIMIT : pdf ? PDF_LIMIT : MEDIA.test(path) ? MEDIA_LIMIT : TEXT_LIMIT
   if (pdf && size > PDF_LIMIT) {
     return { bytes: new Uint8Array(0), sha256, size, mediaType: mediaType ?? undefined, cut: true }
   }
@@ -174,7 +177,7 @@ export async function readFile(session: string, path: string, tries = 0): Promis
       return readFile(session, path, tries + 1)
     }
   }
-  const cut = first.nextOffset != null && size > most
+  const cut = (isNotebookPath(path) || first.nextOffset != null) && size > most
   return { bytes, text: pdf ? undefined : asText(bytes, cut), sha256, size, mediaType: mediaType ?? undefined, cut }
 }
 
