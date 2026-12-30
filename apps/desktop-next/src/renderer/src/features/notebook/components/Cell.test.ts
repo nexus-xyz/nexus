@@ -34,6 +34,8 @@ it('wraps fenced code only in notebook cells and leaves inline code alone', () =
   const text = 'Use `rows` here.\n\n```python\nprint(rows)\n```'
   const cell = prose(text)
   expect(cell).toContain('data-whole-code')
+  // A block that waits for the screen has a made-up height, which the list would measure and keep.
+  expect(cell).not.toContain('content-visibility:auto')
   expect(cell).toContain('data-streamdown="inline-code"')
   expect(cell).toContain('data-streamdown="code-block-copy-button"')
   const answer = renderToStaticMarkup(createElement(Markdown, { text }))

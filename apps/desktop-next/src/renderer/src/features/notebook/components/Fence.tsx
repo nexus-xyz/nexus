@@ -16,7 +16,9 @@ export function Fence(props: ComponentProps<typeof defaultComponents.code>) {
     return <defaultComponents.code {...props} />
   }
   return (
-    <CodeBlockContainer dir="ltr" language={language}>
+    // The list draws only the rows near the screen. Streamdown would also leave out a block that is off it, at a height
+    // of 200 px, and the list would measure that.
+    <CodeBlockContainer dir="ltr" language={language} style={{ contentVisibility: 'visible' }}>
       <div>
         <div data-streamdown="code-block-actions" className="flex items-center">
           <CodeBlockCopyButton code={children} />

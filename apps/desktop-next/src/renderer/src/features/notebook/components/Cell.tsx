@@ -6,6 +6,7 @@ import { splitProse, type Part } from '../prose'
 import { wideFormulas } from '../wideFormulas'
 import { notShown } from '../output/notShown'
 import { Fallback } from '../output/Fallback'
+import { heldHeight, mark, useHeldHeight } from '../output/held'
 import { Code } from './Code'
 import { Excerpt } from './Excerpt'
 import { Fence, Inner } from './Fence'
@@ -22,18 +23,25 @@ function MissingImage({ path }: { path?: string }) {
   return <p data-notice className="text-sm break-words text-muted-foreground">{notShown('image', path)}</p>
 }
 
-function Picture({ src, alt, path }: { src: string; alt: string; path?: string }) {
+// Local files that could not be shown. Asking for one again takes a moment, in which its row would have no notice.
+const missing = new Set<string>()
+
+function Picture({ src, alt, path, name = mark(src) }: { src: string; alt: string; path?: string; name?: string }) {
   const [failed, setFailed] = useState<string>()
+  const held = useHeldHeight(name)
   if (failed === src) return <MissingImage path={path} />
-  return <img className="max-h-[70vh] max-w-full bg-paper object-contain" alt={alt} src={src} onError={() => setFailed(src)} />
+  return <img {...held} className="max-h-[70vh] max-w-full bg-paper object-contain" alt={alt} src={src} onError={() => setFailed(src)} />
 }
 
 function LocalImage({ session, path, type, alt }: { session: string; path: string; type: string; alt: string }) {
   const { data, isPending } = useFile(session, path)
   const src = useMemo(() => data && !data.cut ? URL.createObjectURL(new Blob([data.bytes as BlobPart], { type })) : undefined, [data, type])
   useEffect(() => () => { if (src) URL.revokeObjectURL(src) }, [src])
-  if (isPending) return null
-  return src ? <Picture src={src} alt={alt} path={path} /> : <MissingImage path={path} />
+  const name = session + '\0' + path
+  if (isPending) return missing.has(name) ? <MissingImage path={path} /> : <div style={{ height: heldHeight(name) }} />
+  if (src) return <Picture src={src} alt={alt} path={path} name={name} />
+  missing.add(name)
+  return <MissingImage path={path} />
 }
 
 const plain = 'selectable overflow-x-auto font-mono text-sm whitespace-pre-wrap break-words'

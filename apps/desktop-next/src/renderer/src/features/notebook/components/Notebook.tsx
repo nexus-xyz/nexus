@@ -1,11 +1,12 @@
 import { type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { MessageSquarePlus } from 'lucide-react'
-import { useVirtualizer } from '@tanstack/react-virtual'
+import { useVirtualizer, type VirtualItem } from '@tanstack/react-virtual'
 import { keepFilePlace, placeOf } from '@/models/places'
 import { takeFocus } from '@/models/workbench/files'
 import { Button, EmptyState, IconButton } from '@/ui'
 import { askAbout } from '../ask'
 import { openNotebook } from '../read'
+import { startOf } from '../layout'
 import type { Notebook as Book } from '../notebook'
 import { Cell } from './Cell'
 import { FindBar } from './FindBar'
@@ -38,6 +39,8 @@ export function Notebook(props: Props) {
 }
 
 const ESTIMATE = 132
+// The measured rows of each notebook that was left. Without them, one that is opened again has other heights.
+const left = new Map<string, VirtualItem[]>()
 
 function Cells({ book: { cells, language }, session, path, image, forAgent, onAsk }: Props & { book: Book }) {
   const scroller = useRef<HTMLDivElement>(null)
@@ -55,7 +58,9 @@ function Cells({ book: { cells, language }, session, path, image, forAgent, onAs
   const [initial] = useState(() => {
     const kept = placeOf(session).files
     const index = Math.min(kept?.[row] ?? 0, cells.length - 1)
-    return { index, key: cells[index]!.key, offset: kept?.[offset] ?? 0 }
+    const into = kept?.[offset] ?? 0
+    const measured = left.get(session + '\0' + path) ?? []
+    return { index, key: cells[index]!.key, offset: into, measured, top: startOf(cells, measured, index, ESTIMATE) + into }
   })
   const anchor = useRef(initial)
   const key = useCallback((index: number) => cells[index]!.key, [cells])
@@ -66,8 +71,10 @@ function Cells({ book: { cells, language }, session, path, image, forAgent, onAs
     getItemKey: key,
     estimateSize: () => ESTIMATE,
     overscan: 3,
-    initialOffset: initial.index * ESTIMATE,
+    initialMeasurementsCache: initial.measured,
+    initialOffset: initial.top,
   })
+  useEffect(() => () => void left.set(session + '\0' + path, list.takeSnapshot()), [session, path, list])
   useLayoutEffect(() => {
     // A file watch can insert cells above the one that was being read.
     const was = anchor.current
