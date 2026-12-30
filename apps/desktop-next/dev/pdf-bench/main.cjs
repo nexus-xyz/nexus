@@ -351,6 +351,7 @@ function finish(current, row) {
     .filter(([key, value]) => typeof value === 'number' || key === 'failed' && typeof value === 'string')
     .map(([key, value]) => key + '=' + value).join(' ')
   console.log(job.kind, job.pass ?? job.label ?? job.theme ?? '', row.error ?? summary)
+  if (job.kind === 'theme' && row.error) return app.exit(1)
   if (win && !win.isDestroyed()) win.destroy()
   win = undefined
   setTimeout(next, BETWEEN_JOBS_MS)

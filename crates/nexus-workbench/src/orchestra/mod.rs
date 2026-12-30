@@ -275,7 +275,8 @@ fn inject_tools(spawn: &mut Spawn, agent: SessionAgent, tools: AppTools, grant: 
             if grant.toolsets.bot_memory {
                 allowed.extend(bot_memory::NAMES.iter().map(|name| format!("mcp__{SERVER}__{name}")));
             }
-            // Pre-allowed: a proposal changes nothing. The owner's own accept, on Gateway, does.
+            // Pre-allowed: a read or a preview changes nothing, and neither does a proposal or a new bot's: the owner's
+            // own accept, on Gateway, does, or the organization's policy for a safe change, which the owner can undo.
             if grant.toolsets.bot_setup {
                 allowed.extend(bot_setup::NAMES.iter().map(|name| format!("mcp__{SERVER}__{name}")));
             }
@@ -548,11 +549,12 @@ impl Workbench {
             _ => AppToolAccess::Full,
         };
         mcp.app_servers.tool_access = access;
-        // Every agent on a cloud machine, when Gateway serves them: Gateway admits only a bot's run.
+        // Bot memory: every agent on a cloud machine, when Gateway serves it. Bot setup: every agent on any machine,
+        // when Gateway serves it. Gateway admits only a bot's own run.
         let on_cloud = self.machine_awake().is_some();
         let (bot_memory, bot_setup) = tokio::join!(
             bot_memory::offered(on_cloud, self.inner.host.bots_gateway()),
-            bot_setup::offered(on_cloud, self.inner.host.bots_gateway()),
+            bot_setup::offered(self.inner.host.bots_gateway()),
         );
         let toolsets = access.restrict(Toolsets {
             crew: self.crew_enabled(summary),
@@ -794,6 +796,46 @@ mod tests {
         assert_eq!(names, bots::NAMES);
         let off = definitions(Toolsets::default(), false, crate::linked::SubsessionAgents::all());
         assert!(off.is_empty());
+    }
+
+    /// The bot setup toolset lists and pre-allows its four tools, the preview and the new bot's proposal among them, and
+    /// nothing of it when off.
+    #[test]
+    fn the_bot_setup_tools_are_listed_and_pre_allowed_only_with_their_toolset() {
+        for on in [true, false] {
+            let mut grant = grant();
+            grant.toolsets = Toolsets {
+                bot_setup: on,
+                ..Toolsets::default()
+            };
+            let listed = definitions(grant.toolsets, false, crate::linked::SubsessionAgents::all());
+            let names: Vec<_> = listed.iter().filter_map(|tool| tool["name"].as_str()).collect();
+            let wanted = if on {
+                vec![
+                    "read_bot_setup",
+                    "preview_bot_setup",
+                    "propose_bot_setup",
+                    "propose_bot",
+                ]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(names, wanted);
+            let mut claude = spawn(&["-p"], &[]);
+            inject(&mut claude, SessionAgent::Claude, &grant, 1);
+            let allowed = claude
+                .args
+                .iter()
+                .find_map(|arg| arg.strip_prefix("--allowedTools="))
+                .unwrap_or_default();
+            for name in bot_setup::NAMES {
+                assert_eq!(
+                    allowed.split(',').any(|each| each == format!("mcp__{SERVER}__{name}")),
+                    on,
+                    "{name}"
+                );
+            }
+        }
     }
 
     /// From the launch's choice to what the agent sees: a cloud machine with bot memory served lists the five tools,

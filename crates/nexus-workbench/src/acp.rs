@@ -103,9 +103,6 @@ pub struct Profile {
     pub mcp_result_wrapper: Option<&'static str>,
     /// A quiet period ends a turn the agent started without a prompt request.
     pub own_turn_quiet: Duration,
-    /// How long the agent waits on the person's approval before it gives up on the tool call without saying so
-    /// ([`nexus_local_agents::agents::LocalAgentT::approval_deadline`]). Past it, Nexus withdraws the approval.
-    pub approval_deadline: Option<Duration>,
 }
 
 /// The opening request whose metadata the harness supplies.
@@ -325,8 +322,6 @@ struct Asking {
     options: Vec<Value>,
     /// The tool call it asks to run.
     call: Option<String>,
-    /// When the agent stops waiting for the answer ([`Profile::approval_deadline`]).
-    until: Option<tokio::time::Instant>,
 }
 
 /// A path from a location or diff, with blank values treated as absent.
@@ -2112,10 +2107,6 @@ impl Driver {
                 rpc,
                 options: options.to_vec(),
                 call: tool_use_id.clone(),
-                until: self
-                    .profile
-                    .approval_deadline
-                    .map(|deadline| tokio::time::Instant::now() + deadline),
             },
         );
         out.push(Out::Event(WbEvent::Approval {
@@ -2689,15 +2680,10 @@ impl Protocol for Driver {
             .deadline()
             .into_iter()
             .chain(self.quiet_after().map(|delay| last_line + delay))
-            .chain(self.approval_due())
             .min()
     }
 
     fn quiet(&mut self) -> Vec<Out> {
-        let expired = self.expire_approvals();
-        if !expired.is_empty() {
-            return expired;
-        }
         if let Some(out) = self.finish_interrupted_admission() {
             return out;
         }

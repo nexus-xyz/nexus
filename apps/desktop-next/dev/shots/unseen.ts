@@ -1,14 +1,13 @@
 import type { Page } from 'playwright-core'
 import type { Shots } from './shots'
 
-// The states of settings, the Inbox, Artifacts and the catalog that need something to go wrong or a button pressed.
+// The states of settings, Artifacts and the catalog that need something to go wrong or a button pressed.
 
 const answer = (page: Page, path: string, status: number, body: unknown = { error: { message: 'The server is having trouble.' } }) =>
   page.route((url) => url.pathname.endsWith(path), (route) => route.fulfill({ status, json: body }))
 const go = (page: Page, to: string) => page.evaluate((hash) => (location.hash = hash), to)
 const see = (page: Page, text: string | RegExp) => page.getByText(text).first().waitFor()
 const press = (page: Page, name: string | RegExp) => page.getByRole('button', { name }).first().click()
-const tab = (page: Page, name: string) => page.getByRole('tab', { name }).click()
 
 const at = (to: string, run: (page: Page) => Promise<unknown>, extra: object = {}) => ({
   ...extra,
@@ -107,31 +106,13 @@ export default {
     },
   },
   'promotions-mine': at(settings('skill-requests'), async (page) => {
-    await see(page, 'Waiting for my approval')
+    await see(page, 'All requests')
     await page.getByText('My requests').click()
     await see(page, /No requests here/)
   }),
   // As a notice in the Inbox opens them.
   'promotion-opened': at(settings('skill-requests&row=request:spr_1'), async (page) => void (await page.getByRole('button', { name: 'Show changes from approved version' }).or(page.getByRole('button', { name: 'Approve…' })).first().waitFor())),
   'instructions-off': broken(settings('instructions'), '/v1/agent-instructions', 404, /aren't turned on for your account/),
-  'inbox-read-all': at('/inbox', async (page) => {
-    await press(page, 'Read all')
-    await page.getByRole('button', { name: 'Read all' }).waitFor({ state: 'hidden' }).catch(() => {})
-    await tab(page, 'Unread').catch(() => {})
-  }),
-  'inbox-off': broken('/inbox', '/v1/notifications', 404, /support the Inbox yet/),
-  // This computer's sessions still show: the failure is one line over them, with a way to try again.
-  'inbox-error': {
-    refused: 'status of',
-    run: async (page: Page) => {
-      await answer(page, '/v1/notifications', 500)
-      await go(page, '/inbox')
-      const line = page.getByRole('alert').filter({ hasText: "Couldn't load updates from your organization. The server is having trouble." })
-      await line.getByRole('button', { name: 'Try again' }).waitFor()
-      await see(page, 'Ready and recent')
-    },
-  },
-  'inbox-empty': broken('/inbox', '/v1/notifications', 200, /No requests|caught up/, { items: [] }, { world: 'empty' }),
   'artifacts-empty': {
     world: 'empty',
     run: async (page: Page) => {
@@ -171,30 +152,6 @@ export default {
       await see(page, 'deploy-checks')
     },
   },
-  'inbox-more': {
-    run: async (page: Page) => {
-      const note = (id: string, title: string) => ({ id, category: 'account', event: 'x', title, createdAt: '2026-12-01T12:00:00Z', readAt: null })
-      await page.route(
-        (url) => url.pathname.endsWith('/v1/notifications'),
-        (route) => (new URL(route.request().url()).searchParams.get('cursor') ? route.fulfill({ status: 500, json: { error: { message: 'The server is having trouble.' } } }) : route.fulfill({ json: { items: [note('n1', 'A first notice')], nextCursor: 'more' } })),
-      )
-      await go(page, '/inbox')
-      await press(page, 'Load more')
-      await see(page, /Couldn't load more/)
-    },
-    refused: 'status of',
-  },
-  'inbox-mark-error': {
-    refused: 'status of',
-    run: async (page: Page) => {
-      await page.route((url) => /\/v1\/notifications\/[^/]+\/done$/.test(url.pathname), (route) => route.fulfill({ status: 500, json: { error: { message: 'The server is having trouble.' } } }))
-      await go(page, '/inbox')
-      const row = page.getByRole('listitem').filter({ hasText: 'A spending limit stopped a call' }).first()
-      await row.hover()
-      await row.getByRole('button', { name: 'Done' }).click()
-      await see(page, /Couldn't save the change/)
-    },
-  },
   'catalog-refused-kind': {
     refused: 'status of',
     run: async (page: Page) => {
@@ -221,7 +178,7 @@ export default {
     await press(page, /^Withdraw/)
     await page.getByRole('alertdialog').or(page.getByRole('dialog')).or(page.getByText(/Withdraw this request|Withdraw every/)).first().waitFor()
   }),
-  'team-usage-by-person': at(settings('usage') + '&row=team%3Aplatform', (page) => see(page, /Only the team/)),
+  'team-usage-by-person': at(settings('usage') + '&row=team%3Aplatform', (page) => see(page, 'With the teams under it.')),
   'usage-agents-narrow': at(settings('usage-agents'), (page) => see(page, 'Personal subscriptions'), { size: [900, 640] }),
   'usage-agents-phone': at(settings('usage-agents'), (page) => see(page, 'By agent'), { size: [390, 800] }),
   'usage-cloud-narrow': at(settings('usage-cloud'), (page) => see(page, 'By person'), { size: [900, 640] }),

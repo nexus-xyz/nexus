@@ -61,17 +61,53 @@ export function themed(theme: PageTheme, rgb: Rgb): Rgb {
   return fromOklab(out).map(clamp) as unknown as Rgb
 }
 
+// A coloured stroke has already been blended with white at its edge. Look for paper and
+// a stronger sample of the same ink next to it. A flat pale fill has no such neighbour.
+export const EDGE_TOLERANCE = 3
+const darkPaper = rgbOf(PAPER.dark).map((v) => v * 255)
+const depth = (data: Uint8ClampedArray, at: number) => 255 - Math.min(data[at]!, data[at + 1]!, data[at + 2]!)
+
 /** `rgba`, eight bits a channel, on the theme's paper. The slow way: 64 levels a channel, and greys as they are. */
-export function recolour(theme: PageTheme, rgba: Uint8ClampedArray): void {
+export function recolour(theme: PageTheme, rgba: Uint8ClampedArray, width = rgba.length / 4): void {
   const known = new Map<number, Rgb>()
+  const stride = width * 4
+  // Keep the source row and the row above it, not a second copy of the whole page.
+  let above = new Uint8ClampedArray(theme === 'dark' ? stride : 0)
+  let row = new Uint8ClampedArray(above.length)
   for (let at = 0; at < rgba.length; at += 4) {
-    const [r, g, b] = [rgba[at]!, rgba[at + 1]!, rgba[at + 2]!]
+    const x = at % stride
+    if (!x && theme === 'dark') {
+      const spare = above
+      above = row
+      row = spare
+      row.set(rgba.subarray(at, at + stride))
+    }
+    let [r, g, b] = [rgba[at]!, rgba[at + 1]!, rgba[at + 2]!]
+    let coverage = 1
+    if (theme === 'dark' && (r !== g || g !== b)) {
+      const here = depth(row, x)
+      const left = x ? depth(row, x - 4) : here
+      const right = x + 4 < stride ? depth(row, x + 4) : here
+      const up = at >= stride ? depth(above, x) : here
+      const down = at + stride < rgba.length ? depth(rgba, at + stride) : here
+      const ink = Math.max(left, right, up, down)
+      if (Math.min(left, right, up, down) === 0 && ink > here) {
+        const source = ink === left || ink === right ? row : ink === up ? above : rgba
+        const i = ink === left ? x - 4 : ink === right ? x + 4 : ink === up ? x : at + stride
+        const ratio = here / ink
+        const matches = (value: number, channel: number) => Math.abs(255 - value - ratio * (255 - source[i + channel]!)) <= EDGE_TOLERANCE
+        if (matches(r, 0) && matches(g, 1) && matches(b, 2)) {
+          coverage = ratio
+          r = source[i]!
+          g = source[i + 1]!
+          b = source[i + 2]!
+        }
+      }
+    }
     const grey = r === g && g === b
     const key = grey ? r : 256 + (((r >> 2) << 12) | ((g >> 2) << 6) | (b >> 2))
     let out = known.get(key)
     if (!out) known.set(key, (out = themed(theme, grey ? [r / 255, r / 255, r / 255] : [(r >> 2) / 63, (g >> 2) / 63, (b >> 2) / 63]).map((channel) => channel * 255) as unknown as Rgb))
-    rgba[at] = out[0]
-    rgba[at + 1] = out[1]
-    rgba[at + 2] = out[2]
+    for (let i = 0; i < 3; i++) rgba[at + i] = out[i]! * coverage + darkPaper[i]! * (1 - coverage)
   }
 }

@@ -62,4 +62,4 @@ When you add a scenario, add its name to `BUNDLED` in `src/conformance.rs`, and 
   `"x-nexus-open": true`.
 - Unions carry a `kind` tag. The envelope is the one exception: its shapes differ by their keys, as in version 1.
 
-The crate has no I/O and builds for `wasm32-unknown-unknown`, so the browser app uses the same types.
+The crate has no I/O and builds for `wasm32-unknown-unknown`.

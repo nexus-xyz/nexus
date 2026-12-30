@@ -294,7 +294,9 @@ export default {
       await page.getByRole('toolbar', { name: 'Selected text' }).getByRole('button', { name: 'Reply', exact: true }).click()
       await page.getByRole('textbox', { name: 'Reply to the selected text' }).fill('Fix this one first')
       await page.keyboard.press('Enter')
-      await pane.getByText('Fix this one first').waitFor()
+      const reply = pane.getByText('Fix this one first')
+      await reply.waitFor()
+      if (await reply.evaluate((el) => el.scrollWidth > el.clientWidth)) throw new Error('The quote cuts off the reply')
     },
   },
   // The models of an agent take a moment: the list says so, and does not look empty.

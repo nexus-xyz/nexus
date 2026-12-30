@@ -1,17 +1,16 @@
-import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useContext, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { showHidden } from '@shared/links'
-import { keyCaps } from '@/models/keys'
 import { type Prompt, useSessionRow } from '@/models/sessions'
 import { cn } from '@/lib/cn'
 import { agentName } from '@/lib/format'
 import { serviceOf, toolKind, toolWords } from '@/lib/toolWords'
 import { ICONS } from './ToolCall'
-import { Button, Chevron, Icon, Keys, Menu, MenuContent, MenuItem, MenuTrigger } from '@/ui'
+import { BoxSide, Button, Chevron, Icon, Menu, MenuContent, MenuItem, MenuTrigger } from '@/ui'
 import { useAim } from '@/ui/aim'
 import { commandOf, folderOf, isShownRun, lineOf, needsLabel, placeLine } from '../approval'
 import { featureOf } from '../prompts'
 import { CopyButton } from './Actions'
-import { Card, type CardProps, Reason, useAnswer, useGuard, useWhole } from './Card'
+import { Card, type CardProps, OnPage, Reason, useAnswer, useGuard, useWhole, YesKeys } from './Card'
 import { Request, requestText } from './Request'
 import { ToolLogo } from './ServiceLogo'
 
@@ -35,6 +34,8 @@ export function Permission({ session, prompt, more, agent }: CardProps) {
   const text = ask && requestText(agent, ask.tool, ask.input)
   const simple = ask && commandOf(agent, ask.tool, ask.input) !== undefined
   const forSession = offered('allowSession')
+  // Cards of a page are narrow, and have the buttons of the cards beside them.
+  const small = useContext(OnPage) ? 'sm' : undefined
 
   return (
     <Card
@@ -49,7 +50,7 @@ export function Permission({ session, prompt, more, agent }: CardProps) {
       footer={
         <>
           {!denying && offered('deny') && !needsApp && (
-            <div className="mr-auto -ml-2.5 flex flex-wrap">
+            <div className={cn('flex flex-wrap', !small && 'mr-auto -ml-2.5 @max-lg/footer:basis-full')}>
               {whole && rules.length > 0 && (
                 <Menu>
                   <MenuTrigger asChild>
@@ -57,29 +58,32 @@ export function Permission({ session, prompt, more, agent }: CardProps) {
                       Allow always…
                     </Button>
                   </MenuTrigger>
-                  <MenuContent side="top">
-                    {rules.map(({ decision, label, rule }) => (
-                      // Where it is remembered is the choice, so the server's words for it stay.
-                      <MenuItem key={decision} detail={rule ? showHidden(rule) : undefined} onSelect={() => aimed() && void answer(decision)}>
-                        {label}
-                      </MenuItem>
-                    ))}
-                  </MenuContent>
+                  <BoxSide value="bottom">
+                    <MenuContent>
+                      {rules.map(({ decision, label, rule }) => (
+                        // Where it is remembered is the choice, so the server's words for it stay.
+                        <MenuItem key={decision} detail={rule ? showHidden(rule) : undefined} onSelect={() => aimed() && void answer(decision)}>
+                          {label}
+                        </MenuItem>
+                      ))}
+                    </MenuContent>
+                  </BoxSide>
                 </Menu>
               )}
               <Button size="sm" variant="ghost" disabled={sent} className="text-muted-foreground" onClick={() => setDenying(true)}>
-                Deny with a reason…
+                {small ? 'Say why…' : 'Deny with a reason…'}
               </Button>
             </div>
           )}
           {/* The reason field has its own Deny. A second one here would send a bare deny and drop the reason. */}
           {offered('deny') && !denying && (
-            <Button disabled={sent} onClick={() => void answer('deny')}>
+            <Button size={small} disabled={sent} onClick={() => void answer('deny')}>
               Deny
             </Button>
           )}
           {ask && !needsApp && !whole && (
             <Button
+              size={small}
               onClick={() => {
                 region.current?.scrollBy({ top: region.current.clientHeight - 24 })
                 region.current?.focus({ preventScroll: true })
@@ -89,13 +93,18 @@ export function Permission({ session, prompt, more, agent }: CardProps) {
             </Button>
           )}
           {whole && forSession && (
-            <Button disabled={sent} onClick={(event) => (event.detail === 1 ? aimed() : armed()) && void answer('allowSession')}>
+            <Button size={small} disabled={sent} onClick={(event) => (event.detail === 1 ? aimed() : armed()) && void answer('allowSession')}>
               {forSession.label}
             </Button>
           )}
           {whole && offered('allow') && (
-            <Button variant="primary" disabled={sent} {...allowing}>
-              Allow<Keys quiet caps={keyCaps('Mod+Enter')} className="text-current! opacity-80" />
+            <Button size={small} variant="primary" disabled={sent} {...allowing}>
+              Allow
+              {!small && (
+                <span className="contents @max-[400px]/footer:hidden">
+                  <YesKeys />
+                </span>
+              )}
             </Button>
           )}
         </>
@@ -104,10 +113,12 @@ export function Permission({ session, prompt, more, agent }: CardProps) {
       {typeof reason === 'string' && reason && (simple || ask?.description) && <p className="selectable text-sm break-words text-muted-foreground">{showHidden(reason)}</p>}
       {ask ? (
         <div className="relative flex min-h-0 flex-col">
-          <Request agent={agent} tool={ask.tool} input={ask.input} region={region} />
-          <div className="absolute top-[7px] right-2 rounded-sm bg-well">
-            <CopyButton label="Copy the request" text={() => text ?? ''} />
-          </div>
+          <Request agent={agent} tool={ask.tool} input={ask.input} region={region} withCopy={!small} />
+          {!small && (
+            <div className="absolute top-[7px] right-2 rounded-sm bg-well">
+              <CopyButton label="Copy the request" text={() => text ?? ''} />
+            </div>
+          )}
         </div>
       ) : (
         <p className="text-sm text-muted-foreground">This app didn&apos;t receive the full request, so you can&apos;t allow it.</p>
@@ -133,7 +144,8 @@ export function Requests({ session, prompts, agent, quiet: asked, bare }: { sess
   const [picked, setPicked] = useState<string>()
   // A low window has no room for a card until it is asked for.
   const low = useMedia('(max-height: 460px)')
-  const quiet = asked || low
+  const page = useContext(OnPage) !== undefined
+  const quiet = asked || (low && !page)
   /** Those the person closed. They stay closed. */
   const [closed, setClosed] = useState<readonly string[]>([])
   // `quiet`: inside another view. Nothing opens, and nothing takes the focus, until the person asks.
@@ -143,19 +155,23 @@ export function Requests({ session, prompts, agent, quiet: asked, bare }: { sess
     setPicked(closing ? undefined : request)
     setClosed(closing ? [...closed, request] : closed.filter((one) => one !== request))
   }
+  // On a page with cards of many sessions this is one of them, and says how many come after it.
+  if (page) return <Permission key={prompts[0]!.requestId} session={session} prompt={prompts[0]!} more={prompts.length - 1} agent={agent} />
   if (prompts.length === 1 && open) return <Permission key={open.requestId} session={session} prompt={open} more={0} agent={agent} />
   return (
     <div role="group" aria-label={needsLabel(prompts)} className="flex min-h-0 flex-col gap-2">
-      <div className={cn('flex max-h-40 flex-col overflow-y-auto', bare ? '-mx-2' : cn('rounded-md bg-card p-1', open || asked ? 'shadow-panel' : 'shadow-asks'))}>
+      <div className={cn('flex min-h-0 flex-col', bare ? '-mx-2' : cn('rounded-md bg-card p-1', open || asked ? 'shadow-panel' : 'shadow-asks'))}>
         {!bare && (
           <h2 className="flex items-center gap-2 px-2 py-1.5 text-sm font-medium text-foreground">
             <span className="size-2 shrink-0 rounded-full bg-waiting" />
             {needsLabel(prompts)}
           </h2>
         )}
-        {prompts.map((prompt, at) => (
-          <Line key={prompt.requestId} at={at} session={session} prompt={prompt} agent={agent} open={prompt === open} onToggle={() => toggle(prompt.requestId)} />
-        ))}
+        <div className="scroll-y max-h-36">
+          {prompts.map((prompt, at) => (
+            <Line key={prompt.requestId} at={at} session={session} prompt={prompt} agent={agent} open={prompt === open} onToggle={() => toggle(prompt.requestId)} />
+          ))}
+        </div>
       </div>
       {open && <Permission key={open.requestId} session={session} prompt={open} more={0} agent={agent} />}
     </div>
@@ -179,37 +195,44 @@ function Line({ at, session, prompt, agent, open, onToggle }: { at: number; sess
   // A line that is cut, or is not all of it, has to be read in its card first.
   const quick = whole && !cut && prompt.options.some(({ decision }) => decision === 'allow')
   // The one above it can go away under the pointer, and Review can become Allow there.
-  const aim = useAim(`${at} ${quick} ${open}`)
+  const aim = useAim(`${at} ${quick} ${open}`, !sent)
   return (
-    <div className="flex min-h-8 items-center gap-1 rounded-sm pr-1 hover:bg-hover">
-      <button type="button" aria-expanded={open} onClick={onToggle} className="flex min-w-0 flex-1 items-center gap-2 rounded-sm py-1 pl-2 text-left text-sm">
-        <Chevron open={open} />
-        {prompt.ask && (toolKind(prompt.ask.tool) === 'mcp' ? <ToolLogo service={serviceOf(prompt.ask.tool, prompt.ask.input)} /> : <Icon icon={ICONS[toolKind(prompt.ask.tool)]} size={14} className="shrink-0 text-faint" />)}
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span ref={label} className={cn('truncate whitespace-pre', !(prompt.ask && toolKind(prompt.ask.tool) === 'mcp') && 'font-mono')}>
-            {error ?? line}
-          </span>
-          {folder && (
-            <span ref={place} className="truncate text-xs text-faint">
-              In {showHidden(folder)}
+    <>
+      <div className={cn('flex min-h-8 items-center gap-1 rounded-sm pr-1', open ? 'bg-selected' : 'hover:bg-hover')}>
+        <button type="button" aria-expanded={open} onClick={onToggle} className="flex min-w-0 flex-1 items-center gap-2 rounded-sm py-1 pl-2 text-left text-sm">
+          <Chevron open={open} />
+          {prompt.ask && (toolKind(prompt.ask.tool) === 'mcp' ? <ToolLogo service={serviceOf(prompt.ask.tool, prompt.ask.input)} /> : <Icon icon={ICONS[toolKind(prompt.ask.tool)]} size={14} className="shrink-0 text-faint" />)}
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span ref={label} className={cn('truncate whitespace-pre', !(prompt.ask && toolKind(prompt.ask.tool) === 'mcp') && 'font-mono')}>
+              {line}
             </span>
-          )}
-        </span>
-      </button>
-      {sent ? (
-        <span className="px-2 text-xs text-muted-foreground">{sending}</span>
-      ) : (
-        !open && (
-          <>
-            <Button size="sm" variant="ghost" onClick={() => void answer('deny')}>
-              Deny
-            </Button>
-            <Button size="sm" {...(quick ? aim(() => void answer('allow')) : { onClick: onToggle })}>
-              {quick ? 'Allow' : 'Review'}
-            </Button>
-          </>
-        )
+            {folder && (
+              <span ref={place} className="truncate text-xs text-faint">
+                In {showHidden(folder)}
+              </span>
+            )}
+          </span>
+        </button>
+        {sent ? (
+          <span className="px-2 text-xs text-muted-foreground">{sending}</span>
+        ) : (
+          !open && (
+            <>
+              <Button size="sm" variant="ghost" onClick={() => void answer('deny')}>
+                Deny
+              </Button>
+              <Button size="sm" {...(quick ? aim(() => void answer('allow')) : { onClick: onToggle })}>
+                {quick ? 'Allow' : 'Review'}
+              </Button>
+            </>
+          )
+        )}
+      </div>
+      {error && (
+        <p role="alert" className="px-2 pb-1 text-xs wrap-anywhere text-destructive">
+          {error}
+        </p>
       )}
-    </div>
+    </>
   )
 }

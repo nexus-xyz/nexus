@@ -142,6 +142,11 @@ const SKIPPED: &[(&str, &str)] = &[
         "this test's sessions have no project on disk (the workbench's `linked_merge.rs` merges real ones)",
     ),
     ("merge-back-owner-only", GUEST),
+    (
+        "project-files",
+        "this host's projects are folders that it adds itself (`project_files_tests.rs` searches one)",
+    ),
+    ("project-files-owner-only", GUEST),
     ("merge-back-third-party", GUEST),
     (
         "machines",

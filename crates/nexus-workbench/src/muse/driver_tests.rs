@@ -1,5 +1,6 @@
 use super::*;
 use crate::acp::StartupInstructions;
+use crate::event::Usage;
 use crate::mcp_servers::{self, McpServer, Values};
 use crate::orchestra::{self, Grant, Toolsets};
 use crate::process::Spawn;
@@ -190,11 +191,65 @@ fn stop(d: &mut Driver) -> Vec<Out> {
 }
 
 #[test]
-fn an_unoffered_mode_never_opens_a_connection() {
-    assert!(matches!(
-        driver(PermissionMode::Default).open().as_slice(),
-        [Out::Event(WbEvent::Error { .. }), Out::Close]
-    ));
+fn manual_opens_in_ask_me() {
+    let mut d = driver(PermissionMode::Default);
+    assert_eq!(opening(&mut d)["params"]["permissionProfile"], ":ask-me");
+}
+
+#[test]
+fn each_turn_asks_for_the_chosen_effort() {
+    let mut d = live();
+    let first = wires(&user(&mut d)).remove(0);
+    assert_eq!(first["params"].get("reasoningEffort"), None);
+    started(&mut d, id(&first));
+    end(&mut d, id(&first), "completed");
+    let ack = d.say(Say::Effort {
+        request: "effort".into(),
+        effort: Some(Effort::Xhigh),
+    });
+    assert!(matches!(ack.as_slice(), [Out::Ack { error: None, .. }]));
+    let next = wires(&user(&mut d)).remove(0);
+    assert_eq!(next["method"], "turn/start");
+    assert_eq!(next["params"]["reasoningEffort"], "xhigh");
+}
+
+#[test]
+fn token_reports_become_calls_and_context() {
+    let mut d = live();
+    let turn = person_turn(&mut d);
+    let call = |turn: &Value| {
+        json!({
+            "turnId": turn, "modelId": "muse-spark-1.2", "promptTokens": 1000, "totalTokens": 1040,
+            "usage": {"inputTokens": 1000, "outputTokens": 40, "cachedTokens": 600, "reasoningTokens": 10,
+                      "cacheReadTokens": 600, "cacheWriteTokens": 100},
+        })
+    };
+    let out = event(&mut d, "session/tokenUsage", call(id(&turn)));
+    let expected = Usage {
+        input_tokens: 300,
+        output_tokens: 40,
+        cache_read_tokens: 600,
+        cache_write_tokens: 100,
+        cache_writes: None,
+    };
+    assert!(
+        matches!(out.as_slice(), [Out::Call { model, usage, parent: None }] if model == "muse-spark-1.2" && *usage == expected),
+        "{out:?}"
+    );
+    // Another turn's record, such as one replayed on resume, counts nothing.
+    assert!(event(&mut d, "session/tokenUsage", call(&json!("other"))).is_empty());
+    let context = event(
+        &mut d,
+        "session/contextUsage",
+        json!({"usedTokens": 1040, "windowTokens": 200000}),
+    );
+    assert_eq!(
+        context,
+        [Out::ContextUsage {
+            used: Some(1040),
+            size: Some(200000)
+        }]
+    );
 }
 
 #[test]

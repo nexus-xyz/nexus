@@ -10,6 +10,18 @@ const add = async (on: Page, kind: string) => {
   await on.getByRole('menuitem', { name: kind }).click()
   await on.getByRole('dialog', { name: kind }).waitFor()
 }
+const triggerDraft = async (on: Page) => {
+  const sheet = on.getByRole('dialog', { name: 'Schedule' })
+  const instructions = sheet.getByLabel('Trigger instructions')
+  const text = 'Look at every open pull request.'
+  await add(on, 'Schedule')
+  await instructions.fill(text)
+  await instructions.press('Escape')
+  assert.ok(await sheet.isVisible(), 'Escape discarded the draft')
+  await on.mouse.click(4, 100)
+  assert.ok(await sheet.isVisible(), 'A press outside discarded the draft')
+  assert.equal(await instructions.inputValue(), text)
+}
 const newBot = async (on: Page) => {
   await on.getByRole('region', { name: 'Bots' }).getByRole('button', { name: 'New bot' }).click()
   await on.getByRole('dialog', { name: 'New bot' }).waitFor()
@@ -95,7 +107,9 @@ export default {
     path: page('bot_release', 'history'),
     run: async (on) => {
       await on.getByRole('button', { name: 'Run now' }).click()
-      await on.getByText('Run started').waitFor()
+      await on.getByText('Run requested').waitFor()
+      const name = on.getByRole('heading', { name: 'Release notes', exact: true })
+      assert.ok(await name.evaluate((el) => el.clientWidth >= el.scrollWidth), 'The bot name fits beside Run now')
     },
   },
   // Another run is under way, so this one waits behind it.
@@ -103,7 +117,8 @@ export default {
     world,
     path: page('bot_triage', 'history'),
     run: async (on) => {
-      await on.getByText('Which of the new issues').first().waitFor()
+      // The narrow history table hides the message column.
+      await on.getByText('Which of the new issues').first().waitFor({ state: 'attached' })
       await on.getByRole('button', { name: 'Run now' }).click()
       await on.getByText('Run queued').waitFor()
     },
@@ -114,7 +129,7 @@ export default {
     path: page('bot_release', 'history'),
     run: async (on) => {
       await on.getByRole('button', { name: 'Run now' }).click()
-      await on.getByText('Run started').waitFor()
+      await on.getByText('Run requested').waitFor()
       await on.getByRole('button', { name: /monthly limit/i }).click()
     },
   },
@@ -178,7 +193,7 @@ export default {
     path: '/nexus',
     run: async (on) => {
       await on.getByRole('region', { name: 'Runs' }).getByRole('button', { name: 'Run now' }).click()
-      await on.getByText('Run started').waitFor()
+      await on.getByText('Run requested').waitFor()
     },
   },
   'sidebar-none': { world: 'bots-none', path: '/', run: (on) => on.getByRole('region', { name: 'Bots' }).getByText('New bot', { exact: true }).waitFor() },
@@ -223,6 +238,10 @@ export default {
       await on.getByText('Waiting for your computer').waitFor()
       await on.getByRole('button', { name: /^Billed to/ }).click()
       await on.getByText('Connect your Claude plan in Settings first.').waitFor()
+      const plan = on.getByRole('radio', { name: /^Claude plan/, checked: true })
+      assert.ok(await plan.isDisabled())
+      assert.equal(await plan.locator('svg').count(), 1, 'the disabled selection needs a check mark')
+      assert.equal(await on.getByRole('radio', { checked: false }).locator('svg').count(), 0)
     },
   },
   // Gateway says that no plan can run this bot's agent on a machine.
@@ -463,7 +482,15 @@ export default {
   },
   'talk-history': { world: 'bots-talk', path: page('bot_shepherd', 'history'), run: (on) => on.getByRole('button', { name: /CI failed on #412/ }).click() },
   'talk-narrow': { world: 'bots-talk', path: page('bot_shepherd'), size: [720, 700], run: (on) => on.getByText('Let me look at your open reviews.').waitFor() },
-  'chat-failed': { world, path: page('bot_docs'), run: (on) => on.getByRole('article').waitFor() },
+  'chat-failed': {
+    world,
+    path: page('bot_docs'),
+    run: async (on) => {
+      await on.getByRole('article').waitFor()
+      const name = on.getByRole('heading', { name: 'Docs checker', exact: true })
+      assert.ok(await name.evaluate((el) => el.clientWidth >= el.scrollWidth), 'The bot name fits above the conversation')
+    },
+  },
   'chat-paused': { world, path: page('bot_digest'), run: (on) => on.getByRole('button', { name: 'Resume' }).waitFor() },
   overview: { world, path: page('bot_triage', 'overview'), run: (on) => on.getByRole('article').nth(3).waitFor() },
   'trigger-delete': {
@@ -482,6 +509,27 @@ export default {
       await add(on, 'Schedule')
       await on.getByRole('radio', { name: 'Cron' }).or(on.getByRole('tab', { name: 'Cron' })).first().click()
       await on.getByLabel('Cron expression').fill('0 25 * * 1-5')
+    },
+  },
+  'trigger-draft': { world, path: page('bot_triage', 'overview'), run: triggerDraft },
+  'trigger-draft-phone': { world, path: page('bot_triage', 'overview'), size: [390, 844], run: triggerDraft },
+  'trigger-dismiss': {
+    world,
+    path: page('bot_triage', 'overview'),
+    run: async (on) => {
+      const sheet = on.getByRole('dialog', { name: 'Schedule' })
+      const instructions = sheet.getByLabel('Trigger instructions')
+      for (const name of ['Cancel', 'Close']) {
+        await add(on, 'Schedule')
+        await instructions.fill('Discard this draft.')
+        await sheet.getByRole('button', { name, exact: true }).click()
+        await sheet.waitFor({ state: 'hidden' })
+      }
+      await add(on, 'Schedule')
+      await instructions.fill('Undo this.')
+      await instructions.clear()
+      await instructions.press('Escape')
+      await sheet.waitFor({ state: 'hidden' })
     },
   },
   'trigger-saved': {
@@ -608,15 +656,79 @@ export default {
       // A press right after the card came up may have been meant for something else.
       await on.waitForTimeout(700)
       await card.getByRole('button', { name: 'Yes, set it up' }).click()
-      await card.getByText('Set up', { exact: true }).waitFor()
+      await card.getByText('Done', { exact: true }).waitFor()
       await on.getByRole('tab', { name: 'Overview' }).click()
       await on.getByText('Weekdays at 09:00').or(on.getByText(/09:00/)).first().waitFor()
       await on.getByRole('tab', { name: 'Chat' }).click()
-      await card.getByText('Set up', { exact: true }).waitFor()
+      await card.getByText('Done', { exact: true }).waitFor()
+    },
+  },
+  // When its triggers would fire: the next runs of a schedule, the recent events of a GitHub trigger, and none for Slack.
+  'setup-preview': {
+    world: 'bots-self-setup',
+    path: page('bot_docs'),
+    run: async (on) => {
+      const card = on.getByRole('region', { name: 'Setup of Docs checker' }).filter({ has: on.getByRole('button', { name: 'Yes, set it up' }) })
+      await card.getByText(/^Next: /).waitFor()
+      await card.getByText('Push to main: Fix the quick start').waitFor()
+      await card.scrollIntoViewIfNeeded()
+    },
+  },
+  // It set itself up without asking, and it can be undone for a while. A no and an undo say so.
+  'setup-applied': {
+    world: 'bots-self-setup',
+    path: page('bot_docs'),
+    run: async (on) => {
+      const card = on.getByRole('region', { name: 'Setup of Docs checker' }).filter({ hasText: 'Check every link' })
+      await card.getByRole('button', { name: 'Undo' }).waitFor()
+      await card.scrollIntoViewIfNeeded()
+    },
+  },
+  'setup-undo': {
+    world: 'bots-self-setup',
+    path: page('bot_docs'),
+    run: async (on) => {
+      const card = on.getByRole('region', { name: 'Setup of Docs checker' }).filter({ hasText: 'Check every link' })
+      await card.getByRole('button', { name: 'Undo' }).click()
+      await card.getByText('Undone', { exact: true }).waitFor()
+      await on.getByRole('tab', { name: 'Overview' }).click()
+      await on.getByText('No triggers yet.').waitFor()
+    },
+  },
+  'setup-declined': {
+    world: 'bots-self-setup',
+    path: page('bot_docs'),
+    run: async (on) => {
+      await on.getByText('Declined', { exact: true }).waitFor()
+      await on.getByText('Undone', { exact: true }).scrollIntoViewIfNeeded()
+    },
+  },
+  'setup-no': {
+    world: 'bots-self-setup',
+    path: page('bot_docs'),
+    run: async (on) => {
+      const card = on.getByRole('region', { name: 'Setup of Docs checker' }).filter({ has: on.getByRole('button', { name: 'Yes, set it up' }) })
+      await card.getByRole('button', { name: 'No', exact: true }).click()
+      await on.getByText('Declined', { exact: true }).nth(1).waitFor()
+    },
+  },
+  // Nexus proposes a bot in its chat. The yes makes it, and opens it.
+  'new-bot-proposed': { world: 'bots-self-setup', refused: '503', path: '/nexus', run: (on) => on.getByRole('region', { name: 'New bot: Friday notes' }).getByRole('button', { name: 'Yes, create it' }).waitFor() },
+  'new-bot-yes': {
+    world: 'bots-self-setup',
+    refused: '503',
+    path: '/nexus',
+    run: async (on) => {
+      const card = on.getByRole('region', { name: 'New bot: Friday notes' })
+      await card.getByRole('button', { name: 'Yes, create it' }).waitFor()
+      // A press right after the card came up may have been meant for something else.
+      await on.waitForTimeout(700)
+      await card.getByRole('button', { name: 'Yes, create it' }).click()
+      await on.getByRole('heading', { name: 'Friday notes' }).waitFor()
     },
   },
   // Its owner changed it on its page since.
-  'setup-outdated': { world: 'bots-setup', path: page('bot_docs'), run: (on) => on.getByText('Docs checker changed since. Ask it again.').waitFor() },
+  'setup-outdated': { world: 'bots-setup', path: page('bot_docs'), run: (on) => on.getByText('The setup of Docs checker changed since. Ask it again.').waitFor() },
   'new-bot-told-phone': {
     world,
     path: '/settings?section=bots',

@@ -4,6 +4,7 @@ import type { Bot } from '@shared/rest/bots'
 import { navigate, replaceRoute } from '@/models/navigation'
 import { useNexusThere } from '@/models/nexusState'
 import { useAccess } from '@/models/access'
+import { cn } from '@/lib/cn'
 import { Button, EmptyState, Icon, IconButton, Loaded, Menu, MenuContent, MenuTrigger, Skeleton, Tabs, TabsList, TabsTrigger, Tooltip, ViewBar } from '@/ui'
 import { pauseBot, useActing, useAdmin, useBot, useRenamingBot } from '../api'
 import { BotItems } from '../BotMenu'
@@ -57,14 +58,14 @@ function Head({ bot, tab }: { bot: Bot; tab: Tab }) {
   const acting = useActing((s) => !!s[bot.id])
   const blocked = bot.paused ? resumeBlocked(bot.pausedReason) : undefined
   const pause = (
-    <Button size="sm" variant="ghost" icon={bot.paused ? Play : Pause} disabled={acting || !!blocked} onClick={() => void pauseBot(bot, !bot.paused)}>
+    <Button size="sm" variant="ghost" className="@max-[560px]:size-7 @max-[560px]:px-0" icon={bot.paused ? Play : Pause} disabled={acting || !!blocked} onClick={() => void pauseBot(bot, !bot.paused)}>
       <span className="@max-[560px]:sr-only">{bot.paused ? 'Resume' : 'Pause'}</span>
     </Button>
   )
   return (
     <div className="@container shrink-0">
-      <ViewBar border className="@container">
-        <BotMark bot={bot} size={20} className="text-foreground" />
+      <ViewBar border>
+        <BotMark bot={bot} size={20} className="text-foreground @max-[560px]:hidden" />
         <div className="flex min-w-0 flex-1 items-center gap-2">
           {renaming ? (
             <span className="no-drag w-60">
@@ -76,17 +77,17 @@ function Head({ bot, tab }: { bot: Bot; tab: Tab }) {
             </h1>
           )}
           {bot.owner === 'company' && (
-            <Tag>
+            <Tag className="phone:hidden">
               <Icon icon={Building2} size={12} /> <span className="@max-[640px]:hidden">{orgName || 'Company'} bot</span>
             </Tag>
           )}
           {bot.paused && <Tag>Paused</Tag>}
         </div>
         <div className="no-drag flex shrink-0 items-center gap-1">
-          <span className="flex @max-[560px]:hidden">
+          <span className="flex @max-[640px]:hidden">
             <PageTabs bot={bot.id} tab={tab} />
           </span>
-          {canChange(bot, admin) && <RunButton bot={bot} />}
+          {canChange(bot, admin) && <RunButton bot={bot} compact />}
           {canChange(bot, admin) &&
             (blocked ? (
               <Tooltip label={blocked}>
@@ -108,7 +109,7 @@ function Head({ bot, tab }: { bot: Bot; tab: Tab }) {
         </div>
       </ViewBar>
       {/* A phone's bar has no room for the tabs and the bot's buttons: the tabs stand under it. */}
-      <div className="hidden justify-center border-b border-border py-1.5 @max-[560px]:flex">
+      <div className="hidden justify-center border-b border-border py-1.5 @max-[640px]:flex">
         <PageTabs bot={bot.id} tab={tab} />
       </div>
     </div>
@@ -127,4 +128,4 @@ const PageTabs = ({ bot, tab }: { bot: string; tab: Tab }) => (
   </Tabs>
 )
 
-const Tag = ({ children }: { children: React.ReactNode }) => <span className="flex h-5 shrink-0 items-center gap-1 rounded-sm bg-well px-1.5 text-xs text-muted-foreground">{children}</span>
+const Tag = ({ children, className }: { children: React.ReactNode; className?: string }) => <span className={cn('flex h-5 shrink-0 items-center gap-1 rounded-sm bg-well px-1.5 text-xs text-muted-foreground', className)}>{children}</span>

@@ -1,4 +1,4 @@
-// When a snoozed session comes back: the choices offered, and how a wake time reads. As the GPUI app's snooze.rs.
+// When a snoozed session comes back: the choices offered, and how a wake time reads.
 
 const HOUR = 3_600_000
 /** The hours "tonight", "tomorrow morning" and "next week" (a Monday) come back at. */

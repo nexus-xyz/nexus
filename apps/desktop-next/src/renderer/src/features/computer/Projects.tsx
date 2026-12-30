@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Pencil, Plus, SquarePen, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { EditCommand } from '@/features/commands'
-import { Block, DangerRow, Loaded, One, Row, SaveButton, Section, useSave } from '@/features/settings'
+import { Block, confirm, DangerRow, Loaded, One, Row, SaveButton, Section, useSave } from '@/features/settings'
 import { useOffered } from '@/models/engineSettings'
 import { useLists } from '@/models/sessions'
 import { readProjects } from '@/models/sessions/lists'
@@ -226,7 +226,7 @@ function Commands({ project, saved }: { project: string; saved: ProjectCommand[]
         <Row key={one.id} label={one.name} hint={<span className="font-hint break-all">{one.command}</span>}>
           {one.shortcut && <Keys caps={keyCaps(one.shortcut.replace(/Key|Digit/g, ''))} small />}
           <IconButton size="sm" icon={Pencil} label={`Edit ${one.name}`} disabled={busy} onClick={() => setEditing(one)} />
-          <IconButton size="sm" icon={Trash2} label={`Delete ${one.name}`} disabled={busy} onClick={() => void set(saved.filter((other) => other !== one))} />
+          <IconButton size="sm" icon={Trash2} label={`Delete ${one.name}`} disabled={busy} onClick={() => confirm({ title: `Delete “${one.name}”?`, action: 'Delete', danger: true, run: () => set(saved.filter((other) => other.id !== one.id)) })} />
         </Row>
       ))}
       {saved.length === 0 && <Row label="No commands yet" hint="Add one to run it from any session of this project." />}

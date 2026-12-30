@@ -15,7 +15,16 @@ export function Developer() {
   const [name, setName] = useState('')
   const [chosen, setChosen] = useState<string[]>([])
   if (query.isPending) return <Section><Row label="Loading apps…" /></Section>
-  if (!query.data) return <EmptyState title="Developer apps are unavailable" />
+  if (!query.data)
+    return (
+      <div role="alert">
+        <EmptyState
+          title="Couldn't load developer apps"
+          description="The server didn't return a list of apps."
+          action={<Button size="sm" loading={query.isFetching} onClick={() => void query.refetch()}>Try again</Button>}
+        />
+      </div>
+    )
   const { clients, scopes } = query.data
   const allowedScopes = scopes.filter((scope) => chosen.includes(scope))
   const ready = name.trim() && allowedScopes.length > 0 && !save.busy

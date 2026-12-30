@@ -1,9 +1,10 @@
 # Nexus's notice for desktop users: `desktop/stable/notice.json` on downloads.nexus.inc. The app reads it apart from
 # its updater and shows it at the foot of each window, with Download (crates/nexus-desktop-updates, `notice`). Use it
-# when installed builds cannot update by themselves. apps/desktop/packaging/notice.py says what the file holds.
+# when installed builds cannot update by themselves. apps/desktop-next/packaging/notice/notice.py says what the file holds.
 #
 # Who may post or remove it: anyone with write access asks with "Run workflow" on main. The `check` job builds the
-# file with packaging/notice.py, which refuses a file the app would not show, and reads no secret. The `publish` job
+# file with apps/desktop-next/packaging/notice/notice.py, which refuses a file the app would not show, and reads no
+# secret. The `publish` job
 # runs in the environment `desktop-notice`: a reviewer of that environment who is not the person who asked approves
 # it. Only that environment's publisher may write the one object. `dry_run` stops after `check`.
 #
@@ -73,7 +74,7 @@ jobs:
             echo "Asked by $LOGIN: remove desktop/stable/notice.json. The app then shows nothing." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          python3 apps/desktop/packaging/notice.py --message "$MESSAGE" --url "$URL" --min-version "$MIN_VERSION" \
+          python3 apps/desktop-next/packaging/notice/notice.py --message "$MESSAGE" --url "$URL" --min-version "$MIN_VERSION" \
             --channels "$CHANNELS" --out "$RUNNER_TEMP/notice/notice.json"
           {
             echo "Asked by $LOGIN: post desktop/stable/notice.json."

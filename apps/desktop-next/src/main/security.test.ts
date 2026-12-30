@@ -3,9 +3,10 @@ import type { IpcMainInvokeEvent, WebContents } from 'electron'
 import { expect, it, vi } from 'vitest'
 import { guardContents, isOwn, permits, serveRenderer, surfaceOf, trust } from './security'
 
-const fake = vi.hoisted(() => ({ handle: vi.fn(), on: vi.fn() }))
+const fake = vi.hoisted(() => ({ handle: vi.fn(), on: vi.fn(), openExternal: vi.fn() }))
 vi.mock('electron', () => ({
   app: { isPackaged: true, on: fake.on },
+  shell: { openExternal: fake.openExternal },
   protocol: { handle: fake.handle },
   net: { fetch: async () => new Response('app') },
 }))
@@ -50,12 +51,40 @@ it('serves only the form entry and its imports with a separate policy', async ()
   expect(policy).toBe("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; font-src 'self' data:; object-src 'none'; frame-src https: app://pdf; form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
 })
 
-it('allows the initial form load and blocks subsequent frame navigation', () => {
+function guardedWindow() {
+  const setWindowOpenHandler = vi.fn()
+  const window = Object.assign(new EventEmitter(), { id: contents.id, setWindowOpenHandler })
   guardContents()
-  fake.on.mock.calls.find(([name]) => name === 'web-contents-created')![1]({}, contents)
+  fake.on.mock.calls.find(([name]) => name === 'web-contents-created')![1]({}, window)
+  return { window, open: setWindowOpenHandler.mock.calls[0]![0] }
+}
+
+it('rejects frame requests before a matching presenter name can allow them', () => {
+  const { open } = guardedWindow()
+  for (const url of [reader, frame]) {
+    for (const target of ['', 'about:blank']) {
+      expect(open({ url: target, frameName: 'nexus-presenter', referrer: { url } })).toEqual({ action: 'deny' })
+    }
+    expect(open({ url: 'https://example.org', frameName: '_blank', referrer: { url } })).toEqual({ action: 'deny' })
+  }
+  expect(fake.openExternal).not.toHaveBeenCalled()
+})
+
+it('allows the app page to open the sandboxed presenter', () => {
+  const { open } = guardedWindow()
+  for (const url of [app, '']) {
+    expect(open({ url: 'about:blank', frameName: 'nexus-presenter', referrer: { url } })).toMatchObject({
+      action: 'allow',
+      overrideBrowserWindowOptions: { webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } },
+    })
+  }
+})
+
+it('allows the initial form load and blocks subsequent frame navigation', () => {
+  const { window } = guardedWindow()
   function blocked(from: string, url: string, parent = app) {
     const preventDefault = vi.fn()
-    contents.emit('will-frame-navigate', { frame: { url: from, parent: { url: parent } }, isMainFrame: false, url, preventDefault })
+    window.emit('will-frame-navigate', { frame: { url: from, parent: { url: parent } }, isMainFrame: false, url, preventDefault })
     return preventDefault.mock.calls.length > 0
   }
   expect(blocked('about:blank', frame)).toBe(true)

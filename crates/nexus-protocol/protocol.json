@@ -255,6 +255,24 @@
       }
     },
     {
+      "name": "searchProjectFiles",
+      "summary": "Finds files of a project by name, before any session runs in it.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "projectFiles",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/SearchProjectFilesArgs"
+      },
+      "answer": {
+        "$ref": "#/$defs/SearchProjectFilesAnswer"
+      }
+    },
+    {
       "name": "removeProject",
       "summary": "Takes a project off the list and archives its sessions. Its folder stays.",
       "level": "internal",
@@ -5840,6 +5858,7 @@
         "agentWork",
         "sessionDetails",
         "projectSettings",
+        "projectFiles",
         "cloudProjects",
         "cloudClones",
         "folders",
@@ -9619,6 +9638,34 @@
       ],
       "description": "The commands as the server keeps them, with the space around each name and command taken off."
     },
+    "ProjectFileMatch": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Relative to the project's folder: where a session on this computer finds the file."
+        },
+        "cloudPath": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Where a cloud session of the organization's project finds the file: its repository's folder, as the cloud\nmachine names it, then the path in the repository. Only with `repositories`."
+        },
+        "tracked": {
+          "type": "boolean",
+          "description": "Git tracks the file, so a fresh clone of its repository has it."
+        },
+        "ignored": {
+          "type": "boolean",
+          "description": "Git ignores the file."
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "description": "One file of the project."
+    },
     "ProjectMemory": {
       "type": "string",
       "enum": [
@@ -11698,6 +11745,73 @@
         "text"
       ],
       "x-nexus-open": true
+    },
+    "SearchProjectFilesAnswer": {
+      "type": "object",
+      "properties": {
+        "matches": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProjectFileMatch"
+          },
+          "description": "By `path`."
+        },
+        "next": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The cursor of the next page. Absent on the last page."
+        }
+      },
+      "required": [
+        "matches"
+      ]
+    },
+    "SearchProjectFilesArgs": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string",
+          "description": "The project's id on the engine's computer."
+        },
+        "query": {
+          "type": "string",
+          "description": "Plain text. It matches in any letter case."
+        },
+        "by": {
+          "$ref": "#/$defs/SearchBy",
+          "description": "Only `name`: files whose path holds the query."
+        },
+        "repositories": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The organization's project's repositories, as GitHub's `owner/name`, in the project's order. Given: only the\nfiles in the project folder's clones of these repositories match, and each match has its `cloudPath`. A\nclone is a folder right inside the project's folder whose `origin` is the repository, or the project's folder\nitself."
+        },
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The `next` of the page before."
+        },
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "At most `limits.searchMatches`."
+        }
+      },
+      "required": [
+        "project",
+        "query",
+        "by"
+      ]
     },
     "SearchSessionFilesAnswer": {
       "type": "object",

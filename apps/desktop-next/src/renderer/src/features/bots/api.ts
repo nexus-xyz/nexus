@@ -77,14 +77,14 @@ async function act(bot: Bot, title: string, run: () => Promise<Bot>) {
 export const renameBot = (bot: Bot, name: string) => act(bot, `Couldn't rename ${bot.name}`, () => call('bots.change', { bot: bot.id, change: { name } }))
 export const pauseBot = (bot: Bot, paused: boolean) => act(bot, `Couldn't ${paused ? 'pause' : 'resume'} ${bot.name}`, () => call('bots.pause', { bot: bot.id, paused }))
 
-/** One press, one run. It says that the run started only after Gateway's yes. `said`: who pays. */
-export async function runNow(bot: Bot, said: string | undefined, started = 'Run started') {
+/** Gateway can accept the request even when a limit prevents the run from starting. */
+export async function runNow(bot: Bot, said: string | undefined, title = 'Run requested') {
   if (useActing.getState()[bot.id]) return
   const same = samePerson()
   useActing.setState({ [bot.id]: true })
   try {
     await call('bots.run', { bot: bot.id, key: crypto.randomUUID() })
-    if (same()) notify(started, { tone: 'success', description: said })
+    if (same()) notify(title, { tone: 'neutral', description: said })
   } catch (error) {
     if (!same()) return
     const [title, description] = notRun(bot, error as Refused)

@@ -1,21 +1,21 @@
 import { type ReactNode, useState } from 'react'
 import { showHidden } from '@shared/links'
 import { modeDoes } from '@/features/model-picker'
-import { keyCaps } from '@/models/keys'
 import { configureSession, knownSession, useSessionRow } from '@/models/sessions'
 import { createSession } from '@/models/sessions/create'
 import { startWords } from '@/models/sessions/starting'
 import { navigate } from '@/models/navigation'
 import { modeName } from '@/lib/agentWords'
 import { agentName } from '@/lib/format'
-import { Button, Keys } from '@/ui'
+import { Button } from '@/ui'
 import { Markdown } from '@/ui/Markdown'
 import { planOf } from '../prompts'
-import { Card, type CardProps, Reason, useAnswer, useGuard } from './Card'
+import { Card, type CardProps, Reason, useAnswer, useGuard, YesKeys } from './Card'
 import { useChoices } from './SessionPickers'
 
 /** The yeses of a plan: the mode that the agent goes on in. The first is the one a key gives. */
 const GO = ['default', 'acceptEdits', 'auto'] as const
+const start = (mode: string) => `Start, ${modeName(mode).toLowerCase()}`
 
 /** A button's label over what it does, in a few words. */
 function Choice({ label, does, children }: { label: string; does: string; children?: ReactNode }) {
@@ -76,11 +76,11 @@ export function PlanCard({ session, prompt, more, agent }: CardProps) {
       footer={
         // Two groups that wrap as wholes: the yes a key gives is never left alone on a line.
         <>
-          <div className="mr-auto -ml-3 flex flex-wrap">
-            <Button variant="ghost" className="h-auto" disabled={sent} onClick={() => void answer('deny')}>
+          <div className="mr-auto -ml-3 flex flex-wrap gap-1">
+            <Button variant="ghost" className="h-auto min-h-8" disabled={sent} onClick={() => void answer('deny')}>
               No, keep planning
             </Button>
-            <Button variant="ghost" className="h-auto" disabled={sent || !plan.trim() || !row?.project} onClick={(event) => (event.detail === 1 ? aimed() : armed()) && void elsewhere()}>
+            <Button variant="ghost" className="h-auto min-h-8" disabled={sent || !plan.trim() || !row?.project} onClick={(event) => (event.detail === 1 ? aimed() : armed()) && void elsewhere()}>
               <Choice label="Implement in a new session" does="This session keeps planning" />
             </Button>
           </div>
@@ -89,13 +89,13 @@ export function PlanCard({ session, prompt, more, agent }: CardProps) {
               (mode) =>
                 modes.includes(mode) && (
                   <Button key={mode} className="h-auto" disabled={sent} onClick={(event) => (event.detail === 1 ? aimed() : armed()) && void go(mode)}>
-                    <Choice label={modeName(mode)} does={modeDoes(agent, mode) ?? ''} />
+                    <Choice label={start(mode)} does={modeDoes(agent, mode) ?? ''} />
                   </Button>
                 ),
             )}
             <Button variant="primary" className="h-auto" disabled={sent} {...allowing}>
-              <Choice label={modeName(GO[0])} does={modeDoes(agent, GO[0]) ?? ''}>
-                <Keys quiet caps={keyCaps('Mod+Enter')} className="text-current! opacity-80" />
+              <Choice label={start(GO[0])} does={modeDoes(agent, GO[0]) ?? ''}>
+                <YesKeys />
               </Choice>
             </Button>
           </div>

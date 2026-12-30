@@ -15,7 +15,7 @@ export default {
     // Gateway's page: what each took from the budget, and the totals of all.
     return {
       running: 2,
-      sessions: sessions.filter((s) => !query.get('status') || s.status === query.get('status')).map((s) => ({ ...s, spend: s.via === 'nexus' ? { calls: 12, usd: 0.84 } : { calls: 0, usd: 0 } })),
+      sessions: sessions.filter((s) => (['status', 'agent', 'via'] as const).every((name) => !query.get(name) || s[name] === query.get(name))).map((s) => ({ ...s, spend: s.via === 'nexus' ? { calls: 12, usd: 0.84 } : { calls: 0, usd: 0 } })),
       nextCursor: null,
       totals: { sessions: 4, calls: 36, costUsd: '2.520000', planSessions: 1, planReported: 1, planEstimatedUsd: '1.200000', planUnpricedCalls: 0 },
     }

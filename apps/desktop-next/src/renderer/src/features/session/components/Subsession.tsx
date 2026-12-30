@@ -47,6 +47,7 @@ function Refused({ reason, task }: { reason: string; task?: string }) {
         <Icon icon={X} size={14} className="text-destructive" />
         <span className="min-w-0 flex-1 truncate text-foreground">{task ?? 'Subsession'}</span>
         <span className="text-xs text-destructive">Couldn&apos;t start</span>
+        <Chevron open={open} className="text-faint" />
       </button>
       {open && <p className="selectable px-3 pb-2 text-sm text-muted-foreground">{reason}</p>}
     </div>
@@ -82,11 +83,13 @@ export function SubsessionCard({ child, prompt, more }: { child: string; prompt?
     <article aria-label={`Subsession: ${title}`} className="rounded-md bg-card ring-1 ring-ring-panel">
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="focus-ring flex min-h-9 w-full items-center gap-2 rounded-md px-3 text-left text-sm">
         <Mark row={row} state={state} />
-        <span className="min-w-0 flex-1 truncate text-foreground">{title}</span>
-        {row?.agent && <Who row={row} className="text-xs text-faint" />}
-        {starting && <span className="shimmer shrink-0 text-xs">Starting in the cloud</span>}
-        {WORDS[state] && <span className={cn('shrink-0 text-xs', state === 'needs' ? 'text-waiting' : state === 'failed' ? 'text-destructive' : 'text-faint')}>{WORDS[state]}</span>}
-        {time && <span className="shrink-0 text-xs text-faint tabular-nums">{time}</span>}
+        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 py-1.5">
+          <span className="min-w-28 flex-1 truncate text-foreground">{title}</span>
+          {row?.agent && <Who row={row} className="text-xs text-faint" />}
+          {starting && <span className="shimmer shrink-0 text-xs">Starting in the cloud</span>}
+          {WORDS[state] && <span className={cn('shrink-0 text-xs', state === 'needs' ? 'text-waiting' : state === 'failed' ? 'text-destructive' : 'text-faint')}>{WORDS[state]}</span>}
+          {time && <span className="shrink-0 text-xs text-faint tabular-nums">{time}</span>}
+        </span>
         <Chevron open={open} className="text-faint" />
       </button>
       <div className="flex flex-col gap-1.5 px-3 pb-2 empty:hidden">
@@ -238,7 +241,7 @@ function Compare({ attempts }: { attempts: readonly SessionRow[] }) {
   return (
     <section aria-label="Attempts" className="rounded-md bg-card ring-1 ring-ring-panel">
       <header className="flex min-h-9 items-center gap-2 px-3 text-sm">
-        <span className="min-w-0 flex-1 truncate font-medium text-foreground">{compareHeader(attempts)}</span>
+        <span className="min-w-0 flex-1 py-1.5 font-medium text-pretty text-foreground [overflow-wrap:anywhere]">{compareHeader(attempts)}</span>
         {stoppable.length > 0 && (
           <Button size="sm" variant="ghost" onClick={() => stopCrew(stoppable)}>
             Stop all
@@ -252,16 +255,18 @@ function Compare({ attempts }: { attempts: readonly SessionRow[] }) {
           return (
             <li key={row.id} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 border-t border-border px-3 py-1.5 text-sm">
               <Mark row={row} state={state === 'discarded' ? 'stopped' : state} />
-              <span className="flex min-w-0 flex-1">
+              <span className="flex min-w-28 flex-1">
                 <Who row={row} className="shrink! text-foreground" />
               </span>
               <span className={cn('text-xs', state === 'failed' ? 'text-destructive' : state === 'needs' ? 'text-waiting' : 'text-faint')}>{word}</span>
               <Stat row={row} />
-              {attemptActions(row).map((action) => (
-                <Button key={action} size="sm" variant="ghost" onClick={() => (action === 'keep' ? void mergeAttempt(row.id, 'keep') : action === 'diff' ? reviewDiff(row.id) : open(row.id))}>
-                  {ATTEMPT[action]}
-                </Button>
-              ))}
+              <span className="ml-auto flex shrink-0 gap-2 empty:hidden">
+                {attemptActions(row).map((action) => (
+                  <Button key={action} size="sm" variant="ghost" onClick={() => (action === 'keep' ? void mergeAttempt(row.id, 'keep') : action === 'diff' ? reviewDiff(row.id) : open(row.id))}>
+                    {ATTEMPT[action]}
+                  </Button>
+                ))}
+              </span>
             </li>
           )
         })}

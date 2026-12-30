@@ -1,5 +1,5 @@
-//! Where a desktop app's Code commands go: the app's own workbench while it holds the store's lock, or the background
-//! service that holds it ("Keep agents running when Nexus quits", [`crate::local`]). Nexus GPUI's runner sends all its
+//! Where the desktop app's Code commands go: the app's own workbench while it holds the store's lock, or the background
+//! service that holds it ("Keep agents running when Nexus quits", [`crate::local`]). The desktop app's runner sends all its
 //! commands through it, and its outside access runs its tools through it.
 //!
 //! Each method has the name and the answer of the `nexus_workbench::api::Api` method the app called before, so the
@@ -300,14 +300,13 @@ impl Engine {
     pub async fn answer_remote_control(
         &self,
         accept: bool,
-        signed_in_at: Option<i64>,
     ) -> Result<nexus_workbench::session_sync::control::Settings, String> {
         match &self.service {
             Some(remote) => {
-                let args = json!({"accept": accept, "signedInAt": signed_in_at});
+                let args = json!({"accept": accept});
                 Self::relay(remote, "wb_remote_control_answer", args).await
             }
-            None => self.api.answer_remote_control(accept, signed_in_at).await,
+            None => self.api.answer_remote_control(accept).await,
         }
     }
 

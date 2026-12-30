@@ -3,6 +3,7 @@ import { type ReactNode, useState } from 'react'
 import { cn } from '@/lib/cn'
 import type { LimitLeft } from '@/lib/limits'
 import { startOn } from '@/models/agents'
+import { useOwnCloud } from '@/models/cloudPlans'
 import type { PlanAccount, PlanMaker } from '@/models/plans'
 import { AgentMark, Button, Icon, IconButton, Menu, MenuCheckItem, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Switch } from '@/ui'
 import { LimitBars, LimitsWaiting } from '@/ui/Meter'
@@ -74,7 +75,9 @@ function Block({ maker, account, manage, picks, skips, children }: { maker: Plan
   const ended = endedWords(maker, account)
   const here = isHere(account)
   const name = nameOf(maker, account)
-  const kept = !here && !ended && (account.off ? 'Not available in the cloud right now' : 'Cloud only')
+  const ownCloud = useOwnCloud()
+  const kept = !here && !ended && (ownCloud ? "Not used on your organization's machines" : account.off ? 'Not available in the cloud right now' : 'Cloud only')
+  const local = here && !account.connected && !ended && !account.off && !ownCloud && 'Not connected for the cloud'
   return (
     <div
       className={cn(
@@ -85,31 +88,33 @@ function Block({ maker, account, manage, picks, skips, children }: { maker: Plan
         'in-[li:first-child]:first:before:rounded-t-md',
       )}
     >
-      <div className="flex min-h-9 items-center gap-3">
+      <div className="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-2">
         <MarkTile agent={agent} />
-        <div className="min-w-0 flex-1">
+        <div className="min-w-40 flex-1">
           <div className="flex items-center gap-1.5 text-base leading-5 text-foreground">
             <span className="truncate" title={name}>
               {name}
             </span>
-            {account.connected && <Yes />}
+            {account.connected && (here || !ownCloud) && <Yes />}
           </div>
-          <About words={[account.email && (account.plan ?? plan), kept, manage.resets?.(maker, account)?.text, skips && here && manage.switches?.(maker)?.skipped(account) && 'Skipped when switching', !ended && state === 'none' && 'Limits not available', !ended && !!limits.length && read && `Last read ${read}`]} ended={ended} />
+          <About words={[account.email && (account.plan ?? plan), kept || local, manage.resets?.(maker, account)?.text, skips && here && manage.switches?.(maker)?.skipped(account) && 'Skipped when switching', !ended && state === 'none' && 'Limits not available', !ended && !!limits.length && read && `Last read ${read}`]} ended={ended} />
         </div>
-        {picks && (
-          // The whole block picks it. What else can be pressed stands over this.
-          <label className="shrink-0 text-xs after:absolute after:inset-y-0 after:-inset-x-4">
-            <input type="radio" name={`account-${agent}`} aria-label={[name, account.email && account.plan].filter(Boolean).join(', ')} className="peer sr-only" checked={account.starts} onChange={() => startOn(agent, account.id)} />
-            {account.starts ? (
-              <span className="flex h-5 items-center rounded-full bg-muted px-2 text-foreground">Default</span>
-            ) : (
-              <span className="transition-state text-muted-foreground opacity-0 group-hover/account:opacity-100 peer-focus-visible:opacity-100 pointer-coarse:opacity-100">Make default</span>
-            )}
-          </label>
-        )}
-        <div className="relative z-1 flex shrink-0 items-center gap-1.5 empty:hidden">
-          {children}
-          <More maker={maker} account={account} manage={manage} />
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-3">
+          {picks && (
+            // The whole block picks it. What else can be pressed stands over this.
+            <label className="shrink-0 text-xs after:absolute after:inset-y-0 after:-inset-x-4">
+              <input type="radio" name={`account-${agent}`} aria-label={[name, account.email && account.plan].filter(Boolean).join(', ')} className="peer sr-only" checked={account.starts} onChange={() => startOn(agent, account.id)} />
+              {account.starts ? (
+                <span className="flex h-5 items-center rounded-full bg-muted px-2 text-foreground">Default</span>
+              ) : (
+                <span className="transition-state text-muted-foreground opacity-0 group-hover/account:opacity-100 peer-focus-visible:opacity-100 pointer-coarse:opacity-100">Make default</span>
+              )}
+            </label>
+          )}
+          <div className="relative z-1 flex shrink-0 items-center gap-1.5 empty:hidden">
+            {children}
+            <More maker={maker} account={account} manage={manage} />
+          </div>
         </div>
       </div>
       {!ended && (limits.length > 0 || state === 'reads') && (limits.length ? <LimitBars of={limits} old={!!read} className="mt-2 ml-11" /> : <LimitsWaiting className="mt-2 ml-11" />)}

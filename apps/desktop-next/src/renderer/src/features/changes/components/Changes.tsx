@@ -119,7 +119,7 @@ export function Changes({ session }: { session: string }) {
         <>
           {diffs.data.cut && <p className="shrink-0 bg-warning/14 px-3 py-1 text-xs text-foreground">This diff is too large, so only part of it is shown.</p>}
           <div className="flex min-h-0 flex-1 flex-col @[620px]:flex-row">
-            <FileList session={session} back={back(view.against, git.data)} diffs={files} filter={all.length > 1 ? view.filter : undefined} open={listed} onShow={(path) => (setListed(false), setChangesView(session, { folded: { ...view.folded, [path]: false } }), setShow({ path }))} />
+            <FileList session={session} back={back(view.against, git.data)} diffs={files} filter={all.length > 1 || view.filter ? view.filter : undefined} open={listed} onShow={(path) => (setListed(false), setChangesView(session, { folded: { ...view.folded, [path]: false } }), setShow({ path }))} />
             {files.length === 0 ? <EmptyState className="flex-1" title="No file matches" description={`No changed file has “${view.filter.trim()}” in its path.`} /> : <DiffList
               session={session}
               files={files}

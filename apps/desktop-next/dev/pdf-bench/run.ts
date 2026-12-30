@@ -15,7 +15,7 @@ const manifest = PDF_CORPUS && join(PDF_CORPUS, 'manifest.json')
 const jobs: Job[] = []
 
 function add(job: Job, file?: string) {
-  if (job.kind !== 'baseline' && job.kind !== 'blank' && (!file || !statSync(file, { throwIfNoEntry: false })?.isFile())) {
+  if (job.kind !== 'theme' && job.kind !== 'baseline' && job.kind !== 'blank' && (!file || !statSync(file, { throwIfNoEntry: false })?.isFile())) {
     console.log('skip', job.kind, job.label ?? job.path, 'missing file')
     return
   }

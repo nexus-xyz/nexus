@@ -525,7 +525,15 @@ async fn find_lists_matches_and_do_refuses_an_unknown_id() {
     let first = &found["actions"][0];
     assert_eq!(first["id"], "session.archive");
     assert_eq!(first["tier"], "reversible");
+    assert_eq!(first["class"], "state");
     assert_eq!(first["args"]["type"], "object");
+    let (_, found) = bench.call("lead", FIND, json!({"query": "open session window"})).await;
+    let open = found["actions"]
+        .as_array()
+        .expect("actions")
+        .iter()
+        .find(|action| action["id"] == "session.open");
+    assert_eq!(open.expect("listed")["class"], "window");
     let (failed, answer) = bench.call("lead", DO, json!({"id": "session.delete_everything"})).await;
     assert!(failed);
     assert_eq!(answer["code"], "unknown_action");
@@ -545,6 +553,11 @@ async fn a_window_action_with_no_window_open_answers_ui_unavailable() {
     let (failed, answer) = bench.call("lead", DO, json!({"id": "window.read"})).await;
     assert!(failed);
     assert_eq!(answer["code"], "ui_unavailable");
+    let message = answer["message"].as_str().expect("a message");
+    assert!(
+        message.contains("notification"),
+        "the agent hears what to do instead: {message}"
+    );
     assert!(bench.host.windows.lock().expect("windows").is_empty());
     assert!(bench.host.notices.lock().expect("notices").is_empty());
 }
@@ -749,6 +762,39 @@ async fn a_link_write_carries_its_revision_so_a_retry_repairs_the_store_and_an_o
         links().iter().map(|link| (link.rev, link.manual)).collect::<Vec<_>>(),
         [(4, true)]
     );
+}
+
+/// An undo that finds no window changes nothing, so it stays: it is still listed, and works once a window is open. Then
+/// it is used.
+#[tokio::test]
+async fn an_undo_that_found_no_window_works_when_one_opens() {
+    let bench = bench();
+    let open = |open| bench.host.window_open.store(open, std::sync::atomic::Ordering::SeqCst);
+    open(true);
+    let project = bench.workbench.record("other").expect("a session").summary.project_id;
+    let fold = json!({"id": "project.fold", "args": {"project_ids": [project]}});
+    let (failed, answer) = bench.call("lead", DO, fold).await;
+    assert!(!failed, "{answer}");
+    let token = answer["undo"].as_str().expect("an undo token").to_string();
+    let undo = || bench.workbench.undo_app_action(&token, Some("lead"));
+
+    open(false);
+    for _ in 0..2 {
+        assert_eq!(
+            undo().expect_err("no window is open").code,
+            crate::linked::OrchCode::UiUnavailable
+        );
+    }
+    let listed = bench.workbench.undoable_actions("lead");
+    assert_eq!(
+        listed.iter().map(|undo| undo.run.as_str()).collect::<Vec<_>>(),
+        [&token]
+    );
+
+    open(true);
+    assert_eq!(undo().expect("undone")["undone"][0]["id"], "project.fold");
+    assert!(undo().is_err(), "an undo runs once");
+    assert!(bench.workbench.undoable_actions("lead").is_empty());
 }
 
 /// A fold and the side pane are changes: the person gets an Undo notice, and the undo goes back to the window. Opening

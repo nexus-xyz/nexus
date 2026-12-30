@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import type { Page } from 'playwright-core'
 import type { Shots } from './shots'
 
@@ -14,6 +15,54 @@ export default {
     run: async (page) => {
       const { list } = await open(page)
       await list.getByRole('option', { name: /^New session/ }).first().waitFor()
+    },
+  },
+  // Another session arrives above the choice the person made with Tab.
+  late: {
+    path: '/session/cs_dark',
+    run: async (page) => {
+      const settings = page.getByRole('option', { name: /^Settings/, selected: true })
+      await page.route('**/v1/search?*', async (route) => {
+        await settings.waitFor()
+        await route.fulfill({ json: { groups: [{ label: 'Sessions', results: [{ entity: 'session', id: 'cs_more', title: 'Theme notes' }] }] } })
+      })
+      await page.getByRole('log').waitFor()
+      await page.keyboard.press('Control+k')
+      const field = page.getByRole('combobox', { name: 'Search or jump to' })
+      await field.fill('theme')
+      await page.getByRole('option', { name: /Add a dark theme/, selected: true }).waitFor()
+      await field.press('Tab')
+      await page.getByRole('option', { name: 'Theme notes' }).waitFor()
+      assert.ok(await settings.isVisible(), 'a late result took the selection')
+    },
+  },
+  composing: {
+    path: '/session/cs_dark',
+    run: async (page) => {
+      await page.getByRole('log').waitFor()
+      await page.keyboard.press('Control+k')
+      const field = page.getByRole('combobox', { name: 'Search or jump to' })
+      await field.fill('/')
+      await page.getByRole('option', { name: /^New session/, selected: true }).waitFor()
+      await field.dispatchEvent('keydown', { key: 'Enter', isComposing: true })
+      assert.ok(await field.isVisible(), 'Enter closed the palette during composition')
+      await field.dispatchEvent('keydown', { key: 'ArrowDown', isComposing: true })
+      assert.ok(await page.getByRole('option', { name: /^New session/, selected: true }).isVisible())
+    },
+  },
+  // A long message should not squeeze a title that fits.
+  snippet: {
+    run: async (page) => {
+      const title = 'Plan the offsite'
+      const snippet = 'The price for a room includes breakfast, printing the badges, two breaks, lunch and use of the meeting rooms on both days.'
+      await page.route('**/v1/search?*', (route) => route.fulfill({ json: { groups: [{ label: 'Sessions', results: [{ entity: 'session', id: 'cs_rooms', title, messageId: 'm_1', snippet: { text: snippet } }] }] } }))
+      await page.keyboard.press('Control+k')
+      const field = page.getByRole('combobox', { name: 'Search or jump to' })
+      await field.fill('badges')
+      const result = page.getByRole('option', { name: /Plan the offsite/ })
+      await result.getByText(snippet).waitFor()
+      assert.ok(await result.getByText(title, { exact: true }).evaluate((el) => el.scrollWidth <= el.clientWidth), 'The snippet squeezed the title')
+      assert.ok(await result.getByText(snippet).evaluate((el) => el.clientWidth > 0 && el.scrollWidth > el.clientWidth))
     },
   },
   // Gateway's hits, under what the device has.

@@ -1,1 +1,1 @@
-export { timesOf } from './words'
+export { timesOf, whenOf } from './words'

@@ -3,8 +3,8 @@
 //!
 //! The browser runs as the host's own user, never as root, with its sandbox on. Its profile is a new, empty folder that
 //! goes with it: no cookies of the person's are in it. The host talks to it over a pair of pipes that no other process
-//! has, never over a port. Only on Windows, where a program cannot get such pipes by number, it is a port on loopback
-//! that the browser picks and writes to `DevToolsActivePort` in the profile.
+//! has, never over a port. On Unix the pipes are its descriptors 3 and 4; on Windows, two handles it inherits and
+//! finds by number on its command line.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -84,17 +84,14 @@ impl Launch for Chromium {
                 &home,
             )
             .ok_or(kind.missing())?;
-            let mut command = command(&program, &profile);
-            command.stderr(std::process::Stdio::piped()).kill_on_drop(true);
-            let mut process = command
-                .spawn()
-                .map_err(|error| format!("The machine's browser did not start: {error}"))?;
+            let (mut process, devtools) =
+                start(&program, &profile).map_err(|error| format!("The machine's browser did not start: {error}"))?;
             let said = Arc::new(Mutex::new(Vec::new()));
             let reading = process
                 .stderr
                 .take()
                 .map(|stderr| nexus_task::spawn(read(stderr, said.clone())));
-            if let Some(devtools) = ready(&mut process, &profile).await {
+            if let Some(devtools) = ready(devtools).await {
                 return Ok(Launched {
                     devtools,
                     process: Some(process),
@@ -120,51 +117,60 @@ impl Launch for Chromium {
 #[cfg(unix)]
 const ON_PIPES: &str = r#"exec 3<&0 4>&1 </dev/null >/dev/null; exec "$@""#;
 
+/// Starts `program` with its error output piped, and the host's connection to it over its pipes.
 #[cfg(unix)]
-pub(crate) fn command(program: &Path, profile: &Path) -> tokio::process::Command {
+pub(crate) fn start(program: &Path, profile: &Path) -> std::io::Result<(tokio::process::Child, Devtools)> {
     let mut command = nexus_workbench::process::async_command("/bin/sh");
     command
         .args(["-c", ON_PIPES, "sh"])
         .arg(program)
         .args(arguments(profile))
         .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped());
-    command
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let mut process = command.spawn()?;
+    let (Some(to), Some(from)) = (process.stdin.take(), process.stdout.take()) else {
+        return Err(std::io::Error::other("the browser has no pipes"));
+    };
+    Ok((process, Devtools::over_pipes(to, from)))
 }
 
+/// Starts `program` with its error output piped, and the host's connection to it over its pipes.
 #[cfg(windows)]
-fn command(program: &Path, profile: &Path) -> tokio::process::Command {
+pub(crate) fn start(program: &Path, profile: &Path) -> std::io::Result<(tokio::process::Child, Devtools)> {
+    use std::os::windows::io::{AsRawHandle as _, OwnedHandle};
+    // The browser reads calls from `calls` and writes answers to `answers`. The host keeps the other ends.
+    let (calls, to) = std::io::pipe()?;
+    let (from, answers) = std::io::pipe()?;
+    nexus_process_tree::inheritable(&calls)?;
+    nexus_process_tree::inheritable(&answers)?;
     let mut command = nexus_workbench::process::async_command(program);
     command
+        .arg(format!(
+            "--remote-debugging-io-pipes={},{}",
+            calls.as_raw_handle().addr(),
+            answers.as_raw_handle().addr()
+        ))
         .args(arguments(profile))
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null());
-    command
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let spawned = command.spawn();
+    // The browser has its own copies now. The host's would keep the pipes open after the browser ends.
+    drop((calls, answers));
+    let process = spawned?;
+    let file = |handle: OwnedHandle| tokio::fs::File::from_std(std::fs::File::from(handle));
+    Ok((process, Devtools::over_pipes(file(to.into()), file(from.into()))))
 }
 
-/// The connection to `process`, once it answers. None: it stopped, or took too long.
-#[cfg(unix)]
-pub(crate) async fn ready(process: &mut tokio::process::Child, _profile: &Path) -> Option<Devtools> {
-    let devtools = Devtools::over_pipes(process.stdin.take()?, process.stdout.take()?);
+/// `devtools`, once the browser answers on it. None: it stopped, or took too long.
+pub(crate) async fn ready(devtools: Devtools) -> Option<Devtools> {
     let answered = devtools
         .call_within(START_WAIT, None, "Browser.getVersion", serde_json::json!({}))
         .await;
     answered.is_ok().then_some(devtools)
-}
-
-#[cfg(windows)]
-async fn ready(process: &mut tokio::process::Child, profile: &Path) -> Option<Devtools> {
-    let started = std::time::Instant::now();
-    while started.elapsed() < START_WAIT && matches!(process.try_wait(), Ok(None)) {
-        let url = std::fs::read_to_string(profile.join("DevToolsActivePort"))
-            .ok()
-            .and_then(|text| active_port(&text));
-        if let Some(url) = url {
-            return Devtools::connect(&url).await.ok();
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    None
 }
 
 /// Reads all a browser writes to its error output, so that it never waits on a full pipe, and keeps the start.
@@ -192,13 +198,8 @@ pub(crate) const NO_BROWSER_HERE: &str = "The Nexus app is closed, and this comp
 
 /// The browser's flags: headless, the profile, how the host reaches it, and a fixed viewport.
 pub(crate) fn arguments(profile: &Path) -> Vec<String> {
-    let reached: &[&str] = if cfg!(windows) {
-        &["--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0"]
-    } else {
-        &["--remote-debugging-pipe"]
-    };
-    let mut flags: Vec<String> = reached.iter().map(ToString::to_string).collect();
-    flags.extend([
+    vec![
+        "--remote-debugging-pipe".into(),
         "--headless=new".into(),
         format!("--user-data-dir={}", profile.display()),
         format!("--window-size={WIDTH},{HEIGHT}"),
@@ -211,8 +212,7 @@ pub(crate) fn arguments(profile: &Path) -> Vec<String> {
         "--password-store=basic".into(),
         "--use-mock-keychain".into(),
         "about:blank".into(),
-    ]);
-    flags
+    ]
 }
 
 /// The program to start: `named` (the variable's) when it is a file, else the first of [`ON_PATH`] on `path`, else an
@@ -283,14 +283,4 @@ fn installed(home: &Path) -> Vec<PathBuf> {
             .collect();
     }
     Vec::new()
-}
-
-/// The DevTools address in `DevToolsActivePort`'s text: the port on its first line, the browser's path on its second.
-#[cfg(any(windows, test))]
-pub(crate) fn active_port(text: &str) -> Option<String> {
-    let mut lines = text.lines();
-    let port: u16 = lines.next()?.trim().parse().ok().filter(|port| *port > 0)?;
-    let path = lines.next()?.trim();
-    path.starts_with("/devtools/browser/")
-        .then(|| format!("ws://127.0.0.1:{port}{path}"))
 }

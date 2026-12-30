@@ -13,10 +13,12 @@ import moire from './tiles/moire.webp'
 import orbits from './tiles/orbits.webp'
 
 const TILES = { eclipse, lattice, orbits, convergence, moire, horizon, meadow }
+/** Coloured Meadow's tile: its sky, hills and grass, where the art has them. */
+const MEADOW_TILE = 'linear-gradient(var(--color-meadow-sky) 45%, var(--color-meadow-hills) 55%, var(--color-meadow-grass) 62%)'
 const NAMES: [Pick, string][] = [['none', 'None'], ['eclipse', 'Eclipse'], ['lattice', 'Lattice'], ['orbits', 'Orbits'], ['convergence', 'Convergence'], ['moire', 'Moiré'], ['horizon', 'Horizon'], ['meadow', 'Meadow'], ['daily', 'Daily']]
 
 export function Picker() {
-  const { pick, strength, motion } = useChoice()
+  const { pick, strength, motion, coloured } = useChoice()
   const reduced = useReduced()
   const [now] = useState(() => Date.now())
   const off = pick === 'none' && 'opacity-50'
@@ -38,7 +40,7 @@ export function Picker() {
             <button key={id} type="button" role="radio" aria-checked={id === pick} tabIndex={id === pick ? 0 : -1} title={id === 'daily' ? 'A new one each day' : undefined} onClick={() => choose({ pick: id })} className="transition-state group/tile flex flex-col items-center gap-1 rounded-control text-xs text-muted-foreground hover:text-foreground aria-checked:text-foreground">
               <span className={cn('rounded-control p-px ring-[1.5px]', id === pick ? 'ring-foreground' : 'ring-transparent')}>
                 <span className="flex h-[38px] w-15 items-center justify-center rounded-sm bg-background ring-1 ring-ring-control ring-inset">
-                  {art ? <span className="size-full rounded-sm bg-foreground mask-cover mask-center" style={{ maskImage: `url(${TILES[art]})` }} /> : <Icon icon={Ban} size={14} className="text-faint" />}
+                  {art ? <span className="size-full rounded-sm bg-foreground mask-cover mask-center" style={{ maskImage: `url(${TILES[art]})`, ...(art === 'meadow' && coloured && { background: MEADOW_TILE }) }} /> : <Icon icon={Ban} size={14} className="text-faint" />}
                 </span>
               </span>
               {name}
@@ -56,6 +58,15 @@ export function Picker() {
         </span>
         <Switch label="Motion" checked={motion && !reduced} disabled={reduced} onCheckedChange={(motion) => choose({ motion })} />
       </div>
+      {artOf(pick, now) === 'meadow' && (
+        <div className="mx-1.5 flex items-center gap-3 py-1.5">
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="text-sm text-foreground">Coloured</span>
+            <span className="text-xs text-faint">Sky, clouds and grass in colour</span>
+          </span>
+          <Switch label="Coloured" checked={coloured} onCheckedChange={(coloured) => choose({ coloured })} />
+        </div>
+      )}
     </>
   )
 }

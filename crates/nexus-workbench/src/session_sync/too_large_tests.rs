@@ -21,6 +21,24 @@ fn a_tool_result_keeps_its_call_and_says_it_was_left_out() {
 }
 
 #[test]
+fn a_request_keeps_what_answers_it_without_its_input() {
+    let out = shape(
+        json!({ "kind": "approval", "requestId": "r1", "toolUseId": "c1", "tool": "Write", "parent": null, "description": "Save it" }),
+        400 * 1024,
+    );
+    assert_eq!(
+        out,
+        json!({ "kind": "approval", "requestId": "r1", "toolUseId": "c1", "tool": "Write", "description": "Save it",
+            "omittedBytes": 400 * 1024 })
+    );
+    // From the whole body, as the device link reads one: the input stays out.
+    let body = json!({ "kind": "approval", "requestId": "r2", "tool": "Bash", "input": { "command": "x".repeat(300 * 1024) } });
+    let out: Value = serde_json::from_str(&placeholder_of(&body.to_string())).expect("json");
+    assert_eq!(out["requestId"], "r2");
+    assert!(out.get("input").is_none());
+}
+
+#[test]
 fn a_turn_end_keeps_its_status_and_names_the_error_only_for_an_error() {
     let failed = shape(json!({ "kind": "turnEnd", "turnId": "u", "status": "error" }), 2048);
     assert_eq!(failed["status"], "error");
@@ -36,6 +54,7 @@ fn a_kind_the_timeline_cannot_place_becomes_a_notice() {
         json!({ "kind": "usage", "model": "m" }),
         json!({ "kind": "toolResult" }),
         json!({ "kind": "tool", "id": "t1" }),
+        json!({ "kind": "approval", "tool": "Bash" }),
         json!({ "kind": "futureEvent" }),
         json!({ "id": "x" }),
         json!("not an object"),

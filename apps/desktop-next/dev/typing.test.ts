@@ -182,7 +182,7 @@ describe('the keyboard’s ring', () => {
 describe('undo in the message box', () => {
   it('goes back a burst at a time, not a letter', async () => {
     await box().pressSequentially('hello world', { delay: 10 })
-    await page.keyboard.press('Control+z')
+    await page.keyboard.press('ControlOrMeta+z')
     expect(await box().inputValue()).toBe('')
   })
 })

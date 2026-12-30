@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus } from 'lucide-react'
 import { useState } from 'react'
 import { flushSync } from 'react-dom'
-import { CardTitle, confirm, FormRow, Loaded, Note, One, Row, Section, Table, useSave } from '@/features/settings'
+import { confirm, FormRow, Loaded, Note, One, Row, Section, Table, useSave } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { navigate, useRoute } from '@/models/navigation'
 import { notify } from '@/models/notices'
@@ -221,7 +221,6 @@ function Detail({ team, teams, manage, open }: { team: TeamDetail; teams: Team[]
       )}
       <Members team={team} manage={manage} userId={access.userId} spent={spend.data?.people} makeDefault={makeDefault} />
       {manage && <Add team={team} />}
-      <CardTitle className="mt-8 mb-2.5">Models</CardTitle>
       <Scope team={team.slug} />
       {manage && <Settings key={team.slug} team={team} teams={teams} open={open} />}
     </>
@@ -251,20 +250,20 @@ function Members({ team, manage, userId, spent, makeDefault }: { team: TeamDetai
               <>
                 {member ? (
                   <>
-                    <div className="truncate">
+                    <div>
                       {member.name || member.email || 'Someone'}
                       {member.userId === userId && ' (you)'}
                     </div>
-                    {member.name && <div className="truncate text-xs text-muted-foreground">{member.email}</div>}
+                    {member.name && <div className="text-xs text-muted-foreground">{member.email}</div>}
                   </>
                 ) : (
                   <>
-                    <div className="truncate">{waiting!.email}</div>
-                    <div className="truncate text-xs text-muted-foreground">Pending until they join</div>
+                    <div>{waiting!.email}</div>
+                    <div className="text-xs text-muted-foreground">Pending until they join</div>
                   </>
                 )}
                 {/* A narrow card has no room for more columns: what they say goes under the name. */}
-                <span className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground lg:hidden">
+                <span className="hidden flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground @max-3xl:flex">
                   {memberFacts({
                     lead: (member ?? waiting)!.lead,
                     pending: !member,
@@ -272,7 +271,7 @@ function Members({ team, manage, userId, spent, makeDefault }: { team: TeamDetai
                     home: waiting?.home ?? false,
                     spentUsd: member ? spent?.[member.userId] : undefined,
                   }).map((fact) => (
-                    <span key={fact.key} className="min-w-0 sm:whitespace-nowrap">
+                    <span key={fact.key} className="min-w-0">
                       {fact.key === 'role' ? (
                         <>
                           <span className="sr-only">{fact.label}: </span>
@@ -287,9 +286,9 @@ function Members({ team, manage, userId, spent, makeDefault }: { team: TeamDetai
               </>
             ),
           },
-          { head: 'Role', wide: true, cell: ({ member, waiting }) => <Badge tone={(member ?? waiting)!.lead ? 'info' : 'neutral'}>{roleLabel((member ?? waiting)!.lead)}</Badge> },
-          { head: 'Spent, 30 days', wide: true, end: true, cell: ({ member }) => spendLabel(member ? spent?.[member.userId] : undefined) },
-          { head: 'Default team', wide: true, cell: ({ member, waiting }) => defaultTeamLabel(!member, member?.isDefault ?? false, waiting?.home ?? false) },
+          { head: 'Role', wide: 'very', cell: ({ member, waiting }) => <Badge tone={(member ?? waiting)!.lead ? 'info' : 'neutral'}>{roleLabel((member ?? waiting)!.lead)}</Badge> },
+          { head: 'Spent, 30 days', wide: 'very', end: true, cell: ({ member }) => spendLabel(member ? spent?.[member.userId] : undefined) },
+          { head: 'Default team', wide: 'very', cell: ({ member, waiting }) => defaultTeamLabel(!member, member?.isDefault ?? false, waiting?.home ?? false) },
           {
             head: '',
             cell: ({ member, waiting }) => (
@@ -397,22 +396,30 @@ function Settings({ team, teams, open }: { team: TeamDetail; teams: Team[]; open
 
   return (
     <Section title="Team settings" anchor="team-settings">
-      <FormRow label="Name">{(id) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} />}</FormRow>
-      <FormRow label="Short name">{(id) => <Input id={id} value={slug} onChange={(e) => setSlug(e.target.value)} />}</FormRow>
-      <FormRow label="Kind">{(id) => <Input id={id} value={level} maxLength={32} onChange={(e) => setLevel(e.target.value)} />}</FormRow>
-      <FormRow label="Description">{(id) => <Input id={id} value={description} onChange={(e) => setDescription(e.target.value)} />}</FormRow>
-      <Row label="Parent team" hint="Moving a team keeps its history.">
-        <Select label="Parent team" value={parent} onValueChange={setParent} options={[{ value: 'top', label: 'Top level' }, ...teams.filter((t) => !blocked.has(t.slug)).map((t) => ({ value: t.slug, label: t.name }))]} />
-      </Row>
-      <div className="flex flex-wrap items-center justify-end gap-3 py-3">
-        <span role="alert" className="text-sm text-destructive">
-          {invalid}
-        </span>
-        {save.status}
-        <Button variant="primary" disabled={!Object.keys(changes).length} loading={save.busy} onClick={submit}>
-          Save changes
-        </Button>
-      </div>
+      <form
+        className="divide-y divide-border"
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (!save.busy && Object.keys(changes).length) submit()
+        }}
+      >
+        <FormRow label="Name">{(id) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} />}</FormRow>
+        <FormRow label="Short name">{(id) => <Input id={id} value={slug} onChange={(e) => setSlug(e.target.value)} />}</FormRow>
+        <FormRow label="Kind">{(id) => <Input id={id} value={level} maxLength={32} onChange={(e) => setLevel(e.target.value)} />}</FormRow>
+        <FormRow label="Description">{(id) => <Input id={id} value={description} onChange={(e) => setDescription(e.target.value)} />}</FormRow>
+        <Row label="Parent team" hint="Moving a team keeps its history.">
+          <Select label="Parent team" value={parent} onValueChange={setParent} options={[{ value: 'top', label: 'Top level' }, ...teams.filter((t) => !blocked.has(t.slug)).map((t) => ({ value: t.slug, label: t.name }))]} />
+        </Row>
+        <div className="flex flex-wrap items-center justify-end gap-3 py-3">
+          <span role="alert" className="text-sm text-destructive">
+            {invalid}
+          </span>
+          {save.status}
+          <Button variant="primary" disabled={!Object.keys(changes).length} loading={save.busy} type="submit">
+            Save changes
+          </Button>
+        </div>
+      </form>
       <Row label="Delete team" hint={inside ? `Also deletes ${count(inside, 'child team', 'child teams')} inside it, and removes everyone from these teams. Past spend stays in Usage.` : 'This also removes everyone from the team. Past spend stays in Usage.'}>
         <Button
           size="sm"

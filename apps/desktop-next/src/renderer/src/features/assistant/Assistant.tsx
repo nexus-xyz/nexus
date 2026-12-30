@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
-import { Block, confirm, Loaded, Row, SaveButton, Section, useSave, useWeb } from '@/features/settings'
+import { Block, confirm, Loaded, Row, SaveButton, Section, useSave } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { askPauseNexus } from '@/models/nexusState'
 import { notify } from '@/models/notices'
@@ -19,7 +19,6 @@ const done = (text: string) => notify(text, { tone: 'success' })
 
 /** What Nexus may do alone, what it asks for, and what it can reach. */
 export function Permissions() {
-  const web = useWeb()
   const approvals = useApprovals()
   const privacy = usePrivacy()
   const [alert, setAlert] = useState<string>()
@@ -32,12 +31,12 @@ export function Permissions() {
       <RunsOn />
       <Meetings />
       <Loaded query={approvals} what="the approvals" rows={5}>
-        {(view) => (view ? <Approvals view={view} /> : <Section><Row anchor="approvals" label="Approvals" open={() => web.open('/agent?view=approvals')} away /></Section>)}
+        {(view) => view && <Approvals view={view} />}
       </Loaded>
       <MorningLook />
       <Alerts open={setAlert} />
       <Loaded query={privacy} what="the connected accounts">
-        {(view) => (view ? <Accounts view={view} /> : <Section><Row anchor="privacy" label="Connected accounts" open={() => web.open('/agent?view=privacy')} away /></Section>)}
+        {(view) => view && <Accounts view={view} retry={() => void privacy.refetch()} busy={privacy.isFetching} />}
       </Loaded>
       <VaultRow open={() => setVault(true)} />
     </>
@@ -177,14 +176,13 @@ function Learned({ rules }: { rules: ApprovalsView['rules'] }) {
 
 function People({ trust, cap }: { trust: Trust[]; cap: TrustLevel }) {
   const access = useAccess()
-  const members = useQuery({ queryKey: ['members'], queryFn: () => call('members.list'), retry: false }).data
+  const members = useQuery({ queryKey: ['members'], queryFn: () => call('members.list'), retry: false })
   const save = useSave(['nexus', 'approvals'])
   const set = (userId: string, level: TrustLevel) => void save.save(() => call('nexus.setTrust', { userId, level }))
   const nameOf = (userId: string) => {
-    const found = members?.find((one) => one.userId === userId)
-    return found ? found.name || found.email : members ? 'Someone no longer in your organization' : 'A member of your organization'
+    const found = members.data?.find((one) => one.userId === userId)
+    return found ? found.name || found.email : members.data ? 'Someone no longer in your organization' : 'A member of your organization'
   }
-  const others = members?.filter((one) => one.userId !== access.userId && !trust.some(({ userId }) => userId === one.userId)) ?? []
   return (
     <Section
       title="People"
@@ -204,13 +202,18 @@ function People({ trust, cap }: { trust: Trust[]; cap: TrustLevel }) {
           />
         </Row>
       ))}
-      {others.length > 0 && (
-        <Row label="Add a person">
-          {/* They start where they are now: it asks. */}
-          <Select label="Add a person" placeholder="Choose a person" value={undefined} disabled={save.busy} onValueChange={(userId: string) => set(userId, 'ask_first')} options={others.map((one) => ({ value: one.userId, label: one.name || one.email }))} />
-        </Row>
-      )}
-      {trust.length === 0 && others.length === 0 && <Row label="No one to add" />}
+      <Loaded query={members} what="the members" rows={1}>
+        {(all) => {
+          const others = all.filter((one) => one.userId !== access.userId && !trust.some(({ userId }) => userId === one.userId))
+          if (!others.length) return trust.length ? null : <Row label="No one to add" />
+          return (
+            <Row label="Add a person">
+              {/* They start where they are now: it asks. */}
+              <Select label="Add a person" placeholder="Choose a person" value={undefined} disabled={save.busy} onValueChange={(userId: string) => set(userId, 'ask_first')} options={others.map((one) => ({ value: one.userId, label: one.name || one.email }))} />
+            </Row>
+          )
+        }}
+      </Loaded>
     </Section>
   )
 }

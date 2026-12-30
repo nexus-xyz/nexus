@@ -13,6 +13,8 @@ pub(crate) mod pager_tests;
 mod played;
 pub(crate) mod process;
 mod rest;
+#[cfg(test)]
+pub(crate) mod run_fixture;
 pub mod session;
 #[cfg(test)]
 mod tests;
@@ -22,6 +24,8 @@ mod update_hold_tests;
 mod waits;
 pub(crate) mod watch;
 mod watch_limit;
+#[cfg(all(test, windows))]
+mod windows_quote_tests;
 
 pub use watch_limit::WatchNoticeLimit;
 
@@ -352,6 +356,8 @@ struct Registry {
     restarted: Vec<watch::restart::Restarted>,
     /// Restart notices a session's agent gets with its next message, by session.
     owed_notices: HashMap<String, Vec<String>>,
+    /// The sessions whose log was read for the notices an earlier run owed them.
+    owed_read: std::collections::HashSet<String>,
     /// Why no exit notice reached a watched command's session, by command id, for its parent's stall report.
     no_notice: HashMap<String, watch::NoNotice>,
     /// Each new execution gets it ([`Execution::played`]).

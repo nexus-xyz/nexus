@@ -1,9 +1,9 @@
 import { strict as assert } from 'node:assert'
 import { mkdir } from 'node:fs/promises'
-import type { Page } from 'playwright-core'
+import type { ElectronApplication, Page } from 'playwright-core'
 import { openBrowser } from './browser'
 import { startFake } from './fake/server'
-import { launch, needScreen } from './launch'
+import { launch, launchOnboarding, needScreen } from './launch'
 import { buildPage } from './page'
 import { sound } from './sound'
 
@@ -129,6 +129,26 @@ async function run(name: string, page: Page): Promise<boolean> {
   return true
 }
 
+/** The one window that a page may open (features/library/Presenter.tsx): it is locked in, and has no way to the app. */
+async function speaker(app: ElectronApplication, page: Page): Promise<boolean> {
+  const open = (name: string, url = '') => page.evaluate(([to, as]) => window.open(to, as) !== null, [url, name] as const)
+  assert.equal(await open('another'), false)
+  const [win] = await Promise.all([app.waitForEvent('window'), open('nexus-presenter')])
+  const handle = await app.browserWindow(win)
+  const rights = await handle.evaluate(({ webContents }) => {
+    const { sandbox, contextIsolation, nodeIntegration, preload } = (webContents as unknown as { getLastWebPreferences(): Electron.WebPreferences }).getLastWebPreferences()
+    return { sandbox, contextIsolation, nodeIntegration: !!nodeIntegration, preload: !!preload }
+  })
+  assert.deepEqual(rights, { sandbox: true, contextIsolation: true, nodeIntegration: false, preload: false })
+  assert.deepEqual(await win.evaluate(() => ['nexus' in window, 'require' in window, window.open('about:blank', 'nexus-presenter-2') !== null]), [false, false, false])
+  await win.evaluate(() => void (location.href = 'https://example.invalid/'))
+  await win.waitForTimeout(300)
+  assert.equal(win.url(), 'about:blank')
+  await win.close()
+  console.log("✓ electron: the speaker's window is locked in")
+  return true
+}
+
 const page = only === 'electron' ? undefined : await buildPage()
 const fake = await startFake({ page: page?.folder, pace: 0.4 })
 const inBrowser = async () => {
@@ -139,8 +159,27 @@ const inBrowser = async () => {
   return run('browser', tab).finally(() => browser.close())
 }
 const inElectron = async () => {
-  const { page, close } = await launch(fake.at('default'))
-  return run('electron', page).finally(close)
+  const first = await launchOnboarding(fake)
+  try {
+    await first.page.getByRole('heading', { name: 'Welcome to Nexus' }).waitFor()
+    await first.page.locator('[type=submit]').first().click()
+    await button(first.page, 'Skip').click()
+    await button(first.page, 'Connect GitHub').click()
+    await first.page.getByRole('heading', { name: 'GitHub is connected' }).waitFor()
+    await button(first.page, 'Continue').click()
+    await first.page.getByRole('heading', { name: 'Connect your work' }).waitFor()
+    await button(first.page, 'Continue').click()
+    await first.page.getByText(/^I read GitHub and found/).waitFor()
+    console.log('✓ electron: first launch to a session with Nexus')
+  } finally {
+    await first.close()
+  }
+  const { app, page, close } = await launch(fake.at('default'))
+  try {
+    return (await run('electron', page)) && (await speaker(app, page))
+  } finally {
+    await close()
+  }
 }
 const results = await Promise.all([...(only === 'electron' ? [] : [inBrowser()]), ...(only === 'browser' ? [] : [inElectron()])])
 await Promise.all([fake.close(), page?.remove()])

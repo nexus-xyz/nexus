@@ -530,8 +530,13 @@ impl crate::linked::local_child::LocalChildren for Unlisted {
             })
         })
     }
-    fn take(&self, session: String, computer: String) -> BoxFuture<'static, std::result::Result<i64, CloudRefusal>> {
-        QUEUE_READS.take(session, computer)
+    fn take(
+        &self,
+        session: String,
+        computer: String,
+        seen: Option<i64>,
+    ) -> BoxFuture<'static, std::result::Result<i64, CloudRefusal>> {
+        QUEUE_READS.take(session, computer, seen)
     }
     fn delivered(
         &self,
@@ -561,7 +566,7 @@ impl crate::linked::local_child::LocalChildren for QueueReads {
         self.0.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Ok(Vec::new()) })
     }
-    fn take(&self, _: String, _: String) -> BoxFuture<'static, std::result::Result<i64, CloudRefusal>> {
+    fn take(&self, _: String, _: String, _: Option<i64>) -> BoxFuture<'static, std::result::Result<i64, CloudRefusal>> {
         Box::pin(async { Ok(1) })
     }
     fn delivered(

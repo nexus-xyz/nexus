@@ -1496,7 +1496,7 @@ export interface Commands {
   wb_code_control_set: { args: { enabled: boolean }; result: Commands["wb_code_control"]["result"] };
   /** Whether phones on this computer's network reach it straight, without the relay. Off by default: the direct listener opens a port only while this and Remote control are on. */
   wb_same_network_set: { args: { on: boolean }; result: Commands["wb_code_control"]["result"] };
-  /** The person's answer to "Enable Remote control on this computer?", kept on this computer. A yes needs `signedInAt` (Unix ms) within 18 hours and turns Remote control on. */
+  /** The person's answer to "Enable Remote control on this computer?", kept on this computer. A yes turns Remote control on. `signedInAt` is ignored: older apps send it. */
   wb_remote_control_answer: { args: { accept: boolean; signedInAt?: number | null }; result: Commands["wb_code_control"]["result"] };
   /** The person's answer, on this computer, about one of their devices: `allow` lets it control this computer, `decline` stops its request for a day, `remove` takes its control away. Gateway never sets this. */
   wb_controller_answer: { args: { deviceId: string; answer: "allow" | "decline" | "remove" }; result: Commands["wb_code_control"]["result"] };

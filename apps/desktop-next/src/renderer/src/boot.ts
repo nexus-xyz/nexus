@@ -1,12 +1,10 @@
+import './idleCallback'
 import { loadPageAgain, reloadWhenOld } from './services/newBuild'
 
 // The one file the website's document names (docs/WEB.md, "The build"). It keeps its name in every build, and is small:
 // it loads the app, whose files have a hash in theirs, and takes the website's first picture away once ours is there.
 
 reloadWhenOld()
-// Safari has neither.
-window.requestIdleCallback ??= (run) => window.setTimeout(run, 200, { didTimeout: false, timeRemaining: () => 10 })
-window.cancelIdleCallback ??= (id) => clearTimeout(id)
 const cover = document.getElementById('nexus-shell')
 const root = document.body.appendChild(Object.assign(document.createElement('div'), { id: 'root' }))
 new MutationObserver((_, seen) => {

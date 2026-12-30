@@ -29,6 +29,7 @@
 //! `{"type":"vouchRefused","computerId":"…","code":"…"}` (Gateway's error code). A vouched run may host the link under
 //! that computer while no host runs there ([`Offer`]).
 
+#[cfg(unix)]
 use nexus_task::SpawnBoxed;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -256,6 +257,7 @@ pub enum Serving {
 struct Carrying {
     account: String,
     hello: Down,
+    #[cfg_attr(not(unix), expect(dead_code, reason = "only runs on the Unix socket read it"))]
     carried: mpsc::UnboundedSender<Carried>,
 }
 

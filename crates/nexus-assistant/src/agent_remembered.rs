@@ -1,6 +1,6 @@
 //! "Remembered", with Undo: the notes Nexus kept from the conversation, read strictly as the kit's TypeScript reader
-//! reads them, and the words of the quiet row under them, as the phone writes them. Nexus GPUI draws the row
-//! (`apps/desktop/src/pages/agent/remembered.rs`). Undo is `DELETE /agent/memory/notes/{id}`.
+//! reads them, and the words of the quiet row under them, as the phone writes them.
+//! Undo is `DELETE /agent/memory/notes/{id}`.
 //!
 //! Two messages carry notes. An answer's `remembered` lists the notes Nexus learned since its last answer. The reply
 //! to "Remember that …" is a notice (`topic: "memory"`, `state: "remembered"`) whose `note` is the one it kept.

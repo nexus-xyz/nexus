@@ -10,7 +10,7 @@ export function ViewBar({ children, border, className }: { children?: ReactNode;
   return (
     <header
       className={cn('drag flex h-[calc(var(--spacing-bar)+var(--bar-air,0px))] shrink-0 items-center gap-2 pt-(--bar-air,0px) slide-bar', border ? 'border-b border-border' : 'border-b border-transparent', className)}
-      style={{ paddingLeft: 'calc(16px + var(--bar-lead, 0px))', paddingRight: 'calc(12px + var(--bar-covered, var(--bar-trail, 0px)))' }}
+      style={{ paddingLeft: 'calc(var(--bar-pad, 16px) + var(--bar-lead, 0px))', paddingRight: 'calc(12px + var(--bar-covered, var(--bar-trail, 0px)))' }}
     >
       {children}
     </header>

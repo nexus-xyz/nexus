@@ -31,6 +31,8 @@ export interface ToastItem {
   /** No time limit. */
   stays?: boolean
   action?: { label: string; run(): void }
+  /** A quieter second answer, before `action`. */
+  other?: { label: string; run(): void }
 }
 
 const icons = { success: [CircleCheck, 'text-success'], error: [CircleAlert, 'text-destructive'] } as const
@@ -118,6 +120,18 @@ function Toast({ item: t, paused, onDismiss }: { item: ToastItem; paused: boolea
             <div title={t.title} className="line-clamp-2 text-sm font-medium break-words text-foreground">{t.title}</div>
             {t.description && <div title={t.description} className="line-clamp-4 text-sm break-words whitespace-pre-line text-muted-foreground">{t.description}</div>}
           </div>
+          {t.other && (
+            <button
+              type="button"
+              onClick={() => {
+                t.other!.run()
+                onDismiss(t.id)
+              }}
+              className="transition-state h-6 shrink-0 rounded-sm px-2 text-xs font-medium text-muted-foreground hover:bg-hover hover:text-foreground"
+            >
+              {t.other.label}
+            </button>
+          )}
           {t.action && (
             <button
               type="button"

@@ -311,6 +311,16 @@ Both sides must offer the feature to use it; with either side lacking it, sectio
 - **Backpressure**: nothing the computer sends on a link may be dropped silently. Sends wait for room in a bounded
   outbox; if a watch has to end anyway it sends an `error` with `threadId` first.
 - **Direct listener** runs only while Remote control and the same-network switch are both on (section 3).
+- **No sign-in age for the yes**: "Enable Remote control on this computer?" takes a yes with any sign-in.
+  The answer stays on the computer (`device_link/consent.rs`). A token used elsewhere cannot set it.
+  Gateway's record (`PUT /v1/computers/consent`) never sets it, and the computer sends that record again at each start.
+  A token-age check there would refuse old sign-ins at each restart, and it would still not gate the answer.
+  The record also needs the device's signed proof for the role `consent` (`session_sync/gateway/link.rs`).
+  So a token alone cannot write the record either.
+  A refreshed token gets a new issue time, so the time does not show that the person is present.
+  Code that runs `nexus devices control on --yes` already runs as the person on that computer.
+  The yes grants no phone: each phone still needs its own grant on the computer (section 4).
+  Older apps still send `signedInAt` with the answer. `wb_remote_control_answer` in `api.rs` accepts it and ignores it.
 
 ### 10.9 Direct path over TLS (Android)
 
@@ -365,10 +375,9 @@ It never turns Remote control on, and it never lets a phone control the computer
   "Not now" quiets that phone for 1 hour, and its `asked` is false for that time. Turning Remote control on clears
   every ask (`device_link/turn_on_storage.rs`).
 - **The person's answer.** "Turn on Remote control" does what the Settings › Devices switch does. Under the session
-  server, before the person's yes here, it is the yes to "Enable Remote control on this computer?". That yes needs a
-  sign-in within the last 18 hours. A phone still needs its own grant here (section 4): turning Remote control on
-  grants no phone. A phone without a grant then gets `not_allowed`, and the computer asks its person about that
-  phone.
+  server, before the person's yes here, it is the yes to "Enable Remote control on this computer?". A phone still needs its own grant here
+  (section 4): turning Remote control on grants no phone. A phone without a grant then gets `not_allowed`, and the
+  computer asks its person about that phone.
 - **Why this does not widen control.** The ask path takes the same handshake as control, and it gives the phone less:
   one bit, `asked`. The computer publishes its presence with `enabled:false`, as before, and Gateway's online list
   shows it only as reachable.
@@ -553,9 +562,8 @@ other processes read `off` while no host holds the folder's lock. `control::Sett
 Remote control panel, `nexus devices serve` prints each change, and a `nexus claude` or `nexus codex` run prints it in
 its footer (and as `link` in its JSON summary).
 
-The desktop app's keep-awake worker (`apps/desktop/src/keep_awake.rs`) holds idle sleep while Remote control is on and
-an agent turn runs here, and the whole time Remote control is on when Settings › Keep awake says so (on a laptop, only
-on power). On macOS the app sends the will-sleep notice to the link host through its socket
-(`crates/nexus-desktop-services/src/will_sleep.rs`, `local::will_sleep`). Linux and Windows have no will-sleep hook yet, and
-`nexus devices serve` neither holds the computer awake nor watches for sleep: its phones learn of a sleep from the
-link's silence.
+The Electron app holds idle sleep in `apps/desktop-next/src/main/awake.ts`: while Remote control is on and an agent
+turn runs here, it holds the computer, and it holds it the whole time Remote control is on when Settings says so (on a
+laptop, only on power). The link host accepts a will-sleep notice through its socket (`local::will_sleep`, and
+`nexus_workbench::device_link::will_sleep`). The Electron app does not send it yet, and `nexus devices serve` neither
+holds the computer awake nor watches for sleep: its phones learn of a sleep from the link's silence.

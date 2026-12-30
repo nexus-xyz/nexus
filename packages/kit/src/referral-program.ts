@@ -1,6 +1,6 @@
 /**
- * The referral program's words, one source for the phone; the desktop app copies them
- * (`crates/nexus-desktop-pages/src/referral_program.rs`). Every amount comes from the Gateway (`program` of
+ * The referral program's words, one source for the phone; the desktop app copies them.
+ * Every amount comes from the Gateway (`program` of
  * `GET /v1/referrals`, `referral` of `GET /v1/missions`), never from the client. A Gateway that sends no program gets
  * no offer: no amount, and no old terms.
  */

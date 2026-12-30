@@ -13,6 +13,7 @@ mod setup;
 use nexus_task::SpawnBoxed;
 use setup::PendingResult;
 
+pub(crate) mod cloud_ways;
 mod notes;
 #[cfg(test)]
 mod owed_tests;
@@ -442,6 +443,8 @@ struct Carried {
     parent: String,
     seq: i64,
     way: Way,
+    /// A cloud child's result ([`cloud_ways`]), and whether it is the session's end. None for a local result.
+    cloud_end: Option<bool>,
 }
 
 /// A parent's wait: open while its call waits, then answered until its receipt confirms it or its way is cut.
@@ -471,6 +474,24 @@ pub(crate) struct Links {
     blocked: HashMap<String, Vec<(String, BlockReason)>>,
     /// The turn a watched command held, by session ([`stalls`]).
     held_ends: HashMap<String, stalls::HeldEnd>,
+    /// The last turn end of each cloud child when its parent last sent it a message ([`cloud_ways`]).
+    messaged: HashMap<String, i64>,
+    /// The fencing token this computer last got for each local child it runs ([`super::local_child`]).
+    child_tokens: HashMap<String, i64>,
+}
+
+impl Links {
+    pub(crate) fn child_token(&self, session: &str) -> Option<i64> {
+        self.child_tokens.get(session).copied()
+    }
+
+    /// Keeps `token` for `session`, or forgets the one it had.
+    pub(crate) fn set_child_token(&mut self, session: &str, token: Option<i64>) {
+        match token {
+            Some(token) => self.child_tokens.insert(session.into(), token),
+            None => self.child_tokens.remove(session),
+        };
+    }
 }
 
 /// Shared by direct report delivery and sweeps. A slot lasts through the launch, and overflow stays queued.
@@ -861,7 +882,7 @@ fn read_in_with_active<'a>(kept: &[&'a StoredEvent], active_message: Option<i64>
 }
 
 /// What a wait carried, put back when its future is dropped before it answered (the agent's call went away).
-struct WaitGuard {
+pub(crate) struct WaitGuard {
     workbench: Workbench,
     parent: String,
     id: u64,
@@ -1006,7 +1027,7 @@ impl Drop for ResultTurn {
 }
 
 impl Workbench {
-    fn links(&self) -> MutexGuard<'_, Links> {
+    pub(crate) fn links(&self) -> MutexGuard<'_, Links> {
         self.inner.links.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
@@ -1525,6 +1546,7 @@ impl Workbench {
                             parent: parent_id.into(),
                             seq: result.seq,
                             way: way.clone(),
+                            cloud_end: None,
                         },
                     );
                     slot.used += size;
@@ -1721,6 +1743,7 @@ impl Workbench {
                     parent: parent_id.into(),
                     seq: result.seq,
                     way: Way::Message(0),
+                    cloud_end: None,
                 },
             );
         }
@@ -1784,7 +1807,7 @@ impl Workbench {
                 .carried
                 .iter()
                 .filter(|(_, carried)| carried.parent == parent_id && carried.way == *way)
-                .map(|(key, carried)| (key.clone(), carried.seq))
+                .map(|(key, carried)| (key.clone(), carried.seq, carried.cloud_end))
                 .collect();
             if candidates.is_empty() {
                 return;
@@ -1792,12 +1815,12 @@ impl Workbench {
             let mut read = Vec::new();
             {
                 let store = self.store();
-                for (key, seq) in candidates {
+                for (key, seq, cloud_end) in candidates {
                     let child = &key.0;
-                    let confirmed = if seq < 0 {
-                        store.confirm_linked_report(child, -seq)
-                    } else {
-                        store.set_delivered(child, seq, false)
+                    let confirmed = match cloud_end {
+                        Some(end) => store.set_cloud_delivered(child, seq, end),
+                        None if seq < 0 => store.confirm_linked_report(child, -seq),
+                        None => store.set_delivered(child, seq, false),
                     };
                     if let Err(error) = confirmed {
                         eprintln!("nexus-workbench: {child}: {error}");
@@ -2342,43 +2365,8 @@ impl Workbench {
         let waiting_run = run.clone();
         let root = self.root_of(&parent)?;
         let baseline = self.wait_baseline(&root, parent_id, &covered);
-        let (id, notify) = {
-            let mut links = self.links();
-            links.next += 1;
-            let id = links.next;
-            if let Some(old) = links.slots.remove(parent_id) {
-                let receipt = Way::Wait(old.receipt);
-                links
-                    .carried
-                    .retain(|_, carried| carried.parent != parent_id || carried.way != receipt);
-                old.notify.notify_one();
-            }
-            let notify = Arc::new(Notify::new());
-            links.slots.insert(
-                parent_id.into(),
-                Slot {
-                    id,
-                    run,
-                    receipt: format!("r_{id}"),
-                    covered: covered.clone(),
-                    open: true,
-                    results: Vec::new(),
-                    setup_authority: None,
-                    used: 0,
-                    notify: notify.clone(),
-                },
-            );
-            (id, notify)
-        };
-        // A wait this one replaced put back what it carried.
-        self.settle_result_notes(parent_id);
-        let mut guard = WaitGuard {
-            workbench: self.clone(),
-            parent: parent_id.into(),
-            id,
-            armed: true,
-        };
-        self.emit_summary(parent_id);
+        let (mut guard, notify) = self.open_slot(parent_id, run, covered.clone());
+        let id = guard.id;
         let deadline = tokio::time::Instant::now() + wait.timeout;
         let (answer, setup_authority) = loop {
             self.offer_results(parent_id);
@@ -2428,6 +2416,49 @@ impl Workbench {
             self.emit_summary(parent_id);
         }
         Ok(answer)
+    }
+
+    /// Opens a wait of `parent_id` over `covered`. It replaces the parent's wait before it, which puts back what it
+    /// carried. The guard puts back what this wait carries if its call goes away before it answers.
+    pub(crate) fn open_slot(&self, parent_id: &str, run: Weak<Live>, covered: Vec<String>) -> (WaitGuard, Arc<Notify>) {
+        let (id, notify) = {
+            let mut links = self.links();
+            links.next += 1;
+            let id = links.next;
+            if let Some(old) = links.slots.remove(parent_id) {
+                let receipt = Way::Wait(old.receipt);
+                links
+                    .carried
+                    .retain(|_, carried| carried.parent != parent_id || carried.way != receipt);
+                old.notify.notify_one();
+            }
+            let notify = Arc::new(Notify::new());
+            links.slots.insert(
+                parent_id.into(),
+                Slot {
+                    id,
+                    run,
+                    receipt: format!("r_{id}"),
+                    covered,
+                    open: true,
+                    results: Vec::new(),
+                    setup_authority: None,
+                    used: 0,
+                    notify: notify.clone(),
+                },
+            );
+            (id, notify)
+        };
+        // A wait this one replaced put back what it carried.
+        self.settle_result_notes(parent_id);
+        self.emit_summary(parent_id);
+        let guard = WaitGuard {
+            workbench: self.clone(),
+            parent: parent_id.into(),
+            id,
+            armed: true,
+        };
+        (guard, notify)
     }
 
     /// Where the wait `id` stands: its answer once it is due.

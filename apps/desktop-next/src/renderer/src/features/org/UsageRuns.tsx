@@ -1,26 +1,32 @@
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { Copy, MoreHorizontal } from 'lucide-react'
-import { useState } from 'react'
 import { Loaded, Section, Table } from '@/features/settings'
 import { modelName } from '@/lib/format'
 import { notify } from '@/models/notices'
 import { call } from '@/services/platform'
-import { Badge, Button, IconButton, Menu, MenuContent, MenuItem, MenuTrigger, Select } from '@/ui'
+import { Badge, Button, IconButton, Menu, MenuContent, MenuItem, MenuTrigger } from '@/ui'
 import type { AgentRun, AgentRuns } from '@shared/rest/analytics'
 import { count, estimateOf, tokens, usd, when } from './format'
 import { payer, resumeCommand, runAgent } from './runWords'
 import { runFold } from './tableFolds'
 import { daysOf, RangeSelect, useView } from './usageDays'
 import { Export } from './UsageExport'
+import { FILTER_GRID, Pick, PickTeam, WIDE } from './UsageFilters'
 import { spell } from './usageWords'
 
 const STATUSES = [
-  { value: 'all', label: 'Any status' },
   { value: 'running', label: 'Running' },
   { value: 'succeeded', label: 'Done' },
   { value: 'failed', label: 'Failed' },
   { value: 'interrupted', label: 'Stopped' },
   { value: 'lost', label: 'Lost contact' },
+]
+/** The agents that report their sessions. */
+const RUN_AGENTS = ['claude', 'codex', 'antigravity', 'opencode', 'grok']
+const VIAS = [
+  { value: 'nexus', label: 'Nexus' },
+  { value: 'subscription', label: 'Own plan' },
+  { value: 'ori', label: 'Own OpenRouter account' },
 ]
 const statusOf = (r: AgentRun) => (r.status === 'failed' && r.exitCode !== null ? `Failed · exit ${r.exitCode}` : (STATUSES.find((s) => s.value === r.status)?.label ?? r.status))
 const Status = ({ run }: { run: AgentRun }) => <Badge tone={run.status === 'failed' || run.status === 'lost' ? 'danger' : 'neutral'}>{statusOf(run)}</Badge>
@@ -51,9 +57,8 @@ const copy = (text: string) => void navigator.clipboard.writeText(text).then(() 
 /** Every run of a coding agent in the organization, newest first. */
 export function UsageRuns() {
   const range = useView((s) => s.range)
-  const person = useView((s) => s.filters.person)
-  const [status, setStatus] = useState('all')
-  const narrowed = { ...daysOf(range), person, status: status === 'all' ? undefined : status }
+  const { person, team, status, agent, via } = useView((s) => s.filters)
+  const narrowed = { ...daysOf(range), person, team, status, agent, via }
   const runs = useInfiniteQuery({
     queryKey: ['usage', 'runs', narrowed],
     queryFn: ({ pageParam }) => call('analytics.runs', { ...narrowed, cursor: pageParam || undefined }),
@@ -64,22 +69,23 @@ export function UsageRuns() {
   if (person && !names.has(person)) names.set(person, person)
   names.delete('')
   return (
-    <Section
-      anchor="agent-sessions"
-      foot={footOf(runs.data?.pages[0]?.totals ?? null)}
-      action={
-        <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
-          <Export name="agent-sessions" params={{ what: 'agents/sessions', ...narrowed }} />
-          <Select label="Person" value={person ?? 'all'} onValueChange={(value) => useView.setState((s) => ({ filters: { ...s.filters, person: value === 'all' ? undefined : value } }))} options={[{ value: 'all', label: 'Anyone' }, ...[...names].map(([value, label]) => ({ value, label }))]} />
-          <Select label="Status" value={status} onValueChange={setStatus} options={STATUSES} />
-          <RangeSelect />
+    <>
+      <div className="@container mb-2.5">
+        <div className={FILTER_GRID}>
+          <RangeSelect className={WIDE} />
+          <Pick className={WIDE} by="agent" label="Agent" any="Any agent" options={RUN_AGENTS.map((value) => ({ value, label: runAgent(value) }))} />
+          <Pick className={WIDE} by="via" label="Billed to" any="Any billing" options={VIAS} />
+          <PickTeam className={WIDE} />
+          <Pick className={WIDE} by="person" label="Person" any="Anyone" options={[...names].map(([value, label]) => ({ value, label }))} />
+          <Pick className={WIDE} by="status" label="Status" any="Any status" options={STATUSES} />
         </div>
-      }
-    >
+      </div>
+      <Section anchor="agent-sessions" foot={footOf(runs.data?.pages[0]?.totals ?? null)} action={<Export name="agent-sessions" params={{ what: 'agents/sessions', ...narrowed }} />}>
       <Loaded query={runs} what="the agent sessions">
-        {(data) => (
+          {(data) => (
           <>
             <Table
+              figures
               label="Agent sessions"
               rows={data.pages.flatMap((p) => p.runs)}
               rowKey={(r) => r.id}
@@ -166,6 +172,7 @@ export function UsageRuns() {
           </>
         )}
       </Loaded>
-    </Section>
+      </Section>
+    </>
   )
 }

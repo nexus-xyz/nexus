@@ -1,4 +1,4 @@
-import { type ReactNode, type RefObject, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, type RefObject, Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Undo2 } from 'lucide-react'
 import { showHidden } from '@shared/links'
 import type { AskedAction, AskedSchedule, AskedStart, SessionAction, SessionRequestAnswer } from '@shared/nexus-kit/protocol/types'
@@ -11,7 +11,7 @@ import { useAim } from '@/ui/aim'
 import { askedAction, askedStart, asksFor } from '../asked'
 import { askedSchedule } from '../askedSchedule'
 import { useSending } from '../sending'
-import { Card, useWhole } from './Card'
+import { Card, OnPage, useWhole } from './Card'
 import { Request } from './Request'
 import { ScheduleLines } from './ScheduleLines'
 
@@ -29,9 +29,10 @@ export function Asked({ session }: { session: string }) {
   const unknown = (requests?.length ?? 0) - mine.length
   const unsaid = useUnsaid(session, requests?.length === 0)
   const first = mine[0]
+  const page = useContext(OnPage) !== undefined
   return (
     <>
-      {actions.length > 0 && <Undos session={session} actions={actions} />}
+      {actions.length > 0 && !page && <Undos session={session} actions={actions} />}
       {first ? (
         first.kind === 'startSession' ? (
           <Start key={first.id} session={session} request={first.id} start={first.start!} more={mine.length - 1} />
