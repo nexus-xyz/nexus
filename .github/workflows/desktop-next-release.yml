@@ -487,10 +487,19 @@ jobs:
       SYSTEM: ${{ matrix.system }}
       ARCH: ${{ matrix.arch }}
     steps: &open-steps
+      # Start from the dispatch commit. Check the release commit against that fixed point before running its driver.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+          sparse-checkout: apps/desktop-next
           persist-credentials: false
+      - name: Use the driver from the selected commit on main
+        env:
+          COMMIT: ${{ needs.plan.outputs.sha }}
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/main && "$COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$COMMIT" "$GITHUB_SHA"
+          git switch --detach "$COMMIT"
       # Not desktop-next-set-up: no job of a run that makes signed files reads or writes a cache.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
