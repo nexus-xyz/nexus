@@ -184,12 +184,14 @@ export const Block = ({ label, hint, anchor, action, children }: { label: string
 )
 
 /** The number that a page of money is about, first and large. */
-export const Figure = ({ value, of, children }: { value: string; of?: ReactNode; children?: ReactNode }) => (
-  <div className="py-4">
-    <div className="flex flex-wrap items-baseline gap-x-2">
-      <span className="text-xl font-semibold text-foreground tabular-nums">{value}</span>
-      {of && <span className="text-sm text-muted-foreground">{of}</span>}
-    </div>
+export const Figure = ({ label, value, of, children }: { label?: string; value: string; of?: ReactNode; children?: ReactNode }) => (
+  <div className="flex flex-col gap-1.5 py-5">
+    {label && <span className="text-sm text-muted-foreground">{label}</span>}
+    <span className="font-mono text-figure tracking-[-0.02em] break-all text-foreground tabular-nums">
+      {value}
+      <span className="ml-1.5 text-[0.5em] tracking-normal text-faint">USD</span>
+    </span>
+    {of && <span className="text-sm text-muted-foreground">{of}</span>}
     {children}
   </div>
 )
@@ -319,16 +321,21 @@ export interface Column<T> {
   grow?: boolean
   /** The column is left out in a narrow table. `very`: of a table with many, already in a middling one. */
   wide?: boolean | 'very'
+  /** Under the column, in the line of the sum. */
+  foot?: ReactNode
 }
 
-/** Rows of things with more than one fact each. It scrolls sideways when its place is narrower than its columns. */
-export function Table<T>({ label, columns, rows, rowKey, empty }: { label: string; columns: Column<T>[]; rows: readonly T[]; rowKey(row: T): string; empty: string }) {
+/**
+ * Rows of things with more than one fact each. It scrolls sideways when its place is narrower than its columns.
+ * `figures`: a table of money and counts, as the receipts of Billing are: its heads and its numbers are in figures.
+ */
+export function Table<T>({ label, figures, columns, rows, rowKey, empty }: { label: string; figures?: boolean; columns: Column<T>[]; rows: readonly T[]; rowKey(row: T): string; empty: string }) {
   if (rows.length === 0) return <div className="py-6 text-center text-sm text-muted-foreground">{empty}</div>
   return (
     <div className="@container -mx-4 overflow-x-auto px-4">
       <table aria-label={label} className="selectable w-full text-left text-sm">
         <thead>
-          <tr className="text-xs text-faint">
+          <tr className={cn('text-xs text-faint', figures && 'border-b border-border font-mono tracking-[0.06em] uppercase')}>
             {columns.map((column) => (
               <th key={column.head} className={cn('py-2 pr-3 font-normal whitespace-nowrap last:pr-0', column.end && 'text-right', column.grow && 'min-w-40 @max-xl:min-w-28', column.wide && (column.wide === 'very' ? '@max-3xl:hidden' : '@max-xl:hidden'))}>
                 {column.head}
@@ -340,13 +347,24 @@ export function Table<T>({ label, columns, rows, rowKey, empty }: { label: strin
           {rows.map((row) => (
             <tr key={rowKey(row)}>
               {columns.map((column) => (
-                <td key={column.head} className={cn('py-2 pr-3 align-middle last:pr-0', column.end && 'text-right tabular-nums', column.grow ? 'w-full max-w-0 min-w-40 text-foreground [overflow-wrap:anywhere] @max-xl:min-w-28' : 'whitespace-nowrap text-secondary', column.wide && (column.wide === 'very' ? '@max-3xl:hidden' : '@max-xl:hidden'))}>
+                <td key={column.head} className={cn('py-2 pr-3 align-middle last:pr-0', column.end && cn('text-right tabular-nums', figures && 'font-mono'), column.grow ? 'w-full max-w-0 min-w-40 text-foreground [overflow-wrap:anywhere] @max-xl:min-w-28' : 'whitespace-nowrap text-secondary', column.wide && (column.wide === 'very' ? '@max-3xl:hidden' : '@max-xl:hidden'))}>
                   {column.cell(row)}
                 </td>
               ))}
             </tr>
           ))}
         </tbody>
+        {columns.some((column) => column.foot !== undefined) && (
+          <tfoot>
+            <tr className="border-t border-border font-medium text-foreground">
+              {columns.map((column) => (
+                <td key={column.head} className={cn('py-2 pr-3 whitespace-nowrap last:pr-0', column.end && cn('text-right tabular-nums', figures && 'font-mono'), column.wide && (column.wide === 'very' ? '@max-3xl:hidden' : '@max-xl:hidden'))}>
+                  {column.foot}
+                </td>
+              ))}
+            </tr>
+          </tfoot>
+        )}
       </table>
     </div>
   )

@@ -4,7 +4,7 @@ vi.mock('@/services/platform', () => ({ call: vi.fn(), platform: vi.fn() }))
 const { budgetOf } = await import('./budget')
 
 const spend = { budgetUsd: 30, spentUsd: 20.97, reservedUsd: 0, remainingUsd: 9.03, period: 'month' as const }
-const own = { userId: 'u', name: 'Ada', limitUsd: 50 as number | null, spentUsd: 12.5, atLimit: false, reservedUsd: 0, source: 'own', role: 'owner', limitManager: false }
+const own = { userId: 'u', name: 'Ada', email: '', remainingUsd: null, limitUsd: 50 as number | null, spentUsd: 12.5, atLimit: false, reservedUsd: 0, source: 'own', role: 'owner', limitManager: false }
 const now = new Date('2026-12-12T10:00:00Z')
 
 test('an owner sees their own month, never the organization’s', () => {
