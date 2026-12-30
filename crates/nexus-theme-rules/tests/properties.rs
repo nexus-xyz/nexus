@@ -187,9 +187,13 @@ fn assert_account_theme(value: &Value) {
             text.chars().count() <= account_theme::DESCRIPTION_MAX,
             "description too long"
         );
+        // Format characters: bidi marks, embeddings, overrides and isolates, zero-width characters, the byte order mark.
+        let format = |c: char| matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}');
         assert!(
-            !text.chars().any(|c| c == '<' || c == '>' || c.is_control()),
-            "description {text:?} holds markup or a control character"
+            !text
+                .chars()
+                .any(|c| c == '<' || c == '>' || c.is_control() || format(c)),
+            "description {text:?} holds markup, a control or a format character"
         );
     }
     let mut theme = object.clone();
@@ -369,7 +373,7 @@ const VALID: &[&str] = &[
     "oklch(50% 0.1 120)",
     "https://example.com",
     "https://b\u{fc}cher.example/a",
-    "https://10.0.0.1:8443/",
+    "https://arxiv.org:8443/",
     "browser",
     "terminal",
     "files",

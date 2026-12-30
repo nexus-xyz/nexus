@@ -7,7 +7,7 @@ import { layoutJson, parseLayout } from "./layout";
 import { Refusal } from "./refusal";
 import { type Colours, type Theme, contrastRefusals, modeJson, readColours } from "./theme";
 import { ACCOUNT } from "./tokens";
-import { chars, isControl, trim } from "./text";
+import { chars, isControl, isFormat, trim } from "./text";
 
 /** The keys a theme may hold. */
 export const KEYS = ["version", "name", "description", "light", "dark", "layout"] as const;
@@ -32,10 +32,13 @@ export function nameOk(name: string): boolean {
   );
 }
 
-/** Plain text of at most `DESCRIPTION_MAX` characters, no control characters (C0, delete or C1) and no `<` or `>`. */
+/**
+ * Plain text of at most `DESCRIPTION_MAX` characters, no control characters (C0, delete or C1), no format characters
+ * (Cf: bidi controls, zero-width characters, the byte order mark) and no `<` or `>`.
+ */
 function descriptionOk(text: string): boolean {
   const all = chars(text);
-  return all.length <= DESCRIPTION_MAX && !all.some((c) => isControl(c) || c === "<" || c === ">");
+  return all.length <= DESCRIPTION_MAX && !all.some((c) => isControl(c) || isFormat(c) || c === "<" || c === ">");
 }
 
 /** A mode's colours, or `null` with its refusals added. */
