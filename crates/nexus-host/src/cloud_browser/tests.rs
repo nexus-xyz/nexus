@@ -29,11 +29,28 @@ async fn fake_browser(calls: Calls) -> u16 {
                 let mut next_target = 0;
                 // A dialog stops its page: the click's answer comes only after the dialog's.
                 let mut stopped: Vec<Value> = Vec::new();
+                let (mut loaded_down, mut failed) = (false, false);
                 while let Some(Ok(message)) = source.next().await {
                     let Ok(call) = serde_json::from_str::<Value>(message.to_text().unwrap_or_default()) else {
                         continue;
                     };
                     let (mut replies, label) = reply(&call, &mut next_target);
+                    // The first load of this address fails: the tab keeps it, over the browser's error page.
+                    if label == "navigate https://down.example.com/" {
+                        failed = !loaded_down;
+                        loaded_down = true;
+                        if failed && let Some(answer) = replies.last_mut() {
+                            answer["result"]["errorText"] = json!("net::ERR_CONNECTION_REFUSED");
+                        }
+                    } else if label == "Page.getFrameTree"
+                        && failed
+                        && let Some(answer) = replies.last_mut()
+                    {
+                        answer["result"] = json!({"frameTree": {"frame": {
+                            "url": "chrome-error://chromewebdata/",
+                            "unreachableUrl": "https://down.example.com/",
+                        }}});
+                    }
                     if label == "page click(\"#delete\")" {
                         stopped = std::mem::take(&mut replies);
                         replies.push(json!({
@@ -377,6 +394,24 @@ async fn a_dialog_is_answered_and_the_agent_hears_of_it() {
         calls.iter().any(|call| call == "Page.handleJavaScriptDialog false"),
         "{calls:?}"
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A tab keeps the address that failed to load, over the browser's error page. The same `browser_open` loads it again.
+/// Once it loaded, the page stays.
+#[tokio::test]
+async fn an_address_that_failed_to_load_is_loaded_again() {
+    let (browsers, calls, _hub, dir) = browsers().await;
+    let url = json!({"url": "https://down.example.com/"});
+    let refused = tool(&browsers, "t1", "browser_open", url.clone()).await;
+    assert_eq!(refused["isError"], true, "{refused}");
+    for _ in 0..2 {
+        let opened = tool(&browsers, "t1", "browser_open", url.clone()).await;
+        assert_eq!(opened["isError"], false, "{opened}");
+    }
+    let calls = calls.lock().expect("calls").clone();
+    let loads = calls.iter().filter(|call| call.starts_with("navigate")).count();
+    assert_eq!(loads, 2, "{calls:?}");
     let _ = std::fs::remove_dir_all(dir);
 }
 
