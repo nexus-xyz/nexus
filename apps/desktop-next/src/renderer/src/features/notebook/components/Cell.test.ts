@@ -2,6 +2,9 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
 import { FileOpener, Markdown } from '@/ui/Markdown'
+import { DOMParser } from '@xmldom/xmldom'
+import { indexText } from '../find'
+import { parts } from '../parts'
 import { Cell } from './Cell'
 
 function code(count?: number) {
@@ -103,4 +106,24 @@ it.each([
     language: 'python', session: 's', image: () => undefined,
   }))
   expect(html).toContain('Couldn&#x27;t show the image “' + name + '”.')
+})
+
+// The guard against drift: what the index holds is what the reader's own components draw.
+it('indexes the words that a Markdown cell draws', () => {
+  const source = '# A **bold** title\n\nSee [the docs](https://x.test/a), snake\\_case and `fit`&nbsp;now.[^1]\n\n> quoted\n> twice\n\n'
+    + '- ~~old~~ item\n- <https://x.test/b>\n\n| left | right |\n|---|---|\n| one | two |\n\n```\nfenced\n```\n\nH<sub>2</sub>O<br>end\n\n[^1]: note'
+  const body = new DOMParser().parseFromString('<body>' + prose(source).replaceAll('<wbr/>', '') + '</body>', 'text/html').documentElement!
+  const drawn = body.textContent!
+  const [section] = indexText(parts([{ kind: 'markdown', key: 'a', at: 1, source, attachments: new Map() }]))
+  const words = section!.text.split(/\s+/).filter(Boolean)
+  let at = 0
+  for (const word of words) {
+    const found = drawn.indexOf(word, at)
+    expect(found, word).toBeGreaterThanOrEqual(0)
+    at = found + word.length
+  }
+  expect(words.join(' ')).toContain('A bold title')
+  expect(words.join(' ')).toContain('snake_case and fit now.')
+  expect(words.join(' ')).toContain('H2O')
+  for (const hidden of ['x.test/a', '**', '~~', '|', '[^1]']) expect(section!.text).not.toContain(hidden)
 })
