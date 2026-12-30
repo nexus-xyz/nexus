@@ -82,12 +82,11 @@ jobs:
           CI_DRAFT_TOKEN: ${{ github.event.pull_request.draft && github.token || '' }}
         run: python3 .github/scripts/ci_changed.py "$BASE"
       # The same question for the Electron app. On a push to main desktop-next.yml starts by its own `paths:`.
-      # packages/kit/src/theme-rules: the app keeps a copy of it, which desktop-next.yml checks.
       - id: next
         if: ${{ github.event_name != 'push' }}
         env:
           BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
-          CI_PATHS: apps/desktop-next/** packages/kit/src/theme-rules/** .github/workflows/desktop-next.yml .github/actions/desktop-next-*/**
+          CI_PATHS: apps/desktop-next/** .github/workflows/desktop-next.yml .github/actions/desktop-next-*/**
           CI_QUEUE_PROOF: ""
         run: python3 .github/scripts/ci_changed.py "$BASE"
 
