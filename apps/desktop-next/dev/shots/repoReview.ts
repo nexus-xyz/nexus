@@ -76,7 +76,43 @@ const suggestions = (state: 'reading' | 'failed' | 'long') => ({
   },
 })
 
+const limits = (connected: boolean, correct: boolean) => ({
+  path: all.path,
+  run: async (page: Page) => {
+    await page.route('**/v1/robustness/review/status?*', (route) => route.fulfill({ json: {
+      contract: 1, viewer: { can: { configure: true } },
+      repository: { repo: new URL(route.request().url()).searchParams.get('repo'), connected, intent: {} },
+    } }))
+    await page.getByRole('button', { name: 'Review settings' }).first().click()
+    const more = page.getByRole('button', { name: 'More options' })
+    await more.click()
+    const files = page.getByRole('textbox', { name: 'Most files' })
+    const price = page.getByRole('textbox', { name: 'Most per hour' })
+    const save = page.getByRole('button', { name: connected ? 'Save' : 'Set up Review', exact: true })
+    await files.fill('1500')
+    await files.fill('1500x')
+    await price.fill('12.501')
+    await files.evaluate((input) => input.scrollIntoView({ block: 'center' }))
+    if (await save.isEnabled()) throw new Error('An invalid limit can be saved')
+    await page.getByText(/Enter a whole number/).waitFor()
+    await page.getByText(/Enter an amount/).waitFor()
+    if (!correct) return
+    await more.click()
+    await files.waitFor({ state: 'hidden' })
+    if (await save.isEnabled()) throw new Error('A hidden invalid limit can be saved')
+    await more.click()
+    if ((await files.inputValue()) !== '1500x') throw new Error('The invalid limit was lost')
+    await files.fill('1500')
+    if (await save.isEnabled()) throw new Error('An invalid amount can be saved')
+    await price.fill('12.50')
+    if (!(await save.isEnabled())) throw new Error('Valid limits cannot be saved')
+  },
+})
+
 export default {
+  limits: limits(true, false),
+  'correct-limits': limits(true, true),
+  'setup-limits': limits(false, true),
   wide: review,
   phone: { ...review, size: [390, 844] },
   all,
