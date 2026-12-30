@@ -103,3 +103,8 @@ it('omits empty HTML displays without hiding another nonempty format', () => {
     { output_type: 'display_data', data: { 'text/html': '', 'text/plain': '42' } },
   )).toEqual([{ kind: 'markdown', text: 'Next' }, { kind: 'text', from: 'result', text: '42' }])
 })
+
+it('shows nothing for a display without data, and keeps the notice for data it cannot draw', () => {
+  const display = (data: object) => ({ output_type: 'display_data', data })
+  expect(outputs(display({}), display({ 'application/example': {} }))).toEqual([{ kind: 'unsupported', type: 'application/example' }])
+})
