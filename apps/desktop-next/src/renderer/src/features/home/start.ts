@@ -77,10 +77,11 @@ export function opensWith<P extends { id: string }>(projects: P[], { asked, last
 }
 
 /** A message that was sent before the lists were in, and the project that would take it now. It goes where they saw it go.
- *  When New session showed none yet, it goes to the one they mean without saying it: that of the address, the last one,
- *  the one they worked in last, or the only one. */
+ *  When New session showed none yet, it goes to the one they mean without saying it: that of the address, the last one
+ *  (or "No project"), the one they worked in last, or the only one. */
 export function goesNow(shown: string | undefined, now: string | undefined, projects: { id: string }[], { asked, last, recent }: { asked?: string; last: string; recent?: string }): boolean {
   if (shown !== undefined) return shown === now
+  if (!asked && last === NONE) return now === undefined
   const there = projects.find(({ id }) => id === recent)?.id
   return now === (asked ?? (last || there || (projects.length === 1 ? projects[0]!.id : undefined)))
 }
