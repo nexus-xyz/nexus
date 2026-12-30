@@ -231,7 +231,7 @@ pub(crate) fn directory_for(wb: &Workbench, caller: &ThreadRecord) -> Vec<Direct
 /// Starts the mesh's loops, once, when a Tokio runtime runs. Each loop holds the workbench only while it works, so
 /// it ends when the workbench is dropped.
 pub(crate) fn start(wb: &Workbench) {
-    if !wb.inner.host.session_mesh() || wb.inner.host.bots_gateway().is_none() {
+    if wb.inner.host.bots_gateway().is_none() {
         return;
     }
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -456,6 +456,8 @@ fn take_mail(wb: &Workbench, item_id: &str, payload: &Value) -> Value {
 
 /// Publishes and reads the directory every [`TICK`] while the mesh is on.
 async fn directory_loop(inner: std::sync::Weak<Inner>) {
+    // The first read waits a tick: a short-lived workbench (a one-off command, a test) never calls Gateway for it.
+    tokio::time::sleep(TICK).await;
     loop {
         let Some(workbench) = inner.upgrade().map(|inner| Workbench { inner }) else {
             return;
@@ -477,6 +479,7 @@ async fn directory_loop(inner: std::sync::Weak<Inner>) {
 
 /// Reads the computer's inbox and takes its mail while the mesh is on.
 async fn inbox_loop(inner: std::sync::Weak<Inner>) {
+    tokio::time::sleep(TICK).await;
     loop {
         let Some(workbench) = inner.upgrade().map(|inner| Workbench { inner }) else {
             return;

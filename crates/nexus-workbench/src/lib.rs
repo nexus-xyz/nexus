@@ -631,11 +631,6 @@ pub trait Host: Send + Sync + 'static {
     fn on_cloud_machine(&self) -> bool {
         false
     }
-    /// Whether this host keeps its sessions in Gateway's session directory and takes their mail ([`linked::mesh`]),
-    /// when Gateway turns the mesh on. False, the default: a host made for one task runs no background reads.
-    fn session_mesh(&self) -> bool {
-        false
-    }
     /// The cloud session (`cs_…`) that session `thread_id` runs as, when Gateway started it on this host. None: a
     /// session this computer started.
     fn cloud_session(&self, _thread_id: &str) -> Option<String> {
