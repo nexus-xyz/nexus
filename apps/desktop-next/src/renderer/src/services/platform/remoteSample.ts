@@ -15,7 +15,7 @@ const WAITING_CODE = 'B3VN6YQKTDE2HWLA'
 
 function start(): RemoteView {
   const wanted = typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('remote')
-  const on = wanted === 'requests' || wanted === 'on' || wanted === 'older' || wanted === 'approver'
+  const on = wanted === 'refresh' || wanted === 'requests' || wanted === 'on' || wanted === 'older' || wanted === 'approver'
   const unconfirmed = wanted === 'approver'
   const setup: RemoteSetup = {
     offered: wanted === 'gateway' ? 'gateway' : 'approvals',
@@ -47,7 +47,14 @@ const now = () => (view ??= start())
 const change = (control: Partial<NonNullable<RemoteView['control']>>) => (view = { ...now(), control: { ...now().control!, ...control } })
 
 export const remoteSample: Own = {
-  'remote.view': async () => now(),
+  'remote.view': async () => {
+    const wanted = new URLSearchParams(location.search).get('remote')
+    if (wanted === 'unavailable' || (wanted === 'retry' && !view) || (wanted === 'refresh' && view)) {
+      now()
+      throw new Error('Could not read devices.')
+    }
+    return now()
+  },
   'remote.set': async ({ enabled }) => change({ enabled, link: enabled ? { state: 'ready', phones: 0, relay: true, direct: false } : { state: 'off' } }),
   'remote.answer': async ({ accept }) => change({ consent: accept, enabled: accept, ...(accept && { turnOnAsks: [], link: { state: 'ready', phones: 0, relay: true, direct: false } }) }),
   'remote.sameNetwork': async ({ on }) => change({ sameNetwork: on }),

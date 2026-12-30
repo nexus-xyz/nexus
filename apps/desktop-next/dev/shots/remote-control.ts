@@ -15,6 +15,8 @@ function devices(keys: boolean, asks: boolean, progress = false) {
     run: async (page: Page) => {
       const button = (name: string) => main(page).getByRole('button', { name, exact: true }).first()
       const press = (name: string) => keys ? button(name).press('Enter') : button(name).click()
+      // Hold the clock used by the button through the first press, also on a busy runner.
+      if (!progress) await page.evaluate("(() => { const at = performance.now(); Object.defineProperty(performance, 'now', { configurable: true, value: () => at }) })()")
       if (asks) {
         for (const name of ['Tablet', 'Laptop']) {
           await dialog(page).getByText(new RegExp('Allow ' + name)).waitFor()
@@ -37,6 +39,7 @@ function devices(keys: boolean, asks: boolean, progress = false) {
         assert.ok(at)
         await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2)
       }
+      await page.evaluate(() => Reflect.deleteProperty(performance, 'now'))
       await page.waitForTimeout(700)
       assert.ok(await button('Allow').isVisible(), 'The new position needs a fresh press')
       await press('Allow')
@@ -45,7 +48,42 @@ function devices(keys: boolean, asks: boolean, progress = false) {
   }
 }
 
+const waitForRetry = async (page: Page) => {
+  await main(page).getByRole('button', { name: 'Try again', exact: true }).waitFor({ timeout: 5000 })
+}
+
 export default {
+  'without-account': {
+    world: 'no-account',
+    search: '&none',
+    alone: true,
+    path,
+    run: async (page) => {
+      await main(page).getByText('Sign in to use Remote control').waitFor({ timeout: 5000 })
+    },
+  },
+  unavailable: { path, search: '&remote=unavailable', run: waitForRetry },
+  recover: {
+    path,
+    search: '&remote=retry',
+    run: async (page) => {
+      await waitForRetry(page)
+      await main(page).getByRole('button', { name: 'Try again', exact: true }).click()
+      await main(page).getByRole('switch', { name: 'Remote control' }).waitFor()
+    },
+  },
+  refresh: {
+    path,
+    search: '&remote=refresh',
+    run: async (page) => {
+      const input = main(page).getByLabel('Code of the new device')
+      await input.fill('b3vn')
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+      await waitForRetry(page)
+      assert.equal(await input.inputValue(), 'b3vn')
+      assert.ok(await main(page).getByRole('button', { name: 'Approve', exact: true }).isDisabled())
+    },
+  },
   requests: devices(false, true),
   'requests-keys': devices(true, true),
   decline: devices(false, true, true),
