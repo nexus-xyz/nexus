@@ -53,18 +53,24 @@ export function ConnectionView({ session }: { session: string }) {
           <>
             <Heading title="Connection" tag={live ? 'Now' : connection ? 'Last reported' : 'Unavailable'} />
             <p className="text-muted-foreground">{headline(row, connection, host)}</p>
-            {read.isError && <Quiet>Couldn&apos;t refresh the details. These are the last ones reported.</Quiet>}
-            <dl className="mt-2 grid grid-cols-[minmax(0,10rem)_minmax(0,1fr)] gap-x-3 gap-y-1">
-              {facts(row, connection, host).map(([label, value]) => (
-                <div key={label} className="contents">
-                  <dt className="text-muted-foreground">{label}</dt>
-                  <dd className="break-words">{value}</dd>
-                </div>
-              ))}
-            </dl>
-            {notes(row, connection).map((note) => (
-              <Quiet key={note}>{note}</Quiet>
-            ))}
+            {connection ? (
+              <>
+                {read.isError && <Quiet>Couldn&apos;t refresh the details. These are the last ones reported.</Quiet>}
+                <dl className="mt-2 grid grid-cols-[minmax(0,10rem)_minmax(0,1fr)] gap-x-3 gap-y-1">
+                  {facts(row, connection, host).map(([label, value]) => (
+                    <div key={label} className="contents">
+                      <dt className="text-muted-foreground">{label}</dt>
+                      <dd className="break-words">{value}</dd>
+                    </div>
+                  ))}
+                </dl>
+                {notes(row, connection).map((note) => (
+                  <Quiet key={note}>{note}</Quiet>
+                ))}
+              </>
+            ) : (
+              <p role="alert" className="mt-2 text-sm text-destructive">Couldn&apos;t load the connection details.</p>
+            )}
             <div className="mt-3 flex flex-wrap gap-2">
               <Button size="sm" loading={read.isFetching} onClick={() => void read.refetch()}>
                 Refresh
@@ -80,24 +86,28 @@ export function ConnectionView({ session }: { session: string }) {
                 </Button>
               )}
             </div>
-            <Heading title="MCP connections" tag={connection?.mcp ? (live ? 'Now' : 'Last reported') : 'Unavailable'} />
-            {connection?.mcp?.length ? (
-              connection.mcp.map((server) => (
-                <p key={server.name}>
-                  {server.name} · {server.status}
-                  {server.detail && <span className="block text-xs text-muted-foreground">{server.detail}</span>}
-                </p>
-              ))
-            ) : (
-              <Quiet>{connection?.mcp ? 'The agent reported no MCP servers.' : (connection?.mcpUnavailable ?? "This agent doesn't report if its MCP servers are connected.")}</Quiet>
+            {connection && (
+              <>
+                <Heading title="MCP connections" tag={connection.mcp ? (live ? 'Now' : 'Last reported') : 'Unavailable'} />
+                {connection.mcp?.length ? (
+                  connection.mcp.map((server) => (
+                    <p key={server.name}>
+                      {server.name} · {server.status}
+                      {server.detail && <span className="block text-xs text-muted-foreground">{server.detail}</span>}
+                    </p>
+                  ))
+                ) : (
+                  <Quiet>{connection.mcp ? 'The agent reported no MCP servers.' : (connection.mcpUnavailable ?? "This agent doesn't report if its MCP servers are connected.")}</Quiet>
+                )}
+                {inventories(row, connection).map(({ title, names, line, note }) => (
+                  <section key={title}>
+                    <Heading title={title} />
+                    {names ? names.map((name) => <p key={name}>· {name}</p>) : <Quiet>{line}</Quiet>}
+                    {note && <Quiet>{note}</Quiet>}
+                  </section>
+                ))}
+              </>
             )}
-            {inventories(row, connection).map(({ title, names, line, note }) => (
-              <section key={title}>
-                <Heading title={title} />
-                {names ? names.map((name) => <p key={name}>· {name}</p>) : <Quiet>{line}</Quiet>}
-                {note && <Quiet>{note}</Quiet>}
-              </section>
-            ))}
             <Quiet>Restarting stops the agent. Your next message continues the conversation with the current settings.</Quiet>
           </>
         )}
