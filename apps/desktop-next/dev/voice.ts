@@ -228,6 +228,7 @@ const checks: Record<string, Check> = {
       await pace(shots ? 12 : 4)
       await talk(lab)
       await word(page, 'Listening')
+      await pane(page).getByText(/Mic is on/).waitFor()
       await shot('voice-listening')
       await page.locator('[data-voice-heard]').getByText('Fix the login redirect').waitFor()
       await page.getByRole('log').getByText('Fix the login redirect', { exact: true }).last().waitFor()
@@ -277,8 +278,11 @@ const checks: Record<string, Check> = {
       await page.getByRole('textbox', { name: 'Type to Nexus' }).fill('Fix it')
       await page.keyboard.press('Enter')
       await page.keyboard.press('Escape')
+      await foot(page, 'Mute').click()
+      await foot(page, 'Unmute').click()
       await word(page, 'Speaking')
       await page.keyboard.press('Space')
+      assert.equal(await foot(page, 'Unmute').count(), 0, 'Space muted the call instead of interrupting')
       // Then it listens. This microphone gives no sound at all, and the call says so after a while.
       await word(page, /^(Listening|Can't hear you)$/)
       assert.ok(await page.evaluate(() => (window as { words?: string[] }).words!.some((all) => all.includes('Interrupted'))), 'it was not interrupted')
@@ -388,6 +392,7 @@ const checks: Record<string, Check> = {
       await talk(lab)
       await word(page, 'Poor connection')
       await shot('voice-poor')
+      assert.equal(await pane(page).getByText(/Mic is on/).count(), 0)
       await page.getByRole('button', { name: 'Switch to text?' }).click()
       await pane(page).waitFor({ state: 'detached' })
       await until(async () => assert.ok(await box(page).evaluate((field) => field === document.activeElement)))
@@ -415,6 +420,7 @@ const checks: Record<string, Check> = {
       await word(page, "Can't hear you")
       await page.getByRole('button', { name: 'Type instead' }).waitFor()
       await shot('voice-refused')
+      assert.equal(await pane(page).getByText(/Mic is on/).count(), 0)
     },
   },
 }

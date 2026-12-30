@@ -86,7 +86,7 @@ function show(one: Run) {
   if (one !== run) return
   const { call, place } = one
   const { text: said, now: word } = call.caption()
-  const next = { place, state: call.state, heard: call.heard, said, word, problem: call.problem, refused: call.problem === REFUSED, muted: call.muted }
+  const next = { place, state: call.state, heard: call.heard, said, word, problem: call.problem, refused: call.problem === REFUSED, muted: call.muted, micOpen: call.micOpen }
   const was = useVoice.getState()
   if (word?.[0] === was.word?.[0] && word?.[1] === was.word?.[1]) next.word = was.word
   if ((Object.keys(next) as (keyof typeof next)[]).some((key) => next[key] !== was[key])) useVoice.setState(next, true)
