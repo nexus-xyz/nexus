@@ -87,7 +87,7 @@ function Form({ session, git, onClose }: { session: string; git: SessionGit; onC
           Couldn&apos;t generate the text. {sayError(words.error)}
         </p>
       )}
-      {isPushDenied(open.error) && <PushDenied error={open.error} busy={open.isPending} onRetry={() => open.mutate()} />}
+      {isPushDenied(open.error) && <PushDenied error={open.error} />}
       {open.error && !nameless && !isPushDenied(open.error) && (
         <p role="alert" className="selectable text-sm whitespace-pre-wrap text-destructive">
           Couldn&apos;t open the pull request. {sayError(open.error)}

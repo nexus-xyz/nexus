@@ -107,7 +107,7 @@ export const SessionRow = memo(function SessionRow({ row, indent, plain, letter,
   return (
     <EntryContextMenu menu="session" about={{ session: id }}>
       <div className="group/session relative" data-needs={asksYou(row) ? '' : undefined} data-session={pick ? id : undefined} draggable={!!group} onContextMenu={begins ? (e) => e.preventDefault() : undefined} onPointerEnter={(e) => e.pointerType === 'mouse' && near(id)} onPointerLeave={far} onPointerDown={(e) => e.button === 0 && near(id, true)} onDragStart={(e) => startDrag(e, { kind: 'session', id, from: group })} onDragEnd={endDrag} {...(group ? move : {})}>
-        <HoverCard off={begins} card={() => <SessionPeek session={id} state={state} />}>
+        <HoverCard off={begins} className="" card={() => <SessionPeek session={id} state={state} mark={mark} />}>
         <ListRow
           quiet
           // One that asks, or has something new, stands out as an unread letter does.

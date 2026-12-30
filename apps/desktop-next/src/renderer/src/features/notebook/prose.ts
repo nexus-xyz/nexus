@@ -12,10 +12,30 @@ type Part =
   | { kind: 'picture'; alt: string; path: string }
 
 // Only change complete pairs. In particular, an environment already inside display math stays there.
-function formulas(text: string) {
+// `text` starts at `at` in `source`. `kept` says that a formula must stay in its line.
+function formulas(source: string, at: number, text: string, kept: Kept, room: Room) {
   if (!text.includes('$') && !text.includes('\\begin{')) return text
-  return text.split(/(\r?\n[ \t]*\r?\n)/).map(paragraph).join('')
+  // Code or a picture can stand before `text` on its first line.
+  const head = source.slice(source.lastIndexOf('\n', at - 1) + 1, at)
+  let out = ''
+  for (const [i, piece] of text.split(/(\r?\n[ \t]*\r?\n)/).entries()) {
+    out += paragraph(piece, i ? '' : head, at, kept, room)
+    at += piece.length
+  }
+  return out
 }
+
+type Kept = (from: number, to: number) => boolean
+
+// What displays may still add to a cell. Each one repeats the quote and list marks of its line, and a hostile line has
+// thousands of marks before thousands of formulas.
+type Room = { left: number }
+
+// The parser reads these as one block or one span, which a display would cut in two.
+const WHOLE = /^(?:Table|ATXHeading\d|SetextHeading\d|Emphasis|StrongEmphasis|Strikethrough|Link)$/
+
+// The words after a display start a line. There they must not start a list, a quote or a heading.
+const BLOCK_MARK = /[ \t]*(?:(?=(?:[-+*]|#{1,6})[ \t]|>)|\d{1,9}(?=[.)][ \t]))/y
 
 // The quote and list marks before a formula. A line that a display adds needs them too.
 const CONTAINER = /^[ \t]*(?:>[ \t]*)*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?/
@@ -29,7 +49,7 @@ function display(body: string, cont: string) {
 // The chat reads `$x$` as a formula and adds dollars. Inside a formula's words that breaks it. TeX ignores the spaces.
 const inner = (tex: string) => tex.replace(/(?<![\\$])\$(?![\s$])((?:\\.|[^\\$\n])+?)(?<!\s)\$(?!\$)/g, '$$ $1 $$')
 
-function paragraph(text: string) {
+function paragraph(text: string, head: string, at: number, kept: Kept, room: Room) {
   let out = ''
   let from = 0
   let open: { at: number; end: string } | undefined
@@ -40,19 +60,25 @@ function paragraph(text: string) {
       if (mark.startsWith('\\end') || mark === '\\]') continue
       open = { at: match.index, end: mark.replace('begin', 'end').replace('[', ']') }
     } else if (mark === open.end) {
-      const end = match.index + mark.length
+      let end = match.index + mark.length
       let span = unnumbered(text.slice(open.at, end))
       if (open.end !== '$') span = inner(span)
       const bare = mark.startsWith('\\end')
       // Streamdown treats same-line double dollars as inline, where KaTeX rejects a tag.
       const tagged = mark === '$$' && !span.includes('\n') && /\\tag\b/.test(span)
       const split = mark === '$$' && span.includes('\n')
-      if (bare || tagged || split || (mark === '$' && span.includes('\n'))) {
-        const before = text.slice(text.lastIndexOf('\n', open.at) + 1, open.at)
+      // Jupyter displays `$$x$$` wherever it stands.
+      const alone = mark === '$$' && !split && span.slice(2, -2).trim() !== '' && !kept(at + open.at, at + end)
+      if (bare || tagged || split || alone || (mark === '$' && span.includes('\n'))) {
+        const line = text.lastIndexOf('\n', open.at)
+        const before = (line < 0 ? head : '') + text.slice(line + 1, open.at)
         const prefix = CONTAINER.exec(before)![0]
         const cont = prefix.replace(/[-*+\d.)]/g, ' ')
         LINE_END.lastIndex = end
-        if (!split || before !== prefix || !/^\$\$[ \t]*\r?\n/.test(span) || !/\n[ \t>]*\$\$$/.test(span) || !LINE_END.test(text)) {
+        // `display` adds four copies of the marks, two pairs of dollars and four line ends.
+        const added = 4 * cont.length + 8
+        if (added <= room.left && (!split || before !== prefix || !/^\$\$[ \t]*\r?\n/.test(span) || !/\n[ \t>]*\$\$$/.test(span) || !LINE_END.test(text))) {
+          room.left -= added
           let body = bare ? span : span.slice(mark.length, -mark.length)
           if (split) {
             body = body.replace(/\n[ \t>]*$/, '')
@@ -61,6 +87,13 @@ function paragraph(text: string) {
             body = own ? body.slice(own[0].length) : cont + body.trimStart()
           } else body = cont + body.trim()
           span = display(body, cont)
+          BLOCK_MARK.lastIndex = end
+          const block = alone && BLOCK_MARK.exec(text)
+          if (block) {
+            // The backslash goes before the sign: `\-`, or `1\.`.
+            span += block[0] + '\\'
+            end += block[0].length
+          }
         }
       } else if (mark === '$' && !/\w/.test(text[end] ?? '') && !/\s/.test(span[1]!)) {
         span = span.slice(0, -1).trimEnd() + '$'
@@ -150,6 +183,25 @@ export function splitProse(source: string, attachments: ReadonlyMap<string, Pict
   let words = ''
   let tableEnd = 0
   let link: { at: number; href: string } | undefined
+  const room: Room = { left: PROSE_LIMIT }
+  // The starts of the whole blocks and spans, in order, with the furthest end up to each.
+  const starts: number[] = []
+  const ends: number[] = []
+  const kept: Kept = (first, last) => {
+    let low = 0
+    let high = starts.length
+    while (low < high) {
+      const middle = (low + high) >> 1
+      if (starts[middle]! <= first) low = middle + 1
+      else high = middle
+    }
+    // An HTML link is open: a display would cut it, as it would a Markdown one.
+    return link !== undefined || (low > 0 && ends[low - 1]! >= last)
+  }
+  function keep(first: number, last: number) {
+    starts.push(first)
+    ends.push(Math.max(last, ends.at(-1) ?? 0))
+  }
 
   function flush() {
     if (words.trim()) parts.push({ kind: 'markdown', text: words })
@@ -192,7 +244,8 @@ export function splitProse(source: string, attachments: ReadonlyMap<string, Pict
     } else if (hasText && images.length === 1 && html.startsWith(images[0]!)) {
       // A standalone image can start an HTML block that includes its caption.
       inline(images[0]!, false)
-      words += formulas(html.slice(images[0]!.length))
+      const rest = html.slice(images[0]!.length)
+      words += formulas(rest, 0, rest, () => false, room)
     } else if (hasText || visible) {
       flush()
       parts.push({ kind: 'html', html })
@@ -204,11 +257,15 @@ export function splitProse(source: string, attachments: ReadonlyMap<string, Pict
     enter(node) {
       const { name, to } = node
       if (name === 'Table') tableEnd = to
+      if (WHOLE.test(name)) keep(node.from, to)
       // A pasted row on its own has no header separator, so the grammar sees a paragraph.
-      if (name === 'Paragraph' && /^\|[^\n]*\|$/.test(source.slice(node.from, to))) tableEnd = to
+      if (name === 'Paragraph' && /^\|[^\n]*\|$/.test(source.slice(node.from, to))) {
+        tableEnd = to
+        keep(node.from, to)
+      }
       const media = name === 'Paragraph' && /^<(?:svg|video)\b/i.test(source.slice(node.from, to))
       if (!media && !['CodeBlock', 'FencedCode', 'InlineCode', 'HTMLBlock', 'HTMLTag', 'Image', 'Comment', 'CommentBlock', 'ProcessingInstruction', 'ProcessingInstructionBlock'].includes(name)) return
-      words += formulas(source.slice(from, node.from))
+      words += formulas(source, from, source.slice(from, node.from), kept, room)
       from = to
       const raw = source.slice(node.from, to)
       if (name === 'Image') {
@@ -221,7 +278,7 @@ export function splitProse(source: string, attachments: ReadonlyMap<string, Pict
       return false
     },
   })
-  words += formulas(source.slice(from))
+  words += formulas(source, from, source.slice(from), kept, room)
   flush()
   return parts
 }

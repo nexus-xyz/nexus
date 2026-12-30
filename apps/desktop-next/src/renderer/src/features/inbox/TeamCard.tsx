@@ -1,13 +1,16 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { BellDot, CreditCard, KeyRound, type LucideIcon, Sparkles } from 'lucide-react'
 import { useState } from 'react'
+import { ActionRequest } from '@/features/agent-actions'
 import { PersonAvatar } from '@/features/faces'
 import { PageCover, useLibrary } from '@/features/library'
+import { useAccess } from '@/models/access'
 import { navigate } from '@/models/navigation'
 import { failed, notify } from '@/models/notices'
 import { call } from '@/services/platform'
 import { Button, Icon } from '@/ui'
 import { ServiceMark } from '@/ui/ServiceMark'
+import { isActionRequest } from '@shared/rest/agentActionsWords'
 import { NeedCard, Plain } from './Needs'
 import type { PutNotes, TeamAsk } from './team'
 import { useNames } from './team'
@@ -110,9 +113,37 @@ function Wanted({ ask: { request, notes }, put }: Of<'connector'>) {
   )
 }
 
-function Notice({ ask: { what, title, button, target, notes }, put }: Of<'notice'>) {
-  const go = useGo()
+function Notice({ ask, put }: Of<'notice'>) {
+  const relay = !!useAccess().features.actionRelay
+  return relay && isActionRequest(ask.approval) ? <Asks ask={ask} put={put} /> : <Told ask={ask} put={put} />
+}
+
+/** The Done of a notice: it puts the card away. */
+function Done({ notes, put }: { notes: readonly string[]; put: PutNotes }) {
   const [busy, setBusy] = useState(false)
+  return (
+    <Button size="sm" variant="ghost" disabled={busy} onClick={() => (setBusy(true), void put(notes).catch(failed("Couldn't save the change")).finally(() => setBusy(false)))}>
+      Done
+    </Button>
+  )
+}
+
+/** A bot's or a cloud session's request to change the app: Approve and Deny on the card, and what became of it. */
+function Asks({ ask: { title, approval, notes }, put }: Of<'notice'>) {
+  return (
+    <NeedCard end={<Done notes={notes} put={put} />}>
+      <div className="flex items-start gap-3">
+        <span aria-hidden className="flex size-8 shrink-0 items-center justify-center rounded-control bg-control text-icon shadow-raised">
+          <Icon icon={BellDot} size={18} />
+        </span>
+        <ActionRequest id={approval!} fallback={title} context="Requests and approvals" />
+      </div>
+    </NeedCard>
+  )
+}
+
+function Told({ ask: { what, title, button, target, notes }, put }: Of<'notice'>) {
+  const go = useGo()
   return (
     <NeedCard>
       <Plain
@@ -129,9 +160,7 @@ function Notice({ ask: { what, title, button, target, notes }, put }: Of<'notice
                 {button}
               </Button>
             )}
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => (setBusy(true), void put(notes).catch(failed("Couldn't save the change")).finally(() => setBusy(false)))}>
-              Done
-            </Button>
+            <Done notes={notes} put={put} />
           </>
         }
       />

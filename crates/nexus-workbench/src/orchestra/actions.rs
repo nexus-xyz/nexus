@@ -3,6 +3,9 @@
 //!
 //! Every `do_app_action` passes the policy gate first: the action exists, the caller is in the signed-in organization,
 //! a change is refused in Plan mode, and each target is one the person owns ([`Owned`]).
+//!
+//! On a cloud machine whose Gateway serves the action relay, the two tools go to Gateway instead
+//! ([`super::relayed`], [`AppActions::Relay`]).
 
 use serde_json::{Map, Value, json};
 
@@ -69,6 +72,19 @@ pub(crate) async fn call(
     name: &str,
     args: &Map<String, Value>,
 ) -> Option<Value> {
+    if grant.is_some_and(|grant| grant.toolsets.app == AppActions::Relay) {
+        if !NAMES.contains(&name) {
+            return None;
+        }
+        // A bot's turn stamps the call with its token, as its other Gateway tools do.
+        let arguments = Value::Object(args.clone());
+        let gateway = workbench.inner.host.bots_gateway();
+        let answer = match super::bot_turn::client(workbench, Some(caller), name, Some(&arguments), gateway).await {
+            Ok(gateway) => super::relayed::call(workbench, caller, gateway, name, args).await,
+            Err(error) => Err(error),
+        };
+        return Some(result(answer));
+    }
     let answer = match name {
         FIND => find(
             args,

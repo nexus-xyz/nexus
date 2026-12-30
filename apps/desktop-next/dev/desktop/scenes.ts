@@ -115,17 +115,6 @@ export const pictures: Record<string, { size?: [number, number]; world?: string;
       await panel.evaluate((theme) => void (document.documentElement.dataset.theme = theme), await page.evaluate(() => document.documentElement.dataset.theme))
     },
   },
-  pill: {
-    scene: onBrowser(async ({ app, page, fake, base }) => {
-      const agent = await fake.agent(base)
-      const read = agent.tool(SESSION, 'browser_read')
-      await yes(page, 'Always in this session')
-      await read
-      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.hide())
-      void agent.tool(SESSION, 'browser_click', { selector: '#more' })
-      await page.waitForTimeout(500)
-    }),
-  },
   'settings-app': { env: async (home, base) => ({ ...engine(base), ...(await updateFeed(home)) }), scene: open('/settings?section=about') },
   'settings-computer': { scene: open('/settings?section=computer') },
   'settings-app-narrow': { size: [900, 700], scene: open('/settings?section=computer&row=links') },

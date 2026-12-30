@@ -2,7 +2,7 @@
 //! sets both before it runs the service, and then nothing here applies. A server's host has neither setting.
 //!
 //! - The agent sandbox (`NEXUS_DESKTOP_AGENT_SANDBOX`), the one Desktop uses ([`crate::agent_sandbox`]). It closes this
-//!   engine's token and socket, Desktop's own, and the folders that the app named (`--close`). On Linux and Windows it
+//!   engine's token, socket and session store, Desktop's own, and the folders that the app named (`--close`). On Linux and Windows it
 //!   also closes the folder of the named settings (`--settings`). An agent that cannot start in the sandbox does not
 //!   start, and its session says why. The saved sessions stay readable.
 //! - Antigravity's Sandbox switch (Settings, Agents), read from the shared `settings.json` each time agy starts.
@@ -14,7 +14,7 @@ use nexus_desktop_core::secrets::Vault;
 use nexus_desktop_core::{agent_sandbox as policy, settings};
 use nexus_workbench::{accounts, secret_files};
 
-use crate::agent_sandbox::{self, Places, desktop_closed_folders, desktop_service_files};
+use crate::agent_sandbox::{self, Places, desktop_closed_folders, desktop_service_files, store_files};
 use crate::local::Options;
 
 /// Applies both settings to this process, before it serves. What the app's binary set first stays.
@@ -51,6 +51,7 @@ fn home() -> Option<PathBuf> {
 fn places(options: &Options, home: Option<PathBuf>) -> Places {
     let env = |name: &str| std::env::var_os(name).map(PathBuf::from);
     let mut files = vec![options.paths().token()];
+    files.extend(store_files(&options.data));
     if cfg!(unix) {
         files.push(options.socket.clone());
         // Elsewhere its folder is closed. On a Mac the settings' folder stays open.
@@ -60,6 +61,9 @@ fn places(options: &Options, home: Option<PathBuf>) -> Places {
     closed.extend(options.settings_folder().map(Path::to_path_buf));
     if let Some(data) = accounts::desktop_data_dir(home.as_deref(), &env) {
         files.extend(desktop_service_files(&data));
+        if data != options.data {
+            files.extend(store_files(&data));
+        }
         closed.extend(desktop_closed_folders(&data));
     }
     Places {
@@ -122,6 +126,29 @@ mod tests {
         let kept = options.kept_sign_in().expect("beside the settings");
         let closed = places.closed.iter().any(|folder| kept.starts_with(folder)) || places.files.contains(&kept);
         assert_eq!(closed, cfg!(unix), "Windows closes it when the sandbox is on");
+    }
+
+    #[test]
+    fn the_sandbox_closes_this_engines_session_store_and_desktops() {
+        let root = tempfile::tempdir().expect("a folder");
+        let data = root.path().join("data");
+        let args = [("--data", data.clone()), ("--socket", root.path().join("s.sock"))];
+        let args: Vec<String> = args
+            .into_iter()
+            .flat_map(|(flag, path)| [flag.to_string(), path.to_string_lossy().into_owned()])
+            .collect();
+        let options = Options::from_args(&args).expect("options");
+        let home = root.path().join("home");
+
+        let places = places(&options, Some(home.clone()));
+
+        let env = |name: &str| std::env::var_os(name).map(PathBuf::from);
+        let desktop = accounts::desktop_data_dir(Some(home.as_path()), &env).expect("Desktop's data folder");
+        for folder in [&data, &desktop] {
+            for file in store_files(folder) {
+                assert!(places.files.contains(&file), "{} stays open", file.display());
+            }
+        }
     }
 
     #[test]

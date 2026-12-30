@@ -625,7 +625,7 @@ pub(crate) async fn call(
         },
         ARCHIVE => match optional(args, "session_id") {
             Ok(Some(child)) if is_cloud(workbench, caller, &child) => {
-                Err(workbench.archive_cloud_child(caller, &child))
+                workbench.archive_cloud_child(caller, &child).await
             }
             Ok(target) => workbench.archive_session(caller, target.as_deref()).map(|archived| {
                 let mut result = json!({"session_id": target.as_deref().unwrap_or(caller), "status": "archived",

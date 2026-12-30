@@ -346,6 +346,11 @@ describe('the search', () => {
     })
     expect(wrong).toEqual([])
   })
+  it('finds what agents may do in the app only on a Gateway that relays it', () => {
+    const top = (who: Access) => first('what bots may do in the app', who).map(({ key }) => key.split(':').slice(0, 2).join(':'))[0]
+    expect(top(access({ features: { actionRelay: true } }))).toBe('agent-actions:bots')
+    expect(top(access())).not.toBe('agent-actions:bots')
+  })
   it('finds the own cloud only for who may change it, on a Gateway that offers one', () => {
     const daytona = () => first('daytona').map(({ key }) => key.split(':').slice(0, 2).join(':'))[0]
     queryClient.setQueryData(['ownClouds', 'org', 'boat'], null)

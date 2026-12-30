@@ -30,6 +30,7 @@ fn artifact() -> Artifact {
         target: "test-platform".into(),
         url: "https://downloads.example.test/update".into(),
         signature: SIGNATURE.trim().into(),
+        file: "update.txt".into(),
     }
 }
 
@@ -95,7 +96,7 @@ fn malformed_metadata_or_a_missing_artifact_starts_a_fresh_download() {
 #[test]
 fn a_different_release_target_url_signature_or_key_cannot_reuse_the_cache() {
     let scratch = Scratch::new();
-    for field in ["version", "target", "url", "signature", "key"] {
+    for field in ["version", "target", "url", "signature", "file", "key"] {
         scratch.0.save(&artifact(), BYTES).expect("save");
         let mut expected = artifact();
         let mut key = KEY;
@@ -104,6 +105,7 @@ fn a_different_release_target_url_signature_or_key_cannot_reuse_the_cache() {
             "target" => expected.target = "another-platform".into(),
             "url" => expected.url.push_str("-new"),
             "signature" => expected.signature = "invalid".into(),
+            "file" => expected.file = "nexus-desktop-1.0.0-windows-x86_64.exe".into(),
             "key" => key = "invalid",
             _ => unreachable!(),
         }

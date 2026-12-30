@@ -94,7 +94,7 @@ export function Composer({ channel, re, placeholder, people }: { channel: string
     }
   }
   return (
-    <div data-composer className="relative mx-auto w-full max-w-lane px-4 pb-3" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) request.close() }}>
+    <div data-composer className="relative mx-auto w-full max-w-lane px-4 pb-3 phone:px-3 phone:pb-(--page-foot)" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) request.close() }}>
       {request.panel}
       {offered.length > 0 && (
         <div id={list} role="listbox" aria-label="People" className="absolute bottom-full left-4 isolate z-10 mb-1 flex w-64 flex-col gap-px rounded-md bg-menu floats p-1 shadow-pop ring-1 ring-ring-menu">

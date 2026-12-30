@@ -1,6 +1,6 @@
 import { CalendarClock } from 'lucide-react'
 import { useState } from 'react'
-import { Composer, filesOf, OpensDown } from '@/features/composer'
+import { Composer, filesOf, StartBox } from '@/features/composer'
 import { Gauge, LowPlan, type Paying } from '@/features/gauge'
 import { LocalBanner } from '@/features/local-banner'
 import { useAgents } from '@/models/agents'
@@ -78,8 +78,8 @@ export function NewSchedule({ project: asked }: { project?: string }) {
   return (
     <div className="scroll-y relative flex min-h-0 flex-1 flex-col">
       <StartHead mark={<Icon icon={CalendarClock} size={28} className="text-foreground" />} name="What should I do, and when?" />
-      <div className="mx-auto flex w-full max-w-[calc(var(--spacing-lane)+48px)] flex-col px-6 pb-12">
-        <OpensDown>
+      <div className="mx-auto flex w-full max-w-[calc(var(--spacing-lane)+48px)] flex-col px-6 pb-12 phone:px-3 phone:pb-0">
+        <StartBox>
           <Composer
             draft={SCHEDULE}
             blocked={!!why}
@@ -90,7 +90,7 @@ export function NewSchedule({ project: asked }: { project?: string }) {
           >
             {project && !(start.error && !start.data) ? <><AgentChip start={start.data} onChoose={choose} project={project} named={chosen.account?.id} />{paying && <Gauge {...paying} />}</> : !loaded && !broken && <LooksUp />}
           </Composer>
-        </OpensDown>
+        </StartBox>
         {project && start.data && (
           // Before the first message of a folder: whether its own agent settings may load.
           <div key={project.id} className="mt-2 empty:hidden">

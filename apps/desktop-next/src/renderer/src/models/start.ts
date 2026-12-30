@@ -20,7 +20,7 @@ import { askAgain } from '@/services/query'
 /** Starts the app's state, once, before the first draw. Features have registered by then. */
 export function startModels() {
   applySettings()
-  // The Ask Nexus panel and the pill are small and lie over other apps: they stay solid.
+  // The Ask Nexus panel is small and lies over other apps: it stays solid.
   if (surface === 'app') applyGlass((through) => void call('app.setGlass', { through }))
   startNavigation()
   // The other windows of the app show no sidebar, so they arrange nothing.

@@ -49,7 +49,8 @@ export function NowLine({ session, showsLast, saysWaits }: { session: string; sh
   if (said && !waits && !stopping) return <div className="h-7" />
   const line = (
     <div className="flex min-h-7 items-center gap-x-2 @max-[400px]:flex-wrap">
-      {quiet ? null : waits ? <StatusMark mark="you" className="mr-0.5 -ml-5" /> : <LiveMark starts={starts && !stopping} seed={`${session} ${turn ?? ''}`} />}
+      {/* The mark starts the line in the transcript's column, where the rows above start. */}
+      {quiet ? null : waits ? <StatusMark mark="you" className="mr-0.5" /> : <LiveMark starts={starts && !stopping} seed={`${session} ${turn ?? ''}`} />}
       <div role="status" className={quiet ? 'sr-only' : 'flex min-w-0 animate-fade @max-[400px]:flex-1'}>
         <LiveCall key={String(quiet)} call={waits ? liveCall('Waiting for you') : stopping ? liveCall('Stopping…') : call} atOnce={waits || stopping} still={waits} className={cn('gap-2', waits && 'text-foreground')} />
       </div>
@@ -69,8 +70,8 @@ export function NowLine({ session, showsLast, saysWaits }: { session: string; sh
   return (
     <div>
       {line}
-      {/* Under the words, as wide as a short line: the strip starts where they do. */}
-      <DotStrip className="-mt-0.5" />
+      {/* Under the words, as wide as a short line: the strip starts where they do, past the 18 px mark and the 8 px gap. */}
+      <DotStrip className="-mt-0.5 ml-6.5" />
     </div>
   )
 }
@@ -78,9 +79,9 @@ export function NowLine({ session, showsLast, saysWaits }: { session: string; sh
 /** The live mark's size: a little over the line's 14 px text, so the 3D icon's depth and the breathing layers read (GPUI's `LIVE_MARK`). */
 const LIVE = 18
 
-/** The mark at the head of the line, in the room of the 12 px loader it replaced: wider than its column, centred on it. */
+/** The mark at the head of the line, in the transcript's column. */
 function LiveMark({ starts, seed }: { starts: boolean; seed: string }) {
-  return <span className="-ml-5 flex w-3 shrink-0 justify-center">{starts ? <BreathingMark size={LIVE} /> : <Solid solid={pickSolid(seed)} size={LIVE} />}</span>
+  return <span className="flex shrink-0">{starts ? <BreathingMark size={LIVE} /> : <Solid solid={pickSolid(seed)} size={LIVE} />}</span>
 }
 
 const settingUp = (row?: Row) => row?.kind === 'tool' && row.state === 'running' && row.name === 'Setup'

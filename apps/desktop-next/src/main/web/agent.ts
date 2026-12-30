@@ -330,11 +330,6 @@ export class Agent {
     this.#answer?.(null)
     this.#go()
   }
-  /** Whether a call runs, or ran a moment ago. */
-  get busy() {
-    const { doing, ask, paused } = this.browser.agent
-    return doing !== null || ask !== null || paused
-  }
 }
 
 /** The page's own words about itself, without what is in a password, card or ID field. */

@@ -13,7 +13,7 @@ import { needsPerson, type Target, targetOf } from './items'
 export type TeamAsk = { key: string; notes: readonly string[] } & (
   | { kind: 'access'; artifact: string; reader: Reader }
   | { kind: 'connector'; request: ConnectorRequest }
-  | { kind: 'notice'; what: string; title: string; button: string; target?: Target }
+  | { kind: 'notice'; what: string; title: string; button: string; target?: Target; approval?: string }
 )
 
 /** What the button of a notice leads to. */
@@ -30,7 +30,11 @@ export const noticesOf = (items: readonly Notification[]): TeamAsk[] => {
     const key = ONCE.has(item.kind) ? item.kind : item.id
     const had = asks.get(key)
     if (had) had.notes = [...had.notes, item.id]
-    else asks.set(key, { kind: 'notice', key, notes: [item.id], what: item.kind, title: item.text, button: BUTTONS[item.kind] ?? 'Review', target: targetOf(item) })
+    else {
+      // The approval it waits for, when it is one.
+      const approval = item.sources.find(({ type }) => type === 'approval')?.approvalId
+      asks.set(key, { kind: 'notice', key, notes: [item.id], what: item.kind, title: item.text, button: BUTTONS[item.kind] ?? 'Review', target: targetOf(item), ...(approval && { approval }) })
+    }
   }
   return [...asks.values()]
 }

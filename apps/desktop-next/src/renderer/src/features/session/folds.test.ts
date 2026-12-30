@@ -51,6 +51,8 @@ describe('the cards of steps', () => {
 
   it('keeps sub-agents and plumbing out', () => {
     expect(drawn([tool('Read'), tool('ToolSearch'), tool('Read'), tool('Task'), tool('Task')])).toEqual(['shut 2/2 Explored 2 files', 'agents 2'])
+    // A sub-agent alone is a card of its own, running or not.
+    expect(drawn([tool('Read'), tool('Task', 'running')], true)).toEqual(['shut 1/1 Read', 'tool'])
   })
 })
 
