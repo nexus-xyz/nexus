@@ -476,6 +476,22 @@ pub(crate) struct Links {
     held_ends: HashMap<String, stalls::HeldEnd>,
     /// The last turn end of each cloud child when its parent last sent it a message ([`cloud_ways`]).
     messaged: HashMap<String, i64>,
+    /// The fencing token this computer last got for each local child it runs ([`super::local_child`]).
+    child_tokens: HashMap<String, i64>,
+}
+
+impl Links {
+    pub(crate) fn child_token(&self, session: &str) -> Option<i64> {
+        self.child_tokens.get(session).copied()
+    }
+
+    /// Keeps `token` for `session`, or forgets the one it had.
+    pub(crate) fn set_child_token(&mut self, session: &str, token: Option<i64>) {
+        match token {
+            Some(token) => self.child_tokens.insert(session.into(), token),
+            None => self.child_tokens.remove(session),
+        };
+    }
 }
 
 /// Shared by direct report delivery and sweeps. A slot lasts through the launch, and overflow stays queued.

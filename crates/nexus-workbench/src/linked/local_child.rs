@@ -78,8 +78,14 @@ pub struct Delivered {
 pub trait LocalChildren: Send + Sync + 'static {
     /// `GET /v1/computers/{id}/sessions`.
     fn queue(&self, computer: String) -> BoxFuture<'static, Result<Vec<Queued>, CloudRefusal>>;
-    /// `POST /v1/sessions/{id}/runner`: the fencing token.
-    fn take(&self, session: String, computer: String) -> BoxFuture<'static, Result<i64, CloudRefusal>>;
+    /// `POST /v1/sessions/{id}/runner`: the fencing token. Without `seen`, only while no lease is live, this computer's
+    /// own too. With it, for as long as `seen` is still the session's token.
+    fn take(
+        &self,
+        session: String,
+        computer: String,
+        seen: Option<i64>,
+    ) -> BoxFuture<'static, Result<i64, CloudRefusal>>;
     /// `POST /v1/sessions/{id}/delivered`.
     fn delivered(&self, session: String, delivered: Delivered) -> BoxFuture<'static, Result<(), CloudRefusal>>;
     /// `POST /v1/sessions/{id}/turns`.
@@ -127,12 +133,19 @@ impl LocalChildren for GatewayLocalChildren {
         })
     }
 
-    fn take(&self, session: String, computer: String) -> BoxFuture<'static, Result<i64, CloudRefusal>> {
+    fn take(
+        &self,
+        session: String,
+        computer: String,
+        seen: Option<i64>,
+    ) -> BoxFuture<'static, Result<i64, CloudRefusal>> {
         let client = self.client.clone();
         Box::pin(async move {
-            let answer = client
-                .post(&computers::session_runner(&session), json!({ "runnerId": computer }))
-                .await?;
+            let mut body = json!({ "runnerId": computer });
+            if let Some(seen) = seen {
+                body["seenToken"] = json!(seen);
+            }
+            let answer = client.post(&computers::session_runner(&session), body).await?;
             answer["fencingToken"].as_i64().ok_or_else(|| CloudRefusal {
                 status: 0,
                 code: None,
@@ -357,7 +370,7 @@ impl Workbench {
             };
             let token = match tokens.get(&child.session_id) {
                 Some(token) => *token,
-                None => match gateway.take(child.session_id.clone(), computer.to_string()).await {
+                None => match self.take_local_child(gateway, &child.session_id, computer).await {
                     Ok(token) => *tokens.entry(child.session_id.clone()).or_insert(token),
                     Err(refusal) => {
                         log(format_args!("a local child's turn waits: {}", refusal.message));
@@ -414,6 +427,28 @@ impl Workbench {
         })
     }
 
+    /// Takes `session` with the token this computer last got for it, so its own live lease from an earlier pass does not
+    /// refuse it: a stop or a result would wait for that lease to pass. When another runner took it since, or after a
+    /// restart, it is taken once no lease is live.
+    async fn take_local_child(
+        &self,
+        gateway: &dyn LocalChildren,
+        session: &str,
+        computer: &str,
+    ) -> Result<i64, CloudRefusal> {
+        let take = |seen| gateway.take(session.to_string(), computer.to_string(), seen);
+        let seen = self.links().child_token(session);
+        let mut taken = take(seen).await;
+        if seen.is_some() && taken.as_ref().is_err_and(|refusal| refusal.status == 409) {
+            self.links().set_child_token(session, None);
+            taken = take(None).await;
+        }
+        if let Ok(token) = &taken {
+            self.links().set_child_token(session, Some(*token));
+        }
+        taken
+    }
+
     /// Takes `queued`'s session and runs its inputs in order. Answers the fencing token.
     async fn local_child(
         &self,
@@ -424,7 +459,7 @@ impl Workbench {
         scope: &str,
     ) -> Result<i64, CloudRefusal> {
         let session = queued.session;
-        let token = gateway.take(session.id.clone(), computer.to_string()).await?;
+        let token = self.take_local_child(gateway, &session.id, computer).await?;
         if let Claim::Resume(agent, via, ref thread) = claim {
             if !self.in_org(scope) {
                 return Ok(token);
