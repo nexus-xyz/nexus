@@ -19,9 +19,18 @@ function image(w = 300, h = 600) {
   return Uint8Array.from([255, 216, 255, 224, 0, 4, 0, 0, 255, 192, 0, 17, 8, h >> 8, h, w >> 8, w, 3, 1, 34, 0, 2, 17, 1, 3, 17, 1, 255, 217])
 }
 const sheet = { id, kind: 'page', name: 'Book & notes.pdf', page: 1, pages: 1, width: 72, height: 144, data: image() } as const
+// As Electron does: taking away a handler that was never added throws.
+function protocol() {
+  const handled = new Set<string>()
+  return {
+    handle: vi.fn((scheme: string, _handler: (request: { url: string; method: string }) => Response) => { handled.add(scheme) }),
+    unhandle: vi.fn((scheme: string) => { if (!handled.delete(scheme)) throw new Error('Failed to unhandle protocol: ' + scheme) }),
+    isProtocolHandled: (scheme: string) => handled.has(scheme),
+  }
+}
 function environment() {
   const own = Object.assign(new EventEmitter(), {
-    protocol: { handle: vi.fn(), unhandle: vi.fn() }, webRequest: { onBeforeRequest: vi.fn() },
+    protocol: protocol(), webRequest: { onBeforeRequest: vi.fn() },
     setPermissionCheckHandler: vi.fn(), setPermissionRequestHandler: vi.fn(),
     setDevicePermissionHandler: vi.fn(), setDisplayMediaRequestHandler: vi.fn(),
     clearData: vi.fn(async () => {}),
@@ -351,4 +360,22 @@ it('does not combine two different file names with the same clean title', async 
   expect(await env.add({ pages: 2, name: 'ab.pdf' })).toBe('ready')
   expect(await env.send({ ...sheet, pages: 2, page: 2, name: 'a\u200fb.pdf' })).toBe('failed')
   expect(env.contents.print).not.toHaveBeenCalled()
+})
+
+it('answers a refused first page and frees the way for the next job', async () => {
+  expect(await env.send({ ...sheet, height: 145 })).toBe('failed')
+  expect(await env.add()).toBe('ready')
+  expect(await env.send(finish)).toBe('printed')
+})
+
+it('answers and frees the job when a cleanup step throws', async () => {
+  expect(await env.add()).toBe('ready')
+  env.own.webRequest.onBeforeRequest.mockImplementationOnce(() => { throw new Error('gone') })
+  expect(await env.send(finish)).toBe('printed')
+  expect(env.own.protocol.unhandle).toHaveBeenCalledOnce()
+  expect(env.own.clearData).toHaveBeenCalledOnce()
+  expect(env.win.destroy).toHaveBeenCalledBefore(env.own.protocol.unhandle)
+  const second = environment()
+  expect(await second.add()).toBe('ready')
+  expect(await second.send(cancel)).toBe('canceled')
 })

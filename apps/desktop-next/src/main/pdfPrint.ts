@@ -104,14 +104,20 @@ class Job {
     this.pending = undefined
     this.owner.off('closed', this.fail).off('focus', this.focusChanged).off('blur', this.focusChanged)
     this.sender.off('destroyed', this.fail).off('render-process-gone', this.fail).off('did-start-navigation', this.navigating)
-    if (this.window && !this.window.isDestroyed()) this.window.destroy()
-    this.partition.protocol.unhandle('app')
-    this.partition.webRequest.onBeforeRequest(null)
-    this.partition.off('will-download', reject)
-    void this.writer.abort().catch(() => {})
-    void this.partition.clearData().catch(() => {})
+    // Release the job first: a cleanup step that throws must not leave every later print refused.
     current = undefined
     this.resolve(result)
+    for (const step of [
+      () => { if (this.window && !this.window.isDestroyed()) this.window.destroy() },
+      // A job refused before its window opened has no handler, and Electron throws for taking one away.
+      () => { if (this.partition.protocol.isProtocolHandled('app')) this.partition.protocol.unhandle('app') },
+      () => this.partition.webRequest.onBeforeRequest(null),
+      () => this.partition.off('will-download', reject),
+      () => void this.writer.abort().catch(() => {}),
+      () => void this.partition.clearData().catch(() => {}),
+    ]) {
+      try { step() } catch { /* The other steps still run. */ }
+    }
   }
 
   private open() {
