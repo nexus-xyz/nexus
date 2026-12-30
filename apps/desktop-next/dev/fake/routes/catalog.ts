@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import { part, Refused, type Request, type Routes } from '../routes'
+import { ASSETS, BACKGROUND } from '../pixelScene'
+import { Bytes, part, Refused, type Request, type Routes } from '../routes'
 import type { World } from '../world'
 
 // Skills, their promotion requests and the public catalog. It refuses what Gateway refuses.
@@ -87,6 +88,7 @@ const ITEMS = [
   item('ada', 'orders', 'mcp', 'Orders', 'Look up an order by its number.', 'community', 12),
   item('ada', 'on-call', 'setup', 'On call', 'What we use when something breaks.', 'community', 4),
   item('kim', 'ink', 'theme', 'Ink', 'A quiet dark theme.', 'community', null),
+  item('kim', 'dusk', 'theme', 'Dusk', 'A field at dusk behind a quiet dark theme.', 'community', null),
   ...Array.from({ length: 30 }, (_, i) => item('lee', `helper-${i + 1}`, 'setup', `Helper ${i + 1}`, 'One small skill.', 'community', 200 - i)),
 ]
 const PICK = { ...ITEMS[0]!, note: 'The one we reach for before a release.' }
@@ -105,6 +107,10 @@ const SERVERS = [
   { name: 'notes', transport: 'stdio', command: 'uvx', args: ['team-notes', '--title', 'On call\u202E'] },
 ]
 
+/** A quiet dark theme, in the catalog's token names. Dusk is the same with a pixel scene behind it, made in code. */
+const INK = { dark: { window: '#101215', main: '#14161a', raised: '#1c1f24', hairline: '#2a2e35', text: '#e6e6e6', 'text-2': '#a8acb3', primary: '#e6e6e6', 'on-primary': '#14161a' } }
+const THEMES: Record<string, object> = { ink: INK, dusk: { ...INK, background: BACKGROUND } }
+
 function preview(handle: string, slug: string) {
   const one = ITEMS.find((i) => i.handle === handle && i.slug === slug)
   if (!one) throw new Refused(404, 'not_found', 'No item here.')
@@ -113,7 +119,9 @@ function preview(handle: string, slug: string) {
       ? MCP[slug]
       : one.kind === 'setup'
         ? { skills: [{ name: 'careful-review', content: md('careful-review', 'Review a change with care') }], rules: [{ name: 'Style', content: 'Keep changes small.' }], ...(slug === 'on-call' && { mcpServers: SERVERS }) }
-        : {}
+        : one.kind === 'theme'
+          ? THEMES[slug] ?? INK
+          : {}
   const approval = { setup: slug === 'on-call' ? 'permissions' : 'review', mcp: 'permissions', theme: 'none', bot: 'bot' }[one.kind]
   return { handle, slug, kind: one.kind, title: one.title, trust: one.trust, version: 3, contentHash: 'c'.repeat(64), approval, manifest, revision: REVISION }
 }
@@ -267,6 +275,11 @@ export default {
     return { items: all.slice(from, from + limit), nextCursor: from + limit < all.length ? String(from + limit) : null }
   },
   'GET /v1/catalog/:handle/:slug/install': ({ params }) => preview(params.handle!, params.slug!),
+  'GET /v1/catalog/assets/:hash': ({ params }) => {
+    const bytes = ASSETS[params.hash!]
+    if (!bytes) throw new Refused(404, 'asset_not_found', 'No such image.')
+    return new Bytes(bytes, 'image/png')
+  },
   'POST /v1/catalog/:handle/:slug/install': ({ params, body, headers }: Request) => {
     only(body, ['revision', 'ref'])
     const now = preview(params.handle!, params.slug!)

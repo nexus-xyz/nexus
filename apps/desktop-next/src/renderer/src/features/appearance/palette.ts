@@ -2,6 +2,7 @@ import type { Palette } from '@shared/rest/colours'
 import { check, type ThemeRulesAnswer } from '@shared/nexus-kit/theme-rules'
 import { BUILT_IN as NAMED } from '@shared/nexus-kit/theme-rules/account'
 import { builtinManifest } from '@shared/nexus-kit/theme-rules/builtin'
+import { colourPart } from './themeRules'
 import { fromVsCode, isVsCode, plainJson } from './vscode'
 
 /**
@@ -83,8 +84,8 @@ const hex = /^#[\da-f]{6}([\da-f]{2})?$/
 type Mode = Record<string, string>
 type Checked = { ok: true; light: Mode | null; dark: Mode | null; json: Palette }
 
-/** The theme as the rules answer for it: each mode in lower-case hex, or why it is refused. */
-const rules = (theme: unknown) => check('account_theme', theme) as (ThemeRulesAnswer & { ok: false }) | Checked
+/** The theme as the rules answer for it: each mode in lower-case hex, or why it is refused. Its background is read elsewhere. */
+const rules = (theme: unknown) => check('account_theme', colourPart(theme)) as (ThemeRulesAnswer & { ok: false }) | Checked
 
 const reasons: Record<string, string> = {
   low_contrast: 'Some text is too hard to read on its background.',
@@ -116,6 +117,31 @@ export function readPalette(raw: string): Palette {
   const answer = rules(isVsCode(read) ? fromVsCode(read) : read)
   if (!answer.ok) throw new Error(`Couldn't import this theme. ${words(answer)}`)
   return answer.json
+}
+
+/** Each catalog token's account token: the way back from `manifest`, and the terminal's two, which publish leaves out. */
+const fromCatalogToken: Readonly<Record<string, string>> = { ...Object.fromEntries(Object.entries(catalog).map(([token, name]) => [name, token])), terminal: 'nx-terminal', 'terminal-text': 'nx-terminal-text' }
+
+/** A catalog item's title as a theme's name: the letters, numbers, spaces and `. _ ' -` the rules allow, up to 40. */
+export function themeName(title: string): string {
+  const kept = title.replace(/[^\p{L}\p{N} ._'-]/gu, '').replace(/^[^\p{L}\p{N}]+/u, '').replace(/\s+/g, ' ')
+  return [...kept].slice(0, 40).join('').trim() || 'Installed theme'
+}
+
+/**
+ * A theme from the catalog as the account keeps it: its colours under the account's token names, its layout and its
+ * background as published. Throws why the rules refuse it.
+ */
+export function fromCatalog(title: string, published: { light?: Record<string, string>; dark?: Record<string, string>; layout?: unknown; background?: unknown }): Palette {
+  const theme: Record<string, unknown> = { version: 1, name: themeName(title) }
+  for (const mode of modes) {
+    const colours = Object.fromEntries(Object.entries(published[mode] ?? {}).flatMap(([name, value]) => (fromCatalogToken[name] ? [[fromCatalogToken[name], value]] : [])))
+    if (Object.keys(colours).length) theme[mode] = colours
+  }
+  if (published.layout !== undefined) theme.layout = published.layout
+  const answer = rules(theme)
+  if (!answer.ok) throw new Error(`Nexus can't use this theme. ${words(answer)}`)
+  return { ...answer.json, ...(published.background !== undefined && { background: published.background }) }
 }
 
 export function manifest(theme: Palette) {

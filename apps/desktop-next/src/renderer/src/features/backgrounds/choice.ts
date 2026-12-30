@@ -14,6 +14,8 @@ export interface Choice {
   motion: boolean
   /** Meadow in its own colours instead of the theme's ink. Only Meadow has them; the choice stays while another art shows. */
   coloured: boolean
+  /** The worn colour theme's own background, when it has one, in place of `pick`. On unless the person turns it off. */
+  themeScene: boolean
 }
 
 const PICKS: readonly unknown[] = ['none', 'daily', ...ARTS]
@@ -24,6 +26,7 @@ export function choiceOf(saved: Partial<Record<keyof Choice, unknown>>): Choice 
     strength: saved.strength === 'faint' || saved.strength === 'bold' ? saved.strength : 'normal',
     motion: saved.motion !== false,
     coloured: saved.coloured === true,
+    themeScene: saved.themeScene !== false,
   }
 }
 
@@ -43,4 +46,20 @@ export const chooseDefault = () => choose(choiceOf({}))
 export function artOf(pick: Pick, now = Date.now()): Art | undefined {
   if (pick === 'none') return undefined
   return pick === 'daily' ? ARTS[Math.floor(now / 86_400_000) % ARTS.length] : pick
+}
+
+/** Where the worn theme's images are: being fetched, ready to draw, or one of them could not be had. */
+export type SceneImages = 'none' | 'loading' | 'ready' | 'failed'
+export type Shown = { kind: 'scene' } | { kind: 'art'; art: Art } | null
+
+/**
+ * What lies behind New session: the worn theme's scene while the person keeps it on and its images are there, else
+ * the device's own art. Nothing while the images load, so the device's art doesn't flash first; a failed image falls
+ * back to the device's art.
+ */
+export function shownBehind({ pick, themeScene }: { pick: Pick; themeScene: boolean }, images: SceneImages, now = Date.now()): Shown {
+  if (themeScene && images === 'ready') return { kind: 'scene' }
+  if (themeScene && images === 'loading') return null
+  const art = artOf(pick, now)
+  return art ? { kind: 'art', art } : null
 }
