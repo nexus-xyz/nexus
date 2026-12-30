@@ -82,6 +82,13 @@ const frameOf = (inside: string) => {
   return { url: `data:text/html,${encodeURIComponent(`<!doctype html><meta charset="utf-8"><script>${LOADED};${PICTURE}</script>${canvas ? `<body>${canvas}` : `<body style="font:15px system-ui;margin:32px;background:#fff;color:#111">${inside}<script>${SELECT}</script>`}`)}` }
 }
 const frame = (title: string, version = 1, format = 'html') => ({ title, url: `data:text/html,${encodeURIComponent(`<!doctype html><meta charset="utf-8"><script>${LOADED};${PICTURE}</script><body style="font:15px system-ui;margin:32px;background:#fff;color:#111">${bodyOf(title, version, format)}<p style="color:#888;font-size:12px" id="out"></p><script>document.getElementById('out').append('Scripts run; the app is out of reach: ' + (window.origin === 'null'))</script>`)}` })
+/** A page of the person's own, without a version yet. */
+export function newPage(world: World, title: string, format: string): string {
+  const all = part(world, 'pages', pages)
+  const id = `pag_new${all.length}`
+  all.unshift({ id, title, format, latestVersion: 0, updatedAt: ago(0) })
+  return id
+}
 /** What the agent's page tool does: one version more. */
 export function writeVersion(world: World, id: string) {
   const page = pageOf(world, id)

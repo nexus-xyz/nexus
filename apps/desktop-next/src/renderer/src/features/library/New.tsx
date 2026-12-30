@@ -1,6 +1,8 @@
-import { Plus } from 'lucide-react'
-import { Button, Menu, MenuContent, MenuItem, MenuTrigger } from '@/ui'
+import { FileUp, Plus } from 'lucide-react'
+import { useRef } from 'react'
+import { Button, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@/ui'
 import { Art } from './Art'
+import { importFiles } from './importing'
 import { ICONS } from './Item'
 import { make, MAKES } from './make'
 
@@ -22,19 +24,39 @@ export const Tiles = () => (
   </section>
 )
 
-export const NewButton = () => (
-  <Menu>
-    <MenuTrigger asChild>
-      <Button size="sm" icon={Plus}>
-        New
-      </Button>
-    </MenuTrigger>
-    <MenuContent align="end">
-      {MAKES.map(({ made, label }) => (
-        <MenuItem key={made} icon={ICONS[made]} movesFocus onSelect={() => make(made)}>
-          {label}
-        </MenuItem>
-      ))}
-    </MenuContent>
-  </Menu>
-)
+export function NewButton() {
+  const pickRef = useRef<HTMLInputElement>(null)
+  return (
+    <>
+      <input
+        ref={pickRef}
+        type="file"
+        accept=".csv,.tsv,.xlsx"
+        hidden
+        aria-label="CSV or Excel file"
+        onChange={(event) => {
+          importFiles([...(event.target.files ?? [])])
+          event.target.value = ''
+        }}
+      />
+      <Menu>
+        <MenuTrigger asChild>
+          <Button size="sm" icon={Plus}>
+            New
+          </Button>
+        </MenuTrigger>
+        <MenuContent align="end">
+          {MAKES.map(({ made, label }) => (
+            <MenuItem key={made} icon={ICONS[made]} movesFocus onSelect={() => make(made)}>
+              {label}
+            </MenuItem>
+          ))}
+          <MenuSeparator />
+          <MenuItem icon={FileUp} movesFocus onSelect={() => pickRef.current?.click()}>
+            Import CSV or Excel…
+          </MenuItem>
+        </MenuContent>
+      </Menu>
+    </>
+  )
+}

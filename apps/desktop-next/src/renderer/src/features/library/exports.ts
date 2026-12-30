@@ -19,7 +19,7 @@ export interface Choice {
 }
 
 export function choicesOf(format: string, units: Units | undefined): Choice[] {
-  // A doc and a sheet are their text.
+  // A doc is its text, and a sheet is made into a file here (Export.tsx).
   if (format === 'md' || format === 'sheet') return []
   const html: Choice = { label: 'Web page (HTML)', detail: 'One file that opens without a connection', format: 'html' }
   const svg: Choice = { label: 'SVG', detail: 'Shapes and text you can edit in Figma', format: 'svg' }
@@ -42,7 +42,7 @@ export function choicesOf(format: string, units: Units | undefined): Choice[] {
 
 /** The name of a file of this page, with nothing in it that a file system refuses. */
 export const fileName = (title: string, end: string) => `${title.replace(/[^\p{L}\p{N} ._-]+/gu, ' ').replace(/ +/g, ' ').trim() || 'artifact'}.${end}`
-export const sourceEnd = (format: LibraryRow['format']) => (format === 'md' ? 'md' : format === 'sheet' ? 'txt' : 'html')
+export const sourceEnd = (format: LibraryRow['format']) => (format === 'md' ? 'md' : format === 'sheet' ? 'json' : 'html')
 
 export function savedWords(name: string, missing: readonly string[], units: Units | undefined): string {
   if (!missing.length) return `Saved ${name}.`

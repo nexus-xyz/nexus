@@ -111,6 +111,8 @@ export const MAX_COMMENT = 4000
 
 declare module './api' {
   interface RestApi {
+    /** A new page of the person's own. */
+    'pages.create': { params: { title: string; format: string; content: string }; result: { id: string } }
     'pages.page': { params: { id: string }; result: { title: string; format: string; version: number } }
     'pages.sharing': { params: { id: string }; result: Sharing }
     /** Makes the new links, then changes the one for people outside, then ends the ones they replace. If one can't be made, all the old ones stay. */
@@ -132,7 +134,7 @@ declare module './api' {
 }
 
 export default defineLater<'pages'>(
-  { 'pages.page': true, 'pages.sharing': true, 'pages.setAccess': true, 'pages.versions': true, 'pages.export': true, 'pages.remix': true, 'pages.askBoard': true, 'pages.source': true, 'pages.comments': true, 'pages.comment': true, 'pages.resolve': true, 'pages.deleteComment': true },
+  { 'pages.create': true, 'pages.page': true, 'pages.sharing': true, 'pages.setAccess': true, 'pages.versions': true, 'pages.export': true, 'pages.remix': true, 'pages.askBoard': true, 'pages.source': true, 'pages.comments': true, 'pages.comment': true, 'pages.resolve': true, 'pages.deleteComment': true },
   // Only a page and its Share need these, so they load with the first call.
   async () => (await import('./pages/calls')).default,
 )

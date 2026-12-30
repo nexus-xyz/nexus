@@ -164,6 +164,7 @@ function Contents({ grid }: { grid: Grid }) {
       </span>
       <textarea
         aria-label="Contents"
+        readOnly={grid.readonly}
         value={typing ? typing.text : inputOf(cellAt(grid.tab, at))}
         rows={1}
         spellCheck={false}
@@ -211,7 +212,7 @@ function Edge({ column, width, onDrag, onDone }: { column: number; width: number
 const elsewhere = (event: { currentTarget: Element; target: EventTarget }) => !event.currentTarget.contains(event.target as Node)
 
 /** `onSave`: the person asks for a version now. */
-export function Surface({ grid, onSave }: { grid: Grid; onSave(): void }) {
+export function Surface({ grid, onSave }: { grid: Grid; onSave?(): void }) {
   const state = useSyncExternalStore(grid.subscribe, () => grid.state)
   const { at, to, typing, choosing, look, peers } = state
   const { tab, area } = grid
@@ -262,7 +263,7 @@ export function Surface({ grid, onSave }: { grid: Grid; onSave(): void }) {
   const key = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.nativeEvent.isComposing || elsewhere(event)) return
     const mod = event.metaKey || event.ctrlKey
-    if (mod && event.key.toLowerCase() === 's') return (event.preventDefault(), onSave())
+    if (mod && onSave && event.key.toLowerCase() === 's') return (event.preventDefault(), onSave())
     if (grid.key({ key: event.key, mod, shift: event.shiftKey, alt: event.altKey })) event.preventDefault()
   }
 
@@ -342,7 +343,7 @@ export function Surface({ grid, onSave }: { grid: Grid; onSave(): void }) {
       const options = optionsAt(tab, place)
       all.push(
         <Cell key={column} grid={grid} at={place} left={HEAD.w + lefts[column]!} top={y} width={width} wide={wide} peers={here} below={row <= Math.max(1, row > heldRows ? seen : 1)}>
-          {options && (
+          {options && !grid.readonly && (
             <Menu open={active && choosing} onOpenChange={(open) => (open ? grid.select(place) : undefined, grid.choose(open))}>
               <MenuTrigger asChild>
                 <button type="button" tabIndex={-1} data-list aria-label={`Options of ${addressOf(place)}`} onFocus={() => grid.focus()} className="-mr-1 flex size-5 shrink-0 items-center justify-center rounded-xs text-icon hover:bg-hover">
@@ -373,15 +374,17 @@ export function Surface({ grid, onSave }: { grid: Grid; onSave(): void }) {
         style={{ left: HEAD.w + lefts[column]!, width: lefts[column + 1]! - lefts[column]!, height: HEAD.h }}
       >
         {columnName(column)}
-        <Edge
-          column={column}
-          width={drag?.column === column ? drag.from : widthOf(tab, column)}
-          onDrag={(width) => setDrag((was) => ({ column, width, from: was?.from ?? widthOf(tab, column) }))}
-          onDone={(width) => {
-            if (width !== undefined) grid.widen(column, width)
-            setDrag(undefined)
-          }}
-        />
+        {!grid.readonly && (
+          <Edge
+            column={column}
+            width={drag?.column === column ? drag.from : widthOf(tab, column)}
+            onDrag={(width) => setDrag((was) => ({ column, width, from: was?.from ?? widthOf(tab, column) }))}
+            onDone={(width) => {
+              if (width !== undefined) grid.widen(column, width)
+              setDrag(undefined)
+            }}
+          />
+        )}
       </div>
     ))
   const numbers = (from: number, end: number) =>

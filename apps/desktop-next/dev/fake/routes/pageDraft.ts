@@ -3,7 +3,7 @@ import { EventStream, part, Refused, type Routes } from '../routes'
 import { sheetProblemOf } from '../sheet'
 import { boardProblem } from '../whiteboard'
 import type { World } from '../world'
-import { pageNow, textOf, typedText, writeText } from './library'
+import { newPage, pageNow, textOf, typedText, writeText } from './library'
 
 // The shared draft of a page, as Gateway keeps it: it stores and passes on what editors send, and never reads it.
 
@@ -57,6 +57,15 @@ async function* news(world: World, id: string) {
 }
 
 export default {
+  'POST /v1/pages': ({ world, body }) => {
+    const { title, format = 'html', content } = body as { title?: string; format?: string; content?: string }
+    if (!title?.trim() || title.length > 120 || !content?.trim()) throw new Refused(400, 'invalid_request', 'A page needs a title and content.')
+    if (content.includes('refuse me')) throw new Refused(422, 'page_blocked', 'It has something that looks like a password.')
+    const bad = format === 'board' ? boardProblem(content) : format === 'sheet' ? sheetProblemOf(content) : undefined
+    if (bad) throw new Refused(422, `page_${format}_invalid`, bad)
+    const id = newPage(world, title, format)
+    return { page: { id, title }, version: write(world, id, content) }
+  },
   'GET /v1/pages/:id/doc': ({ world, params }) => {
     pageNow(world, params.id!)
     const { parts } = draftOf(world, params.id!)

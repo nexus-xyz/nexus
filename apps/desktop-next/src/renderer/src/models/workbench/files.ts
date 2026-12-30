@@ -74,7 +74,7 @@ export function useFileStatus(session: string) {
 
 /** Text that the editor opens and saves. */
 export const TEXT_LIMIT = 1024 * 1024
-/** Pictures and PDFs for the preview. */
+/** Pictures, PDFs and tables for the preview. */
 export const MEDIA_LIMIT = 16 * 1024 * 1024
 export const VIDEO_LIMIT = 50 * 1024 * 1024
 // pdf.js opens what fits in one buffer. Reading ranges on demand will remove this limit.
@@ -91,7 +91,7 @@ export interface FileContent {
   cut: boolean
 }
 
-const MEDIA = /\.(png|jpe?g|gif|webp|avif|bmp|ico|pdf)$/i
+const MEDIA = /\.(png|jpe?g|gif|webp|avif|bmp|ico|pdf|csv|tsv|xlsx)$/i
 export const VIDEO = /\.(mp4|webm|mov)$/i
 export const isPdfPath = (path: string) => /\.pdf$/i.test(path)
 

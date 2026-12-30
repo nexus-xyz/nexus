@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { call } from '@/services/platform'
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/ui'
@@ -13,11 +14,12 @@ export interface Exported {
 }
 
 const row = 'transition-state -mx-2 flex w-[calc(100%+16px)] flex-col rounded-control px-2 py-1.5 text-left hover:bg-hover active:bg-pressed disabled:opacity-45'
-const base64 = (text: string) => {
-  let bytes = ''
-  for (const byte of new TextEncoder().encode(text)) bytes += String.fromCharCode(byte)
-  return btoa(bytes)
+const base64 = (bytes: Uint8Array) => {
+  let letters = ''
+  for (const byte of bytes) letters += String.fromCharCode(byte)
+  return btoa(letters)
 }
+const inBytes = (text: string) => new TextEncoder().encode(text)
 
 /** A page as a file of the kind the person picks, where they say. */
 export function Export({ page }: { page: Exported }) {
@@ -42,7 +44,7 @@ export function Export({ page }: { page: Exported }) {
   const download = () =>
     void run('Exporting…', async () => {
       const name = fileName(title, sourceEnd(format))
-      return (await call('app.saveFile', { name, data: base64(await source()) })) ? `Saved ${name}.` : undefined
+      return (await call('app.saveFile', { name, data: base64(inBytes(await source())) })) ? `Saved ${name}.` : undefined
     })
   const files = choicesOf(format, units)
   return (
@@ -72,9 +74,10 @@ export function Export({ page }: { page: Exported }) {
           </Menu>
         )
       })}
-      {files.length > 0 && <hr className="my-2 border-border" />}
+      {format === 'sheet' && <SheetFiles page={page} busy={state.busy} run={run} />}
+      {(files.length > 0 || format === 'sheet') && <hr className="my-2 border-border" />}
       <button type="button" className={row} disabled={state.busy} onClick={() => void run('Copying…', async () => (await navigator.clipboard.writeText(await source()), 'Source copied.'))}>
-        <Words label="Copy source" detail={format === 'md' ? 'The text as Markdown' : 'The code of the page'} />
+        <Words label="Copy source" detail={format === 'md' ? 'The text as Markdown' : format === 'sheet' ? 'The cells as JSON' : 'The code of the page'} />
       </button>
       <button type="button" className={row} disabled={state.busy} onClick={download}>
         <Words label="Download source" detail="The source as a file" />
@@ -85,6 +88,67 @@ export function Export({ page }: { page: Exported }) {
         </p>
       )}
     </div>
+  )
+}
+
+/** A sheet as a workbook, or one of its tabs as a CSV file. */
+function SheetFiles({ page: { id, title, version }, busy, run }: { page: Exported; busy?: boolean; run(words: string, make: () => Promise<string | undefined>): Promise<void> }) {
+  const read = useQuery({
+    queryKey: ['library', 'cells', id, version],
+    queryFn: async () => {
+      const [{ parseSheet }, text] = await Promise.all([import('@shared/nexus-kit/sheet'), call('pages.source', { id, version })])
+      const found = parseSheet(text)
+      if ('problem' in found) throw new Error("This sheet couldn't be read.")
+      return found.sheet
+    },
+  })
+  const sheet = read.data
+  const save = async (name: string, data: Uint8Array, notes: readonly string[] = []) => ((await call('app.saveFile', { name, data: base64(data) })) ? [`Saved ${name}.`, ...notes].join(' ') : undefined)
+  const excel = () =>
+    void run('Exporting…', async () => {
+      const { data, notes } = await (await import('./sheet-files')).writeXlsx(sheet!)
+      return save(fileName(title, 'xlsx'), data, notes)
+    })
+  const csv = (at: number) =>
+    void run('Exporting…', async () => {
+      const tab = sheet!.tabs[at]!
+      return save(fileName(sheet!.tabs.length > 1 ? `${title} ${tab.name}` : title, 'csv'), inBytes((await import('./sheet-files')).writeCsv(sheet!, tab)))
+    })
+  if (read.error)
+    return (
+      <p role="alert" className="py-1.5 text-sm text-destructive">
+        {read.error.message}
+      </p>
+    )
+  const off = busy || !sheet
+  const several = (sheet?.tabs.length ?? 1) > 1
+  const asCsv = <Words label="CSV" detail={several ? 'Choose a tab' : 'The cells as they show, for any app'} />
+  return (
+    <>
+      <button type="button" className={row} disabled={off} onClick={excel}>
+        <Words label="Excel" detail="Every tab, with formulas and formats" />
+      </button>
+      {several ? (
+        <Menu>
+          <MenuTrigger asChild>
+            <button type="button" className={row} disabled={off}>
+              {asCsv}
+            </button>
+          </MenuTrigger>
+          <MenuContent width={260}>
+            {sheet!.tabs.map(({ id: tab, name }, at) => (
+              <MenuItem key={tab} onSelect={() => csv(at)}>
+                {name}
+              </MenuItem>
+            ))}
+          </MenuContent>
+        </Menu>
+      ) : (
+        <button type="button" className={row} disabled={off} onClick={() => csv(0)}>
+          {asCsv}
+        </button>
+      )}
+    </>
   )
 }
 

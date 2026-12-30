@@ -93,6 +93,11 @@ export default defineRest<'pages'>({
     if (people) await rest.post(`/v1/artifacts/${seg(people.id)}/access`, { grant: people.grant, remove: people.remove })
     for (const old of end) await rest.delete(`/v1/artifacts/${seg(old)}`)
   },
+  'pages.create': async (page, rest) => {
+    const id = str(obj(obj(await rest.post('/v1/pages', page)).page).id)
+    if (!id) throw new Error("Nexus didn't say where the artifact is. Look for it in Artifacts before you try again.")
+    return { id }
+  },
   'pages.versions': async ({ id }, rest) =>
     list(obj(await rest.get(`/v1/pages/${seg(id)}`)).versions)
       .map((one) => ({ version: num(one.version) ?? 0, title: str(one.title), at: str(one.createdAt) }))
