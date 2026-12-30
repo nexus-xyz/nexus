@@ -46,8 +46,12 @@ export default {
   /** One place, some of its notes picked, moved to another. */
   picked: with_(async (page) => {
     await choose(page, 'Show notes for', 'acme/website')
-    await page.getByRole('checkbox', { name: `Select “${DEPLOYS}”` }).click()
+    const note = page.getByRole('checkbox', { name: `Select “${DEPLOYS}”` })
+    await note.scrollIntoViewIfNeeded()
+    const top = (await note.boundingBox())!.y
+    await note.click()
     await page.getByText('1 selected').waitFor()
+    if (Math.abs((await note.boundingBox())!.y - top) > 1) throw new Error('Selecting the note moved its checkbox')
     assert.equal(await main(page).getByText('Use pnpm in every project').count(), 0)
   }),
   moved: with_(async (page) => {

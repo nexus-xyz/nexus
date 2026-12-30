@@ -131,6 +131,7 @@ const message = (pull: Pull, parts: string[]) => (parts.length ? `Fix pull reque
 
 /** What to tell the agent to fix, or nothing. For a press of the person, who sees it on the page: all that is wrong. */
 export function toFix(pull: Pull): string | undefined {
+  if (pull.state === 'merged' || pull.state === 'closed') return undefined
   const failed = pull.checks.filter((c) => c.state === 'failed').map((c) => c.name)
   return message(pull, [...(failed.length ? [failedChecks(failed)] : []), ...pull.reviews.filter(asksFor).map(quoted), ...(pull.conflicts ? ['The branch has merge conflicts with its base branch.'] : [])])
 }

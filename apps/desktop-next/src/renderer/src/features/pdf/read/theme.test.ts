@@ -28,6 +28,32 @@ it('leaves a pale fill pale on Dark, with its hue, and turns greys', () => {
   expect(pale[2]).toBeGreaterThan(pale[0])
   expect(light(themed('dark', [0.9, 0.9, 0.9]))).toBeLessThan(0.4)
 })
+it('blends coloured edges towards dark paper without darkening a solid pale fill', () => {
+  const white = [255, 255, 255]
+  const red = [204, 39, 39]
+  const pink = [242, 201, 201]
+  const pixels = Uint8ClampedArray.from([white, pink, red, [230, 147, 147], white, pink, pink, pink].flatMap((rgb) => [...rgb, 255]))
+  const vertical = pixels.slice()
+  recolour('dark', vertical, 1)
+  recolour('dark', pixels)
+  expect(vertical).toEqual(pixels)
+  const at = (n: number) => [...pixels.slice(n * 4, n * 4 + 3)]
+  const blend = (coverage: number) => at(0).map((paper, i) => paper + coverage * (at(2)[i]! - paper))
+  near(at(1), blend(0.25), 2)
+  near(at(3), blend(0.5), 2)
+  near(at(6), themed('dark', [242 / 255, 201 / 255, 201 / 255]).map((v) => v * 255), 5)
+})
+
+it('does not borrow ink across a row boundary or from another colour', () => {
+  const paper = [255, 255, 255]
+  const pink = [242, 201, 201]
+  const red = [204, 39, 39]
+  const blue = [39, 39, 204]
+  const pixels = Uint8ClampedArray.from([paper, paper, red, pink, blue, paper].flatMap((rgb) => [...rgb, 255]))
+  recolour('dark', pixels, 3)
+  near([...pixels.slice(12, 15)], themed('dark', [242 / 255, 201 / 255, 201 / 255]).map((v) => v * 255), 5)
+})
+
 it('is the same without a graphics card, to a step that no eye sees', () => {
   const colours = [[255, 255, 255], [0, 0, 0], [52, 52, 52], [200, 230, 255], [217, 26, 26]]
   const pixels = Uint8ClampedArray.from(colours.flatMap((rgb) => [...rgb, 255]))

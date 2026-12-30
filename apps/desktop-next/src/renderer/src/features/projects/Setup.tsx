@@ -80,11 +80,11 @@ function Known({ project, setup }: { project: GatewayProject; setup: ProjectSetu
       >
         {script === undefined ? (
           setup.script ? (
-            <pre className="selectable scroll-y max-h-96 overflow-x-auto py-3 font-mono text-sm">{setup.script}</pre>
+            <pre className="selectable max-h-96 overflow-auto py-3 font-mono text-sm">{setup.script}</pre>
           ) : (
             <>
               <Row label="Nexus default" hint="Installs what each repository's lockfile asks for. It skips what it can't install, so the agent still starts." />
-              <pre className="selectable scroll-y max-h-96 overflow-x-auto py-3 font-mono text-sm text-muted-foreground">{DEFAULT_SCRIPT}</pre>
+              <pre className="selectable max-h-96 overflow-auto py-3 font-mono text-sm text-muted-foreground">{DEFAULT_SCRIPT}</pre>
             </>
           )
         ) : (

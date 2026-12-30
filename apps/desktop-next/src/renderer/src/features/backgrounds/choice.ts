@@ -1,5 +1,5 @@
 import { deviceStore } from '@/models/scope'
-import { readJson, writeJson } from '@/services/persist'
+import { onOtherWindow, readJson, writeJson } from '@/services/persist'
 
 // Which art lies behind New session, how strong it is, whether it moves and whether Meadow is coloured. This device keeps it.
 
@@ -28,11 +28,14 @@ export function choiceOf(saved: Partial<Record<keyof Choice, unknown>>): Choice 
 }
 
 const KEY = 'background'
-export const useChoice = deviceStore(() => choiceOf(readJson<object>(KEY, {}, (v): v is object => typeof v === 'object' && v !== null)))
+const read = () => choiceOf(readJson<object>(KEY, {}, (v): v is object => typeof v === 'object' && v !== null))
+export const useChoice = deviceStore(read)
 export function choose(change: Partial<Choice>) {
   useChoice.setState(change)
   writeJson(KEY, useChoice.getState())
 }
+// Every open window wears the same background: another one hears the choice at once, as with the color theme.
+onOtherWindow((key) => key === KEY && useChoice.setState(read(), true))
 /** No art, as the app comes. */
 export const chooseDefault = () => choose(choiceOf({}))
 

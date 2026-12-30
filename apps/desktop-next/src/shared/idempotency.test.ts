@@ -17,7 +17,8 @@ vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
 afterEach(() => void (posts.length = 0))
 
 const gateway = () => new Gateway({ base: 'http://127.0.0.1:1', token: 't', client: 'test' })
-const KEYLESS = ['/v1/auth/logout', '/v1/presence', '/v1/policies/test']
+// What is typed in a page: applied twice, it is there once. The page's versions have a key.
+const KEYLESS = /^\/v1\/(auth\/logout|presence|policies\/test|pages\/[^/]+\/doc)$/
 /** Params of every shape: each name that a call reads is there. */
 const anything: object = new Proxy({}, { get: (_all, name) => (name === 'then' || typeof name === 'symbol' ? undefined : 'x') })
 
@@ -28,7 +29,7 @@ it('every POST of every call of the app has one key', async () => {
         .then(() => (handler as (params: unknown, rest: Gateway) => unknown)(params, gateway()))
         .catch(() => {})
   expect(posts.length).toBeGreaterThan(40)
-  expect(posts.filter((one) => one.keys.length !== (KEYLESS.includes(one.path) ? 0 : 1))).toEqual([])
+  expect(posts.filter((one) => one.keys.length !== (KEYLESS.test(one.path) ? 0 : 1))).toEqual([])
 }, 60_000)
 
 it('a profile photo upload has one key of its own for each press', async () => {

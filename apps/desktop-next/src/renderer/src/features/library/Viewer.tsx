@@ -9,6 +9,7 @@ import type { LibraryRow } from '@shared/rest/library'
 import { Actions, exported, type Open } from './Actions'
 import { usePage, useThreads } from './api'
 import { CommentsButton } from './CommentsButton'
+import { EditButton, mayEdit, PageEdit } from './Editing'
 import type { Units } from './exports'
 import { Waiting } from './PageFrame'
 import { PageView } from './PageView'
@@ -24,7 +25,7 @@ const Back = ({ back }: { back(): void }) => (
 )
 
 /** One thing of the Library, in its place. */
-export function Viewer({ row, version: asked, onVersion, back }: { row: LibraryRow; version: number; onVersion(version: number): void; back(): void }) {
+export function Viewer({ row, version: asked, editing, onVersion, onEditing, back }: { row: LibraryRow; version: number; editing: boolean; onVersion(version: number): void; onEditing(on: boolean): void; back(): void }) {
   /** The page behind the row: its own, or the one a share shows. */
   const page = row.page ? (row.own ? row.id : row.pageId) : undefined
   const comments = useThreads(page)
@@ -36,6 +37,12 @@ export function Viewer({ row, version: asked, onVersion, back }: { row: LibraryR
   // 0: the latest. An address can name a version that is not there.
   const version = row.own && Number.isInteger(asked) && asked > 0 && asked < row.version ? asked : 0
   const shown: Open = { version: version || row.version, units, close: back, onVersion }
+  if (editing && page && mayEdit(row))
+    return (
+      <Page title={row.title} fill actions={<Back back={back} />}>
+        <PageEdit page={page} title={row.title} format={row.format} onDone={() => onEditing(false)} />
+      </Page>
+    )
   return (
     <Page
       title={row.title}
@@ -43,8 +50,9 @@ export function Viewer({ row, version: asked, onVersion, back }: { row: LibraryR
       actions={
         <>
           <Back back={back} />
+          {/* A phone has no room for the versions and Share: both are in the ⋯ too. */}
           {row.own && row.version > 1 && (
-            <Select label="Version" value={String(version)} onValueChange={(v) => onVersion(Number(v))} options={[{ value: '0', label: `Latest (v${row.version})` }, ...Array.from({ length: row.version - 1 }, (_, i) => ({ value: String(row.version - 1 - i), label: `Version ${row.version - 1 - i}` }))]} />
+            <Select className="max-sm:hidden" label="Version" value={String(version)} onValueChange={(v) => onVersion(Number(v))} options={[{ value: '0', label: `Latest (v${row.version})` }, ...Array.from({ length: row.version - 1 }, (_, i) => ({ value: String(row.version - 1 - i), label: `Version ${row.version - 1 - i}` }))]} />
           )}
           {!comments.none && <CommentsButton threads={comments.threads} open={open} onOpen={(on) => (setOpen(on), on || setPointing(false))} />}
           {session && (
@@ -60,8 +68,9 @@ export function Viewer({ row, version: asked, onVersion, back }: { row: LibraryR
             </Button>
           )}
           {canRemix(row) && <Remix share={row.id} />}
+          {mayEdit(row) && <EditButton onEdit={() => onEditing(true)} />}
           {row.own && (
-            <Button size="sm" onClick={() => setShare(true)}>
+            <Button size="sm" className="max-sm:hidden" onClick={() => setShare(true)}>
               Share
             </Button>
           )}

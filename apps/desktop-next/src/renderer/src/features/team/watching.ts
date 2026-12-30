@@ -6,7 +6,7 @@ import { useOrgs } from '@/models/orgs'
 import { agentName } from '@/lib/format'
 import { call } from '@/services/platform'
 
-// Watching a teammate's sessions (GPUI's team_following.rs). Only where the organization turned it on.
+// Watching a teammate's sessions. Only where the organization turned it on.
 
 function useOrg() {
   const account = useSignedIn()

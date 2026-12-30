@@ -212,7 +212,7 @@ export default {
       await page.screenshot({ path: 'out/shots/daily/fix-it-offered.png' })
       await page.getByRole('button', { name: 'Ask the agent to fix it' }).click()
       await page.getByText('This step failed: Ran npm run build').waitFor()
-      await page.waitForTimeout(500)
+      assert.equal(await page.getByRole('button', { name: 'Ask the agent to fix it' }).count(), 0)
     },
   },
   background: {
@@ -222,6 +222,8 @@ export default {
       await log(page).getByText('Running', { exact: true }).waitFor()
       await log(page).getByText('npm run test:watch').waitFor()
       await page.getByRole('button', { name: 'Move to background' }).waitFor()
+      const command = log(page).getByText('npm run test:watch')
+      assert.ok(await command.evaluate((node) => node.clientWidth >= node.scrollWidth), 'the background action cuts off the command')
     },
   },
   // A question that stops nothing says so. A number picks, Enter sends.

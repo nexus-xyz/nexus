@@ -1,4 +1,4 @@
-import { AlarmClock, ArrowUp, Check, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, GitPullRequest } from 'lucide-react'
+import { AlarmClock, ArrowLeft, ArrowUp, Check, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, GitPullRequest } from 'lucide-react'
 import { type KeyboardEvent, useRef, useState } from 'react'
 import { factsOf, TONE, usePulls, useTold } from '@/features/pull-request'
 import { PageView, usePage, useThreads, Waiting } from '@/features/library'
@@ -14,7 +14,7 @@ import { Markdown } from '@/ui/Markdown'
 import { done, open, press, tell } from './act'
 import type { Card } from './cards'
 import { LaterMenu } from './LaterMenu'
-import { useWord } from './Ready'
+import { ResultError, useWord } from './Ready'
 
 type Side = 'page' | 'picture' | 'changes'
 const SIDES: Record<Side, string> = { page: 'Preview', picture: 'Picture', changes: 'Changes' }
@@ -22,7 +22,8 @@ const sidesOf = ({ pages, picture, edits }: Outcome): Side[] => [...(pages.lengt
 
 /** One piece of finished work, to look at and send on. What comes next is the next card, so a morning's work goes by without the list. */
 export function Review({ card, cards }: { card: Card; cards: readonly Card[] }) {
-  const { data: outcome, isPending } = useOutcome(card.session, card.at)
+  const { data: outcome, isPending, isError, refetch } = useOutcome(card.session, card.at)
+  const unread = isError && !outcome
   const [picked, setPicked] = useState<Side>()
   const word = useWord(card, outcome)
   const at = cards.findIndex(({ session }) => session === card.session)
@@ -34,9 +35,9 @@ export function Review({ card, cards }: { card: Card; cards: readonly Card[] }) 
   return (
     <>
       <ViewBar border>
-        <IconButton icon={ChevronLeft} label="Back to the Inbox" className="no-drag -ml-1.5" onClick={() => go(undefined)} />
-        <h1 className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{title}</h1>
-        <div className="no-drag flex items-center gap-2">
+        <IconButton icon={ArrowLeft} label="Back to the Inbox" className="no-drag -ml-1.5" onClick={() => go(undefined)} />
+        <h1 className="min-w-0 flex-1 truncate text-sm font-medium text-foreground max-sm:hidden">{title}</h1>
+        <div className="no-drag ml-auto flex items-center gap-2 max-sm:gap-1">
           {sides.length > 1 && <Segmented<Side> size="sm" label="What to look at" value={side!} onValueChange={setPicked} options={sides.map((value) => ({ value, label: SIDES[value] }))} />}
           <Button size="sm" variant="ghost" aria-label="Open session" onClick={() => open(card)}>
             Open<span className="max-sm:hidden"> session</span>
@@ -61,12 +62,15 @@ export function Review({ card, cards }: { card: Card; cards: readonly Card[] }) 
           )}
           <aside className={cn('flex min-h-0 flex-col', side || isPending ? 'max-h-[60%] shrink-0 border-t border-border @3xl:max-h-none @3xl:w-88 @3xl:border-t-0 @3xl:border-l' : 'mx-auto w-full max-w-180 flex-1')}>
             <div className="scroll-y min-h-0 flex-1 px-6 pt-6 pb-4">
+              <h1 className="mb-2 text-sm font-medium wrap-anywhere text-foreground sm:hidden">{title}</h1>
               <Who card={card} />
               {isPending ? (
                 <div className="mt-4 flex flex-col gap-2.5">
                   <Skeleton />
                   <Skeleton width="80%" />
                 </div>
+              ) : unread ? (
+                <div className="mt-3"><ResultError retry={() => void refetch()} /></div>
               ) : (
                 <div className="selectable mt-3">
                   <Markdown text={outcome?.answer || 'The agent finished without a message.'} />
@@ -77,18 +81,20 @@ export function Review({ card, cards }: { card: Card; cards: readonly Card[] }) 
             <div className="flex shrink-0 flex-col gap-3 px-6 pt-2 pb-6">
               <Change key={card.session} card={card} onSent={() => go(next)} />
               <div className="flex gap-2">
-                <Button
-                  variant="primary"
-                  className="flex-1"
-                  disabled={isPending}
-                  onClick={() => {
-                    if (word) void press(card, word)
-                    else done(card)
-                    go(next)
-                  }}
-                >
-                  {word?.label ?? 'Done'}
-                </Button>
+                {!unread && (
+                  <Button
+                    variant="primary"
+                    className="flex-1"
+                    disabled={isPending}
+                    onClick={() => {
+                      if (word) void press(card, word)
+                      else done(card)
+                      go(next)
+                    }}
+                  >
+                    {word?.label ?? 'Done'}
+                  </Button>
+                )}
                 <LaterMenu card={card} onPut={() => go(next)}>
                   <Button icon={AlarmClock}>Later</Button>
                 </LaterMenu>

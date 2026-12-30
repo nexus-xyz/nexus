@@ -22,6 +22,8 @@ const PAGES: readonly (readonly [site: string, app: string])[] = [
   ['/library', '/library'],
   ['/board', '/channels'],
   ['/board/:channel', '/channel/:channel'],
+  ['/meetings', '/meetings'],
+  ['/meetings/:meeting', '/meeting/:meeting'],
 ]
 
 /** Addresses of before, and pages of the website that are part of another view here. They open that view, and the address then says its own. */
@@ -44,6 +46,8 @@ const OLD: readonly (readonly [site: string, app: string])[] = [
   ['/usage/breakdown', '/settings?section=usage'],
   ['/usage/adoption', '/settings?section=usage'],
   ['/usage/limits', '/settings?section=usage-limits'],
+  ['/meetings/notes', '/meetings?tab=notes'],
+  ['/meetings/series', '/meetings?tab=recurring'],
 ]
 
 /** A page of Settings: where the website has it, when that is not `/settings/<section>`. */

@@ -4,6 +4,7 @@ import { startFake } from './fake/server'
 import { buildPage } from './page'
 import { hashOf, inSession } from './hash'
 import { typedTests } from './typed'
+import { editingTests } from './editing'
 
 // `npm run faults`: what must hold when something breaks. The real page on the fake, with one named call delayed, lost
 // or refused, the connection dropped, two windows on one storage, another person, or one server away.
@@ -1496,7 +1497,7 @@ Object.assign(tests, {
   },
 } satisfies typeof tests)
 
-Object.assign(tests, typedTests({ box, go }))
+Object.assign(tests, typedTests({ box, go }), editingTests({ go }))
 
 const asked = process.argv.slice(2).join(' ')
 const jobs = Object.entries(tests).filter(([name]) => name.includes(asked))

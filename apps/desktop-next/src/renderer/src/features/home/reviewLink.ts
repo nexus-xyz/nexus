@@ -1,5 +1,11 @@
-/** `#12` of a GitHub pull request's link, `!12` of a GitLab merge request's; undefined for anything else. */
+/** A link copied from a tab or comment still names the request, not the view. */
+export function reviewLink(link: string) {
+  const found = /^(https?:\/\/[^\s?#]+?\/(pull|-\/merge_requests)\/(\d+))(?:[/?#]\S*)?$/.exec(link.trim())
+  if (!found) return
+  return { url: found[1]!, number: `${found[2] === 'pull' ? '#' : '!'}${found[3]}` }
+}
+
+/** `#12` for a GitHub pull request, `!12` for a GitLab merge request. */
 export function reviewNumber(link: string): string | undefined {
-  const found = /^https?:\/\/[^\s]+\/(pull|-\/merge_requests)\/(\d+)\/?$/.exec(link.trim())
-  return found ? `${found[1] === 'pull' ? '#' : '!'}${found[2]}` : undefined
+  return reviewLink(link)?.number
 }

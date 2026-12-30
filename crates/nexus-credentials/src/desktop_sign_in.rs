@@ -19,7 +19,7 @@ pub const LINUX_KEYRING_FLAG: &str = "NEXUS_DESKTOP_LINUX_KEYRING";
 /// The switch that runs local coding agents in a read sandbox, and on Windows moves the sign-in out of Credential
 /// Manager.
 pub const AGENT_SANDBOX_FLAG: &str = "NEXUS_DESKTOP_AGENT_SANDBOX";
-/// The Windows sealed file (DPAPI), in `%LOCALAPPDATA%/nexus-desktop-gpui/sealed`.
+/// The Windows sealed file (DPAPI), in the desktop app's sealed folder.
 pub const WINDOWS_SEALED_FILE: &str = "vault.bin";
 
 pub(super) struct DesktopSignIn;

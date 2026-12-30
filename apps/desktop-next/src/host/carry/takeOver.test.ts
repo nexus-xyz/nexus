@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { isThisApp } from '../paths'
+import { settingsPath } from '../settings'
 import { bringConnectors, bringSettings, connector, endOlder, holders, oldSecret, oldSignIn, stoppedByUpdate } from './takeOver'
 
 // The older app's folders, all made up.
@@ -16,7 +17,7 @@ beforeEach(() => {
   folders = { shared: join(home, 'shared'), own: join(home, 'own') }
   for (const one of Object.values(folders)) mkdirSync(one)
 })
-const ours = () => JSON.parse(readFileSync(join(home, 'ours', 'xyz.nexus.desktop-electron', 'engine', 'settings.json'), 'utf8')) as unknown
+const ours = () => JSON.parse(readFileSync(settingsPath(), 'utf8')) as unknown
 
 it('settings that mean the same here come once, and never what the person allowed there', () => {
   write(join(folders.shared, 'settings.json'), { branchPrefix: 'ada/', keepAgentsRunning: true, hooks: [{ event: 'done', command: 'x' }], outsideAccess: true, claudeAccount: 'a', plugins: { a: 1 }, machines: [1], mcpServers: [1], language: null })

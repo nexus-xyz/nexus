@@ -21,6 +21,16 @@ export interface TerminalScreenProps {
   onRestart?(): void
 }
 
+/** Read the selection when the menu opens, not when the terminal last rendered. */
+function CopySelection({ screen }: { screen: Screen }) {
+  const text = screen.term.getSelection()
+  return (
+    <ContextMenuItem icon={Copy} disabled={!text} onSelect={() => void navigator.clipboard.writeText(text)}>
+      Copy
+    </ContextMenuItem>
+  )
+}
+
 /** One terminal's screen, with search and a menu. */
 export function TerminalScreen(props: TerminalScreenProps) {
   return <One key={`${props.session}/${props.terminal}`} {...props} />
@@ -28,6 +38,7 @@ export function TerminalScreen(props: TerminalScreenProps) {
 
 function One({ session, terminal, readOnly = false, autoFocus, onFocus, onRestart }: TerminalScreenProps) {
   const host = useRef<HTMLDivElement>(null)
+  const restart = useRef<HTMLButtonElement>(null)
   const [screen] = useState(() => screenOf(session, terminal, readOnly))
   const [finding, setFinding] = useState(false)
   const ended = useSyncExternalStore(screen.onEnded, screen.ended)
@@ -47,10 +58,15 @@ function One({ session, terminal, readOnly = false, autoFocus, onFocus, onRestar
   useEffect(() => {
     if (autoFocus)
       void fontReady().then(() => {
+        // A keyboard switch between tabs leaves the arrows on the tab strip.
+        if (!host.current || host.current.closest('[data-terminals]')?.querySelector('[role="tab"]:focus-visible')) return
         screen.fit()
         screen.term.focus()
       })
   }, [screen, autoFocus])
+  useEffect(() => {
+    if (ended !== undefined && screen.element.contains(document.activeElement)) restart.current?.focus()
+  }, [ended, screen])
 
   useEffect(
     () =>
@@ -68,7 +84,6 @@ function One({ session, terminal, readOnly = false, autoFocus, onFocus, onRestar
     [session, terminal, screen],
   )
 
-  const copy = () => void navigator.clipboard.writeText(screen.term.getSelection())
   const paste = () =>
     navigator.clipboard.readText().then(
       (text) => screen.term.paste(text),
@@ -93,9 +108,7 @@ function One({ session, terminal, readOnly = false, autoFocus, onFocus, onRestar
       <ContextMenu
         content={
           <>
-            <ContextMenuItem icon={Copy} onSelect={copy}>
-              Copy
-            </ContextMenuItem>
+            <CopySelection screen={screen} />
             <ContextMenuItem
               icon={MessageSquarePlus}
               keys={keyCaps(ADD_KEYS)}
@@ -121,7 +134,7 @@ function One({ session, terminal, readOnly = false, autoFocus, onFocus, onRestar
         <div ref={host} className="min-h-0 flex-1 overflow-hidden py-2 pl-3" />
       </ContextMenu>
       {ended !== undefined && onRestart && (
-        <button type="button" autoFocus onClick={onRestart} className="transition-state shrink-0 border-t border-border px-3 py-1.5 text-left text-xs text-muted-foreground hover:bg-hover">
+        <button ref={restart} type="button" onClick={onRestart} className="transition-state shrink-0 border-t border-border px-3 py-1.5 text-left text-xs text-muted-foreground hover:bg-hover">
           {ended === null ? 'The terminal ended.' : ended === 0 ? 'It finished.' : `It exited with code ${ended}.`} Press Enter to start a new one.
         </button>
       )}

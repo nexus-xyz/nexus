@@ -1,8 +1,7 @@
-# For the shared crates in this folder: clippy reads the nearest clippy.toml above each crate. The GPUI app crate one
-# folder up does not read it.
+# Clippy reads the nearest clippy.toml above each crate in this folder.
 # Every process starts from nexus_workbench::process::command or async_command, which open no console window on
 # Windows. A process that must have a console allows the lint where it starts, and says why.
-# CI enforces it on Linux: the desktop job runs clippy on these crates. #[cfg(windows)] code is checked only
+# CI enforces it on Linux: the crates job runs clippy on these crates. #[cfg(windows)] code is checked only
 # by a local clippy run.
 [[disallowed-methods]]
 path = "std::process::Command::new"

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { MoreHorizontal, Pencil, Play, Plus, Trash2 } from 'lucide-react'
 import type { ProjectCommand } from '@shared/nexus-kit/protocol/types'
+import { confirm } from '@/features/settings'
 import { failed } from '@/models/notices'
 import { runSaved, saveProjectCommands, useProjectCommands } from '@/models/workbench/commands'
 import { sayError } from '@/models/workbench/server'
@@ -45,8 +46,13 @@ export function Saved({ session }: { session: string }) {
                   <MenuItem icon={Pencil} movesFocus onSelect={() => setEditing(one)}>
                     Edit
                   </MenuItem>
-                  <MenuItem icon={Trash2} destructive onSelect={() => void save(commands.filter((c) => c.id !== one.id))}>
-                    Delete
+                  <MenuItem
+                    icon={Trash2}
+                    destructive
+                    movesFocus
+                    onSelect={() => confirm({ title: `Delete “${one.name}”?`, action: 'Delete', danger: true, run: () => saveProjectCommands(session, commands.filter((c) => c.id !== one.id)) })}
+                  >
+                    Delete…
                   </MenuItem>
                 </MenuContent>
               </Menu>

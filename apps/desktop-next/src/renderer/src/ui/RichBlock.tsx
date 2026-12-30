@@ -19,7 +19,8 @@ async function draw(kind: 'diagram' | 'math', code: string, dark: boolean, id: s
   }
   if (loadsFromWeb(code)) throw new Error('It loads content from the web.')
   const { mermaid } = await import('@streamdown/mermaid')
-  const config = { theme: dark ? ('dark' as const) : ('neutral' as const), securityLevel: 'strict' as const, suppressErrorRendering: true }
+  // Mermaid's default flowchart shadows turn into a glow on dark backgrounds.
+  const config = { look: 'classic', theme: dark ? 'dark' : 'neutral', securityLevel: 'strict', suppressErrorRendering: true } as const
   return (await mermaid.getMermaid(config).render(id, code)).svg
 }
 
@@ -47,7 +48,7 @@ function Block({ kind, code, language, isIncomplete }: CustomRendererProps & { k
   const picture = <div role="img" aria-label={label} className="flex justify-center overflow-x-auto px-3 py-3 [&_svg]:h-auto [&_svg]:max-w-full" dangerouslySetInnerHTML={{ __html: drawn.html ?? '' }} />
   return (
     <div className="group/rich relative rounded-md ring-1 ring-ring-panel">
-      <div className="transition-state absolute top-1 right-1 flex items-center gap-0.5 rounded-sm bg-card pl-2 opacity-0 group-focus-within/rich:opacity-100 group-hover/rich:opacity-100">
+      <div className="transition-state absolute top-1 right-1 flex items-center gap-0.5 rounded-sm bg-card pl-2 opacity-0 group-focus-within/rich:opacity-100 group-hover/rich:opacity-100 [@media(hover:none)]:static [@media(hover:none)]:justify-end [@media(hover:none)]:opacity-100">
         <span className="text-xs text-faint">{language === 'formula' ? 'latex' : 'mermaid'}</span>
         <IconButton icon={source ? Eye : Code} label={toggle} size="sm" onClick={() => setSource(!source)} />
         {kind === 'diagram' && drawn.html && !source && <IconButton icon={Expand} label="Show full size" size="sm" onClick={() => setFull(true)} />}

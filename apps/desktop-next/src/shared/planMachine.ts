@@ -21,7 +21,13 @@ export interface Machine {
 }
 /** The machine that runs `session`. Undefined: none yet. */
 export async function machineOf(gateway: Gateway, session: string): Promise<Machine | undefined> {
-  const found = list(await gateway.get('/v1/cloud/machines'), 'machines').find((one) => str(one.sessionId) === session)
+  // Only the private plan handoff looks up machines hidden from the personal list.
+  const find = async (path: string) => list(await gateway.get(path), 'machines').find((one) => str(one.sessionId) === session)
+  const found = (await find('/v1/cloud/machines')) ?? (await find('/v1/cloud/machines?includeChannelThreads=true').catch((error: unknown) => {
+    // A Gateway without the private lookup can still be starting an ordinary machine.
+    if (error instanceof GatewayError && error.status === 404) return undefined
+    throw error
+  }))
   return found && str(found.id) ? { id: str(found.id), state: str(found.state), online: found.hostOnline === true && str(found.state) === 'ready', barred: str(found.provider) === 'own' || !!found.managedBy } : undefined
 }
 const AWAY = ['sleeping', 'stopping', 'failed', 'gone']

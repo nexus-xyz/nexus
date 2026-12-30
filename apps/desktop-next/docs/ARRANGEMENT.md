@@ -34,6 +34,20 @@ The worn colour theme's `layout` (`crates/nexus-theme-rules/src/layout.rs`) is c
 
 The rules let a layout leave out only what the palette still opens, so no command is hidden. When the layout's `focus` names a page, `crates/nexus-theme-rules/src/page_notice.rs` says what happens: a theme picked in Settings asks first, with the host only ("Use Reading?" / "This theme suggests arxiv.org. You can open it in the Browser."); a theme that arrives already worn shows the notice "Reading suggests arxiv.org." with Open and Not now. Nothing opens the page by itself yet. An answer is kept on this device for that version of the theme, and only for what happened: Apply once the theme is saved, Open once the page opened, Not now when pressed (that version's notice does not come back; a new version, or picking the theme in Settings, asks again). Closing the notice answers nothing. A version is the theme as the rules keep it on the account, so the theme picked from a file and the same theme read back from the server are one version. A window that shows the default interface (`defaultInterface` in `models/surface.ts`) wears no arrangement at all and offers no page. **Restore default interface** clears the person's own arrangement and the chosen theme, and with that the theme's layout. The focused tool and its width are not read yet.
 
+## Work modes
+
+Settings › Appearance › **Work mode** offers three built-in layouts, each with a background. They keep Nexus's own colors. The lists are in `features/appearance/modes.ts`, and `modes.test.ts` fails when one names an id that is not in the table below or is `fixed`.
+
+| Mode | Hides | First | Background |
+| --- | --- | --- | --- |
+| Research | The terminal and the editor (`slot:terminal`, `slot:ide`, `slot:ide.session`, their commands and session menu items), `tool:changes`, `command:changes.toggle` | `tool:browser`, `tool:files`, `tool:artifacts`, `command:browser.toggle` | Horizon |
+| Chat | The terminal and the editor as in Research, plus `tool:changes`, `tool:files`, `tool:commands`, `command:changes.toggle`, `command:files.find`, `menu:session.copy-branch`, `menu:session.remove-worktree` | `rail:channels`, `command:bot.new`, `command:session.new` | Meadow |
+| Review | Nothing | `tool:changes`, `tool:files`, `slot:ide`, `slot:terminal`, `command:changes.toggle`, `command:files.find`, `command:ide.toggle`, `menu:session.editor` | None |
+
+**None** puts back the layout and background the person had before the first mode, unless they changed one while in a mode: then theirs stays. **Restore default interface** also ends the mode. This device keeps the choice, and every open window wears it at once, with its background.
+
+A mode is the person's own layer, not a theme's layout. When a theme's layout is worn too, their hides combine, and the order of the person's own layer comes first.
+
 ## The rules
 
 1. **Fixed stays.** An entry with `fixed: true` is never hidden and keeps its place. The other entries fill the places between the fixed ones.

@@ -43,7 +43,7 @@ function Ask({ session, git, close }: { session: string; git: SessionGit; close(
         open
         onOpenChange={(open) => !open && close()}
         title={`Couldn't merge into ${conflict.into}`}
-        description={`${conflict.paths?.length === 1 ? 'This file' : 'These files'} changed on both branches. Nothing was merged, and neither branch changed.`}
+        description={`${conflict.paths?.length === 1 ? 'This file' : 'These files'} changed on both branches. Nothing was merged, and neither branch changed. Merge ${conflict.into} into this branch and resolve the conflicts. Then try again.`}
         footer={
           <Button data-autofocus onClick={close}>
             Close

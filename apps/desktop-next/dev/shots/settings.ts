@@ -894,6 +894,9 @@ export default {
       await page.getByText("We don't know if your $999 purchase").waitFor()
     },
   },
+  /** The whole page at once: the balance panel, pay as you go beside the cards, the receipts. */
+  'billing-overview': at('billing', 'Receipts', { size: [1280, 1700] }),
+  'billing-overview-narrow': at('billing', 'Receipts', { size: [760, 2100] }),
   /** The page of a server that takes no payments. */
   'billing-off': { ...at('billing', "Billing isn't on yet"), world: 'billing-off', refused: '503' },
   /** What pay as you go costs is said before it is on. */

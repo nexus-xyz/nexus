@@ -1,7 +1,8 @@
 import * as T from '@radix-ui/react-tabs'
-import { type ComponentProps, createContext, Fragment, type ReactNode, useContext, useRef } from 'react'
+import { type ComponentProps, createContext, Fragment, type KeyboardEvent, type ReactNode, useContext, useLayoutEffect, useRef } from 'react'
 import { cn } from '@/lib/cn'
 import { Highlight } from './Highlight'
+import { scrollForTab, tabsFit } from './tabScroll'
 
 // Tabs, and a choice of a few that looks the same. The raised one slides to the next. Arrow keys move between them.
 
@@ -24,9 +25,27 @@ export function Tabs({ panels = false, ...props }: ComponentProps<typeof T.Root>
 export const TabsContent = T.Content
 
 /** `bar`: tabs that are a bar themselves, such as on top of a pane. No track, and a fill behind the picked one. */
-export function TabsList({ children, bar, className }: { children: ReactNode; bar?: boolean; className?: string }) {
+export function TabsList({ children, bar, scrollTo, className }: { children: ReactNode; bar?: boolean; scrollTo?: string; className?: string }) {
+  const box = useRef<HTMLDivElement>(null)
+  // Only the selected tab changes the scroll position. Arrow keys can explore the others.
+  useLayoutEffect(() => {
+    const list = box.current
+    if (!list || !scrollTo) return
+    const place = () => {
+      const tab = list.querySelector<HTMLElement>('[role=tab][data-state=active]')
+      if (!tab) return
+      const max = Math.max(0, list.scrollWidth - list.clientWidth)
+      list.toggleAttribute('data-fits', tabsFit(list.scrollWidth, list.clientWidth))
+      list.scrollLeft = scrollForTab({ left: tab.offsetLeft, width: tab.offsetWidth, view: list.clientWidth, max })
+    }
+    place()
+    const sized = new ResizeObserver(place)
+    sized.observe(list)
+    for (const tab of list.querySelectorAll('[role=tab]')) sized.observe(tab)
+    return () => sized.disconnect()
+  }, [scrollTo])
   return (
-    <T.List className={cn(track, bar && 'bg-transparent! p-0! shadow-none!', className)}>
+    <T.List ref={box} className={cn(track, bar && 'bg-transparent! p-0! shadow-none!', scrollTo && 'scroll-x scroll-edges-x max-w-full [&>[role=tab]]:shrink-0', className)}>
       <Highlight of='[role="tab"][data-state="active"]' look={bar ? 'rounded-control bg-selected' : raised} />
       {children}
     </T.List>
@@ -64,7 +83,11 @@ export interface SegmentedProps<V extends string> {
 /** One of two to five, all in view: a theme, a view of the diff. */
 export function Segmented<V extends string>({ value, onValueChange, options, label, size = 'md', className }: SegmentedProps<V>) {
   const list = useRef<HTMLDivElement>(null)
-  const step = (by: number) => {
+  // A menu beside a radio and its portalled items use the arrows themselves.
+  const step = (event: KeyboardEvent<HTMLButtonElement>) => {
+    const by = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key]
+    if (!by || event.defaultPrevented) return
+    event.preventDefault()
     const able = options.filter((each) => !each.disabled && !each.instead)
     const next = able[(able.findIndex((each) => each.value === value) + by + able.length) % able.length]
     if (!next) return
@@ -72,24 +95,13 @@ export function Segmented<V extends string>({ value, onValueChange, options, lab
     list.current?.querySelector<HTMLElement>(`[data-value="${CSS.escape(next.value)}"]`)?.focus()
   }
   return (
-    <div
-      ref={list}
-      role="radiogroup"
-      aria-label={label}
-      className={cn(track, className)}
-      onKeyDown={(e) => {
-        const by = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]
-        if (!by) return
-        e.preventDefault()
-        step(by)
-      }}
-    >
+    <div ref={list} role="radiogroup" aria-label={label} className={cn(track, className)}>
       <Highlight of='[aria-checked="true"]' look={raised} />
       {options.map((each) => {
         const look = cn(size === 'sm' ? small : one, each.value === value ? 'text-foreground' : 'text-muted-foreground', !!each.end && 'w-full min-w-0 pr-6')
         if (each.instead) return <Fragment key={each.value}>{each.instead(look)}</Fragment>
         const radio = (
-          <button key={each.value} type="button" role="radio" data-value={each.value} aria-checked={each.value === value} tabIndex={each.value === value ? 0 : -1} disabled={each.disabled} onClick={() => (each.value === value && each.onAgain ? each.onAgain() : onValueChange(each.value))} className={look}>
+          <button key={each.value} type="button" role="radio" data-value={each.value} aria-checked={each.value === value} tabIndex={each.value === value ? 0 : -1} disabled={each.disabled} onKeyDown={step} onClick={() => (each.value === value && each.onAgain ? each.onAgain() : onValueChange(each.value))} className={look}>
             {each.label}
           </button>
         )

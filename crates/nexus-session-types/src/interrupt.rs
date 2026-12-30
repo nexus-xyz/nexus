@@ -1,6 +1,6 @@
 //! What the screen says after an Interrupt: the Continue row over the composer, and the row that names what still runs
 //! with one click to stop it all. The Nexus app's `workbench/interrupt.ts` and `composer.tsx`'s `ContinueBar` and
-//! `StillRunningBar` hold the same rules; Nexus GPUI reads them here.
+//! `StillRunningBar` hold the same rules; the desktop app reads them here.
 
 use crate::crew_fold::CrewCounts;
 use crate::event::{StoredEvent, TurnStatus, WbEvent};

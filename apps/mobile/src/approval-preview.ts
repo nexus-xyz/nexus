@@ -1,5 +1,5 @@
 /**
- * What an approval card shows before you answer, as the desktop's approval dock shows it (GPUI `code_dock.rs`): the
+ * What an approval card shows before you answer, as the desktop's approval dock shows it: the
  * request in one line, then what it would do: a command in a code box, an edit or a write as its diff, a plan as its
  * text. Any other tool falls back to its input. Pure: no React Native, so vitest runs it.
  */

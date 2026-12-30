@@ -1,5 +1,5 @@
 export { ArtBehind } from './ArtBehind'
 export { BackgroundButton } from './BackgroundButton'
-export { chooseDefault as restoreBackground } from './choice'
+export { type Choice as BackgroundChoice, choose as chooseBackground, chooseDefault as restoreBackground, useChoice as useBackground } from './choice'
 export { dots } from './draw'
 export { useReduced } from './motion'

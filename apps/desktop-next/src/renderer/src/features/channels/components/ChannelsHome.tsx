@@ -7,17 +7,22 @@ import { useBoard, useDirectory, useMarks } from '../board'
 import { useGroups } from '../groups'
 import { firstToOpen } from '../first'
 import { Rows } from './Rows'
+import { type Inbox } from '../activity'
+import { byPriority } from '../unread'
+import { Activity } from './Activity'
 
 /** The Channels tab with no channel open yet: it opens the right one, or says that there is none. */
-export function ChannelsHome() {
+export function ChannelsHome({ view }: { view?: Inbox }) {
   const info = useBoard()
   const { data, isError, refetch } = useDirectory()
   const groups = useGroups()
-  const unread = useMarks((marks) => marks.paths)
+  const unread = byPriority(useMarks())
   const channel = data && firstToOpen(data, groups, unread)
+  const inbox = view === 'unread' || view === 'threads' || view === 'drafts' ? view : undefined
   useEffect(() => {
-    if (channel) replaceRoute('channel', { channel })
-  }, [channel])
+    if (channel && !inbox) replaceRoute('channel', { channel })
+  }, [channel, inbox])
+  if (inbox && info && data) return <Activity view={inbox} info={info} directory={data} />
   // No board at all: no channels for this person.
   const none = info === null || (!!data && !channel)
   return (

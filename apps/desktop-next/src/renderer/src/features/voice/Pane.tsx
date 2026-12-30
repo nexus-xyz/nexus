@@ -112,6 +112,8 @@ function toText() {
 function Pane() {
   const state = useVoice((s) => s.state)
   const muted = useVoice((s) => s.muted)
+  const micOpen = useVoice((s) => s.micOpen)
+  const hint = muted ? 'Muted · Unmute to talk' : micOpen ? 'Mic is on · Press Space to interrupt Nexus' : state === 'speaking' ? 'Press Space to interrupt Nexus' : ''
   const [types, setTypes] = useState(false)
   const beside = useBeside()
   const tiny = useSidebarOver()
@@ -181,18 +183,27 @@ function Pane() {
         </div>
         <Captions types={types} />
         <div className="flex shrink-0 items-start justify-center gap-9 pt-7">
-          <Foot icon={muted ? MicOff : Mic} name={muted ? 'Unmute' : 'Mute'} on={muted} onClick={toggleMute} />
+          <Foot
+            icon={muted ? MicOff : Mic}
+            name={muted ? 'Unmute' : 'Mute'}
+            on={muted}
+            onClick={(event) => {
+              toggleMute()
+              // After a click Space interrupts. After Tab it still activates the button.
+              if (event.detail > 0) pane.current?.focus()
+            }}
+          />
           <Foot icon={Keyboard} name="Type" on={types} onClick={() => type(!types)} />
           <Foot icon={X} name="End" filled onClick={hangUp} />
         </div>
-        <div className="mt-3.5 shrink-0 text-center text-hint text-faint">{muted ? 'Muted · Unmute to talk' : 'Mic is on · Press Space to interrupt Nexus'}</div>
+        <div className="mt-3.5 min-h-lh shrink-0 text-center text-hint text-faint">{hint}</div>
       </div>
     </aside>
   )
 }
 
 /** Mute, Type and End: a round button with its name under it. End is the only filled one. */
-function Foot({ icon, name, filled, on, onClick }: { icon: IconType; name: string; filled?: boolean; on?: boolean; onClick(): void }) {
+function Foot({ icon, name, filled, on, onClick }: { icon: IconType; name: string; filled?: boolean; on?: boolean; onClick: React.MouseEventHandler<HTMLButtonElement> }) {
   return (
     <button type="button" onClick={onClick} aria-pressed={filled ? undefined : on} data-voice-foot={name} className="group flex shrink-0 flex-col items-center gap-2 text-sm text-muted-foreground">
       <span

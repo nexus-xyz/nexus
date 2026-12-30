@@ -1,6 +1,6 @@
 //! The update file's minisign signature, in the updater's format (`<file>.sig`): the base64 of a minisign signature
 //! file. Its trusted comment carries `version:<x.y.z>` (`--app-version`), so a manifest cannot pair a new version
-//! number with an older file. The cache and Nexus GPUI check downloads here.
+//! number with an older file. The cache and the desktop app check downloads here.
 //!
 //! The key is a list: the base64 of one or more minisign key files, separated by whitespace. A release build lists the
 //! active key, then the next key, whose secret half stays offline. A rotation signs with the next key, so builds that

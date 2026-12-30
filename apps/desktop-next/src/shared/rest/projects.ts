@@ -1,6 +1,6 @@
 import { defineLater } from './api'
 
-// Gateway's projects, as crates/nexus-client/src/projects.rs names the routes and nexus-desktop-models reads them.
+// Gateway's projects (crates/nexus-client/src/projects.rs).
 
 export interface ProjectRepo {
   /** Gateway's key for it, `github:<id>`. */
