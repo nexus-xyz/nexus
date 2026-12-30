@@ -118,7 +118,7 @@ function Edit({ hook, close }: { hook?: Hook; close(): void }) {
           {(id) => <Input id={id} autoFocus value={command} onChange={(e) => setCommand(e.target.value)} placeholder="npm test" spellCheck={false} className="font-hint" />}
         </FormRow>
         <FormRow label="Time limit in seconds" {...(wrong && { error: wrong })}>
-          {(id) => <Input id={id} inputMode="numeric" value={secs} aria-invalid={!!wrong} onChange={(e) => setSecs(e.target.value)} className="w-24" />}
+          {(id) => <Input id={id} inputMode="numeric" value={secs} aria-invalid={!!wrong} onChange={(e) => setSecs(e.target.value)} className="w-24!" />}
         </FormRow>
         {save.error && (
           <p role="alert" className="text-sm text-destructive">

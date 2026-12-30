@@ -126,7 +126,7 @@ function Spend({ view }: { view: ApprovalsView }) {
               Use default ({dollars(view.defaultSpendLimitUsd)})
             </Button>
           )}
-          <Input unit="$" inputMode="decimal" aria-label="Limit for one purchase, in dollars" aria-invalid={!!wrong} className="w-24" value={typed} onChange={(event) => (setTyped(event.target.value), setWrong(undefined))} />
+          <Input unit="$" inputMode="decimal" aria-label="Limit for one purchase, in dollars" aria-invalid={!!wrong} className="w-24!" value={typed} onChange={(event) => (setTyped(event.target.value), setWrong(undefined))} />
         </Row>
       </form>
     </Section>

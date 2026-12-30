@@ -238,12 +238,12 @@ function Schedule({ draft, cap, onChange }: { draft: ScheduleDraft; cap: number;
       )}
       {draft.mode === 'monthly' && (
         <FieldLabel label="Day of the month">
-          <Input type="number" min={1} max={31} className="w-24" value={draft.dayOfMonth} onChange={(event) => onChange({ ...draft, dayOfMonth: Number(event.target.value) })} />
+          <Input type="number" min={1} max={31} className="w-24!" value={draft.dayOfMonth} onChange={(event) => onChange({ ...draft, dayOfMonth: Number(event.target.value) })} />
         </FieldLabel>
       )}
       {(draft.mode === 'days' || draft.mode === 'monthly') && (
         <FieldLabel label="At">
-          <Input className="w-24 tabular-nums" value={draft.at} placeholder="09:00" onChange={(event) => onChange({ ...draft, at: event.target.value })} />
+          <Input className="w-24! tabular-nums" value={draft.at} placeholder="09:00" onChange={(event) => onChange({ ...draft, at: event.target.value })} />
         </FieldLabel>
       )}
       {draft.mode === 'cron' && (

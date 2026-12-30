@@ -140,7 +140,7 @@ function Costs({ app }: { app: HostedApp }) {
         </span>
       }>
         <SaveButton changed={changed} disabled={!cap || busy} onClick={() => void store()} />
-        <Input unit="$" aria-label="Monthly cap in dollars" aria-describedby={hint} aria-invalid={!!rejected || (typed !== undefined && !cap)} inputMode="decimal" className="w-24" disabled={busy} value={typed ?? app.cap.toFixed(2)} onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void store()} />
+        <Input unit="$" aria-label="Monthly cap in dollars" aria-describedby={hint} aria-invalid={!!rejected || (typed !== undefined && !cap)} inputMode="decimal" className="w-24!" disabled={busy} value={typed ?? app.cap.toFixed(2)} onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void store()} />
       </Row>
     </Section>
   )
