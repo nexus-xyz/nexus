@@ -17,6 +17,7 @@ import { Cloud } from './cloud'
 import { codeOf } from './rpc/code'
 import type { HostContext } from './context'
 import { bridge, cutsWindows, TOKEN_EXPIRED } from './core'
+import { onDemand } from './latex/onDemand'
 import { LocalService, wsTransport } from './local'
 import { log, toMain } from './log'
 import { NexusAgent, serveHere } from './nexus'
@@ -101,8 +102,8 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
   auth.beforeSignOut = remote.beforeSignOut
   remote.watchOn((on) => toMain({ kind: 'remote-on', on }))
   const code = codeOf(local, broadcast)
-  let service: ReturnType<HostContext['latex']> | undefined
-  const latex = () => service ??= import('./latex/service').then(({ LatexService }) => {
+  const latex = onDemand(async () => {
+    const { LatexService } = await import('./latex/service')
     const compiler = new LatexService({
       engine: code.engine,
       root: join(dataDir(), 'latex'),
