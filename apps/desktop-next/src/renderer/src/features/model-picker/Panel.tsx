@@ -150,6 +150,9 @@ export function Panel({ at, agent, model, effort, fast, provider, account, sessi
   const goes = session && view !== NEXUS && !whole && agent && shown?.agent === agent && shown.key !== current ? moving?.(shown.id ?? '') : ownCloud && !session && at?.server === 'cloud' && view === NEXUS ? OWN_CLOUD : undefined
   /** Rows of several agents, or of several accounts, each say whose they are. */
   const marked = !!search || !shown?.agent
+  const noKey = connect.length
+    ? 'There is no provider key yet. Connect your own plan on the left, or ask an admin to add a key in Settings.'
+    : 'There is no provider key yet. An admin can add one in Settings.'
   const rowId = (key: string) => `${id}-row-${key}`
   return (
     <div className="@container flex h-96 min-h-0 shrink flex-col">
@@ -181,7 +184,7 @@ export function Panel({ at, agent, model, effort, fast, provider, account, sessi
               {!search && <Head account={shown} budget={budgetOf(shown)} now={now} says={[whole, goes].filter(Boolean).join(' ')} />}
               <div ref={body} className="flex min-h-0 flex-1 flex-col">
                 <PickerList id={id} aria-label="Models" onMouseDown={(e) => e.target !== e.currentTarget && e.preventDefault()} aria-busy={reading && rows.length === 0} resting={zone !== 'models'} className={cn('flex-1', !search && 'pt-0')}>
-                  {rows.length === 0 && (reading ? <Reading /> : <div className="m-auto flex max-w-60 flex-col items-center gap-3 px-2 py-3 text-center text-sm text-pretty text-muted-foreground"><p>{search ? 'No model matches.' : (whole ?? (shown?.agent ? `${agentName(shown.agent)} chooses its own model.` : 'There is no provider key for these agents yet. An admin can add one in Settings.'))}</p>{bare && <Button size="sm" onClick={() => pickBare() && onClose()}>Use this account</Button>}</div>)}
+                  {rows.length === 0 && (reading ? <Reading /> : <div className="m-auto flex max-w-60 flex-col items-center gap-3 px-2 py-3 text-center text-sm text-pretty text-muted-foreground"><p>{search ? 'No model matches.' : (whole ?? (shown?.agent ? `${agentName(shown.agent)} chooses its own model.` : noKey))}</p>{bare && <Button size="sm" onClick={() => pickBare() && onClose()}>Use this account</Button>}</div>)}
                   {rows.map((row) => {
                     const why = whyOf(row)
                     const spent = modelSpent(row.account.limits, { id: row.model, name: row.name }, now)
@@ -197,7 +200,7 @@ export function Panel({ at, agent, model, effort, fast, provider, account, sessi
                         mark={marked ? <AgentMark of={markOfModel(row.model, row.agent)} /> : <span />}
                         label={
                           <span className="flex min-w-0 items-baseline gap-2">
-                            <CutName>{row.name}</CutName>
+                            <CutName className="max-w-full shrink-0">{row.name}</CutName>
                             {whose && <CutName className="text-xs text-muted-foreground">{whose}</CutName>}
                           </span>
                         }
@@ -208,7 +211,7 @@ export function Panel({ at, agent, model, effort, fast, provider, account, sessi
                         onPointerMove={() => (active !== row.key && setOn(row.key), zone !== 'models' && setZone('models'))}
                         onClick={() => pick(row)}
                         onDoubleClick={() => pick(row) && onClose()}
-                        trailing={!!row.digit && !search && <span className="w-[22px] text-center tabular-nums">{row.digit}</span>}
+                        trailing={!!row.digit && !search && !why && <span className="w-[22px] text-center tabular-nums">{row.digit}</span>}
                         action={
                           <IconButton
                             icon={pinned ? PinOff : Pin}
