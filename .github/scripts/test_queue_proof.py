@@ -380,5 +380,22 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(self.decide(token="wrong"), "run=true\n")
 
 
+
+class LostCachesTest(unittest.TestCase):
+    def test_names_only_what_main_lacks(self) -> None:
+        asked: list[str] = []
+
+        def api(path: str) -> Any:
+            asked.append(path)
+            return {"actions_caches": [{}] if "Darwin" in path else []}
+        self.assertEqual(queue_proof.lost_caches(api, REPO, ["x-Darwin-", "x-Windows_NT-"]), ["x-Windows_NT-"])
+        self.assertTrue(all("ref=refs/heads/main" in path for path in asked))
+
+    def test_an_unreadable_list_does_not_run_the_checks(self) -> None:
+        def api(path: str) -> Any:
+            raise OSError("down")
+        self.assertEqual(queue_proof.lost_caches(api, REPO, ["x-"]), [])
+
+
 if __name__ == "__main__":
     unittest.main()
