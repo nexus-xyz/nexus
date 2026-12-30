@@ -207,7 +207,13 @@ pub struct Feed {
     pub system: System,
     /// Set by a check that found an app after this one that this computer is too old for: what it needs, `macOS 13.0`.
     pub needs: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    /// The name the release signs an update file under: [`crate::manifest::package_file`]. A test names its fixture.
+    pub file_name: FileName,
 }
+
+/// The name an update file is signed under, by version, package key ([`Feed::target`]) and whether it is the thin
+/// package. None: no file this computer can take.
+pub type FileName = fn(version: &str, target: &str, thin: bool) -> Option<String>;
 
 impl Feed {
     /// The folder the manifest is in. An update file must be under it: a manifest cannot send the app anywhere
@@ -283,8 +289,7 @@ impl Feed {
 
     /// Whether the signed words fit the entry the file came from. A file from `next` must be signed as one, for this
     /// name and this platform, so no other signed file can stand there. A file signed so is taken from nowhere else.
-    fn signed_as(&self, next: bool, bytes: &[u8], version: &str, url: &str, signature: &str) -> Result<(), Failure> {
-        let file = url.rsplit('/').next().unwrap_or_default();
+    fn signed_as(&self, next: bool, bytes: &[u8], version: &str, file: &str, signature: &str) -> Result<(), Failure> {
         if next {
             crate::verify::verify_next(bytes, signature, &self.pubkey, version, file, &self.target)
         } else {
@@ -293,13 +298,22 @@ impl Feed {
     }
 
     /// The verified bytes of one update file: from the cache when it holds this file, else downloaded and checked
-    /// against `signature` and `version`, then cached.
-    async fn verified(&self, next: bool, version: &str, url: &str, signature: &str) -> Result<Vec<u8>, Failure> {
+    /// against `signature`, `version` and the name this computer expects for it ([`Feed::file_name`]), then cached.
+    /// The feed's URL never names the file. The app after this one (`next`) is signed under the same full-package name.
+    async fn verified(
+        &self,
+        next: bool,
+        thin: bool,
+        version: &str,
+        url: &str,
+        signature: &str,
+    ) -> Result<Vec<u8>, Failure> {
         let artifact = Artifact {
             version: version.to_string(),
             target: self.target.clone(),
             url: url.to_string(),
             signature: signature.to_string(),
+            file: (self.file_name)(version, &self.target, thin).unwrap_or_default(),
         };
         if let Some(bytes) = self
             .cache
@@ -307,7 +321,7 @@ impl Feed {
             .and_then(|cache| cache.load(&artifact, &self.pubkey))
         {
             (self.progress)(version, bytes.len() as u64, Some(bytes.len() as u64), true);
-            self.signed_as(next, &bytes, version, url, signature)?;
+            self.signed_as(next, &bytes, version, &artifact.file, signature)?;
             return Ok(bytes);
         }
         (self.progress)(version, 0, None, false);
@@ -316,8 +330,8 @@ impl Feed {
         })
         .await?;
         (self.progress)(version, bytes.len() as u64, Some(bytes.len() as u64), true);
-        crate::verify::verify(&bytes, signature, &self.pubkey, version)?;
-        self.signed_as(next, &bytes, version, url, signature)?;
+        crate::verify::verify(&bytes, signature, &self.pubkey, version, &artifact.file)?;
+        self.signed_as(next, &bytes, version, &artifact.file, signature)?;
         if let Some(cache) = &self.cache
             && let Err(error) = cache.save(&artifact, &bytes)
         {
@@ -377,7 +391,8 @@ impl crate::Feed for Feed {
         // The thin package, when there is one for this CEF. Whatever goes wrong with it, the full package follows.
         if let Some(thin) = thin {
             let bytes = if self.in_folder(&thin.url) {
-                self.verified(false, &release.version, &thin.url, &thin.signature).await
+                self.verified(false, true, &release.version, &thin.url, &thin.signature)
+                    .await
             } else {
                 Err(Failure::new(
                     "invalid_download_origin",
@@ -400,7 +415,7 @@ impl crate::Feed for Feed {
             }
         }
         let bytes = self
-            .verified(next, &release.version, &full.url, &full.signature)
+            .verified(next, false, &release.version, &full.url, &full.signature)
             .await?;
         Ok(Prepared::Verified {
             bytes,
