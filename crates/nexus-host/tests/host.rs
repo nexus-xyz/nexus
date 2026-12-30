@@ -1108,8 +1108,13 @@ async fn a_cloud_machine_tells_gateway_its_activity() {
     .unwrap_or_else(|e| panic!("{e}"));
     std::fs::write(&sources.vmstat, "oom_kill 3\n").unwrap_or_else(|e| panic!("{e}"));
 
-    // Not a cloud machine yet: nothing is sent (the credentials' Gateway would refuse the connection).
-    beat(&host.server, &sources).await;
+    // Not a cloud machine yet: nothing is sent (the credentials' Gateway would refuse the connection), so none is lost.
+    assert!(beat(&host.server, &sources).await);
+
+    // Gateway is not there: the heartbeat is lost, so the host sends the next one sooner.
+    let away = json!({ "machineId": "m_1", "gatewayUrl": "http://127.0.0.1:1" });
+    std::fs::write(&sources.cloud, away.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    assert!(!beat(&host.server, &sources).await, "a lost heartbeat says so");
 
     std::fs::write(
         &sources.cloud,
@@ -1118,7 +1123,7 @@ async fn a_cloud_machine_tells_gateway_its_activity() {
     .unwrap_or_else(|e| panic!("{e}"));
     host.hub.interacted(1_700_000_000_000);
     let taken = nexus_task::spawn(take_one(listener));
-    beat(&host.server, &sources).await;
+    assert!(beat(&host.server, &sources).await);
     let (line, auth, body) = taken.await.unwrap_or_else(|e| panic!("{e}"));
     assert!(line.starts_with("POST /v1/cloud/machines/m_1/activity "), "{line}");
     assert_eq!(auth, "Bearer nxs_machine");

@@ -246,9 +246,10 @@ fn own_agents(
 }
 
 /// One heartbeat: a wake's fresh token first, so the next launch and upload use it, then the beat itself.
-async fn beat_once(host: &HeadlessHost, server: &Server, sources: &cloud::Sources) {
+/// Whether it reached Gateway ([`cloud::beat`]).
+async fn beat_once(host: &HeadlessHost, server: &Server, sources: &cloud::Sources) -> bool {
     host.reload_credentials();
-    cloud::beat(server, sources).await;
+    cloud::beat(server, sources).await
 }
 
 /// Where a local engine keeps requested secrets in its data folder, when the agent sandbox is off.
@@ -851,13 +852,15 @@ pub async fn serve_locked(
             vmstat: cloud::VMSTAT.into(),
         };
         nexus_task::spawn(async move {
+            let mut lost: u32 = 0;
             loop {
                 // The heartbeat is the cheap clock that notices a wake's fresh token: agent launches use it from the
                 // next start, and the history and outputs uploads read it for each call of their own.
-                beat_once(&host, &server, &sources).await;
+                let reached = beat_once(&host, &server, &sources).await;
+                lost = if reached { 0 } else { lost.saturating_add(1) };
                 // A turn that starts after an idle beat is told at once: Gateway sleeps by the last report.
                 tokio::select! {
-                    _ = tokio::time::sleep(cloud::HEARTBEAT) => {}
+                    _ = tokio::time::sleep(cloud::next_beat(lost)) => {}
                     _ = server.hub.beat_now() => {}
                 }
             }
