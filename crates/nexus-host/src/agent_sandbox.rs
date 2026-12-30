@@ -49,6 +49,8 @@ mod credential_cover_tests;
 mod linux;
 #[cfg(all(test, target_os = "macos"))]
 mod seatbelt_tests;
+#[cfg(test)]
+mod store_cover_tests;
 #[cfg(all(test, unix))]
 mod terminal_tests;
 #[cfg(windows)]
@@ -81,6 +83,19 @@ pub struct Places {
 /// key and known hosts ([`nexus_credentials::machine_ssh_key`]).
 pub fn desktop_closed_folders(data: &Path) -> Vec<PathBuf> {
     vec![data.join(nexus_credentials::machine_ssh_key::FOLDER)]
+}
+
+/// The session store in the data folder `data` ([`crate::files::Paths::store`]) and SQLite's files beside it, closed on
+/// every system. It holds the schedules, their approvals and who turned each one on: only the app changes them, and
+/// agents reach them through the app's tools.
+pub fn store_files(data: &Path) -> Vec<PathBuf> {
+    let store = crate::files::Paths::at(data.to_path_buf()).store();
+    let beside = |suffix: &str| {
+        let mut name = store.clone().into_os_string();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+    vec![store.clone(), beside("-wal"), beside("-shm")]
 }
 
 /// The token, grants and socket of Nexus for desktop's background service, whose data folder is `data`. On Windows the
