@@ -11,6 +11,15 @@ import { Company, MemberChoices } from './Company'
 import { Identity } from './Identity'
 import { SyncedSessions } from './SyncedSessions'
 
+const ACCESS = [{ value: 'public', label: 'Anyone with the link' }, { value: 'named', label: 'Specific people' }, { value: 'off', label: 'No one outside' }]
+const WHO = [{ value: 'everyone', label: 'Everyone' }, { value: 'admins', label: 'Owners and admins' }]
+
+const change = (now: string, after: string) => `Now: ${now}. After: ${after}.`
+function selection(options: { value: string; label: string }[], now: string, after: string) {
+  const label = (key: string) => options.find((one) => one.value === key)?.label ?? key
+  return change(label(now), label(after))
+}
+
 /** Every change here is for the whole organization, so it asks first. */
 const ask = (title: string, name: string, value: unknown, body?: string) =>
   confirm({ title, body, action: 'Save', run: () => call('org.setSetting', { name, value }).then(() => void notify(savedText(name, value), { tone: 'success' })) })
@@ -63,6 +72,7 @@ function Fields({ settings: s, lock }: { settings: OrgSettings; lock: boolean })
   const access = useAccess()
   const review = useQuery({ queryKey: ['org', 'review'], queryFn: () => call('org.reviewLevel'), retry: false })
   const reviewLock = !access.can('policy.manage') && (lock || 'Only owners and admins can change this.')
+  const reviewers = REVIEW.map(([value, label]) => ({ value, label: review.data?.usual && value === review.data.level ? `${label} (default)` : label }))
   const valid = /^\d+$/.test(days) && Number(days) >= 1 && Number(days) <= 3650
   return (
     <>
@@ -83,17 +93,17 @@ function Fields({ settings: s, lock }: { settings: OrgSettings; lock: boolean })
             <Select
               label="External access"
               value={s.sharing.external}
-              options={[{ value: 'public', label: 'Anyone with the link' }, { value: 'named', label: 'Specific people' }, { value: 'off', label: 'No one outside' }]}
-              onValueChange={(v) => ask('Change who can open shared sessions and artifacts?', 'artifacts.external', v)}
+              options={ACCESS}
+              onValueChange={(v) => ask('Change who can open shared sessions and artifacts?', 'artifacts.external', v, selection(ACCESS, s.sharing!.external, v))}
             />
           </Row>
           {s.sharing.external !== 'off' && (
             <>
               <Row label="Who can share externally" lock={lock}>
-                <Select label="Who can share externally" value={s.sharing.who} options={[{ value: 'everyone', label: 'Everyone' }, { value: 'admins', label: 'Owners and admins' }]} onValueChange={(v) => ask('Change who can share externally?', 'artifacts.external.who', v)} />
+                <Select label="Who can share externally" value={s.sharing.who} options={WHO} onValueChange={(v) => ask('Change who can share externally?', 'artifacts.external.who', v, selection(WHO, s.sharing!.who, v))} />
               </Row>
-              <Domains key={`allow:${s.sharing.allow}`} label="Allowed email domains" list={s.sharing.allow} save={(allow) => ask('Change the allowed email domains?', 'artifacts.external.domains', { allow, deny: s.sharing!.deny })} lock={lock} />
-              <Domains key={`deny:${s.sharing.deny}`} label="Blocked email domains" list={s.sharing.deny} save={(deny) => ask('Change the blocked email domains?', 'artifacts.external.domains', { allow: s.sharing!.allow, deny })} lock={lock} />
+              <Domains key={`allow:${s.sharing.allow}`} label="Allowed email domains" list={s.sharing.allow} save={(allow) => ask('Change the allowed email domains?', 'artifacts.external.domains', { allow, deny: s.sharing!.deny }, change(s.sharing!.allow.join(', ') || 'Any domain', allow.join(', ') || 'Any domain'))} lock={lock} />
+              <Domains key={`deny:${s.sharing.deny}`} label="Blocked email domains" list={s.sharing.deny} save={(deny) => ask('Change the blocked email domains?', 'artifacts.external.domains', { allow: s.sharing!.allow, deny }, change(s.sharing!.deny.join(', ') || 'None', deny.join(', ') || 'None'))} lock={lock} />
               {s.sharing.external === 'public' && <Expiry key={`expiry:${s.sharing.maxDays}`} maxDays={s.sharing.maxDays} required={s.sharing.required} lock={lock} />}
               <Toggle label="Include source references in shared sessions" hint="File paths, code excerpts and repository names." name="artifacts.external.code" value={s.sharing.code} lock={lock} />
               <Toggle label="Allow external viewers to continue sessions" name="artifacts.external.continue" value={s.sharing.continue} lock={lock} />
@@ -133,14 +143,14 @@ function Fields({ settings: s, lock }: { settings: OrgSettings; lock: boolean })
               <Select
                 label="Automated reviews"
                 value={review.data.level}
-                options={REVIEW.map(([value, label]) => ({ value, label: review.data.usual && value === review.data.level ? `${label} (default)` : label }))}
-                onValueChange={(level) => confirm({ title: 'Change what automated reviewers can do?', action: 'Save', run: () => call('org.setReviewLevel', { level }) })}
+                options={reviewers}
+                onValueChange={(level) => confirm({ title: 'Change what automated reviewers can do?', body: selection(reviewers, review.data.level, level), action: 'Save', run: () => call('org.setReviewLevel', { level }) })}
               />
             </Row>
           ) : (
-            <p role="alert" className="py-3 text-sm text-destructive">
-              Couldn&apos;t load the code review settings: {review.error!.message}
-            </p>
+            <Row label={<span role="alert">Couldn&apos;t load the code review settings</span>} hint={review.error!.message}>
+              <Button size="sm" loading={review.isFetching} onClick={() => void review.refetch()}>Try again</Button>
+            </Row>
           )}
         </Section>
       )}
@@ -169,7 +179,8 @@ function Expiry({ maxDays, required, lock }: { maxDays: number | null; required:
   const [text, setText] = useState(maxDays === null ? '' : String(maxDays))
   const days = text === '' ? null : Number(text)
   const valid = text === '' || (/^\d+$/.test(text) && days! >= 1 && days! <= 3650)
-  const set = (title: string, value: { maxDays: number | null; required: boolean }) => ask(title, 'artifacts.external.expiry', value)
+  const limit = (n: number | null) => n === null ? 'No limit' : n === 1 ? '1 day' : `${n} days`
+  const set = (title: string, value: { maxDays: number | null; required: boolean }) => ask(title, 'artifacts.external.expiry', value, value.maxDays !== maxDays ? change(limit(maxDays), limit(value.maxDays)) : undefined)
   return (
     <>
       <Row label="Maximum expiry for public links" hint="In days, 1 to 3650. Leave empty for no limit." lock={lock}>
@@ -196,7 +207,7 @@ function SearchModel({ current, lock }: { current: string; lock: boolean }) {
   }
   return (
     <Row label="Search model" hint="People who aren't allowed to use this model can't search." lock={lock}>
-      <Select label="Search model" value={current} options={options} onValueChange={(v) => ask('Change the search model?', 'webSearch.model', v === 'default' ? null : v)} />
+      <Select label="Search model" value={current} options={options} onValueChange={(v) => ask('Change the search model?', 'webSearch.model', v === 'default' ? null : v, selection(options, current, v))} />
     </Row>
   )
 }

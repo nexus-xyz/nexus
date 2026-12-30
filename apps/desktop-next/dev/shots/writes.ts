@@ -18,7 +18,7 @@ const confirm = async (page: Page, action: string | RegExp) => {
   await page.getByRole('dialog').waitFor({ state: 'hidden' })
 }
 // Views stay in the page hidden, with the same words.
-const see = (page: Page, text: string | RegExp) => page.getByText(text).filter({ visible: true }).first().waitFor()
+const see = (scope: Page | Locator, text: string | RegExp) => scope.getByText(text).filter({ visible: true }).first().waitFor()
 /** One of the things behind a skill's "...". */
 const more = async (page: Page, name: string) => {
   await click(page, /^More for/)
@@ -35,7 +35,44 @@ const referred = async (page: Page, title: string) => {
   assert.equal(await page.locator('textarea[data-composer]').filter({ visible: true }).inputValue(), '')
 }
 
+const sharing = (keyboard: boolean) => write('general', async (page) => {
+  const dialog = page.getByRole('dialog')
+  const access = page.getByRole('combobox', { name: 'External access' })
+  if (keyboard) {
+    await access.press('Enter')
+    await page.getByRole('option', { name: 'Specific people' }).press('Enter')
+  } else {
+    await choose(page, 'External access', 'Specific people')
+  }
+  await dialog.waitFor()
+  assert.match(await dialog.innerText(), /Now: Anyone with the link[.\s]+After: Specific people/)
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'hidden' })
+  assert.equal(await access.innerText(), 'Anyone with the link')
+  await page.getByLabel('Allowed email domains', { exact: true }).fill('@Example.org, partner.test')
+  const save = page.getByRole('button', { name: 'Save: Allowed email domains' })
+  if (keyboard) await save.press('Enter')
+  else await save.click()
+  await dialog.waitFor()
+  assert.match(await dialog.innerText(), /Now: Any domain[.\s]+After: example.org, partner.test/)
+})
+
 export default {
+  'sharing-question': sharing(false),
+  'sharing-keyboard': sharing(true),
+  'sync-nothing': write('general', async (page) => {
+    await choose(page, "What leaves a person's computer", 'Nothing')
+    await confirm(page, 'Save')
+    const row = page.getByRole('region', { name: 'Synced sessions' })
+    await row.getByText('Nothing', { exact: true }).waitFor()
+    assert.match(await row.innerText(), /Only usage numbers sync/)
+  }),
+  'stop-bots': write('bot-rules', async (page) => {
+    await page.getByRole('switch', { name: 'Personal bots' }).click()
+    const dialog = page.getByRole('dialog')
+    await dialog.waitFor()
+    assert.match(await dialog.innerText(), /Nexus/)
+  }),
   setup: write('bring-setup', async (page) => {
     await click(page, /^Import \d/)
     await see(page, 'changelog-draft: imported as a skill')
@@ -175,6 +212,7 @@ export default {
     await confirm(page, 'Save')
     // A second edit after the first: the version moved.
     await choose(page, 'Automated reviews', 'Comment only')
+    await see(page.getByRole('dialog'), /After: Comment only/)
     await confirm(page, 'Save')
     await choose(page, 'Automated reviews', 'Approve and request changes')
     await confirm(page, 'Save')
@@ -184,10 +222,12 @@ export default {
     await confirm(page, 'Save')
     await page.getByLabel('Maximum expiry for public links, in days').fill('7')
     await click(page, 'Save: link expiry')
+    await see(page.getByRole('dialog'), /Now: 30 days. After: 7 days/)
     await confirm(page, 'Save')
     await page.getByRole('switch', { name: 'Require an expiry for public links' }).click()
     await confirm(page, 'Save')
     await choose(page, 'Search model', 'Claude Sonnet 5.6')
+    await see(page.getByRole('dialog'), /After: Claude Sonnet 5.6/)
     await confirm(page, 'Save')
     await page.getByRole('combobox', { name: 'Search model' }).filter({ hasText: 'Sonnet' }).waitFor()
     await page.getByRole('switch', { name: 'Web search' }).click()

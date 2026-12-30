@@ -10,9 +10,9 @@ import type { OrgSettings } from '@shared/rest/org'
 const FINGERPRINT = 'nexus devices org-key --vault-public-key <public-key-file>'
 
 const CONTENT = [
-  { value: 'never', label: 'Nothing', title: 'Stop syncing session content?', body: 'From now on only usage numbers sync. What already synced stays until its owner deletes it.' },
-  { value: 'user', label: 'Only the person can read it', title: 'Let only each person read their sessions?', body: "Sessions sync, and only that person's devices can read them." },
-  { value: 'user_and_org', label: 'The organization can read it too', title: 'Let the organization read synced sessions?', body: "The organization's recovery key, which it holds itself, can read them too." },
+  { value: 'never', label: 'Nothing', hint: 'Only usage numbers sync. Content already synced stays until its owner deletes it.', title: 'Stop syncing session content?', body: 'From now on only usage numbers sync. What already synced stays until its owner deletes it.' },
+  { value: 'user', label: 'Only the person can read it', hint: "Sessions on laptops and servers sync end-to-end encrypted, so Nexus can't read them. Someone who loses every device loses that history.", title: 'Let only each person read their sessions?', body: "Sessions sync, and only that person's devices can read them." },
+  { value: 'user_and_org', label: 'The organization can read it too', hint: "Sessions sync encrypted. The person's devices and the organization's recovery key can read them. Nexus can't.", title: 'Let the organization read synced sessions?', body: "The organization's recovery key, which it holds itself, can read them too." },
 ]
 
 function set(title: string, name: string, value: unknown, body?: string, danger = false) {
@@ -37,7 +37,7 @@ export function SyncedSessions({ synced, lock }: { synced: NonNullable<OrgSettin
   const readers = lock || (!access.can('synced_sessions.manage_policy') && 'Only owners and admins can change this.')
   return (
     <Section title="Synced sessions" anchor="synced-sessions">
-      <Row label="What leaves a person's computer" hint="Sessions on laptops and servers sync end-to-end encrypted, so Nexus can't read them. Someone who loses every device loses that history." lock={readers}>
+      <Row label="What leaves a person's computer" hint={CONTENT.find((one) => one.value === synced.content)?.hint} lock={readers}>
         <Select
           label="What leaves a person's computer"
           value={synced.content}
