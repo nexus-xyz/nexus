@@ -622,20 +622,24 @@ async fn the_machine_reads_and_drives_no_page_whose_host_has_no_yes() {
     assert_eq!(asked[gate::REPLY_FIELD], "site");
     assert_eq!(asked["done"], false);
     assert!(
-        !calls.lock().expect("calls").iter().any(|call| call.starts_with("navigate")),
+        !calls
+            .lock()
+            .expect("calls")
+            .iter()
+            .any(|call| call.starts_with("navigate")),
         "nothing opened"
     );
     open[gate::GATE_FIELD]["hosts"] = json!(["shop.example.com"]);
     let opened = text(&raw_tool(&browsers, "t1", "browser_open", open).await);
     assert_eq!(opened["tab"], "t1", "{opened}");
-    // Without the host's yes, the page is not read, and the tabs show its site alone.
+    // Without the host's yes, the page is not read, and the tabs show its host alone.
     let mut read = json!({});
     read[gate::GATE_FIELD] = none.clone();
     let refused = text(&raw_tool(&browsers, "t1", "browser_read", read.clone()).await);
     assert_eq!(refused[gate::REPLY_FIELD], "site");
     assert_eq!(refused["url"], "https://shop.example.com/");
     let tabs = text(&raw_tool(&browsers, "t1", "browser_tabs", read).await);
-    assert_eq!(tabs["tabs"][0]["url"], "example.com");
+    assert_eq!(tabs["tabs"][0]["url"], "shop.example.com");
     assert_eq!(tabs["tabs"][0]["title"], "");
     assert_eq!(tabs["tabs"][0]["agentAllowed"], false);
     // A call that no gate checked is refused.
@@ -647,7 +651,13 @@ async fn the_machine_reads_and_drives_no_page_whose_host_has_no_yes() {
 #[tokio::test]
 async fn the_machine_confirms_a_purchase_on_the_same_control_only() {
     let (browsers, calls, _hub, dir) = browsers().await;
-    tool(&browsers, "t1", "browser_open", json!({"url": "https://shop.example.com/"})).await;
+    tool(
+        &browsers,
+        "t1",
+        "browser_open",
+        json!({"url": "https://shop.example.com/"}),
+    )
+    .await;
     let with = |purchase: Value| {
         let mut args = json!({"selector": "#buy", "purchase": true});
         args[gate::GATE_FIELD] = json!({"all": true, "hosts": [], "purchase": purchase});
@@ -666,7 +676,13 @@ async fn the_machine_confirms_a_purchase_on_the_same_control_only() {
             .count()
     };
     assert_eq!(clicks(), 0, "nothing clicked before the yes");
-    let changed = raw_tool(&browsers, "t1", "browser_click", with(json!({"confirmed": "Buy 10 | #buy | x"}))).await;
+    let changed = raw_tool(
+        &browsers,
+        "t1",
+        "browser_click",
+        with(json!({"confirmed": "Buy 10 | #buy | x"})),
+    )
+    .await;
     assert_eq!(text(&changed)["error"], gate::CHANGED);
     assert_eq!(clicks(), 0);
     let bought = raw_tool(&browsers, "t1", "browser_click", with(json!({"confirmed": control}))).await;
@@ -697,7 +713,11 @@ async fn the_machines_browser_asks_the_person_through_the_engine() {
             "{approval}"
         );
         assert!(
-            !calls.lock().expect("calls").iter().any(|call| call.starts_with("navigate")),
+            !calls
+                .lock()
+                .expect("calls")
+                .iter()
+                .any(|call| call.starts_with("navigate")),
             "nothing opened before the yes"
         );
         workbench

@@ -285,9 +285,11 @@ impl Workbench {
                     match self.ask_purchase(session, tool, &args, &site).await? {
                         Answered::Allowed => confirmed = Some(control),
                         Answered::Denied => {
-                            return Err("The person did not allow this purchase. Nothing was bought. Do not try it \
+                            return Err(
+                                "The person did not allow this purchase. Nothing was bought. Do not try it \
                                         again unless they ask."
-                                .into());
+                                    .into(),
+                            );
                         }
                         other => return Err(unanswered(other)),
                     }

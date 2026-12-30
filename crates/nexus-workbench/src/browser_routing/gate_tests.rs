@@ -193,11 +193,11 @@ async fn manual_asks_once_for_a_site_and_allow_holds_for_this_call_only() {
     assert_eq!(calls[1][GATE_FIELD]["hosts"], json!(["shop.example.com"]));
     let asks = asked(&wb);
     assert_eq!(asks.len(), 1);
-    assert!(asks[0].0.contains("Let the agent use example.com in the browser?"), "{asks:?}");
-    assert_eq!(
-        asks[0].1,
-        ["Allow for this session", "Always allow in this project"]
+    assert!(
+        asks[0].0.contains("Let the agent use example.com in the browser?"),
+        "{asks:?}"
     );
+    assert_eq!(asks[0].1, ["Allow for this session", "Always allow in this project"]);
     // Allowed once: the next call asks again.
     let mut again = std::pin::pin!(browse(&wb, &fake, "browser_read", json!({})));
     assert!(futures::poll!(again.as_mut()).is_pending(), "it asks again");
@@ -228,7 +228,10 @@ async fn deny_refuses_the_call_and_the_page_is_not_read() {
     let call = browse(&wb, &fake, "browser_open", json!({"url": "https://shop.example.com/"}));
     let (refused, ()) = tokio::join!(call, answers(&wb, &live, vec![(Decision::Deny, None)]));
     let refused = refused.expect_err("denied");
-    assert!(refused.contains("did not allow the agent to use example.com"), "{refused}");
+    assert!(
+        refused.contains("did not allow the agent to use example.com"),
+        "{refused}"
+    );
     assert_eq!(fake.calls().len(), 1, "the browser never opened it");
     assert_eq!(*fake.url.lock().expect("url"), "about:blank");
 }
@@ -247,14 +250,21 @@ async fn a_tab_that_moved_to_another_site_is_not_read_before_a_yes() {
     let (clicked, ()) = tokio::join!(call, answers(&wb, &live, vec![(Decision::Deny, None)]));
     let clicked = clicked.expect("the click ran");
     assert!(clicked.get("text").is_none(), "nothing of the new page: {clicked}");
-    assert!(clicked["note"].as_str().unwrap_or_default().contains("did not allow"), "{clicked}");
+    assert!(
+        clicked["note"].as_str().unwrap_or_default().contains("did not allow"),
+        "{clicked}"
+    );
     assert!(asked(&wb)[1].0.contains("other.test"));
     // The next call on the tab is refused by the browser until the person says yes.
     let call = browse(&wb, &fake, "browser_read", json!({}));
     let (read, ()) = tokio::join!(call, answers(&wb, &live, vec![(Decision::Deny, None)]));
     assert!(read.is_err());
     let last = fake.calls().pop().expect("a call");
-    assert_eq!(last[GATE_FIELD]["hosts"], json!(["shop.example.com"]), "other.test has no yes");
+    assert_eq!(
+        last[GATE_FIELD]["hosts"],
+        json!(["shop.example.com"]),
+        "other.test has no yes"
+    );
 }
 
 #[tokio::test]
@@ -273,7 +283,11 @@ async fn always_allow_in_this_project_is_kept_in_the_store_across_a_reopen() {
     let record = wb.record(SESSION).expect("the session");
     // Stop ends the session's own sites, not the project's.
     wb.end_browser_sites(SESSION);
-    assert!(wb.browser_site_allowed("another", &record, &site::site_of("http://127.0.0.1:3000/").expect("a site")));
+    assert!(wb.browser_site_allowed(
+        "another",
+        &record,
+        &site::site_of("http://127.0.0.1:3000/").expect("a site")
+    ));
     drop(wb);
     let store = Store::open(&path).expect("the store again");
     let key = ProjectKey {
@@ -298,9 +312,14 @@ async fn always_allow_in_this_project_is_kept_in_the_store_across_a_reopen() {
 async fn plan_refuses_a_click_and_asks_before_a_look() {
     let (wb, live) = workbench("plan");
     let fake = Fake::on("https://shop.example.com/");
-    let refused = browse(&wb, &fake, "browser_click", json!({"selector": "#a", "purchase": false}))
-        .await
-        .expect_err("refused");
+    let refused = browse(
+        &wb,
+        &fake,
+        "browser_click",
+        json!({"selector": "#a", "purchase": false}),
+    )
+    .await
+    .expect_err("refused");
     assert!(refused.starts_with("plan_mode: "), "{refused}");
     assert!(fake.calls().is_empty(), "the browser never heard of it");
     let call = browse(&wb, &fake, "browser_read", json!({}));
@@ -318,9 +337,14 @@ async fn a_click_that_looks_like_a_purchase_needs_the_agent_to_say() {
         .expect_err("refused");
     assert_eq!(unsaid, purchase::UNSAID);
     assert_eq!(fake.calls()[0][GATE_FIELD]["purchase"], "unsaid");
-    let not = browse(&wb, &fake, "browser_click", json!({"selector": "#buy", "purchase": false}))
-        .await
-        .expect("an explicit no goes on");
+    let not = browse(
+        &wb,
+        &fake,
+        "browser_click",
+        json!({"selector": "#buy", "purchase": false}),
+    )
+    .await
+    .expect("an explicit no goes on");
     assert_eq!(not["text"], "the page");
     assert!(asked(&wb).is_empty(), "no ask");
 }
@@ -332,7 +356,11 @@ async fn a_purchase_asks_in_every_mode_and_the_yes_is_not_kept() {
         let fake = Fake::on("https://shop.example.com/");
         // The site is allowed for the session first, where the mode asks.
         let buy = json!({"selector": "#buy", "purchase": true, "what": "a mug", "amount": "$12"});
-        let site_ask = if site_gate(wb.effective_mode(&wb.record(SESSION).expect("record")).expect("mode"), "browser_click") == Gate::Ask {
+        let site_ask = if site_gate(
+            wb.effective_mode(&wb.record(SESSION).expect("record")).expect("mode"),
+            "browser_click",
+        ) == Gate::Ask
+        {
             vec![(Decision::AllowSession, session())]
         } else {
             vec![]
@@ -359,7 +387,12 @@ async fn a_purchase_asks_in_every_mode_and_the_yes_is_not_kept() {
 async fn a_purchase_whose_control_changed_after_the_yes_is_not_made() {
     let (wb, live) = workbench("bypassPermissions");
     let fake = Fake::on("https://shop.example.com/");
-    let call = browse(&wb, &fake, "browser_click", json!({"selector": "#buy", "purchase": true}));
+    let call = browse(
+        &wb,
+        &fake,
+        "browser_click",
+        json!({"selector": "#buy", "purchase": true}),
+    );
     let changed = async {
         answers(&wb, &live, vec![(Decision::Allow, None)]).await;
         *fake.control.lock().expect("control") = "Buy 10 now".into();
@@ -373,5 +406,8 @@ async fn a_purchase_whose_control_changed_after_the_yes_is_not_made() {
 fn a_purchase_question_leaves_out_what_the_agent_did_not_say() {
     let site = site::site_of("https://www.example.com/").expect("a site");
     assert_eq!(purchase_question(&site, None, Some("$5")), "Buy on example.com: $5?");
-    assert_eq!(purchase_question(&site, Some("a mug"), None), "Buy on example.com: a mug?");
+    assert_eq!(
+        purchase_question(&site, Some("a mug"), None),
+        "Buy on example.com: a mug?"
+    );
 }

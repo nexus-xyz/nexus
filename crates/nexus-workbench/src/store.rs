@@ -77,6 +77,8 @@ mod linked_reports;
 pub(crate) use identity::ChildIdentity;
 pub use identity::UnknownThread;
 
+#[path = "store/browser_sites.rs"]
+pub(crate) mod browser_sites;
 #[path = "store/deleted_copies.rs"]
 pub(crate) mod deleted_copies;
 #[path = "store/layout.rs"]
@@ -87,8 +89,6 @@ mod mcp_commands;
 pub(crate) mod person;
 #[path = "store/plan_back.rs"]
 mod plan_back;
-#[path = "store/browser_sites.rs"]
-pub(crate) mod browser_sites;
 #[path = "store/schedule_person.rs"]
 pub(crate) mod schedule_person;
 pub use schedule_person::Owned as OwnedSchedule;

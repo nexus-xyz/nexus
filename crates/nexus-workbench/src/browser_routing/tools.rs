@@ -18,7 +18,7 @@ pub fn tool_definitions() -> Vec<Value> {
         json!({"name":"browser_back","description":"Go back in this tab's native browser history, preserving saved page state.","inputSchema":only_tab}),
         json!({"name":"browser_forward","description":"Go forward in this tab's native browser history.","inputSchema":only_tab}),
         json!({"name":"browser_reload","description":"Reload this tab from the website. Use this when fresh content is needed.","inputSchema":only_tab}),
-        json!({"name":"browser_tabs","description":"List the session browser's tabs: each tab's id, address, and whether it is on screen and the agent may use it. A tab on a site the person did not allow shows only its site.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true}}),
+        json!({"name":"browser_tabs","description":"List the session browser's tabs: each tab's id, address, and whether it is on screen and the agent may use it. A tab on a site the person did not allow shows only its host name.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true}}),
         json!({"name":"browser_new_tab","description":"Open an HTTP or HTTPS address in a new session tab. Keep it in the background when the pane is hidden. Returns the tab's id.","inputSchema":{"type":"object","properties":{"url":{"type":"string"}},"required":["url"],"additionalProperties":false}}),
         super::bypass_definition(),
     ]

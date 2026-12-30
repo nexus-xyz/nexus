@@ -111,14 +111,8 @@ impl Store {
         if !exists(&self.db)? {
             return Ok(0);
         }
-        let sessions = self
-            .db
-            .execute("delete from browser_session_sites", [])
-            .map_err(sql)?;
-        let projects = self
-            .db
-            .execute("delete from browser_project_sites", [])
-            .map_err(sql)?;
+        let sessions = self.db.execute("delete from browser_session_sites", []).map_err(sql)?;
+        let projects = self.db.execute("delete from browser_project_sites", []).map_err(sql)?;
         Ok(sessions + projects)
     }
 }

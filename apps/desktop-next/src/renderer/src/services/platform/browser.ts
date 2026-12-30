@@ -174,6 +174,7 @@ export function browserPlatform(): Platform {
     'local.history': async () => (FAKE ? (await import('./desktopSample')).conversations : []),
     'local.folderGone': async () => null,
     'local.folder': async ({ project }) => (await import('./folderSample')).readSample(project),
+    'local.forgetSites': async () => {},
     'local.trustFolder': async ({ project, trusted }) => (await import('./folderSample')).trustSample(project, trusted),
     'local.startRequests': async ({ session }) => (await import('./startSample')).requestsSample(session),
     'local.answerStart': async ({ session, request }) => (await import('./startSample')).answerSample(session, request),

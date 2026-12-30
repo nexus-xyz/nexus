@@ -19,20 +19,6 @@ const inSite = <T>(app: ElectronApplication, path: string, code: string) =>
   app.evaluate(({ webContents }, [path, code]) => webContents.getAllWebContents().find((one) => one.getURL().endsWith(path!))!.executeJavaScript(code!, true) as Promise<unknown>, [path, code] as const) as Promise<T>
 const state = (page: Page) => call(page, 'app.web.watch', { session: SESSION, on: true }).then((state) => state!)
 
-/** A yes for the agent, once the button was up for long enough to be aimed at. */
-export async function yes(page: Page, name: string) {
-  const button = page.getByRole('button', { name, exact: true })
-  await button.waitFor()
-  await pause(450)
-  await button.click()
-}
-/** A no for the agent. Its card goes first, so that nothing after this takes it for the next question. */
-async function no(page: Page) {
-  const button = page.getByRole('button', { name: "Don't allow" })
-  await button.click()
-  await button.waitFor({ state: 'hidden' })
-}
-
 /** In a narrow pane, as here, these are in the menu. */
 async function more(page: Page, name: string) {
   await page.getByRole('button', { name: 'More for this page' }).click()
@@ -71,9 +57,8 @@ export async function opensHidden({ page, fake, base, site }: Pick<Parameters<Ch
   await pane(page).getByRole('tab', { name: 'Files' }).click()
   await chosen(page, 'Files').waitFor()
   await page.getByRole('button', { name: 'Close the pane' }).click()
-  const opened = (await fake.agent(base)).tool(SESSION, 'browser_open', { url: `${site.url}/` })
-  await yes(page, 'Always in this session')
-  assert.equal((await opened).title, 'Test shop')
+  const opened = await (await fake.agent(base)).tool(SESSION, 'browser_open', { url: `${site.url}/` })
+  assert.equal(opened.title, 'Test shop')
   await news(page).waitFor()
 }
 
@@ -363,61 +348,31 @@ export const browser: Checks = {
     assert.equal(await heard(), told)
   },
 
-  'agent: it asks first; no means no; a yes for one tab is for that tab': onBrowser(async ({ page, fake, base, app, site }) => {
+  'agent: it reads, clicks and types where the gate allows; a tab on a host without a yes shows its host alone': onBrowser(async ({ page, fake, base, app, site }) => {
     const agent = await fake.agent(base)
-    // A click that was on its way when the card came up under the pointer.
-    await page.evaluate(() => {
-      const watch = new MutationObserver(() => {
-        const button = Array.from(document.querySelectorAll('button')).find((one) => one.textContent === 'Always in this session')
-        if (!button) return
-        watch.disconnect()
-        document.body.dataset.pressed = 'yes'
-        button.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
-      })
-      watch.observe(document.body, { subtree: true, childList: true })
-    })
-    const refused = agent.tool(SESSION, 'browser_read')
-    await page.locator('body[data-pressed=yes]').waitFor()
-    await pause(300)
-    const card = page.getByRole('region', { name: 'The agent wants to use the browser' })
-    assert.ok(await card.isVisible(), 'a press as the card came up allowed it')
-    assert.ok(await card.evaluate((el) => {
-      const sample = document.createElement('span')
-      sample.className = 'shadow-asks'
-      document.body.append(sample)
-      const expected = getComputedStyle(sample).boxShadow
-      sample.remove()
-      return expected !== 'none' && getComputedStyle(el).boxShadow === expected
-    }), 'The browser uses the session approval shadow')
-    assert.equal(await page.getByRole('group', { name: /browser_read/ }).count(), 0)
-    await no(page)
-    assert.match(String((await refused).error), /declined browser access/)
-
-    const read = agent.tool(SESSION, 'browser_read')
-    await yes(page, 'Allow this tab')
-    const answer = await read
+    const answer = await agent.tool(SESSION, 'browser_read')
     assert.match(String(answer.text), /Test shop/)
     const selectors = (answer.elements as { selector: string }[]).map(({ selector }) => selector)
     assert.ok(selectors.includes('#more') && selectors.includes('#q'))
-    // Now it works without a question.
     assert.equal((await agent.tool(SESSION, 'browser_click', { selector: '#more' })).result, 'Clicked')
     assert.equal((await agent.tool(SESSION, 'browser_type', { selector: '#q', text: 'shoes "$1" \u2028' })).result, 'Typed')
     assert.equal((await agent.tool(SESSION, 'browser_type', { selector: '#size', text: 'Large' })).result, 'Selected')
     assert.deepEqual(await inSite(app, '/', `[document.querySelector('#more').textContent, document.querySelector('#q').value, document.querySelector('#size').value]`), ['Pressed', 'shoes "$1" \u2028', 'l'])
     assert.ok(((await agent.tool(SESSION, 'browser_console')).logs as { text: string }[]).some(({ text }) => text === 'pressed'))
     assert.ok(String((await agent.tool(SESSION, 'browser_screenshot')).data).length > 1_000)
-    // A tab of the person: its address is not told.
     await call(page, 'app.web.open', { session: SESSION, address: `${site.url}/next`, newTab: true })
-    const { tabs } = (await agent.tool(SESSION, 'browser_tabs')) as { tabs: { url?: string; agentAllowed: boolean }[] }
-    assert.deepEqual(tabs.map(({ url, agentAllowed }) => [url, agentAllowed]), [[`${site.url}/`, true], [undefined, false]])
+    const host = new URL(site.url).host
+    const none = { _nexus: { all: false, hosts: [], purchase: 'no' } }
+    const { tabs } = (await agent.tool(SESSION, 'browser_tabs', none)) as { tabs: { url: string; title?: string; agentAllowed: boolean }[] }
+    assert.deepEqual(tabs.map(({ url, title, agentAllowed }) => [url, title, agentAllowed]), [[host, undefined, false], [host, undefined, false]])
+    assert.deepEqual(await agent.tool(SESSION, 'browser_read', none), { nexusGate: 'site', url: `${site.url}/`, done: false })
     for (const url of ['file:///etc/passwd', 'app://nexus/', 'javascript:1']) assert.match(String((await agent.tool(SESSION, 'browser_open', { url })).error), /http and https/)
+    assert.match(String((await agent.tool(SESSION, 'browser_read', { _nexus: 'all' })).error), /did not check/)
   }),
 
-  'agent: never a password or a card; a purchase asks each time, and a changed price buys nothing': onBrowser(async ({ page, fake, base, app, site }) => {
+  'agent: never a password or a card; a purchase waits for the gate, and a changed control buys nothing': onBrowser(async ({ page, fake, base, app, site }) => {
     const agent = await fake.agent(base)
-    const first = agent.tool(SESSION, 'browser_read')
-    await yes(page, 'Always in this session')
-    const read = await first
+    const read = await agent.tool(SESSION, 'browser_read')
     // With a space, so that no port of the test's website looks like it.
     assert.ok(!JSON.stringify(read).includes('hunter2') && !JSON.stringify(read).includes('4000 0566'))
     assert.match(String((await agent.tool(SESSION, 'browser_type', { selector: '#pw', text: 'x' })).error), /asks for a password/)
@@ -427,82 +382,46 @@ export const browser: Checks = {
 
     await agent.tool(SESSION, 'browser_open', { url: `${site.url}/checkout` })
     const title = () => inSite(app, '/checkout', 'document.title')
-    const deny = agent.tool(SESSION, 'browser_click', { selector: '#pay' })
-    await page.getByRole('heading', { name: /Buy on localhost:\d+ for \$20\.00/ }).waitFor()
-    await no(page)
-    assert.match(String((await deny).error), /did not allow/)
-    const swapped = agent.tool(SESSION, 'browser_click', { selector: '#pay' })
-    await page.getByRole('button', { name: 'Buy', exact: true }).waitFor()
-    await inSite(app, '/checkout', `document.querySelector('#pay').textContent = 'Pay $900.00'`)
-    await yes(page, 'Buy')
-    assert.match(String((await swapped).error), /nothing was bought/)
+    const gate = (purchase: unknown) => ({ selector: '#pay', _nexus: { all: true, hosts: [], purchase } })
+    assert.match(String((await agent.tool(SESSION, 'browser_click', { selector: '#pay' })).error), /looks like a purchase/)
+    const asked = await agent.tool(SESSION, 'browser_click', gate('check'))
+    assert.equal(asked.nexusGate, 'purchase')
     assert.equal(await title(), 'Checkout')
-    const buy = agent.tool(SESSION, 'browser_click', { selector: '#pay' })
-    await page.getByRole('heading', { name: /for \$900\.00/ }).waitFor()
-    await yes(page, 'Buy')
-    assert.equal((await buy).result, 'Clicked')
+    await inSite(app, '/checkout', `document.querySelector('#pay').textContent = 'Pay $900.00'`)
+    assert.match(String((await agent.tool(SESSION, 'browser_click', gate({ confirmed: asked.control }))).error), /nothing was bought/)
+    assert.equal(await title(), 'Checkout')
+    const again = await agent.tool(SESSION, 'browser_click', gate('check'))
+    assert.equal((await agent.tool(SESSION, 'browser_click', gate({ confirmed: again.control }))).result, 'Clicked')
     assert.equal(await title(), 'Paid')
   }, '/login'),
 
-  'agent: a yes is for one site; a redirect, a link and a new tab to another one ask again': onBrowser(async ({ page, fake, base, site }) => {
+  'agent: a page that a redirect, a link or a new tab takes to another host is not read or driven until the gate allows it': onBrowser(async ({ page, fake, base, site }) => {
     const agent = await fake.agent(base)
-    const wants = (host: string) => page.getByRole('heading', { name: `Let the agent use the browser on ${host}?`, exact: true })
-    const localhost = new URL(site.url).host
-    const read = agent.tool(SESSION, 'browser_read')
-    await wants(localhost).waitFor()
-    await page.getByText(`You allow ${localhost} only`).waitFor()
-    await yes(page, 'Always in this session')
-    assert.match(String((await read).text), /Test shop/)
+    const here = new URL(site.url).host
+    const only = (...hosts: string[]) => ({ _nexus: { all: false, hosts, purchase: 'no' } })
+    assert.match(String((await agent.tool(SESSION, 'browser_read', only(here))).text), /Test shop/)
 
-    const redirected = agent.tool(SESSION, 'browser_open', { url: `${site.url}/away` })
-    await wants(site.other).waitFor()
-    await no(page)
-    const refused = await redirected
-    assert.match(String(refused.error), /declined/)
-    assert.ok(!JSON.stringify(refused).includes('127.0.0.1'))
-    for (const tool of ['browser_read', 'browser_screenshot', 'browser_console']) {
-      const asked = agent.tool(SESSION, tool)
-      await wants(site.other).waitFor()
-      await no(page)
-      assert.match(String((await asked).error), /declined/, tool)
-    }
-    // Back on the first site it works without a question.
-    assert.equal((await agent.tool(SESSION, 'browser_open', { url: `${site.url}/out` })).title, 'Out')
-    const clicked = await agent.tool(SESSION, 'browser_click', { selector: '#same' })
-    assert.ok(clicked.result === 'Clicked' && !JSON.stringify(clicked).includes('127.0.0.1'), JSON.stringify(clicked))
-    await agent.tool(SESSION, 'browser_open', { url: `${site.url}/out` })
-    await agent.tool(SESSION, 'browser_click', { selector: '#tab' })
+    const redirected = await agent.tool(SESSION, 'browser_open', { url: `${site.url}/away`, ...only(here) })
+    assert.equal(redirected.nexusGate, 'site')
+    assert.equal(redirected.done, true)
+    assert.ok(!JSON.stringify(redirected).includes('Next'), JSON.stringify(redirected))
+    for (const tool of ['browser_read', 'browser_screenshot', 'browser_console', 'browser_reload']) assert.equal((await agent.tool(SESSION, tool, only(here))).nexusGate, 'site', tool)
+    assert.match(String((await agent.tool(SESSION, 'browser_read', only(here, site.other))).text), /Next/)
+    // Back on the first host it works as before, and a link to the other one tells nothing of it.
+    assert.equal((await agent.tool(SESSION, 'browser_open', { url: `${site.url}/out`, ...only(here) })).title, 'Out')
+    const clicked = await agent.tool(SESSION, 'browser_click', { selector: '#same', ...only(here) })
+    assert.ok(clicked.nexusGate === 'site' && clicked.done === true && !JSON.stringify(clicked).includes('Next'), JSON.stringify(clicked))
+    await agent.tool(SESSION, 'browser_open', { url: `${site.url}/out`, ...only(here) })
+    await agent.tool(SESSION, 'browser_click', { selector: '#tab', ...only(here) })
     await until(async () => assert.ok((await state(page)).tabs.some(({ url }) => url.includes('127.0.0.1'))))
-    const theirs = (await state(page)).tabs.find(({ url, agent }) => url.includes('127.0.0.1') && !agent)!
-    const inTab = agent.tool(SESSION, 'browser_read', { tab: theirs.id })
-    await wants(site.other).waitFor()
-    await yes(page, 'Allow this tab')
-    assert.match(String((await inTab).text), /Next/)
+    const theirs = (await state(page)).tabs.find(({ url }) => url.includes('127.0.0.1'))!
+    assert.equal((await agent.tool(SESSION, 'browser_read', { tab: theirs.id, ...only(here) })).nexusGate, 'site')
+    assert.match(String((await agent.tool(SESSION, 'browser_read', { tab: theirs.id, ...only(here, site.other) })).text), /Next/)
   }),
 
-  'agent: a button in another language, by its icon, asks when a price is on the page': onBrowser(async ({ page, fake, base, app }) => {
+  'agent: pause holds it, take over stops what runs, and it goes on after Resume': onBrowser(async ({ page, fake, base }) => {
     const agent = await fake.agent(base)
-    const first = agent.tool(SESSION, 'browser_read')
-    await yes(page, 'Allow this tab')
-    await first
-    const title = () => inSite(app, '/laden', 'document.title')
-    const press = agent.tool(SESSION, 'browser_click', { selector: '#icon' })
-    await page.getByRole('heading', { name: /Click “Jetzt kaufen” on localhost:\d+\?/ }).waitFor()
-    assert.equal(await title(), 'Laden')
-    await no(page)
-    assert.match(String((await press).error), /did not allow/)
-    assert.equal(await title(), 'Laden')
-    const again = agent.tool(SESSION, 'browser_click', { selector: '#icon' })
-    await yes(page, 'Click')
-    assert.equal((await again).result, 'Clicked')
-    assert.equal(await title(), 'Bestellt')
-  }, '/laden'),
-
-  'agent: pause holds it, take over ends it, and it asks again': onBrowser(async ({ page, fake, base }) => {
-    const agent = await fake.agent(base)
-    const first = agent.tool(SESSION, 'browser_read')
-    await yes(page, 'Always in this session')
-    await first
+    await agent.tool(SESSION, 'browser_read')
     await page.getByRole('button', { name: 'Pause' }).click()
     let done = false
     const held = agent.tool(SESSION, 'browser_read').finally(() => (done = true))
@@ -515,29 +434,22 @@ export const browser: Checks = {
     await page.getByRole('button', { name: 'Take over' }).click()
     assert.match(String((await taken).error), /took over/)
     const again = agent.tool(SESSION, 'browser_read')
-    await no(page)
-    assert.match(String((await again).error), /declined/)
+    await page.getByRole('button', { name: 'Resume' }).click()
+    assert.match(String((await again).text), /Test shop/)
   }),
 
-  'agent: with the person elsewhere, a notification asks, and no window comes up': onBrowser(async ({ page, app, fake, base }) => {
+  'agent: with the person elsewhere, a notification asks for the password, and no window comes up': onBrowser(async ({ app, fake, base }) => {
     const agent = await fake.agent(base)
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.hide())
-    const asked = agent.tool(SESSION, 'browser_read')
+    assert.match(String((await agent.tool(SESSION, 'browser_type', { selector: '#pw', text: 'x' })).error), /asks for a password/)
     await until(async () => {
       const notes = JSON.stringify(await desk.notes())
-      assert.match(notes, /wants to use the browser/)
+      assert.match(notes, /Type a password on/)
     })
-    const ask = await until(async () => {
-      const { ask } = (await state(page)).agent
-      assert.ok(ask)
-      return ask
-    })
-    await call(page, 'app.web.say', { session: SESSION, say: 'allow-session', ask: ask.id })
-    assert.equal((await asked).error, undefined, JSON.stringify(await asked).slice(0, 300))
     // A hidden window still gives the agent its page and picture.
     const hidden = await agent.tool(SESSION, 'browser_screenshot')
     assert.ok(String(hidden.data).length > 1_000, JSON.stringify(hidden).slice(0, 300))
     // The agent's work opened no window of the app, and nothing shows over other apps.
     assert.deepEqual((await windows(app)).filter(({ visible }) => visible).map(({ url }) => url), [])
-  }),
+  }, '/login'),
 }

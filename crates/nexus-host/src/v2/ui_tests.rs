@@ -432,8 +432,10 @@ async fn an_app_does_an_agents_browser_calls() {
 
     let agent = calls("browser_open", json!({"url": "https://example.com/"}));
     let asked = comes(&mut host).await;
+    // The engine's gate adds its word: no host is allowed yet, so the app answers whether the page needs one.
+    let word = json!({"all": false, "hosts": [], "purchase": null});
     let expected = json!({"id": asked["payload"]["id"], "session": "a", "feature": "browser",
-        "command": "browser_open", "args": {"url": "https://example.com/"}});
+        "command": "browser_open", "args": {"url": "https://example.com/", "_nexus": word}});
     assert_eq!(asked["payload"], expected);
     let answer = json!({"request": asked["payload"]["id"], "answer": {"title": "Example"}});
     host.send(json!({"id": 1, "call": "answerUiRequest", "args": answer}))

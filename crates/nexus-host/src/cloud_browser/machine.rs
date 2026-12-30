@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use nexus_workbench::browser_routing::gate::{self, Purchase, Word};
 use nexus_workbench::browser_routing::machine::{Tab as PushedTab, Tabs};
-use nexus_workbench::browser_routing::{fields, purchase, site};
 use nexus_workbench::browser_routing::server::{self, moves, route};
+use nexus_workbench::browser_routing::{fields, purchase, site};
 use serde_json::{Value, json};
 
 use super::devtools::Devtools;
@@ -185,7 +185,7 @@ impl Machine {
                 let allowed = word.allows(&tab.url);
                 json!({
                     "tab": tab.id,
-                    "url": if allowed { tab.url.clone() } else { site::site_of(&tab.url).map(|site| site.to_string()).unwrap_or_default() },
+                    "url": if allowed { tab.url.clone() } else { site::host_of(&tab.url).unwrap_or_default() },
                     "title": if allowed { tab.title.as_str() } else { "" },
                     "active": state.active.as_deref() == Some(tab.id.as_str()),
                     "loading": tab.loading,

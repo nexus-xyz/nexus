@@ -65,7 +65,10 @@ fn a_host_is_what_the_browser_says_of_its_tab() {
     assert_eq!(host_of("https://Example.com:443/a").as_deref(), Some("example.com"));
     assert_eq!(host_of("http://localhost:3000/").as_deref(), Some("localhost:3000"));
     assert_eq!(host_of("http://[::1]:9000/").as_deref(), Some("[::1]:9000"));
-    assert_eq!(host_of("https://bücher.example/").as_deref(), Some("xn--bcher-kva.example"));
+    assert_eq!(
+        host_of("https://bücher.example/").as_deref(),
+        Some("xn--bcher-kva.example")
+    );
     assert_eq!(host_of("about:blank"), None);
     assert_eq!(
         site_of_host("mail.example.com:8443").as_ref().map(Site::as_str),
