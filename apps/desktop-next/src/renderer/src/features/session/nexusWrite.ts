@@ -13,11 +13,13 @@ const label = (name: string) => {
 }
 
 /** Every argument that the card does not show already, as `[name, value]`. */
-export function restOf({ arguments: all, to, text, edit }: Write): [string, string][] {
+export function restOf({ arguments: all, to, text, edit, amountUsd }: Write): [string, string][] {
   const names = to.map(({ name }) => name)
   return Object.entries(all).flatMap(([name, value]): [string, string][] => {
     if (value === null || value === undefined || value === '' || (Array.isArray(value) && value.length === 0)) return []
     if (typeof value === 'string' && text !== undefined && value === text) return []
+    if ((name === 'merchant' || name === 'payee') && names.length === 1 && value === names[0]) return []
+    if (name === 'amount' && amountUsd && value === `${amountUsd} USD` && amountOf(amountUsd).replaceAll(',', '') === `$${amountUsd}`) return []
     const list = Array.isArray(value) ? value : [value]
     // Only when it is just the people who stand above it.
     if (/^(to|recipients?)$/i.test(name) && names.length === list.length && list.every((one) => typeof one === 'string' && names.some((each) => same(each, one)))) return []
