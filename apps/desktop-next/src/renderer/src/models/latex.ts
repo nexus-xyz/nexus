@@ -9,6 +9,7 @@ interface Preview {
   path?: string
   view?: string
   state?: LatexState
+  statePath?: string
   trouble?: LatexTrouble
   mains?: string[]
   source?: boolean
@@ -141,13 +142,20 @@ async function open(place: string, path: string, force: boolean, main?: string, 
     // Keep the previous lease until the replacement exists, even between chapters.
     if (!reconnect && old.view !== result.view) release(old.view)
     if (result.view === undefined) {
-      put(place, { ...result, view: undefined, request: undefined, state: undefined })
+      put(place, { ...result, view: undefined, request: undefined, state: undefined, statePath: undefined })
       return
     }
-    put(place, { ...result, request: undefined, trouble: undefined })
+    put(place, { ...result, statePath: path, request: undefined, trouble: undefined })
     if (force && result.state.phase === 'idle') await run(place, result.state.doc)
   } catch {
-    if (previewOf(place).request === request) put(place, { request: undefined, trouble: 'crashed' })
+    const current = previewOf(place)
+    if (current.request !== request) return
+    if (current.statePath === path) {
+      put(place, { request: undefined, trouble: 'crashed' })
+    } else {
+      release(current.view)
+      put(place, { request: undefined, trouble: 'crashed', view: undefined, state: undefined, statePath: undefined })
+    }
   }
 }
 

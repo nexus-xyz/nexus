@@ -224,3 +224,28 @@ test('an unavailable host can reconnect without a renewal timer', async () => {
   expect(previewOf('s').view).toBe('v')
   expect(vi.getTimerCount()).toBe(1)
 })
+
+test('a rejected open clears the PDF and lease from the previous file', async () => {
+  rpc.mockResolvedValueOnce({ view: 'old', state: idle })
+  await compile('s', 'main.tex')
+  rpc.mockRejectedValueOnce(new Error('Open failed'))
+  followFile('s', 'other.tex')
+  await vi.advanceTimersByTimeAsync(0)
+  expect(previewOf('s')).toMatchObject({ path: 'other.tex', trouble: 'crashed', state: undefined, view: undefined })
+  expect(rpc).toHaveBeenCalledWith('latex.close', { view: 'old' })
+})
+
+test('a rejected retry for a pending file clears the previous PDF', async () => {
+  rpc.mockResolvedValueOnce({ view: 'old', state: idle })
+  await compile('s', 'main.tex')
+  const pending = Promise.withResolvers<LatexOpened>()
+  rpc.mockReturnValueOnce(pending.promise)
+  followFile('s', 'other.tex')
+  expect(previewOf('s').state?.pdf).toEqual(idle.pdf)
+  rpc.mockRejectedValueOnce(new Error('Open failed'))
+  await compile('s', 'other.tex')
+  expect(previewOf('s')).toMatchObject({ path: 'other.tex', trouble: 'crashed', state: undefined, view: undefined })
+  pending.resolve({ view: 'late', state: { ...idle, doc: 'other' } })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(rpc).toHaveBeenLastCalledWith('latex.close', { view: 'late' })
+})
