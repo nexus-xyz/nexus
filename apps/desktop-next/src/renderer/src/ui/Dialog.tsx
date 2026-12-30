@@ -120,13 +120,19 @@ export function Modal({ title, onClose, children, className }: { title: string; 
 }
 
 /** A panel that slides in from the right edge (settings sections, details). */
-export function Sheet({ open, onOpenChange, title, mark, description, children, footer, className }: ModalProps) {
+export function Sheet({ open, onOpenChange, title, mark, description, children, footer, className, requireExplicitClose }: ModalProps & { requireExplicitClose?: boolean }) {
   const container = usePortalContainer()
+  const guard = requireExplicitClose ? (event: Event) => event.preventDefault() : undefined
   return (
     <D.Root open={open} onOpenChange={onOpenChange}>
       <D.Portal container={container}>
         <Shade />
-        <D.Content onCloseAutoFocus={stayWhereTheyAre} className={cn('animate-sheet no-drag fixed top-2 right-2 bottom-2 z-50 flex w-[min(420px,calc(100vw-32px))] flex-col rounded-lg bg-menu floats shadow-pop ring-1 ring-ring-menu outline-none', className)}>
+        <D.Content
+          onCloseAutoFocus={stayWhereTheyAre}
+          onEscapeKeyDown={guard}
+          onInteractOutside={guard}
+          className={cn('animate-sheet no-drag fixed top-2 right-2 bottom-2 z-50 flex w-[min(420px,calc(100vw-32px))] flex-col rounded-lg bg-menu floats shadow-pop ring-1 ring-ring-menu outline-none', className)}
+        >
           <div className="flex h-head shrink-0 items-center gap-2 border-b border-border pr-2 pl-4">
             {mark}
             <D.Title className="min-w-0 flex-1 truncate text-base font-semibold text-foreground">{title}</D.Title>
