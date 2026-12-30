@@ -26,7 +26,7 @@ function PageMarks({ notebook, frame }: { notebook: Notebook; frame: Frame }) {
   const selection = useStore(book.store, (state) => state.selection)
   const found = useMemo(() => {
     if (!matches || !text) return
-    return matchBoxes(text.glyphs, book.blocksOf(text), matches, page - 1)
+    return matchBoxes(text, book.blocksOf(text.forFind ?? text), matches, page - 1)
   }, [matches, text, page, book])
   const read = useStore(book.store, (state) => state.selection && state.read)
   const chosen = useMemo(() => {

@@ -1,5 +1,5 @@
 import { aside, Blocks } from './blocks'
-import type { Glyph } from './glyphs'
+import type { Glyph, PageText } from './glyphs'
 import { broken, newLine, parted, resumes, type Span, startsLower } from './text'
 
 // One page's text as find and notes compare it. The desktop app's `PageIndex` (nexus #2541, #2796): a note's place counts
@@ -20,6 +20,8 @@ export type Lead = { kind: 'word'; word: string; first: boolean } | { kind: 'new
 export interface PageIndex {
   /** A picture still waiting for recognition. Never serialized. */
   scan?: { width: number; height: number }
+  /** Only Find reads this order. Saved passages still count from the original folded text. */
+  forFind?: PageIndex
   /** As a selection of the whole page copies it. */
   text: string
   folded: string
@@ -42,6 +44,12 @@ function readingOrder(count: number, blocks: Blocks): Uint32Array | undefined {
     if (order[at] !== at) moved = true
   }
   return moved ? order : undefined
+}
+
+export function indexForReader(page: PageText): PageIndex {
+  const index = indexPage(page.glyphs)
+  if (page.forFind) index.forFind = indexPage(page.forFind.glyphs)
+  return index
 }
 
 export function indexPage(glyphs: readonly Glyph[], blocks: Blocks = Blocks.of(glyphs)): PageIndex {

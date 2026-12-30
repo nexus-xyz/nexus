@@ -13,6 +13,8 @@ export interface Glyph {
 }
 
 export interface PageText {
+  /** The same letters before a clockwise page rotation, when that rotation made the main text run down the page. */
+  forFind?: PageText
   glyphs: Glyph[]
   /** The glyph that each run of pdf.js starts at, and where in the run each of its glyphs starts. A run is one span of the text layer. */
   runs: { first: number; offsets: number[] }[]
@@ -82,6 +84,7 @@ export function pageText(content: TextContent, viewport: { width: number; height
   const glyphs: Glyph[] = []
   const runs: PageText['runs'] = []
   const [a, b, c, d, e, f] = viewport.transform as [number, number, number, number, number, number]
+  let sideways = 0
   for (const item of content.items) {
     // One without words, such as a line's end, has no span in the text layer either.
     if (!isRun(item) || !item.str) continue
@@ -131,10 +134,19 @@ export function pageText(content: TextContent, viewport: { width: number; height
       run.offsets.push(at)
       glyphs.push({ text: part, box, em })
     }
+    // A landscape table can have its own text rotation that already puts the words upright.
+    if (a === 0 && b > 0 && !style?.vertical && ay > Math.abs(ax)) sideways += run.offsets.length
     runs.push(run)
   }
   composeAccents(glyphs)
-  return { glyphs, runs, width: viewport.width, height: viewport.height }
+  const { width, height } = viewport
+  const page: PageText = { glyphs, runs, width, height }
+  // A turned header or a stamp in the margin must not change the direction of the body.
+  if (sideways > glyphs.length / 2) {
+    const upright = glyphs.map(({ text, em, box: [l, t, r, b] }): Glyph => ({ text, em, box: [t, width - r, b, width - l] }))
+    page.forFind = { glyphs: upright, runs, width: height, height: width }
+  }
+  return page
 }
 
 /** The glyph at `offset` in run `run`: the first one that starts at or after it. */

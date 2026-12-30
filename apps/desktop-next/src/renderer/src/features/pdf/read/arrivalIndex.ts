@@ -4,7 +4,7 @@ import { cachedIndex, cachedMarks, saveIndex, saveMarks } from '../cache'
 import { pageText } from './glyphs'
 import { idOf, keyOf } from './key'
 import { marksIn, type OtherMark } from './marks'
-import { INDEX_FORMAT, indexPage, type PageIndex } from './pageIndex'
+import { INDEX_FORMAT, indexForReader, type PageIndex } from './pageIndex'
 
 export async function hasIndex(sha256: string) {
   return (await cachedIdentity(sha256))?.indexed === INDEX_FORMAT
@@ -41,7 +41,7 @@ export async function indexPdf(bytes: Uint8Array, sha256: string, signal: AbortS
             page.cleanup()
             break
           }
-          pages.push(indexPage(text.glyphs))
+          pages.push(indexForReader(text))
           page.cleanup()
         }
         await idle()

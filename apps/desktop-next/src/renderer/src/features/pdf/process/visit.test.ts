@@ -35,6 +35,21 @@ function open() {
   return new Notebook(book, new Uint8Array(4), 'test.pdf')
 }
 
+it('accepts only one complete reading order for Find when the frame rests', () => {
+  vi.useFakeTimers()
+  const notebook = open()
+  const visit = remember({ notebook, contents: FRESH.contents, tab: 'notes', overlay: false })
+  const page = visit.texts[0]![1]
+  const accepts = (forFind: unknown) => fromReader({
+    kind: 'picture', label: 'PDF', visit: { ...visit, texts: [[5, { ...page, forFind }]] },
+  }, { size: 4, width: 4 })
+  expect(accepts(page)).toBe(true)
+  expect(accepts({})).toBe(false)
+  expect(accepts({ ...page, glyphs: [] })).toBe(false)
+  expect(accepts({ ...page, forFind: page })).toBe(false)
+  notebook.close()
+})
+
 it('resumes the page, free zoom, paper, layout, sidebar, jump history and closed search without a selection', () => {
   vi.useFakeTimers()
   const notebook = open()

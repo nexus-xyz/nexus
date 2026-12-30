@@ -1,7 +1,7 @@
 import { drawsImage } from './scan'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { type Measure, pageText, type PageText } from './glyphs'
-import { indexPage, type PageIndex } from './pageIndex'
+import { indexForReader, type PageIndex } from './pageIndex'
 
 export type RangeRequest = { type: 'range'; id: number; begin: number; end: number }
 export type RangeAnswer = { type: 'range'; id: number; bytes: Uint8Array }
@@ -12,7 +12,7 @@ export type Reply = { n: number } & (Read | { error: string })
 
 function indexed({ content, viewport, scan }: Content, measure: Measure) {
   const text = pageText(content, viewport, measure)
-  const index = indexPage(text.glyphs)
+  const index = indexForReader(text)
   if (scan && !text.glyphs.some(glyph => glyph.text.trim())) index.scan = { width: text.width, height: text.height }
   return { text, index }
 }

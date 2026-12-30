@@ -365,3 +365,25 @@ it('stops background recognition once the note has a place', async () => {
   expect(book.leaf(2)).toBeUndefined()
   expect(saveIndex).not.toHaveBeenCalled()
 })
+
+it.each([false, true])('finds a word on a clockwise page already on screen (restored %s)', async restored => {
+  fake.page.mockResolvedValueOnce({
+    cleanup() {},
+    getViewport: () => ({ width: 800, height: 600, transform: [0, 1, 1, 0, 0, 0] }),
+    getTextContent: async () => ({
+      items: [{ str: 'Aster', transform: [20, 0, 0, 20, 120, 405], width: 46.68, fontName: 'body' }],
+      styles: {},
+    }),
+  })
+  const page = await book.text(1)
+  if (restored) {
+    book.close()
+    book = new Book(document.createElement('div'), Uint8Array.of(1), FRESH)
+    await book.opened
+    book.restoreTexts([[1, structuredClone(page)]])
+  }
+  book.findAgain('aster', true)
+  await book.readAll()
+  expect(book.state.matches?.hits).toMatchObject([{ page: 0, first: 0, last: 4, found: 'Aster' }])
+  expect(book.leaf(1)?.text).toBe('a s t e r')
+})

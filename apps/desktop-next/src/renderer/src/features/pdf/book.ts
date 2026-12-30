@@ -13,7 +13,7 @@ import { jumped, NO_TRAIL, type Trail, travelled } from './read/history'
 import { type Labels, printedLabels } from './read/labels'
 import { inferLabels } from './read/labelsInfer'
 import { type Entry, type Item, readOutline, type Spot } from './read/outline'
-import { fold, glyphsIn, indexPage, type PageIndex } from './read/pageIndex'
+import { fold, glyphsIn, indexForReader, type PageIndex } from './read/pageIndex'
 import { afterFirstPaint, marksByWindow, marksIdle } from './read/marks'
 import { AROUND, inOrder, type Mark, NO_PAGE, ordered, type Page, runningLines, runsOn, type Span, textAcross } from './read/text'
 import { between, fitted, type Pose, textBlock } from './read/textBlock'
@@ -682,7 +682,7 @@ export class Book {
     if (this.gone) return text
     this.texts.set(number, text)
     const index = this.index[number - 1]
-    if (!index || index.textStarts === NO_SNIPPET || fresh.scan) this.index[number - 1] = text === native ? fresh : indexPage(text.glyphs)
+    if (!index || index.textStarts === NO_SNIPPET || fresh.scan) this.index[number - 1] = text === native ? fresh : indexForReader(text)
     for (const old of this.texts.keys()) {
       if (this.texts.size <= HELD) break
       if (this.state.frames.some((frame) => frame.page === old)) continue
@@ -715,7 +715,7 @@ export class Book {
   restoreTexts(texts: [number, PageText][]) {
     for (const [page, text] of texts) {
       this.texts.set(page, text)
-      this.index[page - 1] = indexPage(text.glyphs)
+      this.index[page - 1] = indexForReader(text)
     }
   }
   get recognizing() { return !!this.scanning }
@@ -770,7 +770,7 @@ export class Book {
         }
         this.scans.set(page, lines)
         const text = ocrText(lines, size, measure)
-        this.index[page - 1] = indexPage(text.glyphs)
+        this.index[page - 1] = indexForReader(text)
         if (this.texts.has(page)) this.texts.set(page, text)
         this.drawScan(page)
         const progress = this.state.scanning
@@ -788,7 +788,7 @@ export class Book {
     if (this.indexing || this.state.finding || this.wanted || this.texts.has(at + 1)) return
     const page = this.index[at]
     if (!page || page.textStarts === NO_SNIPPET) return
-    this.index[at] = { ...page, text: '', textStarts: NO_SNIPPET }
+    this.index[at] = { ...page, forFind: undefined, text: '', textStarts: NO_SNIPPET }
     this.reading = undefined
   }
 
@@ -864,7 +864,7 @@ export class Book {
     await this.reader.all(this.state.page, (n, index) => {
       if (this.gone) return
       const lines = index.scan && this.scans.get(n)
-      this.index[n - 1] = lines && index.scan ? indexPage(ocrText(lines, index.scan, measure).glyphs) : index
+      this.index[n - 1] = lines && index.scan ? indexForReader(ocrText(lines, index.scan, measure)) : index
       found.push(n - 1)
       if (--remaining && performance.now() - since < 60) return
       this.searchOn(found)
@@ -902,7 +902,7 @@ export class Book {
     const found = [...pages].sort((a, b) => a - b).flatMap((page) => {
       const index = this.index[page]
       if (!index || (index.scan && !this.unavailable && !this.failedScans.has(page + 1)) || index.textStarts === NO_SNIPPET || matches.searched[page]) return []
-      const hits = findOn(page, index, this.wanted!, room)
+      const hits = findOn(page, index.forFind ?? index, this.wanted!, room)
       room -= hits.length
       return [{ page, hits }]
     })
