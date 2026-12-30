@@ -82,6 +82,12 @@ export default {
     run: async (page) => {
       const attempts = page.getByRole('region', { name: 'Attempts' })
       await attempts.getByRole('button', { name: 'Keep this one' }).waitFor()
+      for (const label of ['Opus 5.6', 'GPT-6 Codex']) {
+        const model = attempts.getByText(label, { exact: true })
+        assert.ok(await model.evaluate((el) => el.scrollWidth <= el.clientWidth), `clipped attempt: ${label}`)
+      }
+      const title = page.getByRole('article', { name: 'Subsession: Schema for the limit' }).getByText('Schema for the limit', { exact: true })
+      assert.ok(await title.evaluate((el) => el.scrollWidth <= el.clientWidth), 'clipped subsession title')
       await attempts.scrollIntoViewIfNeeded()
     },
   },
