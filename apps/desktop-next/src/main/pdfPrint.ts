@@ -11,8 +11,8 @@ const ROOT = 'app://print/'
 const POLICY = "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
 const IDLE = 60_000
 const MAX_WAIT = 10 * 60_000
-// A file name can contain joiners in words and emoji. Keep the original for comparing successive pages.
-const titleOf = (name: string) => name.replace(/[\u200c\u200d]/g, '')
+// Keep the original name for comparing successive pages.
+const titleOf = (name: string) => name.replace(/[\p{Cc}\p{Cf}]/gu, '')
 const reject = (event: Electron.Event) => event.preventDefault()
 
 // Read only the PNG or baseline JPEG header. The isolated renderer decodes the pixels.
@@ -147,7 +147,8 @@ class Job {
     this.owner.once('closed', this.fail)
     this.sender.once('destroyed', this.fail).once('render-process-gone', this.fail).on('did-start-navigation', this.navigating)
     this.loaded = win.loadURL(ROOT).catch(this.fail)
-    const title = titleOf(this.name).replaceAll('&', '&amp;').replaceAll('<', '&lt;')
+    const clean = titleOf(this.name)
+    const title = (/\.pdf$/i.test(clean) ? clean : clean + '.pdf').replaceAll('&', '&amp;').replaceAll('<', '&lt;')
     const html = `<!doctype html><meta charset=utf-8><title>${title}</title><style>html,body{margin:0}img{display:block;break-inside:avoid}</style><body>`
     // Give the HTML parser enough bytes to start requesting images before the stream closes.
     void this.writer.write(this.encoder.encode(html.padEnd(2048))).catch(this.fail)
@@ -215,7 +216,7 @@ export async function printPdf(message: Message, owner: BrowserWindow | null): P
           !Number.isSafeInteger(message.pages) || message.pages < 1 || message.pages > 10_000 ||
           typeof message.name !== 'string' || message.name.length > 255) return 'failed'
       const title = titleOf(message.name)
-      if (!/^.+\.pdf$/i.test(title) || /[\\/\p{Cc}\p{Cf}]/u.test(title)) return 'failed'
+      if (!title.replace(/\.pdf$/i, '').trim() || /[\\/]/.test(title)) return 'failed'
       current = new Job(owner, message.id, message.name, message.pages)
     }
     return await current.receive(message)
