@@ -124,8 +124,8 @@ fn allowed_bot_tools() -> impl Iterator<Item = String> {
         .map(|name| format!("mcp__{SERVER}__{name}"))
 }
 
-/// Codex's approval of each of [`tools::ASKS`]: the person decides each call.
-/// With the bot tools, [`bots::ASKS`] too.
+/// Codex's approval of each of [`tools::ASKS`]: Codex asks before each call. The workbench allows that ask once, and
+/// Nexus's gate decides the call ([`crate::tool_policy`]). With the bot tools, [`bots::ASKS`] too.
 fn codex_asks(bots: bool) -> String {
     let bot_asks: &[&str] = if bots { &bots::ASKS } else { &[] };
     let tools: Vec<_> = tools::ASKS
@@ -228,7 +228,8 @@ pub(crate) fn definitions(
 
 /// Adds the app server to an agent's launch config. The token stays in the environment.
 /// Include loopback in both proxy exclusions so the credential reaches the app directly.
-/// Claude Code and Codex pre-approve every crew tool but [`tools::ASKS`], which the person approves each call.
+/// Claude Code and Codex pre-approve every crew tool but [`tools::ASKS`]. Nexus's gate decides each call of every tool
+/// ([`crate::tool_policy`]).
 pub fn inject(spawn: &mut Spawn, agent: SessionAgent, grant: &Grant, port: u16) -> Option<Value> {
     inject_tools(spawn, agent, harness(agent).app_tools(), grant, port)
 }

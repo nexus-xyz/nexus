@@ -65,3 +65,6 @@ Check the results against `every_agents_mode_settings` in [the mode tests](../..
 - A one-time allow for Claude Code's `can_use_tool` request for `terminal_run`, `terminal_open` or `terminal_input`
   when the run has Nexus's terminal grant and Nexus is in Plan, Default or Accept Edits.
   The terminal still stages or refuses the call.
+- A one-time allow for any agent's request to use a tool of Nexus's own servers (`nexus_app`, `nexus`, `nexus_browser`).
+  Nexus's gate decides these calls at dispatch by the live mode: see `tool_policy` in the workbench crate.
+  The terminal execution tools are not part of this exception. In Auto, the agent's own check still gates them.

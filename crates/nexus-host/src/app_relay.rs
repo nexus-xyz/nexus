@@ -53,6 +53,8 @@ use nexus_workbench::mcp_servers::{
     self, BROWSER, BROWSER_WAIT, Handed, MEMORY_TOOLS, MEMORY_WAIT, REPLY_WAIT, SECRET_TOOLS, SECRET_WAIT,
 };
 use nexus_workbench::secret_files;
+use nexus_workbench::tool_policy::Server as ToolServer;
+use nexus_workbench::tool_policy::ask::PERMISSION_TOOLS;
 use nexus_workbench::ui_prompts::UiAsk;
 use serde_json::{Value, json};
 
@@ -377,6 +379,8 @@ impl AppRelay {
         let checked = lock(&self.grants).check(&input, &scope, &sign_in);
         let reply = match checked {
             Checked::Answered(reply) => reply,
+            // The built-in server's check before a call that Nexus's gate may hold: the session's engine decides.
+            Checked::Call(grant) if input["tools"] == PERMISSION_TOOLS => self.gate(&grant, &input["message"]),
             // A browser call (no `tools`) on a cloud machine runs on the machine's own browser.
             Checked::Call(grant) => match self.browser.get() {
                 Some(browsers) if input["tools"].is_null() => browsers.answer(&grant.thread, &input["message"]),
@@ -392,6 +396,33 @@ impl AppRelay {
             },
         };
         writeln!(stream, "{reply}").map_err(|error| error.to_string())
+    }
+
+    /// Nexus's gate for a call of the built-in server's tool that `message` names, by the run of `grant`
+    /// ([`nexus_workbench::Workbench::gate_tool`]). The person may be asked first, on any app.
+    fn gate(&self, grant: &Grant, message: &Value) -> Value {
+        let answer = |allowed: bool, text: Option<String>| json!({"jsonrpc": "2.0", "id": message["id"], "result": {"allowed": allowed, "message": text}});
+        let Some((server, runtime)) = self
+            .server
+            .get()
+            .and_then(|(server, runtime)| Some((server.upgrade()?, runtime)))
+        else {
+            return answer(
+                false,
+                Some("Nexus could not check this call: its engine is not ready.".into()),
+            );
+        };
+        let tool = message["params"]["name"].as_str().unwrap_or_default();
+        let input = &message["params"]["arguments"];
+        let gated = server
+            .api
+            .workbench()
+            .gate_tool(&grant.thread, ToolServer::Nexus, tool, input);
+        // This runs on the socket's own thread, never the runtime's.
+        match runtime.block_on(gated) {
+            Ok(()) => answer(true, None),
+            Err(error) => answer(false, Some(error.message)),
+        }
     }
 
     /// Whether no connected client can answer a call for the app. The app's own service also has clients that are no

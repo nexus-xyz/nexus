@@ -256,6 +256,7 @@ mod timers;
 mod title;
 mod titler;
 mod tool_images;
+pub mod tool_policy;
 pub use nexus_session_types::tool_rows;
 pub mod turn_control;
 pub mod turn_files;
@@ -1416,6 +1417,8 @@ struct LiveState {
     pending: HashMap<String, Asked>,
     /// What the agent waits for an app to do by itself, by id (`ui_prompts.rs`).
     app_work: HashMap<String, tokio::sync::oneshot::Sender<ui_prompts::UiAnswer>>,
+    /// The asks Nexus opened for its own tools, by request id; each one is in `pending` too ([`tool_policy::ask`]).
+    nexus_asks: HashMap<String, tool_policy::ask::NexusAsk>,
     /// Claude terminal calls with a one-time answer that leaves review to the terminal, by tool use ID.
     terminal_review_due: HashMap<String, terminal::DeferredReview>,
     /// The number of the message that started this run, until it has its turn. The run is registered before that, and
@@ -1822,6 +1825,8 @@ struct Inner {
     computer_presence: Mutex<Option<session_sync::control::Presence>>,
     /// The person turned Remote control on or off here: the presence goes out again now, not at the next heartbeat.
     presence_wake: tokio::sync::Notify,
+    /// The tools of Nexus's own servers that the person allowed for a session, by session id ([`tool_policy::ask`]).
+    tool_grants: Mutex<HashMap<String, HashSet<(tool_policy::Server, String)>>>,
     /// The last decision on a phone's pairing this computer failed to send, while it retries.
     pairing_send: Mutex<Option<session_sync::control::PairingFailure>>,
     /// When each thread last got a notice for a phone command whose sender did not verify: at most one in
@@ -2728,6 +2733,7 @@ impl Workbench {
                 control_streams: std::sync::atomic::AtomicUsize::new(0),
                 computer_presence: Mutex::new(None),
                 presence_wake: tokio::sync::Notify::new(),
+                tool_grants: Mutex::new(HashMap::new()),
                 pairing_send: Mutex::new(None),
                 control_notices: Mutex::new(HashMap::new()),
                 control_read_failed: Mutex::new(None),
@@ -6858,6 +6864,7 @@ impl Workbench {
                 pid: None,
                 pending: HashMap::new(),
                 app_work: HashMap::new(),
+                nexus_asks: HashMap::new(),
                 terminal_review_due: HashMap::new(),
                 turns: VecDeque::new(),
                 background: HashSet::new(),
@@ -9048,6 +9055,7 @@ impl Workbench {
             );
             let had_turn = state.has_open_turn();
             state.app_work.clear();
+            state.nexus_asks.clear();
             (
                 state.turns.drain(..).collect::<Vec<_>>(),
                 had_turn,
@@ -9434,6 +9442,10 @@ impl Workbench {
         if let Some(answered) = self.answer_as_permission(thread_id, request_id, decision) {
             return answered;
         }
+        // Nexus's own ask about one of its tools: the call that waits gets the answer, not the agent.
+        if let Some(answered) = self.close_nexus_ask(thread_id, request_id, decision) {
+            return answered;
+        }
         // The agent stopped before the answer came: its request ended with it, and the next message resumes the
         // session. An answer to nothing is not the person's mistake, so it does nothing and says nothing.
         let Some(live) = self.live(thread_id) else {
@@ -9583,18 +9595,22 @@ impl Workbench {
     }
 
     /// Allows each waiting ask that the workbench answers in `mode`, the session's new mode
-    /// ([`driver::answers_ask`]). The answer applies to this call alone.
+    /// ([`driver::answers_ask`]). The answer applies to this call alone. Nexus's own asks follow its gate in `mode`
+    /// ([`tool_policy::dispatch_gate`]): a tool that runs now is allowed once, and one that is refused now is denied.
     fn allow_pending(&self, thread_id: &str, live: &Live, mode: PermissionMode) -> Result<()> {
+        let own = Self::nexus_asks_in(live, mode);
         let requests: Vec<String> = {
             let mut state = live.state();
             let LiveState {
                 pending,
                 terminal_review_due,
                 grant,
+                nexus_asks,
                 ..
             } = &mut *state;
             pending
                 .iter()
+                .filter(|(id, _)| !nexus_asks.contains_key(*id))
                 .filter(|(_, asked)| {
                     driver::answers_ask(live.agent, mode, &asked.tool)
                         || terminal::defer_review(terminal_review_due, grant.as_ref(), live.agent, mode, asked)
@@ -9604,6 +9620,16 @@ impl Workbench {
         };
         for request_id in requests {
             self.approve(thread_id, &request_id, Decision::Allow, None, None, None)?;
+        }
+        for (request_id, gate) in own {
+            let decision = match gate {
+                tool_policy::Gate::Run => Decision::Allow,
+                tool_policy::Gate::Refuse(_) => Decision::Deny,
+                tool_policy::Gate::Ask => continue,
+            };
+            if let Some(closed) = self.close_nexus_ask(thread_id, &request_id, decision) {
+                closed?;
+            }
         }
         Ok(())
     }

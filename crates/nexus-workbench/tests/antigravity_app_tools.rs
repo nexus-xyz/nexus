@@ -156,21 +156,18 @@ async fn antigravity_notices_distinguish_an_old_build_from_a_missing_connection(
 }
 
 #[tokio::test]
-async fn antigravity_passes_its_app_tool_approval_to_the_person() {
+async fn antigravity_s_app_tool_approval_is_answered_by_nexus_s_gate() {
     let s = setup_agy("agy-app-approval", "1.5.29", true);
     let id = start_agy(&s, PermissionMode::Default, "list projects").await;
-    let ask = approval(&s.workbench, &id).await;
-    assert!(!s.host.memory.join("app-call").exists());
-
-    s.workbench
-        .approve(&id, &ask, Decision::Allow, None, None, None)
-        .expect("person approves the MCP call");
+    // Nexus's own gate decides the call at its server (`tool_policy`), so the workbench allows Antigravity's ask once,
+    // and the person sees no ask.
     let events = wait_for(&s.workbench, &id, |events| turn_ends(events).len() == 1).await;
     assert_eq!(turn_ends(&events), [nexus_workbench::event::TurnStatus::Completed]);
-    assert!(events.iter().any(|event| matches!(
-        &event.event,
-        WbEvent::Approval { tool, input, .. } if tool == "mcp__nexus_app__list_projects" && input == &json!({})
-    )));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(&event.event, WbEvent::Approval { .. }))
+    );
     assert_eq!(recorded(&s, "app-call")["isError"], false);
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(s.root);

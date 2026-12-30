@@ -551,6 +551,23 @@ async fn answer(checked: Checked) -> Response<Body> {
             if grant.choice_identity != workbench.inner.host.session_choice_identity() {
                 return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
             }
+            // Nexus's one policy for its own tools, in the mode in force now. An ask waits for the person.
+            let gated = workbench
+                .gate_tool(
+                    &caller,
+                    crate::tool_policy::Server::App,
+                    name,
+                    arguments.unwrap_or(&Value::Null),
+                )
+                .await;
+            if let Err(error) = gated {
+                return json_response(&rpc_result(&id, tools::result(Err(error))));
+            }
+            if !still_granted(&workbench, &caller, &grant)
+                || grant.choice_identity != workbench.inner.host.session_choice_identity()
+            {
+                return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
+            }
             if grant.toolsets.terminal
                 && let Some(result) = crate::terminal::tools::call(
                     &workbench,
