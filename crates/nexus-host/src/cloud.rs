@@ -5,8 +5,9 @@
 //!
 //! `POST /v1/cloud/machines/{machineId}/activity` with
 //! `{ "busy", "agentIdleSince", "interactedAt", "oomKills", "nextRunAt" }` (times in RFC 3339, null when there is none).
-//! `nextRunAt` is when the machine's next scheduled run is due: Gateway wakes a sleeping machine for it, and the host's
-//! once-a-minute tick starts the run (nexus-workbench `schedules`). An older Gateway ignores the field.
+//! `nextRunAt` is when the machine's next scheduled run is due, or a session set to continue at its limit's reset goes
+//! on: Gateway wakes a sleeping machine for it, and the host's once-a-minute tick starts the work (nexus-workbench
+//! `schedules`). An older Gateway ignores the field.
 //!
 //! The body also has `heldUntil` (a keep-awake hold's end) and `running`: at most 50 items of what keeps the machine
 //! awake, each `{ "kind", "label", "counted", "why" }` (nexus-workbench `machine_awake::running`). Gateway answers

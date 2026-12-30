@@ -313,7 +313,8 @@ pub struct Heartbeat {
     pub agent_idle_since: Option<i64>,
     /// Unix ms: the person's last call. None if there was none since the host started.
     pub interacted_at: Option<i64>,
-    /// Unix ms: when the machine's next scheduled run is due. None when no schedule is on and timed.
+    /// Unix ms: when the machine's next scheduled run is due, or its next session continues at its limit's reset. None
+    /// when neither waits for a time.
     pub next_run_at: Option<i64>,
     /// Unix ms: until when the person or an agent asked to keep the machine awake. None when nothing holds it. An
     /// agent's request that does not count (its switch is off, or the machine limit) is left out.
@@ -1419,9 +1420,9 @@ impl Server {
     /// holds it item by item.
     pub fn heartbeat(&self) -> Result<Heartbeat, String> {
         let workbench = self.api.workbench();
-        let next_run_at = workbench.next_schedule_at();
         let awake = workbench.machine_awake();
         let now = now_ms();
+        let next_run_at = workbench.next_wake_at(now);
         // A host that cannot read its sessions cannot tell that nothing runs: it says busy rather than let a command
         // be cut. Without a report Gateway would sleep the machine once the host is silent for long enough.
         let threads = match workbench.threads() {
