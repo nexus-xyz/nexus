@@ -7,7 +7,7 @@ PR_FIELDS = "number,title,state,baseRefName,headRefName,isDraft"
 
 
 def pr_ref(number):
-    return f"refs/gpui-dev/pr-{number}"
+    return f"refs/desktop-dev/pr-{number}"
 
 
 def gh(args):
@@ -46,7 +46,7 @@ def candidates(items):
 def fetch(cands):
     specs = [f"+refs/pull/{c['number']}/head:{pr_ref(c['number'])}" for c in cands if c["kind"] == "pr"
              and "state" not in c]
-    git("fetch", "--quiet", remote(), "+refs/heads/main:refs/gpui-dev/main", *specs)
+    git("fetch", "--quiet", remote(), "+refs/heads/main:refs/desktop-dev/main", *specs)
 
 
 def pin_shas(cands):

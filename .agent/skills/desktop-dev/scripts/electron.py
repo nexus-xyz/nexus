@@ -4,7 +4,7 @@ The builder builds the engine (`nexus-host`) from the merged worktree, then pack
 installed app (`NEXUS_PLACE=installed`), unsigned (`NEXUS_SIGNING=none`). So the dev build has the installed app's
 names, takes its sign-in, settings and sessions on its first start (docs/ARCHITECTURE.md, "Taking the older app's
 place"), and never updates itself. The packed folder holds `nexus-desktop-gpui` on Linux and `Nexus.app` on macOS,
-the same names as a GPUI build, so slots.py installs either.
+the installed app's names, so slots.py installs it in the same way.
 """
 import hashlib
 import json
@@ -15,9 +15,9 @@ import subprocess
 import sys
 
 import slots
-from common import ELECTRON_APP, Fail, WORKTREE
+from common import ELECTRON_APP, WORKTREE, Fail
 
-LOCK_MARK = os.path.join("node_modules", ".gpui-dev-lock")
+LOCK_MARK = os.path.join("node_modules", ".desktop-dev-lock")
 ENGINE = "nexus-host"
 
 
@@ -69,8 +69,10 @@ def packages(app, env):
     with open(os.path.join(app, "package-lock.json"), "rb") as f:
         want = hashlib.sha256(f.read()).hexdigest()
     mark = os.path.join(app, LOCK_MARK)
-    if os.path.exists(mark) and open(mark).read() == want:
-        return None
+    if os.path.exists(mark):
+        with open(mark) as f:
+            if f.read() == want:
+                return None
     error = quiet(["npm", "ci", "--no-audit", "--no-fund", "--loglevel=error"], app, env)
     if not error:
         with open(mark, "w") as f:
@@ -119,7 +121,7 @@ def stage(root=WORKTREE):
 def quiet(cmd, cwd, env):
     """Run at low priority. Returns None, or the output's last lines."""
     low = ["nice", "-n", "19"] + (["ionice", "-c", "3"] if shutil.which("ionice") else [])
-    done = subprocess.run(low + cmd, cwd=cwd, env=env, capture_output=True, text=True)
+    done = subprocess.run(low + cmd, cwd=cwd, env=env, capture_output=True, text=True, check=False)
     print((done.stdout + done.stderr)[-20000:], flush=True)
     if done.returncode == 0:
         return None

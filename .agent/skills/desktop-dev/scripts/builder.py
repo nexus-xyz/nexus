@@ -1,21 +1,37 @@
 """One dev build: merge the includes onto main in the builder's worktree, build, and install. Only the process that
 holds the builder lock runs this; requests that come during a build go into the next one."""
 import contextlib
+import logging
 import os
 import shutil
 import subprocess
 import time
-import traceback
 
 import electron
-import host
 import resolve
 import slots
 import stamp
-from common import (APP, LAST, LOGS, TICKETS, WORKTREE, Fail, app_kind, config, git, locked, now, read_includes,
-                    read_json, remote, requested, run, same_target, write_includes, write_json)
+from common import (
+    LAST,
+    LOGS,
+    TICKETS,
+    WORKTREE,
+    Fail,
+    config,
+    git,
+    locked,
+    now,
+    read_includes,
+    read_json,
+    remote,
+    requested,
+    run,
+    same_target,
+    write_includes,
+    write_json,
+)
 
-BASE = "refs/gpui-dev/main"
+BASE = "refs/desktop-dev/main"
 MAX_BUILDS = 8
 RERERE = ["-c", "rerere.enabled=true", "-c", "rerere.autoupdate=true"]
 
@@ -50,10 +66,11 @@ def _build_once(ticket):
     cands = []
     try:
         result.update(build(cfg, profile, cands))
-    except Exception as error:  # Each failure ends in last.json, so `wait` returns.
+    except Fail as error:
         log("failed:", error)
-        if not isinstance(error, Fail):
-            traceback.print_exc()
+        result["error"] = str(error)
+    except Exception as error:  # Each failure ends in last.json, so `wait` returns.
+        logging.getLogger(__name__).exception("build failed")
         result["error"] = str(error)
     previous = read_json(LAST) or {}
     if not result["ok"]:
@@ -79,16 +96,15 @@ def ensure_worktree(cfg):
 def build(cfg, profile, cands):
     """Fills `cands` as it learns, so a failed build still reports each include."""
     ensure_worktree(cfg)
-    kind = app_kind(cfg)
     items = read_includes()
-    log(f"{len(items)} includes, app {kind}")
+    log(f"{len(items)} includes, Electron")
     cands.extend(resolve.candidates(items))
     resolve.fetch(cands)
     resolve.pin_shas(cands)
     main_sha = git("rev-parse", BASE)
     reset()
     meta = stamp.metadata(WORKTREE)
-    paths = stamp.electron_paths(meta, WORKTREE) if kind == "electron" else stamp.build_paths(meta, WORKTREE)
+    paths = stamp.electron_paths(meta, WORKTREE)
     for c in cands:
         if "state" in c:
             continue
@@ -102,15 +118,16 @@ def build(cfg, profile, cands):
     todo = resolve.order([c for c in cands if "state" not in c])
     merged = merge_all(todo, record=True)
 
+    salt = cfg.get("service_salt", "")
     builds, active = 0, merged
     while True:
-        svc, built = attempt(cfg, active, profile)
+        svc, built = attempt(active, profile, salt)
         builds += 1
         if built is True:
             break
         if builds >= MAX_BUILDS:
             raise Fail(f"gave up after {builds} builds; the dev build stays as it was")
-        k, green_svc, builds = find_culprit(cfg, active, profile, builds)
+        k, green_svc, builds = find_culprit(active, profile, builds, salt)
         active[k].update(state="broken", reason=built)
         if k == len(active) - 1:
             # The green build without it is exactly what is left, and the worktree holds it.
@@ -120,21 +137,12 @@ def build(cfg, profile, cands):
     for c in active:
         c.setdefault("state", "in")
     head = git("rev-parse", "HEAD")
-    if kind == "electron":
-        # The Electron app ships no host for servers and cloud machines, so the builder makes none.
-        host_info, host_file = {"state": "none", "reason": "the Electron build has no host for servers"}, None
-        stage = electron.stage()
-    else:
-        host_info, host_file = build_host()
-        log("packaging")
-        stage = package(profile)
-    if host_file:
-        host.place(stage, host_file)
+    stage = electron.stage()
     previous = read_json(LAST) or {}
     manifest = {
-        "built_at": now(), "app": kind, "main_sha": main_sha, "head_sha": head, "profile": profile, "stamp": svc,
-        "service_changed": bool(previous.get("stamp")) and previous.get("stamp") != svc,
-        "host": host_info, "includes": [public(c) for c in cands],
+        "built_at": now(), "app": "electron", "main_sha": main_sha, "head_sha": head, "profile": profile,
+        "stamp": svc, "service_changed": bool(previous.get("stamp")) and previous.get("stamp") != svc,
+        "includes": [public(c) for c in cands],
     }
     slot = slots.install(stage, manifest)
     removed = slots.collect()
@@ -142,21 +150,8 @@ def build(cfg, profile, cands):
     return {**manifest, "ok": True, "slot": slot}
 
 
-def build_host():
-    """The Nexus host for servers and cloud machines (host.py): (what DEV-BUILD.json says, its file or None). A host
-    that cannot be built leaves the app without one, so it installs the release host, and the reason is reported."""
-    if not host.supported():
-        return {"state": "none", "reason": "macOS builds install the release host"}, None
-    try:
-        stamp_, file, built = host.build(WORKTREE, stamp.metadata(WORKTREE), cargo(), log)
-    except Fail as error:
-        log("host:", error)
-        return {"state": "failed", "reason": str(error)}, None
-    return {"state": "built" if built else "reused", "stamp": stamp_}, file
-
-
 def is_ancestor(sha, of):
-    return subprocess.run(["git", "merge-base", "--is-ancestor", sha, of], cwd=WORKTREE).returncode == 0
+    return subprocess.run(["git", "merge-base", "--is-ancestor", sha, of], cwd=WORKTREE, check=False).returncode == 0
 
 
 def public(c):
@@ -197,7 +192,7 @@ def merge_all(cands, record):
 
 
 def merge_one(c):
-    run(["git", *RERERE, "merge", "--no-ff", "--no-edit", "-m", f"gpui-dev: include {c['label']}", c["sha"]],
+    run(["git", *RERERE, "merge", "--no-ff", "--no-edit", "-m", f"desktop-dev: include {c['label']}", c["sha"]],
         cwd=WORKTREE, check=False)
     unresolved = git("diff", "--name-only", "--diff-filter=U").split()
     if unresolved:
@@ -211,34 +206,32 @@ def merge_one(c):
 
 def conflict_reason(c, merged):
     files = ", ".join(c.get("files", [])[:5])
-    with_main = subprocess.run(["git", "merge-tree", "--write-tree", "--quiet", BASE, c["sha"]], cwd=WORKTREE)
+    with_main = subprocess.run(["git", "merge-tree", "--write-tree", "--quiet", BASE, c["sha"]],
+                               cwd=WORKTREE, check=False)
     if with_main.returncode == 1:
         return f"conflicts with main in {files}: merge main into it"
     for other in merged:
-        pair = subprocess.run(["git", "merge-tree", "--write-tree", "--quiet", other["sha"], c["sha"]], cwd=WORKTREE)
+        pair = subprocess.run(["git", "merge-tree", "--write-tree", "--quiet", other["sha"], c["sha"]],
+                              cwd=WORKTREE, check=False)
         if pair.returncode == 1:
-            return f"conflicts with {other['label']} in {files}: run `gpui-dev resolve {c['ref']}`"
-    return f"conflicts with the includes before it in {files}: run `gpui-dev resolve {c['ref']}`"
+            return f"conflicts with {other['label']} in {files}: run `desktop-dev resolve {c['ref']}`"
+    return f"conflicts with the includes before it in {files}: run `desktop-dev resolve {c['ref']}`"
 
 
-def attempt(cfg, active, profile):
+def attempt(active, profile, salt):
     """Merge `active` onto main and build. Returns (stamp, True) or (stamp, the error's last lines)."""
     merge_all(active, record=False)
-    meta, salt = stamp.metadata(WORKTREE), cfg.get("service_salt", "")
-    if app_kind(cfg) == "electron":
-        svc = stamp.engine_stamp(WORKTREE, meta, salt)
-        log(f"building {len(active)} includes, Electron, profile {profile}, engine {svc}")
-        return svc, electron.build(profile, cargo(), log)
-    svc, _paths = stamp.service_stamp(WORKTREE, meta, salt)
-    log(f"building {len(active)} includes, profile {profile}, service {svc}")
-    return svc, cargo_build(profile, svc)
+    meta = stamp.metadata(WORKTREE)
+    svc = stamp.engine_stamp(WORKTREE, meta, salt)
+    log(f"building {len(active)} includes, Electron, profile {profile}, engine {svc}")
+    return svc, electron.build(profile, cargo(), log)
 
 
-def find_culprit(cfg, active, profile, builds):
+def find_culprit(active, profile, builds, salt):
     """Drop includes from the newest until the build passes: the last one dropped breaks it.
     Returns (its index, the green build's stamp, builds so far)."""
     for k in range(len(active) - 1, -1, -1):
-        svc, built = attempt(cfg, active[:k], profile)
+        svc, built = attempt(active[:k], profile, salt)
         builds += 1
         if built is True:
             log("breaks the build:", active[k]["label"])
@@ -248,44 +241,21 @@ def find_culprit(cfg, active, profile, builds):
     raise Fail("main does not build here without any include; the dev build stays as it was")
 
 
-def cargo_build(profile, svc):
-    env = {**os.environ, "NEXUS_BUILD_SHA": svc,
-           "CEF_PATH": os.environ.get("CEF_PATH") or os.path.expanduser("~/.cache/nexus-cef")}
-    cmd = cargo() + ["build", "--profile", profile, "--bins", "-j", str(max(1, (os.cpu_count() or 2) // 2))]
-    low = ["nice", "-n", "19"] + (["ionice", "-c", "3"] if shutil.which("ionice") else [])
-    done = subprocess.run(low + cmd, cwd=os.path.join(WORKTREE, APP), env=env, capture_output=True, text=True)
-    print(done.stderr[-20000:], flush=True)
-    if done.returncode == 0:
-        return True
-    errors = [line for line in done.stderr.splitlines() if line.startswith("error")]
-    return "; ".join(errors[:3]) or done.stderr.strip().splitlines()[-1]
-
-
 def cargo():
     if shutil.which("rustup") and "1.100" in run(["rustup", "toolchain", "list"], check=False):
         return ["cargo", "+1.100"]
     return ["cargo"]
 
 
-def package(profile):
-    env = {**os.environ, "NO_BUILD": "1", "NO_ARCHIVE": "1", "NEXUS_PROFILE": profile,
-           "CEF_PATH": os.environ.get("CEF_PATH") or os.path.expanduser("~/.cache/nexus-cef")}
-    out = run(["packaging/package.sh"], cwd=os.path.join(WORKTREE, APP), env=env).strip().splitlines()[-1]
-    # Linux prints the folder (without NO_ARCHIVE, the .tar.xz beside it). macOS prints the Nexus.app it made.
-    stage = os.path.dirname(out) if out.endswith(".app") else out.removesuffix(".tar.xz")
-    if not os.path.isfile(slots.executable(stage)):
-        raise Fail(f"package.sh printed {out}, and {stage} holds no {slots.BINARY}")
-    return stage
-
-
 def notify(result):
     if result["ok"]:
-        what = "Service changed: it restarts once idle." if result.get("service_changed") else "UI only."
-        body = f"Build {result['slot']} is ready. {what} Quit and reopen Nexus (dev)."
+        body = f"Build {result['slot']} is ready. Quit and reopen Nexus (dev)."
+        if result.get("service_changed"):
+            body += " Its engine changed too."
     else:
-        body = f"The dev build failed: {result.get('error', 'see gpui-dev status')}"
+        body = f"The dev build failed: {result.get('error', 'see desktop-dev status')}"
     if shutil.which("notify-send"):
-        subprocess.run(["notify-send", "-a", "gpui-dev", "Nexus (dev)", body], check=False)
+        subprocess.run(["notify-send", "-a", "desktop-dev", "Nexus (dev)", body], check=False)
     elif shutil.which("osascript"):
         # The body goes in as an argument, so no quote in it can break the script.
         script = ["on run argv", 'display notification (item 1 of argv) with title "Nexus (dev)"', "end run"]

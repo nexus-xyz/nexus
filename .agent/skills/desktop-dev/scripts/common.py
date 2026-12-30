@@ -1,4 +1,4 @@
-"""Paths, locks, commands and the include list that every gpui-dev command shares."""
+"""Paths, locks, commands and the include list that every desktop-dev command shares."""
 import contextlib
 import fcntl
 import json
@@ -7,13 +7,9 @@ import subprocess
 import time
 import tomllib
 
-APP = "apps/desktop"
 ELECTRON_APP = "apps/desktop-next"
-# Which app the dev build is. Electron unless the person asks for GPUI (`gpui-dev install --app gpui`).
-APPS = ("electron", "gpui")
-DEFAULT_APP = "electron"
-STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "gpui-dev")
-DATA = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "nexus-desktop-gpui-dev")
+STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "desktop-dev")
+DATA = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "nexus-desktop-dev")
 WORKTREE = os.path.join(STATE, "checkout")
 RESOLVE = os.path.join(STATE, "resolve")
 # Worktrees that an install from another checkout left. `install` removes them through that checkout.
@@ -26,9 +22,9 @@ TICKETS = os.path.join(STATE, "tickets")
 LOGS = os.path.join(STATE, "logs")
 BUILDS = os.path.join(DATA, "builds")
 CURRENT = os.path.join(DATA, "current")
-APP_ID = "nexus-desktop-gpui-dev"
+APP_ID = "nexus-desktop-dev"
 KINDS = ("pr", "branch", "search", "wip")
-WIP_PREFIX = "refs/gpui-dev/wip/"
+WIP_PREFIX = "refs/desktop-dev/wip/"
 
 
 class Fail(Exception):
@@ -36,7 +32,7 @@ class Fail(Exception):
 
 
 def run(cmd, cwd=None, check=True, env=None):
-    done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=env)
+    done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=env, check=False)
     if check and done.returncode != 0:
         raise Fail(f"{' '.join(cmd)} failed ({done.returncode}): {done.stderr.strip() or done.stdout.strip()}")
     return done.stdout
@@ -87,15 +83,8 @@ def builder_running():
 def config():
     found = read_json(CONFIG)
     if not found:
-        raise Fail("gpui-dev is not installed here. Run `gpui-dev install` from a checkout of nexus.")
+        raise Fail("desktop-dev is not installed here. Run `desktop-dev install` from a checkout of nexus.")
     return found
-
-
-def app_kind(cfg=None):
-    """`electron` or `gpui`: the app that `install` recorded. An install from before the choice built GPUI, and keeps
-    it until `install` runs again: the Electron app takes the GPUI app's data on its first start."""
-    found = (cfg if cfg is not None else read_json(CONFIG) or {}).get("app")
-    return found if found in APPS else "gpui"
 
 
 def remote():
@@ -139,7 +128,7 @@ def _quote(text):
 
 
 def write_includes(items):
-    lines = ["# The dev build's include list (.agent/skills/gpui-dev). Edit it with `gpui-dev include` and `exclude`.", ""]
+    lines = ["# The dev build's include list (.agent/skills/desktop-dev). Edit it with `desktop-dev include` and `exclude`.", ""]
     for item in items:
         lines.append("[[include]]")
         for key in ("ref", "by", "added"):

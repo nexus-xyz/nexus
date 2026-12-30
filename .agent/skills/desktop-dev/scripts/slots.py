@@ -1,6 +1,6 @@
 """The installed dev builds: one folder per build under DATA/builds, and DATA/current, a symlink to the one the
-launcher opens. A running window or background service keeps its own folder, so a folder in use is never removed.
-On Linux a folder holds the binary beside CEF or Electron; on macOS it holds `Nexus.app`."""
+launcher opens. A running app keeps its own folder, so a folder in use is never removed.
+On Linux a folder holds the Electron app; on macOS it holds `Nexus.app`."""
 import filecmp
 import os
 import plistlib
@@ -10,9 +10,10 @@ import shutil
 import subprocess
 import sys
 
-from common import APP, APP_ID, BUILDS, CURRENT, DATA, write_json
+from common import APP_ID, BUILDS, CURRENT, DATA, ELECTRON_APP, write_json
 
 KEEP = 3
+# The installed app's program name, which an installed-place Electron build keeps.
 BINARY = "nexus-desktop-gpui"
 MAC = sys.platform == "darwin"
 BUNDLE = "Nexus.app"
@@ -46,7 +47,7 @@ def current():
 
 def install(stage, manifest):
     """Copy the packaged folder into a new slot, then point `current` at it. Files equal to the slot before are
-    hard links to it: CEF is most of the folder and rarely changes."""
+    hard links to it, since most of the folder rarely changes."""
     os.makedirs(BUILDS, exist_ok=True)
     before = current()
     number = (max(slots()) if slots() else 0) + 1
@@ -81,7 +82,7 @@ def point_current(number):
 
 
 def in_use():
-    """Slots that a running process was started from (a window, the background service or an agent's server)."""
+    """Slots that a running process was started from (the app or its helpers)."""
     return slots_of(running_executables(), os.path.realpath(BUILDS))
 
 
@@ -101,7 +102,7 @@ def running_executables():
                 continue
         return exes
     # macOS has no /proc. `comm` is each process's executable path, spaces and all (the helper apps' names have them).
-    out = subprocess.run(["ps", "-axww", "-o", "comm="], capture_output=True, text=True).stdout
+    out = subprocess.run(["ps", "-axww", "-o", "comm="], capture_output=True, text=True, check=False).stdout
     return [os.path.realpath(line.strip()) for line in out.splitlines() if line.startswith("/")]
 
 
@@ -126,22 +127,19 @@ def rollback():
     return now, older[-1]
 
 
-def launcher_entry(kind="gpui"):
-    """The GPUI app takes a window identity of its own from NEXUS_DESKTOP_APP_ID. The Electron app has none to set."""
+def launcher_entry():
+    """The Linux desktop entry. The Electron app has no window identity to set."""
     exe = os.path.join(CURRENT, BINARY)
-    gpui = kind == "gpui"
     lines = [
         "[Desktop Entry]",
         "Type=Application",
         "Name=Nexus (dev)",
-        "Comment=Nexus built from main and your includes (.agent/skills/gpui-dev)",
-        f"Exec=env NEXUS_DESKTOP_APP_ID={APP_ID} \"{exe}\" %u" if gpui else f"Exec=\"{exe}\" %u",
+        "Comment=Nexus built from main and your includes (.agent/skills/desktop-dev)",
+        f"Exec=\"{exe}\" %u",
         f"Icon={os.path.join(CURRENT, BINARY + '.png')}",
         "Terminal=false",
         "Categories=Development;",
     ]
-    if gpui:
-        lines.append(f"StartupWMClass={APP_ID}")
     return "\n".join(lines + [""])
 
 
@@ -150,7 +148,7 @@ def mac_launcher_script():
     `open` brings the app forward instead when Nexus already runs."""
     return "\n".join([
         "#!/bin/sh",
-        "# Nexus (dev): opens the dev build that `current` points to (.agent/skills/gpui-dev).",
+        "# Nexus (dev): opens the dev build that `current` points to (.agent/skills/desktop-dev).",
         f"build=\"$(cd {shlex.quote(CURRENT)} && pwd -P)\" || exit 1",
         f"exec /usr/bin/open \"$build/{BUNDLE}\"",
         "",
@@ -166,14 +164,14 @@ def mac_launcher_plist():
     }
 
 
-def write_launcher(repo, kind="gpui"):
+def write_launcher(repo):
     if MAC:
         return write_mac_launcher(repo)
     apps = os.path.join(os.path.dirname(DATA), "applications")
     os.makedirs(apps, exist_ok=True)
     path = os.path.join(apps, f"{APP_ID}.desktop")
     with open(path, "w") as f:
-        f.write(launcher_entry(kind))
+        f.write(launcher_entry())
     return path
 
 
@@ -188,11 +186,10 @@ def write_mac_launcher(repo):
     with open(script, "w") as f:
         f.write(mac_launcher_script())
     os.chmod(script, 0o755)
-    shutil.copyfile(mac_icon(os.path.join(repo, APP)), os.path.join(contents, "Resources", "icon.icns"))
+    shutil.copyfile(mac_icon(os.path.join(repo, ELECTRON_APP)), os.path.join(contents, "Resources", "icon.icns"))
     return MAC_LAUNCHER
 
 
 def mac_icon(app):
-    """Nexus's icon when the checkout has the marks, else the neutral stand-in, as packaging/package.sh picks."""
-    icon = os.path.join(app, "assets", "icons", "icon.icns")
-    return icon if os.path.isfile(icon) else os.path.join(app, "assets", "held", "app-icon.icns")
+    """The Electron app's icon."""
+    return os.path.join(app, "build", "icon.icns")
