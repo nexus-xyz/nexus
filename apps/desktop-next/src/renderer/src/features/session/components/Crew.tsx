@@ -5,6 +5,7 @@ import { platform } from '@/services/platform'
 import { navigate } from '@/models/navigation'
 import { openTool } from '@/models/pane'
 import { useLive, useSessionRow, useWhole } from '@/models/sessions'
+import { askedOf, toolDetail, toolWords } from '@/lib/toolWords'
 import { offers } from '@/models/workbench/server'
 import { changeTerminal, isCommand, isOpen, useTerminals } from '@/models/workbench/terminals'
 import { failed } from '@/models/notices'
@@ -146,9 +147,7 @@ function Tree({ root, hues, picked, pick, open }: { root: AgentNode; hues: Reado
           {peek === node.id && (
             <div className="flex" style={{ paddingLeft: Math.max(0, depth - 1) * 14 }}>
               {depth > 0 && <span aria-hidden className="ml-2 w-2.5 shrink-0 border-l border-border" />}
-              <ul className="animate-fade min-w-0 flex-1 pb-1.5 pl-6.5 text-xs text-muted-foreground">
-                {node.latest.length === 0 ? <li>Nothing yet.</li> : node.latest.slice(-3).map((step, n) => <li key={n} className="truncate font-mono">{step}</li>)}
-              </ul>
+              <Peek node={node} />
             </div>
           )}
         </li>
@@ -194,13 +193,33 @@ function Need({ node }: { node: AgentNode }) {
   )
 }
 
-function Detail({ node, root, back }: { node: AgentNode; root: string; back(keyboard: boolean): void }) {
+function useSteps(node: AgentNode) {
   const rows = useLive(node.session, (s) => s.rows)
-  const counted = useWhole(node.session, node.kind === 'session') === 'whole'
-  const own = node.kind === 'session' ? rows.filter((row) => row.kind === 'tool').map(stepLine) : node.latest
+  const state = useWhole(node.session, node.kind === 'session')
+  if (node.kind !== 'session') return { own: node.latest, empty: 'Nothing yet.', count: node.steps }
+  const own = rows.filter((row) => row.kind === 'tool').map((row) => {
+    if (row.state !== 'waiting' && row.state !== 'denied' && row.state !== 'running') return stepLine(row)
+    const words = toolWords(row.name, row.input)
+    return `${row.state === 'running' ? words.now : words.verb} ${toolDetail(askedOf(row.name, row.input))}`.trim()
+  })
+  const empty = state === 'reading' ? 'Loading…' : state === 'failed' ? "Couldn't load the steps." : 'Nothing yet.'
+  return { own, empty, count: state === 'whole' ? own.length : undefined }
+}
+
+function Peek({ node }: { node: AgentNode }) {
+  const { own, empty } = useSteps(node)
+  return (
+    <ul className="animate-fade min-w-0 flex-1 pb-1.5 pl-6.5 text-xs text-muted-foreground">
+      {own.length === 0 ? <li>{empty}</li> : own.slice(-3).map((step, n) => <li key={n} className="truncate font-mono">{step}</li>)}
+    </ul>
+  )
+}
+
+function Detail({ node, root, back }: { node: AgentNode; root: string; back(keyboard: boolean): void }) {
+  const { own, empty, count } = useSteps(node)
   const facts: [string, string | number | undefined][] = [
     ['Status', stateWord(node)],
-    ['Steps', node.kind === 'session' ? (counted ? own.length : undefined) : node.steps],
+    ['Steps', count],
     ['Elapsed', span(node)],
     ['Model', node.model && modelName(node.model)],
     ['Cost', node.cost && `$${node.cost.toFixed(2)}`],
@@ -234,7 +253,7 @@ function Detail({ node, root, back }: { node: AgentNode; root: string; back(keyb
       </dl>
       <h4 className="px-2 text-xs text-muted-foreground">Latest</h4>
       {own.length === 0 ? (
-        <p className="px-2 text-sm text-faint">Nothing yet.</p>
+        <p className="px-2 text-sm text-faint">{empty}</p>
       ) : (
         <ul className="flex flex-col gap-0.5 px-2 font-mono text-xs text-muted-foreground">
           {own.slice(-8).map((step, n) => (
