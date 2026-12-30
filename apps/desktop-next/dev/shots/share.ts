@@ -78,7 +78,45 @@ const removeReader = (keys: boolean) => at('ch_mail', async (page) => {
   await dialog.getByText('kim@partner.example', { exact: true }).waitFor({ state: 'detached' })
 })
 
+const domain = (keys: boolean, correct = false) => at('ch_trip', async (page) => {
+  const dialog = box(page)
+  const outside = dialog.getByRole('radio', { name: /^People outside Acme/ })
+  if (keys) await outside.press('Space')
+  else await outside.click()
+  const addresses = dialog.getByRole('textbox', { name: 'Email addresses' })
+  await addresses.fill('kim@other.example')
+  if (keys) await addresses.press('Tab')
+  else await dialog.getByRole('heading').first().click()
+  const share = dialog.getByRole('button', { name: 'Share', exact: true })
+  if (await share.isEnabled()) throw new Error('Check the domain before offering Share')
+  await dialog.getByText('Your organization does not allow sharing with kim@other.example.').waitFor()
+  await gone(page, /will be able to open it/)
+  if (!correct) return
+  await addresses.fill('kim@eu.partner.example')
+  if (keys) await share.press('Enter')
+  else await share.click()
+  await dialog.getByText('kim@eu.partner.example can open it').waitFor()
+}, { world: 'share-rules' })
+
+// The rules can change after the form opens.
+const changedRules = (keys: boolean) => at('ch_trip', async (page) => {
+  const dialog = box(page)
+  const outside = dialog.getByRole('radio', { name: /^People outside Acme/ })
+  if (keys) await outside.press('Space')
+  else await outside.click()
+  await page.route('**/v1/chat/sessions/ch_trip/share', (route) => route.fulfill({ status: 403, json: { error: { code: 'external_domain_not_allowed', message: 'Your organization does not allow sharing with kim@partner.example.' } } }))
+  await dialog.getByRole('textbox', { name: 'Email addresses' }).fill('kim@partner.example')
+  if (keys) await dialog.getByRole('button', { name: 'Share', exact: true }).press('Enter')
+  else await press(page, 'Share')
+  await dialog.getByRole('alert').getByText(/Couldn't share the session\. Your organization does not allow sharing with kim@partner\.example/).waitFor()
+  await gone(page, /kim@partner\.example (can|will be able to) open it/)
+}, { world: 'share-rules', refused: '403' })
+
 export default {
+  domain: domain(false),
+  'domain-keys': domain(true),
+  'correct-domain': domain(false, true),
+  'correct-domain-keys': domain(true, true),
   'remove-reader': removeReader(false),
   'remove-keys': removeReader(true),
   search: searchTeams(false, false),
@@ -169,17 +207,11 @@ export default {
     if (await off.isEnabled()) throw new Error('A public link can be chosen')
     if ((await off.evaluate((one) => getComputedStyle(one).opacity)) !== '1') throw new Error('The reason a choice is off is dimmed')
     await pick(page, /^People outside Acme/)
-    await box(page).getByText('Allowed: partner.example').waitFor()
+    await box(page).getByText('Allowed domains: partner.example').waitFor()
     if (await box(page).getByRole('switch', { name: 'Readers can continue in a copy' }).isEnabled()) throw new Error('Readers outside can continue')
   }, { world: 'share-rules' }),
-  // Refused: it says so, and still shows what is true.
-  refused: at('ch_trip', async (page) => {
-    await pick(page, /^People outside Acme/)
-    await box(page).getByRole('textbox', { name: 'Email addresses' }).fill('kim@other.example')
-    await press(page, 'Share')
-    await box(page).getByRole('alert').getByText(/Couldn't share the session\. Your organization does not allow sharing with kim@other\.example/).waitFor()
-    await gone(page, 'can open it')
-  }, { world: 'share-rules', refused: '403' }),
+  refused: changedRules(false),
+  'refused-keys': changedRules(true),
   // Nobody can say who can open it: no form to press in, and no "only you".
   down: at('ch_trip', async () => {}, {
     refused: '500',

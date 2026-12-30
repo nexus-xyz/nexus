@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { SquarePen } from 'lucide-react'
+import { useId, useState } from 'react'
 import { DangerRow, Loaded, Note, One, Row, SaveButton, Section, Status, useSave, useWeb } from '@/features/settings'
 import { dollarsOf, exactTime } from '@/lib/format'
 import { useAccess } from '@/models/access'
@@ -35,8 +36,8 @@ function Detail({ app, back }: { app: HostedApp; back(): void }) {
       <Section>
         <Row label="Status" hint={app.deployedAt && `Deployed ${exactTime(app.deployedAt)}`}>
           <Status tone={tone}>{word}</Status>
-          <Button size="sm" onClick={() => askToDeploy(app.name)}>
-            {app.state ? 'Deploy a new version' : 'Deploy'}
+          <Button size="sm" icon={SquarePen} onClick={() => askToDeploy(app.name)}>
+            {app.state ? 'Deploy a new version with an agent' : 'Deploy with an agent'}
           </Button>
         </Row>
         {app.url && (
@@ -108,15 +109,20 @@ function Stops({ app }: { app: HostedApp }) {
 }
 
 function Costs({ app }: { app: HostedApp }) {
-  const { save, status, busy } = useSave(['apps'])
+  const { save, status, busy, error } = useSave(['apps'])
+  const hint = useId()
+  const [attempted, setAttempted] = useState<string>()
   const [typed, setTyped] = useState<string>()
   const cap = typed === undefined ? undefined : capOf(typed)
   const changed = typed !== undefined && Number(cap) !== app.cap
+  const rejected = error && attempted === cap
   const store = async () => {
-    if (cap && changed && !busy && (await save(() => call('apps.setCap', { id: app.id, usd: cap })))) setTyped(undefined)
+    if (!cap || !changed || busy) return
+    setAttempted(cap)
+    if (await save(() => call('apps.setCap', { id: app.id, usd: cap }))) setTyped(undefined)
   }
   return (
-    <Section title="Costs" action={status} foot="Vercel's list price plus Nexus's fee, from paid credits or the saved card. Granted credits do not pay for hosting. A signed contract keeps its rate.">
+    <Section title="Costs" action={!error && status} foot="Vercel's list price plus Nexus's fee, from paid credits or the saved card. Granted credits do not pay for hosting. A signed contract keeps its rate.">
       <Row label="This month" hint={`Costs arrive about a day late${app.costsAt ? `. Updated ${exactTime(app.costsAt)}` : ''}`}>
         <span className="text-sm tabular-nums">
           {dollarsOf(app.spent)} of {dollarsOf(app.cap)}
@@ -128,9 +134,13 @@ function Costs({ app }: { app: HostedApp }) {
       <Row label="Since the first deployment">
         <span className="text-sm tabular-nums">{spent(app.costToDate)}</span>
       </Row>
-      <Row label="Monthly cap" hint={typed !== undefined && !cap ? 'An amount from $0.01 to $1,000,000' : 'Hosting pauses a day after the app reaches it'}>
+      <Row label="Monthly cap" hint={
+        <span id={hint}>
+          {rejected ? <span role="alert" className="text-destructive">Not saved. {error}</span> : typed !== undefined && !cap ? 'An amount from $0.01 to $1,000,000' : 'Hosting pauses a day after the app reaches it'}
+        </span>
+      }>
         <SaveButton changed={changed} disabled={!cap || busy} onClick={() => void store()} />
-        <Input unit="$" aria-label="Monthly cap in dollars" aria-invalid={typed !== undefined && !cap} inputMode="decimal" className="w-24" disabled={busy} value={typed ?? app.cap.toFixed(2)} onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void store()} />
+        <Input unit="$" aria-label="Monthly cap in dollars" aria-describedby={hint} aria-invalid={!!rejected || (typed !== undefined && !cap)} inputMode="decimal" className="w-24" disabled={busy} value={typed ?? app.cap.toFixed(2)} onChange={(e) => setTyped(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void store()} />
       </Row>
     </Section>
   )
