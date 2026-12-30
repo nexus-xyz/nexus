@@ -32,6 +32,8 @@ export function worker(post: (message: FromWorker) => void, done: () => void) {
   let opening = false
   let listed = ''
   const dirty = new Set<string>()
+  // Retain edits across failed attempts without waking the worker again.
+  const unbuilt = new Set<string>()
   const checks = new Set<number>()
   let generation = 0
 
@@ -78,6 +80,7 @@ export function worker(post: (message: FromWorker) => void, done: () => void) {
         generation++
         const files = [...dirty]
         dirty.clear()
+        for (const file of files) if (file && file !== 'choose') unbuilt.add(file)
         let warm: string | undefined
         const progress: FromWorker = { kind: 'building', selection: choice ?? '', edit: files.some((file) => file !== 'choose') }
         if (!opening) send(progress)
@@ -105,7 +108,7 @@ export function worker(post: (message: FromWorker) => void, done: () => void) {
             watch.update([], 'public', true)
           }
           active = new AbortController()
-          let edits = files.filter((file) => file && file !== 'choose')
+          let edits = [...unbuilt]
           if (!build || !choice) {
             build ??= builder(folder, cache)
             const list = await build.list()
@@ -128,6 +131,7 @@ export function worker(post: (message: FromWorker) => void, done: () => void) {
           if (!result) {
             send({ kind: 'none', why: 'no-film' })
           } else if (result.built.revision !== warm) publish(result)
+          unbuilt.clear()
         } catch (error) {
           if (closed || dirty.size) continue
           const issue = problem(error)
