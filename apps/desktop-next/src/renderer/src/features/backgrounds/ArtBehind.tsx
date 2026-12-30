@@ -7,7 +7,7 @@ const Behind = part(() => import('./Behind').then((m) => m.Behind))
 
 /** The art behind New session. With None there is nothing: no picture, no worker and no clock. */
 export function ArtBehind() {
-  const { pick, strength, motion } = useChoice()
+  const { pick, strength, motion, coloured } = useChoice()
   const art = defaultInterface ? undefined : artOf(pick)
   // What lies on the art says so: see `in-data-art` in the chips and the rows.
   useLayoutEffect(() => {
@@ -18,7 +18,7 @@ export function ArtBehind() {
   }, [art])
   return art ? (
     <Suspense>
-      <Behind art={art} strength={strength} motion={motion} />
+      <Behind art={art} strength={strength} motion={motion} coloured={coloured} />
     </Suspense>
   ) : null
 }

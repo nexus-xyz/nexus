@@ -97,16 +97,6 @@ gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
 # GPUI's browser platform (`apps/web`): takes the `unicode-properties` the theme rules need (vendor/README.md).
 gpui_platform_web = { path = "vendor/gpui_platform_web" }
 
-# The theme rules for JavaScript (`packages/kit/scripts/build-theme-rules.mjs`): as small as the WebAssembly can be.
-[profile.wasm]
-inherits = "release"
-opt-level = "z"
-lto = true
-codegen-units = 1
-# No `strip`: wasm-bindgen reads the module's target features from a section strip removes; wasm-opt shrinks it after.
-debug = false
-panic = "abort"
-
 # The default release profile, without LTO across crates: the fastest optimized build. `dist` below adds thin LTO
 # for a shipped build.
 [profile.release]

@@ -304,6 +304,45 @@ fn a_run_due_soon_holds_a_cloud_machine_against_a_sleep_only() {
     assert!(wb.reserve(Reserve::Update).is_ok());
 }
 
+/// A session set to continue at its plan's reset wakes a cloud machine for it, as a scheduled run does, and holds the
+/// machine just before: Gateway had no time to wake it for, so the session went on only when something else woke it.
+#[test]
+fn a_continue_at_a_reset_wakes_a_cloud_machine_and_holds_it() {
+    const HOUR: i64 = 60 * 60_000;
+    let (wb, _live) = fixture();
+    let dir = tempfile::tempdir().expect("a folder");
+    let awake = crate::machine_awake::MachineAwake::load(&dir.path().join("keep-awake.json"));
+    wb.set_machine_awake(Arc::new(awake));
+    let now = now_ms();
+    let stop = |resets_at: i64, scheduled: bool| {
+        let limited = crate::event::LimitStop {
+            resets_at: Some(resets_at),
+            scheduled,
+            credits: false,
+        };
+        wb.change("t", |record| record.summary.limited = Some(limited))
+            .expect("the stop");
+    };
+    let after = |resets_at: i64| Some(resets_at + crate::RESET_GRACE_MS);
+    assert_eq!(wb.next_wake_at(now), None);
+
+    stop(now + 5 * HOUR, true);
+    assert_eq!(wb.next_wake_at(now), after(now + 5 * HOUR));
+    assert!(!wb.lease().held(), "a reset hours away lets the machine sleep");
+
+    stop(now + 60_000, true);
+    assert_eq!(works(&wb.lease()), vec![Work::Schedule], "it goes on in a minute");
+
+    stop(now + 5 * HOUR, false);
+    assert_eq!(wb.next_wake_at(now), None, "the person turned it off");
+    // Gateway refuses the whole heartbeat for a time more than 8 days away.
+    stop(now + 9 * 24 * HOUR, true);
+    assert_eq!(wb.next_wake_at(now), None);
+    assert_eq!(wb.next_wake_at(now + 2 * 24 * HOUR), after(now + 9 * 24 * HOUR));
+    // One long past, which did not go on, holds back nothing later.
+    assert_eq!(wb.next_wake_at(now + 10 * 24 * HOUR), None);
+}
+
 /// The machine's setup holds it and refuses a stop. `host_status` leaves it out: the app reads the setup on its own
 /// (`wb_cloud_setup`), and replaces the host as soon as the setup ends.
 #[test]

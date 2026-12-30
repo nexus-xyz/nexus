@@ -1,9 +1,9 @@
 # The colour theme and layout rules every Nexus app follows: which tokens a theme may set, how a colour is written,
 # how readable text must be, which ids a layout may name and hide. Pure: no UI toolkit, no I/O, and it builds for
-# wasm32-unknown-unknown, so the web and phone apps can run the same rules later. `fixtures/` holds the cases every
-# implementation must agree on (README.md). Dependencies take semver ranges, never an exact pin, so another workspace
-# that depends on this crate by git keeps its own versions. For the same reason it claims WIRE_RUST, not the
-# workspace's rust-version (WIRE_CRATES in .github/workflows/crates.yml), so an older toolchain still builds it.
+# wasm32-unknown-unknown. `packages/kit/fixtures/theme-rules/` holds the cases every implementation must agree on
+# (README.md); the kit's TypeScript port runs the same files. Dependencies take semver ranges, never an exact pin, so
+# another workspace that depends on this crate by git keeps its own versions. For the same reason it claims WIRE_RUST,
+# not the workspace's rust-version (WIRE_CRATES in .github/workflows/crates.yml), so an older toolchain still builds it.
 [package]
 name = "nexus-theme-rules"
 description = "Nexus's colour theme and layout rules, shared by every app."

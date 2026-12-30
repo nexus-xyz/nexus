@@ -108,7 +108,7 @@ Each line names the crate's job and the workspace crates it depends on.
 | `nexus-desktop-mcp` | The MCP servers that each Code session's agent gets, and outside access. | `nexus-workbench`, `nexus-remote`, `nexus-desktop-core`, `nexus-pull-requests`, `nexus-agent-memory` |
 | `nexus-browser` | The session browser's rules: allowed addresses, dev-server checks, cookie import. | `nexus-client` |
 | `nexus-desktop-record` | Screen recordings for agents (macOS). | none |
-| `nexus-theme-rules` | The colour theme and layout rules every app shares, with fixtures for other languages. No UI, no I/O; builds for wasm. | none |
+| `nexus-theme-rules` | The colour theme and layout rules every app shares. The kit has a TypeScript port; both run `packages/kit/fixtures/theme-rules`. No UI, no I/O. | none |
 | `nexus-protocol` | The core protocol's wire types, and the `protocol.json` schema made from them. No I/O; builds for wasm. | `nexus-session-types` |
 | `nexus-protocol-fake` | An in-memory protocol server with a fake clock, for tests. It plays the conformance scenarios, in memory or on a loopback WebSocket. | `nexus-protocol`, `nexus-task` |
 | `nexus-protocol-client` | The core protocol's client: calls, subscriptions, reconnects. tokio natively; the browser's WebSocket and the app's executor on wasm. | `nexus-protocol` |

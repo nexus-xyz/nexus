@@ -10,6 +10,7 @@ import type { Art } from './choice'
 // - Moiré: one set of rings goes out and the other in, so what they make together sweeps.
 // - Horizon: the floor's grid rolls toward the viewer, and the stars twinkle.
 // - Meadow: waves of wind run through the grass, and clouds drift over a soft sky. Quiet enough to lie under frosted glass.
+//   Coloured, its sky, clouds, hills and grass each have a colour of their own (`--color-meadow-*`), not the ink.
 //
 // The dots stay in their places, each a whole number of the screen's pixels, and each one fades with the field under it.
 // A field has one value for each cell: 0 the ground, 1 the ink. What does not move is worked out once for a window.
@@ -138,7 +139,13 @@ interface Parts {
   move: Move
   /** Stars: about one cell in 1 / `chance`, where the sky is. */
   stars?: { chance: number; sky: (x: number, y: number) => boolean }
+  /** What of the scene each cell shows, as an index into the art's colours. `move` writes it each frame. */
+  parts?: Uint8Array
 }
+
+/** The parts of Meadow that its coloured version paints each in a colour of its own, in this order. */
+export const MEADOW_PARTS = ['sky', 'cloud', 'hills', 'grass'] as const
+const [SKY, CLOUD, HILLS, GRASS] = [0, 1, 2, 3]
 
 function eclipse(grid: Grid): Parts {
   const [cx, cy, r0] = [0.55, 0.95, 0.95]
@@ -358,13 +365,18 @@ function horizon(grid: Grid): Parts {
   }
 }
 
-function meadow(grid: Grid): Parts {
+function meadow(grid: Grid, coloured = false): Parts {
   const { cols, rows, step } = grid
   // The near edge of the far hills, and the far edge of the grass.
   const hills = (x: number) => H * 0.53 + 34 * sin(x / 760 + 2.4) + 16 * sin(x / 330)
   const edge = (x: number) => H * 0.6 + 22 * sin(x / 520 + 0.8) + 12 * sin(x / 230 + 2.1)
-  // The sky is deepest overhead and clears toward the hills. Under the blades, a light ground.
-  const base = perCell(grid, (x, y) => (y < hills(x) ? 0.09 - 0.07 * smoothstep(H * 0.05, H * 0.5, y) : y < edge(x) ? 0.07 : 0.11))
+  // The sky is deepest overhead and clears toward the hills. Under the blades, a light ground. Coloured, the sky and the
+  // hills have more dots, and the clouds more than the sky round them: in one ink they are shades of it, in colour they
+  // must be seen as sky, clouds and hills.
+  const [sky, clears, far, puffed] = coloured ? [0.19, 0.08, 0.3, 0.26] : [0.09, 0.07, 0.07, 0.15]
+  const base = perCell(grid, (x, y) => (y < hills(x) ? sky - clears * smoothstep(H * 0.05, H * 0.5, y) : y < edge(x) ? far : 0.11))
+  const ground = Uint8Array.from(perCell(grid, (x, y) => (y < hills(x) ? SKY : y < edge(x) ? HILLS : GRASS)))
+  const parts = new Uint8Array(ground.length)
 
   // Clouds: heaps of puffs with flat feet, on a band that repeats every `PERIOD` and drifts by.
   const PERIOD = 3000
@@ -386,7 +398,7 @@ function meadow(grid: Grid): Parts {
       const dy = y - py
       if (abs(dx) < 3 * r && abs(dy) < 3 * r) sum += exp(-(dx * dx + dy * dy) / (r * r)) * smoothstep(foot + 10, foot - 25, y)
     }
-    return smoothstep(0.35, 0.8, sum) * 0.15
+    return smoothstep(0.35, 0.8, sum) * puffed
   }
   const span = ceil(PERIOD / step)
   const pitch = PERIOD / span
@@ -416,7 +428,9 @@ function meadow(grid: Grid): Parts {
   const [k1, w1, k2, w2] = [TAU / 1100, (TAU / 1100) * 260, TAU / 2300, (TAU / 2300) * 170]
   return {
     base,
+    parts,
     move(t, out) {
+      parts.set(ground)
       const drift = t * 7
       for (let row = 0, i = 0; row < skyRows; row++) {
         const line = row * span
@@ -425,7 +439,10 @@ function meadow(grid: Grid): Parts {
         for (let col = 0; col < cols; col++, i++) {
           const c = u | 0
           const a = band[line + c]!
-          out[i]! += a + (band[line + (c + 1 === span ? 0 : c + 1)]! - a) * (u - c)
+          const puff = a + (band[line + (c + 1 === span ? 0 : c + 1)]! - a) * (u - c)
+          out[i]! += puff
+          // Where the cloud is more than the sky under it.
+          if (puff > 0.03) parts[i] = CLOUD
           u += step / pitch
           if (u >= span) u -= span
         }
@@ -445,19 +462,26 @@ function meadow(grid: Grid): Parts {
           const half = 0.5 * width * (1 - s) + 0.25
           const value = sheen * (1 - 0.35 * s)
           const right = min(cols - 1, floor(middle + half))
-          for (let c = max(0, floor(middle - half)), i = row * cols + c; c <= right; c++, i++) if (out[i]! < value) out[i] = value
+          for (let c = max(0, floor(middle - half)), i = row * cols + c; c <= right; c++, i++)
+            if (out[i]! < value) {
+              out[i] = value
+              parts[i] = GRASS
+            }
         }
       }
     },
   }
 }
 
-const ARTS: Record<Art, (grid: Grid) => Parts> = { eclipse, lattice, orbits, convergence, moire, horizon, meadow }
+const ARTS: Record<Art, (grid: Grid, coloured: boolean) => Parts> = { eclipse, lattice, orbits, convergence, moire, horizon, meadow }
 
-/** Draws `art` over `grid`: how much ink each dot has at `seconds`, 0 to 255. The answer is written over by the next. */
-export function drawer(art: Art, grid: Grid): (seconds: number) => Uint8Array {
+/** How much ink each dot has at `seconds`, 0 to 255, and for an art with colours, which of them (`parts`, of the same frame). */
+export type Levels = ((seconds: number) => Uint8Array) & { parts?: Uint8Array }
+
+/** Draws `art` over `grid`, `coloured` if it has colours. The answer is written over by the next. */
+export function drawer(art: Art, grid: Grid, coloured = false): Levels {
   if (!Object.hasOwn(ARTS, art)) throw new Error('There is no such picture.')
-  const { base, move, stars } = ARTS[art](grid)
+  const { base, move, stars, parts } = ARTS[art](grid, coloured)
   const count = base.length
   const field = new Float32Array(count)
   const grains = new Float32Array(count)
@@ -470,7 +494,7 @@ export function drawer(art: Art, grid: Grid): (seconds: number) => Uint8Array {
       thresholds[i] = BAYER[(row % 8) * 8 + (col % 8)]!
       if (stars && unit(i, 1) < stars.chance && stars.sky(grid.x + (col + 0.5) * grid.step, grid.y + (row + 0.5) * grid.step)) sky.push([i, 0.3 + 0.6 * unit(i, 2), TAU * unit(i, 3)])
     }
-  return (seconds) => {
+  const levelsAt = (seconds: number) => {
     field.set(base)
     move(seconds, field)
     for (const [cell, bright, phase] of sky) field[cell]! += bright * (0.55 + 0.45 * sin(1.3 * seconds + phase))
@@ -482,4 +506,5 @@ export function drawer(art: Art, grid: Grid): (seconds: number) => Uint8Array {
     }
     return levels
   }
+  return Object.assign(levelsAt, { parts })
 }
