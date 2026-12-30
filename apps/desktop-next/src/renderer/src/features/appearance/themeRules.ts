@@ -13,19 +13,10 @@ export interface CheckedLayout {
 
 type Stored = { json: unknown; layoutJson: { sidePane?: { tabs?: string[] }; sidebar?: string[] } | null }
 
-/**
- * `theme` without its `background`, which the rules here don't check yet: they check the rest, and the background is
- * read on its own (features/backgrounds). TODO: drop this once the kit's rules check `background`.
- */
-export function colourPart(theme: unknown): unknown {
-  if (typeof theme !== 'object' || theme === null || Array.isArray(theme) || !('background' in theme)) return theme
-  return Object.fromEntries(Object.entries(theme).filter(([key]) => key !== 'background'))
-}
-
-/** `theme` as the rules keep it on the account, or null when they refuse it (or there is none). */
+/** `theme` as the rules keep it on the account, its background too, or null when they refuse it (or there is none). */
 function stored(theme: unknown): Stored | null {
   if (theme === undefined || theme === null) return null
-  const answer = check('account_theme', colourPart(theme))
+  const answer = check('account_theme', theme)
   return answer.ok ? (answer as unknown as Stored) : null
 }
 

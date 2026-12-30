@@ -18,11 +18,16 @@ test('a catalog theme the rules refuse is not installed', () => {
   expect(() => fromCatalog('None', {})).toThrow("Nexus can't use this theme")
 })
 
-test('its layout and background come along, and the background never stops its colours from being worn', () => {
-  const theme = fromCatalog('Dusk', { dark: { main: '#14161a', text: '#e6e6e6' }, layout: { sidePane: { tabs: TABS } }, background: BACKGROUND })
+test('its layout and background come along, as the rules keep them', () => {
+  const theme = fromCatalog('Dusk', { dark: { main: '#14161a', text: '#e6e6e6' }, layout: { sidePane: { tabs: TABS } }, background: { ...BACKGROUND, sky: ['#000000', '#FFFFFF'] } })
   expect(theme.background).toEqual(BACKGROUND)
   expect(refusal(theme)).toBeUndefined()
   expect(checkLayout(theme)).toMatchObject({ tools: TABS })
+})
+
+test('a background the rules refuse refuses the theme, as Gateway would', () => {
+  expect(() => fromCatalog('Dusk', { dark: { main: '#14161a', text: '#e6e6e6' }, background: { ...BACKGROUND, wind: 2 } })).toThrow('(bad_motion at background.wind)')
+  expect(refusal({ version: 1, name: 'Dusk', dark: { 'nx-bg': '#14161a' }, background: { ...BACKGROUND, shader: 'x' } })).toBe("Nexus can't use the background in this theme. (bad_background at background.shader)")
 })
 
 test("a title becomes a name the rules take", () => {

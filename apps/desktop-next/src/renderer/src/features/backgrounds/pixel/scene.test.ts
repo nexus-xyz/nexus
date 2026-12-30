@@ -4,12 +4,13 @@ import { double, scale2x } from './scale2x'
 import { hashOf, readScene, sceneOf, shownBehind } from './scene'
 
 const REF = `sha256:${'ab'.repeat(32)}`
-const SCENE = { kind: 'pixel-scene', scene: REF, mask: REF, size: [384, 216], horizon: 0.514, sky: ['#24193f', '#4e2a66', '#b9466a', '#f8bd92'], clouds: 1.1, wind: 1 }
+const SCENE = { kind: 'pixel-scene', scene: REF, mask: REF, size: [384, 216], horizon: 0.514, sky: ['#24193F', '#4e2a66', '#b9466a', '#f8bd92'], clouds: 1.1, wind: 1 }
+const READ = { scene: REF, mask: REF, size: [384, 216], horizon: 0.514, sky: ['#24193f', '#4e2a66', '#b9466a', '#f8bd92'], clouds: 1.1, wind: 1 }
 
-test('a pixel scene is read as the rules will accept it, and refused whole otherwise', () => {
-  expect(readScene(SCENE)).toEqual(SCENE)
+test('a pixel scene is read as the rules accept it, and refused whole otherwise', () => {
+  expect(readScene(SCENE)).toEqual(READ)
   expect(hashOf(readScene(SCENE)!.scene)).toBe('ab'.repeat(32))
-  expect(sceneOf({ version: 1, name: 'Dusk', background: SCENE })).toEqual(SCENE)
+  expect(sceneOf({ version: 1, name: 'Dusk', background: SCENE })).toEqual(READ)
   expect(sceneOf({ version: 1, name: 'Plain' })).toBeNull()
   const bad = [
     { kind: 'video' },

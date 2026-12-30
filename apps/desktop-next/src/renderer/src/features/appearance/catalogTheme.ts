@@ -22,6 +22,6 @@ export function fromCatalog(title: string, published: CatalogTheme): Palette {
     if (Object.keys(colours).length) theme[mode] = colours
   }
   if (published.layout !== undefined) theme.layout = published.layout
-  const form = accountForm(theme, "Nexus can't use this theme.")
-  return published.background === undefined ? form : { ...form, background: published.background }
+  if (published.background !== undefined) theme.background = published.background
+  return accountForm(theme, "Nexus can't use this theme.")
 }

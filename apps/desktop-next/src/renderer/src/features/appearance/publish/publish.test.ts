@@ -70,6 +70,14 @@ describe('publishing a theme with a background', () => {
     expect(sent.map(({ path }) => path)).toEqual(['POST /v1/profile/items'])
     expect(items()[0]!.manifest).toEqual({ dark: { main: '#14161a', text: '#e6e6e6' } })
   })
+  it('keeps the background a theme already has when no other is given', async () => {
+    await publishTheme(call, { id: 'custom-dusk', theme: THEME }, READY)
+    const background = items()[0]!.manifest.background
+    sent.length = 0
+    await publishTheme(call, { id: 'custom-dusk-2', theme: { ...THEME, background } })
+    expect(sent.map(({ path }) => path)).toEqual(['POST /v1/profile/items'])
+    expect(items()[1]!.manifest.background).toEqual(background)
+  })
   it('says in words why Gateway refuses a picture, and publishes nothing', async () => {
     const wide = png(600, 100, () => [0, 0, 0])
     const big = new Uint8Array(SCENE.length + 1_000_000)

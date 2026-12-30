@@ -2,7 +2,6 @@ import type { Palette } from '@shared/rest/colours'
 import { check, type ThemeRulesAnswer } from '@shared/nexus-kit/theme-rules'
 import { BUILT_IN as NAMED } from '@shared/nexus-kit/theme-rules/account'
 import { builtinManifest } from '@shared/nexus-kit/theme-rules/builtin'
-import { colourPart } from './themeRules'
 import { fromVsCode, isVsCode, plainJson } from './vscode'
 
 /**
@@ -84,8 +83,8 @@ const hex = /^#[\da-f]{6}([\da-f]{2})?$/
 type Mode = Record<string, string>
 type Checked = { ok: true; light: Mode | null; dark: Mode | null; json: Palette }
 
-/** The theme as the rules answer for it: each mode in lower-case hex, or why it is refused. Its background is read elsewhere. */
-const rules = (theme: unknown) => check('account_theme', colourPart(theme)) as (ThemeRulesAnswer & { ok: false }) | Checked
+/** The theme as the rules answer for it: each mode in lower-case hex, or why it is refused. Its background is checked too, and drawn by features/backgrounds. */
+const rules = (theme: unknown) => check('account_theme', theme) as (ThemeRulesAnswer & { ok: false }) | Checked
 
 const reasons: Record<string, string> = {
   low_contrast: 'Some text is too hard to read on its background.',
@@ -103,7 +102,7 @@ export function refusal(theme: unknown): string | undefined {
   return answer.ok ? undefined : words(answer)
 }
 function words({ code, at }: { code: string; at: string }) {
-  const reason = reasons[code] ?? (at.startsWith('layout') ? 'Nexus can\'t use the layout in this theme.' : 'Choose a Nexus theme file with light or dark colors.')
+  const reason = reasons[code] ?? (at.startsWith('layout') ? 'Nexus can\'t use the layout in this theme.' : at.startsWith('background') ? 'Nexus can\'t use the background in this theme.' : 'Choose a Nexus theme file with light or dark colors.')
   return `${reason} (${code}${at ? ` at ${at}` : ''})`
 }
 

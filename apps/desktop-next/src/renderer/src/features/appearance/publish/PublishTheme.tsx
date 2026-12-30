@@ -64,7 +64,7 @@ export function PublishTheme({ id, theme, close }: OverlayProps<'publish-theme'>
   const change = (part: Partial<Background>) => setBackground((now) => now && { ...now, ...part })
 
   const scene = useMemo<PixelSceneBackground | null>(
-    () => (background ? { kind: 'pixel-scene', scene: UNSENT, mask: UNSENT, size: background.size, horizon: background.horizon, sky: background.sky, clouds: background.clouds, wind: background.wind } : null),
+    () => (background ? { scene: UNSENT, mask: UNSENT, size: background.size, horizon: background.horizon, sky: background.sky, clouds: background.clouds, wind: background.wind } : null),
     [background],
   )
   const images = useMemo(() => (background ? { scene: png(background.scene), mask: png(background.mask) } : null), [background?.scene, background?.mask]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -110,7 +110,9 @@ export function PublishTheme({ id, theme, close }: OverlayProps<'publish-theme'>
       }} />
       {!background ? (
         <div className="flex items-center justify-between gap-3">
-          <div className="text-sm text-muted-foreground">Background (optional): a PNG of pixel art. Nexus draws and animates it behind New session.</div>
+          <div className="text-sm text-muted-foreground">
+            {theme.background === undefined ? 'Background (optional): a PNG of pixel art. Nexus draws and animates it behind New session.' : "This theme's background is published with it. Add a PNG of pixel art to replace it."}
+          </div>
           <Button size="sm" loading={reading} disabled={busy} onClick={() => sceneFile.current?.click()}>{picture ? 'Choose another…' : 'Add…'}</Button>
         </div>
       ) : (
