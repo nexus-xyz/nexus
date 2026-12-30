@@ -1,8 +1,9 @@
-import { type CSSProperties, type ReactNode, memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type CSSProperties, type ReactNode, memo, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { HighlightResult } from 'streamdown/core'
 import { Button } from '@/ui/Button'
 import { coloured, highlighter } from '@/ui/highlighter'
 import { preview } from '../output/Text'
+import { Current } from './FindBar'
 import '../code.css'
 
 export function indent(line: string) {
@@ -82,7 +83,7 @@ export function codePreview(source: string, steps: number, columns: number) {
   return part
 }
 
-export function Code({ source, language }: { source: string; language: string }) {
+export function Code({ source, language, at }: { source: string; language: string; at?: number }) {
   const [steps, expand] = useState(0)
   const gauge = useRef<HTMLSpanElement>(null)
   const [columns, resize] = useState(80)
@@ -100,12 +101,15 @@ export function Code({ source, language }: { source: string; language: string })
     return () => observer.disconnect()
   }, [source])
   const { shown, more } = codePreview(source, steps, columns)
+  const hit = useContext(Current)
+  const hidden = at != null && hit?.cell === at - 1 && hit.output === -1 && hit.end > shown.length
   return (
-    <div data-whole-code>
+    <div data-source={at != null || undefined} data-whole-code>
       <span ref={gauge} className="absolute invisible w-[1ch]" aria-hidden />
       <Lines key={language + ':' + shown} text={shown} language={language} />
       {more && <Button size="sm" variant="ghost" onClick={() => expand(steps + 1)}>{more}</Button>}
       {steps > 0 && <Button size="sm" variant="ghost" onClick={() => expand(0)}>Show less</Button>}
+      {hidden && <pre data-excerpt className="selectable whitespace-pre-wrap wrap-anywhere">{source.slice(Math.max(0, hit.start - 100), Math.min(hit.end + 100, hit.start + 2048))}</pre>}
     </div>
   )
 }

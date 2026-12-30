@@ -1,7 +1,9 @@
 import { DOMParser } from '@xmldom/xmldom'
+import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
-import { codeLines, codePreview, indent } from './Code'
+import { Code, codeLines, codePreview, indent } from './Code'
+import { Current } from './FindBar'
 
 const parser = new DOMParser()
 
@@ -37,6 +39,18 @@ it('caps break elements even when every character in an expanded MiB could wrap'
   const rendered = parser.parseFromString(html, 'text/html')
   expect(rendered.getElementsByTagName('wbr')).toHaveLength(2048)
   expect(rendered.documentElement?.textContent).toBe(text)
+})
+
+it('reveals a hidden source hit only in its own cell', () => {
+  const source = 'a'.repeat(30000) + 'needle'
+  const value = { cell: 1, output: -1, length: source.length, start: 30000, end: 30006 }
+  const render = (at?: number) => renderToStaticMarkup(createElement(Current.Provider, { value }, createElement(Code, { at, source, language: 'python' })))
+  expect(render()).not.toContain('data-source')
+  expect(render()).not.toContain('needle')
+  expect(render(1)).toContain('data-source')
+  expect(render(1)).not.toContain('needle')
+  expect(render(2)).toContain('needle')
+  expect(render(2)).toContain('Show all')
 })
 
 it('keeps snake case names whole when they fit on the next line', () => {
