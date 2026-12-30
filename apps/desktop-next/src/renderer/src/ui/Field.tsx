@@ -38,13 +38,13 @@ export const SearchField = forwardRef<HTMLInputElement, InputHTMLAttributes<HTML
   )
 })
 
-/** A label above a field, with an optional hint under it. */
-export function FieldLabel({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+/** An error takes the place of the hint below the field. */
+export function FieldLabel({ label, hint, error, children }: { label: string; hint?: string; error?: string; children: React.ReactNode }) {
   return (
     <label className="flex flex-col gap-1.5">
       <span className="text-sm font-medium text-foreground">{label}</span>
       {children}
-      {hint && <span className="text-xs text-muted-foreground">{hint}</span>}
+      {error ? <span role="alert" className="text-xs text-destructive">{error}</span> : hint && <span className="text-xs text-muted-foreground">{hint}</span>}
     </label>
   )
 }
