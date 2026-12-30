@@ -47,13 +47,13 @@ export function Filmstrip({ film, view, select }: Row) {
     <div ref={box} data-rows={many || undefined} onScroll={(e) => setTop(e.currentTarget.scrollTop)} className={cn('relative rounded-sm', many ? 'scroll-y max-h-20 overscroll-contain [scrollbar-width:none]' : 'h-16 overflow-hidden bg-muted')} role="group" aria-label="Scenes">
       {many ? (
         <div className="relative" style={{ height: count * ROW }}>
-          {scenes.map(({ clip, left, width }) => (
+          {scenes.map(({ clip, left, width, offset }) => (
             <div key={clip.id} title={clip.name} className="absolute" style={{ left, width: Math.max(2, width), height: ROW, top: (count - 1 - rowOf.get(clip)!) * ROW }}>
               <div className="absolute inset-x-0 top-0 bottom-0.5 overflow-hidden rounded-xs bg-muted">
                 {cells.filter((cell) => cell.left < left + width && cell.left + cell.width > left).map((cell) => (
                   <div key={cell.frame} className="absolute inset-y-0" style={{ left: cell.left - left, width: cell.width }}>{picture(cell.frame, cell.width)}</div>
                 ))}
-                <div className="absolute inset-0 flex items-end overflow-hidden">{label(clip, width)}</div>
+                <div className={cn('absolute inset-0 flex items-end overflow-hidden', width >= 8 && offset === 0 && 'border-l-2 border-background')}>{label(clip, width)}</div>
               </div>
             </div>
           ))}
