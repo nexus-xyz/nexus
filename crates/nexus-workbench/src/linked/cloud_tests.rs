@@ -15,6 +15,8 @@ use crate::{Config, Emit, Host, Launch, LaunchRequest, ProcessEnd};
 struct FakeGateway {
     starts: Mutex<Vec<CloudStart>>,
     refuse: Mutex<Option<CloudRefusal>>,
+    /// Loses the answer to the next start: Gateway makes the session, and the caller reads a failed connection.
+    lose_answer: std::sync::atomic::AtomicBool,
     sessions: Mutex<std::collections::HashMap<String, CloudSession>>,
     /// Each session's machine history page, by thread.
     history: Mutex<std::collections::HashMap<String, Value>>,
@@ -40,6 +42,21 @@ impl CloudSessions for Arc<FakeGateway> {
             if let Some(refusal) = this.refused() {
                 return Err(refusal);
             }
+            // A key that comes again answers its session when the whole start is the same, else it is refused.
+            let made = this.starts.lock().expect("starts").clone();
+            if let Some(at) = made
+                .iter()
+                .position(|made| made.idempotency_key == start.idempotency_key)
+            {
+                if made[at] == start {
+                    return this.read(format!("cs_{}", at + 1)).await;
+                }
+                return Err(CloudRefusal {
+                    status: 422,
+                    code: Some("idempotency_key_reused".into()),
+                    message: "This key went with another start".into(),
+                });
+            }
             let id = format!("cs_{}", this.starts.lock().expect("starts").len() + 1);
             this.starts.lock().expect("starts").push(start);
             let session = CloudSession {
@@ -47,6 +64,13 @@ impl CloudSessions for Arc<FakeGateway> {
                 ..CloudSession::default()
             };
             this.sessions.lock().expect("sessions").insert(id, session.clone());
+            if this.lose_answer.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                return Err(CloudRefusal {
+                    status: 0,
+                    code: None,
+                    message: "connection closed".into(),
+                });
+            }
             Ok(session)
         })
     }
@@ -266,6 +290,48 @@ async fn a_gateway_child_starts_as_a_cloud_session_under_its_parent() {
         .expect("retry");
     assert_eq!(again, started);
     assert_eq!(s.gateway.starts.lock().expect("starts").len(), 1);
+}
+
+/// Launches the parent again: each launch has a Nexus session of its own.
+fn relaunch(s: &Setup, session: &str) {
+    s.workbench
+        .change("t_parent", |record| record.summary.nexus_sessions.push(session.into()))
+        .expect("relaunched");
+}
+
+#[tokio::test]
+async fn a_start_retried_after_a_relaunch_finds_the_child_it_made() {
+    let s = setup("relaunch", true, &["ns_1"], "acceptEdits");
+    s.gateway.lose_answer.store(true, std::sync::atomic::Ordering::SeqCst);
+    gateway_start(&s, child("Fix the login page.", Some("login")))
+        .await
+        .expect_err("the answer is lost");
+    assert!(s.workbench.cloud_children("t_parent").expect("children").is_empty());
+
+    relaunch(&s, "ns_2");
+    relaunch(&s, "ns_3");
+    let found = gateway_start(&s, child("Fix the login page.", Some("login")))
+        .await
+        .expect("the child of the first try");
+    assert_eq!(found.id, "cs_1");
+    assert_eq!(s.gateway.starts.lock().expect("starts").len(), 1, "one child");
+    assert_eq!(s.workbench.cloud_children("t_parent").expect("children"), vec![found]);
+}
+
+#[tokio::test]
+async fn a_key_used_for_other_work_stays_refused_after_a_relaunch() {
+    let s = setup("relaunch-other", true, &["ns_1"], "acceptEdits");
+    s.gateway.lose_answer.store(true, std::sync::atomic::Ordering::SeqCst);
+    gateway_start(&s, child("Fix the login page.", Some("work")))
+        .await
+        .expect_err("the answer is lost");
+    relaunch(&s, "ns_2");
+    let refused = gateway_start(&s, child("Write the docs.", Some("work")))
+        .await
+        .expect_err("another start");
+    assert_eq!(refused.gateway_code.as_deref(), Some("idempotency_key_reused"));
+    assert_eq!(s.gateway.starts.lock().expect("starts").len(), 1);
+    assert!(s.workbench.cloud_children("t_parent").expect("children").is_empty());
 }
 
 #[tokio::test]
