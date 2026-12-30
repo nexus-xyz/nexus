@@ -55,7 +55,16 @@ export function FindBar({ session }: { session: string }) {
   )
   const toggle = (option: keyof FindOptions) => (setOptions({ ...options, [option]: !options[option] }), setBack(0))
   return (
-    <div role="search" className="animate-pop absolute top-head right-4 z-20 mt-1 flex flex-col rounded-md bg-lid p-1 shadow-pop ring-1 ring-ring-menu">
+    <div
+      role="search"
+      className="animate-pop absolute top-head right-4 z-20 mt-1 flex flex-col rounded-md bg-lid p-1 shadow-pop ring-1 ring-ring-menu"
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape' || e.defaultPrevented || e.nativeEvent.isComposing) return
+        e.preventDefault()
+        e.stopPropagation()
+        closeFind()
+      }}
+    >
       <div className="flex items-center gap-1">
       <Input
         autoFocus
@@ -68,7 +77,6 @@ export function FindBar({ session }: { session: string }) {
           const option = e.altKey && OPTIONS.find(({ code }) => code === e.code)
           if (option) toggle(option.key)
           else if (e.key === 'Enter') step(e.shiftKey ? -1 : 1)
-          else if (e.key === 'Escape') closeFind()
           else return
           e.preventDefault()
           e.stopPropagation()

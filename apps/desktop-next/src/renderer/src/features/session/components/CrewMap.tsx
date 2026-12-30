@@ -43,7 +43,7 @@ function place(root: AgentNode, opened: ReadonlySet<string>): Placed[] {
 }
 
 /** The agents as a map to pan and zoom. */
-export function CrewMap({ root, selected, onSelect, onOpen, onClose }: { root: AgentNode; selected?: string; onSelect(id: string): void; onOpen(id: string): void; onClose?(): void }) {
+export function CrewMap({ root, selected, onSelect, onOpen }: { root: AgentNode; selected?: string; onSelect(id: string): void; onOpen(id: string): void }) {
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set())
   const [find, setFind] = useState('')
   const placed = useMemo(() => place(root, opened), [root, opened])
@@ -75,11 +75,9 @@ export function CrewMap({ root, selected, onSelect, onOpen, onClose }: { root: A
     if (event.target instanceof HTMLInputElement) return
     const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key]
     const to = step ? placed[Math.min(placed.length - 1, Math.max(0, at + step))] : event.key === 'Home' ? placed[0] : event.key === 'End' ? placed.at(-1) : undefined
-    if (to) {
-      onSelect(to.node.id)
-      view.current?.querySelector<HTMLElement>(`[data-node="${CSS.escape(to.node.id)}"]`)?.focus({ preventScroll: true })
-    } else if (event.key === 'Escape' && onClose) onClose()
-    else return
+    if (!to) return
+    onSelect(to.node.id)
+    view.current?.querySelector<HTMLElement>(`[data-node="${CSS.escape(to.node.id)}"]`)?.focus({ preventScroll: true })
     event.preventDefault()
     event.stopPropagation()
   }
