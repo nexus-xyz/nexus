@@ -9,8 +9,11 @@ const side = async (page: Page) => {
   const box = page.getByRole('textbox', { name: /Reply to the agent/ })
   await box.fill('/side why this way?')
   await box.press('Enter')
-  await page.getByText("This cloud machine can't do that yet.", { exact: true }).waitFor()
+  const notice = page.getByText("This cloud machine can't do that yet.", { exact: true })
+  await notice.waitFor()
   await page.waitForFunction(() => Array.from(document.querySelectorAll('textarea')).some((one) => one.value === '/side why this way?'))
+  await notice.waitFor({ state: 'detached' })
+  await page.getByRole('button', { name: 'Send', exact: true }).click({ trial: true })
 }
 
 export default {
