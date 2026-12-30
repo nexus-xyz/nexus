@@ -4,8 +4,18 @@ import { Moon, RotateCcw, Sun } from 'lucide-react'
 import { restoreBackground, wearThemeBackground } from '@/features/backgrounds'
 import { defaultInterface, leaveDefaultInterface, onRestore, restoreDefaultInterface } from '@/models/interface'
 import { notify } from '@/models/notices'
-import { defineCommand } from '@/models/registry'
+import { defineCommand, defineOverlay, part } from '@/models/registry'
 import { setTheme } from '@/models/settings'
+import type { Palette } from '@shared/rest/colours'
+
+declare module '@/models/registry' {
+  interface Overlays {
+    /** Publishes one of the person's own themes to the catalog, with a background if they add one. */
+    'publish-theme': { id: string; theme: Palette }
+  }
+}
+// The background's tools (its pixel grid, its mask, the preview) load with the dialog only.
+defineOverlay({ id: 'publish-theme', component: part(() => import('./publish/PublishTheme').then((m) => m.PublishTheme)) })
 defineCommand({ id: 'theme.light', label: 'Use the light theme', icon: Sun, group: 'Window', run: () => setTheme('light') })
 defineCommand({ id: 'theme.dark', label: 'Use the dark theme', icon: Moon, group: 'Window', run: () => setTheme('dark') })
 defineCommand({ id: 'theme.system', label: "Follow the computer's theme", group: 'Window', run: () => setTheme('system') })

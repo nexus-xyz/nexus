@@ -21,7 +21,9 @@ declare module './api' {
     'colours.read': { params: void; result: Choices | null }
     'colours.save': { params: Choices; result: Choices }
     'colours.publish': { params: { slug: string; title: string; summary: string; manifest: object }; result: { handle: string; slug: string } }
+    /** Keeps a picture of a theme's background (`png`: the PNG's bytes in base64) and answers its reference, as Gateway stores it. */
+    'colours.asset': { params: { png: string }; result: { asset: `sha256:${string}`; width: number; height: number } }
   }
 }
 
-export default defineLater<'colours'>({ 'colours.read': true, 'colours.save': true, 'colours.publish': true }, async () => (await import('./colours/calls')).default)
+export default defineLater<'colours'>({ 'colours.read': true, 'colours.save': true, 'colours.publish': true, 'colours.asset': true },async () => (await import('./colours/calls')).default)

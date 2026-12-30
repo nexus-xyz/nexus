@@ -1,5 +1,6 @@
+import { GatewayError } from '../../gateway'
 import { defineRest } from '../api'
-import { obj, str } from '../read'
+import { num, obj, str } from '../read'
 import type { Choices } from '../colours'
 
 const path = '/v1/theme'
@@ -9,13 +10,59 @@ function choices(value: unknown): Choices {
     throw new Error('Refresh to check your themes.')
   return { selected: str(data.selected), version: data.version, imported: data.imported }
 }
+
+const code = (error: unknown) => (error instanceof GatewayError ? error.code : null)
+const status = (error: unknown) => (error instanceof GatewayError ? error.status : -1)
+
+/** Gateway's refusals of a background's picture (`POST /v1/profile/assets`), in the words the page shows. */
+const UPLOAD: Record<string, string> = {
+  invalid_asset: "This file isn't a whole PNG picture. Choose another one.",
+  unsupported_asset_type: 'Choose a PNG picture.',
+  asset_size_out_of_range: 'A background is 64×64 to 512×288 pixels. Choose a smaller or cleaner picture.',
+  request_too_large: 'This picture is over 1 MB. Choose a smaller or simpler one.',
+  catalog_assets_full: 'You have uploaded as many pictures as Nexus keeps for you.',
+  person_required: 'Sign in with your own account to publish a background.',
+  no_personal_org: 'Your account has no profile to publish from yet.',
+}
+function uploading(error: unknown) {
+  const words = UPLOAD[code(error) ?? '']
+  if (words) return new Error(words, { cause: error })
+  if (status(error) === 404) return new Error("This Nexus server can't keep theme backgrounds yet.", { cause: error })
+  return error
+}
+
+/** Base64 as bytes. */
+function bytesOf(base64: string): Uint8Array {
+  const text = atob(base64)
+  const bytes = new Uint8Array(text.length)
+  for (let at = 0; at < text.length; at++) bytes[at] = text.charCodeAt(at)
+  return bytes
+}
+
 export default defineRest<'colours'>({
   'colours.read': (_, rest) => rest.get(path).then(choices).catch(() => null),
   'colours.save': async ({ selected, imported, version }, rest) =>
     choices(await rest.put(path, { selected, imported }, { 'if-match': `"${version}"` })),
   'colours.publish': async (item, rest) => {
-    const saved = obj(await rest.post('/v1/profile/items', { ...item, visibility: 'public', kind: 'theme' }))
+    let saved
+    try {
+      saved = obj(await rest.post('/v1/profile/items', { ...item, visibility: 'public', kind: 'theme' }))
+    } catch (error) {
+      if (code(error) === 'catalog_asset_unknown') throw new Error("Nexus doesn't have this theme's background pictures. Add the background again, then publish.", { cause: error })
+      throw error
+    }
     if (saved.slug !== item.slug) throw new Error('Check your published themes.')
     return { handle: str(saved.handle), slug: item.slug }
+  },
+  'colours.asset': async ({ png }, rest) => {
+    let answer
+    try {
+      answer = obj(await rest.upload('/v1/profile/assets', bytesOf(png), 'image/png'))
+    } catch (error) {
+      throw uploading(error)
+    }
+    const [asset, width, height] = [str(answer.asset), num(answer.width), num(answer.height)]
+    if (!/^sha256:[0-9a-f]{64}$/.test(asset) || !width || !height) throw new Error("Nexus didn't keep the picture. Try again.")
+    return { asset: asset as `sha256:${string}`, width, height }
   },
 })

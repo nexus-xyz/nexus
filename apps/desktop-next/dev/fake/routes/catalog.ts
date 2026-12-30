@@ -137,8 +137,30 @@ function line(field: string, text: string | undefined, max: number) {
   if (/\p{Cc}/u.test(text.trim())) throw invalid(`${field} must be one line of plain text`)
 }
 interface Server { name: string; transport: string; command?: string; args?: string[]; url?: string; env?: string[] }
-interface Item { handle: string; slug: string; kind: string; title: string; visibility: string; version: number; installs: number }
+interface Item { handle: string; slug: string; kind: string; title: string; visibility: string; version: number; installs: number; manifest?: unknown }
 const published = (world: World) => part(world, 'published', (): Item[] => [])
+
+/** The pictures the person uploaded, by their hash (catalog/assets in Gateway). The fake keeps the bytes as they came. */
+const uploads = (world: World) => part(world, 'assets', (): Record<string, Buffer> => ({}))
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+function asset(body: unknown) {
+  if (!Buffer.isBuffer(body) || !body.length) throw new Refused(400, 'invalid_asset', 'the asset is empty')
+  if (body.length > 1_000_000) throw new Refused(413, 'request_too_large', 'an asset must be 1 MB or smaller')
+  if (!body.subarray(0, 8).equals(PNG)) throw new Refused(415, 'unsupported_asset_type', 'an asset must be a PNG image')
+  if (body.length < 33 || body.toString('ascii', 12, 16) !== 'IHDR') throw new Refused(400, 'invalid_asset', 'the PNG cannot be read')
+  const [width, height] = [body.readUInt32BE(16), body.readUInt32BE(20)]
+  if (width < 64 || height < 64 || width > 512 || height > 288) throw new Refused(400, 'asset_size_out_of_range', `the picture is ${width}x${height} pixels; an asset is 64x64 to 512x288`)
+  return { width, height }
+}
+/** A theme's manifest as the catalog takes it: colours, and a background whose pictures Gateway has. */
+function themeManifest(world: World, manifest: { light?: object; dark?: object; background?: { scene?: unknown; mask?: unknown } } | undefined) {
+  only(manifest, ['light', 'dark', 'background'])
+  if (!manifest?.light && !manifest?.dark) throw invalid('a theme has light or dark colors')
+  for (const ref of manifest.background ? [manifest.background.scene, manifest.background.mask] : []) {
+    const hash = typeof ref === 'string' && /^sha256:[0-9a-f]{64}$/.test(ref) ? ref.slice(7) : ''
+    if (!uploads(world)[hash] && !ASSETS[hash]) throw new Refused(400, 'catalog_asset_unknown', `no asset ${String(ref)}; upload it first (POST /v1/profile/assets)`)
+  }
+}
 
 export default {
   'GET /v1/skills': ({ world }) => ({ skills: skills(world).map(summary) }),
@@ -233,7 +255,8 @@ export default {
     line('title', title, 80)
     line('summary', text, 200)
     if (!['public', 'unlisted'].includes(visibility)) throw invalid('visibility is "public" or "unlisted"')
-    if (kind === 'mcp') {
+    if (kind === 'theme') themeManifest(world, manifest as never)
+    else if (kind === 'mcp') {
       only(manifest, ['server', 'description', 'homepage', 'repository'])
       if (!manifest?.server || !(manifest.homepage || manifest.repository)) throw invalid('an MCP server has a server, and a homepage or a repository')
     } else if (!manifest?.skills?.length && !manifest?.mcpServers?.length) throw invalid('a setup has at least one skill, MCP server or rule')
@@ -251,7 +274,7 @@ export default {
     if ([title!, text!, ...texts, JSON.stringify(manifest)].some((one) => SECRET.test(one))) throw new Refused(400, 'catalog_item_secret', 'manifest.skills[0].content (line 6) looks like it holds a secret value. Published items are public: remove it, and name the variable in env instead, so each person enters their own value')
     const all = published(world)
     if (all.some((i) => i.slug === slug)) throw new Refused(409, 'duplicate', 'You already published something with this name.')
-    const item = { handle: 'sam', slug, kind: kind!, title: title!, visibility, version: 1, installs: 0 }
+    const item = { handle: 'sam', slug, kind: kind!, title: title!, visibility, version: 1, installs: 0, manifest }
     all.push(item)
     return item
   },
@@ -275,8 +298,14 @@ export default {
     return { items: all.slice(from, from + limit), nextCursor: from + limit < all.length ? String(from + limit) : null }
   },
   'GET /v1/catalog/:handle/:slug/install': ({ params }) => preview(params.handle!, params.slug!),
-  'GET /v1/catalog/assets/:hash': ({ params }) => {
-    const bytes = ASSETS[params.hash!]
+  'POST /v1/profile/assets': ({ world, body }) => {
+    const { width, height } = asset(body)
+    const hash = createHash('sha256').update(body as Buffer).digest('hex')
+    uploads(world)[hash] = body as Buffer
+    return { asset: `sha256:${hash}`, width, height }
+  },
+  'GET /v1/catalog/assets/:hash': ({ world, params }) => {
+    const bytes = ASSETS[params.hash!] ?? uploads(world)[params.hash!]
     if (!bytes) throw new Refused(404, 'asset_not_found', 'No such image.')
     return new Bytes(bytes, 'image/png')
   },

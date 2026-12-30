@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { confirm, Row, Section, useSave } from '@/features/settings'
 import { useStanding } from '@/models/account'
 import { navigate } from '@/models/navigation'
-import { notify } from '@/models/notices'
+import { openOverlay } from '@/models/overlay'
 import { call } from '@/services/platform'
 import { Button, Select } from '@/ui'
 import type { Choices, Palette } from '@shared/rest/colours'
@@ -96,13 +96,7 @@ function AccountColours() {
         }}>Apply</Button>
       </Row>}
       {current && <Row label={current.theme.name}>
-        <Button size="sm" disabled={save.busy || !!refused} onClick={() => confirm({
-          title: 'Publish this theme?', body: 'Anyone can find and use these colors.', action: 'Publish',
-          run: async () => {
-            await call('colours.publish', { slug: current.id, title: current.theme.name, summary: current.theme.description || current.theme.name, manifest: manifest(current.theme) })
-            notify('Theme published', { tone: 'success' })
-          },
-        })}>Publish</Button>
+        <Button size="sm" disabled={save.busy || !!refused} onClick={() => openOverlay('publish-theme', { id: current.id, theme: current.theme })}>Publish…</Button>
         <Button size="sm" disabled={save.busy} onClick={() => confirm({
           title: 'Remove this theme?', body: 'Nexus colors will return on your account.', action: 'Remove', danger: true,
           run: async () => {

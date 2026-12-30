@@ -13,7 +13,7 @@ let now: (typeof windows)[number]
 
 vi.mock('@/services/platform', () => ({ call: async () => ({ localSaving: true }), platform: () => ({ has: {} }) }))
 vi.mock('@/services/core', () => ({ reconnectCore: () => {}, newKey: () => 'k', core: () => ({}) }))
-vi.mock('@/models/registry', () => ({ defineCommand: () => {} }))
+vi.mock('@/models/registry', () => ({ defineCommand: () => {}, defineOverlay: () => {}, part: () => null }))
 vi.mock('@/models/settings', () => ({ setTheme: () => {} }))
 vi.mock('@/features/backgrounds', () => ({ restoreBackground: () => {}, wearThemeBackground: () => {} }))
 
