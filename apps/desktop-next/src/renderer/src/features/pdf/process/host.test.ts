@@ -105,6 +105,28 @@ it('holds the labelled picture and password until the replacement draws', async 
   expect(frames[1]?.removed).toBe(true)
 })
 
+it('leaves the keyboard where it is when the press was elsewhere', async () => {
+  const { pane, park, host, ports } = setup()
+  await park()
+  host.dispatchEvent(new Event('focusout'))
+  window.dispatchEvent(new Event('focus'))
+  const at = (type: string) => host.dispatchEvent(Object.assign(new Event(type), { clientX: 120, clientY: 40, pointerId: 1, buttons: 1 }))
+  at('pointermove')
+  at('pointerup')
+  ports[1]!.receive({ kind: 'drawn' })
+  expect(ports[1]!.postMessage).toHaveBeenCalledWith({ kind: 'input', focus: false, events: [] })
+  pane.close()
+})
+
+it('hands on a press that was here, with its release', async () => {
+  const { pane, park, host, ports } = setup()
+  await park()
+  for (const type of ['pointerdown', 'pointerup']) host.dispatchEvent(Object.assign(new Event(type), { clientX: 120, clientY: 40, pointerId: 1, buttons: 1 }))
+  ports[1]!.receive({ kind: 'drawn' })
+  expect(ports[1]!.postMessage).toHaveBeenCalledWith({ kind: 'input', focus: true, events: [expect.objectContaining({ type: 'pointerdown' }), expect.objectContaining({ type: 'pointerup' })] })
+  pane.close()
+})
+
 it('wakes on approach inside the margin and ignores distant movement', async () => {
   const { pane, park, frames } = setup()
   await park()

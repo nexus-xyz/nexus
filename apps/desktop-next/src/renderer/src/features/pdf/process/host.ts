@@ -71,6 +71,9 @@ export class Pane {
   /** The pointer was in the frame last. The frame is not told when it leaves: only this page hears it then. */
   private over = false
   private parkingFocus = false
+  /** The pointer that was pressed on this pane. A press in the list opens a file, and this pane is what it is let go over:
+   *  that is not for the reader, and must not take the keyboard from the message box. */
+  private pressed?: number
   private confirm?: (ok: boolean) => void
   private held = new Held()
   private off = new AbortController()
@@ -109,6 +112,11 @@ export class Pane {
     const hold = (event: KeyboardEvent | WheelEvent | PointerEvent) => {
       if (this.life.phase !== 'parked' && this.life.phase !== 'opening') return
       if (event.type === 'pointermove' && 'buttons' in event && !event.buttons) return
+      if ('pointerId' in event) {
+        if (event.type === 'pointerdown') this.pressed = event.pointerId
+        else if (event.pointerId !== this.pressed) return
+        if (event.type === 'pointerup' || event.type === 'pointercancel') this.pressed = undefined
+      }
       event.preventDefault()
       event.stopPropagation()
       const box = host.getBoundingClientRect()
@@ -233,6 +241,7 @@ export class Pane {
         this.view.drawn()
         this.send({ kind: 'input', events: this.held.drain(), focus: this.focus })
         this.focus = false
+        this.pressed = undefined
       }
     }
   }
