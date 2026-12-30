@@ -100,7 +100,14 @@ pub fn handle_action_item(workbench: &Workbench, payload: &Value) -> Value {
             }
             json!({"status": "done", "result": result})
         }
-        Err(error) => refused(reason(error.code), error.message),
+        // The relay's refusal has one `message`: a refusal with a `fix` keeps it, so the agent hears what would work.
+        Err(error) => {
+            let message = match &error.fix {
+                Some(fix) => format!("{} {fix}", error.message),
+                None => error.message,
+            };
+            refused(reason(error.code), message)
+        }
     }
 }
 
