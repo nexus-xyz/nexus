@@ -52,6 +52,7 @@ export default {
   one: list(async (page) => {
     await page.getByRole('button', { name: 'Press kit', exact: true }).click()
     await box(page, 'Press kit').getByText('kim@partner.example').waitFor()
+    if ((await box(page, 'Press kit').getByText(/Opened 2 times/).count()) !== 1) throw new Error('Show the count once')
     // The last person goes only with the link.
     if (await box(page, 'Press kit').getByRole('button', { name: 'Remove kim@partner.example' }).count()) throw new Error('The last person can be removed')
   }),

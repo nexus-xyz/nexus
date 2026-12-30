@@ -4,6 +4,7 @@ import { call } from '@/services/platform'
 import { Button } from '@/ui'
 import type { Reader } from '@shared/rest/share'
 import { line, usedFor } from './readerWords'
+import { Sure } from './Sure'
 
 /** Who opened a share outside the organization, and who asks to. */
 export function Readers({ id }: { id: string }) {
@@ -30,14 +31,15 @@ export function Readers({ id }: { id: string }) {
       </p>
     )
   if (!readers.data) return null
-  const { active, people } = readers.data
+  const { active, people, opens, reports } = readers.data
+  const repeated = people.length === 1 && people[0]?.status === 'granted' && people[0].opens === opens && reports === 0
   // Gateway keeps one person on such a link: to take away the last is to stop sharing.
   const several = people.filter(({ status }) => status === 'granted').length > 1
   // Who asks comes first.
   const sorted = [...people].sort((a, b) => Number(b.status === 'requested') - Number(a.status === 'requested'))
   return (
     <div className="flex flex-col gap-1">
-      <p className="text-xs text-muted-foreground">{usedFor(readers.data)}</p>
+      {!repeated && <p className="text-xs text-muted-foreground">{usedFor(readers.data)}</p>}
       <ul aria-label="Readers" className="flex flex-col empty:hidden">
         {sorted.map((reader) => (
           <li key={reader.email} className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 py-1">
@@ -59,9 +61,7 @@ export function Readers({ id }: { id: string }) {
               </span>
             )}
             {active && several && reader.status === 'granted' && (
-              <Button size="sm" variant="ghost" aria-label={`Remove ${reader.email}`} disabled={!!busy} onClick={() => void answer(reader, 'remove')}>
-                Remove
-              </Button>
+              <Sure label="Remove" of={reader.email} detail={`${reader.email} can no longer open this link.`} size="sm" variant="ghost" busy={busy === reader.email} disabled={!!busy} run={() => answer(reader, 'remove')} />
             )}
           </li>
         ))}

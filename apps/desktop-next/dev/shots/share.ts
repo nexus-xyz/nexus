@@ -63,7 +63,24 @@ const searchTeams = (keys: boolean, send = true) => ({
   },
 })
 
+const removeReader = (keys: boolean) => at('ch_mail', async (page) => {
+  const dialog = box(page)
+  const activate = (name: string) => keys ? dialog.getByRole('button', { name, exact: true }).press('Enter') : press(page, name)
+  const remove = 'Remove kim@partner.example'
+  await activate(remove)
+  const question = dialog.getByRole('group', { name: remove })
+  if (!(await question.isVisible())) throw new Error('Confirm which reader to remove')
+  await activate('Cancel')
+  if (!(await dialog.getByRole('button', { name: remove }).evaluate((el) => el === document.activeElement))) throw new Error('Cancel should return focus to Remove')
+  await activate(remove)
+  if (!keys) return
+  await question.getByRole('button', { name: 'Remove', exact: true }).press('Enter')
+  await dialog.getByText('kim@partner.example', { exact: true }).waitFor({ state: 'detached' })
+})
+
 export default {
+  'remove-reader': removeReader(false),
+  'remove-keys': removeReader(true),
   search: searchTeams(false, false),
   'search-share': searchTeams(false),
   'search-keys': searchTeams(true),
@@ -131,6 +148,7 @@ export default {
   'mail-answered': at('ch_mail', async (page) => {
     await press(page, 'Approve jo@partner.example')
     await press(page, 'Remove jo@partner.example')
+    await press(page, 'Remove')
     await box(page).getByText('jo@partner.example').waitFor({ state: 'detached' })
   }),
   change: at('ch_mail', async (page) => {
