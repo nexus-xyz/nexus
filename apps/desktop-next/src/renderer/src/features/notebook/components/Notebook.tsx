@@ -1,12 +1,12 @@
 import { type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { MessageSquarePlus } from 'lucide-react'
-import { useVirtualizer, type VirtualItem } from '@tanstack/react-virtual'
+import { useVirtualizer } from '@tanstack/react-virtual'
 import { keepFilePlace, placeOf } from '@/models/places'
 import { takeFocus } from '@/models/workbench/files'
 import { Button, EmptyState, IconButton } from '@/ui'
 import { askAbout } from '../ask'
 import { openNotebook } from '../read'
-import { startOf } from '../layout'
+import { keepRows, rowsLeft, startOf } from '../layout'
 import type { Notebook as Book } from '../notebook'
 import { Cell } from './Cell'
 import { FindBar } from './FindBar'
@@ -19,6 +19,8 @@ export interface Props {
   onAsk(words: string): void
   text: string
   cut: boolean
+  /** Changes with the file. Absent for text that is not saved: nothing is measured for it. */
+  version?: string
   showSource(): void
   image(href: string): { path: string; type: string } | undefined
 }
@@ -39,10 +41,8 @@ export function Notebook(props: Props) {
 }
 
 const ESTIMATE = 132
-// The measured rows of each notebook that was left. Without them, one that is opened again has other heights.
-const left = new Map<string, VirtualItem[]>()
 
-function Cells({ book: { cells, language }, session, path, image, forAgent, onAsk }: Props & { book: Book }) {
+function Cells({ book: { cells, language }, session, path, version, image, forAgent, onAsk }: Props & { book: Book }) {
   const scroller = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     // A slow file can arrive after the person has already moved back to the chat.
@@ -55,12 +55,13 @@ function Cells({ book: { cells, language }, session, path, image, forAgent, onAs
   // Source and preview have different scroll positions. Store the cell and offset separately because heights vary.
   const row = path + '\0cell'
   const offset = path + '\0offset'
+  const id = session + '\0' + path
   const [initial] = useState(() => {
     const kept = placeOf(session).files
     const index = Math.min(kept?.[row] ?? 0, cells.length - 1)
     const into = kept?.[offset] ?? 0
-    const measured = left.get(session + '\0' + path) ?? []
-    return { index, key: cells[index]!.key, offset: into, measured, top: startOf(cells, measured, index, ESTIMATE) + into }
+    const left = rowsLeft(id, version)
+    return { index, key: cells[index]!.key, offset: into, left, version, top: startOf(cells, left?.rows ?? [], index, ESTIMATE) + into }
   })
   const anchor = useRef<{ index: number; key: string; offset: number }>(initial)
   const key = useCallback((index: number) => cells[index]!.key, [cells])
@@ -71,10 +72,34 @@ function Cells({ book: { cells, language }, session, path, image, forAgent, onAs
     getItemKey: key,
     estimateSize: () => ESTIMATE,
     overscan: 3,
-    initialMeasurementsCache: initial.measured,
+    initialMeasurementsCache: initial.left?.rows,
     initialOffset: initial.top,
   })
-  useEffect(() => () => void left.set(session + '\0' + path, list.takeSnapshot()), [session, path, list])
+  // Heights hold for one width and one version of the file. Rows that are not mounted keep theirs when either changes,
+  // so nothing of such a visit is kept.
+  const pane = useRef({ width: 0, changed: false })
+  useLayoutEffect(() => {
+    const view = scroller.current!
+    const width = view.clientWidth
+    pane.current.width = width
+    if (initial.left && initial.left.width !== width) {
+      list.measure()
+      view.querySelectorAll<HTMLDivElement>('[role=listitem]').forEach(list.measureElement)
+    }
+    const observer = new ResizeObserver(() => {
+      // Zero is a view that is going away, not one that is narrower.
+      if (view.clientWidth && view.clientWidth !== width) pane.current.changed = true
+    })
+    observer.observe(view)
+    return () => observer.disconnect()
+  }, [initial, list])
+  useEffect(() => {
+    if (version !== initial.version) pane.current.changed = true
+  }, [version, initial])
+  useEffect(() => () => {
+    const { width, changed } = pane.current
+    keepRows(id, initial.version && !changed ? { version: initial.version, width, rows: list.takeSnapshot() } : undefined)
+  }, [id, initial, list])
   useLayoutEffect(() => {
     // A file watch can insert cells above the one that was being read.
     const was = anchor.current

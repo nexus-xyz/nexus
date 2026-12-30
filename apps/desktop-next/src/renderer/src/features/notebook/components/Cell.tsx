@@ -6,7 +6,8 @@ import { splitProse, type Part } from '../prose'
 import { wideFormulas } from '../wideFormulas'
 import { notShown } from '../output/notShown'
 import { Fallback } from '../output/Fallback'
-import { heldHeight, mark, useHeldHeight } from '../output/held'
+import { heldHeight, mark, PICTURES, useHeldHeight } from '../output/held'
+import { put } from '../layout'
 import { Code } from './Code'
 import { Excerpt } from './Excerpt'
 import { Fence, Inner } from './Fence'
@@ -24,7 +25,7 @@ function MissingImage({ path }: { path?: string }) {
 }
 
 // Local files that could not be shown. Asking for one again takes a moment, in which its row would have no notice.
-const missing = new Set<string>()
+const missing = new Map<string, true>()
 
 function Picture({ src, alt, path, name = mark(src) }: { src: string; alt: string; path?: string; name?: string }) {
   const [failed, setFailed] = useState<string>()
@@ -40,7 +41,7 @@ function LocalImage({ session, path, type, alt }: { session: string; path: strin
   const name = session + '\0' + path
   if (isPending) return missing.has(name) ? <MissingImage path={path} /> : <div style={{ height: heldHeight(name) }} />
   if (src) return <Picture src={src} alt={alt} path={path} name={name} />
-  missing.add(name)
+  put(missing, name, true, PICTURES)
   return <MissingImage path={path} />
 }
 
