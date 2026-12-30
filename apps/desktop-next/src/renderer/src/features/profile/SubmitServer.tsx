@@ -36,7 +36,7 @@ export function SubmitServer({ published, close }: { published: Published[]; clo
     }
     const change = more.change ?? ((text: string) => set({ [key]: text }))
     return (
-      <FieldLabel label={label} hint={wrong ?? more.hint}>
+      <FieldLabel label={label} hint={more.hint} error={wrong}>
         {more.long ? <Textarea {...props} rows={3} onChange={(event) => change(event.target.value)} /> : <Input {...props} onChange={(event) => change(event.target.value)} />}
       </FieldLabel>
     )

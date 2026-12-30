@@ -252,16 +252,39 @@ export default {
   'POST /v1/agent/vault/asks/:id/approve': (request) => decideLogin(request, true),
   'POST /v1/agent/vault/asks/:id/decline': (request) => decideLogin(request, false),
 
-  'GET /v1/agent/routines': ({ world }) => ({ routines: [lookOf(world)].flatMap((one) => (one ? [routineOf(one)] : [])), max: 20 }),
+  'GET /v1/agent/routines': ({ world }) => {
+    const { look, routines } = nexusOf(world)
+    if (look === undefined && !routines) throw new Refused(503, 'routines_off', 'This service keeps no routines.')
+    return { routines: [...(look ? [routineOf(look)] : []), ...(routines ?? []).map(({ routine, runs }) => ({ ...routine, lastRun: runs[0] ?? null }))], max: 10 }
+  },
+  'GET /v1/agent/routines/:id': ({ world, params }) => {
+    const found = nexusOf(world).routines?.find(({ routine }) => routine.id === params.id)
+    if (!found) throw none('routine')
+    // The run that the yes started ends by the next look at it.
+    const answer = { routine: { ...found.routine, lastRun: found.runs[0] ?? null }, runs: [...found.runs] }
+    if (!found.runs.length) found.runs.push({ at: timeIn(world), outcome: 'done', text: 'PR #482 has **one open comment**. Nothing else waits.', dry: true })
+    return answer
+  },
   'POST /v1/agent/routines': (request) => {
+    const { look, ...proposal } = request.body as { schedule: { at: string; days: string[]; timezone: string }; look?: { conversation: string } }
+    const nexus = nexusOf(request.world)
+    if (!look) {
+      if (!nexus.routines) throw new Refused(503, 'routines_off', 'This service keeps no routines.')
+      if (nexus.routines.length >= 3) throw new Refused(409, 'routines_full', 'You keep the most routines already.')
+      const routine = { id: `r${nexus.routines.length + 11}`, ...proposal, nextRunAt: timeIn(request.world, 900), paused: false, since: timeIn(request.world) }
+      nexus.routines.push({ routine, runs: [] })
+      return { routine: { ...routine, lastRun: null } }
+    }
     lookOf(request.world)
-    const { schedule, look } = request.body as { schedule: { at: string; days: string[]; timezone: string }; look: { conversation: string } }
-    if (schedule.days.length !== 5 || !schedule.timezone || !look.conversation) throw new Refused(400, 'bad_request', 'That is no morning look.')
-    return { routine: routineOf((nexusOf(request.world).look ??= { id: 'r1', conversation: look.conversation, at: schedule.at })) }
+    if (proposal.schedule.days.length !== 5 || !proposal.schedule.timezone || !look.conversation) throw new Refused(400, 'bad_request', 'That is no morning look.')
+    return { routine: routineOf((nexus.look ??= { id: 'r1', conversation: look.conversation, at: proposal.schedule.at })) }
   },
   'DELETE /v1/agent/routines/:id': ({ world, params }) => {
-    if (lookOf(world)?.id !== params.id) throw new Refused(404, 'routine_gone', 'That routine is gone.')
-    nexusOf(world).look = null
+    const nexus = nexusOf(world)
+    const kept = nexus.routines?.findIndex(({ routine }) => routine.id === params.id) ?? -1
+    if (kept >= 0) nexus.routines!.splice(kept, 1)
+    else if (nexus.look?.id === params.id) nexus.look = null
+    else throw new Refused(404, 'routine_gone', 'That routine is gone.')
     return { deleted: true }
   },
 

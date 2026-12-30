@@ -44,6 +44,7 @@ export default defineRest<'repoReview'>({
       config: choices(obj(repository.intent)),
       configure: obj(obj(status.viewer).can).configure === true,
       connected: repository.connected === true, headline: str(obj(status.effective).headline),
+      warnings: list(status.warnings).filter((one) => str(one.message)).map((one) => ({ text: str(one.message), who: str(obj(one.fix).who), fix: str(obj(one.fix).action) })),
       grants: list(obj(status.organization).grants).map((grant) => ({ action: str(grant.action), granted: typeof grant.granted === 'boolean' ? grant.granted : null })),
     }
   },

@@ -1,5 +1,6 @@
 import type { Brief, Intro, AnswerModel, ApprovalsView, Child, HoldState, Imported, Look, Looks, Mentions, MemoryView, PauseView, PrivacyView, Revoked, TrustLevel, Watch, WatchChange, WatchesView } from '../nexus-agent/settings'
 import type { Decided, VaultUse, VaultView } from '../nexus-agent/vault'
+import type { Routine, RoutineProposal, RoutineRun, RoutinesView } from '../nexus-agent/routines'
 import type { NexusVoice } from '../nexus-agent/personality'
 import { defineLater } from './api'
 
@@ -97,6 +98,13 @@ declare module './api' {
     'nexus.allowLogin': { params: { id: string; until: boolean }; result: Decided }
     'nexus.declineLogin': { params: { id: string }; result: void }
 
+    /** What it does at set times. `null`: the service has none of it. */
+    'nexus.routines': { params: void; result: RoutinesView | null }
+    'nexus.routine': { params: { id: string }; result: { routine: Routine; runs: RoutineRun[] } | null }
+    /** It runs once at once, and then at its times where the person is. */
+    'nexus.keepRoutine': { params: { proposal: RoutineProposal; timezone: string }; result: Routine }
+    'nexus.deleteRoutine': { params: { id: string }; result: void }
+
     'nexus.watches': { params: void; result: WatchesView | null }
     'nexus.watch': { params: { id: string }; result: { watch: Watch; history: Watch['lastFired'][] } | null }
     'nexus.keepWatch': { params: { proposal: Record<string, unknown> }; result: void }
@@ -120,7 +128,7 @@ export default defineLater<'nexus'>(
   {
     'nexus.context': true, 'nexus.firstOpen': true, 'nexus.runsOn': true, 'nexus.setRunsOn': true, 'nexus.meetings': true, 'nexus.setMeetings': true, 'nexus.voice': true, 'nexus.setVoice': true, 'nexus.model': true, 'nexus.setModel': true, 'nexus.brief': true, 'nexus.intro': true, 'nexus.finds': true, 'nexus.look': true, 'nexus.keepLook': true, 'nexus.stopLook': true, 'nexus.introSeen': true, 'nexus.memory': true, 'nexus.addNote': true, 'nexus.editNote': true, 'nexus.forgetNote': true, 'nexus.forgetAll': true, 'nexus.learn': true, 'nexus.importNotes': true, 'nexus.undoImport': true,
     'nexus.approvals': true, 'nexus.summarizes': true, 'nexus.setSummarizes': true, 'nexus.setSigns': true, 'nexus.setSpendLine': true, 'nexus.setTrust': true, 'nexus.forgetRules': true, 'nexus.privacy': true, 'nexus.paused': true, 'nexus.pause': true, 'nexus.revoke': true, 'nexus.vault': true, 'nexus.vaultUses': true, 'nexus.limitLogin': true, 'nexus.freezeCard': true, 'nexus.allowLogin': true, 'nexus.declineLogin': true,
-    'nexus.watches': true, 'nexus.watch': true, 'nexus.keepWatch': true, 'nexus.changeWatch': true, 'nexus.deleteWatch': true, 'nexus.inviteCode': true, 'nexus.children': true, 'nexus.takeOver': true, 'nexus.hold': true, 'nexus.undoHold': true,
+    'nexus.routines': true, 'nexus.routine': true, 'nexus.keepRoutine': true, 'nexus.deleteRoutine': true, 'nexus.watches': true, 'nexus.watch': true, 'nexus.keepWatch': true, 'nexus.changeWatch': true, 'nexus.deleteWatch': true, 'nexus.inviteCode': true, 'nexus.children': true, 'nexus.takeOver': true, 'nexus.hold': true, 'nexus.undoHold': true,
   },
   async () => (await import('../nexus-agent/settings')).handlers,
 )

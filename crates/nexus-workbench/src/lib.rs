@@ -3014,6 +3014,8 @@ impl Workbench {
         }
         // Inbox messages that waited when Nexus closed go out now, with no new send (`linked::inbox`).
         self.poke_all_inboxes();
+        // This computer's sessions go in Gateway's directory, and its mail comes in, when the mesh is on (`linked::mesh`).
+        linked::mesh::start(self);
         // A turn the restart cut goes on by itself, where the host asks for it (`restart_resume`).
         self.resume_cut_turns();
         Ok(())
@@ -5475,16 +5477,19 @@ impl Workbench {
         let files = back.files;
         self.store().disarm_result_resume(thread_id)?;
         let logged = self.append(thread_id, WbEvent::Revert { turn, files })?;
-        self.reseed_after_revert(thread_id, files)?;
-        // The agent forgets the results it read in the reverted turns: they are pending again.
-        if let Err(error) = self.reset_cursors(thread_id) {
-            eprintln!("nexus-workbench: {thread_id}: {error}");
-        }
         // The folder as the revert left it: the next turn's changes are counted from here, not from the turn before it.
         // Named apart from turn ends (a letter after the number), so it is never listed as a turn of its own.
-        if let Some(dir) = self.workdir(&self.record(thread_id)?) {
+        if let Some(dir) = self.record(thread_id).ok().and_then(|record| self.workdir(&record)) {
             let refname = format!("{}{:010}r", checkpoint_prefix(thread_id), logged.seq);
             let _ = nexus_task::spawn_blocking(move || git::checkpoint(&dir, &refname)).await;
+        }
+        // An unanswered saved text keeps what the revert kept; results read in reverted turns are pending again.
+        let reseeded = self.reseed_after_revert(thread_id, files);
+        for error in [reseeded, self.reset_cursors(thread_id)]
+            .into_iter()
+            .filter_map(Result::err)
+        {
+            eprintln!("nexus-workbench: {thread_id}: after a revert, which stands: {error}");
         }
         Ok(back)
     }
@@ -7439,11 +7444,11 @@ impl Workbench {
         let required_payer = match read {
             Ok(required_payer) => required_payer,
             Err(error) => {
+                // The run ends as every launch that never spawns does: its log says why, once.
+                live.state().grant = None;
                 drop(local_run.take());
                 self.end_unspawned(launch.nexus_session.clone()).await;
-                // The run ends as every launch that never spawns does; a send still returns the error to its caller.
-                let ended = fail(self, steps.take(), UNSAVED.into(), Some(error.clone().into()));
-                return if idle_result { ended } else { Err(error) };
+                return fail(self, steps.take(), UNSAVED.into(), Some(error.into()));
             }
         };
         let grok_checked = if agent.coding() == Some(nexus_agents::Agent::Grok) {
@@ -7494,6 +7499,7 @@ impl Workbench {
             .await
         };
         if let Err(error) = payer_checked {
+            live.state().grant = None;
             drop(local_run.take());
             self.end_unspawned(launch.nexus_session.clone()).await;
             return fail(self, steps.take(), error, None);

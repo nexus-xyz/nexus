@@ -7,7 +7,7 @@ export interface ProductBudget {
   capability: string
   name: string
   canManage: boolean
-  budget: { limitUsd: number; spentUsd: number; reservedUsd: number; period: 'day' | 'week' | 'month' } | null
+  budget: { limitUsd: number; spentUsd: number; reservedUsd: number; period: 'day' | 'week' | 'month'; resetsAt: string } | null
 }
 export interface ProductBudgets {
   products: ProductBudget[]

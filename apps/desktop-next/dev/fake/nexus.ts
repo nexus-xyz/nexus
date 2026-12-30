@@ -71,6 +71,8 @@ export interface FakeNexus {
   finds?: boolean
   /** The morning look that the person has. Undefined: its service cannot. */
   look?: { id: string; conversation: string; at: string } | null
+  /** What it does at set times, beside the look. */
+  routines?: { routine: Record<string, unknown>; runs: object[] }[]
   /** Of the questions it took. */
   keys: string[]
   /** The questions that arrived and have no answer. Undefined: a service from before it kept keys. */
@@ -90,7 +92,7 @@ export interface Pending {
 
 const hex = () => randomUUID().replaceAll('-', '')
 /** A world that says nothing of it has all of it, and nothing in it yet. worlds/nexus.ts has the least. */
-const empty = (): FakeNexus => ({ many: true, watches: [], talks: [], notes: [], learning: true, approvals: { tiers: 'on', own: null, rules: [], trust: {} }, pausedAt: null, links: [], model: 'auto', greeted: true, keys: [], unanswered: [], children: {}, holds: {}, writes: {} })
+const empty = (): FakeNexus => ({ many: true, watches: [], routines: [], talks: [], notes: [], learning: true, approvals: { tiers: 'on', own: null, rules: [], trust: {} }, pausedAt: null, links: [], model: 'auto', greeted: true, keys: [], unanswered: [], children: {}, holds: {}, writes: {} })
 export const nexusOf = (world: World): FakeNexus => {
   const mine = part<Partial<FakeNexus>>(world, 'nexus', empty)
   return Object.assign(mine, { ...empty(), ...mine })
@@ -175,6 +177,7 @@ function reply(question: string, nexus: FakeNexus, at: (later: number) => string
   }
   if (has('session', 'fix')) return { steps: ['Reading acme/docs'], messages: [answer('I started a session for it. It reports back here.', { sessions: [{ id: 's_sync', title: 'Fix the flaky sync test', state: 'working', repo: 'acme/docs', url: 'https://nexus.inc/app/acme/code/s_sync' }] })] }
   if (has('watch')) return { steps: [], messages: [answer('I can tell you when it merges.'), { kind: 'notice', topic: 'watches', state: 'proposed', text: 'Watch PR #482 of acme/docs until it merges.', watch: { target: { kind: 'pull', repo: 'acme/docs', number: 482 }, every: false, said: question, cadence: 'often', days: 14, tells: ['push'] } }] }
+  if (has('every morning')) return { steps: [], messages: [{ kind: 'notice', topic: 'routines', state: 'proposed', text: 'I can do this every day at 09:00 and keep the result here. Nothing runs until you press Keep.', routine: { title: 'Summarize what my PRs need', prompt: 'summarize what my PRs need', said: question, schedule: { at: '09:00', timezone: 'UTC' } } }] }
   if (has('fail')) return { steps: ['Reading your inbox'], messages: [{ kind: 'error' }] }
   return {
     steps: ['Reading your calendar', 'Reading 6 messages from today'],

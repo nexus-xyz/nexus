@@ -100,7 +100,7 @@ export function NewSchedule({ project: asked }: { project?: string }) {
         {start.error && !broken && <Refused error={start.error} words={startWords(start.error, 'local')} chosen={of === project?.id ? picked : {}} onChoose={choose} onReset={() => setPicked(HERE)} onRetry={() => void start.refetch()} />}
         <Pills className="mt-4">
           <LocalBanner />
-          {paying && <LowPlan {...paying} />}
+          {paying && <LowPlan {...paying} onlyOut />}
         </Pills>
         <div role="group" aria-label="Examples" className="mt-4 flex max-w-full flex-col items-start px-1">
           {EXAMPLES.map((line) => (

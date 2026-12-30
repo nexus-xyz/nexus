@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus } from 'lucide-react'
 import { useState } from 'react'
 import { flushSync } from 'react-dom'
-import { CardTitle, confirm, FormRow, Loaded, Note, One, Row, Section, Table, useSave } from '@/features/settings'
+import { confirm, FormRow, Loaded, Note, One, Row, Section, Table, useSave } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { navigate, useRoute } from '@/models/navigation'
 import { notify } from '@/models/notices'
@@ -221,7 +221,6 @@ function Detail({ team, teams, manage, open }: { team: TeamDetail; teams: Team[]
       )}
       <Members team={team} manage={manage} userId={access.userId} spent={spend.data?.people} makeDefault={makeDefault} />
       {manage && <Add team={team} />}
-      <CardTitle className="mt-8 mb-2.5">Models</CardTitle>
       <Scope team={team.slug} />
       {manage && <Settings key={team.slug} team={team} teams={teams} open={open} />}
     </>
@@ -397,22 +396,30 @@ function Settings({ team, teams, open }: { team: TeamDetail; teams: Team[]; open
 
   return (
     <Section title="Team settings" anchor="team-settings">
-      <FormRow label="Name">{(id) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} />}</FormRow>
-      <FormRow label="Short name">{(id) => <Input id={id} value={slug} onChange={(e) => setSlug(e.target.value)} />}</FormRow>
-      <FormRow label="Kind">{(id) => <Input id={id} value={level} maxLength={32} onChange={(e) => setLevel(e.target.value)} />}</FormRow>
-      <FormRow label="Description">{(id) => <Input id={id} value={description} onChange={(e) => setDescription(e.target.value)} />}</FormRow>
-      <Row label="Parent team" hint="Moving a team keeps its history.">
-        <Select label="Parent team" value={parent} onValueChange={setParent} options={[{ value: 'top', label: 'Top level' }, ...teams.filter((t) => !blocked.has(t.slug)).map((t) => ({ value: t.slug, label: t.name }))]} />
-      </Row>
-      <div className="flex flex-wrap items-center justify-end gap-3 py-3">
-        <span role="alert" className="text-sm text-destructive">
-          {invalid}
-        </span>
-        {save.status}
-        <Button variant="primary" disabled={!Object.keys(changes).length} loading={save.busy} onClick={submit}>
-          Save changes
-        </Button>
-      </div>
+      <form
+        className="divide-y divide-border"
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (!save.busy && Object.keys(changes).length) submit()
+        }}
+      >
+        <FormRow label="Name">{(id) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} />}</FormRow>
+        <FormRow label="Short name">{(id) => <Input id={id} value={slug} onChange={(e) => setSlug(e.target.value)} />}</FormRow>
+        <FormRow label="Kind">{(id) => <Input id={id} value={level} maxLength={32} onChange={(e) => setLevel(e.target.value)} />}</FormRow>
+        <FormRow label="Description">{(id) => <Input id={id} value={description} onChange={(e) => setDescription(e.target.value)} />}</FormRow>
+        <Row label="Parent team" hint="Moving a team keeps its history.">
+          <Select label="Parent team" value={parent} onValueChange={setParent} options={[{ value: 'top', label: 'Top level' }, ...teams.filter((t) => !blocked.has(t.slug)).map((t) => ({ value: t.slug, label: t.name }))]} />
+        </Row>
+        <div className="flex flex-wrap items-center justify-end gap-3 py-3">
+          <span role="alert" className="text-sm text-destructive">
+            {invalid}
+          </span>
+          {save.status}
+          <Button variant="primary" disabled={!Object.keys(changes).length} loading={save.busy} type="submit">
+            Save changes
+          </Button>
+        </div>
+      </form>
       <Row label="Delete team" hint={inside ? `Also deletes ${count(inside, 'child team', 'child teams')} inside it, and removes everyone from these teams. Past spend stays in Usage.` : 'This also removes everyone from the team. Past spend stays in Usage.'}>
         <Button
           size="sm"

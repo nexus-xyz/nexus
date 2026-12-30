@@ -6,6 +6,7 @@ import { settingsPages, settingsSections, tools } from '@/models/registry'
 import { sessionOf } from '@/models/sessions'
 import { setFollowEdits, setPinPrompt, setReduceMotion, setTeam, setTheme, setZoom, useSettings } from '@/models/settings'
 import { addressesOf } from '@/features/settings'
+import * as interfaces from './preview'
 
 // An agent's window commands (`do_app_action`), as the engine sends them to the app that offers `window`: the command's
 // name and its fields (crates/nexus-workbench/src/app_actions/window.rs, `WindowCommand`). Each answers as a window of
@@ -140,10 +141,13 @@ const COMMANDS: Record<string, (args: Args) => Reply | Promise<Reply>> = {
   create_project: () => unsupported('project.create'),
   link_folder: () => unsupported('project.link_folder'),
   unlink_folder: () => unsupported('project.unlink_folder'),
-  // The interface the agent proposes comes in a later step of this app.
-  propose_interface: () => unsupported('propose_interface'),
-  read_interface: () => unsupported('read_interface'),
-  undo_interface: () => unsupported('undo_interface'),
+  // A preview the person keeps or discards (./preview.ts). The answer never waits for them.
+  propose_interface: ({ change, why }) => ({ ok: interfaces.propose(change, typeof why === 'string' ? why : '') }),
+  read_interface: () => ({ ok: interfaces.read() }),
+  undo_interface: ({ change_id: id }) => {
+    if (typeof id !== 'string' || !id) return refuse('bad_input', 'change_id is the change propose_interface showed.')
+    return { ok: { change_id: id, changed: interfaces.undo(id) } }
+  },
 }
 
 /** The answer to window command `command`. Never throws, and never waits for the person. */

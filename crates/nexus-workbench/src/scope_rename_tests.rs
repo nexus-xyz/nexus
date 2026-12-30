@@ -128,8 +128,7 @@ fn pick(local: &str, project: &str, rev: i64) -> crate::project_links::ProjectLi
     }
 }
 
-/// The Projects mode's key, as the window sends its links under it (`projects_mode::scope` in nexus-desktop-models):
-/// the gateway without a trailing `/`, the person and the handle.
+/// The Projects link key: the gateway without a trailing `/`, the person and the handle.
 fn link_key(gateway: &str, person: &str, handle: &str) -> String {
     format!("{}|{person}|{handle}", gateway.trim_end_matches('/'))
 }

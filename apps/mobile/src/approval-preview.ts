@@ -1,8 +1,10 @@
 /**
- * What an approval card shows before you answer, as the desktop's approval dock shows it: the
+ * What an approval card shows before you answer, as the desktop's approval card shows it (`Permission.tsx`): the
  * request in one line, then what it would do: a command in a code box, an edit or a write as its diff, a plan as its
- * text. Any other tool falls back to its input. Pure: no React Native, so vitest runs it.
+ * text. Any other tool falls back to its input. The body is always whole: a long one folds, and Allow waits until it
+ * is open. A request that did not reach the phone whole can't be allowed here. Pure: no React Native, so vitest runs it.
  */
+import { CUT_MARK } from "@nexus/kit";
 import { diffRows, firstLine, summarize, verbFor, type DiffRow } from "./code-timeline";
 import { showHidden } from "./hidden-chars";
 
@@ -25,12 +27,48 @@ export interface ApprovalPreview {
   folder?: string;
   /** The answers the card offers. A plan has no "always": approving it starts the work. */
   choices: { allow: string; deny: string; always: string | null };
+  /** Why the phone can't show all of it, so the card offers only Deny: no input came, or it came cut short. */
+  withheld?: "missing" | "cut";
 }
 
 const PLAN_TOOL = "ExitPlanMode";
-const MAX_INPUT = 4000;
-/** A diff's rows before "… more lines", as the timeline cuts one edit's (`code-timeline.ts`). */
-const MAX_ROWS = 60;
+/** The rows a folded body shows. A body longer than this folds, and Allow waits until it is open. */
+export const FOLDED_ROWS = 8;
+/** Monospace characters in one row at a narrow phone's width: a longer line wraps onto more rows. */
+const ROW_CHARS = 36;
+
+/** The rows `body` takes once its long lines wrap, counted for the narrowest phone so it never shows less than it says. */
+export function bodyRows(body: PreviewBody): number {
+  const lines = body.kind === "diff" ? body.rows.map((row) => `${row.sign} ${row.text}`) : body.text.split("\n");
+  return lines.reduce((rows, line) => rows + Math.max(1, Math.ceil(line.length / ROW_CHARS)), 0);
+}
+
+/** Whether the card folds `body`: it would take more than [`FOLDED_ROWS`]. */
+export function folds(body: PreviewBody | undefined): boolean {
+  return !!body && bodyRows(body) > FOLDED_ROWS;
+}
+
+/**
+ * Whether Allow can be pressed: the phone has the whole request, and all of it is in view. A folded body must be
+ * opened first, as the desktop shows Allow only once the whole request was in view.
+ */
+export function canAllow(preview: ApprovalPreview, open: boolean): boolean {
+  return !preview.withheld && (open || !folds(preview.body));
+}
+
+/** What the card says in place of a request it can't show whole. Deny still works; Allow waits for the computer. */
+export function withheldText(withheld: "missing" | "cut"): string {
+  return withheld === "cut"
+    ? "This request was shortened before it reached your phone, so you can't allow it here. Open Nexus on your computer to read all of it, or deny it."
+    : "Your phone didn't receive this request's details, which happens when it is too large to send. You can't allow it here. Open Nexus on your computer to read it, or deny it.";
+}
+
+/** Whether any string in `value` ends with the mark a snapshot puts on input it cut to fit (the kit's `CUT_MARK`). */
+function wasCut(value: unknown): boolean {
+  if (typeof value === "string") return value.endsWith(CUT_MARK);
+  if (Array.isArray(value)) return value.some(wasCut);
+  return !!value && typeof value === "object" && Object.values(value).some(wasCut);
+}
 
 const COMMAND_FIELDS = new Set(["command", "cmd", "Command", "CommandLine"]);
 const FOLDER_FIELDS = ["cwd", "workdir", "working_directory"];
@@ -58,8 +96,10 @@ function compactCommand(agent: string | undefined, tool: string, input: Record<s
 /** The preview, with the hidden characters of everything it shows written out. */
 export function approvalPreview(tool: string, raw: unknown, agent?: string): ApprovalPreview {
   const preview = previewOf(tool, raw, agent);
+  const withheld = raw === undefined || raw === null ? "missing" : wasCut(raw) ? "cut" : undefined;
   return {
     ...preview,
+    ...(withheld ? { withheld } : {}),
     verb: showHidden(preview.verb),
     detail: showHidden(preview.detail),
     ...(preview.folder === undefined ? {} : { folder: showHidden(preview.folder) }),
@@ -99,11 +139,9 @@ function previewOf(tool: string, raw: unknown, agent?: string): ApprovalPreview 
     case "MultiEdit": {
       const edits = Array.isArray(input.edits) ? (input.edits as Record<string, unknown>[]) : [];
       const rows = edits.flatMap((edit) => diffRows(typeof edit.old_string === "string" ? edit.old_string : "", typeof edit.new_string === "string" ? edit.new_string : ""));
-      const shown = rows.length > MAX_ROWS ? [...rows.slice(0, MAX_ROWS), { sign: " " as const, text: `… ${rows.length - MAX_ROWS} more lines` }] : rows;
-      return { ...head, body: { kind: "diff", rows: shown }, choices };
+      return { ...head, body: { kind: "diff", rows }, choices };
     }
   }
   const json = JSON.stringify(raw ?? {}, null, 2);
-  const shown = json === "{}" ? null : json.length > MAX_INPUT ? `${json.slice(0, MAX_INPUT)}\n…` : json;
-  return { ...head, ...(shown ? { body: { kind: "input", text: shown } } : {}), choices };
+  return { ...head, ...(json === "{}" ? {} : { body: { kind: "input", text: json } }), choices };
 }
