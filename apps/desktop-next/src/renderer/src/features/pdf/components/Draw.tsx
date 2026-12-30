@@ -24,7 +24,7 @@ export function DrawBar({ notebook }: { notebook: Notebook }) {
   if (tool !== 'pen' && tool !== 'eraser') return null
   const take = (next: 'pen' | 'eraser') => () => tool !== next && notebook.take(next)
   return (
-    <div role="toolbar" aria-label="Draw" onMouseDown={(event) => event.preventDefault()} className="absolute bottom-3 left-1/2 z-10 flex h-9 -translate-x-1/2 animate-arrive items-center gap-0.5 rounded-control bg-lid px-1.5 shadow-pop ring-1 ring-ring-menu">
+    <div role="toolbar" aria-label="Draw" onMouseDown={(event) => event.preventDefault()} className="absolute inset-x-0 bottom-3 z-10 mx-auto flex h-9 w-max animate-arrive items-center gap-0.5 rounded-control bg-lid px-1.5 shadow-pop ring-1 ring-ring-menu">
       <IconButton icon={Pencil} label="Pen" shortcut={keyCaps('P')} active={tool === 'pen'} aria-pressed={tool === 'pen'} onClick={take('pen')} />
       <IconButton icon={Eraser} label="Eraser" shortcut={keyCaps('E')} active={tool === 'eraser'} aria-pressed={tool === 'eraser'} onClick={take('eraser')} />
       <Button size="sm" variant="ghost" onClick={() => notebook.take()}>

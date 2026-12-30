@@ -4,7 +4,7 @@ import { billingNotices } from './billingNotices'
 
 const now = new Date(2026, 11, 25)
 const base: Billing = {
-  testMode: false, credits: null, promotionalUsd: 0, freeStart: null, card: null, topup: null, after: null, trial: null, allowance: null, plan: '', live: null, pastDue: null,
+  manages: true, testMode: false, credits: null, promotionalUsd: 0, freeStart: null, card: null, topup: null, after: null, trial: null, allowance: null, plan: '', live: null, pastDue: null,
   pricing: { minPurchaseUsd: 10, maxLimitUsd: 1000, minFinalUsd: 0.5 },
 }
 const topup = { enabled: false, belowUsd: 20, addUsd: 25, offReason: '' }

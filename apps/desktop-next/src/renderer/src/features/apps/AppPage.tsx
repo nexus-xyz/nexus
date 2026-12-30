@@ -116,7 +116,7 @@ function Costs({ app }: { app: HostedApp }) {
     if (cap && changed && !busy && (await save(() => call('apps.setCap', { id: app.id, usd: cap })))) setTyped(undefined)
   }
   return (
-    <Section title="Costs" action={status} foot="Vercel's list price plus 8%, from paid credits or the saved card. Granted credits do not pay for hosting. A signed contract keeps its rate.">
+    <Section title="Costs" action={status} foot="Vercel's list price plus Nexus's fee, from paid credits or the saved card. Granted credits do not pay for hosting. A signed contract keeps its rate.">
       <Row label="This month" hint={`Costs arrive about a day late${app.costsAt ? `. Updated ${exactTime(app.costsAt)}` : ''}`}>
         <span className="text-sm tabular-nums">
           {dollarsOf(app.spent)} of {dollarsOf(app.cap)}

@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { CircleAlert, CreditCard } from 'lucide-react'
 import { useState } from 'react'
 import { useAccess } from '@/models/access'
+import { nothingToBuy, useBills } from '@/models/billing'
 import { navigate } from '@/models/navigation'
 import { call } from '@/services/platform'
 import { Button, Icon, Pill, Pills } from '@/ui'
@@ -27,7 +28,7 @@ export const HomePay = () => (
 function Refused({ notice }: { notice: Extract<PayNotice, { kind: 'refused' }> }) {
   const access = useAccess()
   const [asked, setAsked] = useState<'sending' | 'sent' | 'failed'>()
-  const mine = access.can('org.billing')
+  const mine = useBills()
   const ask = () => {
     setAsked('sending')
     call('pay.ask', { block: notice.block }).then(
@@ -43,7 +44,7 @@ function Refused({ notice }: { notice: Extract<PayNotice, { kind: 'refused' }> }
         <span className="text-foreground">{notice.title}.</span>{' '}
         <span className="text-muted-foreground">{asked === 'sent' ? "Sent to the owners' inboxes." : asked === 'failed' ? "Couldn't send your request. Copy the message for an owner." : notice.body}</span>
       </p>
-      {mine ? (
+      {nothingToBuy() ? null : mine ? (
         <Button size="sm" onClick={() => navigate('settings', { section: 'billing' })}>
           {notice.action}
         </Button>

@@ -187,7 +187,7 @@ pub(crate) fn desktop_binary(ctx: &Context) -> Option<PathBuf> {
 }
 
 /// The binaries [`desktop_binary`] tries on `os`, first found wins: `NEXUS_DESKTOP_BIN`, then the installed apps where
-/// their installers put them (`desktop/scripts/install.sh`, the Windows installer). On macOS `Nexus.app` is the GPUI
+/// their installers put them. On macOS `Nexus.app` is the GPUI
 /// app (`nexus-desktop-gpui`) or the older Tauri app (`nexus-desktop`); GPUI builds before the rename are
 /// `Nexus GPUI.app`, and on Windows `Programs\Nexus GPUI`. `root` is the file system's root, a temp folder in tests.
 fn desktop_binary_in(os: &str, root: &Path, var: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {

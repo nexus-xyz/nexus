@@ -1,7 +1,5 @@
-//! One session's browser on the machine: its tabs, and the agent's tool actions on them, as the app's session browser
-//! runs them (`nexus-desktop-side`'s `browser/agent.rs`). Each action is the app's: the page script for read, click,
-//! type and console, and `Page.captureScreenshot` for a screenshot. The page script is installed on every new document,
-//! so the console is kept from the page's start.
+//! The agent uses the page script to read, click and type in each tab of the session's browser.
+//! Each document loads the script at the start to keep all console messages. Screenshots use `Page.captureScreenshot`.
 //!
 //! The app's safety rules hold, with nobody to hand the browser to: `browser_type` on a password, card or ID field is
 //! refused. A JavaScript dialog stops its page until somebody answers it, and nobody can here: Nexus answers each one
@@ -18,10 +16,9 @@ use serde_json::{Value, json};
 use super::devtools::Devtools;
 use super::launch::{HEIGHT, Launched, WIDTH};
 
-/// The page script: `nexus_browser::PAGE_SCRIPT`'s file. `nexus-browser` reads the person's cookies, which this host
-/// never builds, so the file is read from there.
-pub(crate) const PAGE_SCRIPT: &str = include_str!("../../../nexus-browser/src/page.js");
-/// The session browser's tab limit (`nexus_browser::MAX_TABS`).
+/// The page script for the browser's tool actions, installed on every new document.
+pub(crate) const PAGE_SCRIPT: &str = include_str!("page.js");
+/// The session browser's tab limit.
 pub(crate) const MAX_TABS: usize = 20;
 /// How long a page has to finish loading, and to answer a script: the app's.
 const LOAD_WAIT: Duration = Duration::from_secs(8);

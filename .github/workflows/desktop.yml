@@ -12,7 +12,34 @@ on:
     types: [checks_requested]
   push:
     branches: [main]
-    paths: ["apps/desktop/packaging/**", "apps/desktop-next/packaging/**", "crates/**", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/desktop.yml", ".github/scripts/ci_changed.py", ".github/scripts/queue_proof.py"]
+    # The changes job narrows crates/** to the local dependencies of nexus-host.
+    paths:
+      - crates/**
+      - Cargo.toml
+      - apps/*/Cargo.toml
+      - Cargo.lock
+      - VERSION
+      - rust-toolchain.toml
+      - .cargo/**
+      - .config/nextest.toml
+      - build/version.rs
+      - apps/cli/tests/fixtures/interfaces/antigravity-usage.json
+      - apps/desktop-next/src/host/carry/copy.ts
+      - packages/kit/src/fixtures/served-requests.json
+      - packages/kit/package.json
+      - packages/kit/scripts/agent-control.ts
+      - packages/kit/scripts/second-client.ts
+      - packages/kit/scripts/run-ts.mjs
+      - packages/kit/src/protocol/**
+      - packages/kit/src/idempotency-key.ts
+      - apps/desktop/packaging/**
+      - apps/desktop-next/packaging/install/**
+      - apps/desktop-next/packaging/notice/**
+      - apps/desktop-next/packaging/linux/install.sh
+      - .github/workflows/desktop.yml
+      - .github/scripts/ci_changed.py
+      - .github/scripts/cargo_closure.py
+      - .github/scripts/queue_proof.py
 
 permissions:
   contents: read
@@ -24,35 +51,15 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # The paths whose change runs this workflow, the same as push's `paths:` above. Read by the changes job.
-  CI_PATHS: >-
-    apps/desktop/packaging/** apps/desktop-next/packaging/** crates/** Cargo.toml apps/*/Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml deny.toml .cargo/** build/** .github/workflows/desktop.yml .github/scripts/ci_changed.py
-    .github/scripts/queue_proof.py
-  # A push skips when a green merge queue run of this workflow on the same commit passed these (`job` or
-  # `job :: step`), and the push changes neither the Rust cache key's inputs nor this file (.github/scripts/queue_proof.py).
-  # When the push's last commits touch no path, the run on an earlier commit of the push counts (push_ran).
-  # The three systems, as release.yml's green() reads a merge queue run. A push skipped on this proof is a green push
-  # run, which green() accepts without reading its jobs. The queue passed the three systems on that commit, or on an
-  # earlier one with the same files in CI_PATHS.
-  CI_QUEUE_PROOF: |-
-    desktop (ubuntu-latest)
-    desktop (macos-latest)
-    desktop (windows-latest)
+  # Each decision has its own paths and proof. An installer-only queue run cannot prove that Rust passed.
+  CI_PUSH_DIFFS: "true"
   CARGO_TERM_COLOR: always
-  # The crates that differ on each system: the Electron app runs nexus-host on all three, and nexus-desktop-core keeps
-  # saved sign-ins. Linux only lints them: crates.yml tests them there. The GPUI app is being removed, so nothing checks it.
-  DESKTOP_CRATES: -p nexus-host -p nexus-desktop-core
   # No debuginfo: with it, the test binaries filled the runner's disk and the linker died with SIGBUS (signal 7).
   CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
-  # Whether this change touches CI_PATHS (.github/scripts/ci_changed.py). The required checks must report on every pull
-  # request and merge group, so those events have no `paths:` filter: this job decides, and a skipped job counts as
-  # passed. A push to main keeps its `paths:` filter, and runs unless the merge queue already ran the three systems on
-  # the same desktop files (CI_QUEUE_PROOF). A failed changes job runs the checks (outputs.run
-  # is then empty). Unlike cli.yml and crates.yml, the decision stays a job: the matrix needs it before its three
-  # systems start. This job and desktop (all systems) run for seconds, so they take the small machine,
-  # RUNNER_OPEN_XS, and RUNNER_OPEN_L while that variable is unset.
+  # Always report on pull requests and merge groups. Decide here before allocating the three runners.
+  # Only an explicit false skips work. Only pushes may reuse a green queue run on the same inputs.
   changes:
     name: changes
     runs-on: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_XS || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
@@ -61,8 +68,13 @@ jobs:
       contents: read
       actions: read # the merge queue's run on this commit, read by the decision on a push
       pull-requests: read # whether a draft is still one, read by the decision
+    env:
+      BASE: ${{ github.event_name == 'push' && (github.event.before || 'none') || github.event.merge_group.base_sha || 'HEAD^1' }}
     outputs:
-      run: ${{ steps.paths.outputs.run }}
+      run: ${{ steps.paths.outputs.run != 'false' || (steps.install.outputs.run != 'false' && steps.paths.outputs.draft != 'true') }}
+      rust: ${{ steps.paths.outputs.run }}
+      install: ${{ steps.install.outputs.run }}
+      scripts: ${{ steps.scripts.outputs.run }}
       draft: ${{ steps.paths.outputs.draft }}
       attempt: ${{ github.run_attempt }}
       next: ${{ steps.next.outputs.run }}
@@ -72,23 +84,60 @@ jobs:
           # A pull request's merge commit and its first parent, the base branch. A merge group fetches its base.
           fetch-depth: 2
           persist-credentials: false
+      # The host depends on desktop core and workbench. Its tests run the kit's protocol client.
+      # Windows clippy also reads the workbench fixtures.
       - id: paths
         env:
-          # A push's `before` is all zeros when it creates the branch: git cannot diff it, so the checks run.
-          BASE: ${{ github.event_name == 'push' && (github.event.before || 'none') || github.event.merge_group.base_sha || 'HEAD^1' }}
-          # Only a push asks the API whether the merge queue ran these checks (queue_proof.py).
+          CI_CARGO_CLOSURE: crates/nexus-host
+          CI_PATHS: >-
+            Cargo.toml apps/*/Cargo.toml crates/*/Cargo.toml Cargo.lock VERSION rust-toolchain.toml .cargo/**
+            .config/nextest.toml build/version.rs crates/clippy.toml crates/nexus-browser/src/page.js
+            apps/cli/tests/fixtures/interfaces/antigravity-usage.json
+            apps/desktop-next/src/host/carry/copy.ts packages/kit/src/fixtures/served-requests.json
+            packages/kit/package.json packages/kit/scripts/agent-control.ts packages/kit/scripts/second-client.ts
+            packages/kit/scripts/run-ts.mjs packages/kit/src/protocol/** packages/kit/src/idempotency-key.ts
+            .github/workflows/desktop.yml .github/scripts/ci_changed.py .github/scripts/cargo_closure.py .github/scripts/queue_proof.py
+          CI_QUEUE_PROOF: |-
+            desktop (ubuntu-latest) :: cargo clippy
+            desktop (macos-latest) :: cargo nextest
+            desktop (windows-latest) :: cargo nextest
           CI_QUEUE_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
-          # A draft asks the API whether the pull request is still one (ci_changed.py).
           CI_DRAFT_TOKEN: ${{ github.event.pull_request.draft && github.token || '' }}
+        run: python3 .github/scripts/ci_changed.py "$BASE"
+      - id: install
+        env:
+          CI_PATHS: >-
+            apps/desktop-next/packaging/install/** apps/desktop-next/packaging/linux/install.sh
+            apps/desktop/packaging/install/** apps/desktop/packaging/linux/install.sh
+            .github/workflows/desktop.yml .github/scripts/ci_changed.py .github/scripts/queue_proof.py
+          CI_QUEUE_PROOF: |-
+            desktop (ubuntu-latest) :: installer tests
+            desktop (macos-latest) :: installer tests
+            desktop (windows-latest) :: installer tests
+          CI_QUEUE_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
+        run: python3 .github/scripts/ci_changed.py "$BASE"
+      - id: scripts
+        env:
+          CI_PATHS: >-
+            apps/desktop/packaging/*.py apps/desktop-next/packaging/notice/**
+            apps/desktop/packaging/move-feed-back.sh apps/desktop/packaging/linux/nfpm.yaml
+            .github/workflows/desktop.yml .github/scripts/ci_changed.py .github/scripts/queue_proof.py
+          CI_QUEUE_PROOF: "changes :: Packaging script tests"
+          CI_QUEUE_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
         run: python3 .github/scripts/ci_changed.py "$BASE"
       # The same question for the Electron app. On a push to main desktop-next.yml starts by its own `paths:`.
       - id: next
         if: ${{ github.event_name != 'push' }}
         env:
-          BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
           CI_PATHS: apps/desktop-next/** .github/workflows/desktop-next.yml .github/actions/desktop-next-*/**
-          CI_QUEUE_PROOF: ""
         run: python3 .github/scripts/ci_changed.py "$BASE"
+      # This runner already has Python. A Python-only change needs no matrix.
+      - name: Packaging script tests
+        if: ${{ steps.scripts.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
+        run: >-
+          python3 -m unittest apps/desktop/packaging/test_above_stable.py apps/desktop/packaging/test_feed.py
+          apps/desktop-next/packaging/notice/test_notice.py apps/desktop/packaging/homebrew/test_render.py
+          apps/desktop/packaging/linux/test_packages.py
 
   # The Electron app's checks, only when it changed. A decision that did not come (empty) runs them.
   desktop-next:
@@ -110,9 +159,8 @@ jobs:
         include:
           - os: ubuntu-latest
             # Boat for a push to main or a merge group (reviewed code, as on main), or a pull request whose author and
-            # whoever started the run are both in NEXUS_DEV_LOGINS. RUNNER_OPEN_M is the machine with 4 vCPU and 8 GB (the
-            # app's link leaves over 2.5 GB free there), and RUNNER_OPEN_L the larger one, used while RUNNER_OPEN_M is unset.
-            # Everything else, and both unset: ubuntu-latest. This picks a machine; it is not a security boundary.
+            # whoever started the run are both in NEXUS_DEV_LOGINS. Use RUNNER_OPEN_L while RUNNER_OPEN_M is unset.
+            # Everything else, and both unset: ubuntu-latest. This picks a machine, not a security boundary.
             runner: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_M || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
           - os: macos-latest
             runner: macos-latest
@@ -125,52 +173,46 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust
+        if: needs.changes.outputs.rust != 'false'
         shell: bash
         run: |
           rustup toolchain install 1.100 --profile minimal --component rustfmt,clippy --no-self-update
           rustup default 1.100
-      - name: Linux packages the build needs
-        if: runner.os == 'Linux'
+      # aws-lc-sys needs CMake and a C compiler. Skip apt on runners that already have the build tools.
+      - name: Linux build tools
+        if: runner.os == 'Linux' && needs.changes.outputs.rust != 'false'
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends build-essential cmake
+          if ! (command -v cc && command -v c++ && command -v make && command -v cmake); then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends build-essential cmake
+          fi
       # Caches ~/.cargo and target/. Saves on main only, so pull requests from forks only read it.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        if: needs.changes.outputs.rust != 'false'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
-        if: ${{ needs.changes.outputs.draft != 'true' }}
+        if: runner.os != 'Linux' && needs.changes.outputs.rust != 'false' && needs.changes.outputs.draft != 'true'
         with:
           tool: cargo-nextest@0.9.146
       # crates.yml holds these crates to -D warnings on Linux.
       - name: cargo clippy
-        shell: bash # Windows defaults to PowerShell, which would not split $DESKTOP_CRATES
-        run: cargo clippy --locked $DESKTOP_CRATES --all-targets
+        if: needs.changes.outputs.rust != 'false'
+        run: cargo clippy --locked -p nexus-host -p nexus-desktop-core --all-targets
       # nexus-workbench's own tests, which crates.yml lints on Linux only. Unix-only test code (std::os::unix, helpers
       # only cfg(unix) tests use) broke this build on Windows more than once. Held to -D warnings, as on Linux.
       # --no-deps: -D warnings applies to this crate only, not to the crates it depends on.
       - name: cargo clippy nexus-workbench tests (Windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && needs.changes.outputs.rust != 'false'
         run: cargo clippy --locked -p nexus-workbench --all-targets --all-features --no-deps -- -D warnings
-      # Not on Linux: crates.yml tests these crates there.
+      # crates.yml runs these suites on Linux and installs bubblewrap for the host sandbox tests.
       - name: cargo nextest
-        if: ${{ runner.os != 'Linux' && needs.changes.outputs.draft != 'true' }}
-        shell: bash # Windows defaults to PowerShell, which would not split $DESKTOP_CRATES
-        run: cargo nextest run --locked $DESKTOP_CRATES
-      # The version check of a beta build (packaging/above_stable.py), which release.yml's `plan` job runs.
-      - name: Version script tests
-        if: ${{ runner.os == 'Linux' && needs.changes.outputs.draft != 'true' }}
-        run: python3 -m unittest apps/desktop/packaging/test_above_stable.py
+        if: runner.os != 'Linux' && needs.changes.outputs.rust != 'false' && needs.changes.outputs.draft != 'true'
+        run: cargo nextest run --locked -p nexus-host -p nexus-desktop-core
       # The one-line installers, against a local fake feed. Each runner tests the script for its own system.
       - name: installer tests
-        if: ${{ needs.changes.outputs.draft != 'true' }}
+        if: needs.changes.outputs.install != 'false' && needs.changes.outputs.draft != 'true'
         run: node --test apps/desktop-next/packaging/install/install.test.mjs
-      # The release's feed script (packaging/feed.py), the notice script (apps/desktop-next/packaging/notice) and the Homebrew cask
-      # (packaging/homebrew/render.py). The updater crate's tests read the same sample manifest and the same notice cases.
-      # The Linux package recipes (packaging/linux/test_packages.py): each one depends on bubblewrap.
-      - name: Feed and notice script tests
-        if: ${{ runner.os == 'Linux' && needs.changes.outputs.draft != 'true' }}
-        run: python3 -m unittest apps/desktop/packaging/test_feed.py apps/desktop-next/packaging/notice/test_notice.py apps/desktop/packaging/homebrew/test_render.py apps/desktop/packaging/linux/test_packages.py
 
   # The one desktop check the main ruleset requires. A matrix job that `if:` skips reports one check under its
   # unexpanded name, so the three desktop (<os>) checks would never report on a change outside CI_PATHS. This job
@@ -183,9 +225,11 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: "Tests deferred: draft PR"
-        if: ${{ needs.changes.outputs.run != 'false' && needs.changes.outputs.draft == 'true' }}
+        if: >-
+          needs.changes.outputs.draft == 'true' && (needs.changes.outputs.rust != 'false' ||
+          needs.changes.outputs.install != 'false' || needs.changes.outputs.scripts != 'false')
         run: |
-          message='tests deferred: draft PR; mark ready or add the `full-ci` label'
+          message='tests deferred: draft PR; mark ready or add the full-ci label'
           echo "::notice title=desktop::$message"
           echo "desktop: $message" >> "$GITHUB_STEP_SUMMARY"
       - name: Every system passed or was skipped
@@ -199,6 +243,8 @@ jobs:
           ATTEMPT: ${{ needs.changes.outputs.attempt }}
         run: |
           echo "changes: $CHANGES, desktop: $DESKTOP, desktop-next: $DESKTOP_NEXT"
+          # The changes job also tests the packaging scripts.
+          if [[ "$CHANGES" != success ]]; then exit 1; fi
           # A partial re-run keeps the old draft decision, and the pull request may be ready by now.
           if [[ "$DRAFT" == true && "$ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]]; then
             echo "::error::This run started on a draft. Use 'Re-run all jobs', which reads the pull request again."
@@ -206,9 +252,9 @@ jobs:
           fi
           # A push to main does not ask about the Electron app here: its own workflow runs then.
           if [[ "$DESKTOP_NEXT" != success ]]; then
-            if [[ "$DESKTOP_NEXT" != skipped || "$CHANGES" != success ]]; then exit 1; fi
+            if [[ "$DESKTOP_NEXT" != skipped ]]; then exit 1; fi
             if [[ "$GITHUB_EVENT_NAME" != push && "$RUN_NEXT" != false ]]; then exit 1; fi
           fi
           if [[ "$DESKTOP" == success ]]; then exit 0; fi
-          if [[ "$DESKTOP" == skipped && "$CHANGES" == success && "$RUN" == false ]]; then exit 0; fi
+          if [[ "$DESKTOP" == skipped && "$RUN" == false ]]; then exit 0; fi
           exit 1
