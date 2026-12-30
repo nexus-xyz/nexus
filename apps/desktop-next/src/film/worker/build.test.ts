@@ -3,12 +3,14 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { isFromWorker, isPart } from '../../shared/film/messages'
+import { isFromWorker, isPart, type FilmBuilt } from '../../shared/film/messages'
 import * as timing from '../timing'
 import { builder } from './build'
 import { cached } from './cache'
 import { hash } from './files'
 import { timeline } from './timeline'
+import * as watch from './watch'
+import { worker } from './worker'
 import { Missing } from './packages'
 
 let folder: string
@@ -29,7 +31,7 @@ function fake(name: string) {
 
 // No network or Remotion installation. Use real esbuild and React from the
 // test toolchain, and place the build dependencies under their parents.
-function project() {
+function projectFiles() {
   fake('remotion')
   file('node_modules/remotion/package.json', JSON.stringify({
     name: 'remotion', version: '4.0.0',
@@ -61,6 +63,10 @@ function project() {
           calculateMetadata={async () => ({durationInFrames: 21, props: {label: "A"}})} />
       </Folder>
     }`)
+}
+
+function project() {
+  projectFiles()
   return builder(folder, cache)
 }
 
@@ -111,6 +117,50 @@ it('keeps the previous part after an error, then picks up the new duration and s
   expect(changed.composition.duration).toBe(18)
   expect(changed.revision).not.toBe(built.revision)
   expect(changed.inputs).toContainEqual({ path: input, hash: hash(next) })
+})
+
+it('records every input when a save cancels an in-flight build', async () => {
+  projectFiles()
+  let changed = (_path: string) => {}
+  vi.spyOn(watch, 'watching').mockImplementation((_folder, onChange) => {
+    changed = onChange
+    return { check: () => false, update() {}, close() {} }
+  })
+  const previews: FilmBuilt[] = []
+  const listed = vi.fn()
+  const done = vi.fn()
+  const receive = worker((message) => {
+    if (message.kind === 'compositions') listed()
+    if (message.kind === 'built') previews.push(message.built)
+  }, done)
+  const card = 'src/Card.tsx'
+  const root = 'src/Root.tsx'
+  const updatedRoot = readFileSync(join(folder, root), 'utf8').replace('width={960}', 'width={800}')
+  try {
+    receive({ kind: 'open', folder, cache })
+    await vi.waitFor(() => expect(listed).toHaveBeenCalledOnce())
+    receive({ kind: 'choose', composition: 'Title' })
+    await vi.waitFor(() => expect(previews).toHaveLength(1))
+    file(card, source.replace('12', '15'))
+    changed(card)
+    await vi.waitFor(() => expect(previews).toHaveLength(2))
+
+    file(root, updatedRoot)
+    changed(root)
+    const updatedCard = source.replace('12', '18')
+    file(card, updatedCard)
+    changed(card)
+
+    await vi.waitFor(() => expect(previews).toHaveLength(3))
+    expect(previews[2]?.composition).toMatchObject({ width: 800, duration: 18 })
+    expect(previews[2]?.inputs).toEqual(expect.arrayContaining([
+      { path: card, hash: hash(updatedCard) },
+      { path: root, hash: hash(updatedRoot) },
+    ]))
+  } finally {
+    receive({ kind: 'close' })
+    await vi.waitFor(() => expect(done).toHaveBeenCalledOnce())
+  }
 })
 
 it('rejects an invalid half-open interval and recovers with a whole timeline', async () => {
@@ -174,6 +224,21 @@ it('lists before building the chosen film and does not run metadata on other fil
   const result = await build.compile('Other')
   expect(events).toEqual(['Title', 'Other', 'Wrap'])
   expect(result?.built.composition.id).toBe('Other')
+})
+
+it('notices nested edits before the first build has supplied its inputs', () => {
+  const path = 'src/deep/sub/Clip.tsx'
+  file(path, source)
+  const changes: string[] = []
+  const observer = watch.watching(folder, (name) => changes.push(name), (error) => { throw error })
+  try {
+    observer.update([], 'public', true)
+    file(path, source + ' ')
+    observer.update([path], 'public')
+    expect(changes).toEqual([path])
+  } finally {
+    observer.close()
+  }
 })
 
 it('reopens from checked parts until a nested source or part changes', async () => {

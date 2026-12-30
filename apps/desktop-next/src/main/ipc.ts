@@ -55,8 +55,13 @@ const isPath = (path: unknown): path is string => typeof path === 'string' && pa
 const allowed = (surface: Surface, method: string) => (surface === 'pill' ? method === 'app.web.say' : surface !== 'panel' || !method.startsWith('app.web.'))
 
 /** Today's app has its folder beside ours. */
-let pdfFolder: ReturnType<typeof pdfFiles> | undefined
-const pdfs = async () => (pdfFolder ??= pdfFiles(app.getPath('userData'), join(app.getPath('appData'), 'nexus-desktop-gpui'), (await policy()).localSaving))
+let pdfFolder: Promise<ReturnType<typeof pdfFiles>> | undefined
+const pdfs = () => (pdfFolder ??= policy().then(({ localSaving }) =>
+  pdfFiles(app.getPath('userData'), join(app.getPath('appData'), 'nexus-desktop-gpui'), localSaving),
+).catch((error: unknown) => {
+  pdfFolder = undefined
+  throw error
+}))
 let cache: Promise<ReturnType<typeof pdfCache>> | undefined
 const cachedPdfs = () => (cache ??= policy().then(({ localSaving }) => pdfCache(join(app.getPath('userData'), 'pdf-cache'), undefined, localSaving)))
 const drafts = () => draftFiles(join(app.getPath('userData'), 'draft-files'))
