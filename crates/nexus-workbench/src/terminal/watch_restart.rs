@@ -48,9 +48,13 @@ impl Execution {
 }
 
 impl Terminals {
-    /// The watched commands Nexus closed on, taken once.
-    pub(crate) fn take_restarted(&self) -> Vec<Restarted> {
-        std::mem::take(&mut self.0.lock().unwrap_or_else(|p| p.into_inner()).restarted)
+    /// The watched commands of `scope` that Nexus closed on, taken once. Those of another scope stay for its turn.
+    pub(crate) fn take_restarted(&self, scope: &str) -> Vec<Restarted> {
+        let mut registry = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let restarted = std::mem::take(&mut registry.restarted);
+        let (taken, kept) = restarted.into_iter().partition(|restarted| restarted.scope == scope);
+        registry.restarted = kept;
+        taken
     }
 
     pub(crate) fn owe_notice(&self, thread: &str, text: String) {
@@ -66,13 +70,11 @@ impl Terminals {
 }
 
 impl Workbench {
-    /// At startup, once sessions are recovered: tells each session whose watched command Nexus closed on.
+    /// Tells each session of the current scope whose watched command Nexus closed on, once. It runs with the scope's
+    /// cut turns (`Workbench::resume_cut_turns`): at startup, and when a service that started with no sign-in gets one.
     pub(crate) fn tell_restarted_watches(&self) {
         let mut by_thread: Vec<(String, Vec<String>)> = Vec::new();
-        for restarted in self.inner.terminals.take_restarted() {
-            if restarted.scope != self.config().scope {
-                continue;
-            }
+        for restarted in self.inner.terminals.take_restarted(&self.config().scope) {
             let text = restart_notice(&restarted.info);
             match by_thread.iter_mut().find(|(thread, _)| *thread == restarted.thread) {
                 Some((_, texts)) => texts.push(text),

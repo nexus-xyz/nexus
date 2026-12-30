@@ -3006,8 +3006,6 @@ impl Workbench {
         }
         // Inbox messages that waited when Nexus closed go out now, with no new send (`linked::inbox`).
         self.poke_all_inboxes();
-        // Watched commands Nexus closed on sent no notice: their sessions hear it now (`terminal::watch::restart`).
-        self.tell_restarted_watches();
         // A turn the restart cut goes on by itself, where the host asks for it (`restart_resume`).
         self.resume_cut_turns();
         Ok(())
