@@ -1,76 +1,12 @@
 //! an agent's command runs without a pager, and a read says how long a running command has been silent.
 //! it also runs below the app's priority. These start real processes in `/bin/sh`.
-use crate::event::Usage;
-use crate::process::Shell;
-use crate::{Config, Emit, Host, Launch, LaunchRequest, ProcessEnd, Workbench};
-use futures::future::BoxFuture;
-use serde_json::{Value, json};
-use std::sync::Arc;
+use serde_json::json;
 
-use super::{process, tests::terminal_test_store};
+use super::process;
+use super::run_fixture::{THREAD, finish, finish_in_thread, workbench, workbench_with_threads};
 
-pub(super) const THREAD: &str = "pager";
 /// Prints the three pager variables, `-` for an unset one.
 const PRINT_PAGERS: &str = r#"printf '%s|%s|%s' "${PAGER:--}" "${GIT_PAGER:--}" "${GH_PAGER:--}""#;
-
-struct NoHost;
-impl Host for NoHost {
-    fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, crate::Result<Launch>> {
-        Box::pin(async { panic!("pager fixture never launches an agent") })
-    }
-    fn ended(&self, _: String, _: ProcessEnd) -> BoxFuture<'static, bool> {
-        Box::pin(async { true })
-    }
-    fn price(&self, _: &str, _: &Usage) -> Option<f64> {
-        None
-    }
-    fn emit(&self, _: Emit) {}
-    fn marks_commits(&self) -> BoxFuture<'static, bool> {
-        Box::pin(async { false })
-    }
-}
-
-/// A workbench whose one session has `mode` as its permission mode.
-pub(super) fn workbench(mode: &str) -> Workbench {
-    workbench_with_threads(mode, &[THREAD])
-}
-
-fn workbench_with_threads(mode: &str, threads: &[&str]) -> Workbench {
-    let store = terminal_test_store("scope", mode, threads);
-    Workbench::new(
-        store,
-        Arc::new(NoHost),
-        Config {
-            terminal: true,
-            scope: "scope".into(),
-            shell: Shell::sh(),
-            ..Config::default()
-        },
-    )
-    .expect("fixture workbench")
-}
-
-/// Reads `id` until it ends, and returns the last read with all of its output.
-async fn finish(wb: &Workbench, id: &Value) -> (Value, String) {
-    finish_in_thread(wb, THREAD, id).await
-}
-
-async fn finish_in_thread(wb: &Workbench, thread: &str, id: &Value) -> (Value, String) {
-    let mut output = String::new();
-    let mut after = 0;
-    for _ in 0..30 {
-        let read = wb
-            .terminal(thread, "read", json!({"id":id, "after":after, "wait_ms":1000}), false)
-            .await
-            .expect("read the command");
-        output.push_str(read["output"].as_str().unwrap_or_default());
-        after = read["next"].as_u64().expect("next cursor");
-        if !matches!(read["terminal"]["status"].as_str(), Some("starting" | "running")) {
-            return (read, output);
-        }
-    }
-    panic!("the command did not end in 30 s");
-}
 
 #[test]
 fn an_agents_environment_has_no_pager_and_the_persons_keeps_theirs() {

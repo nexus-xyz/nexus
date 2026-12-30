@@ -13,6 +13,8 @@ pub(crate) mod pager_tests;
 mod played;
 pub(crate) mod process;
 mod rest;
+#[cfg(test)]
+pub(crate) mod run_fixture;
 pub mod session;
 #[cfg(test)]
 mod tests;
@@ -22,6 +24,8 @@ mod update_hold_tests;
 mod waits;
 pub(crate) mod watch;
 mod watch_limit;
+#[cfg(all(test, windows))]
+mod windows_quote_tests;
 
 pub use watch_limit::WatchNoticeLimit;
 
