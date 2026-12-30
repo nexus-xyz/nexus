@@ -22,11 +22,11 @@ export function ProductBudgets() {
               return (
                 <div key={key} className="flex flex-col gap-2 py-3">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-                    <span className="text-foreground">{name}</span>
+                    <span className="text-base leading-5 text-foreground">{name}</span>
                     {budget && left! <= 0 && <Badge tone="danger">Used up{budget.resetsAt && ` until ${resetDay(budget.resetsAt)}`}</Badge>}
                     {budget && left! > 0 && left! <= budget.limitUsd * 0.2 && <Badge tone="warning">Almost used up</Badge>}
                     <span className="ml-auto flex items-center gap-2">
-                      <span className="text-hint text-muted-foreground tabular-nums">{budget ? `${usd(budget.spentUsd)} of ${usd(budget.limitUsd)} ${PER[budget.period]}` : 'No budget'}</span>
+                      <span className="text-sm text-muted-foreground tabular-nums">{budget ? `${usd(budget.spentUsd)} of ${usd(budget.limitUsd)} ${PER[budget.period]}` : 'No budget'}</span>
                       {canManage && editing !== key && (
                         <Button size="sm" aria-label={budget ? `Change the budget of ${name}` : `Set a budget for ${name}`} onClick={() => setEditing(key)}>
                           {budget ? 'Change' : 'Set'}
