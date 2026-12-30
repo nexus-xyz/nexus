@@ -99,6 +99,8 @@ export interface World {
   nexusGoesOn?: true
   /** The cloud takes files on a start that the person's plan pays for. */
   planAttachments?: true
+  /** The engine here runs incognito sessions, and the organization allows incognito chats. */
+  incognito?: true
   /** What the cloud can already do that an older one cannot. */
   cloudCan?: ('startNotes' | 'cancelStart' | 'terminalList')[]
   /** Cloud sessions whose machine is older than their server: it refuses some calls with `unknown_call`. */

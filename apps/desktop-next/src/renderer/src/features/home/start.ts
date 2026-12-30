@@ -110,7 +110,7 @@ export function waiting(shown: string | undefined, now: string | undefined, { pr
 }
 
 /** What the person chose for the next session. The server fills in the rest: their habits, the project's, the rules. */
-export type Intent = Partial<Pick<StartIntent, 'where' | 'agent' | 'provider' | 'model' | 'effort' | 'mode' | 'worktree' | 'base' | 'review'>> & {
+export type Intent = Partial<Pick<StartIntent, 'where' | 'agent' | 'provider' | 'model' | 'effort' | 'mode' | 'worktree' | 'base' | 'review' | 'incognito'>> & {
   /** In the cloud: the person's login that pays (`pln_…`). Null: Nexus does, whatever is usual. */
   plan?: string | null
   /** On this computer: the plan account that pays for this one start, by the engine's id. Two agents can have the same id. */

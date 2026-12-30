@@ -1,6 +1,7 @@
 import { newIdempotencyKey } from '../../nexus-kit/idempotency-key'
 import { GatewayError } from '../../gateway'
 import { defineRest } from '../api'
+import { policyOf } from '../incognito'
 import { bool, list, num, obj, seg, str, strings } from '../read'
 
 /** `personalLocks`, as the Nexus app reads them: one without a name locks nothing. */
@@ -61,6 +62,7 @@ export default defineRest<'org'>({
       sleep: typeof a.cloudIdleMinutes === 'number' ? { minutes: a.cloudIdleMinutes, usual: num(obj(a.defaults).cloudIdleMinutes) ?? 5 } : null,
       network: a.cloudEgress === undefined ? null : { set: a.cloudEgress === null ? null : { mode: obj(a.cloudEgress).mode === 'allow' ? 'allow' : 'open', hosts: strings(obj(a.cloudEgress).hosts) } },
       ...(Array.isArray(a.hiddenMobilePlaces) && { mobileHidden: strings(a.hiddenMobilePlaces) }),
+      ...(policyOf(a) && { incognito: policyOf(a)! }),
       synced: str(a.sessionContent)
         ? {
             content: str(a.sessionContent),

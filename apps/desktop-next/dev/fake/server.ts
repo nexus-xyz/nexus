@@ -127,6 +127,7 @@ export async function startFake({ port = 0, pace, page }: Options = {}): Promise
       hubs.local.adds = ['sessionDirectory']
       hubs.local.directory = world.directory
     }
+    if (world.incognito) hubs.local.adds = [...hubs.local.adds, 'incognito']
     if (world.startStep !== undefined) world.startsInCloud = (start) => hubs.cloud.starts(start)
     return {
       world,

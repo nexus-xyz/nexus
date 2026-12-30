@@ -1,0 +1,104 @@
+/* Incognito on New session and in its chat. Times and curves are tokens.css's --wipe, --cross, --enter and --leave; the
+   delays below make one cascade after the wipe. Less motion makes every one of them nothing: it is there at once. */
+[data-incognito-page] {
+  --after-wipe: 80ms;
+  --pill-after: 160ms;
+  --hero-after: 120ms;
+  --hero-step: 40ms;
+  --note-after: 320ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-incognito-page] {
+    --after-wipe: 0ms;
+    --pill-after: 0ms;
+    --hero-after: 0ms;
+    --hero-step: 0ms;
+    --note-after: 0ms;
+  }
+}
+:root[data-reduce-motion] [data-incognito-page] {
+  --after-wipe: 0ms;
+  --pill-after: 0ms;
+  --hero-after: 0ms;
+  --hero-step: 0ms;
+  --note-after: 0ms;
+}
+
+/* The page fills from the button that was pressed, and empties back into it. The keyboard fades it instead. */
+.incognito-veil {
+  /* Under the page's words: its container isolates. */
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  pointer-events: none;
+  background: var(--color-incognito);
+  clip-path: circle(0 at var(--ox, 100%) var(--oy, 0));
+  transition: clip-path var(--wipe-out);
+}
+.incognito-veil[data-on] {
+  clip-path: circle(var(--r, 150vmax) at var(--ox, 100%) var(--oy, 0));
+  transition: clip-path var(--wipe);
+}
+.incognito-veil[data-turn="fade"] {
+  clip-path: none;
+  opacity: 0;
+  transition: opacity var(--cross);
+}
+.incognito-veil[data-turn="fade"][data-on] {
+  opacity: 1;
+}
+
+/* The message box: the field's fill and a dashed edge, a moment after the wipe. */
+[data-incognito-page] [data-box] {
+  transition:
+    background-color var(--enter) var(--after-wipe),
+    box-shadow var(--enter) var(--after-wipe);
+}
+[data-incognito-page][data-on] [data-box] {
+  background-color: var(--color-field);
+  box-shadow: none;
+  outline: 1px dashed var(--color-ring-field);
+  outline-offset: -1px;
+}
+
+/* What incognito brings comes in one after the other, and goes at once together. */
+.incognito-in {
+  opacity: 0;
+  translate: 0 var(--rise);
+  transition:
+    opacity var(--leave),
+    translate var(--leave);
+}
+[data-on] .incognito-in {
+  opacity: 1;
+  translate: 0 0;
+  transition:
+    opacity var(--enter) var(--in-after, 0ms),
+    translate var(--enter) var(--in-after, 0ms);
+}
+.incognito-in[data-step="pill"] {
+  --in-after: var(--pill-after);
+}
+.incognito-in[data-step="note"] {
+  --in-after: var(--note-after);
+}
+.incognito-in[data-step="glyph"] {
+  --in-after: var(--hero-after);
+  translate: none;
+  scale: 0.9;
+  transition:
+    opacity var(--leave),
+    scale var(--leave);
+}
+[data-on] .incognito-in[data-step="glyph"] {
+  scale: 1;
+  transition:
+    opacity var(--enter) var(--in-after),
+    scale var(--enter) var(--in-after);
+}
+.incognito-in[data-step="title"] {
+  --in-after: calc(var(--hero-after) + var(--hero-step));
+}
+.incognito-in[data-step="fact"] {
+  --in-after: calc(var(--hero-after) + var(--hero-step) * (2 + var(--nth, 0)));
+}

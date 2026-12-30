@@ -26,6 +26,8 @@ export interface OrgSettings {
   mobileHidden?: string[]
   /** Coding sessions that sync. Null on a Gateway without the setting; a part that it lacks is undefined. */
   synced?: { content: string; watching?: boolean; browser?: boolean; cloudHistory?: boolean } | null
+  /** Who can use incognito chats. Undefined: the Gateway does not report the setting. */
+  incognito?: 'allowed' | 'required' | 'off'
   sharing: { external: string; who: string; code: boolean; continue: boolean; pagesSupported: boolean; pages: boolean; pagesPublic: boolean; pagesQueries: boolean; maxDays: number | null; required: boolean; allow: string[]; deny: string[] } | null
 }
 /** Where the organization's cloud machines run. */

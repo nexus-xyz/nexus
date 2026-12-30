@@ -4,6 +4,7 @@ import { beforeLeaving, type Unkept } from '@/services/leaving'
 import { call } from '@/services/platform'
 import type { AuthState } from '@shared/contract'
 import { OUT, scopeKey, useAccount, WITHOUT } from './account'
+import { isPrivate } from './incognito'
 import { onScopeReset } from './scope'
 
 // What this device keeps for one person in one organization: drafts, unsent messages, the sidebar's arrangement, what
@@ -93,7 +94,9 @@ export function kept<T>(name: string, options: Options<T> = {}): Kept<T> {
       take(store, entries)
       const at = folder(name)
       if (at === undefined) return
-      for (const [id, value] of Object.entries(entries)) waiting.set(at + id, { value, words: !!options.words })
+      // An incognito entry stays in this window: what an earlier write left of it goes.
+      const quiet = (id: string, value: unknown) => !!options.words && value !== undefined && isPrivate(id, options.session?.(id, value as T), value)
+      for (const [id, value] of Object.entries(entries)) waiting.set(at + id, { value: quiet(id, value) ? undefined : value, words: !!options.words })
       if (!options.words) return flushKept()
       void ask()
       // Not after a pause but while the person types too: a kill then takes no more than the last moment.

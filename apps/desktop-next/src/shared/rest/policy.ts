@@ -74,6 +74,8 @@ export interface Model {
   surfaces: string[]
   /** Whether it can run a session's web search. */
   searches: boolean
+  /** Whether a host of it keeps no requests for this organization: only these run an incognito chat. */
+  zdr: boolean
 }
 
 declare module './api' {

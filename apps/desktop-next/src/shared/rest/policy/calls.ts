@@ -90,6 +90,7 @@ export default defineRest<'policy'>({
               service: m.status === 'supported' && Array.isArray(m.surfaces) && !m.surfaces.includes('chat'),
               surfaces: strings(m.surfaces),
               searches: m.web_search_usd != null,
+              zdr: m.zdr === true,
             },
           ]
         : []
