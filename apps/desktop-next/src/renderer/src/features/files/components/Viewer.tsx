@@ -49,7 +49,7 @@ function holdNotebookFocus(view: HTMLDivElement | null) {
 
 /** One file: its preview or its text, with saving. */
 export function Viewer({ session, path, onBack, outside }: ViewerProps) {
-  const file = useFile(session, path)
+  const file = useFile(session, path, 'open')
   const { drafts, preview, line, discard } = useFilesView(session)
   const draft = drafts[path]
   const data = file.data
