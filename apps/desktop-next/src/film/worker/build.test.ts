@@ -447,3 +447,22 @@ it('refuses another save during the retry without caching either build', async (
   expect(count).toBe(2)
   expect(cached(folder, cache)).toBeUndefined()
 })
+
+it.each(['./src/optional.ts', 'fs'])('builds with %s disabled by the package browser field', async (name) => {
+  build = project()
+  file('package.json', JSON.stringify({ dependencies: { remotion: '4' }, browser: { [name]: false } }))
+  file('src/optional.ts', 'throw Error("The disabled module ran")')
+  file('src/Card.tsx', 'import "' + (name === 'fs' ? name : './optional.ts') + '"\n' + source)
+  const result = (await build.compile('Wrap'))!
+  expect(result.built.inputs.map(({ path }) => path)).not.toContain('src/optional.ts')
+  expect(cached(folder, cache)?.built).toEqual(result.built)
+})
+
+it('rejects a real file that disappeared between reading the root and recording its inputs', async () => {
+  build = project()
+  vi.spyOn(timing, 'start').mockImplementation((name) => () => {
+    if (name === 'root') rmSync(join(folder, 'src/Other.tsx'))
+  })
+  await expect(build.compile('Title')).rejects.toThrow(/Other/)
+  expect(cached(folder, cache)).toBeUndefined()
+})

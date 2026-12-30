@@ -19,7 +19,8 @@ import { track } from './timeline'
 type Result = BuildResult<{ metafile: true; write: false }>
 type Context = BuildContext<{ metafile: true; write: false }>
 const javascript = (result: Result) => result.outputFiles.find((item) => item.path.endsWith('.js'))!.text
-const own = (meta: Metafile) => Object.keys(meta.inputs).filter((file) => !file.split('/').includes('node_modules'))
+// A package's browser field can disable an import. esbuild names it but reads no file.
+const own = (meta: Metafile) => Object.keys(meta.inputs).filter((file) => !file.startsWith('(disabled):') && !file.split('/').includes('node_modules'))
 
 function styles(result: Result) {
   const css = result.outputFiles.find((item) => item.path.endsWith('.css'))?.text
