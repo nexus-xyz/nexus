@@ -85,7 +85,7 @@ export default {
     size,
     run: async (page) => {
       await say(page, 'ask to delete')
-      await card(page, 'Delete “Old notes”?').getByRole('button', { name: 'Yes' }).waitFor()
+      await card(page, 'Delete “Old notes”?').getByRole('button', { name: 'Delete session' }).waitFor()
     },
   },
   // A schedule that the agent wrote: a short card, and one press turns it on.
