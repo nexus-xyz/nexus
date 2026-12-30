@@ -54,19 +54,3 @@ export function artOf(pick: Pick, now = Date.now()): Art | undefined {
  */
 export const useThemeBackground = deviceStore<{ background: unknown }>(() => ({ background: undefined }))
 export const wearThemeBackground = (background: unknown) => useThemeBackground.setState({ background })
-
-/** Where the worn theme's images are: being fetched, ready to draw, or one of them could not be had. */
-export type SceneImages = 'none' | 'loading' | 'ready' | 'failed'
-export type Shown = { kind: 'scene' } | { kind: 'art'; art: Art } | null
-
-/**
- * What lies behind New session: the worn theme's scene while the person keeps it on and its images are there, else
- * the device's own art. Nothing while the images load, so the device's art doesn't flash first; a failed image falls
- * back to the device's art.
- */
-export function shownBehind({ pick, themeScene }: { pick: Pick; themeScene: boolean }, images: SceneImages, now = Date.now()): Shown {
-  if (themeScene && images === 'ready') return { kind: 'scene' }
-  if (themeScene && images === 'loading') return null
-  const art = artOf(pick, now)
-  return art ? { kind: 'art', art } : null
-}

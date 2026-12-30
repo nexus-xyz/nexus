@@ -1,7 +1,6 @@
 import { useQueries } from '@tanstack/react-query'
 import { call } from '@/services/platform'
-import type { SceneImages } from '../choice'
-import { hashOf, type PixelSceneBackground } from './scene'
+import { hashOf, type PixelSceneBackground, type SceneImages } from './scene'
 
 /**
  * The scene's two images from Gateway, kept by their hash for as long as the app runs: an asset never changes. `none`:

@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest'
-import { fromCatalog, manifest, refusal, themeName } from './palette'
+import { fromCatalog, themeName } from './catalogTheme'
+import { manifest, refusal } from './palette'
 import { checkLayout } from './themeRules'
 
 const TABS = ['browser', 'changes', 'artifacts', 'agents', 'side-chat']

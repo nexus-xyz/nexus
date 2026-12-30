@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { askBeforeWearing, fromCatalog, wearChosen } from '@/features/appearance'
 import { Note, Row, Section } from '@/features/settings'
 import { useAccess } from '@/models/access'
@@ -38,21 +38,20 @@ function Swatches({ mode, colours }: { mode: string; colours?: Record<string, st
 export function AddTheme({ item, referrer, renew }: { item: Install; referrer?: string; renew(): void }) {
   const client = useQueryClient()
   const { signedIn } = useAccess()
-  const read = useMemo((): { theme: Palette } | { why: string } => {
-    try {
-      return { theme: fromCatalog(item.title, item.theme ?? {}) }
-    } catch (error) {
-      return { why: (error as Error).message }
-    }
-  }, [item])
-  const theme = 'theme' in read ? read.theme : undefined
-  // The question before a theme with a page is worn, as in Settings: shown here, and the click on Install answers it.
-  const [ask, setAsk] = useState<Awaited<ReturnType<typeof askBeforeWearing>>>(null)
+  // The theme as the account would keep it, and the question before a theme with a page is worn, as in Settings: shown
+  // here, and the click on Install answers it.
+  const [read, setRead] = useState<{ theme: Palette; ask: Awaited<ReturnType<typeof askBeforeWearing>> } | { why: string }>()
   useEffect(() => {
     let live = true
-    if (theme) void askBeforeWearing(theme).then((found) => live && setAsk(found), () => {})
+    const done = (got: NonNullable<typeof read>) => live && setRead(got)
+    void fromCatalog(item.title, item.theme ?? {}).then(
+      async (theme) => done({ theme, ask: await askBeforeWearing(theme).catch(() => null) }),
+      (error: Error) => done({ why: error.message }),
+    )
     return () => void (live = false)
-  }, [theme])
+  }, [item])
+  const theme = read && 'theme' in read ? read.theme : undefined
+  const ask = read && 'ask' in read ? read.ask : null
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<{ done?: string; problem?: string; full?: boolean }>({})
   const aim = useAim(item.revision, !!theme && !busy && !result.done)
@@ -97,7 +96,7 @@ export function AddTheme({ item, referrer, renew }: { item: Install; referrer?: 
         {theme?.layout !== undefined && <Row label="Layout" hint="It also arranges the workspace: which tools and places show, in its order." />}
         {theme?.background !== undefined && <Row label="Background" hint="It also draws a pixel scene behind New session. You can turn it off under Background." />}
       </Section>
-      {'why' in read && (
+      {read && 'why' in read && (
         <p role="alert" className="mb-3 text-sm text-destructive">
           {read.why}
         </p>

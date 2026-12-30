@@ -114,35 +114,18 @@ function words({ code, at }: { code: string; at: string }) {
  */
 export function readPalette(raw: string): Palette {
   const read: unknown = JSON.parse(plainJson(raw))
-  const answer = rules(isVsCode(read) ? fromVsCode(read) : read)
-  if (!answer.ok) throw new Error(`Couldn't import this theme. ${words(answer)}`)
+  return accountForm(isVsCode(read) ? fromVsCode(read) : read, "Couldn't import this theme.")
+}
+
+/** `theme` as the rules keep it on the account. Throws `failed` and why the rules refuse it. */
+export function accountForm(theme: unknown, failed: string): Palette {
+  const answer = rules(theme)
+  if (!answer.ok) throw new Error(`${failed} ${words(answer)}`)
   return answer.json
 }
 
-/** Each catalog token's account token: the way back from `manifest`, and the terminal's two, which publish leaves out. */
-const fromCatalogToken: Readonly<Record<string, string>> = { ...Object.fromEntries(Object.entries(catalog).map(([token, name]) => [name, token])), terminal: 'nx-terminal', 'terminal-text': 'nx-terminal-text' }
-
-/** A catalog item's title as a theme's name: the letters, numbers, spaces and `. _ ' -` the rules allow, up to 40. */
-export function themeName(title: string): string {
-  const kept = title.replace(/[^\p{L}\p{N} ._'-]/gu, '').replace(/^[^\p{L}\p{N}]+/u, '').replace(/\s+/g, ' ')
-  return [...kept].slice(0, 40).join('').trim() || 'Installed theme'
-}
-
-/**
- * A theme from the catalog as the account keeps it: its colours under the account's token names, its layout and its
- * background as published. Throws why the rules refuse it.
- */
-export function fromCatalog(title: string, published: { light?: Record<string, string>; dark?: Record<string, string>; layout?: unknown; background?: unknown }): Palette {
-  const theme: Record<string, unknown> = { version: 1, name: themeName(title) }
-  for (const mode of modes) {
-    const colours = Object.fromEntries(Object.entries(published[mode] ?? {}).flatMap(([name, value]) => (fromCatalogToken[name] ? [[fromCatalogToken[name], value]] : [])))
-    if (Object.keys(colours).length) theme[mode] = colours
-  }
-  if (published.layout !== undefined) theme.layout = published.layout
-  const answer = rules(theme)
-  if (!answer.ok) throw new Error(`Nexus can't use this theme. ${words(answer)}`)
-  return { ...answer.json, ...(published.background !== undefined && { background: published.background }) }
-}
+/** Each account token a published theme carries, by its catalog name: the way back from `manifest`. */
+export const catalogNames: Readonly<Record<string, string>> = Object.fromEntries(Object.entries(catalog).map(([token, name]) => [name, token]))
 
 export function manifest(theme: Palette) {
   const answer = rules(theme)

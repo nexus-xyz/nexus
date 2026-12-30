@@ -1,3 +1,5 @@
+import { type Art, artOf, type Pick } from '../choice'
+
 // A colour theme's `background` of kind `pixel-scene`: an image, its mask and bounded numbers, which this app's own
 // shader draws (PixelScene.tsx). A theme holds no code and no external URL: the images are asset references, fetched
 // from Gateway by their hash.
@@ -42,6 +44,22 @@ export function readScene(value: unknown): PixelSceneBackground | null {
   if (!within(horizon, 0.2, 0.8) || !within(clouds, 0, 4) || !within(wind, 0, 1)) return null
   if (!Array.isArray(sky) || sky.length < 2 || sky.length > 6 || !sky.every((colour) => typeof colour === 'string' && /^#[0-9a-f]{6}$/i.test(colour))) return null
   return { kind, scene, mask, size: [size[0] as number, size[1] as number], horizon, sky: [...sky] as string[], clouds, wind }
+}
+
+/** Where the worn theme's images are: being fetched, ready to draw, or one of them could not be had. */
+export type SceneImages = 'none' | 'loading' | 'ready' | 'failed'
+export type Shown = { kind: 'scene' } | { kind: 'art'; art: Art } | null
+
+/**
+ * What lies behind New session: the worn theme's scene while the person keeps it on and its images are there, else
+ * the device's own art. Nothing while the images load, so the device's art doesn't flash first; a failed image falls
+ * back to the device's art.
+ */
+export function shownBehind({ pick, themeScene }: { pick: Pick; themeScene: boolean }, images: SceneImages, now = Date.now()): Shown {
+  if (themeScene && images === 'ready') return { kind: 'scene' }
+  if (themeScene && images === 'loading') return null
+  const art = artOf(pick, now)
+  return art ? { kind: 'art', art } : null
 }
 
 /** The hash an asset is fetched by. */

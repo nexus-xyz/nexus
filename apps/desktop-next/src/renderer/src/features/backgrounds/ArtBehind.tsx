@@ -1,46 +1,32 @@
-import { Suspense, useLayoutEffect, useMemo, useState } from 'react'
+import { Suspense } from 'react'
 import { defaultInterface } from '@/models/interface'
 import { part } from '@/models/registry'
-import { shownBehind, useChoice, useThemeBackground } from './choice'
-import { useSceneImages } from './pixel/images'
-import { readScene } from './pixel/scene'
+import { artOf, useChoice, useThemeBackground } from './choice'
+import { useArtMark } from './mark'
 
 const Behind = part(() => import('./Behind').then((m) => m.Behind))
-const PixelScene = part(() => import('./pixel/PixelScene').then((m) => m.PixelScene))
+// Read only when the worn theme has a background: the scene, its images and its renderer.
+const ThemeScene = part(() => import('./pixel/ThemeScene').then((m) => m.ThemeScene))
 
 /**
  * The art behind New session: the worn colour theme's scene while the person keeps it on, else the device's own art.
  * With neither there is nothing: no picture, no worker and no clock.
  */
 export function ArtBehind() {
-  const { pick, strength, motion, coloured, themeScene } = useChoice()
+  const choice = useChoice()
   const background = useThemeBackground((s) => s.background)
-  const scene = useMemo(() => (defaultInterface ? null : readScene(background)), [background])
-  const images = useSceneImages(themeScene ? scene : null)
-  const pictures = useMemo(() => (images.scene && images.mask ? { scene: images.scene, mask: images.mask } : null), [images.scene, images.mask])
-  // A scene this computer couldn't draw: the device's own art for as long as the theme stays the same.
-  const [broken, setBroken] = useState<unknown>(null)
-  const state = scene && broken === scene ? 'failed' : images.state
-  const shown = defaultInterface ? null : shownBehind({ pick, themeScene }, state)
-  const name = shown?.kind === 'scene' ? 'scene' : shown?.art
-  // What lies on the art says so: see `in-data-art` in the chips and the rows.
-  useLayoutEffect(() => {
-    if (!name) return
-    const root = document.documentElement
-    root.dataset.art = name
-    return () => void delete root.dataset.art
-  }, [name])
-  if (!shown) return null
-  const drawn = shown.kind === 'scene' && scene && pictures ? { scene, images: pictures } : null
-  return (
+  const scene = !defaultInterface && choice.themeScene && background !== undefined
+  const art = defaultInterface || scene ? undefined : artOf(choice.pick)
+  useArtMark(art)
+  if (scene)
+    return (
+      <Suspense>
+        <ThemeScene background={background} choice={choice} />
+      </Suspense>
+    )
+  return art ? (
     <Suspense>
-      <Behind
-        art={shown.kind === 'art' ? shown.art : null}
-        scene={drawn ? (moving) => <PixelScene scene={drawn.scene} images={drawn.images} moving={moving} failed={() => setBroken(drawn.scene)} /> : undefined}
-        strength={strength}
-        motion={motion}
-        coloured={coloured}
-      />
+      <Behind art={art} strength={choice.strength} motion={choice.motion} coloured={choice.coloured} />
     </Suspense>
-  )
+  ) : null
 }
