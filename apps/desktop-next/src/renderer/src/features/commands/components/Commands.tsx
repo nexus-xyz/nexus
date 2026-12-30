@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { type KeyboardEvent, useRef, useState } from 'react'
-import { MoreHorizontal, Plus, ScrollText, Square, Trash2, X } from 'lucide-react'
+import { MoreHorizontal, ScrollText, Square, SquareTerminal, Trash2, X } from 'lucide-react'
 import { showHidden } from '@shared/links'
 import type { Terminal, TerminalChange } from '@shared/nexus-kit/protocol/types'
 import { TerminalScreen } from '@/features/terminal'
@@ -125,7 +125,7 @@ function List({ session }: { session: string }) {
         <div className="flex min-w-32 flex-1 items-center gap-1">
           <SearchField ref={search} aria-label="Search commands" placeholder="Search" value={query} onChange={(e) => setQuery(e.target.value)} className="h-7 min-w-0 flex-1" />
           {query && <IconButton size="sm" icon={X} label="Clear search" onClick={() => setQuery('')} />}
-          {newShell && <IconButton size="sm" icon={Plus} label="New terminal" onClick={newShell} />}
+          {newShell && <IconButton size="sm" icon={SquareTerminal} label="New terminal" onClick={newShell} />}
         </div>
       </div>
       {declined.length > 0 && (
@@ -233,7 +233,7 @@ function Command({ session, command, open, place, onToggle }: { session: string;
 
   return (
     <li className="border-b border-border">
-      <div className="group flex items-center gap-2 px-2 py-1.5">
+      <div className="group flex flex-wrap items-center gap-2 px-2 py-1.5">
         {renaming !== undefined ? (
           <Input
             autoFocus
@@ -251,7 +251,7 @@ function Command({ session, command, open, place, onToggle }: { session: string;
               if (e.key === 'Enter') save()
               else setRenaming(undefined)
             }}
-            className="h-7 min-w-0 flex-1 text-sm"
+            className="h-7 min-w-32 flex-1 text-sm"
           />
         ) : (
           <button
@@ -264,7 +264,7 @@ function Command({ session, command, open, place, onToggle }: { session: string;
             data-row
             aria-expanded={open}
             onClick={() => onToggle(!open)}
-            className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+            className="flex min-w-32 flex-1 items-center gap-1.5 text-left"
           >
             <Chevron open={open} className="text-faint" />
             <span className={cn('min-w-0 flex-1 truncate text-sm', !command.title && 'font-mono')} title={showHidden(edit ?? command.command ?? command.title ?? '')}>
@@ -273,28 +273,30 @@ function Command({ session, command, open, place, onToggle }: { session: string;
           </button>
         )}
         {command.private && <Badge>Hidden from agent</Badge>}
-        <Badge tone={status.tone}>{status.word}</Badge>
-        <span className="shrink-0 text-xs text-faint">{age(Date.parse(command.createdAt), now())}</span>
-        {!running && !waits && <IconButton size="sm" icon={Trash2} label="Delete from command history" onClick={() => void remove()} className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100" />}
-        {running && !command.record && <IconButton size="sm" icon={Square} label="Stop" disabled={!!command.stopping} onClick={() => void change({ kind: 'stop' })} />}
-        <Menu>
-          <MenuTrigger asChild>
-            <IconButton size="sm" icon={MoreHorizontal} label={`More for ${title}`} tooltip={false} />
-          </MenuTrigger>
-          <MenuContent align="end">
-            {running && !command.record && <MenuItem onSelect={() => void change({ kind: 'background', on: !command.background })}>{command.background ? 'Move to Active' : 'Move to Background'}</MenuItem>}
-            {!command.record && !waits && <MenuItem onSelect={() => void change(command.private ? { kind: 'share' } : { kind: 'hide' })}>{command.private ? 'Share with the agent' : 'Hide from the agent'}</MenuItem>}
-            <MenuItem movesFocus onSelect={() => setRenaming(command.title)}>
-              Rename
-            </MenuItem>
-            {command.command && <MenuItem onSelect={() => void navigator.clipboard.writeText(command.command!).then(() => notify('Command copied.'), failed("Couldn't copy"))}>Copy command</MenuItem>}
-            {!running && !waits && (
-              <MenuItem destructive onSelect={() => void remove()}>
-                Remove
+        <div className="ml-auto flex items-center gap-2">
+          <Badge tone={status.tone}>{status.word}</Badge>
+          <span className="shrink-0 text-xs text-faint">{age(Date.parse(command.createdAt), now())}</span>
+          {!running && !waits && <IconButton size="sm" icon={Trash2} label="Delete from command history" onClick={() => void remove()} className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100" />}
+          {running && !command.record && <IconButton size="sm" icon={Square} label="Stop" disabled={!!command.stopping} onClick={() => void change({ kind: 'stop' })} />}
+          <Menu>
+            <MenuTrigger asChild>
+              <IconButton size="sm" icon={MoreHorizontal} label={`More for ${title}`} tooltip={false} />
+            </MenuTrigger>
+            <MenuContent align="end">
+              {running && !command.record && <MenuItem onSelect={() => void change({ kind: 'background', on: !command.background })}>{command.background ? 'Move to Active' : 'Move to Background'}</MenuItem>}
+              {!command.record && !waits && <MenuItem onSelect={() => void change(command.private ? { kind: 'share' } : { kind: 'hide' })}>{command.private ? 'Share with the agent' : 'Hide from the agent'}</MenuItem>}
+              <MenuItem movesFocus onSelect={() => setRenaming(command.title)}>
+                Rename
               </MenuItem>
-            )}
-          </MenuContent>
-        </Menu>
+              {command.command && <MenuItem onSelect={() => void navigator.clipboard.writeText(command.command!).then(() => notify('Command copied.'), failed("Couldn't copy"))}>Copy command</MenuItem>}
+              {!running && !waits && (
+                <MenuItem destructive onSelect={() => void remove()}>
+                  Remove
+                </MenuItem>
+              )}
+            </MenuContent>
+          </Menu>
+        </div>
       </div>
       {open && (
         <div className="flex flex-col gap-2 px-3 pb-2">

@@ -1038,7 +1038,7 @@ impl AppTools {
                     .or_default()
                     .insert(bot_turn::ENV.into(), "1".into());
             }
-            if mcp_servers::launcher_strips_fence(agent) {
+            if mcp_servers::builtin_takes_fence(agent) {
                 mcp_servers::with_fence(&mut server, &mut own, fence);
             }
             if let Some(root) = &self.memory_copy {
@@ -1884,6 +1884,38 @@ mod tests {
 
     fn handed(servers: Value, values: Value) -> Handed {
         serde_json::from_value(json!({ "servers": servers, "values": values })).expect("handed")
+    }
+
+    /// Codex passes a stdio server only the variables its `env_vars` names, so the built-in server names the fence.
+    #[test]
+    fn codex_hands_the_fence_to_the_built_in_server() {
+        use nexus_client::fence::{SESSION_VAR, TOKEN_VAR as FENCE_TOKEN_VAR};
+        let relay = AppRelay::bind(Hub::new(), signed_in_as("nx_tok")).expect("bind");
+        let tools = AppTools::new("/opt/Nexus/nexus-desktop".into(), relay.clone());
+        let fence = [
+            (SESSION_VAR.into(), "cs_abc".into()),
+            (FENCE_TOKEN_VAR.into(), "3".into()),
+        ];
+        let launched = tools.launch(
+            SessionAgent::Codex,
+            "t1",
+            "gw|acme",
+            "ns_1",
+            "https://gw",
+            "nx_tok",
+            None,
+            Default::default(),
+            &fence,
+        );
+        let builtin = launched
+            .args
+            .iter()
+            .find(|arg| arg.starts_with("mcp_servers.nexus="))
+            .expect("the built-in server");
+        for (name, value) in &fence {
+            assert!(builtin.contains(&format!("\"{name}\"")), "{builtin}");
+            assert_eq!(env_value(&launched.env, name).as_deref(), Some(value.as_str()));
+        }
     }
 
     #[test]

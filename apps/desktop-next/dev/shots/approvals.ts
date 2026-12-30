@@ -17,7 +17,7 @@ const pressAtOnce = (page: Page, key: string, held = false) =>
     ([key, held]) =>
       new Promise<void>((resolve) => {
         const watch = new MutationObserver(() => {
-          if (!document.querySelector('[data-prompts] [role=group]')) return
+          if (!document.querySelector('[data-prompts] [role=group], [role=log] [role=group]')) return
           watch.disconnect()
           requestAnimationFrame(() => {
             const target = document.activeElement ?? document.body
@@ -154,7 +154,7 @@ export default {
     run: async (page) => {
       await say(page, 'a long command')
       await wants(page).waitFor()
-      for (let i = 0; i < 20 && (await button(page, 'Show the rest').count()); i++) await button(page, 'Show the rest').click()
+      for (let i = 0; i < 20 && (await button(page, 'Show the rest').count()); i++) await button(page, 'Show the rest').click({ timeout: 1_000 }).catch(() => {})
       await page.getByRole('button', { name: /^Allow/ }).first().waitFor()
     },
   },
@@ -162,7 +162,9 @@ export default {
     path: '/session/cs_images',
     run: async (page) => {
       await say(page, 'two requests')
-      await page.getByRole('group', { name: '2 commands need permission' }).waitFor()
+      const allow = page.getByRole('log').getByRole('button', { name: 'Allow', exact: true })
+      await allow.nth(1).waitFor()
+      assert.equal(await page.locator('[data-prompts]').count(), 0, 'a request is asked in its row and over the composer')
     },
   },
   secret: {

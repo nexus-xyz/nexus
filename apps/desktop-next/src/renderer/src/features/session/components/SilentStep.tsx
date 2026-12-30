@@ -13,7 +13,9 @@ import { useFoundAt } from '../find'
 import { Stored } from '../stored'
 import { silentNow } from '../silentState'
 import { useClosed } from './States'
-import { StepRow } from './StepRow'
+import { CallPicture } from './CallLogo'
+import { CardRow, UNDER } from './StepRow'
+import { SURFACE } from './StepsCard'
 
 type Note = Extract<Row, { kind: 'note' }>
 
@@ -40,22 +42,23 @@ export function SilentStep({ row, silent, session }: { row: Note; silent: Silent
   const acts = !!state?.live && !closed && !terminal?.record
   const stop = () => void changeTerminal(session, silent.id, { kind: 'stop' }).catch(failed("Couldn't stop the command"))
 
+  const doing = state && (
+    <span className={cn('flex min-w-24 items-center justify-end gap-1.5 transition-state', acts && 'group-focus-within/silent:opacity-0 group-hover/silent:opacity-0 [@media(hover:none)]:opacity-0')}>
+      {state.live && <span aria-hidden className="size-1.5 shrink-0 animate-breathe rounded-full bg-waiting" />}
+      <Swap of={state.word}>
+        <span className={cn(state.stopping ? 'shimmer' : state.failed && 'text-destructive')}>{state.word}</span>
+      </Swap>
+    </span>
+  )
+
   return (
-    <div className="group/silent relative">
-      <StepRow row={row.key} open={open} onPress={() => setOpen(!open)}>
+    <div className={cn('group/silent relative p-1', SURFACE)}>
+      <CardRow picture={<CallPicture of="command" />} open={open} onPress={() => setOpen(!open)} facts={doing}>
         <span className="shrink-0 text-foreground">No output for {silent.minutes} min</span>
         <span className={cn('min-w-0 font-mono text-xs leading-5', open ? 'selectable break-all text-foreground' : 'truncate')}>{showHidden(silent.name || silent.id)}</span>
-        {state && (
-          <span className={cn('ml-auto flex min-w-24 shrink-0 items-center justify-end gap-1.5 text-xs transition-state', acts && 'group-focus-within/silent:opacity-0 group-hover/silent:opacity-0')}>
-            {state.live && <span aria-hidden className="size-1.5 shrink-0 animate-breathe rounded-full bg-waiting" />}
-            <Swap of={state.word}>
-              <span className={cn(state.stopping ? 'shimmer' : state.failed ? 'text-destructive' : 'text-faint')}>{state.word}</span>
-            </Swap>
-          </span>
-        )}
-      </StepRow>
+      </CardRow>
       {acts && (
-        <div className="transition-state pointer-events-none absolute top-0 right-0 flex h-7 items-center gap-1 opacity-0 group-focus-within/silent:pointer-events-auto group-focus-within/silent:opacity-100 group-hover/silent:pointer-events-auto group-hover/silent:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100">
+        <div className="transition-state pointer-events-none absolute top-1 right-10 flex h-9 items-center gap-1 opacity-0 group-focus-within/silent:pointer-events-auto group-focus-within/silent:opacity-100 group-hover/silent:pointer-events-auto group-hover/silent:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100">
           <Button size="sm" onClick={() => setOpen(true)}>
             Output
           </Button>
@@ -64,8 +67,8 @@ export function SilentStep({ row, silent, session }: { row: Note; silent: Silent
           </Button>
         </div>
       )}
-      {!silent.delivered && <p className="py-0.5 text-xs text-faint">The agent wasn&apos;t told{silent.why ? `: ${showHidden(silent.why)}` : '.'}</p>}
-      <Collapse open={open} room="at-once" className="flex flex-col gap-1.5 pt-1 pb-2">
+      {!silent.delivered && <p className={cn(UNDER, 'pb-1.5 text-xs text-faint')}>The agent wasn&apos;t told{silent.why ? `: ${showHidden(silent.why)}` : '.'}</p>}
+      <Collapse open={open} room="at-once" className={cn(UNDER, 'flex flex-col gap-1.5 pt-1 pb-2')}>
         {terminal && !terminal.record && (
           <div className="flex h-40 overflow-hidden rounded-control border border-border">
             <TerminalScreen session={session} terminal={terminal.id} readOnly />

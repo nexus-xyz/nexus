@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 're
 import { ArrowUp, Bold, Code, Italic, Link, List, Paperclip, Sparkles, Strikethrough, Type, X } from 'lucide-react'
 import type { BoardPerson } from '@shared/rest/board'
 import { PersonAvatar } from '@/features/faces'
-import { Highlight, Icon, IconButton, Spinner, TextBox } from '@/ui'
+import { Highlight, Icon, IconButton, LogoMarkSmall, Spinner, TextBox } from '@/ui'
 import { attach, clearFiles, dropFile, useFiles } from '../files'
 import { destination, send, setDraft, useDrafts, useMentions } from '../send'
 import { navigate, useNavigation } from '@/models/navigation'
@@ -101,7 +101,13 @@ export function Composer({ channel, re, placeholder, people }: { channel: string
           <Highlight of='[aria-selected="true"]' className="highlight-quick" />
           {offered.map((person, i) => (
             <button key={person.actor} id={`${list}-${i}`} type="button" role="option" aria-selected={i === active} onMouseDown={(e) => e.preventDefault()} onClick={() => put(person)} className="flex h-8 items-center gap-2 rounded-control px-2 text-left text-sm">
-              <PersonAvatar person={userOf(person.actor)} name={person.name} size={20} />
+              {person === NEXUS ? (
+                <span aria-hidden="true" className="grid size-5 shrink-0 place-items-center rounded-md bg-foreground text-background">
+                  <LogoMarkSmall className="size-3.5" />
+                </span>
+              ) : (
+                <PersonAvatar person={userOf(person.actor)} name={person.name} size={20} />
+              )}
               <span className="min-w-0 flex-1 truncate">{person.name}</span>
               <span className="text-xs text-faint">@{person.handle}</span>
             </button>

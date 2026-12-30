@@ -73,7 +73,7 @@ export function EditMessage({ session }: { session: string }) {
       ) : (
         busy && !going && <div className="text-xs text-muted-foreground">The agent is still working. It stops before your edit is sent.</div>
       )}
-      <div className="text-xs text-muted-foreground">Sending replaces this message and later replies. Changes already made to files, by commands, in connectors or by pushes aren&apos;t undone.</div>
+      <div className="pb-2.5 text-xs text-muted-foreground">Sending replaces this message and later replies. Changes already made to files, by commands, in connectors or by pushes aren&apos;t undone.</div>
     </div>
   )
 }

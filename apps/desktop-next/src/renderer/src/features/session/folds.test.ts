@@ -1,56 +1,87 @@
 import { describe, expect, it } from 'vitest'
 import type { Row, ToolState } from '@/models/sessions'
-import { fold } from './folds'
+import { fold, type Item, type StepRow, withThoughts } from './folds'
 
 let next = 0
-const tool = (name: string, state: ToolState = 'done'): Extract<Row, { kind: 'tool' }> => ({ kind: 'tool', key: `tool:${++next}`, id: String(next), name, input: {}, state, children: [] })
+const tool = (name: string, state: ToolState = 'done', input: Record<string, unknown> = {}): Extract<Row, { kind: 'tool' }> => ({ kind: 'tool', key: `tool:${++next}`, id: String(next), name, input, state, children: [] })
 const say = (text: string): Row => ({ kind: 'text', key: `item:${++next}`, text })
-const none = new Set<string>()
-const drawn = (rows: Row[], open = none, busy = false, all = none) =>
-  fold(rows, open, all, busy).map((item) => (item.kind === 'row' ? `${'  '.repeat(item.depth)}${item.row.kind === 'tool' ? item.row.name : item.row.kind}` : item.kind === 'head' ? `${'  '.repeat(item.depth)}[${item.label}${item.facts ? `; ${item.facts}` : ''}]` : item.kind === 'agents' ? `agents ${item.rows.length}` : `earlier ${item.count}`))
+const thought = (streaming = false): StepRow => ({ kind: 'thinking', key: `item:${++next}`, text: 'Hm', streaming }) as StepRow
+const none = { open: new Set<string>(), shut: new Set<string>(), all: new Set<string>() }
+const read = (item: Item) => (item.kind === 'row' ? item.row.kind : item.kind === 'agents' ? `agents ${item.rows.length}` : `${item.open ? 'open' : 'shut'} ${item.rows.length - item.from}/${item.rows.length} ${item.label}`)
+const drawn = (rows: Row[], busy = false, opened = none) => fold(rows, opened, busy).map(read)
+const cardOf = (rows: Row[], busy = false, opened = none) => {
+  const [card] = fold(rows, opened, busy)
+  if (card?.kind !== 'steps') throw new Error('no card')
+  return card
+}
 
-describe('work folds', () => {
-  it('closes a card until the person opens it, also while it works, and leaves one call alone', () => {
+describe('the cards of steps', () => {
+  it('is open while the agent is at it, and folds when the answer starts', () => {
     const rows = [say('a'), tool('Read'), tool('Bash', 'running')]
-    // The command that runs is in the line under it all. Closed, a card says only what is done.
-    expect(drawn(rows, none, true)).toEqual(['text', 'Read'])
-    expect(drawn([...rows.slice(0, 2), tool('Read'), tool('Bash', 'running')], none, true)).toEqual(['text', '[Explored 2 files]'])
-    expect(drawn(rows)).toEqual(['text', '[Explored a file, ran a command]'])
-    expect(drawn(rows, new Set([`card:${rows[1]!.key}`]), true)).toEqual(['text', '[Explored a file, ran a command]', '  Read', '  Bash'])
-    expect(drawn([say('a'), tool('Read'), say('b')])).toEqual(['text', 'Read', 'text'])
+    expect(drawn(rows, true)).toEqual(['text', 'open 2/2 Exploring a file, running a command'])
+    expect(drawn([...rows.slice(0, 2), tool('Bash'), say('b')], true)).toEqual(['text', 'shut 2/2 Explored a file, ran a command', 'text'])
+    expect(drawn(rows.slice(0, 2))).toEqual(['text', 'shut 1/1 Read'])
   })
 
-  it('folds four routine steps beside an edit, and says what failed', () => {
-    const rows = [tool('Read'), tool('Read'), tool('Bash', 'failed'), tool('Read'), tool('Edit'), tool('Read'), tool('Read')]
-    const card = new Set([`card:${rows[0]!.key}`])
-    expect(drawn(rows)).toEqual(['[Explored 5 files, ran a command, edited a file; 1 failed]'])
-    expect(drawn(rows, card)).toEqual(['[Explored 5 files, ran a command, edited a file; 1 failed]', '  [Explored 3 files, ran a command; 4 steps · 1 failed]', '  Edit', '  Read', '  Read'])
-    expect(drawn(rows, new Set([...card, `fold:${rows[0]!.key}`])).slice(1, 6)).toEqual(['  [Explored 3 files, ran a command; 4 steps · 1 failed]', '    Read', '    Read', '    Bash', '    Read'])
+  it('keeps what the person said of it', () => {
+    const rows = [tool('Read'), tool('Bash')]
+    const key = new Set([`card:${rows[0]!.key}`])
+    expect(cardOf(rows, true, { ...none, shut: key }).open).toBe(false)
+    expect(cardOf(rows, false, { ...none, open: key }).open).toBe(true)
   })
 
-  it('keeps sub-agents and plumbing out of the card', () => {
-    expect(drawn([tool('Read'), tool('ToolSearch'), tool('Read'), tool('Task'), tool('Task')])).toEqual(['[Explored 2 files]', 'agents 2'])
-    expect(drawn([tool('Task')])).toEqual(['Task'])
+  it('stays the one the agent is at when a message comes in meanwhile', () => {
+    expect(cardOf([tool('Read'), tool('Bash'), { kind: 'user', key: 'u', text: 'Also this', midTurn: true } as Row], true).live).toBe(true)
   })
 
-  it('says the services by name, with their logos, and counts the other tools', () => {
-    const head = (...names: string[]) => {
-      const [item] = fold(names.map((name) => tool(name)), none, none, false)
-      return item?.kind === 'head' ? [item.label, item.marks?.split('\n')] : undefined
-    }
-    const [linear, slack, github, notes] = ['mcp__linear__list_issues', 'mcp__claude_ai_Slack__slack_read_channel', 'mcp__github__get_file', 'mcp__notes__search']
-    expect(head(linear, linear, linear)).toEqual(['Used Linear 3 times', ['Linear']])
-    expect(head('Read', linear, 'Bash')).toEqual(['Explored a file, used Linear, ran a command', ['Linear']])
-    expect(head(linear, slack, linear, 'load_skill')).toEqual(['Used Linear and Slack, used another tool', ['Linear', 'Slack']])
-    expect(head(linear, slack, github, notes)).toEqual(['Used Linear, Slack and 2 more', ['Linear', 'Slack', 'GitHub']])
-    expect(head('load_skill', 'web_search')).toEqual(['Used 2 tools', undefined])
+  it('takes a thought that streams as its last step', () => {
+    const rows = [tool('Read'), tool('Read')]
+    expect(withThoughts(fold(rows, none, true), [thought(true)], none).map(read)).toEqual(['open 3/3 Exploring 2 files'])
+    expect(withThoughts([], [thought(true)], none).map(read)).toEqual(['open 1/1 Thought'])
   })
 
-  it('shows forty steps of a long card', () => {
+  it('shows the last steps of a long card, and never hides one that runs', () => {
     const rows = Array.from({ length: 45 }, () => tool('Read'))
-    const card = `card:${rows[0]!.key}`
-    expect(drawn(rows, new Set([card]))).toHaveLength(42)
-    expect(drawn(rows, new Set([card]))[1]).toBe('earlier 5')
-    expect(drawn(rows, new Set([card]), false, new Set([card]))).toHaveLength(46)
+    expect(cardOf(rows, true).from).toBe(37)
+    expect(cardOf(rows, true, { ...none, all: new Set([`card:${rows[0]!.key}`]) }).from).toBe(0)
+    expect(cardOf([...rows.slice(0, 20), tool('Bash', 'running'), ...rows.slice(20)], true).from).toBe(20)
+    // The line that brings one back would take the room of that one.
+    expect(cardOf(rows.slice(0, 9), true).from).toBe(0)
+  })
+
+  it('keeps sub-agents and plumbing out', () => {
+    expect(drawn([tool('Read'), tool('ToolSearch'), tool('Read'), tool('Task'), tool('Task')])).toEqual(['shut 2/2 Explored 2 files', 'agents 2'])
+  })
+})
+
+describe('the header', () => {
+  const [linear, slack, github] = ['mcp__linear__list_issues', 'mcp__claude_ai_Slack__slack_read_channel', 'mcp__github__get_file']
+  const head = (...names: string[]) => cardOf(names.map((name) => tool(name))).label
+
+  it('says what the steps did, and counts them once they are too many kinds', () => {
+    expect(head(linear, linear, linear)).toBe('Used Linear 3 times')
+    expect(head('Read', linear, 'Bash')).toBe('Explored a file, ran a command, used Linear')
+    expect(head(linear, slack)).toBe('Used Linear and Slack')
+    expect(head(linear, slack, github, 'Bash')).toBe('Used 4 tools')
+    expect(cardOf([tool(linear), tool(slack), tool(github), tool('Bash', 'running')], true).label).toBe('Using 4 tools')
+  })
+
+  it('does not count what Nexus does for itself, unless there is nothing else', () => {
+    const name = tool('mcp__nexus_app__do_app_action', 'done', { id: 'session.rename' })
+    expect(cardOf([name, tool('Read'), tool('Read')])).toMatchObject({ label: 'Explored 2 files', marks: 'read' })
+    expect(cardOf([name, tool('mcp__nexus_app__memory_search')]).label).toBe('Named the session, searched memory')
+  })
+
+  it('shows each mark once, four at most, and a service before a kind of work', () => {
+    expect(cardOf([linear, 'Bash', linear, 'Read', 'Edit', slack, github].map((name) => tool(name))).marks.split('\n')).toEqual(['@Linear', 'command', '@Slack', '@GitHub'])
+  })
+
+  it('says when a call waits for the person', () => {
+    expect(cardOf([tool('Read'), tool('Bash', 'waiting')], true).label).toBe('Waiting for approval')
+  })
+
+  it('counts what failed, and is alarmed only by what an agent does not work around by itself', () => {
+    expect(cardOf([tool('Read'), tool('Bash', 'failed')])).toMatchObject({ failed: 1, bad: false })
+    expect(cardOf([tool('Read'), tool(linear, 'failed')])).toMatchObject({ failed: 1, bad: true })
   })
 })

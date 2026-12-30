@@ -69,6 +69,19 @@ it('picks rich forms in order and substitutes a static image for scripted HTML',
   ])
 })
 
+it('marks a JavaScript output as interactive, keeping words for a person but not the script', () => {
+  const result = (data: object) => ({ output_type: 'display_data', data: { 'application/javascript': 'go()', ...data } })
+  expect(outputs(
+    result({ 'text/plain': '<demo.Script object>' }),
+    result({ 'application/example': 'x', 'text/plain': 'A chart of sales' }),
+    result({ 'image/png': 'YQ==' }),
+  )).toEqual([
+    { kind: 'unsupported', type: 'application/javascript' },
+    { kind: 'unsupported', type: 'application/javascript', plain: 'A chart of sales' },
+    { kind: 'picture', picture: { type: 'image/png', data: 'YQ==' } },
+  ])
+})
+
 it('drops Python object descriptions only when another format is present', () => {
   const result = (plain: string, rest = {}) => ({ output_type: 'execute_result', data: { 'text/plain': plain, ...rest } })
   const plot = '<Figure size 200x100 with 2 Axes>'
@@ -102,4 +115,9 @@ it('omits empty HTML displays without hiding another nonempty format', () => {
     { output_type: 'display_data', data: { ...empty, 'text/markdown': 'Next' } },
     { output_type: 'display_data', data: { 'text/html': '', 'text/plain': '42' } },
   )).toEqual([{ kind: 'markdown', text: 'Next' }, { kind: 'text', from: 'result', text: '42' }])
+})
+
+it('shows nothing for a display without data, and keeps the notice for data it cannot draw', () => {
+  const display = (data: object) => ({ output_type: 'display_data', data })
+  expect(outputs(display({}), display({ 'application/example': {} }))).toEqual([{ kind: 'unsupported', type: 'application/example' }])
 })

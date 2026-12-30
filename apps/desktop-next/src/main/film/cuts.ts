@@ -49,7 +49,11 @@ export function cutsOf(film: Film, store: Kept, restores = RESTORES): Versions {
   return {
     // The first picture of a film is the version from before any edit.
     async drawn(built) {
-      if (composition === built.composition.id) return
+      if (composition === built.composition.id) {
+        // A session that rested comes back with an empty list.
+        if (!film.state.versions.length) await refresh().catch(failed('list'))
+        return
+      }
       composition = built.composition.id
       await ready
       if (film.built === built && !film.signal.aborted) await save(built).catch(failed('first version'))

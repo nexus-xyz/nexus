@@ -2,17 +2,29 @@ import { useContext, useLayoutEffect, useRef, useState, useSyncExternalStore } f
 import { showHidden } from '@shared/links'
 import { type Prompt, useSessionRow } from '@/models/sessions'
 import { cn } from '@/lib/cn'
+import { keysLabel } from '@/models/keys'
 import { agentName } from '@/lib/format'
-import { serviceOf, toolKind, toolWords } from '@/lib/toolWords'
-import { ICONS } from './ToolCall'
-import { BoxSide, Button, Chevron, Icon, MenuItem, SplitButton } from '@/ui'
+import { askedOf, serviceCall, serviceOf, serviceTarget, toolKind, toolWords } from '@/lib/toolWords'
+import { CallPicture } from './CallLogo'
+import { BoxSide, Button, Chevron, MenuItem, SplitButton } from '@/ui'
 import { useAim } from '@/ui/aim'
-import { commandOf, folderOf, isShownRun, lineOf, needsLabel, placeLine } from '../approval'
+import { commandOf, folderOf, isShownRun, lineOf, needsLabel, placeLine } from '../request'
 import { featureOf } from '../prompts'
 import { CopyButton } from './Actions'
-import { Card, type CardProps, OnPage, useAnswer, useGuard, useWhole, YesKeys } from './Card'
+import { Card, type CardProps, InRow, OnPage, useAnswer, useGuard, useWhole, YesKeys } from './Card'
 import { Request, requestText } from './Request'
 import { ToolLogo } from './ServiceLogo'
+
+/** "Send message #releases", "Run a command": as its row says it. The request under it says the rest. */
+function aboutOf({ tool, input }: NonNullable<Prompt['ask']>): { does: string; to?: string; code?: boolean } {
+  const words = toolWords(tool, input)
+  // The logo beside it names a service that people know. Any other's raw name is in the verb.
+  const service = !!serviceCall(tool, input)
+  const file = input.file_path
+  if (!service && typeof file === 'string' && file) return { does: words.verb, to: file, code: true }
+  const does = service ? words.verb : words.wants
+  return { does: showHidden(does.slice(0, 1).toUpperCase() + does.slice(1)), to: (service && serviceTarget(askedOf(tool, input))) || undefined }
+}
 
 /** What the agent wants to do. Allow comes once the whole of it was in view. */
 export function Permission({ session, prompt, more, agent }: CardProps) {
@@ -32,24 +44,37 @@ export function Permission({ session, prompt, more, agent }: CardProps) {
   const folder = ask && folderOf(ask.input)
   const text = ask && requestText(agent, ask.tool, ask.input)
   const simple = ask && commandOf(agent, ask.tool, ask.input) !== undefined
-  const others = [...options.filter((option) => option.decision === 'allowSession'), ...rules]
   // Cards of a page are narrow, and have the buttons of the cards beside them.
-  const small = useContext(OnPage) ? 'sm' : undefined
+  const row = useContext(InRow) !== undefined
+  const small = useContext(OnPage) || row ? 'sm' : undefined
+
+  const others = [...options.filter((option) => option.decision === 'allowSession'), ...rules]
+
+  const about = row && ask ? aboutOf(ask) : undefined
 
   return (
     <Card
       element={element}
       title={showHidden(title)}
+      about={
+        about && (
+          <>
+            {about.does}
+            {about.to && <span className={cn('text-muted-foreground', about.code && 'font-mono text-xs break-all')}> {showHidden(about.to)}</span>}
+          </>
+        )
+      }
       agent={agent}
       logo={ask && !needsApp && <ToolLogo service={serviceOf(ask.tool, ask.input)} />}
       place={placeLine(where)}
-      note={sent ? sending : needsApp ? "This app can't do this. You can only deny it." : undefined}
+      // A row's question is gone in a moment: only a machine that has to wake first is worth a word.
+      note={sent ? (row && sending === 'Sending…' ? undefined : sending) : needsApp ? "This app can't do this. You can only deny it." : undefined}
       error={error}
       more={more}
       footer={
         <>
           {offered('deny') && (
-            <Button size={small} disabled={sent} onClick={() => void answer('deny')}>
+            <Button size={small} variant={row ? 'ghost' : 'secondary'} className={row ? 'bg-hover' : undefined} disabled={sent} onClick={() => void answer('deny')}>
               Deny
             </Button>
           )}
@@ -65,11 +90,13 @@ export function Permission({ session, prompt, more, agent }: CardProps) {
             </Button>
           )}
           {whole && offered('allow') && (
-            // The menu leaves the request in view.
-            <BoxSide value="bottom">
+            // The menu leaves the request in view. In a row that is under the buttons.
+            <BoxSide value={row ? 'top' : 'bottom'}>
               <SplitButton
                 size={small}
                 variant="primary"
+                flat={row}
+                title={row ? keysLabel('Mod+Enter') : undefined}
                 disabled={sent}
                 {...allowing}
                 more="More ways to allow"
@@ -98,7 +125,7 @@ export function Permission({ session, prompt, more, agent }: CardProps) {
       {typeof reason === 'string' && reason && (simple || ask?.description) && <p className="selectable text-sm break-words text-muted-foreground">{showHidden(reason)}</p>}
       {ask ? (
         <div className="relative flex min-h-0 flex-col">
-          <Request agent={agent} tool={ask.tool} input={ask.input} region={region} withCopy={!small} />
+          <Request agent={agent} tool={ask.tool} input={ask.input} region={region} about={about} withCopy={!small} />
           {!small && (
             <div className="absolute top-[7px] right-2 rounded-sm bg-well">
               <CopyButton label="Copy the request" text={() => text ?? ''} />
@@ -183,7 +210,7 @@ function Line({ at, session, prompt, agent, open, onToggle }: { at: number; sess
       <div className={cn('flex min-h-8 items-center gap-1 rounded-sm pr-1', open ? 'bg-selected' : 'hover:bg-hover')}>
         <button type="button" aria-expanded={open} onClick={onToggle} className="flex min-w-0 flex-1 items-center gap-2 rounded-sm py-1 pl-2 text-left text-sm">
           <Chevron open={open} />
-          {prompt.ask && (toolKind(prompt.ask.tool) === 'mcp' ? <ToolLogo service={serviceOf(prompt.ask.tool, prompt.ask.input)} /> : <Icon icon={ICONS[toolKind(prompt.ask.tool)]} size={14} className="shrink-0 text-faint" />)}
+          {prompt.ask && (toolKind(prompt.ask.tool) === 'mcp' ? <ToolLogo service={serviceOf(prompt.ask.tool, prompt.ask.input)} /> : <CallPicture of={toolKind(prompt.ask.tool)} size={14} />)}
           <span className="flex min-w-0 flex-1 flex-col">
             <span ref={label} className={cn('truncate whitespace-pre', !(prompt.ask && toolKind(prompt.ask.tool) === 'mcp') && 'font-mono')}>
               {line}

@@ -23,6 +23,8 @@ interface Props {
   agent?: string | null
   /** Its logo stands there too: the service that it is about. */
   logo?: ReactNode
+  /** What it is about, in the words of the row that asks it. */
+  about?: ReactNode
   /** Where it would happen, at the end of the title's line. */
   place?: string
   note?: ReactNode
@@ -40,12 +42,39 @@ interface Props {
  */
 export const OnPage = createContext<{ about: ReactNode } | undefined>(undefined)
 
-/** The key that says yes, on the button for it. On a page with many cards it is for none of them. */
-export const YesKeys = () => (useContext(OnPage) ? null : <Keys quiet caps={keyCaps('Mod+Enter')} className="text-current! opacity-80" />)
+/** The card is a row of the transcript: it has the picture of its call, and no ground of its own. */
+export const InRow = createContext<{ picture: ReactNode } | undefined>(undefined)
+
+/** The key that says yes, on the button for it. On a page with many cards it is for none of them, and a row stays quiet. */
+export function YesKeys() {
+  const [page, row] = [useContext(OnPage), useContext(InRow)]
+  return page || row ? null : <Keys quiet caps={keyCaps('Mod+Enter')} className="text-current! opacity-80" />
+}
 
 /** A question over the composer. Its middle scrolls, so the answers stay in view however long it is. */
-export function Card({ title, fullTitle, agent, logo, place, note, error, more = 0, children, footer, element, onKeyDown }: Props) {
+export function Card({ title, fullTitle, about, agent, logo, place, note, error, more = 0, children, footer, element, onKeyDown }: Props) {
   const page = useContext(OnPage)
+  const row = useContext(InRow)
+  if (row)
+    return (
+      <section ref={element} role="group" tabIndex={-1} aria-label={title} onKeyDown={onKeyDown} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 rounded-md py-2 pr-2 pl-2.5 shadow-waits outline-none">
+        <header className="flex items-start gap-3 py-1">
+          <span className="flex h-5 shrink-0 items-center">{row.picture}</span>
+          <h2 className="min-w-0 text-sm leading-5 break-words text-foreground">{about ?? title}</h2>
+        </header>
+        {/* Beside its title, and in a narrow window under all of it. */}
+        <div className="flex items-center gap-1.5 self-start @max-[480px]:order-last @max-[480px]:col-span-2 @max-[480px]:justify-end @max-[480px]:pt-1">
+          {note && <span className="mr-1 text-xs text-faint">{note}</span>}
+          {footer}
+        </div>
+        <div className="col-span-2 -ml-0.5 flex max-h-[40vh] min-h-0 flex-col gap-1.5 empty:hidden [&>p]:pl-[30px]">{children}</div>
+        {error && (
+          <p role="alert" className="col-span-2 pl-7 text-sm text-destructive">
+            {error}
+          </p>
+        )}
+      </section>
+    )
   if (page)
     return (
       <section ref={element} role="group" tabIndex={-1} aria-label={title} onKeyDown={onKeyDown} className="flex min-h-0 flex-1 flex-col gap-3 outline-none">
