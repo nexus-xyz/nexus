@@ -1,5 +1,6 @@
-# The leak gate: scans every tracked file for secrets (gitleaks, the semgrep rules, trufflehog's verified findings)
-# and internal references (the blocklist), and a pull request's commits (lines, messages, authors) and its title and
+# Gitleaks, trufflehog and the blocklist scan every tracked file. Semgrep scans changed files on pull requests
+# and merge groups, or every file if the base is unknown or scan inputs change. It scans all files daily on main.
+# The gate also scans a pull request's commits (lines, messages, authors) and its title and
 # description with gitleaks and the blocklist. In a merge group it scans the queue's commits, the squash commits of the
 # queued pull requests on top of main; their titles and descriptions were scanned on the pull request, which needs a
 # passing leak-gate to join the queue. Any finding fails, except an email address in commit metadata or text, which
@@ -18,6 +19,9 @@ on:
     types: [checks_requested]
   push:
     branches: [main]
+  schedule:
+    # The queue's own push skips this job. Check unchanged files on the default branch too.
+    - cron: '23 4 * * *'
 
 permissions:
   contents: read
@@ -95,10 +99,15 @@ jobs:
           exit "$status"
       # A rule that stops flagging its own marked cases would let a leak through as a clean run.
       - name: Semgrep rule tests
-        run: (cd .github/oss-leak-gate && semgrep --test --metrics=off --disable-version-check .)
+        run: |
+          python3 -m unittest discover -s .github/scripts -p test_leak_gate.py
+          (cd .github/oss-leak-gate && semgrep --test --metrics=off --disable-version-check .)
       # Secrets and internal references fail the job.
       - name: Scan the tree
-        run: python3 .github/scripts/leak_gate.py tree --summary "$GITHUB_STEP_SUMMARY"
+        env:
+          # Empty on push and schedule: Semgrep scans the full tree.
+          SEMGREP_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
+        run: python3 .github/scripts/leak_gate.py tree --semgrep-base "$SEMGREP_BASE" --summary "$GITHUB_STEP_SUMMARY"
       # The tree scan sees only the last commit: a secret one commit adds and a later one removes stays in the history.
       # A merge group's commits are the queued pull requests' squash commits on top of main.
       - name: Scan the pull request's commits

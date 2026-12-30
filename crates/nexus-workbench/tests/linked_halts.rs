@@ -32,10 +32,12 @@ fn halt(s: &Setup, id: &str) -> Option<Halt> {
 /// The project's new worktrees run a setup script that waits for a file `setup-go` (30 s at most).
 fn hold_setups(s: &Setup) {
     let go = s.host.memory.join("setup-go");
-    let script = format!(
-        "i=0; while [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done",
-        go.display()
-    );
+    let wait = if cfg!(windows) {
+        "powershell -NoProfile -Command \"$i=0; while (!(Test-Path '{go}') -and $i -lt 600) { Start-Sleep -Milliseconds 50; $i++ }\""
+    } else {
+        "i=0; while [ ! -e '{go}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done"
+    };
+    let script = wait.replace("{go}", &go.display().to_string());
     s.workbench
         .set_project_setup(&s.project, Some(&script))
         .unwrap_or_else(|e| panic!("{e}"));

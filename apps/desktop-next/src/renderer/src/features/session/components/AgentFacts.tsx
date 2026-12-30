@@ -1,5 +1,6 @@
 import { paidThroughNexus } from '@/lib/payers'
 import { useState } from 'react'
+import { failed, notify } from '@/models/notices'
 import { useProject, useSessionRow } from '@/models/sessions'
 import { useGit } from '@/models/workbench/changes'
 import { cn } from '@/lib/cn'
@@ -8,6 +9,9 @@ import { Button, Chevron } from '@/ui'
 /** How full the context is before it says so. */
 const NEAR_FULL = 0.8
 const tokens = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n))
+
+const copy = (what: 'branch' | 'path', text: string) =>
+  navigator.clipboard.writeText(text).then(() => notify(`Copied the ${what}`), failed(`Couldn't copy the ${what}`))
 
 /** Facts about the session, pinned under the list: its context, where it works and what it cost. */
 export function AgentFacts({ session }: { session: string }) {
@@ -63,12 +67,12 @@ export function AgentFacts({ session }: { session: string }) {
           </dl>
           <div className="-ml-2 flex gap-1">
             {branch && (
-              <Button size="sm" variant="ghost" className="font-normal text-muted-foreground hover:text-foreground" onClick={() => void navigator.clipboard.writeText(branch)}>
+              <Button size="sm" variant="ghost" className="font-normal text-muted-foreground hover:text-foreground" onClick={() => void copy('branch', branch)}>
                 Copy branch
               </Button>
             )}
             {git?.folder && (
-              <Button size="sm" variant="ghost" className="font-normal text-muted-foreground hover:text-foreground" onClick={() => void navigator.clipboard.writeText(git.folder!)}>
+              <Button size="sm" variant="ghost" className="font-normal text-muted-foreground hover:text-foreground" onClick={() => void copy('path', git.folder!)}>
                 Copy path
               </Button>
             )}

@@ -284,14 +284,19 @@ pub(crate) fn shell_in(script: &str, cwd: &Path, extra: &[(String, String)], log
     // Nobody can answer a prompt or read colour codes here.
     env.insert("NO_COLOR".into(), "1".into());
     env.insert("FORCE_COLOR".into(), "0".into());
-    let (program, flag) = if cfg!(windows) {
-        ("cmd", "/C")
+    // cmd takes its command line as written ([`process::spawn`] passes it so): `/S /C "script"` runs the script with
+    // its own quotes, and `/D` skips the AutoRun commands in the registry.
+    let (program, args) = if cfg!(windows) {
+        (
+            "cmd",
+            vec!["/D".into(), "/S".into(), "/C".into(), format!("\"{script}\"")],
+        )
     } else {
-        ("/bin/sh", "-c")
+        ("/bin/sh", vec!["-c".into(), script.into()])
     };
     Spawn {
         program: PathBuf::from(program),
-        args: vec![flag.into(), script.into()],
+        args,
         env,
         cwd: cwd.to_path_buf(),
     }

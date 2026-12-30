@@ -404,6 +404,11 @@ impl Setup {
     }
 }
 
+/// A setup script in the shell that runs it: `sh` on Unix, `cmd` on Windows.
+pub fn script(sh: &'static str, cmd: &'static str) -> &'static str {
+    if cfg!(windows) { cmd } else { sh }
+}
+
 pub fn git(dir: &Path, args: &[&str]) {
     let ok = process::command("git")
         .arg("-C")
