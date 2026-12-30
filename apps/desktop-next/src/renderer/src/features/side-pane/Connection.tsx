@@ -21,6 +21,11 @@ export function ConnectionView({ session }: { session: string }) {
     retry: false,
     staleTime: 0,
   })
+  const [refreshing, setRefreshing] = useState(false)
+  const refresh = () => {
+    setRefreshing(true)
+    void read.refetch().finally(() => setRefreshing(false))
+  }
   const [restarting, setRestarting] = useState(false)
   const connection = read.data
   const host = row?.where.kind === 'cloud' ? 'Cloud machine' : row?.where.kind === 'server' ? `Remote · ${row.where.name ?? 'server'}` : 'Local'
@@ -72,7 +77,7 @@ export function ConnectionView({ session }: { session: string }) {
               <p role="alert" className="mt-2 text-sm text-destructive">Couldn&apos;t load the connection details.</p>
             )}
             <div className="mt-3 flex flex-wrap gap-2">
-              <Button size="sm" loading={read.isFetching} onClick={() => void read.refetch()}>
+              <Button size="sm" loading={refreshing} onClick={refresh}>
                 Refresh
               </Button>
               {platform().has.localEngine && (

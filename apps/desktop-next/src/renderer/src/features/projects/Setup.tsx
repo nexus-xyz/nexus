@@ -22,7 +22,16 @@ export function Setup({ project }: { project: GatewayProject }) {
 
 function Known({ project, setup }: { project: GatewayProject; setup: ProjectSetup }) {
   const [script, setScript] = useState<string>()
-  const { save, status, busy } = useSave(['project-setup', project.id])
+  const { save, status, busy, error } = useSave(['project-setup', project.id])
+  const [checking, setChecking] = useState(false)
+  const check = () => {
+    setChecking(true)
+    void save(() => call('projects.checkSetup', { project: project.id }))
+  }
+  const store = (script: string) => {
+    setChecking(false)
+    void save(() => call('projects.saveSetup', { project: project.id, script })).then((saved) => saved && setScript(undefined))
+  }
   const old = setup.checkedAt === undefined ? '' : age(setup.checkedAt, now())
   const words = setupWords(setup, old && (old === 'now' ? 'just now' : `${old} ago`))
   const next = setup.version + 1
@@ -34,7 +43,7 @@ function Known({ project, setup }: { project: GatewayProject; setup: ProjectSetu
   }
   return (
     <>
-      <Section title="Check" action={script === undefined && status}>
+      <Section title="Check" action={checking && error && <span role="alert" className="text-sm text-destructive">Couldn&apos;t check. {error}</span>}>
         <Row label={<Badge tone={words.tone}>{words.label}</Badge>} hint={words.detail}>
           {project.admin && setup.needsGithub && (
             <Button size="sm" onClick={() => navigate('settings', { section: 'connections', row: 'github' })}>
@@ -52,7 +61,7 @@ function Known({ project, setup }: { project: GatewayProject; setup: ProjectSetu
             </Button>
           )}
           {project.admin && setup.status !== 'verifying' && (
-            <Button size="sm" loading={busy && script === undefined} onClick={() => void save(() => call('projects.checkSetup', { project: project.id }))}>
+            <Button size="sm" loading={checking && busy} disabled={busy} onClick={check}>
               Check again
             </Button>
           )}
@@ -64,6 +73,7 @@ function Known({ project, setup }: { project: GatewayProject; setup: ProjectSetu
         action={
           script === undefined && (
             <>
+              {!checking && status}
               {setup.status !== 'failed' && (
                 <Button size="sm" variant="ghost" onClick={inSession}>
                   {setup.script ? 'Change it in a session' : 'Write it in a session'}
@@ -91,11 +101,11 @@ function Known({ project, setup }: { project: GatewayProject; setup: ProjectSetu
           <div className="flex flex-col gap-3 py-3">
             <Textarea autoFocus aria-label="Setup script" rows={10} spellCheck={false} className="font-mono" value={script} onChange={(event) => setScript(event.target.value)} />
             <div className="flex items-center justify-end gap-2">
-              {status}
+              {!checking && status}
               <Button size="sm" onClick={() => setScript(undefined)}>
                 Cancel
               </Button>
-              <Button size="sm" variant="primary" loading={busy} disabled={!script.trim() || script === setup.script} onClick={() => void save(() => call('projects.saveSetup', { project: project.id, script })).then((saved) => saved && setScript(undefined))}>
+              <Button size="sm" variant="primary" loading={!checking && busy} disabled={busy || !script.trim() || script === setup.script} onClick={() => store(script)}>
                 Save version {next}
               </Button>
             </div>
