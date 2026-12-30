@@ -5,10 +5,17 @@ filter = 'package(nexus-workbench) & test(/^setup_user::tests::the_setup_script_
 threads-required = "num-test-threads"
 
 # The schedule needs a real minute. The scenarios can take longer than all the other Windows tests.
-# Start both first so shorter tests can run while they wait.
+# Start both halves of the scenarios and the long waits first.
 [profile.desktop]
-test-threads = 6
+test-threads = 8
 
 [[profile.desktop.overrides]]
-filter = 'package(nexus-host) & (test(=a_schedule_runs_with_the_desktop_closed) | test(=v2::conformance_tests::the_host_plays_every_scenario_it_offers))'
+filter = '''
+  package(nexus-host) & (
+    test(=a_schedule_runs_with_the_desktop_closed)
+    | test(=without_nexus_the_own_plan_runs_and_a_model_through_nexus_stops)
+    | test(=an_agents_tools_work_or_say_why_with_the_desktop_closed)
+    | test(/^v2::conformance_tests::the_host_plays_/)
+  )
+'''
 priority = 100

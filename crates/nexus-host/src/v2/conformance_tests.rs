@@ -760,17 +760,31 @@ fn scenarios() -> Vec<(String, Scenario)> {
         .collect()
 }
 
+// Each scenario has its own host, store and clock. Alternate them between two nextest processes
+// so neither process gets all the scenarios from a slow folder. Both check the full skip list.
 #[test]
-fn the_host_plays_every_scenario_it_offers() {
+fn the_host_plays_even_scenarios() {
+    play_scenarios(0);
+}
+
+#[test]
+fn the_host_plays_odd_scenarios() {
+    play_scenarios(1);
+}
+
+fn play_scenarios(parity: usize) {
     let mut skipped: Vec<&str> = SKIPPED.iter().map(|(name, _)| *name).collect();
     let mut failures = Vec::new();
     let mut played = 0;
-    for (folder, mut scenario) in scenarios() {
+    for (index, (folder, mut scenario)) in scenarios().into_iter().enumerate() {
         if NOT_PLAYED.contains(&folder.as_str()) {
             continue;
         }
         if let Some(at) = skipped.iter().position(|name| *name == scenario.name) {
             skipped.remove(at);
+            continue;
+        }
+        if index % 2 != parity {
             continue;
         }
         played += 1;
