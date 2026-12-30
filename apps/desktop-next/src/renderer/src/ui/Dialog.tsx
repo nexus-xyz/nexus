@@ -51,16 +51,52 @@ interface ModalProps {
   onEscape?(event: KeyboardEvent): void
 }
 
+interface DialogProps extends ModalProps {
+  /** Escape and Cancel return to the opener. An action such as Open closes the dialog itself. */
+  returnFocusOnCancel?: boolean
+}
+
+// These controlled dialogs have no Radix Trigger. Save focusable parents before a virtual
+// row goes away so the keyboard can still return to the surrounding preview.
+function rememberOpener() {
+  const opener = document.activeElement
+  if (!(opener instanceof HTMLElement) || opener === document.body) return
+  const targets = [opener]
+  for (let parent = opener.parentElement; parent; parent = parent.parentElement) {
+    if (parent.hasAttribute('tabindex')) targets.push(parent)
+  }
+  return { opener, targets, cancelled: false }
+}
+
 /** A question, or a short form. Esc and a press beside it are a way out too. */
-export function Dialog({ open, onOpenChange, title, mark, description, children, footer, cancel, className, full, onEscape }: ModalProps) {
+export function Dialog({ open, onOpenChange, title, mark, description, children, footer, cancel, className, full, onEscape, returnFocusOnCancel }: DialogProps) {
   const container = usePortalContainer()
+  const origin = useRef<ReturnType<typeof rememberOpener>>(undefined)
+  function beforeOpen(event: Event) {
+    origin.current = rememberOpener()
+    focusOwn(event)
+  }
+  function change(next: boolean) {
+    if (origin.current) origin.current.cancelled = !next
+    onOpenChange(next)
+  }
+  function afterClose(event: Event) {
+    stayWhereTheyAre(event)
+    const from = origin.current
+    if (event.defaultPrevented || !from || (!from.cancelled && from.opener.isConnected)) return
+    for (const target of from.targets) {
+      if (!target.isConnected) continue
+      target.focus({ preventScroll: true })
+      if (document.activeElement === target) return
+    }
+  }
   return (
-    <D.Root open={open} onOpenChange={onOpenChange}>
+    <D.Root open={open} onOpenChange={returnFocusOnCancel ? change : onOpenChange}>
       <D.Portal container={container}>
         <Shade />
         <D.Content
-          onOpenAutoFocus={focusOwn}
-          onCloseAutoFocus={stayWhereTheyAre}
+          onOpenAutoFocus={returnFocusOnCancel ? beforeOpen : focusOwn}
+          onCloseAutoFocus={returnFocusOnCancel ? afterClose : stayWhereTheyAre}
           onEscapeKeyDown={onEscape}
           data-rises
           className={cn('animate-pop no-drag fixed inset-0 z-50 m-auto flex h-fit max-h-[calc(100vh-32px)] w-[min(440px,calc(100vw-32px))] flex-col rounded-lg bg-menu floats shadow-pop ring-1 ring-ring-menu outline-none', className, full && 'max-sm:h-dvh max-sm:max-h-none max-sm:w-full max-sm:rounded-none')}
