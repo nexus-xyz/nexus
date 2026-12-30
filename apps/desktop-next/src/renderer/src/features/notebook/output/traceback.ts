@@ -42,7 +42,7 @@ export function traceback(shown: string, errorName: string, errorMessage = '') {
 
   // IPython points at the failing line in each call. Plain Python puts the source after File.
   let source = -1
-  for (const file of stack.matchAll(/^[ \t]*File[ \t]+[^\n]*\n/gm)) source = file.index + file[0].length
+  for (const file of stack.matchAll(/^[ \t]*File[ \t][^\n]*\n/gm)) source = file.index + file[0].length
   const runs: { text: string; className: string }[] = []
   let from = 0
   const muted = 'text-muted-foreground'

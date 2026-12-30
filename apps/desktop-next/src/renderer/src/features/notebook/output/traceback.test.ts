@@ -65,6 +65,8 @@ it('stays quick on long lines of a long name', () => {
   const start = performance.now()
   for (const trace of ['a'.repeat(256 * 1024), 'a\n'.repeat(128 * 1024), 'a.'.repeat(128 * 1024)]) traceback(trace, 'a'.repeat(200), 'a'.repeat(100_000))
   traceback('a.'.repeat(128 * 1024), 'a', 'b')
+  // With no message, a last line has no newline to end a pattern.
+  for (const trace of ['File' + ' '.repeat(256 * 1024), ' '.repeat(256 * 1024) + 'File', '-'.repeat(256 * 1024)]) traceback(trace, '')
   expect(performance.now() - start).toBeLessThan(1000)
 })
 
