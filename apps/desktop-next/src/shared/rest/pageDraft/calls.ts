@@ -1,6 +1,6 @@
 import { GatewayError } from '../../gateway'
 import { defineRest, type Rest } from '../api'
-import { parseFrame } from '../board'
+import { parseFrame } from '../board/frame'
 import type { DraftEvent, PageNow } from '../pageDraft'
 import { num, obj, seg, str, strings } from '../read'
 

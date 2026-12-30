@@ -3,9 +3,11 @@ import type { Api, AuthState, CloudOff, DesktopData, EventName, Events, Method, 
 import { withDefaultInterface } from '@shared/defaultInterface'
 import { Gateway, GatewayError } from '@shared/gateway'
 import { type Socket, type Transport, webSocketTransport } from '@shared/nexus-kit/protocol/client'
-import { restHandlers } from '@shared/rest'
+import { firstHandlers } from '@shared/rest/first'
 import type { OrgChoice } from '@shared/rest/orgs'
 import { PERSON_HEADER } from '@shared/siteBoot'
+import { idle } from '@/lib/idle'
+import { loadAgain } from '@/lib/whenLoaded'
 import { asksOnce } from './absent'
 import { leaveFor, onSite, orgPath, signInPath, site } from '../site'
 import type { SpeechSocket } from '@shared/speech'
@@ -55,6 +57,9 @@ const forSomebody = (nobody: () => boolean, transport: Transport): Transport => 
     return { send: () => {}, close: () => void (over = true) }
   },
 })
+
+/** Every call to Gateway's REST API. What the first screen does not ask for comes with the first such call, or once the app is idle. */
+const allHandlers = () => loadAgain(() => import('@shared/rest').then((m) => m.restHandlers))
 
 const bytesOf = (base64: string) => Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))
 
@@ -206,7 +211,7 @@ export function browserPlatform(): Platform {
     'auth.switchOrg': async ({ org }) => {
       if (!site) return signedInElsewhere()
       // Its address has its name, and the switcher knows its id.
-      const all = (await restHandlers['orgs.list']!(undefined, gateway)) as OrgChoice[]
+      const all = (await firstHandlers['orgs.list']!(undefined, gateway)) as OrgChoice[]
       // Settings stay open, at the same page. Nothing else is the same in another organization.
       const settings = onSite.bar?.read()?.startsWith('/settings') ? location.pathname.slice(orgPath(site.org).length) + location.hash : ''
       return leave(orgPath(all.find(({ id }) => id === org)?.slug ?? org) + settings)
@@ -341,6 +346,9 @@ export function browserPlatform(): Platform {
     'app.saveText': ({ name, text }) => save(name, text),
   }
 
+  // Offline by then: the first call gets it.
+  void idle().then(allHandlers).catch(() => {})
+
   const chrome = FAKE ? (new URLSearchParams(location.search).get('chrome') as 'mac' | 'windows' | null) : null
   return {
     kind: 'browser',
@@ -351,7 +359,7 @@ export function browserPlatform(): Platform {
     call: async (method, ...args) => {
       const mine = (own as unknown as Record<string, ((params: unknown) => unknown) | undefined>)[method]
       if (!mine && without && method !== 'notices.list') throw Object.assign(new Error('This needs a Nexus account.'), { status: 401, code: 'no_account' })
-      const answer = mine ? await mine(args[0]) : await restHandlers[method]?.(args[0], gateway)
+      const answer = mine ? await mine(args[0]) : await (firstHandlers[method] ?? (await allHandlers())[method])?.(args[0], gateway)
       return answer as never
     },
     on(event, listener) {
