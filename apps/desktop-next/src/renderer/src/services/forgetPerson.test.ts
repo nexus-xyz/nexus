@@ -22,7 +22,7 @@ const draft = (user: string, org: string) => `nexus.kept/${encodeURIComponent(sc
 const board = (user: string) => `nexus.board-unread|${scope(user, 'acme')}`
 const KEEPS = [draft('u_bo', 'acme'), board('u_bo'), 'nexus.pdf-reading|u_bo', 'nexus.nexus-conversation|u_bo|acme', 'nexus.nexus-asked|u_bo|acme', 'nexus.settings', 'nexus.shortcuts', 'nexus.microphone', 'nexus.library.view', 'theme']
 const GOES = [draft('u_sam', 'acme'), draft('u_sam', 'beta'), board('u_sam'), 'nexus.pdf-reading|u_sam', 'nexus.pdf-imports|u_sam', 'nexus.nexus-conversation|u_sam|acme', 'nexus.nexus-asked|u_sam|acme', `nexus.kept/${encodeURIComponent('out')}/draft/home`]
-const TRACES = ['nexus.lastRoute', 'nexus.home.project', 'nexus.detach.cs_1']
+const TRACES = ['nexus.lastRoute', 'nexus.home.project', 'nexus.shown-project', 'nexus.detach.cs_1']
 
 beforeEach(() => {
   store.clear()

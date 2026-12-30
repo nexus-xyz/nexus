@@ -5,7 +5,6 @@ import { controlledLine, keyOf, nextQuestion, titleOf } from './questions'
 const view = (control: Partial<RemoteControlState> | null, rest: Partial<RemoteView> = {}): RemoteView => ({
   device: { state: 'trusted', code: 'S6324WBKGOCM3TNW', trust: 'approvals' },
   control: control && { available: true, enabled: false, endToEnd: false, ...control },
-  freshSignIn: true,
   names: {},
   ...rest,
 })
@@ -15,7 +14,6 @@ const none = new Set<string>()
 describe('what Remote control asks', () => {
   it('never offers it by itself', () => {
     expect(nextQuestion(view({}), none)).toBeNull()
-    expect(nextQuestion(view({}, { freshSignIn: false }), none)).toBeNull()
   })
 
   it('asks nothing while it cannot work', () => {

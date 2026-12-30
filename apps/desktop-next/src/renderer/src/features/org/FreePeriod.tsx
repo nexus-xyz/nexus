@@ -15,6 +15,22 @@ export function FreePeriod({ data }: { data: Billing }) {
   return data.trial && runs(data.trial, now) ? <Running trial={data.trial} data={data} now={now} /> : null
 }
 
+/** The same for a member, who reads it and changes nothing. */
+export function MemberFreePeriod({ data }: { data: Billing }) {
+  const [now] = useState(Date.now)
+  const { trial } = data
+  if (!trial || !runs(trial, now)) return null
+  const meters = metersOf(data.allowance)
+  const warns = warning(trial, meters)
+  return (
+    <Section title={`${planName(trial.plan, [])}, free until ${day(trial.endsAt)}`} anchor="free-period" action={<span className="text-sm text-muted-foreground">{leftWords(trial, now)}</span>}>
+      {warns && <p role="status" className="py-3 text-sm text-warning">{warns}</p>}
+      <Meters meters={meters} stops={!trial.hasCard} />
+      {!meters.length && <Row label="Your organization uses it for free until then." />}
+    </Section>
+  )
+}
+
 function Running({ trial, data, now }: { trial: Trial; data: Billing; now: number }) {
   const stripe = useStripe()
   const client = useQueryClient()

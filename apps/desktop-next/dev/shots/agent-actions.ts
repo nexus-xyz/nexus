@@ -31,7 +31,7 @@ export default {
     run: async (page) => {
       await request(page).waitFor()
       await page.getByText('Fix the login redirect wants to pin a project').waitFor()
-      // An approval of another kind keeps its own row.
+      // An approval of another kind keeps its own card.
       await page.getByText('Nexus wants to merge a pull request').waitFor()
     },
   },

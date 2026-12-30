@@ -59,12 +59,12 @@ export default {
         })
       }
       await say(page, 'permission please')
-      await page.getByRole('button', { name: /^Allow Ctrl/ }).waitFor()
+      await page.getByRole('button', { name: /^Allow( Ctrl.*)?$/ }).waitFor()
       // A card takes no click in its first moment (ui/Card.tsx).
       await page.waitForTimeout(800)
-      await page.getByRole('button', { name: /^Allow Ctrl/ }).click()
+      await page.getByRole('button', { name: /^Allow( Ctrl.*)?$/ }).click()
       await inBox('Allow')
-      await page.getByRole('button', { name: /^Allow Ctrl/ }).waitFor({ state: 'detached' })
+      await page.getByRole('button', { name: /^Allow( Ctrl.*)?$/ }).waitFor({ state: 'detached' })
       await page.getByText('Tell me if you want the same change in the tests.').waitFor()
       await say(page, 'a question please')
       await page.getByRole('radio', { name: /Yes, for now/ }).click()

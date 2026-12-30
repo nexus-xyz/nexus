@@ -34,6 +34,8 @@ export interface SentUp {
 export interface Unsent {
   session: string
   server: CoreServerName
+  /** Kept privately until the accompanying files and receipts are ready. */
+  preparing?: true
   /** The key of this try. */
   key: string
   text: string
@@ -124,11 +126,12 @@ async function intoTurn(server: CoreServerName, session: string, message: string
   }
 }
 
-type Extra = Pick<Partial<Unsent>, 'attachments' | 'files' | 'now' | 'queues' | 'goesOn' | 'rewind' | 'after' | 'key'>
+type Extra = Pick<Partial<Unsent>, 'preparing' | 'attachments' | 'files' | 'now' | 'queues' | 'goesOn' | 'rewind' | 'after' | 'key'>
 /** Sends a message. `refused`: nothing was changed and nothing is kept, because the session could not go back to the
  *  message it replaces. Whoever sent it still has the words. */
 export async function post(session: string, text: string, { attachments = [], key: id = newKey(), ...more }: Extra = {}): Promise<'sent' | 'waits' | 'refused'> {
   const server = knownSession(session)?.server
+  if (more.preparing && server !== 'local') return 'refused'
   if (!server) {
     useOutbox.put(id, { session, server: 'local', key: id, text, attachments, files: more.files, state: 'back', at: Date.now() })
     tellBack(text)
@@ -141,9 +144,21 @@ export async function post(session: string, text: string, { attachments = [], ke
   const at = Math.max(Date.now(), (before.at(-1)?.[1].at ?? 0) + 1)
   useOutbox.put(id, { session, server, key: id, text, attachments, ...more, state: later ? 'held' : 'sending', at })
   flushKept()
+  if (more.preparing) return 'waits'
   cue('send', session)
   if (later) return 'waits'
   return deliver(id, true)
+}
+
+/** Only the owner of a verified enqueue can release it. A restart uses the same id. */
+export function releasePost(id: string) {
+  const entry = useOutbox.getState()[id]
+  if (!entry?.preparing) return
+  const { preparing: _, ...one } = entry
+  useOutbox.put(id, one)
+  flushKept()
+  cue('send', one.session)
+  return one.state === 'held' ? Promise.resolve('waits' as const) : deliver(id)
 }
 
 const tellBack = (text: string) =>
@@ -163,7 +178,7 @@ export const cameBack = (session: string) => unsentOf(session).filter(([, { stat
 /** `first`: whoever sent it waits for the answer. On a later try nobody does. */
 async function deliver(id: string, first = false): Promise<'sent' | 'waits' | 'refused'> {
   const one = useOutbox.getState()[id]
-  if (!one) return 'sent'
+  if (!one || one.preparing) return 'sent'
   const { session, server, key, text, attachments } = one
   change(id, { state: 'sending', error: undefined, paused: undefined, stopped: undefined })
   try {
@@ -299,7 +314,7 @@ export function takeBack(id: string): Unsent | undefined {
 /** The person's messages to `session` that are on their way, the oldest first. */
 export const unsentOf = (session: string): [string, Unsent][] =>
   Object.entries(useOutbox.getState())
-    .flatMap(([id, one]): [string, Unsent][] => (one?.session === session ? [[id, one]] : []))
+    .flatMap(([id, one]): [string, Unsent][] => (one?.session === session && !one.preparing ? [[id, one]] : []))
     .sort(([, a], [, b]) => a.at - b.at)
 
 /** Out, and nobody answered yet. */
@@ -435,7 +450,7 @@ export function arrived(event: StoredEvent, waiting: readonly [string, Unsent][]
 onScopeReset(() => {
   // The oldest first: the storage has them in no order.
   for (const [id, one] of Object.entries(useOutbox.getState()).sort(([, a], [, b]) => (a?.at ?? 0) - (b?.at ?? 0))) {
-    if (!one || one.state === 'failed' || one.state === 'back') continue
+    if (!one || one.preparing || one.state === 'failed' || one.state === 'back') continue
     if (one.state === 'sent') useOutbox.put(id, undefined)
     else if (one.state === 'held') change(id, { paused: one.paused ?? (Date.now() - one.at >= FRESH ? Date.now() : undefined) })
     else if (waitsAfterStop(id)) continue

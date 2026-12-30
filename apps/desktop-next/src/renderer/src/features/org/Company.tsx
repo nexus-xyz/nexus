@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { type KeyboardEvent, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { confirm, Note, Row, Section, useSave, useWeb } from '@/features/settings'
+import { confirm, Note, Row, SaveButton, Section, useSave, useWeb, Waiting } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { call } from '@/services/platform'
 import { leaveFor, orgPath, site } from '@/services/site'
@@ -49,7 +49,7 @@ const REFUSED: Record<string, string> = {
 const key = ['company-page']
 export function Company() {
   const query = useQuery({ queryKey: key, queryFn: () => call('company.page'), retry: false })
-  if (query.isPending) return null
+  if (query.isPending) return <Waiting what="the public page" />
   return query.data ? <Editor page={query.data} /> : <Note>Public pages are unavailable.</Note>
 }
 
@@ -104,29 +104,36 @@ function Editor({ page }: { page: CompanyPage }) {
       <Switch label={label} checked={value} disabled={busy} onCheckedChange={() => void save.save(() => update(change))} />
     </Row>
   )
-  const next = address?.trim().toLowerCase()
+  const next = address?.trim().toLowerCase() ?? ''
+  const changing = !!next && next !== orgSlug
+  const canChange = changing && !busy && !retitled && links === undefined
+  const enter = (enabled: boolean, run: () => void) => (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'Enter' || event.nativeEvent.isComposing || !enabled || busy) return
+    event.preventDefault()
+    run()
+  }
   return (
     <Section title="Public page" anchor="public-page" action={save.status}>
       {toggle('Public page', page.public, { public: !page.public }, 'Anyone can see a public page.')}
-      <Row label="Page address" hint="Changing this also changes your organization’s address.">
-        <Input aria-label="Page address" value={address ?? orgSlug} disabled={busy} onChange={(e) => setAddress(e.target.value)} />
-        {next && next !== orgSlug && <Button size="sm" disabled={busy || retitled || links !== undefined} onClick={() => changeAddress(next)}>Change</Button>}
+      <Row label="Page address" hint="This is also your organization’s address.">
+        <Input className="w-56!" aria-label="Page address" onKeyDown={enter(canChange, () => changeAddress(next))} value={address ?? orgSlug} disabled={busy} onChange={(e) => setAddress(e.target.value)} />
+        {changing && <Button size="sm" className="order-first animate-fade" disabled={!canChange} onClick={() => changeAddress(next)}>Change</Button>}
       </Row>
       <Row label="Description">
-        <Input aria-label="Description" disabled={busy} maxLength={160} value={title ?? page.title} onChange={(e) => setTitle(e.target.value)} />
-        {retitled && <Button size="sm" disabled={busy} onClick={() => void saveTitle()}>Save</Button>}
+        <Input className="w-56!" aria-label="Description" onKeyDown={enter(retitled, saveTitle)} disabled={busy} maxLength={160} value={title ?? page.title} onChange={(e) => setTitle(e.target.value)} />
+        <SaveButton aria-label="Save description" changed={retitled} disabled={busy} onClick={() => void saveTitle()} />
+      </Row>
+      <Row label="Links">
+        {draft.length < 4 && <Button size="sm" disabled={busy} onClick={() => setLinks([...draft, { label: '', url: '' }])}>Add link</Button>}
+        <SaveButton aria-label="Save links" changed={links !== undefined} disabled={busy} onClick={() => void saveLinks()} />
       </Row>
       {draft.map((link, index) => (
         <Row key={index} label={`Link ${index + 1}`}>
-          <Input aria-label={`Link ${index + 1} name`} placeholder="Name" maxLength={40} disabled={busy} value={link.label} onChange={(e) => setLinks(draft.map((one, i) => i === index ? { ...one, label: e.target.value } : one))} />
-          <Input aria-label={`Link ${index + 1} address`} placeholder="https://" disabled={busy} value={link.url} onChange={(e) => setLinks(draft.map((one, i) => i === index ? { ...one, url: e.target.value } : one))} />
+          <Input aria-label={`Link ${index + 1} name`} placeholder="Name" onKeyDown={enter(links !== undefined, saveLinks)} maxLength={40} disabled={busy} value={link.label} onChange={(e) => setLinks(draft.map((one, i) => i === index ? { ...one, label: e.target.value } : one))} />
+          <Input aria-label={`Link ${index + 1} address`} placeholder="https://" onKeyDown={enter(links !== undefined, saveLinks)} disabled={busy} value={link.url} onChange={(e) => setLinks(draft.map((one, i) => i === index ? { ...one, url: e.target.value } : one))} />
           <Button size="sm" disabled={busy} onClick={() => setLinks(draft.filter((_, i) => i !== index))}>Remove</Button>
         </Row>
       ))}
-      <Row label="Links">
-        {draft.length < 4 && <Button size="sm" disabled={busy} onClick={() => setLinks([...draft, { label: '', url: '' }])}>Add link</Button>}
-        {links !== undefined && <Button size="sm" disabled={busy} onClick={() => void saveLinks()}>Save</Button>}
-      </Row>
       {toggle('Keep member profiles private', page.membersCap === 'private', { membersCap: page.membersCap === 'private' ? 'any' : 'private' }, 'While on, no member’s profile is public.')}
       {toggle('Show activity', page.showActivity, { showActivity: !page.showActivity }, 'Work by day. Never prompts, repositories or spend.')}
       {toggle('Show members with public profiles', page.showMembers, { showMembers: !page.showMembers })}

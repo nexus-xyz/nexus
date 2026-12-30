@@ -86,10 +86,10 @@ export function plansPage(gateway: Gateway, who: () => string | undefined, keep:
       return person && (await keep.hasPlan(person)) ? [{ id: HERE, agent: 'claude', kept: 'computer' }] : []
     },
     machines: (): Record<string, PlanDelivery> => machines.all,
-    /** Gives the session's machine the Claude plan, if it waits for one. */
-    give(session: string): void {
+    /** Gives the session's machine the Claude plan, if it waits for one. `woke`: the session works, so its machine is up or about to be. */
+    give(session: string, woke = false): void {
       const person = who()
-      if (person) machines.start(session, 'claude', true, (goesOn) => giveSealed(() => gateway, session, () => keep.keptPlan(person), () => goesOn() && who() === person, every), (error) => (error instanceof GatewayError ? withoutTokens(error.message) : undefined))
+      if (person) machines.start(session, 'claude', true, (goesOn) => giveSealed(() => gateway, session, () => keep.keptPlan(person), () => goesOn() && who() === person, every, woke), (error) => (error instanceof GatewayError ? withoutTokens(error.message) : undefined))
     },
     async forget(): Promise<void> {
       const person = who()

@@ -15,6 +15,7 @@
 //! A Confirm-tier action asks the person first, on a card in the calling session ([`confirm`]).
 //!
 //! A window-backed action runs in a Nexus window ([`window`]); with none open it is refused with `ui_unavailable`.
+//! Each action's [`Class`] says which of the two it needs, so Gateway's relay knows where it can run.
 //!
 //! Agents read and change only the settings on an allowlist ([`settings`]), in a window too.
 
@@ -63,6 +64,25 @@ impl Tier {
             Tier::Read => "read",
             Tier::Reversible => "reversible",
             Tier::Confirm => "confirm",
+        }
+    }
+}
+
+/// What an action needs to run. Gateway's relay reads it: a state action runs where the session store is, a window
+/// action only where a Nexus window is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Class {
+    /// Reads or changes stored state. Runs with no window.
+    State,
+    /// Needs the person's Nexus app: its window, or its review in Desktop.
+    Window,
+}
+
+impl Class {
+    pub fn label(self) -> &'static str {
+        match self {
+            Class::State => "state",
+            Class::Window => "window",
         }
     }
 }
@@ -142,12 +162,21 @@ impl Ui {
 impl Action {
     /// What `find_app_action` lists for this action.
     pub fn describe(&self) -> Value {
-        describe_action(self.id, self.summary, self.tier, (self.args)())
+        describe_action(self.id, self.summary, self.tier, self.class(), (self.args)())
+    }
+
+    /// Where it can run, from [`Runs`]: the store and the undo executor need no window; a window, MCP setup and custom
+    /// ACP setup need the person's Desktop.
+    pub fn class(&self) -> Class {
+        match self.runs {
+            Runs::Store(_) | Runs::Undo => Class::State,
+            Runs::Window(_) | Runs::Mcp(_) | Runs::AcpSetup(_) => Class::Window,
+        }
     }
 }
 
-pub(crate) fn describe_action(id: &str, summary: &str, tier: Tier, args: Value) -> Value {
-    json!({"id": id, "summary": summary, "tier": tier.label(), "args": args})
+pub(crate) fn describe_action(id: &str, summary: &str, tier: Tier, class: Class, args: Value) -> Value {
+    json!({"id": id, "summary": summary, "tier": tier.label(), "class": class.label(), "args": args})
 }
 
 /// A call to an action: its id and arguments. An undo is a list of these.
@@ -321,6 +350,22 @@ pub const CATALOG: &[Action] = &[
             "This session",
             "snooze-session",
         ),
+    },
+    Action {
+        id: "session.stop",
+        summary: "Stop sessions' running turns. A message starts them again.",
+        args: store::session_ids_args,
+        tier: Tier::Reversible,
+        runs: Runs::Store(store::session_stop),
+        ui: None,
+    },
+    Action {
+        id: "session.mark_read",
+        summary: "Mark sessions read. Unread marks live in each Nexus app, so the engine can't change them.",
+        args: store::session_ids_args,
+        tier: Tier::Reversible,
+        runs: Runs::Store(store::session_mark_read),
+        ui: None,
     },
     Action {
         id: "project.pin",

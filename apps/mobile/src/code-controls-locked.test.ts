@@ -17,7 +17,7 @@ vi.mock("react-native", () => {
 });
 vi.mock("./auth", () => ({ useAuth: () => ({}) }));
 vi.mock("./conversation-composer", () => ({ Composer: ({ children }: { children?: ReactNode }) => createElement("div", null, children) }));
-vi.mock("./composer-controls", () => ({ ComposerSend: () => null, composerControls: {}, INPUT_PAD: 0 }));
+vi.mock("./composer-controls", () => ({ ComposerSend: ({ disabled, label, onPress }: { disabled: boolean; label: string; onPress: () => void }) => createElement("button", { "data-testid": "send", "aria-label": label, disabled, onClick: onPress }), composerControls: {}, INPUT_PAD: 0 }));
 vi.mock("./controls", () => ({ TextInput: () => createElement("input") }));
 vi.mock("./haptics", () => ({ haptic: vi.fn() }));
 vi.mock("./icon", () => ({ Icon: () => null }));
@@ -47,7 +47,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function show(props: { unlocked?: boolean; checkingKey?: boolean; unconfirmed?: string }) {
+async function show(props: { unlocked?: boolean; checkingKey?: boolean; unconfirmed?: string; running?: boolean; holdSend?: boolean; control?: never }) {
   await act(async () => root.render(createElement(CodeControlForm, { events: [], running: false, unlocked: false, bottom: 0, control: control as never, ...props })));
 }
 const confirm = () => host.querySelector<HTMLButtonElement>('[data-testid="code-control-confirm"]');
@@ -81,4 +81,17 @@ it("keeps its own words while the key copy is on its way, with no Confirm action
   expect(host.textContent).toContain("This phone needs the session’s current key.");
   expect(host.textContent).not.toContain(UNCONFIRMED_TEXT);
   expect(confirm()).toBeNull();
+});
+
+it("holds a message while a cloud start's files are on their way, but not Stop", async () => {
+  const send = () => host.querySelector<HTMLButtonElement>('[data-testid="send"]')!;
+  const typed = { ...control, delivery: { kind: "failed", id: "a_1", message: "", action: { kind: "send", text: "Go on" } } } as never;
+  await show({ unlocked: true, control: typed, holdSend: true });
+  expect(send().disabled).toBe(true);
+  await show({ unlocked: true, control: typed });
+  expect(send().disabled).toBe(false);
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await show({ unlocked: true, running: true, holdSend: true });
+  expect([send().getAttribute("aria-label"), send().disabled]).toEqual(["Stop this session", false]);
 });

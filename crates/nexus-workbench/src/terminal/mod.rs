@@ -13,6 +13,8 @@ pub(crate) mod pager_tests;
 mod played;
 pub(crate) mod process;
 mod rest;
+#[cfg(test)]
+pub(crate) mod run_fixture;
 pub mod session;
 #[cfg(test)]
 mod tests;
@@ -22,6 +24,8 @@ mod update_hold_tests;
 mod waits;
 pub(crate) mod watch;
 mod watch_limit;
+#[cfg(all(test, windows))]
+mod windows_quote_tests;
 
 pub use watch_limit::WatchNoticeLimit;
 
@@ -39,10 +43,10 @@ use crate::event::PermissionMode;
 use crate::lease::{Claim, Work};
 use crate::running_work::TerminalCommand;
 
-pub use crate::event::{WatchEnd, WatchNotice};
+pub use crate::event::{SilentNotice, WatchEnd, WatchNotice};
 pub use leftover::{LeftoverCommand, LeftoverNotice, leftover_notice};
 pub(crate) use tools::{DeferredReview, EXECUTION_TOOLS, NAMES, defer_review, definitions};
-pub use watch::silence::{SilentNotice, silent_notice};
+pub use watch::silence::silent_notice;
 pub const FEATURE: &str = "shared-terminal";
 /// The longest command the shared terminal takes, in bytes. A command runs as the shell's one `-c` argument, so it
 /// stays under the most the system takes for one argument: 128 KiB on Linux (`MAX_ARG_STRLEN`), less on Windows,
@@ -352,6 +356,8 @@ struct Registry {
     restarted: Vec<watch::restart::Restarted>,
     /// Restart notices a session's agent gets with its next message, by session.
     owed_notices: HashMap<String, Vec<String>>,
+    /// The sessions whose log was read for the notices an earlier run owed them.
+    owed_read: std::collections::HashSet<String>,
     /// Why no exit notice reached a watched command's session, by command id, for its parent's stall report.
     no_notice: HashMap<String, watch::NoNotice>,
     /// Each new execution gets it ([`Execution::played`]).

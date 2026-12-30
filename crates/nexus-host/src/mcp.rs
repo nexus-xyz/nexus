@@ -40,6 +40,9 @@ pub fn serve(args: &[String]) -> Option<i32> {
         let paths = std::env::var_os(REDACTION_DIR_ENV).map(PathBuf::from).map(Paths::at);
         return Some(builtin(paths.as_ref()));
     }
+    if args.iter().any(|arg| arg == nexus_workbench::video_routing::ARG) {
+        return Some(nexus_workbench::mcp_bridge::serve_video());
+    }
     nexus_workbench::mcp_bridge::serve_browser().or_else(nexus_workbench::mcp_launch::serve)
 }
 

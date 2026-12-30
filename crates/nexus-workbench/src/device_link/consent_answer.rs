@@ -1,11 +1,10 @@
 //! "Enable Remote control on this computer?" for a process with no app around it: the CLI and `nexus-host`. It keeps
-//! the person's answer in that process's store, as the app keeps its own ([`super::consent`]), with the same 18-hour
-//! sign-in rule. It tells Gateway before it returns, because the process may end right after. Only the person's
-//! answer here sets it: Gateway's record never does.
+//! the person's answer in that process's store, as the app keeps its own ([`super::consent`]). It tells Gateway before
+//! it returns, because the process may end right after. Only the person's answer here sets it: Gateway's record never
+//! does.
 
 use std::time::Duration;
 
-use super::consent::{SIGN_IN_AGAIN, sign_in_fresh};
 use crate::Result;
 use crate::session_sync::{Backend, Identity};
 use crate::store::Store;
@@ -62,16 +61,12 @@ impl<'a> Answerer<'a> {
         }
     }
 
-    /// Keeps the person's answer here, then tells Gateway (`PUT` for a yes, `DELETE` for a no). `signed_in_at` is the
-    /// last sign-in, in Unix ms by this computer's clock: a yes needs one within the last 18 hours. A yes turns Remote
+    /// Keeps the person's answer here, then tells Gateway (`PUT` for a yes, `DELETE` for a no). A yes turns Remote
     /// control on; a no leaves the switch as it is. An error after the answer is kept means only Gateway did not hear
     /// it: the `serve` socket records a yes again when it dials.
-    pub async fn answer(&self, accept: bool, signed_in_at: Option<i64>) -> Result<()> {
-        let now = crate::now_ms();
-        if accept && !sign_in_fresh(signed_in_at, now) {
-            return Err(SIGN_IN_AGAIN.to_string());
-        }
-        self.store.set_remote_control_consent(self.identity(), accept, now)?;
+    pub async fn answer(&self, accept: bool) -> Result<()> {
+        self.store
+            .set_remote_control_consent(self.identity(), accept, crate::now_ms())?;
         if accept {
             self.store.set_control_enabled(self.identity(), true)?;
         }

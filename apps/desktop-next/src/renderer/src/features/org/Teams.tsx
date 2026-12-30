@@ -2,12 +2,12 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus } from 'lucide-react'
 import { useState } from 'react'
 import { flushSync } from 'react-dom'
-import { CardTitle, confirm, FormRow, Loaded, Note, One, Row, Section, Table, useSave } from '@/features/settings'
+import { confirm, FormRow, Loaded, Note, One, Row, Section, Table, useSave } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { navigate, useRoute } from '@/models/navigation'
 import { notify } from '@/models/notices'
 import { call } from '@/services/platform'
-import { Badge, Button, Input, Select, Switch } from '@/ui'
+import { Badge, Button, Input, Select, Skeleton, Switch } from '@/ui'
 import type { PendingPerson, Team, TeamChanges, TeamDetail, TeamMember } from '@shared/rest/teams'
 import { usd } from './format'
 import { Scope } from './Policy'
@@ -95,8 +95,8 @@ function Waiting({ teams }: { teams: Team[] }) {
             <>
               {people.map(({ email, entries }) => (
                 <Row key={email} label={email} hint={describe(entries, teams)}>
-                  <Button size="sm" aria-label={`Cancel ${email}`} onClick={() => confirm({ title: `Cancel ${email} in every team?`, action: 'Cancel in every team', danger: true, run: () => call('teams.cancelPending', { email }).then(() => done(`Cancelled ${email}.`)) })}>
-                    Cancel
+                  <Button size="sm" aria-label={`Cancel invite of ${email}`} onClick={() => confirm({ title: `Cancel ${email} in every team?`, action: 'Cancel in every team', cancel: 'Keep invite', danger: true, run: () => call('teams.cancelPending', { email }).then(() => done(`Cancelled ${email}.`)) })}>
+                    Cancel invite
                   </Button>
                 </Row>
               ))}
@@ -176,8 +176,9 @@ function Team({ slug, teams, manage, open }: { slug: string; teams: Team[]; mana
 function Detail({ team, teams, manage, open }: { team: TeamDetail; teams: Team[]; manage: boolean; open(slug: string | null): void }) {
   const access = useAccess()
   const save = useSave(['teams'])
-  // A refusal reads as nothing to show: only the team's people and admins see its spend.
   const spend = useQuery({ queryKey: ['teams', team.slug, 'spend'], queryFn: () => call('teams.spend', { slug: team.slug }), retry: false })
+  const denied = (spend.error as { status?: number } | null)?.status === 403
+  const totals = spend.isSuccess ? spend.data : undefined
   const makeDefault = () => void save.save(() => call('teams.setDefault', { slug: team.slug }), `${team.name} is now your default team.`)
   const part = team.myRole === 'lead' ? 'You lead this team.' : team.myRole ? "You're a member." : "You're not in this team."
   const standing = team.isDefault ? 'Your default team. What you spend counts here.' : team.myRole ? 'Not your default team.' : manage ? 'You can still edit it because you manage teams.' : ''
@@ -197,9 +198,11 @@ function Detail({ team, teams, manage, open }: { team: TeamDetail; teams: Team[]
         />
         <Row
           label="Spent, last 30 days"
-          hint={spend.data ? `${count(spend.data.calls, 'call', 'calls')}${team.children.length ? ', with the teams inside it' : ''}` : 'Only its members and admins see this.'}
+          hint={totals ? `${count(totals.calls, 'call', 'calls')}${team.children.length ? ', with the teams inside it' : ''}` : denied ? 'Only its members and admins see this.' : spend.isError ? "Couldn't load spending." : undefined}
         >
-          <span className="text-sm tabular-nums">{spend.data?.spentUsd == null ? '–' : usd(spend.data.spentUsd)}</span>
+          {spend.isPending && <span role="status" aria-label="Loading spending" className="w-16"><Skeleton /></span>}
+          {spend.isError && !denied && <Button size="sm" onClick={() => void spend.refetch()}>Try again</Button>}
+          {totals && <span className="text-sm tabular-nums">{totals.spentUsd == null ? '–' : usd(totals.spentUsd)}</span>}
           {access.can('spend.read_all') && (
             <Button size="sm" onClick={() => navigate('settings', { section: 'usage', row: `team:${team.slug}` })}>
               Usage by person
@@ -219,16 +222,15 @@ function Detail({ team, teams, manage, open }: { team: TeamDetail; teams: Team[]
           ))}
         </Section>
       )}
-      <Members team={team} manage={manage} userId={access.userId} spent={spend.data?.people} makeDefault={makeDefault} />
+      <Members team={team} manage={manage} userId={access.userId} spent={totals?.people} />
       {manage && <Add team={team} />}
-      <CardTitle className="mt-8 mb-2.5">Models</CardTitle>
       <Scope team={team.slug} />
       {manage && <Settings key={team.slug} team={team} teams={teams} open={open} />}
     </>
   )
 }
 
-function Members({ team, manage, userId, spent, makeDefault }: { team: TeamDetail; manage: boolean; userId: string; spent?: Record<string, number>; makeDefault(): void }) {
+function Members({ team, manage, userId, spent }: { team: TeamDetail; manage: boolean; userId: string; spent?: Record<string, number> }) {
   const client = useQueryClient()
   const after = (text: string) => async () => {
     done(text)
@@ -251,20 +253,20 @@ function Members({ team, manage, userId, spent, makeDefault }: { team: TeamDetai
               <>
                 {member ? (
                   <>
-                    <div className="truncate">
+                    <div>
                       {member.name || member.email || 'Someone'}
                       {member.userId === userId && ' (you)'}
                     </div>
-                    {member.name && <div className="truncate text-xs text-muted-foreground">{member.email}</div>}
+                    {member.name && <div className="text-xs text-muted-foreground">{member.email}</div>}
                   </>
                 ) : (
                   <>
-                    <div className="truncate">{waiting!.email}</div>
-                    <div className="truncate text-xs text-muted-foreground">Pending until they join</div>
+                    <div>{waiting!.email}</div>
+                    <div className="text-xs text-muted-foreground">Pending until they join</div>
                   </>
                 )}
                 {/* A narrow card has no room for more columns: what they say goes under the name. */}
-                <span className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground lg:hidden">
+                <span className="hidden flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground @max-3xl:flex">
                   {memberFacts({
                     lead: (member ?? waiting)!.lead,
                     pending: !member,
@@ -272,7 +274,7 @@ function Members({ team, manage, userId, spent, makeDefault }: { team: TeamDetai
                     home: waiting?.home ?? false,
                     spentUsd: member ? spent?.[member.userId] : undefined,
                   }).map((fact) => (
-                    <span key={fact.key} className="min-w-0 sm:whitespace-nowrap">
+                    <span key={fact.key} className="min-w-0">
                       {fact.key === 'role' ? (
                         <>
                           <span className="sr-only">{fact.label}: </span>
@@ -287,26 +289,21 @@ function Members({ team, manage, userId, spent, makeDefault }: { team: TeamDetai
               </>
             ),
           },
-          { head: 'Role', wide: true, cell: ({ member, waiting }) => <Badge tone={(member ?? waiting)!.lead ? 'info' : 'neutral'}>{roleLabel((member ?? waiting)!.lead)}</Badge> },
-          { head: 'Spent, 30 days', wide: true, end: true, cell: ({ member }) => spendLabel(member ? spent?.[member.userId] : undefined) },
-          { head: 'Default team', wide: true, cell: ({ member, waiting }) => defaultTeamLabel(!member, member?.isDefault ?? false, waiting?.home ?? false) },
+          { head: 'Role', wide: 'very', cell: ({ member, waiting }) => <Badge tone={(member ?? waiting)!.lead ? 'info' : 'neutral'}>{roleLabel((member ?? waiting)!.lead)}</Badge> },
+          { head: 'Spent, 30 days', wide: 'very', end: true, cell: ({ member }) => spendLabel(member ? spent?.[member.userId] : undefined) },
+          { head: 'Default team', wide: 'very', cell: ({ member, waiting }) => defaultTeamLabel(!member, member?.isDefault ?? false, waiting?.home ?? false) },
           {
             head: '',
             cell: ({ member, waiting }) => (
               <span className="flex justify-end gap-2 max-sm:flex-col max-sm:items-end">
-                {member?.userId === userId && !member.isDefault && (
-                  <Button size="sm" onClick={makeDefault}>
-                    Make default
-                  </Button>
-                )}
                 {manage && member && (
                   <Button size="sm" aria-label={`Remove ${member.name || member.email}`} onClick={() => confirm({ title: `Remove from ${team.name}?`, body: 'They stay in the organization.', action: 'Remove from team', danger: true, run: () => call('teams.removeMember', { slug: team.slug, userId: member.userId }).then(after(`Removed ${member.email || member.userId} from ${team.name}.`)) })}>
                     Remove
                   </Button>
                 )}
                 {manage && waiting && (
-                  <Button size="sm" aria-label={`Cancel invite of ${waiting.email}`} onClick={() => confirm({ title: `Cancel ${waiting.email} in ${team.name}?`, action: 'Cancel invite', danger: true, run: () => call('teams.cancelPending', { id: waiting.id }).then(after(`Cancelled ${waiting.email} in ${team.name}.`)) })}>
-                    Cancel
+                  <Button size="sm" aria-label={`Cancel invite of ${waiting.email}`} onClick={() => confirm({ title: `Cancel ${waiting.email} in ${team.name}?`, action: 'Cancel invite', cancel: 'Keep invite', danger: true, run: () => call('teams.cancelPending', { id: waiting.id }).then(after(`Cancelled ${waiting.email} in ${team.name}.`)) })}>
+                    Cancel invite
                   </Button>
                 )}
               </span>
@@ -347,7 +344,7 @@ function Add({ team }: { team: TeamDetail }) {
       >
         <div className="flex flex-wrap gap-2 py-3">
           <Input aria-label="Email of the person" placeholder="person@company.com" type="email" value={email} onChange={(e) => setEmail(e.target.value)} className="min-w-52 flex-1" />
-          <Select label="Role in the team" value={role} onValueChange={(v) => setRole(v as 'member' | 'lead')} options={[{ value: 'member', label: 'Member' }, { value: 'lead', label: 'Lead' }]} className="min-w-28" />
+          <Select label="Role in the team" value={role} onValueChange={(v) => setRole(v as 'member' | 'lead')} options={[{ value: 'member', label: 'Member' }, { value: 'lead', label: 'Lead' }]} className="min-w-28!" />
           <Button type="submit" disabled={!typed.includes('@')} loading={save.busy}>
             Add to team
           </Button>
@@ -397,22 +394,30 @@ function Settings({ team, teams, open }: { team: TeamDetail; teams: Team[]; open
 
   return (
     <Section title="Team settings" anchor="team-settings">
-      <FormRow label="Name">{(id) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} />}</FormRow>
-      <FormRow label="Short name">{(id) => <Input id={id} value={slug} onChange={(e) => setSlug(e.target.value)} />}</FormRow>
-      <FormRow label="Kind">{(id) => <Input id={id} value={level} maxLength={32} onChange={(e) => setLevel(e.target.value)} />}</FormRow>
-      <FormRow label="Description">{(id) => <Input id={id} value={description} onChange={(e) => setDescription(e.target.value)} />}</FormRow>
-      <Row label="Parent team" hint="Moving a team keeps its history.">
-        <Select label="Parent team" value={parent} onValueChange={setParent} options={[{ value: 'top', label: 'Top level' }, ...teams.filter((t) => !blocked.has(t.slug)).map((t) => ({ value: t.slug, label: t.name }))]} />
-      </Row>
-      <div className="flex flex-wrap items-center justify-end gap-3 py-3">
-        <span role="alert" className="text-sm text-destructive">
-          {invalid}
-        </span>
-        {save.status}
-        <Button variant="primary" disabled={!Object.keys(changes).length} loading={save.busy} onClick={submit}>
-          Save changes
-        </Button>
-      </div>
+      <form
+        className="divide-y divide-border"
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (!save.busy && Object.keys(changes).length) submit()
+        }}
+      >
+        <FormRow label="Name">{(id) => <Input id={id} value={name} onChange={(e) => setName(e.target.value)} />}</FormRow>
+        <FormRow label="Short name">{(id) => <Input id={id} value={slug} onChange={(e) => setSlug(e.target.value)} />}</FormRow>
+        <FormRow label="Kind">{(id) => <Input id={id} value={level} maxLength={32} onChange={(e) => setLevel(e.target.value)} />}</FormRow>
+        <FormRow label="Description">{(id) => <Input id={id} value={description} onChange={(e) => setDescription(e.target.value)} />}</FormRow>
+        <Row label="Parent team" hint="Moving a team keeps its history.">
+          <Select label="Parent team" value={parent} onValueChange={setParent} options={[{ value: 'top', label: 'Top level' }, ...teams.filter((t) => !blocked.has(t.slug)).map((t) => ({ value: t.slug, label: t.name }))]} />
+        </Row>
+        <div className="flex flex-wrap items-center justify-end gap-3 py-3">
+          <span role="alert" className="text-sm text-destructive">
+            {invalid}
+          </span>
+          {save.status}
+          <Button variant="primary" disabled={!Object.keys(changes).length} loading={save.busy} type="submit">
+            Save changes
+          </Button>
+        </div>
+      </form>
       <Row label="Delete team" hint={inside ? `Also deletes ${count(inside, 'child team', 'child teams')} inside it, and removes everyone from these teams. Past spend stays in Usage.` : 'This also removes everyone from the team. Past spend stays in Usage.'}>
         <Button
           size="sm"

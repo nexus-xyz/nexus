@@ -18,7 +18,7 @@ vi.mock('@/services/platform', async (real) => ({
   },
 }))
 
-const can = ['org.billing', 'referrals.read', 'provider_keys.manage', 'policy.manage', 'chat_apps.manage', 'spend.read_all']
+const can = ['org.billing', 'referrals.read', 'provider_keys.manage', 'policy.manage', 'chat_apps.manage', 'spend.read_all', 'artifacts.manage_external']
 const access = (more: Partial<Access> = {}, permissions = can): Access => ({ signedIn: true, known: true, personal: false, role: 'owner', org: 'o', orgName: 'Acme', orgSlug: 'acme', userId: 'u', features: {}, teams: [], can: (one) => permissions.includes(one), ...more })
 /** Each row of a list, with its tabs, `>` what opens from its page, and `↗` a page of the website. */
 const list = (who: Access, scope: 'you' | 'org') =>
@@ -94,7 +94,8 @@ describe("the settings' list", () => {
       ['Tools: Skills', '> Browse', '> Import settings', '> Installed'],
       ['Environments: Projects'],
       ['Environments: Schedules'],
-      ['Environments: This computer', 'This computer', 'Remote control'],
+      ['Environments: This computer'],
+      ['Environments: Remote control'],
       ['Environments: Cloud machines', '> Sleep'],
       ['Privacy'],
       ['Advanced', '> Hooks', '> Nexus server', '> Servers', '> History', '> API keys', '> Developer apps'],
@@ -102,7 +103,7 @@ describe("the settings' list", () => {
     ])
     expect(list(access(), 'org')).toEqual([
       ['Overview'],
-      ['General'],
+      ['General', 'General', 'External shares'],
       ['People', 'Members', 'Teams'],
       ['Usage and billing', 'Usage', 'Calls', 'Coding agents', 'Cloud', 'Budgets', 'Billing'],
       ['Policies: Models', 'Model policy', 'Provider keys', 'Catalog', 'Providers'],
@@ -122,7 +123,9 @@ describe("the settings' list", () => {
     const alone = layout(settingsSections.all(), access({ personal: true })).map((one) => one.label)
     expect(new Set(alone).size).toBe(alone.length)
     const member = rows(access({}, []))
-    for (const one of ['Overview', 'Policies: Connectors', 'Billing', 'Calls', 'Budgets', '> Referrals']) expect(member, one).not.toContain(one)
+    for (const one of ['Overview', 'External shares', 'Policies: Connectors', 'Calls', 'Budgets', '> Referrals']) expect(member, one).not.toContain(one)
+    // Their seat, the free period and whom to ask are there.
+    expect(member).toContain('Billing')
     // Without an account nothing of the website is offered.
     expect(rows(access({ signedIn: false }, [])).filter((one) => one.startsWith('↗'))).toEqual([])
   })
@@ -317,6 +320,8 @@ const WANTED: [string, string][] = [
   ['gemini key', 'providers'],
   ['web search', 'general:web-search'],
   ['public links', 'general:sharing'],
+  ['external shares', 'external-shares'],
+  ['reported artifacts', 'external-shares'],
   ['logo', 'general:identity'],
   ['audit', 'audit'],
   ['notion', 'connections:notion'],
@@ -365,6 +370,11 @@ describe('the search', () => {
     expect(daytona()).toBe('cloud-machines:own-cloud')
     queryClient.removeQueries({ queryKey: ['ownClouds'] })
     queryClient.removeQueries({ queryKey: ['me'] })
+  })
+  it('finds the hosted apps only where the organization has them', () => {
+    const hosted = (apps: boolean) => first('hosted apps', access({ features: { apps } }))[0]?.key.split(':')[0]
+    expect(hosted(true)).toBe('apps')
+    expect(hosted(false)).not.toBe('apps')
   })
   it('narrows by the page, and says nothing for nonsense', () => {
     expect(first('claude billing')[0]?.where).toBe('You › Agents and plans')

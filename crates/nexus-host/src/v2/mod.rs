@@ -64,6 +64,8 @@ mod own_worktrees;
 mod own_worktrees_tests;
 #[cfg(test)]
 mod played_folder;
+#[cfg(test)]
+mod project_files_tests;
 mod project_settings;
 mod projects;
 #[cfg(test)]
@@ -220,6 +222,7 @@ fn server_hello(server: &Server, limits: Limits) -> ServerHello {
         Feature::GitSetup,
         Feature::CommitFiles,
         Feature::ProjectSettings,
+        Feature::ProjectFiles,
         Feature::Folders,
         Feature::Schedules,
         Feature::Projects,
@@ -296,13 +299,16 @@ fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> R
         return Err(ErrorObject::new("invalid_token", "The token is not this Nexus host's.").with_param("token"));
     }
     // As in version 1: an app that Gateway relays to a person's own computer answers none of its agents' requests.
-    let offers = match peer == Peer::Relayed && !server.on_cloud() {
+    let mut offers = match peer == Peer::Relayed && !server.on_cloud() {
         true => Vec::new(),
         false => frame
             .pointer("/hello/features")
             .and_then(|features| serde_json::from_value(features.clone()).ok())
             .unwrap_or_default(),
     };
+    if peer != Peer::Local || server.local.is_none() || server.on_cloud() {
+        offers.retain(|feature| *feature != Feature::Video);
+    }
     if actions::offered(server, peer) {
         ours.features.push(Feature::Actions);
     }

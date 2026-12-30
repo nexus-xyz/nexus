@@ -1,9 +1,9 @@
 import type { LibraryRow } from '@shared/rest/library'
 import { kindOf } from './items'
 
-// An artifact referenced in a session, in GPUI's words (crates/nexus-desktop-services/src/artifact_refs.rs).
+// An artifact referenced in a session, in the desktop app's words.
 
-/** GPUI's words for the agent: a shared session is its "Chat" here, which no person reads as a word of the app. */
+/** The desktop app's words for the agent: a shared session is its "Chat" here, which no person reads as a word of the app. */
 const SENT_KIND = { site: 'Site', doc: 'Doc', sheet: 'Sheet', board: 'Design', chat: 'Chat' }
 
 /** A larger source goes as its reference only. */

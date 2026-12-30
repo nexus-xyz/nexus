@@ -13,7 +13,7 @@ export function Recents() {
   const rows = useMemo(() => listsOf(work).flatMap(({ rows }) => rows.filter(({ depth }) => depth === 0)).slice(0, SHOWN), [work])
   if (!closed || rows.length === 0) return null
   return (
-    <section aria-label="Pick up where you left off" className="animate-arrive mt-8 rounded-lg bg-card p-1.5 shadow-panel">
+    <section aria-label="Pick up where you left off" className="animate-arrive mt-8 rounded-lg bg-card p-1.5 shadow-panel in-data-art:bg-cover/85">
       <ListHead>Pick up where you left off</ListHead>
       {rows.map((row) => (
         <SessionRow key={viewOf(row.id)} row={row} />

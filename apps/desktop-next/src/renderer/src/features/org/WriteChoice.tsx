@@ -30,8 +30,8 @@ export function WriteChoice({ connector, base: now, add, close }: { connector: C
   const [refused, setRefused] = useState('')
   const listed = (abilities.data ?? []).filter((a) => a.changes && (add || mine.includes(a.id)))
   const groups = writeGroups(connector.id, listed)
-  // Not said to be gone while the list is on its way.
-  const gone = abilities.isPending ? [] : unlisted(connector.id, base.writes, abilities.data ?? [])
+  // Only a list that arrived can tell us an action is gone.
+  const gone = abilities.data ? unlisted(connector.id, base.writes, abilities.data) : []
   const nameOf = (id: string) => actionName(connector.id, id, abilities.data?.find((a) => a.id === id)?.title)
   const found = foundWrites(listed, query, nameOf)
   const shownGroups = foundGroups(groups, query, nameOf)
@@ -94,8 +94,13 @@ export function WriteChoice({ connector, base: now, add, close }: { connector: C
         </>
       }
     >
-      <div className="scroll-y flex max-h-80 flex-col gap-3 text-sm text-muted-foreground">
-        {abilities.isError && <p className="text-destructive">Couldn&apos;t load what it can change: {abilities.error.message}</p>}
+      <div className="scroll-y -mx-1 -mb-1 flex max-h-80 flex-col gap-3 p-1 text-sm text-muted-foreground">
+        {abilities.isError && !abilities.data && (
+          <div role="alert" className="flex items-center gap-3">
+            <p className="min-w-0 flex-1 text-destructive">Couldn&apos;t load what it can change.</p>
+            <Button size="sm" loading={abilities.isFetching} onClick={() => void abilities.refetch()}>Try again</Button>
+          </div>
+        )}
         {abilities.isPending && <Waiting what="what it can change" />}
         {reviewing ? (
           <>
@@ -110,10 +115,10 @@ export function WriteChoice({ connector, base: now, add, close }: { connector: C
             {listed.length > 1 && shown.length > 0 && (
               <div className="flex gap-2">
                 <Button size="sm" onClick={() => setPicked((was) => pick(was, shown, true))}>
-                  {searching ? 'All shown' : 'All'}
+                  {searching ? 'Select shown' : 'All'}
                 </Button>
                 <Button size="sm" onClick={() => setPicked((was) => pick(was, shown, false))}>
-                  {searching ? 'None shown' : 'None'}
+                  {searching ? 'Clear shown' : 'None'}
                 </Button>
               </div>
             )}
@@ -161,12 +166,12 @@ export function WriteChoice({ connector, base: now, add, close }: { connector: C
             {searching && !shownGroups.length && !shownGone.length && (listed.length > 0 || gone.length > 0) && <p>Nothing found for “{query.trim()}”.</p>}
           </>
         )}
-        {refused && (
-          <p role="alert" className="text-destructive">
-            {refused}
-          </p>
-        )}
       </div>
+      {refused && (
+        <p role="alert" className="shrink-0 text-sm break-words text-destructive">
+          {refused}
+        </p>
+      )}
     </Dialog>
   )
 }

@@ -370,6 +370,10 @@ impl Harness for Claude {
         true
     }
 
+    fn passes_only_named_env(&self) -> bool {
+        false
+    }
+
     fn mcp_servers(&self, servers: &[McpServer], values: &Values) -> McpDelivery {
         McpDelivery::Args {
             args: mcp_config(servers, None),

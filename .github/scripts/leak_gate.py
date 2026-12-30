@@ -3,6 +3,7 @@
 
   leak_gate.py tree [--summary FILE]               scan every tracked file: gitleaks, semgrep, trufflehog, blocklist,
                                                    and the permissive-default rules (permissive.yml)
+    [--semgrep-base SHA]                          limit only semgrep to files changed since this commit
   leak_gate.py commits BASE HEAD [--summary FILE]  gitleaks and the blocklist on the lines each commit in BASE..HEAD adds,
                                                    and on each commit's message, author, committer and trailers
   leak_gate.py text LABEL [--summary FILE]         gitleaks and the blocklist on stdin (a pull request's title and body)
@@ -34,7 +35,7 @@ OWN_FILES = {f".github/oss-leak-gate/{name}" for name in
 # Blocklist rules that only warn when they match commit metadata or text (see the module docstring).
 WARN_RULES = {"staff-email", "personal-email"}
 # The rules of permissive.yml, which the summary lists apart from the secrets.
-PERMISSIVE = set(re.findall(r"^\s*- id: (\S+)", (CONFIG / "permissive.yml").read_text(encoding="utf-8"), re.M))
+PERMISSIVE = set(re.findall(r"^\s*- id: (\S+)", (CONFIG / "permissive.yml").read_text(encoding="utf-8"), re.MULTILINE))
 
 
 def need(*tools: str) -> None:
@@ -59,7 +60,7 @@ def snapshot(dest: Path) -> None:
 
 def run(cmd: list[str], ok: tuple[int, ...] = (0,)) -> str:
     """Runs a scanner. A tool that fails reports its exit code and stderr's last line, never stdout (findings)."""
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if proc.returncode not in ok:
         last = (proc.stderr.strip().splitlines() or ["(no stderr)"])[-1][:300]
         print(f"leak gate: {cmd[0]} exited {proc.returncode}: {last}", file=sys.stderr)
@@ -119,22 +120,60 @@ def table(title: str, found: list[dict]) -> str:
     return f"### {title}: {len(found)}\n\n" + ("| Tool | Rule | File | Line |\n| --- | --- | --- | --- |\n" + rows if found else "")
 
 
-def tree(summary: str | None) -> int:
+def semgrep_source(source: Path, base: str | None) -> Path:
+    """Scan whole changed files, not just added lines. All current Semgrep rules are file-local."""
+    if not base or not re.fullmatch(r"[0-9a-f]{40}", base):
+        return source
+    git = ["git", "-C", str(ROOT)]
+    try:
+        subprocess.run([*git, "merge-base", "--is-ancestor", base, "HEAD"], capture_output=True, check=True)
+        # HEAD is the checked-out merge, not the branch tip. See both sides of a rename, including deleted rules.
+        diff = subprocess.run(
+            [*git, "diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--"],
+            capture_output=True,
+            check=True,
+        )
+        changed = set(diff.stdout.decode().split("\0")) - {""}
+    except (subprocess.CalledProcessError, UnicodeDecodeError):
+        return source
+
+    # The workflow pins the Semgrep version. Changes to scan inputs invalidate results for unchanged files.
+    if changed & {".github/workflows/leak-gate.yml", ".github/scripts/leak_gate.py", ".gitattributes"}:
+        return source
+    if any(p.startswith(".github/oss-leak-gate/") or Path(p).name == ".semgrepignore" for p in changed):
+        return source
+    if (source / ".semgrepignore").exists():
+        return source
+
+    # Mirror the snapshot's paths so rule exclusions and reported filenames stay the same.
+    subset = source.parent / "changed"
+    subset.mkdir()
+    for rel in changed:
+        if (source / rel).is_file():
+            target = subset / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.hardlink_to(source / rel)
+    return subset
+
+
+def tree(summary: str | None, semgrep_base: str | None = None) -> int:
     need("git", "gitleaks", "semgrep", "trufflehog")
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp) / "tree"
         snapshot(source)
+        targets = semgrep_source(source, semgrep_base)
+        print("Semgrep:", "full tree" if targets == source else "changed files")
         # Side by side. `result()` raises what a scanner raised, so one that fails still ends the gate with exit 2.
         with ThreadPoolExecutor() as pool:
             secrets = pool.submit(gitleaks, source, CONFIG / "gitleaks.toml", Path(tmp) / "g.json")
             blocked = pool.submit(gitleaks, source, CONFIG / "blocklist.toml", Path(tmp) / "b.json")
-            rules = pool.submit(semgrep, source)
+            rules = pool.submit(semgrep, targets)
             verified = pool.submit(trufflehog, source)
-            coded = rules.result()
-            leaks = secrets.result() + [f for f in coded if f["rule"] not in PERMISSIVE] + verified.result()
-            refs = blocked.result()
-        leaks, refs = relative(leaks, source), relative(refs, source)
-        permissive = relative([f for f in coded if f["rule"] in PERMISSIVE], source)
+            coded = relative(rules.result(), targets)
+            leaks = relative(secrets.result() + verified.result(), source)
+            leaks.extend(f for f in coded if f["rule"] not in PERMISSIVE)
+            refs = relative(blocked.result(), source)
+        permissive = [f for f in coded if f["rule"] in PERMISSIVE]
     return report(leaks, refs, summary, permissive)
 
 
@@ -218,6 +257,7 @@ def staged() -> int:
     run = subprocess.run(
         ["gitleaks", "git", str(ROOT), "--staged", "--pre-commit", "--config", str(CONFIG / "gitleaks.toml"),
          "--redact", "--no-banner"],
+        check=False,
     )
     return 1 if run.returncode else 0
 
@@ -225,7 +265,9 @@ def staged() -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="mode", required=True)
-    sub.add_parser("tree").add_argument("--summary", help="append the markdown tables to this file")
+    scan = sub.add_parser("tree")
+    scan.add_argument("--summary", help="append the markdown tables to this file")
+    scan.add_argument("--semgrep-base", help="scan changed files with Semgrep when the base is known")
     log = sub.add_parser("commits")
     log.add_argument("base")
     log.add_argument("head")
@@ -236,7 +278,7 @@ def main() -> int:
     sub.add_parser("staged")
     args = parser.parse_args()
     if args.mode == "tree":
-        return tree(args.summary)
+        return tree(args.summary, args.semgrep_base)
     if args.mode == "commits":
         return commits(args.base, args.head, args.summary)
     if args.mode == "text":

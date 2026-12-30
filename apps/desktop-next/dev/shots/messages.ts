@@ -17,7 +17,10 @@ export default {
       await page.locator('main textarea:not([inert] *)').fill('formula please')
       await page.locator('main textarea:not([inert] *)').press('Enter')
       await page.locator('main .katex').first().waitFor()
-      await page.locator('main svg.flowchart').waitFor()
+      const chart = page.locator('main svg.flowchart')
+      await chart.waitFor()
+      const filters = await chart.locator('.node, .node *').evaluateAll((nodes) => nodes.map((node) => getComputedStyle(node).filter).filter((value) => value !== 'none'))
+      if (filters.length) throw new Error(`The flowchart draws shadows on ${filters.length} node elements`)
     },
   },
   archived: {
@@ -154,7 +157,7 @@ export default {
       await page.getByRole('button', { name: /^Explored/ }).click()
       const read = page.getByRole('button', { name: /^Read/ }).first()
       await read.click()
-      await read.locator('xpath=..').locator('pre').waitFor()
+      await read.locator('xpath=../..').locator('pre').waitFor()
       await page.locator('main').getByRole('button', { name: /^Edited/ }).click()
       await page.locator('.group\\/message').first().hover()
     },
@@ -182,7 +185,7 @@ export default {
       await page.keyboard.press('F3')
       await page.getByRole('textbox', { name: 'Find in this session' }).fill('redirect')
       await page.getByRole('button', { name: 'Where to find' }).click()
-      await page.getByRole('menuitem', { name: 'Thinking' }).click()
+      await page.getByRole('menuitemcheckbox', { name: 'Thinking' }).click()
       // The match is in a thought that was folded: it opens to show it.
       await page.getByText('The redirect probably loses').waitFor()
     },

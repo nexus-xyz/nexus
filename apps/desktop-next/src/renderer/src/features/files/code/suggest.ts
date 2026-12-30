@@ -5,7 +5,7 @@ import { scopedStore } from '@/models/scope'
 import { call } from '@/services/platform'
 
 // The next words of code, in grey behind the cursor. Tab takes them. Off until the person turns it on for a project, and
-// only while this window is open (GPUI file_view/completion.rs).
+// only while this window is open.
 
 const WAIT_MS = 900
 const RETRY_MS = 12_000

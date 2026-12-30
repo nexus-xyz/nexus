@@ -11,7 +11,7 @@ use nexus_workbench::project_links::CloudChange;
 
 use super::calls::{Answer, Client, args, ok};
 use super::shared_memory;
-use super::workspace::refused;
+use super::workspace::{most, refused};
 
 pub(super) const COMMANDS: &[&str] = &[ops::UpdateProject::INFO.name, ops::RemoveProject::INFO.name];
 
@@ -37,6 +37,15 @@ impl Client {
         let ListFoldersArgs { path } = args::<ops::ListFolders>(call.args)?;
         let listed = self.server.api.list_folders(path).await;
         ok::<ops::ListFolders>(&listed.map_err(refused)?)
+    }
+
+    /// `searchProjectFiles`: only the owner's app connects to this host's projects.
+    pub(super) async fn project_files(&self, call: Call) -> Answer {
+        let args = args::<ops::SearchProjectFiles>(call.args)?;
+        let found = self
+            .workbench()
+            .search_project_files(args, most(self.limits.search_matches));
+        ok::<ops::SearchProjectFiles>(&found.await.map_err(refused)?)
     }
 
     pub(super) async fn project_settings(&self, call: Call) -> Answer {

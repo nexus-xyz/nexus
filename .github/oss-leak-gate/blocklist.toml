@@ -34,22 +34,6 @@ description = "A link to a Linear workspace."
 regex = '''(?i)\blinear\.app/'''
 keywords = ["linear.app"]
 
-# A fake issue link: the issues view turns a Linear issue into a prompt, and its test uses a made-up
-# workspace `x` and issue ACME-12. Line scoped, so any other Linear link in the file still fires.
-[[rules.allowlists]]
-condition = "AND"
-paths = ['''(^|/)src/workspace/issues_view\.rs$''']
-regexTarget = "line"
-regexes = ['''linear\.app/x/issue/ACME-12''']
-
-# Linear's own public OAuth endpoint: the Linear connector's test feeds it to `authorize_url` as the provider's
-# answer. A vendor URL, not a workspace. Line scoped, so a workspace link in the file still fires.
-[[rules.allowlists]]
-condition = "AND"
-paths = ['''(^|/)nexus-desktop-pages/src/connectors/tests\.rs$''']
-regexTarget = "line"
-regexes = ['''https://linear\.app/oauth/authorize\?x=1''']
-
 [[rules]]
 id = "slack-link"
 description = "A link to a Slack workspace, channel or archive."

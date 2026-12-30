@@ -210,7 +210,7 @@ export function DiffList({ session, files, split, folded, onFold, place, show, f
       {/* The bar lies over the lines: their colours reach the edge. */}
       <ScrollArea
         className="h-full font-mono text-xs leading-5"
-        viewport={{ ref: scroller, onScroll: scrolled, tabIndex: 0, role: 'group', 'aria-label': 'Changes by line. Arrow keys pick lines, Enter comments.', onKeyDown: keys, onPointerUp: release, className: '!overflow-x-hidden' }}
+        viewport={{ ref: scroller, onScroll: scrolled, tabIndex: 0, role: 'group', 'aria-label': 'Changes by line. Arrow keys pick lines, Enter comments.', onKeyDown: keys, onPointerUp: release, className: '!overflow-x-hidden focus-visible:-outline-offset-2' }}
       >
         <div className="relative" style={{ height: virtual.getTotalSize() }}>
           {virtual.getVirtualItems().map((item) => {
@@ -307,7 +307,7 @@ function FileHead({ row: { diff, folded }, onFold, session, back }: { row: Extra
   return (
     <FileMenu session={session} diff={diff} back={back}>
       <div className={cn('group transition-state relative flex h-8 items-center bg-well font-sans text-sm hover:bg-hover', !folded && 'border-b border-border')}>
-        <button type="button" aria-expanded={!folded} onClick={() => onFold(path, !folded)} className="flex h-full min-w-0 flex-1 items-center gap-2 px-2.5 text-left">
+        <button type="button" aria-expanded={!folded} onClick={() => onFold(path, !folded)} className="flex h-full min-w-0 flex-1 items-center gap-2 px-2.5 text-left focus-visible:-outline-offset-2">
           <Chevron open={!folded} size={14} className="text-icon" />
           <StatusLetter status={status} />
           <span className="flex min-w-0 flex-1" title={from ? `${from} is now ${path}` : path}>
@@ -326,7 +326,7 @@ function FileHead({ row: { diff, folded }, onFold, session, back }: { row: Extra
           </span>
         </button>
         {able && (
-          <IconButton size="sm" icon={Undo2} label={status === 'deleted' ? `Restore ${path}` : `Discard the changes in ${path}`} className="absolute top-1 right-1.5 opacity-0 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100" onClick={() => ask({ session, diff, back })} />
+          <IconButton size="sm" icon={Undo2} label={status === 'deleted' ? `Restore ${path}` : `Discard the changes in ${path}`} className="absolute top-1 right-1.5 opacity-0 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100 [@media(hover:none)]:static [@media(hover:none)]:mr-1.5 [@media(hover:none)]:opacity-100" onClick={() => ask({ session, diff, back })} />
         )}
       </div>
     </FileMenu>
@@ -339,7 +339,7 @@ function HunkHead({ session, diff, part, text, back }: Diffed & { part: number; 
     <div className="group flex items-center gap-2 px-2.5 font-sans text-faint" title={text}>
       <span className="min-w-0 flex-1 truncate">{text.replace(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/, 'Line $1')}</span>
       {back && !keeps(diff) && diff.file.status === 'modified' && (
-        <button type="button" onClick={() => ask({ session, diff, back }, part)} className="focus-ring shrink-0 rounded-sm font-sans text-xs opacity-0 group-hover:opacity-100 hover:text-destructive focus-visible:opacity-100">
+        <button type="button" onClick={() => ask({ session, diff, back }, part)} className="focus-ring shrink-0 rounded-sm font-sans text-xs opacity-0 group-hover:opacity-100 hover:text-destructive focus-visible:opacity-100 [@media(hover:none)]:opacity-100">
           Discard this part
         </button>
       )}

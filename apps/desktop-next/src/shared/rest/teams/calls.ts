@@ -7,6 +7,7 @@ const walk = (nodes: unknown, depth: number): Team[] =>
     .sort((a, b) => str(a.name).localeCompare(str(b.name)))
     .flatMap((node) => [
       {
+        id: str(node.id),
         slug: str(node.slug),
         name: str(node.name) || str(node.slug),
         level: str(node.level),

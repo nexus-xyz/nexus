@@ -1,7 +1,7 @@
 ---
 title: Use the coding agent's own permission settings
 severity: major
-paths: ["crates/**/*.rs", "apps/desktop/src/**/*.rs", "apps/cli/**/*.rs"]
+paths: ["crates/**/*.rs", "apps/desktop-next/src/**/*.ts", "apps/desktop-next/src/**/*.tsx", "apps/cli/**/*.rs"]
 ---
 
 Use this rule to review changes that select a permission mode or answer a coding agent's request.

@@ -47,6 +47,7 @@ export default {
       await press(page)
       await dialog(page).getByText('src/kettle.ts').waitFor()
       await dialog(page).getByText(/neither branch changed/).waitFor()
+      await dialog(page).getByText(/merge main into this branch and resolve the conflicts/i).waitFor()
     },
   },
   'merge-left': {
@@ -119,6 +120,11 @@ export default {
       await page.getByRole('button', { name: 'Pull request #21' }).click()
       await dialog(page).getByText('1 running · 1 passed').waitFor()
       await dialog(page).getByText('Keep where the person came from').waitFor()
+      const fits = await dialog(page).evaluate((panel) => {
+        const { left, right } = panel.getBoundingClientRect()
+        return left >= 0 && right <= window.innerWidth
+      })
+      if (!fits) throw new Error('The pull request panel extends off the screen')
     },
   },
   'cloud-page': {

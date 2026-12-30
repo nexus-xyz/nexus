@@ -26,7 +26,7 @@ export function Browse({ session, title }: { session: string; title?: string }) 
       {!isProjectPlace(session) && <IconButton
         size="sm"
         icon={TextSearch}
-        label={by === 'name' ? 'Search in the text of files' : 'Find files by name'}
+        label="Search in the text of files"
         aria-pressed={by === 'text'}
         active={by === 'text'}
         onClick={() => {
@@ -108,7 +108,7 @@ export function Browse({ session, title }: { session: string; title?: string }) 
   )
 }
 
-const line = 'transition-state block w-full px-3 py-1 text-left hover:bg-hover'
+const line = 'transition-state block w-full px-3 py-1 text-left hover:bg-hover focus-visible:-outline-offset-2'
 
 function TextMatches({ session, query }: { session: string; query: string }) {
   const [asked, setAsked] = useState(query)

@@ -748,6 +748,21 @@ mod tests {
         assert!(command_beat(&config, "http://127.0.0.1:1", "nx_key").is_none());
     }
 
+    /// A handle on a directory that can change its times. Windows opens a directory only with
+    /// `FILE_FLAG_BACKUP_SEMANTICS`, and sets a time only with `FILE_WRITE_ATTRIBUTES` access.
+    fn open_dir(path: &Path) -> std::io::Result<std::fs::File> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .access_mode(0x0100) // FILE_WRITE_ATTRIBUTES
+                .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS
+                .open(path)
+        }
+        #[cfg(not(windows))]
+        std::fs::File::open(path)
+    }
+
     #[test]
     fn nothing_goes_and_the_queue_stays_when_it_cannot_be_claimed() {
         let config = dir().join("config.json");
@@ -755,7 +770,7 @@ mod tests {
         // A directory where the sending file goes: the claim cannot be written, so the same entries would go each run.
         let sending = beside(&config, SENDING_FILE);
         std::fs::create_dir_all(&sending).expect("dir");
-        std::fs::File::open(&sending)
+        open_dir(&sending)
             .expect("open")
             .set_modified(SystemTime::now() - SENDING_STALE - Duration::from_secs(1))
             .expect("age");

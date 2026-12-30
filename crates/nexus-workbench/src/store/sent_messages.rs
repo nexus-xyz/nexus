@@ -1,6 +1,6 @@
 //! The ids of the messages the person sent each session (sent_messages.rs), with the seq of the `User` row that
-//! logged each one. A row is written in the transaction that logs its message ([`crate::send_once`]), so an id is
-//! here exactly when its message is in the log.
+//! logged each one. A row is written in the transaction that logs its message ([`crate::send_once`]), so an id
+//! here always has its message in the log. A message that was refused after that gives its id back.
 
 use rusqlite::{OptionalExtension, params};
 
@@ -42,6 +42,17 @@ impl Store {
             .execute(
                 "insert into sent_messages (thread_id, message_id, seq, at) values (?1, ?2, ?3, ?4)",
                 params![thread_id, message_id, seq, at],
+            )
+            .map(drop)
+            .map_err(sql)
+    }
+
+    /// Forgets the id of the message that row `seq` logged: a send with that id is a new message again.
+    pub(crate) fn forget_sent(&self, thread_id: &str, seq: i64) -> Result<()> {
+        self.db
+            .execute(
+                "delete from sent_messages where thread_id = ?1 and seq = ?2",
+                params![thread_id, seq],
             )
             .map(drop)
             .map_err(sql)

@@ -151,9 +151,9 @@ it('cancels the active index and discards pending work on close', async () => {
   expect(index).toHaveBeenCalledOnce()
 })
 
-it('gives Book the same matches and index bytes as a cold three-page read', async () => {
-  const { pdfOf } = await vi.importActual<{ pdfOf(n: number, words: Record<number, string>): string }>('../../../../../../dev/fake/pdf')
-  const bytes = Uint8Array.from(atob(pdfOf(3, { 1: 'Neural', 3: 'neural neural' })), (c) => c.charCodeAt(0))
+it.each([0, 90])('gives Book the same matches and index bytes as a cold read with page rotation %i', async (rotation) => {
+  const { pdfOf } = await vi.importActual<{ pdfOf(n: number, words: Record<number, string>, rotation: number): string }>('../../../../../../dev/fake/pdf')
+  const bytes = Uint8Array.from(atob(pdfOf(3, { 1: 'Neural', 3: 'neural neural' }, rotation)), (c) => c.charCodeAt(0))
   const task = getDocument({ data: bytes.slice(), verbosity: 0 })
   const pdf = await task.promise
   const getPage = vi.spyOn(pdf, 'getPage')

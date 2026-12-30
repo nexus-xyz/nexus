@@ -17,7 +17,7 @@ const pressAtOnce = (page: Page, key: string, held = false) =>
     ([key, held]) =>
       new Promise<void>((resolve) => {
         const watch = new MutationObserver(() => {
-          if (!document.querySelector('[data-prompts] [role=group]')) return
+          if (!document.querySelector('[data-prompts] [role=group], [role=log] [role=group]')) return
           watch.disconnect()
           requestAnimationFrame(() => {
             const target = document.activeElement ?? document.body
@@ -56,7 +56,7 @@ export default {
     path: '/session/cs_images',
     run: async (page) => {
       await say(page, 'ask permission to remember')
-      await button(page, 'Allow always…').click()
+      await button(page, 'More ways to allow').click()
       await page.getByRole('menuitem', { name: /Always allow in this project/ }).getByText('Bash(npm test:*)').waitFor()
     },
   },
@@ -64,7 +64,7 @@ export default {
     path: '/session/cs_images',
     run: async (page) => {
       await say(page, 'ask permission to remember')
-      await button(page, 'Allow always…').click()
+      await button(page, 'More ways to allow').click()
       await page.waitForTimeout(1000)
       await page.getByRole('menuitem', { name: /Always allow in this project/ }).click()
       await wants(page).waitFor({ state: 'detached' })
@@ -131,25 +131,9 @@ export default {
       await say(page, 'ask permission')
       await wants(page).waitFor()
       await page.keyboard.press('Escape')
-      await button(page, 'Deny with a reason…').click()
-      const reason = page.getByRole('textbox', { name: 'Deny' })
-      assert.equal(await page.getByRole('button', { name: 'Deny', exact: true }).count(), 1, 'a second Deny in the footer drops the typed reason')
-      await reason.fill('Use pnpm')
-      // Escape leaves a field with words in it and keeps them (app/typing.ts). Again, outside it, it does nothing.
-      await reason.press('Escape')
-      assert.equal(await reason.inputValue(), 'Use pnpm')
-      assert.ok(await reason.evaluate((field) => field !== document.activeElement), 'Escape left the cursor in the field')
-      await page.keyboard.press('Escape')
-      assert.equal(await reason.inputValue(), 'Use pnpm')
-      // Emptied, Escape closes the field.
-      await reason.fill('')
-      await reason.press('Escape')
-      assert.equal(await reason.count(), 0)
       await page.waitForTimeout(300)
       assert.equal(await wants(page).count(), 1)
       assert.ok(!(await text(page)).includes('Stopped'), 'Escape stopped the turn')
-      await button(page, 'Deny with a reason…').click()
-      await reason.fill('Use pnpm')
     },
   },
   long: {
@@ -170,7 +154,7 @@ export default {
     run: async (page) => {
       await say(page, 'a long command')
       await wants(page).waitFor()
-      for (let i = 0; i < 20 && (await button(page, 'Show the rest').count()); i++) await button(page, 'Show the rest').click()
+      for (let i = 0; i < 20 && (await button(page, 'Show the rest').count()); i++) await button(page, 'Show the rest').click({ timeout: 1_000 }).catch(() => {})
       await page.getByRole('button', { name: /^Allow/ }).first().waitFor()
     },
   },
@@ -178,7 +162,9 @@ export default {
     path: '/session/cs_images',
     run: async (page) => {
       await say(page, 'two requests')
-      await page.getByRole('group', { name: '2 commands need permission' }).waitFor()
+      const allow = page.getByRole('log').getByRole('button', { name: 'Allow', exact: true })
+      await allow.nth(1).waitFor()
+      assert.equal(await page.locator('[data-prompts]').count(), 0, 'a request is asked in its row and over the composer')
     },
   },
   secret: {

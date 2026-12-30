@@ -302,7 +302,7 @@ const tests: Record<string, (stage: Stage) => Promise<void>> = {
       return Math.round(view.scrollHeight - view.scrollTop - view.clientHeight)
     })
     if (left < 800) throw new Error(`The bot's chat was put ${left} px from its end.`)
-    await bot.getByRole('button', { name: 'Jump to latest' }).waitFor({ timeout: 3_000 })
+    await bot.getByRole('button', { name: 'Go to the end' }).waitFor({ timeout: 3_000 })
   },
   async 'a very fast wheel shows no empty strip'({ open }) {
     const page = await open('/session/cs_long')
@@ -484,9 +484,9 @@ const tests: Record<string, (stage: Stage) => Promise<void>> = {
     await page.getByRole('tab', { name: 'Agents' }).click()
     const tree = page.getByRole('tree', { name: 'Agents' })
     await tree.getByText('Your session').waitFor()
-    is('steps before all is here', await tree.getByText(/\d steps/).count(), 0)
+    is('steps before all is here', await tree.getByTitle(/\d steps/).count(), 0)
     line.release()
-    await tree.getByText('802 steps').waitFor()
+    await tree.getByTitle(/\b802 steps\b/).waitFor()
   },
   async 'the top, and a message picked from the list, are reached'({ line, open }) {
     line.hold()

@@ -1,4 +1,6 @@
 import { app, dialog, type BrowserWindow } from 'electron'
+import { withDefaultInterface } from '@shared/defaultInterface'
+import { enterDefaultInterface } from './defaultInterface'
 import { rememberCrash } from './leftovers'
 import { log } from './log'
 
@@ -22,11 +24,16 @@ export function recoverPage(win: BrowserWindow, address: () => string) {
     if (reason !== 'killed') rememberCrash('page stopped', `${reason} (${exitCode})`, { kind: 'crash', fatal: true, name: 'PageStopped', message: `${reason} ${exitCode}`, stack: [], occurredAt: new Date().toISOString() })
     crashes.push(Date.now())
     if (nextStep(crashes, Date.now()) === 'reload') return webContents.reload()
-    void ask(win, 'Nexus stopped working', 'This window crashed twice in a minute. Your sessions are safe and keep running.', ['Reopen window', 'Open an empty window', 'Quit Nexus']).then((choice) => {
+    void ask(win, 'Nexus stopped working', 'This window crashed twice in a minute. Your sessions are safe and keep running.', ['Reopen window', 'Open an empty window', 'Open with the default interface', 'Quit Nexus']).then((choice) => {
       crashes.length = 0
       if (choice === 0) webContents.reload()
       // The view that was open may be what breaks it.
       else if (choice === 1) void webContents.loadURL(`${address().split('#')[0]}#/`)
+      // Or a theme, a layout or a background: the app goes without them for this run, and nothing is deleted.
+      else if (choice === 2) {
+        enterDefaultInterface()
+        void webContents.loadURL(withDefaultInterface(address()))
+      }
       else app.quit()
     })
   })

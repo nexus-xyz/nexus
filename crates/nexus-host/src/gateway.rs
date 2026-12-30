@@ -164,8 +164,8 @@ pub(crate) async fn refused_wait(wait: Duration, changed: impl Fn() -> bool) {
 
 /// On a cloud machine, the project's secrets for an agent's run ([`crate::project_secrets`]). When Nexus cannot give them,
 /// the agent does not start, and the reason holds no value. Elsewhere (no `cloud.json` in `dir`), nothing is asked.
-async fn project_secrets_for(dir: &Path, agent: &str) -> Result<Secrets, String> {
-    crate::project_secrets::FromNexus::in_dir(dir)
+async fn project_secrets_for(dir: &Path, agent: &str, known: Option<&HistorySecrets>) -> Result<Secrets, String> {
+    crate::project_secrets::FromNexus::in_dir(dir, known.cloned())
         .for_agent()
         .await
         .map_err(|why| format!("{agent} can't start: Nexus did not give this project's secrets ({why}). Try again."))
@@ -563,6 +563,7 @@ impl HeadlessHost {
     /// Gives the agents started from now on the built-in Nexus server and the app's socket.
     pub fn set_app_tools(&self, tools: crate::app_relay::AppTools) {
         let redaction_dir = self.history_secrets().map(|_| self.data.clone());
+        let tools = tools.with_known_secrets(self.history_secrets().cloned());
         let _ = self.app_tools.set(Arc::new(tools.with_redaction_dir(redaction_dir)));
     }
 
@@ -1231,7 +1232,7 @@ impl Host for HeadlessHost {
             // On a cloud machine, the first question to Nexus, before all others of this start: after a wake it waits until
             // Nexus is reached and takes the machine's key. A key that a wake wrote meanwhile is the one the others use.
             // Its answer is not kept: a sign-in may take minutes from here, so the secrets are read right before their use.
-            drop(project_secrets_for(&data, agent).await?);
+            drop(project_secrets_for(&data, agent, history_secrets.as_ref()).await?);
             let renewed = credentials
                 .as_deref()
                 .and_then(|path| crate::files::changed_credentials(path, &token));
@@ -1355,7 +1356,7 @@ impl Host for HeadlessHost {
                 };
                 let (tools, project_secrets) = tokio::join!(
                     agent_tools_key_for(&client, request.agent, cloud_session.as_deref(), policy),
-                    project_secrets_for(&data, agent),
+                    project_secrets_for(&data, agent, history_secrets.as_ref()),
                 );
                 let tools = tools?;
                 add_project_secrets(&project_secrets?, agent, &mut env);
@@ -1508,7 +1509,7 @@ impl Host for HeadlessHost {
             );
             let configure = move |session_id: String, mut args: Vec<String>| async move {
                 // The project's secrets first, before what is read from this machine: they may take a while.
-                let (project_secrets, ()) = tokio::join!(project_secrets_for(data, agent), async {
+                let (project_secrets, ()) = tokio::join!(project_secrets_for(data, agent, history_secrets), async {
                     // The skills this machine wrote for the session, recorded against its agent session.
                     if cloud {
                         crate::agent_context::record_loads(machine_client, data, request.agent.as_str(), &session_id)
@@ -2556,6 +2557,56 @@ mod tests {
             name == crate::mcp::REDACTION_DIR_ENV && std::path::Path::new(value) == paths.dir
         }));
         assert!(launch.args.join(" ").contains(crate::mcp::REDACTION_DIR_ENV));
+    }
+
+    /// A server that holds what an app gives it: Settings' MCP servers in its file, and the answer to an agent's request.
+    #[tokio::test]
+    async fn a_server_knows_the_values_an_app_gave_it() {
+        use crate::app_relay::{AppRelay, AppTools, FileLocation};
+        use nexus_workbench::secret_files::VALUE_FIELD;
+
+        let dir = tempfile::tempdir().expect("host data");
+        let hub = Hub::new();
+        let relay = AppRelay::bind(hub.clone(), Arc::new(|| ("gw|acme".into(), "me".into()))).expect("relay");
+        relay.write_secrets_in(FileLocation::Server(dir.path().join("files")));
+        let host = HeadlessHost::new(
+            None,
+            dir.path().into(),
+            hub,
+            Shell::sh(),
+            true,
+            LocalProvidersOptIn::Disabled,
+        );
+        let tools = AppTools::new("nexus-host".into(), relay.clone())
+            .with_saved_servers(Some(dir.path().join(crate::saved_mcp::FILE)));
+        host.set_app_tools(tools);
+        let shown = async |text: &str| {
+            let clean = host.redact_mcp_body(json!({ "content": text })).await;
+            clean.expect("an answer")["content"].as_str().expect("text").to_owned()
+        };
+
+        let answer = json!({"id": 1, VALUE_FIELD: {"name": "key", "value": "synthetic-asked-value\n"}});
+        assert_eq!(relay.deliver("thr", "run", answer)["result"]["isError"], false);
+        let asked = shown("a synthetic-asked-value b").await;
+
+        let handed = json!({
+            "servers": [
+                {"name": "db", "command": "db-mcp", "secrets": ["PLAIN_NAME"]},
+                {"name": "web", "url": "https://mcp.invalid/?api_key=synthetic-query-value", "secrets": ["Authorization"]},
+            ],
+            "values": {
+                "db": {"PLAIN_NAME": "synthetic-env-value"},
+                "web": {"Authorization": "Bearer synthetic-header-value"},
+            },
+        });
+        host.app_tools()
+            .expect("tools")
+            .set_servers(serde_json::from_value(handed).expect("a list"));
+        let servers = shown("a synthetic-env-value b synthetic-header-value c synthetic-query-value").await;
+        assert_eq!(
+            (asked.as_str(), servers.as_str()),
+            ("a [redacted] b", "a [redacted] b [redacted] c [redacted]")
+        );
     }
 
     #[tokio::test]

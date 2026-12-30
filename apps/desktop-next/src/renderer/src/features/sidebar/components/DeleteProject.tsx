@@ -16,13 +16,13 @@ export function DeleteProject({ project, close }: OverlayProps<'delete-project'>
   return (
     <Dialog
       open
-      onOpenChange={(open) => !open && close()}
+      onOpenChange={(open) => !open && !busy && close()}
       title="Delete this project?"
       description="The project is removed from your list and its sessions move to Archived. Its folder isn't deleted from your disk."
       footer={
         <>
-          <Button onClick={close}>Cancel</Button>
-          <Button variant="danger" disabled={busy} onClick={run}>
+          <Button disabled={busy} onClick={close}>Cancel</Button>
+          <Button variant="danger" loading={busy} onClick={run}>
             Delete
           </Button>
         </>

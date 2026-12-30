@@ -95,7 +95,8 @@ function end(session: string) {
   all.delete(session)
   one.agent.revoke()
   one.browser.end()
-  for (const win of watchers(session)) send(win, 'app.web.changed', stateFor(session, win))
+  // Nothing of it, also not its kept pages: those would open it again (`had`), for the person before.
+  for (const win of watchers(session)) send(win, 'app.web.changed', { ...EMPTY, session })
   redrawPill()
 }
 /** Another person: nothing of the last one stays open. */

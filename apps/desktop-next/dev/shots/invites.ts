@@ -85,10 +85,21 @@ export default {
     path: members,
     run: async (page) => {
       await page.getByText('Kim Park').first().waitFor()
+      const people = page.getByRole('table', { name: 'People' })
+      const email = people.getByText(/sam@example\.com · you/)
+      if (await email.evaluate((el) => el.scrollWidth > el.clientWidth)) throw new Error('The current person’s address or label is clipped')
+      const watch = people.getByRole('button', { name: 'Watch' })
+      await watch.waitFor()
+      if (await people.getByRole('columnheader', { name: 'Activity' }).isVisible()) {
+        const activity = people.getByRole('cell', { name: /Running 2 agents/ })
+        const text = await activity.getByText('Running 2 agents').boundingBox()
+        const button = await watch.boundingBox()
+        if (!text || !button || button.y >= text.y + text.height) throw new Error('Watch wrapped below the activity')
+      }
       for (const name of [/^Invite/, /^Pending invitations/, /^Not joined/, 'Email domains']) if (await region(page, name).count()) throw new Error(`A member sees ${name}`)
     },
   },
-  // Where the sign-in provider holds the invitations, the website lists them.
+  // Where the sign-in provider holds the invitations, nothing lists them.
   elsewhere: {
     refused: '409',
     world: 'default',
@@ -97,7 +108,7 @@ export default {
     run: async (page) => {
       await page.route('**/v1/orgs/invitations', (route) => (route.request().method() === 'GET' ? route.fulfill({ status: 409, json: { error: { code: 'use_nexus_ui', message: 'Clerk holds these' } } }) : route.continue()))
       await page.reload()
-      await page.getByText("This server's invitations are listed on the website.").scrollIntoViewIfNeeded()
+      await page.getByText("This server doesn't list its invitations here.").scrollIntoViewIfNeeded()
     },
   },
 } satisfies Shots

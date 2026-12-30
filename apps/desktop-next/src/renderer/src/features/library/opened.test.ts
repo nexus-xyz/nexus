@@ -13,10 +13,10 @@ test('keeps the last hundred, and forgets one that was deleted', () => {
 })
 
 test('learns what a page is, and still knows it the next time', () => {
-  noteCanvas('pag_1', { kind: 'slides', names: [] })
+  noteCanvas('pag_1', undefined)
   expect(useOpened.getState()).toEqual({})
   noteOpened('pag_1', 1)
-  noteCanvas('pag_1', { kind: 'slides', names: [] })
+  noteCanvas('pag_1', 'slides')
   noteOpened('pag_1', 2)
   expect(useOpened.getState().pag_1).toEqual({ at: 2, canvas: 'slides' })
 })

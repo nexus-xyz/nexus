@@ -5,17 +5,16 @@ use crate::support;
 
 use std::time::Duration;
 
-use nexus_workbench::event::{StoredEvent, WbEvent};
+use nexus_workbench::event::{SilentNotice, StoredEvent, WbEvent};
+use nexus_workbench::terminal::silent_notice;
 use support::watch::*;
 use support::*;
 
-const SILENT: &str = "has printed nothing for";
-
-fn silence_rows(events: &[StoredEvent]) -> Vec<String> {
+fn silence_rows(events: &[StoredEvent]) -> Vec<(String, SilentNotice)> {
     events
         .iter()
         .filter_map(|e| match &e.event {
-            WbEvent::Notice { text, .. } if text.contains(SILENT) => Some(text.clone()),
+            WbEvent::Notice { text, .. } => Some((text.clone(), silent_notice(&e.event)?)),
             _ => None,
         })
         .collect()
@@ -26,7 +25,8 @@ async fn a_silent_watched_command_is_named_once() {
     let s = setup_terminal("watch-silence");
     let session = idle_session(&s).await;
     let gate = s.root.join("never");
-    let command = run_watched(&s.workbench, &session.id, "quiet", &gated(&gate, "exit 0")).await;
+    let quiet = format!("printf 'Continue? [y/N] '; {}", gated(&gate, "exit 0"));
+    let command = run_watched(&s.workbench, &session.id, "quiet", &quiet).await;
     let loud = run_watched(
         &s.workbench,
         &session.id,
@@ -40,11 +40,11 @@ async fn a_silent_watched_command_is_named_once() {
     let events = wait_for(&s.workbench, &session.id, |e| !silence_rows(e).is_empty()).await;
     let rows = silence_rows(&events);
     assert_eq!(rows.len(), 1, "{rows:?}");
-    assert!(
-        rows[0].contains(&command) && rows[0].contains("terminal_stop"),
-        "{rows:?}"
-    );
-    assert!(!rows[0].contains(&loud), "a command that prints is not hung");
+    let (text, notice) = &rows[0];
+    assert_eq!(notice.id, command, "a command that prints is not hung: {loud}");
+    assert_eq!(notice.last.as_deref(), Some("Continue? [y/N]"));
+    assert!(notice.delivered);
+    assert!(text.contains("It may be waiting for input."), "{text}");
 
     // Named once: a later sweep says nothing more about it.
     tokio::time::sleep(Duration::from_millis(400)).await;

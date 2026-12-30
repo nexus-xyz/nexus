@@ -7,7 +7,11 @@ import type { Shots } from './shots'
 
 /** Nexus has a page of its own with its message box. It is no place that a session runs in. */
 const openNexus = async (page: Page) => {
-  await page.getByRole('region', { name: 'Bots' }).getByRole('button', { name: /^Nexus/ }).first().click()
+  const show = page.getByRole('button', { name: 'Show sidebar', exact: true })
+  const nexus = page.getByRole('region', { name: 'Bots' }).getByRole('button', { name: /^Nexus/ }).first()
+  await show.or(nexus).first().waitFor()
+  if (await show.isVisible()) await show.click()
+  await nexus.click()
   await page.locator('[placeholder="Message Nexus"]:visible').waitFor()
 }
 const bots = (page: Page) => page.getByRole('region', { name: 'Bots' })
@@ -47,6 +51,28 @@ const openVault = async (page: Page) => {
   await page.getByRole('button', { name: 'Passwords and payment methods', exact: true }).click()
   await page.getByText('Use Blue Air on blueair.example').waitFor()
 }
+
+const answeredLate = (answer: 'Approve' | 'Decline', by: 'mouse' | 'keyboard') => ({
+  world: 'nexus-many',
+  path: '/settings?section=assistant',
+  refused: '410',
+  run: async (page: Page) => {
+    await openVault(page)
+    const message = 'That request is no longer waiting. Ask Nexus again.'
+    await page.route('**/v1/agent/vault', async (route) => {
+      const response = await route.fetch()
+      await route.fulfill({ response, json: { ...(await response.json()), asks: [] } })
+    })
+    await page.route(`**/v1/agent/vault/asks/*/${answer.toLowerCase()}`, (route) => route.fulfill({ status: 410, json: { error: { code: 'ask_gone', message } } }))
+    const button = page.getByRole('button', { name: `${answer} Blue Air on blueair.example` })
+    // Give the request time to accept a deliberate answer.
+    await page.waitForTimeout(700)
+    if (by === 'mouse') await button.click()
+    else await button.press('Enter')
+    await button.waitFor({ state: 'detached' })
+    await page.getByText(message).first().waitFor({ timeout: 2000 })
+  },
+})
 
 /** The row of Nexus with its sessions, and the list of no project, which holds none of them. */
 const listed = async (page: Page, count: number) => {
@@ -262,6 +288,42 @@ export default {
   },
   page: { world: 'nexus-many', path: '/nexus', run: async (page) => (await page.getByText('Kim still waits').waitFor(), await page.locator('main').getByRole('button', { name: /^Find a train/ }).waitFor()) },
   'page-narrow': { world: 'nexus-many', path: '/nexus', size: [560, 800], run: async (page) => (await page.getByText('Kim still waits').waitFor(), await page.getByRole('button', { name: 'More for Nexus' }).click(), await page.getByRole('menuitem', { name: 'Memory' }).waitFor()) },
+  schedules: { world: 'nexus-routines', path: '/nexus', run: (page) => page.getByRole('region', { name: 'Schedules' }).getByText('Last run failed').waitFor() },
+  'schedules-phone': { world: 'nexus-routines', path: '/nexus', size: [390, 844], run: (page) => page.getByRole('region', { name: 'Schedules' }).getByText('Last run failed').waitFor() },
+  schedule: { world: 'nexus-routines', path: '/nexus?routine=r2', run: (page) => page.getByText('Kim left one comment').waitFor() },
+  'schedule-phone': { world: 'nexus-routines', path: '/nexus?routine=r2', size: [390, 844], run: (page) => page.getByText('Kim left one comment').waitFor() },
+  // Offered, kept once, and its first run comes in by itself. Then it goes for good.
+  'schedule-offer': { world: 'nexus-routines', run: async (page) => (await ask(page, 'every morning, summarize what my PRs need'), await page.getByRole('button', { name: 'Keep', exact: true }).waitFor()) },
+  'schedule-kept': {
+    world: 'nexus-routines',
+    run: async (page) => {
+      await ask(page, 'every morning, summarize what my PRs need')
+      await page.getByRole('button', { name: 'Keep', exact: true }).click()
+      await page.getByText('Schedule on').waitFor()
+      assert.equal(await page.getByRole('button', { name: 'Keep', exact: true }).count(), 0, 'it can be kept twice')
+    },
+  },
+  'schedule-first-run': {
+    world: 'nexus-routines',
+    run: async (page) => {
+      await ask(page, 'every morning, summarize what my PRs need')
+      await page.getByRole('button', { name: 'Keep', exact: true }).click()
+      await page.getByRole('button', { name: 'Open', exact: true }).click()
+      await page.getByText('The first run is in progress').waitFor()
+      await page.getByText('one open comment').waitFor()
+    },
+  },
+  'schedule-deleted': {
+    world: 'nexus-routines',
+    path: '/nexus?routine=r2',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Delete', exact: true }).click()
+      await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click()
+      const rows = page.getByRole('region', { name: 'Schedules' })
+      await rows.getByText('List new customer emails').waitFor()
+      assert.equal(await rows.getByText('Summarize what my PRs need').count(), 0, 'the deleted schedule is still listed')
+    },
+  },
   'page-no-brief': {
     ...one,
     world: 'nexus-met',
@@ -412,7 +474,15 @@ export default {
   many: { world: 'nexus-many', run: async (page) => (await page.getByText('What did Kim ask for?').first().click(), await page.getByText('Kim asked for the numbers').waitFor()) },
   'page-personal': { ...one, world: 'nexus-personal', path: '/nexus', run: async (page) => (await page.getByText('Nexus can read').waitFor()) },
   'permissions-personal': { ...settings, world: 'nexus-personal', path: '/settings?section=assistant', run: (page) => page.getByText('The most is $200').waitFor() },
-  permissions: { ...settings, path: '/settings?section=assistant', run: (page) => page.getByText('Always allowed').waitFor() },
+  permissions: {
+    ...settings,
+    path: '/settings?section=assistant',
+    run: async (page) => {
+      await page.getByText('Always allowed').waitFor()
+      const locked = page.locator('main label:has(input[type=radio][disabled])').first()
+      assert.equal(await locked.evaluate((el) => getComputedStyle(el).opacity), '1', 'Keep the reason for a locked option readable')
+    },
+  },
   memory: { ...one, path: '/settings?section=memory', run: (page) => page.getByText('Aisle seat').waitFor() },
   'permissions-narrow': { ...settings, size: [560, 900], path: '/settings?section=assistant', run: (page) => page.getByText('Always allowed').waitFor() },
   'permissions-end': { ...settings, path: '/settings?section=assistant', run: async (page) => (await page.getByText('Ends your agent links').waitFor(), await page.getByText('Passwords and payment methods').first().scrollIntoViewIfNeeded()) },
@@ -433,7 +503,21 @@ export default {
   },
   'account-unread': accounts(async (page) => {
     await page.getByRole('button', { name: /^Sentry/ }).click()
-    await page.getByRole('dialog', { name: 'Sentry' }).getByText('did not answer', { exact: false }).waitFor()
+    const drawer = page.getByRole('dialog', { name: 'Sentry' })
+    await drawer.waitFor()
+    if ((await drawer.innerText()).includes('did not answer')) throw new Error('The drawer shows the raw service message')
+    await drawer.getByRole('button', { name: 'Try again' }).waitFor()
+  }),
+  'account-recovered': accounts(async (page) => {
+    await page.getByRole('button', { name: /^Sentry/ }).press('Enter')
+    const drawer = page.getByRole('dialog', { name: 'Sentry' })
+    await page.route('**/v1/agent/privacy', async (route) => {
+      const data = await (await route.fetch()).json() as { accounts: { connector: string; error?: string }[] }
+      for (const one of data.accounts) if (one.connector === 'sentry') Object.assign(one, { error: undefined, reads: ['Read an issue.'] })
+      await route.fulfill({ json: data })
+    })
+    await drawer.getByRole('button', { name: 'Try again' }).press('Enter', { timeout: 4000 })
+    await drawer.getByRole('region', { name: 'Actions' }).waitFor()
   }),
   'permissions-failed-sections': {
     ...one,
@@ -465,6 +549,10 @@ export default {
   vault: { world: 'nexus-many', path: '/settings?section=assistant', run: openVault },
   'vault-narrow': { world: 'nexus-many', size: [560, 1100], path: '/settings?section=assistant', run: openVault },
   'vault-end': { world: 'nexus-many', path: '/settings?section=assistant', run: async (page) => (await openVault(page), await page.getByText('Each time a login').scrollIntoViewIfNeeded()) },
+  'vault-approve-late': answeredLate('Approve', 'mouse'),
+  'vault-approve-late-key': answeredLate('Approve', 'keyboard'),
+  'vault-decline-late': answeredLate('Decline', 'mouse'),
+  'vault-decline-late-key': answeredLate('Decline', 'keyboard'),
   'vault-answered': {
     world: 'nexus-many',
     path: '/settings?section=assistant',

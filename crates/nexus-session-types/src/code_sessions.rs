@@ -1,5 +1,5 @@
 //! A Code session and its project as the sidebar and the Workbench read them: the data the Code store builds from
-//! the workbench's thread summaries (`nexus-desktop-sessions`'s `code.rs`), with no view.
+//! the workbench's thread summaries, with no view.
 //! `nexus_desktop_models::code_sessions` and the app's `crate::code` re-export it at their old paths.
 
 use crate::attention::Mark;

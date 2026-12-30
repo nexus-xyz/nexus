@@ -1,4 +1,5 @@
 import { beforeEach, expect, test, vi } from 'vitest'
+import { statusOf } from '@shared/view-models/attention'
 import { readDraft, renameDraft, writeDraft } from '../drafts'
 import { defineRoute, goBack, navigate, useNavigation } from '../navigation'
 import { arriveAs } from './arrive'
@@ -23,6 +24,18 @@ test('a start has a row from the press on, with the first line as its name', () 
   expect(rowOf(id, startNow(id)!)).toMatchObject({ id, title: 'Fix the login', state: 'starting', project: 'pr', agent: 'claude' })
   tellStart(id, { failed: { words: 'No.' } })
   expect(rowOf(id, startNow(id)!).state).toBe('failed')
+})
+
+test('the sidebar asks for input only while a start waits for the person to confirm the plan', () => {
+  const id = begin()
+  const status = () => statusOf(rowOf(id, startNow(id)!))
+  expect(status()).toBe('starting')
+  tellStart(id, { failed: { words: 'Use your plan?', pays: true } })
+  expect(status()).toBe('approval')
+  tellStart(id, { failed: undefined })
+  expect(status()).toBe('starting')
+  tellStart(id, { failed: { words: 'Could not start.' } })
+  expect(status()).toBe('error')
 })
 
 test('the page, the way back and the name go over to the real session', () => {

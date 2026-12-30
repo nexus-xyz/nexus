@@ -1,4 +1,4 @@
-// The files that the links of an answer name. The rules are the GPUI app's (nexus-workbench inline_media
+// The files that the links of an answer name. The rules are the desktop app's (nexus-workbench inline_media
 // `file_reference`): a path on the computer, never a web address, with an optional `#L12` or `:12`.
 
 export interface FileLink {

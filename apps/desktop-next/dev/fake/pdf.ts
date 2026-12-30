@@ -1,9 +1,9 @@
 /** A PDF of `pages` pages, each with a line of its own, as base64. `words` are on the page they are keyed by. */
-export function pdfOf(pages: number, words: Record<number, string> = {}): string {
+export function pdfOf(pages: number, words: Record<number, string> = {}, rotation = 0): string {
   const objects = ['<< /Type /Catalog /Pages 2 0 R >>', `<< /Type /Pages /Count ${pages} /Kids [${Array.from({ length: pages }, (_, i) => `${4 + i * 2} 0 R`).join(' ')}] >>`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>']
   for (let page = 1; page <= pages; page++) {
     const stream = `BT /F1 18 Tf 30 120 Td (Handbook, page ${page}. ${words[page] ?? ''}) Tj ET`
-    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 200] /Resources << /Font << /F1 3 0 R >> >> /Contents ${4 + (page - 1) * 2 + 1} 0 R >>`, `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`)
+    objects.push(`<< /Type /Page /Parent 2 0 R ${rotation ? `/Rotate ${rotation} ` : ''}/MediaBox [0 0 420 200] /Resources << /Font << /F1 3 0 R >> >> /Contents ${4 + (page - 1) * 2 + 1} 0 R >>`, `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`)
   }
   return whole(objects)
 }

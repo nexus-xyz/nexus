@@ -2,7 +2,7 @@ import { GatewayError } from '../../gateway'
 import { defineRest } from '../api'
 import type { Connection } from '../connections'
 import { wholeList } from '../connectorConsent'
-import { chatPolicyOf, ruleOf, rulesOf, samePolicy, sameRule } from '../connectorRules'
+import { chatPolicyOf, RULE_MOVED, ruleOf, rulesOf, samePolicy, sameRule } from '../connectorRules'
 import { bool, list, type Obj, obj, seg, str, strings } from '../read'
 
 const connectionOf = (c: Obj): Connection => ({
@@ -18,7 +18,6 @@ const connectionOf = (c: Obj): Connection => ({
 const over = (what: string) => (error: unknown) => {
   throw error instanceof GatewayError && error.status === 412 ? new Error(what) : error
 }
-const RULE_MOVED = 'Someone else changed this. Review the current access, then change it again.'
 const WRITES_MOVED = 'Someone else changed the write permissions. Close this and open it again.'
 
 /** Gateway's refusals of a connector request that a person can act on, in the website's words. */
@@ -116,7 +115,10 @@ export default defineRest<'connections'>({
   },
   'connections.agentWrites': async (_, rest) => {
     const [mine, org] = await Promise.all([
-      rest.get('/v1/policies/agent-writes').catch(() => null),
+      rest.get('/v1/policies/agent-writes').catch((error: unknown) => {
+        if (error instanceof GatewayError && error.status === 404) return null
+        throw error
+      }),
       rest.get('/v1/policies/chat-writes').catch(() => null),
     ])
     const enabled = obj(mine).enabled

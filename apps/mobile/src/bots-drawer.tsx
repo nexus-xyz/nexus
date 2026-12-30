@@ -7,7 +7,7 @@ import { NavIcon, NavRow, NavSection } from "@/nav-row";
 export const botChatHref = (id: string) => ({ pathname: "/bot/[id]" as const, params: { id } });
 
 /**
- * The drawer's bots, as the desktop's sidebar has them (`apps/desktop/src/workspace/sidebar_bots.rs`): Nexus pinned on
+ * The drawer's bots, as the desktop's sidebar has them: Nexus pinned on
  * top, in the Assistant's place, then a short list of the person's bots with what each is doing, "All bots" for the
  * rest, and New bot when there are none. Shown only while bots are on (`use-bots.ts`).
  */

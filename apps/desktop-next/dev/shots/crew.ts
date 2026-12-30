@@ -11,9 +11,10 @@ export default {
     run: async (page) => {
       await card(page, 'Limit invites').getByRole('button', { name: 'Merge into this branch' }).waitFor()
       await page.getByRole('region', { name: 'Attempts' }).getByRole('button', { name: 'Keep this one' }).waitFor()
-      await page.getByRole('region', { name: '2 sub-agents' }).getByRole('button', { name: /Find every caller/ }).waitFor()
+      await page.getByRole('region', { name: '2 sub-agents' }).getByRole('button', { name: /Find every caller.*Completed/ }).waitFor()
       await page.getByText("Couldn't start").waitFor()
-      await card(page, 'Limits per route').getByText('Running npm test -- limit').waitFor()
+      await card(page, 'Limits per route').getByText('Running', { exact: true }).waitFor()
+      await card(page, 'Limits per route').getByText('npm test -- limit', { exact: true }).waitFor()
       await card(page, 'Limits per route').getByRole('button', { name: /Limits per route/ }).click()
       await card(page, 'Limits per route').getByText('Used 2 tools').waitFor()
     },
@@ -81,6 +82,12 @@ export default {
     run: async (page) => {
       const attempts = page.getByRole('region', { name: 'Attempts' })
       await attempts.getByRole('button', { name: 'Keep this one' }).waitFor()
+      for (const label of ['Opus 5.6', 'GPT-6 Codex']) {
+        const model = attempts.getByText(label, { exact: true })
+        assert.ok(await model.evaluate((el) => el.scrollWidth <= el.clientWidth), `clipped attempt: ${label}`)
+      }
+      const title = page.getByRole('article', { name: 'Subsession: Schema for the limit' }).getByText('Schema for the limit', { exact: true })
+      assert.ok(await title.evaluate((el) => el.scrollWidth <= el.clientWidth), 'clipped subsession title')
       await attempts.scrollIntoViewIfNeeded()
     },
   },
@@ -107,11 +114,23 @@ export default {
       await page.getByRole('region', { name: 'Limits per route' }).getByRole('button', { name: 'Open the conversation' }).waitFor()
     },
   },
+  // The parts of the pane fold, and a folded one keeps its count and its button.
+  'agents-folded': {
+    ...lead,
+    run: async (page) => {
+      await page.getByRole('button', { name: /agents? running/ }).click()
+      const head = page.getByRole('region', { name: 'Agents' }).getByRole('button', { name: /^Agents/ })
+      await head.click()
+      assert.equal(await head.getAttribute('aria-expanded'), 'false')
+      await page.getByRole('tree', { name: 'Agents' }).waitFor({ state: 'detached' })
+      await page.getByRole('region', { name: 'Side chats' }).getByRole('button', { name: 'New side chat' }).waitFor()
+    },
+  },
   map: {
     ...lead,
     run: async (page) => {
       await page.getByRole('button', { name: /agents? running/ }).click()
-      await page.getByRole('button', { name: 'Show as a map' }).click()
+      await page.getByRole('radio', { name: 'Map' }).click()
       const map = page.getByRole('group', { name: 'Map of the agents' })
       await map.getByRole('button', { name: /Your session/ }).focus()
       await page.keyboard.press('ArrowDown')
@@ -239,7 +258,7 @@ export default {
     run: async (page) => {
       const card = page.getByRole('group', { name: 'Claude Code wants to run a command in a terminal you can see' })
       await card.getByText('--host 127.0.0.1').waitFor()
-      await card.getByText('request_id').waitFor()
+      await card.getByText('Request ID').waitFor()
     },
   },
 } satisfies Shots

@@ -1,4 +1,4 @@
-// The app can be taken off an organization on the website while its page is open (docs/WEB.md, "The way back"). Whoever
+// Nexus can be paused on the website while its page is open (docs/WEB.md, "When Nexus is paused"). Whoever
 // holds words or files that are not sent writes them down here first. The installed app never leaves this way.
 
 /** What could not be written down. */

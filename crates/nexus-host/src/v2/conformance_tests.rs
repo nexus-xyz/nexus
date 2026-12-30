@@ -142,6 +142,11 @@ const SKIPPED: &[(&str, &str)] = &[
         "this test's sessions have no project on disk (the workbench's `linked_merge.rs` merges real ones)",
     ),
     ("merge-back-owner-only", GUEST),
+    (
+        "project-files",
+        "this host's projects are folders that it adds itself (`project_files_tests.rs` searches one)",
+    ),
+    ("project-files-owner-only", GUEST),
     ("merge-back-third-party", GUEST),
     (
         "machines",
@@ -784,6 +789,10 @@ fn the_host_plays_every_scenario_it_offers() {
             if scenario.name == "mcp-servers" {
                 host.signs_out();
                 host.keeps_servers();
+            }
+            if scenario.name == "video-request" {
+                host.signs_out();
+                Arc::get_mut(&mut host.server).expect("no client yet").provision = None;
             }
             if scenario.name == "own-worktrees" {
                 host.signs_out();

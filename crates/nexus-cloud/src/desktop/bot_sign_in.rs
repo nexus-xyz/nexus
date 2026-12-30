@@ -367,6 +367,14 @@ impl Inner {
             }
         };
         let machine = signing.machine().to_string();
+        // Gateway's machine read now, apart from the sign-in list, must mark it for this kind of bot machine. It comes
+        // first, so a machine it does not mark is neither named here nor let go.
+        let found = gateway.machine(&machine).await.map_err(|e| e.to_string())?;
+        if found.id != machine || found.managed_by.as_deref() != Some(signing.by()) {
+            return Err(format!(
+                "Machine {machine} is not marked as the bot's: nothing is written there."
+            ));
+        }
         // Named only while `owner` is the sign-in, as a read's names are: an end of it never leaves this one behind.
         let new = self
             .while_owner(owner, || {
@@ -383,11 +391,6 @@ impl Inner {
         // Saved here as a bot's machine, so nothing connects to it in the ordinary way.
         if self.setting(&machine).is_none() {
             self.sync().await?;
-        }
-        if !self.managed(&machine) {
-            return Err(format!(
-                "Machine {machine} is not marked as the bot's: nothing is written there."
-            ));
         }
         let account = signing.account().to_string();
         let token = self

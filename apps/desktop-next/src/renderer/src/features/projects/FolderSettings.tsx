@@ -1,8 +1,10 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import type { MemorySharing } from '@shared/contract/local'
+import { showHidden } from '@shared/links'
 import type { OverlayProps } from '@/models/registry'
 import { useLists } from '@/models/sessions'
+import { localFolders } from '@/models/sessions/join'
 import { call } from '@/services/platform'
 import { Button, Dialog, Switch, Tabs, TabsList, TabsTrigger } from '@/ui'
 
@@ -14,8 +16,32 @@ const memory: [MemorySharing, string, string][] = [
 
 /** A local project's folder: whether its own agent settings load, and what its agents remember. */
 export function FolderSettingsDialog({ project, close }: OverlayProps<'folder-settings'>) {
+  const projects = useLists((s) => s.projects)
+  const joined = useLists((s) => s.joined)
+  const folders = localFolders(project, { projects, joined })
+  const paths = useQuery({ queryKey: ['project-folders', folders.map(({ id }) => id).join()], queryFn: () => call('local.projectFolders'), enabled: folders.length > 0, retry: false })
+  // Never switch the target of an open trust dialog when the list refreshes.
+  const [picked, pick] = useState(() => folders.length === 1 ? folders[0]?.id : undefined)
+  const selected = folders.find(({ id }) => id === picked)
+  const label = ({ id, name }: { id: string; name: string }) => {
+    const duplicate = folders.some((other) => other.id !== id && other.name === name)
+    return showHidden(paths.data?.[id] || (duplicate ? `${name} (${id})` : name))
+  }
+  if (selected) return <Settings key={selected.id} project={selected.id} name={label(selected)} close={close} />
+  return (
+    <Dialog open onOpenChange={(open) => !open && close()} title="Trust and memory" description={folders.length ? 'Choose a folder on this computer.' : undefined}>
+      {!folders.length && <p role="alert">This project has no folder on this computer.</p>}
+      {folders.map((folder) => (
+        <Button key={folder.id} className="h-auto justify-start py-2 text-left whitespace-pre-wrap wrap-anywhere" onClick={() => pick(folder.id)}>
+          {label(folder)}
+        </Button>
+      ))}
+    </Dialog>
+  )
+}
+
+function Settings({ project, name, close }: OverlayProps<'folder-settings'> & { name: string }) {
   const client = useQueryClient()
-  const name = useLists((lists) => lists.projects.find(({ id }) => id === project)?.name ?? 'Project')
   const folder = useQuery({ queryKey: ['folder', project], queryFn: () => call('local.folder', { project }), retry: false })
   const [error, setError] = useState<string>()
   const save = (change: Promise<void>, failed: string) => {
@@ -44,7 +70,7 @@ export function FolderSettingsDialog({ project, close }: OverlayProps<'folder-se
             <div className="flex items-start justify-between gap-4">
               <div>
                 <p className="font-medium">Trust this folder</p>
-                <p className="text-muted-foreground">Agents use this project&apos;s own settings without asking.</p>
+                <p className="text-muted-foreground">Agents can use this folder&apos;s settings and run its hooks without asking.</p>
               </div>
               <Switch label="Trust this folder" checked={found.trusted === true} onCheckedChange={(trusted) => save(call('local.trustFolder', { project, trusted }), "Couldn't change trust for this folder")} />
             </div>

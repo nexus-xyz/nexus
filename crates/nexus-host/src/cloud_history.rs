@@ -398,13 +398,19 @@ impl<L: Log, R: Remote> Pusher<L, R> {
 
     /// Deletes the history of each thread that the machine's log no longer holds. An archived thread, and one whose
     /// agent this build does not know, is still in the log, so its history stays. Some when the round must end.
+    ///
+    /// A thread with a batch that has no answer yet goes too: Gateway may have stored it, and no mark says so.
     async fn delete_gone(&mut self, threads: &[LoggedThread]) -> Option<Outcome> {
         let logged: HashSet<&str> = threads.iter().map(|thread| thread.id.as_str()).collect();
         let now = Instant::now();
-        let gone: Vec<String> = self
+        let kept: HashSet<&String> = self
             .marks
             .iter()
             .flat_map(|marks| marks.keys())
+            .chain(self.pins.threads())
+            .collect();
+        let gone: Vec<String> = kept
+            .into_iter()
             .filter(|id| !logged.contains(id.as_str()) && self.lanes.due(id, now))
             .cloned()
             .collect();

@@ -27,7 +27,8 @@
 //! session's lease on the machine's route (`Runner::take_machine`), once for all its agents, and renews it the same way.
 //! An agent of a thread Gateway named keeps its native session. When Gateway does not hand the machine's session over
 //! (an older Gateway, the machine lease off, a person's own server), the agent starts with no fence, and the host asks
-//! again after [`MACHINE_RETRY`].
+//! again after [`MACHINE_RETRY`]. After an outage it asks again sooner ([`OUTAGE_RETRY`]): an agent that started with no
+//! fence never gets one later.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -50,6 +51,9 @@ const MAX_LINEAGE: usize = 16;
 
 /// How long the host waits before it asks again for a cloud machine's session Gateway did not hand over.
 pub const MACHINE_RETRY: Duration = Duration::from_secs(600);
+
+/// The same wait when Gateway was not reached, or failed: the next try can succeed.
+const OUTAGE_RETRY: Duration = Duration::from_secs(15);
 
 /// A thread's parent thread (`ThreadSummary::parent_thread_id`), if it has one.
 pub type Parent = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
@@ -233,7 +237,12 @@ impl SessionRunners {
             Ok(runner) => runner,
             Err(error) => {
                 eprintln!("nexus-host: cloud machine {machine}: its session was not handed over: {error}");
-                held.retry_at = Some(Instant::now() + MACHINE_RETRY);
+                let wait = if crate::cloud::is_outage(&error) {
+                    OUTAGE_RETRY
+                } else {
+                    MACHINE_RETRY
+                };
+                held.retry_at = Some(Instant::now() + wait);
                 return None;
             }
         };
@@ -463,6 +472,36 @@ mod tests {
             1,
             "asked once, then not again before the retry"
         );
+    }
+
+    #[tokio::test]
+    async fn after_a_gateway_failure_the_machines_session_is_asked_for_again_soon() {
+        static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let (client, _) = gateway(|_| {
+            if !FAILED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return (500, json!({ "error": { "message": "no" } }).to_string());
+            }
+            let body = json!({
+                "sessionId": MACHINE_SESSION,
+                "runnerId": "nexus-host:cm_1",
+                "fencingToken": 1,
+                "leaseExpiresAt": "2026-12-04T00:01:00Z",
+            });
+            (200, body.to_string())
+        })
+        .await;
+        let runners = SessionRunners::new("nexus-host:cm_1".into()).on_cloud_machine("cm_1".into());
+        let first = runners.fence_for(&client, "t_desktop").await.expect("the agent starts");
+        assert!(first.is_none());
+        {
+            // The wait is short. Take it as over.
+            let mut held = runners.machine_held.lock().await;
+            let at = held.retry_at.expect("a wait");
+            assert!(at <= Instant::now() + OUTAGE_RETRY, "asked again soon");
+            held.retry_at = Some(Instant::now());
+        }
+        let next = runners.fence_for(&client, "t_other").await.expect("the agent starts");
+        assert_eq!(next.expect("the machine's fence").session(), MACHINE_SESSION);
     }
 
     #[test]

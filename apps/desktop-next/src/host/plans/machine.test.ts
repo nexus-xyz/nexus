@@ -157,6 +157,20 @@ it('a server that takes sealed logins gets one that it cannot read, also for a s
   await soon(() => expect(got).toHaveLength(2))
   expect(calls).toEqual([])
 })
+it('a session that works again while its machine still sleeps gets it once the machine is up, with no page of it open', async () => {
+  const { plans, auth } = await connected()
+  const got = sealing(auth, () => KEY)
+  await plans.readAgain()
+  Object.assign(machine!, { state: 'sleeping', hostOnline: false })
+  // Two windows ask.
+  await Promise.all([plans.give('cs_1', true), plans.give('cs_1', true)])
+  await quiet()
+  expect(got).toEqual([])
+  Object.assign(machine!, { state: 'ready', hostOnline: true })
+  await soon(() => expect(got).toHaveLength(1))
+  await quiet()
+  expect(got).toHaveLength(1)
+})
 it('a session of none of the person’s plans is told nothing, and gets nothing', async () => {
   const { plans, auth } = await connected()
   const got = sealing(auth, () => {

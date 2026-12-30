@@ -248,7 +248,7 @@ export function sessionTab(summaryShown: boolean, picked: SessionTab | null): Se
 
 // The preview.
 
-// The desktop's rules for opening a preview on its own (`apps/desktop/src/side/browser/auto_preview.rs`), so both
+// The desktop's rules for opening a preview on its own, so both
 // find the same address: the output of a command that starts a server, or that says a server is ready, and the
 // agent's own words when they say so. A file read is never a server.
 

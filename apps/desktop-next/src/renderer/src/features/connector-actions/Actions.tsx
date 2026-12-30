@@ -14,13 +14,14 @@ const SEARCH_FROM = 13
 export const useAbilities = (connector: string) => useQuery({ queryKey: ['connections', 'abilities', connector], queryFn: () => call('connections.abilities', { connector }) })
 
 /** What Nexus can do with a connector, as the organization allows it now. */
-export function ConnectorActions({ connector }: { connector: string }) {
+export function ConnectorActions({ connector, off }: { connector: string; off?: boolean }) {
   const abilities = useAbilities(connector)
   const rules = useQuery({ queryKey: ['connections', 'rules'], queryFn: () => call('connections.rules') })
   if (abilities.isError) return <Failed why={abilities.error.message} again={() => void abilities.refetch()} />
   if (!abilities.data || rules.isPending) return <Waiting what="the actions" rows={2} />
   const chat = rules.data?.chat ?? null
   const actions = actionsOf(connector, abilities.data, chat)
+  if (off) return <Actions key={connector} actions={actions.map((one) => ({ ...one, group: 'off' }))} />
   return <Actions key={connector} actions={actions} note={!chat && actions.some((one) => one.group === 'asks') ? "Couldn't check which changes are allowed. Some of these may be off." : undefined} />
 }
 

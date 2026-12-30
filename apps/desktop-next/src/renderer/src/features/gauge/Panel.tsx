@@ -4,7 +4,7 @@ import { namesAccounts, useAgents } from '@/models/agents'
 import { navigate } from '@/models/navigation'
 import { compact, planOf } from '@/lib/format'
 import { IconButton, Tooltip } from '@/ui'
-import { LeftText, Meter } from '@/ui/Meter'
+import { Meter, UsedText } from '@/ui/Meter'
 import type { OfSession } from './Gauge'
 import type { PlanUse } from './plan'
 
@@ -45,10 +45,10 @@ export function Panel({ agent, session, plan: use, picked, onClose }: PanelProps
               <p className="flex justify-between gap-3">
                 <span className="text-foreground">{one.name}</span>
                 <span className="tabular-nums">
-                  <LeftText of={one} />
+                  <UsedText of={one} />
                 </span>
               </p>
-              <Meter label={`${one.name} left`} {...one} className="my-1" />
+              <Meter label={`${one.name} used`} {...one} className="my-1" />
               {one.resets && one.resets !== all[at + 1]?.resets && (
                 <p className="text-xs text-muted-foreground">
                   {one.resets === all[at - 1]?.resets ? (one.resets === all[at - 2]?.resets ? 'These reset' : 'Both reset') : 'Resets'} {one.resets}

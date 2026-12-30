@@ -1,6 +1,6 @@
 import type { McpServerInput } from '../nexus-kit/protocol/types'
 
-/** One thing of Claude Code, Cursor or Codex found on this computer (GPUI's `nexus_importers::Found`). */
+/** One thing of Claude Code, Cursor or Codex found on this computer. */
 export interface SetupFound {
   /** The file, and the server's name for an MCP server. */
   key: string

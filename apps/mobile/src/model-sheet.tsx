@@ -30,6 +30,7 @@ export function ModelSheet({
   freeStartMaxUsd,
   appliesNextTurn = false,
   largerThan,
+  locked,
 }: {
   visible: boolean;
   /** Every model you may use, Auto first. */
@@ -43,6 +44,8 @@ export function ModelSheet({
   freeStartMaxUsd?: number;
   appliesNextTurn?: boolean;
   largerThan?: number;
+  /** Why this chat cannot use a model, if it cannot (an incognito chat locks models whose hosts keep data). */
+  locked?: (model: Model) => string | undefined;
 }) {
   const theme = useTheme();
   const { height } = useWindowDimensions();
@@ -61,6 +64,12 @@ export function ModelSheet({
     setQuery("");
   }, [largerThan, visible]);
   const pick = (id: string) => {
+    const lockedModel = locked && models.find((m) => m.id === id && locked(m));
+    if (lockedModel) {
+      haptic("tap");
+      setDetail(lockedModel);
+      return;
+    }
     if (id !== selected) {
       haptic("selection");
       onPick(id);
@@ -87,7 +96,7 @@ export function ModelSheet({
         </Pressable>
       </View>
       {detail ? (
-        <ModelDetails model={detail} free={free(detail)} onBack={() => { haptic("tap"); setDetail(undefined); }} onPick={() => pick(detail.id)} />
+        <ModelDetails model={detail} free={free(detail)} lock={locked?.(detail)} onBack={() => { haptic("tap"); setDetail(undefined); }} onPick={() => pick(detail.id)} />
       ) : view === "filters" ? (
         <>
           <SheetRow label="Back to search" onPress={() => { haptic("tap"); setView("search"); }} />
@@ -143,7 +152,7 @@ export function ModelSheet({
                   {provider(id).name}
                 </Text>
                 {list.map((m) => (
-                  <ModelRow key={m.id} model={m} free={free(m)} selected={m.id === selected} theme={theme} onPress={() => { haptic("tap"); setDetail(m); }} />
+                  <ModelRow key={m.id} model={m} free={free(m)} lock={locked?.(m)} selected={m.id === selected} theme={theme} onPress={() => { haptic("tap"); setDetail(m); }} />
                 ))}
               </View>
             ))}
@@ -171,7 +180,7 @@ export function ModelSheet({
             selected,
             (m) => !!m.default_for?.includes("chat"),
           ).map((m) => (
-            <ModelRow key={m.id} model={m} free={free(m)} selected={m.id === selected} theme={theme} onPress={() => pick(m.id)} />
+            <ModelRow key={m.id} model={m} free={free(m)} lock={locked?.(m)} selected={m.id === selected} theme={theme} onPress={() => pick(m.id)} />
           ))}
           <View style={[styles.rule, { backgroundColor: theme.separator }]} />
           <Pressable
@@ -198,10 +207,10 @@ export function ModelSheet({
  * A model's row: its mark, its name, what it is (that the free start pays for it, the organization's default, its
  * context), checked when chosen.
  */
-function ModelRow({ model, detail, free, selected, theme, onPress }: { model: Model; detail?: string; free?: boolean; selected: boolean; theme: Theme; onPress: () => void }) {
+function ModelRow({ model, detail, free, lock, selected, theme, onPress }: { model: Model; detail?: string; free?: boolean; lock?: string; selected: boolean; theme: Theme; onPress: () => void }) {
   const line =
     detail ??
-    [model.allowed === false ? "Restricted by policy" : free ? "Free start" : undefined, model.default_for?.includes("chat") ? "Your organization's default" : undefined, contextLabel(model.context_window)].filter(Boolean).join(" · ");
+    [model.allowed === false ? "Restricted by policy" : lock ?? (free ? "Free start" : undefined), model.default_for?.includes("chat") ? "Your organization's default" : undefined, contextLabel(model.context_window)].filter(Boolean).join(" · ");
   return (
     <Pressable
       android_ripple={ripple(theme)}
@@ -215,7 +224,7 @@ function ModelRow({ model, detail, free, selected, theme, onPress }: { model: Mo
         <ProviderMark model={model.id} size={18} />
       </View>
       <View style={styles.grow}>
-        <Text style={[styles.label, { color: theme.foreground }]} numberOfLines={1}>
+        <Text style={[styles.label, { color: lock ? theme.tertiary : theme.foreground }]} numberOfLines={1}>
           {model.name}
         </Text>
         {line ? (
@@ -247,7 +256,7 @@ function FilterRow({ label, active, theme, onPress }: { label: string; active: b
   );
 }
 
-function ModelDetails({ model, free, onBack, onPick }: { model: Model; free: boolean; onBack: () => void; onPick: () => void }) {
+function ModelDetails({ model, free, lock, onBack, onPick }: { model: Model; free: boolean; lock?: string; onBack: () => void; onPick: () => void }) {
   const theme = useTheme();
   const allowed = model.allowed !== false;
   const context = contextLabel(model.context_window);
@@ -271,8 +280,9 @@ function ModelDetails({ model, free, onBack, onPick }: { model: Model; free: boo
         {reasoning?.efforts.length ? <Text style={[styles.noteText, { color: theme.foreground }]}>Effort · {reasoning.efforts.join(", ")}</Text> : null}
         {free && allowed ? <Text style={[styles.noteText, { color: theme.foreground }]}>Covered by free start</Text> : null}
         {allowed ? null : <Text style={[styles.noteText, { color: theme.muted }]}>This model is restricted by policy. Ask an administrator for access.</Text>}
+        {allowed && lock ? <Text style={[styles.noteText, { color: theme.muted }]}>{lock}, so an incognito chat cannot use it.</Text> : null}
       </View>
-      {allowed ? <SheetRow label={`Use ${model.name}`} tone="primary" onPress={onPick} /> : null}
+      {allowed && !lock ? <SheetRow label={`Use ${model.name}`} tone="primary" onPress={onPick} /> : null}
     </>
   );
 }

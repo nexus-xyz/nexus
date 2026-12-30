@@ -1835,6 +1835,8 @@ impl nexus_workbench::cloud_setup::TokenSource for Withdrawn {
 
 /// Try again after the setup script failed, with its clone kept, runs on that clone without asking Gateway for a token:
 /// after the grant's hour Gateway refuses one, and the setup must not go `withdrawn` and leave the app a taken folder.
+/// Unix only: the machine's setup runs on cloud machines (Linux), as a `#!/bin/sh` script that `sh` writes.
+#[cfg(unix)]
 #[tokio::test]
 async fn try_again_after_a_failed_setup_script_needs_no_token() {
     let s = setup("cloud-setup-retry");
@@ -2098,7 +2100,8 @@ async fn works_while_the_setup_runs(once: bool) {
 }
 
 /// A host that takes over in the middle of the setup closes the session's row, and opens it again when the setup runs
-/// once more: the row does not say failed meanwhile.
+/// once more: the row does not say failed meanwhile. Unix only, as the machine's setup is (see above).
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_shows_that_its_setup_runs_again_after_a_restart() {
     let s = setup("cloud-setup-again");
@@ -2779,10 +2782,13 @@ async fn a_cloned_repository_opens_as_a_project() {
     };
     git(&["init", "--quiet", "--initial-branch", "main"]);
     git(&["commit", "--quiet", "--allow-empty", "-m", "one"]);
-    let source = format!("file://{}", s.repo.display());
+    // A real file URL: `file:///C:/...` on Windows, where `file://C:\...` names no repository.
+    let source = url::Url::from_file_path(&s.repo)
+        .unwrap_or_else(|()| panic!("not absolute: {}", s.repo.display()))
+        .to_string();
     let args = json!({ "source": source, "parent": "~/code", "requestId": "c1" });
     let project = call(&s.api, "wb_project_clone", args.clone()).await;
-    let dest = s.root.join("home/code/repo");
+    let dest = s.root.join("home").join("code").join("repo");
     assert_eq!(project["path"], dest.to_string_lossy().as_ref());
     assert_eq!(project["branch"], "main");
     assert!(dest.join(".git").is_dir());
@@ -3093,6 +3099,59 @@ async fn a_read_of_a_session_this_host_does_not_have_says_so() {
         let error = s.api.call(name, args).await.expect_err(name).to_string();
         assert!(error.contains("No such session: cs_1."), "{name}: {error}");
     }
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// A host that stopped before its clones' history arrived fetches it at the next start: of the primary in a project
+/// folder, and of the other repository. The project is the folder, so neither is a project of its own.
+#[tokio::test]
+async fn a_restarted_machine_fetches_the_history_of_each_repository_of_its_project() {
+    let s = setup("history-again");
+    let git = |folder: &Path, args: &[&str]| {
+        let out = nexus_workbench::process::command("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .current_dir(folder)
+            .output()
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let origin = s.root.join("origin");
+    std::fs::create_dir_all(&origin).unwrap_or_else(|e| panic!("{e}"));
+    git(&origin, &["init", "-q", "-b", "main"]);
+    for message in ["first", "second"] {
+        git(&origin, &["commit", "-q", "--allow-empty", "-m", message]);
+    }
+    let folder = s.machine.home.join("Acme");
+    std::fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{e}"));
+    let url = format!("file://{}", origin.display());
+    let clones = ["web", "api"].map(|name| {
+        git(&folder, &["clone", "-q", "--depth=1", &url, name]);
+        folder.join(name)
+    });
+    let shallow = |clone: &Path| git(clone, &["rev-parse", "--is-shallow-repository"]) == "true";
+    assert!(clones.iter().all(|clone| shallow(clone)));
+
+    let project = call(&s.api, "wb_project_add", json!({ "path": folder })).await;
+    let file = s.root.join("host/setup.json");
+    std::fs::create_dir_all(s.root.join("host")).unwrap_or_else(|e| panic!("{e}"));
+    let saved = json!({ "repo": "acme/web", "state": "ready", "path": clones[0], "siblings": [clones[1]],
+        "projectId": project["id"], "cloned": true });
+    std::fs::write(&file, saved.to_string()).unwrap_or_else(|e| panic!("{e}"));
+    s.api.set_cloud_project_folder(Some("Acme".into()));
+    let token = Arc::new(Withdrawn(Default::default()));
+    s.api.begin_cloud_setup("acme/web".into(), Vec::new(), file, token);
+
+    for _ in 0..200 {
+        if !clones.iter().any(|clone| shallow(clone)) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let left: Vec<_> = clones.iter().filter(|clone| shallow(clone)).collect();
+    assert!(left.is_empty(), "their history did not arrive: {left:?}");
     s.api.workbench().shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }

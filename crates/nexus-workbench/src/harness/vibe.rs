@@ -112,7 +112,6 @@ pub(crate) fn profile() -> Profile {
         lists_every_change: true,
         mcp_result_wrapper: None,
         own_turn_quiet: Duration::ZERO,
-        approval_deadline: nexus_local_agents::agents::LocalAgentT::approval_deadline(&Vibe),
     }
 }
 
@@ -292,6 +291,10 @@ impl Harness for Vibe {
     }
 
     fn allows_subscription_fork(&self) -> bool {
+        false
+    }
+
+    fn passes_only_named_env(&self) -> bool {
         false
     }
 

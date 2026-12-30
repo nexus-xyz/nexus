@@ -4,6 +4,7 @@ import { part } from '@/models/registry'
 import { useLive, useSessionRow } from '@/models/sessions'
 import { forPerson, isPlan, isSecret, writeIn } from '../prompts'
 import { isQuestion } from '../questions'
+import { useOverComposer } from '../inRow'
 import type { CardProps } from './Card'
 import type { Requests as RequestsView } from './Permission'
 
@@ -21,7 +22,7 @@ const Secret = part<CardProps>(() => import('./Secret').then((m) => m.Secret))
 export function Prompts({ session }: { session: string }) {
   const all = useLive(session, (s) => s.prompts)
   const agent = useSessionRow(session)?.agent
-  const mine = useMemo(() => all.filter(forPerson), [all])
+  const mine = useOverComposer(useMemo(() => all.filter(forPerson), [all]))
   const first = mine.find((one) => isQuestion(one) || isPlan(one) || isSecret(one) || writeIn(one) !== undefined)
   if (mine.length === 0) return null
   const props = first && { session, prompt: first, more: mine.length - 1, agent }

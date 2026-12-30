@@ -24,6 +24,7 @@ vi.mock('./tokens', () => ({
 }))
 const home = mkdtempSync(join(tmpdir(), 'nexus-auth-'))
 vi.stubEnv('HOME', home)
+vi.stubEnv('NEXUS_API_KEY', undefined)
 vi.stubEnv('XDG_CONFIG_HOME', '')
 vi.stubEnv('APPDATA', home)
 afterAll(() => rmSync(home, { recursive: true, force: true }))

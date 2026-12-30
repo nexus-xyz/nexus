@@ -55,6 +55,14 @@ export function keepCursor(): () => void {
     if (early && target.matches('[data-composer], [data-letters]')) queueMicrotask(() => giveEarly(target))
     if (isField(target)) fields = [target, ...fields.filter((one) => one !== target && one.isConnected)].slice(0, 4)
   }
+  // What is still there once it has lost the focus to nothing was left, so its going away is no business of the cursor.
+  const leave = ({ target, relatedTarget }: FocusEvent) => {
+    if (relatedTarget) return
+    // A removal says it has lost the focus too, while it is still there: look once it is done. Hiding takes it as well.
+    queueMicrotask(() => {
+      if (last === target && document.activeElement === document.body && usable(target as HTMLElement) && (target as HTMLElement).checkVisibility({ visibilityProperty: true })) last = undefined
+    })
+  }
   const back = () => {
     timer = undefined
     const now = document.activeElement
@@ -72,10 +80,12 @@ export function keepCursor(): () => void {
   const watch = new MutationObserver(look)
   watch.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['disabled', 'inert'] })
   document.addEventListener('focusin', note)
+  document.addEventListener('focusout', leave)
   return () => {
     clearTimeout(timer)
     watch.disconnect()
     document.removeEventListener('focusin', note)
+    document.removeEventListener('focusout', leave)
   }
 }
 

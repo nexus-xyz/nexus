@@ -109,7 +109,6 @@ pub(crate) const ACP_PROFILE: Profile = Profile {
     lists_every_change: false,
     mcp_result_wrapper: Some("execute"),
     own_turn_quiet: Duration::from_secs(30),
-    approval_deadline: None,
 };
 
 /// The OpenCode agent a mode runs: its read-only `plan` agent for Plan only, else its default `build` agent.
@@ -438,6 +437,10 @@ impl Harness for Opencode {
     }
 
     fn allows_subscription_fork(&self) -> bool {
+        false
+    }
+
+    fn passes_only_named_env(&self) -> bool {
         false
     }
 

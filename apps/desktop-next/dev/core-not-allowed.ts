@@ -48,8 +48,9 @@ const engines = (home: string) =>
     }
   })
 // Not of a session, so the policy lets them be: the app's window and log, what Chromium and the system's libraries keep,
-// and beside the sign-in whose it is and which plan accounts there are. Each by its full path: any other file counts.
-const APART = new Set(['electron', 'cache', 'bin', '.cache', '.pki', 'data/pki', 'config/xyz.nexus.desktop-electron/last-account.json', 'config/xyz.nexus.desktop-electron/plans.json'])
+// and beside the sign-in whose it is, the organization that was open and which plan accounts there are. Each by its
+// full path: any other file counts.
+const APART = new Set(['electron', 'cache', 'bin', '.cache', '.pki', 'data/pki', 'config/xyz.nexus.desktop-electron/last-account.json', 'config/xyz.nexus.desktop-electron/last-organization.json', 'config/xyz.nexus.desktop-electron/plans.json'])
 /** The other files of a home, with what is in them. */
 function files(home: string): Record<string, string> {
   const found: Record<string, string> = {}
@@ -127,7 +128,7 @@ const steps: Record<string, () => Promise<unknown>> = {
       await page.getByRole('menuitem', { name: 'New project from a folder…' }).click()
       const group = list(page).getByRole('region', { name: 'bakery', exact: true })
       await group.waitFor()
-      await group.getByRole('button', { name: 'New session in bakery' }).click({ force: true })
+      await group.getByRole('button', { name: 'New session in bakery' }).click()
       const box = page.locator('main textarea:not([inert] *)')
       await box.fill('alpha bread')
       await box.press('Enter')

@@ -96,8 +96,9 @@ async function act(title: string, item: string) {
   if (item.startsWith('Move to')) await page.getByRole('menuitem', { name: 'Move', exact: true }).click() // one menu further
   await page.getByRole('menuitem', { name: named(item) }).click()
 }
+/** The menu of a project or a section. Never with `force`: a list that just moved has another row at the place of the button. */
 async function of(name: string, item: string) {
-  await group(name).getByRole('button', { name: `More for ${name}`, exact: true }).click({ force: true })
+  await group(name).getByRole('button', { name: `More for ${name}`, exact: true }).click()
   await page.getByRole('menuitem', { name: item, exact: true }).click()
 }
 const open_ = async (folderName: string) => {
@@ -107,7 +108,7 @@ const open_ = async (folderName: string) => {
   await group(folderName).waitFor()
 }
 async function start(project: string, text: string) {
-  await group(project).getByRole('button', { name: `New session in ${project}` }).click({ force: true })
+  await group(project).getByRole('button', { name: `New session in ${project}` }).click()
   await page.locator('main textarea:not([inert] *)').fill(text)
   await page.locator('main textarea:not([inert] *)').press('Enter')
   // This session's own log: the one before it also says that it worked.
@@ -233,7 +234,7 @@ const steps: Record<string, () => Promise<unknown>> = {
     await group('Today').getByRole('button', { name: /^beta bread/ }).waitFor()
     await group('Windmill').getByRole('button', { name: /^delta flour/ }).waitFor()
     await until(async () => (await titles()).some((t) => t.startsWith('Sourdough')), 'no rows')
-    await group('Windmill').getByRole('button', { name: 'More for Windmill' }).click({ force: true })
+    await group('Windmill').getByRole('button', { name: 'More for Windmill' }).click()
     await page.getByRole('menuitem', { name: 'Unpin project' }).waitFor()
     await page.keyboard.press('Escape')
     await row('Sourdough').click({ button: 'right' })

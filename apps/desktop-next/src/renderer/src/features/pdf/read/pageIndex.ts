@@ -1,8 +1,8 @@
 import { aside, Blocks } from './blocks'
-import type { Glyph } from './glyphs'
+import type { Glyph, PageText } from './glyphs'
 import { broken, newLine, parted, resumes, type Span, startsLower } from './text'
 
-// One page's text as find and notes compare it. The GPUI app's `PageIndex` (nexus #2541, #2796): a note's place counts
+// One page's text as find and notes compare it. The desktop app's `PageIndex` (nexus #2541, #2796): a note's place counts
 // in this text, so what it does to a page may not change without losing the notes that were made.
 
 const LIGATURES: Record<string, string> = { '\ufb00': 'ff', '\ufb01': 'fi', '\ufb02': 'fl', '\ufb03': 'ffi', '\ufb04': 'ffl', '\ufb05': 'st', '\ufb06': 'st', '\u2018': "'", '\u2019': "'", '\u201c': '"', '\u201d': '"' }
@@ -18,6 +18,8 @@ export const fold = (text: string) =>
 export type Lead = { kind: 'word'; word: string; first: boolean } | { kind: 'new' } | { kind: 'nothing' }
 
 export interface PageIndex {
+  /** Only Find reads this order. Saved passages still count from the original folded text. */
+  forFind?: PageIndex
   /** As a selection of the whole page copies it. */
   text: string
   folded: string
@@ -40,6 +42,12 @@ function readingOrder(count: number, blocks: Blocks): Uint32Array | undefined {
     if (order[at] !== at) moved = true
   }
   return moved ? order : undefined
+}
+
+export function indexForReader(page: PageText): PageIndex {
+  const index = indexPage(page.glyphs)
+  if (page.forFind) index.forFind = indexPage(page.forFind.glyphs)
+  return index
 }
 
 export function indexPage(glyphs: readonly Glyph[], blocks: Blocks = Blocks.of(glyphs)): PageIndex {

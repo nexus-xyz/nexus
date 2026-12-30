@@ -1,13 +1,15 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Building2, ChevronDown, Globe, Lock, Users } from 'lucide-react'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useLayoutEffect, useRef, useState } from 'react'
+import { cn } from '@/lib/cn'
 import { PersonAvatar } from '@/features/faces'
 import { useWeb, Waiting } from '@/features/settings'
+import { readerLine, usedFor } from '@/features/share'
 import { notify } from '@/models/notices'
 import { call } from '@/services/platform'
 import { Button, Dialog, Icon, Input, Menu, MenuCheckItem, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Select, Switch, Tabs, TabsContent, TabsList, TabsTrigger } from '@/ui'
 import type { Sharing } from '@shared/rest/pages'
-import { type Access, type Expiry, type General, expiries, generalName, linkOf, type Member, type MemberKind, planOf, readAccess, type Role, ROLE, rolesOf, suggest, whoIs, whoOpens, withMember } from './access'
+import { type Access, type Expiry, type General, expiries, generalName, linkOf, type Member, type MemberKind, planOf, publicLink, readAccess, type Role, ROLE, rolesOf, suggest, whoIs, whoOpens, withMember } from './access'
 import { Export, type Exported } from './Export'
 
 /** Who can open one of your pages, and the page as a file. `page.version`: the one on screen. */
@@ -55,15 +57,26 @@ function People({ page: { id, version }, sharing }: { page: Exported; sharing: S
   const ends = expiries(sharing)
   const { general, members, pin } = access
   const busy = !!next
+  const input = useRef<HTMLInputElement>(null)
+  const last = useRef<HTMLElement>(null)
+  // A save temporarily disables menu triggers and switches. Restore focus only if it went nowhere.
+  useLayoutEffect(() => {
+    const el = last.current
+    if (!busy && el?.isConnected && (document.activeElement === document.body || document.activeElement === el.closest('[role="dialog"]'))) el.focus()
+  }, [busy])
   const link = linkOf(shares)
+  const outside = shares.filter(({ audience }) => audience === 'external')
+  const known = (email: string) => outside.flatMap(({ readers }) => readers?.people ?? []).find((one) => one.email === email && one.status === 'granted')
+  const asking = outside.flatMap(({ id: share, readers }) => (readers?.people ?? []).filter(({ status }) => status === 'requested').map((reader) => ({ share, reader })))
+  const open = publicLink(shares)
 
   const save = async (wanted: Access, expiry: Expiry = ends[0]!.value) => {
-    const { create, end } = planOf(shares, wanted, expiry)
+    const { create, end, people } = planOf(shares, wanted, expiry)
     setProblem('')
-    if (busy || (!create.length && !end.length)) return
+    if (busy || (!create.length && !end.length && !people)) return
     setNext(wanted)
     try {
-      await call('pages.setAccess', { id, create, end })
+      await call('pages.setAccess', { id, create, end, people })
     } catch (error) {
       setProblem(`Couldn't change who has access. ${(error as Error).message}`)
     }
@@ -71,7 +84,21 @@ function People({ page: { id, version }, sharing }: { page: Exported; sharing: S
     await client.invalidateQueries({ queryKey: ['library'] })
     setNext(undefined)
   }
+  const answer = async (share: string, email: string, word: 'grant' | 'deny') => {
+    setProblem('')
+    if (busy) return
+    setNext(word === 'grant' ? withMember(access, 'external', email, 'view') : access)
+    try {
+      await call('share.answer', { id: share, email, answer: word })
+    } catch (error) {
+      setProblem(`Couldn't answer ${email}. ${(error as Error).message}`)
+    }
+    void client.invalidateQueries({ queryKey: ['share-readers', share] })
+    await client.invalidateQueries({ queryKey: ['library'] })
+    setNext(undefined)
+  }
   const add = (kind: MemberKind, who: string) => {
+    input.current?.focus()
     if (kind === 'external' && sharing.blocked.external) return setProblem(sharing.blocked.external)
     setTyped('')
     if (who.toLowerCase() === me.email.toLowerCase() || members.some((one) => one.kind === kind && one.id === who)) return
@@ -91,27 +118,57 @@ function People({ page: { id, version }, sharing }: { page: Exported; sharing: S
   }
   const setGeneral = (kind: General | undefined) => void save({ ...access, general: kind && { kind, role: general && rolesOf(kind).includes(general.role) ? general.role : 'view' } })
   const levels: (General | undefined)[] = [undefined, ...(org ? (['org'] as const) : []), 'public']
+  const used = (email: string) => {
+    const reader = known(email)
+    return reader && usedFor({ opens: reader.opens, reports: 0 })
+  }
   const nameOf = ({ kind, id: who }: Member) => (kind === 'teams' ? sharing.teams : sharing.people).find((one) => one.id === who)?.label ?? who
 
   return (
-    <div className="flex flex-col gap-1" aria-busy={busy}>
+    <div
+      className="flex flex-col gap-1"
+      aria-busy={busy}
+      onFocus={(e) => {
+        if (e.currentTarget.contains(e.target)) last.current = e.target
+      }}
+    >
       <Input
+        ref={input}
         aria-label="Add people, teams or emails"
         placeholder={org ? 'Add people, teams or emails' : 'Add people by email'}
         value={typed}
-        disabled={busy}
+        readOnly={busy}
         onChange={(e) => (setTyped(e.target.value), setProblem(''))}
         onKeyDown={(e) => {
-          if (e.key !== 'Enter' || e.nativeEvent.isComposing || !typed.trim()) return
+          if (busy || e.key !== 'Enter' || e.nativeEvent.isComposing || !typed.trim()) return
           e.preventDefault()
           addTyped()
         }}
       />
       {suggest(typed, sharing, access).map(({ kind, id: who, label }) => (
-        <button key={`${kind}:${who}`} type="button" className="transition-state -mx-2 rounded-control px-2 text-left hover:bg-hover active:bg-pressed" onClick={() => add(kind, who)}>
+        <button key={`${kind}:${who}`} disabled={busy} type="button" className="transition-state -mx-2 rounded-control px-2 text-left hover:bg-hover active:bg-pressed" onClick={() => add(kind, who)}>
           <Person team={kind === 'teams'} name={label} detail={kind === 'teams' ? 'Team' : who} email={kind === 'teams' ? undefined : who} />
         </button>
       ))}
+      {asking.length > 0 && (
+        <>
+          <h3 className="pt-3 text-xs text-muted-foreground">Requests</h3>
+          <ul aria-label="Requests" className="flex flex-col">
+            {asking.map(({ share, reader }) => (
+              <li key={reader.email}>
+                <Person wrap name={reader.email} detail={reader.message ? `“${reader.message}”` : readerLine(reader)} email={reader.email}>
+                  <Button size="sm" aria-label={`Approve ${reader.email}`} disabled={busy} onClick={() => void answer(share, reader.email, 'grant')}>
+                    Approve
+                  </Button>
+                  <Button size="sm" variant="ghost" aria-label={`Deny ${reader.email}`} disabled={busy} onClick={() => void answer(share, reader.email, 'deny')}>
+                    Deny
+                  </Button>
+                </Person>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       <h3 className="pt-3 text-xs text-muted-foreground">People with access</h3>
       <ul aria-label="People with access" className="flex flex-col">
         <li>
@@ -121,7 +178,7 @@ function People({ page: { id, version }, sharing }: { page: Exported; sharing: S
         </li>
         {members.map((member) => (
           <li key={`${member.kind}:${member.id}`}>
-            <Person team={member.kind === 'teams'} name={nameOf(member)} detail={member.kind === 'teams' ? 'Team' : member.kind === 'external' ? (org ? `Outside ${org}` : '') : member.id} email={member.kind === 'teams' ? undefined : member.id}>
+            <Person team={member.kind === 'teams'} name={nameOf(member)} detail={member.kind === 'teams' ? 'Team' : member.kind === 'external' ? [org && 'External', used(member.id)].filter(Boolean).join(' · ') : member.id} email={member.kind === 'teams' ? undefined : member.id}>
               <RoleMenu who={nameOf(member)} role={member.role} roles={rolesOf(member.kind)} disabled={busy} onPick={(role) => void save(withMember(access, member.kind, member.id, role))} onRemove={() => void save(withMember(access, member.kind, member.id, undefined))} />
             </Person>
           </li>
@@ -150,6 +207,7 @@ function People({ page: { id, version }, sharing }: { page: Exported; sharing: S
             </MenuContent>
           </Menu>
           <span className="text-xs text-muted-foreground">{general?.kind === 'org' ? 'Members sign in to open it.' : general ? "No sign-in needed. Search engines don't list it." : 'Only the people above can open it.'}</span>
+          {general?.kind === 'public' && open?.readers && <span className="text-xs text-muted-foreground">{usedFor(open.readers)}</span>}
         </div>
         {general && <RoleMenu who={generalName(general.kind, org)} role={general.role} roles={rolesOf(general.kind)} disabled={busy} onPick={(role) => void save({ ...access, general: { ...general, role } })} />}
       </div>
@@ -173,6 +231,7 @@ function People({ page: { id, version }, sharing }: { page: Exported; sharing: S
           )}
         </div>
       )}
+      {shares.some(({ readers }) => readers === null) && <p className="pt-2 text-xs text-muted-foreground">Couldn&apos;t load who opened it.</p>}
       {problem && (
         <p role="alert" className="pt-2 text-sm text-destructive">
           {problem}
@@ -196,12 +255,12 @@ const Round = ({ icon }: { icon: typeof Users }) => (
   </span>
 )
 
-const Person = ({ name, detail, email, team, children }: { name: string; detail: string; email?: string; team?: boolean; children?: ReactNode }) => (
+const Person = ({ name, detail, email, team, wrap, children }: { name: string; detail: string; wrap?: boolean; email?: string; team?: boolean; children?: ReactNode }) => (
   <span className="flex min-h-12 items-center gap-2.5">
     {team ? <Round icon={Users} /> : <PersonAvatar person={email} name={name} size={32} />}
     <span className="flex min-w-0 flex-1 flex-col">
-      <span className="truncate text-sm text-foreground">{name}</span>
-      {detail && <span className="truncate text-xs text-muted-foreground">{detail}</span>}
+      <span className={cn('text-sm text-foreground', wrap ? 'break-words' : 'truncate')}>{name}</span>
+      {detail && <span className={cn('text-xs text-muted-foreground', wrap ? 'break-words' : 'truncate')}>{detail}</span>}
     </span>
     {children}
   </span>

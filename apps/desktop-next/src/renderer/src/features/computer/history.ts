@@ -20,5 +20,5 @@ export function useHistorySetting() {
   const own = offered ? kept.data?.localHistory : file.data?.historyOn
   const lock = signedIn ? org.data?.historyLock : undefined
   const asked = !signedIn || !org.isPending
-  return { on: own === undefined || !asked ? undefined : inEffect(own, lock), lock: lock && `Locked by ${lock.by}`, canChange: !!offered, query: (offered ? kept : file) as UseQueryResult<unknown> }
+  return { on: own === undefined || !asked ? undefined : inEffect(own, lock), lock: lock && `Locked by ${lock.by}`, canChange: !!offered, older: offered === false, query: (offered ? kept : file) as UseQueryResult<unknown> }
 }

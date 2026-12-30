@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { plain } from '@/models/desktop'
 import { call } from '@/services/platform'
 import { useGithub } from './useGithub'
@@ -15,18 +15,19 @@ export function useGithubTrip() {
   const [error, setError] = useState<string>()
   const { app, accounts, own, need, error: unread } = useGithub(true, waits)
   /** The last page that opened, to open it again. */
-  const page = useRef<string>(undefined)
+  const [page, setPage] = useState<string>()
   /** GitHub was asked who the person is, in this go. */
   const [asked, setAsked] = useState(false)
   /** This trip brings the person's own account too. */
   const [both, setBoth] = useState(false)
 
   const open = async (url: string) => {
-    page.current = url
+    setPage(url)
     await call('app.openExternal', { url })
   }
   const go = async (to: typeof need) => {
     setError(undefined)
+    setPage(undefined)
     setWaits(true)
     try {
       if (to === 'repositories') {
@@ -70,6 +71,6 @@ export function useGithubTrip() {
     const timer = setTimeout(() => setWaits(false), GIVES_UP)
     return () => clearTimeout(timer)
   }, [waits])
-  const again = () => page.current && void open(page.current)
-  return { app, accounts, own, need, unread, waits, asked, done, error, start, open, again, stop: () => setWaits(false) }
+  const again = () => page && void open(page)
+  return { app, accounts, own, need, unread, waits, asked, done, error, start, open, again, canReopen: !!page, stop: () => setWaits(false) }
 }

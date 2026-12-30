@@ -170,14 +170,14 @@ fn command(shell: &Shell, command: Option<&str>) -> CommandBuilder {
     }
 }
 
-#[cfg(not(unix))]
-fn command(_shell: &Shell, command: Option<&str>) -> CommandBuilder {
+/// The builder, and the variable that carries the command to cmd ([`crate::pty::cmd`]).
+#[cfg(windows)]
+fn command(_shell: &Shell, command: Option<&str>) -> (CommandBuilder, Option<(String, String)>) {
     match command {
-        None => CommandBuilder::new_default_prog(),
+        None => (CommandBuilder::new_default_prog(), None),
         Some(command) => {
-            let mut builder = CommandBuilder::new(std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into()));
-            builder.args(["/D", "/S", "/C", command]);
-            builder
+            let (builder, typed) = crate::pty::cmd(command);
+            (builder, Some(typed))
         }
     }
 }
@@ -253,13 +253,20 @@ impl Pty {
         if let Err(error) = crate::pty::utf8_line_editing(&*pair.master) {
             eprintln!("nexus-workbench: shell: UTF-8 line editing: {error}");
         }
+        #[cfg(unix)]
         let mut builder = command(start.shell, start.command);
+        #[cfg(windows)]
+        let (mut builder, typed) = command(start.shell, start.command);
         builder.env_clear();
         for (key, value) in crate::terminal::process::environment(std::env::vars(), false, false) {
             builder.env(key, value);
         }
         if !start.path.is_empty() {
             builder.env("PATH", &start.path);
+        }
+        #[cfg(windows)]
+        if let Some((key, value)) = typed {
+            builder.env(key, value);
         }
         builder.cwd(start.folder);
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;

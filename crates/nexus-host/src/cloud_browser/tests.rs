@@ -8,7 +8,7 @@ use nexus_workbench::browser_routing::machine::{EVENT, Tabs};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
-use super::launch::{Launch, Launched, active_port, program};
+use super::launch::{Launch, Launched, program};
 use super::*;
 
 /// The calls the fake browser took: method and, for `Runtime.evaluate`, the page call it made.
@@ -27,11 +27,40 @@ async fn fake_browser(calls: Calls) -> u16 {
                 };
                 let (mut sink, mut source) = socket.split();
                 let mut next_target = 0;
+                // A dialog stops its page: the click's answer comes only after the dialog's.
+                let mut stopped: Vec<Value> = Vec::new();
+                let (mut loaded_down, mut failed) = (false, false);
                 while let Some(Ok(message)) = source.next().await {
                     let Ok(call) = serde_json::from_str::<Value>(message.to_text().unwrap_or_default()) else {
                         continue;
                     };
-                    let (replies, label) = reply(&call, &mut next_target);
+                    let (mut replies, label) = reply(&call, &mut next_target);
+                    // The first load of this address fails: the tab keeps it, over the browser's error page.
+                    if label == "navigate https://down.example.com/" {
+                        failed = !loaded_down;
+                        loaded_down = true;
+                        if failed && let Some(answer) = replies.last_mut() {
+                            answer["result"]["errorText"] = json!("net::ERR_CONNECTION_REFUSED");
+                        }
+                    } else if label == "Page.getFrameTree"
+                        && failed
+                        && let Some(answer) = replies.last_mut()
+                    {
+                        answer["result"] = json!({"frameTree": {"frame": {
+                            "url": "chrome-error://chromewebdata/",
+                            "unreachableUrl": "https://down.example.com/",
+                        }}});
+                    }
+                    if label == "page click(\"#delete\")" {
+                        stopped = std::mem::take(&mut replies);
+                        replies.push(json!({
+                            "method": "Page.javascriptDialogOpening",
+                            "params": {"type": "confirm", "message": "Delete the mug?"},
+                            "sessionId": call["sessionId"],
+                        }));
+                    } else if label.starts_with("Page.handleJavaScriptDialog") {
+                        replies.append(&mut stopped);
+                    }
                     calls.lock().expect("calls").push(label);
                     for reply in replies {
                         if sink.send(Message::text(reply.to_string())).await.is_err() {
@@ -100,6 +129,10 @@ fn reply(call: &Value, next_target: &mut u32) -> (Vec<Value>, String) {
         "Page.captureScreenshot" => {
             label = format!("capture {}", call["params"]["format"].as_str().unwrap_or_default());
             json!({"data": "iVBORw=="})
+        }
+        "Page.handleJavaScriptDialog" => {
+            label = format!("{method} {}", call["params"]["accept"]);
+            json!({})
         }
         "Runtime.evaluate" => {
             let expression = call["params"]["expression"].as_str().unwrap_or_default();
@@ -340,6 +373,48 @@ async fn a_secret_field_is_refused_on_the_machine_and_a_buy_click_is_not() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A dialog stops its page. Nexus answers no, the click ends, its answer names the dialog, and the tab still works.
+#[tokio::test]
+async fn a_dialog_is_answered_and_the_agent_hears_of_it() {
+    let (browsers, calls, _hub, dir) = browsers().await;
+    let url = json!({"url": "https://shop.example.com/"});
+    tool(&browsers, "t1", "browser_open", url).await;
+    let clicked = tool(&browsers, "t1", "browser_click", json!({"selector": "#delete"})).await;
+    assert_eq!(clicked["isError"], false, "{clicked}");
+    assert_eq!(
+        text(&clicked)["dialogs"],
+        json!([{"tab": "t1", "type": "confirm", "message": "Delete the mug?", "answer": "dismissed"}])
+    );
+    let read = tool(&browsers, "t1", "browser_read", json!({})).await;
+    assert_eq!(read["isError"], false, "{read}");
+    assert_eq!(text(&read)["title"], "Shop");
+    assert!(text(&read)["dialogs"].is_null(), "named once: {read}");
+    let calls = calls.lock().expect("calls").clone();
+    assert!(
+        calls.iter().any(|call| call == "Page.handleJavaScriptDialog false"),
+        "{calls:?}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A tab keeps the address that failed to load, over the browser's error page. The same `browser_open` loads it again.
+/// Once it loaded, the page stays.
+#[tokio::test]
+async fn an_address_that_failed_to_load_is_loaded_again() {
+    let (browsers, calls, _hub, dir) = browsers().await;
+    let url = json!({"url": "https://down.example.com/"});
+    let refused = tool(&browsers, "t1", "browser_open", url.clone()).await;
+    assert_eq!(refused["isError"], true, "{refused}");
+    for _ in 0..2 {
+        let opened = tool(&browsers, "t1", "browser_open", url.clone()).await;
+        assert_eq!(opened["isError"], false, "{opened}");
+    }
+    let calls = calls.lock().expect("calls").clone();
+    let loads = calls.iter().filter(|call| call.starts_with("navigate")).count();
+    assert_eq!(loads, 2, "{calls:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[tokio::test]
 async fn calls_without_a_tab_and_addresses_the_app_refuses_are_refused() {
     let (browsers, _calls, _hub, dir) = browsers().await;
@@ -536,13 +611,6 @@ fn the_browser_is_found_in_the_image_and_its_port_read() {
     );
     let _ = std::fs::remove_dir_all(&home);
 
-    assert_eq!(
-        active_port("9222\n/devtools/browser/abc\n").as_deref(),
-        Some("ws://127.0.0.1:9222/devtools/browser/abc")
-    );
-    for text in ["", "0\n/devtools/browser/x", "9222\n/json", "port\n/devtools/browser/x"] {
-        assert_eq!(active_port(text), None, "{text:?}");
-    }
     assert!(super::devtools::loopback("ws://127.0.0.1:9222/devtools/browser/x").is_ok());
     for url in [
         "ws://example.com:9222/x",
@@ -553,10 +621,12 @@ fn the_browser_is_found_in_the_image_and_its_port_read() {
     }
     let flags = super::launch::arguments(std::path::Path::new("/tmp/p"));
     assert!(flags.contains(&"--headless=new".to_string()));
-    #[cfg(unix)]
+    assert!(flags.contains(&"--remote-debugging-pipe".to_string()));
     assert!(
-        !flags.iter().any(|flag| flag.contains("remote-debugging-port")),
-        "no port that another user of the machine can reach"
+        !flags
+            .iter()
+            .any(|flag| flag.contains("remote-debugging-port") || flag.contains("remote-debugging-address")),
+        "the browser opens no port"
     );
     assert!(
         !flags.iter().any(|flag| flag.contains("no-sandbox")),
@@ -590,9 +660,8 @@ while True:
             reply = reply[os.write(4, reply):]
 "#,
     );
-    let mut command = super::launch::command(&program, home.path());
-    let mut process = command.kill_on_drop(true).spawn().expect("a process");
-    let devtools = super::launch::ready(&mut process, home.path()).await.expect("ready");
+    let (mut process, devtools) = super::launch::start(&program, home.path()).expect("a process");
+    let devtools = super::launch::ready(devtools).await.expect("ready");
     let mut events = devtools.events();
     let result = devtools.call(None, "Page.enable", json!({})).await.expect("an answer");
     assert_eq!(result["text"].as_str().map(|text| text.chars().count()), Some(200_000));
@@ -603,12 +672,55 @@ while True:
 
     // One that stops before it answers is no browser, and says so at once.
     nexus_workbench::process::write_fake_script(&program, "#!/bin/sh\nexit 6\n");
-    let mut process = super::launch::command(&program, home.path())
-        .spawn()
-        .expect("a process");
+    let (_process, devtools) = super::launch::start(&program, home.path()).expect("a process");
     let started = std::time::Instant::now();
-    assert!(super::launch::ready(&mut process, home.path()).await.is_none());
+    assert!(super::launch::ready(devtools).await.is_none());
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
+
+/// The real Chromium of this computer answers over its pipes and opens no DevTools port: Chromium writes
+/// `DevToolsActivePort` to its profile only when it listens on one. CI runners may have no browser, or one without a
+/// usable sandbox, so run it by hand: `cargo nextest run -p nexus-host --run-ignored only real_chromium`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Chrome or Chromium with a working sandbox"]
+async fn real_chromium_answers_over_pipes_and_opens_no_port() {
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default();
+    let program = program(
+        std::env::var_os(super::launch::PROGRAM_VAR).map(std::path::PathBuf::from),
+        std::env::var_os("PATH").unwrap_or_default(),
+        Vec::new(),
+        &home,
+    )
+    .or_else(|| {
+        ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .flat_map(|folder| {
+                [
+                    "Google/Chrome/Application/chrome.exe",
+                    "Microsoft/Edge/Application/msedge.exe",
+                ]
+                .map(|inner| std::path::Path::new(&folder).join(inner))
+            })
+            .find(|candidate| candidate.is_file())
+    })
+    .expect("a browser: set NEXUS_BROWSER");
+    let profile = tempfile::tempdir().expect("a folder");
+    let (mut process, devtools) = super::launch::start(&program, profile.path()).expect("a process");
+    let devtools = super::launch::ready(devtools).await.expect("an answer over the pipes");
+    let version = devtools
+        .call(None, "Browser.getVersion", json!({}))
+        .await
+        .expect("a version");
+    assert!(version["product"].is_string(), "{version}");
+    assert!(
+        !profile.path().join("DevToolsActivePort").exists(),
+        "the browser listens on a port"
+    );
+    drop(devtools);
+    let _ = process.kill().await;
 }
 
 #[cfg(unix)]

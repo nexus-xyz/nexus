@@ -21,6 +21,7 @@ const without = (section: string) => ({
   run: async (page: Page) => {
     const panel = await opened(section, 'Google Calendar').run(page)
     await panel.getByText("Google Calendar sign-in isn't set up here yet", { exact: false }).waitFor()
+    if (await panel.getByText(/Each person connects their own account/).count()) throw new Error('Only describe accounts that can be connected')
     if (await panel.getByRole('button', { name: /^Connect/ }).count()) throw new Error('Connect shows, and it cannot work')
   },
 })

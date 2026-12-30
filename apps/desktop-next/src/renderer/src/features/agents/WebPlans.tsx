@@ -1,8 +1,9 @@
-import { inOrder, type Manages, nameOf, PlanRow, useConnecting } from '@/features/plans'
+import { inOrder, type Manages, nameOf, PlanRow, PlanWaiting, useConnecting } from '@/features/plans'
 import { confirm, Row, Section } from '@/features/settings'
-import { useKept, useOwnCloud, useSignInAgain } from '@/models/cloudPlans'
+import { lookAtPlans, useKept, useOwnCloud, useSignInAgain } from '@/models/cloudPlans'
 import { NOT_ALLOWED, useNotAllowed } from '@/models/connection'
 import { disconnectPlan, usePlans } from '@/models/plans'
+import { Button } from '@/ui'
 import { keepsLogins, OWN_CLOUD } from '@shared/planLogins'
 import { SignInAgain } from './SignInAgain'
 
@@ -38,6 +39,15 @@ export function WebPlans({ allowed }: { allowed: boolean }) {
     <Row label="Not available here" hint={NOT_ALLOWED} />
   ) : off ? (
     <Row label="Not available here" hint="Your organization doesn't allow personal plans." />
+  ) : !plans ? (
+    <ul aria-label="Your plans" aria-busy className="divide-y divide-border">
+      <PlanWaiting />
+      <PlanWaiting />
+    </ul>
+  ) : view?.unread ? (
+    <Row label="Couldn't load your plans">
+      <Button size="sm" onClick={() => lookAtPlans(true)}>Try again</Button>
+    </Row>
   ) : (
     <Row label="Plans connect in the desktop app for now" hint={ownCloud ? OWN_CLOUD : "Cloud sessions run on your organization's key."} />
   )

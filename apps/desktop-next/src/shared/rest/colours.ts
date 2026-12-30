@@ -6,6 +6,8 @@ export interface Palette {
   description?: string
   light?: Record<string, string>
   dark?: Record<string, string>
+  /** How the theme arranges the workspace. Kept as it came, so that a save never drops it; features/appearance/themeLayout.ts wears what the rules accept. */
+  layout?: unknown
 }
 export interface Choices {
   selected: string
