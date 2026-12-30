@@ -1,4 +1,4 @@
-import { AlarmClock, ArrowUp, Check, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, GitPullRequest } from 'lucide-react'
+import { AlarmClock, ArrowLeft, ArrowUp, Check, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, GitPullRequest } from 'lucide-react'
 import { type KeyboardEvent, useRef, useState } from 'react'
 import { factsOf, TONE, usePulls, useTold } from '@/features/pull-request'
 import { PageView, usePage, useThreads, Waiting } from '@/features/library'
@@ -35,9 +35,9 @@ export function Review({ card, cards }: { card: Card; cards: readonly Card[] }) 
   return (
     <>
       <ViewBar border>
-        <IconButton icon={ChevronLeft} label="Back to the Inbox" className="no-drag -ml-1.5" onClick={() => go(undefined)} />
-        <h1 className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{title}</h1>
-        <div className="no-drag flex items-center gap-2">
+        <IconButton icon={ArrowLeft} label="Back to the Inbox" className="no-drag -ml-1.5" onClick={() => go(undefined)} />
+        <h1 className="min-w-0 flex-1 truncate text-sm font-medium text-foreground max-sm:hidden">{title}</h1>
+        <div className="no-drag ml-auto flex items-center gap-2 max-sm:gap-1">
           {sides.length > 1 && <Segmented<Side> size="sm" label="What to look at" value={side!} onValueChange={setPicked} options={sides.map((value) => ({ value, label: SIDES[value] }))} />}
           <Button size="sm" variant="ghost" aria-label="Open session" onClick={() => open(card)}>
             Open<span className="max-sm:hidden"> session</span>
@@ -62,6 +62,7 @@ export function Review({ card, cards }: { card: Card; cards: readonly Card[] }) 
           )}
           <aside className={cn('flex min-h-0 flex-col', side || isPending ? 'max-h-[60%] shrink-0 border-t border-border @3xl:max-h-none @3xl:w-88 @3xl:border-t-0 @3xl:border-l' : 'mx-auto w-full max-w-180 flex-1')}>
             <div className="scroll-y min-h-0 flex-1 px-6 pt-6 pb-4">
+              <h1 className="mb-2 text-sm font-medium wrap-anywhere text-foreground sm:hidden">{title}</h1>
               <Who card={card} />
               {isPending ? (
                 <div className="mt-4 flex flex-col gap-2.5">

@@ -34,6 +34,10 @@ const review = (name: string, see: string, extra: object = {}) =>
   morning(async (page) => {
     await page.getByRole('button', { name: `Review “${name}”` }).click()
     await page.getByText(see).first().waitFor()
+    const heading = page.getByRole('heading', { name, exact: true })
+    assert.ok(await heading.evaluate((el) => el.scrollWidth <= el.clientWidth), 'Review title is cut off')
+    const icon = (name: string) => page.getByRole('button', { name, exact: true }).locator('svg').innerHTML()
+    assert.notEqual(await icon('Back to the Inbox'), await icon('Previous'), 'Back and Previous look alike')
   }, { size: [1280, 800], ...extra })
 const clear = async (page: Page) => {
   const buttons = section(page, 'Ready for you').getByRole('button', { name: /^(Ship|Go ahead|Done): / })
@@ -121,6 +125,16 @@ export default {
   }),
   /** Every way an agent asks with choices is answered on its card. */
   choices: { world: 'inbox-questions', path: '/inbox', size: [1280, 900], run: (page) => page.getByRole('group', { name: 'Who may see the invoices?' }).waitFor() },
+  'choices-phone': {
+    world: 'inbox-questions',
+    path: '/inbox',
+    size: [390, 844],
+    run: async (page) => {
+      const tabs = page.getByRole('tablist', { name: 'Questions' })
+      await tabs.getByRole('tab', { name: 'Review' }).waitFor()
+      assert.ok(await tabs.evaluate((el) => el.scrollWidth <= el.clientWidth), 'Question tabs are cut off')
+    },
+  },
   'choices-answered': {
     world: 'inbox-questions',
     path: '/inbox',
@@ -141,6 +155,8 @@ export default {
       await page.getByRole('button', { name: 'Next' }).click()
       await page.getByRole('radio', { name: /Settings/ }).click()
       await page.getByRole('group', { name: 'Send these answers?' }).getByText('EUR').waitFor()
+      const tabs = page.getByRole('tablist', { name: 'Questions' })
+      assert.ok(await tabs.evaluate((el) => el.scrollWidth <= el.clientWidth), 'Question tabs are cut off')
     },
   },
   'choices-sent': {
