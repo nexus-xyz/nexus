@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import type { Page } from 'playwright-core'
 import type { Shots } from './shots'
 
@@ -14,6 +15,39 @@ export default {
     run: async (page) => {
       const { list } = await open(page)
       await list.getByRole('option', { name: /^New session/ }).first().waitFor()
+    },
+  },
+  // Another session arrives above the choice the person made with Tab.
+  late: {
+    path: '/session/cs_dark',
+    run: async (page) => {
+      const settings = page.getByRole('option', { name: /^Settings/, selected: true })
+      await page.route('**/v1/search?*', async (route) => {
+        await settings.waitFor()
+        await route.fulfill({ json: { groups: [{ label: 'Sessions', results: [{ entity: 'session', id: 'cs_more', title: 'Theme notes' }] }] } })
+      })
+      await page.getByRole('log').waitFor()
+      await page.keyboard.press('Control+k')
+      const field = page.getByRole('combobox', { name: 'Search or jump to' })
+      await field.fill('theme')
+      await page.getByRole('option', { name: /Add a dark theme/, selected: true }).waitFor()
+      await field.press('Tab')
+      await page.getByRole('option', { name: 'Theme notes' }).waitFor()
+      assert.ok(await settings.isVisible(), 'a late result took the selection')
+    },
+  },
+  composing: {
+    path: '/session/cs_dark',
+    run: async (page) => {
+      await page.getByRole('log').waitFor()
+      await page.keyboard.press('Control+k')
+      const field = page.getByRole('combobox', { name: 'Search or jump to' })
+      await field.fill('/')
+      await page.getByRole('option', { name: /^New session/, selected: true }).waitFor()
+      await field.dispatchEvent('keydown', { key: 'Enter', isComposing: true })
+      assert.ok(await field.isVisible(), 'Enter closed the palette during composition')
+      await field.dispatchEvent('keydown', { key: 'ArrowDown', isComposing: true })
+      assert.ok(await page.getByRole('option', { name: /^New session/, selected: true }).isVisible())
     },
   },
   // Gateway's hits, under what the device has.
