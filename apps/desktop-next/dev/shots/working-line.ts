@@ -11,6 +11,18 @@ export default {
       assert.doesNotMatch(await line.innerText(), /\d+:\d+|Esc to stop/)
     },
   },
+  standalone: {
+    world: 'inbox',
+    path: '/session/cs_dark',
+    run: async (page) => {
+      const log = page.getByRole('log')
+      await log.getByRole('button', { name: /Running npm run build/ }).waitFor()
+      const status = log.getByRole('status').filter({ hasText: 'npm run build' })
+      await status.waitFor()
+      assert.ok((await status.boundingBox())!.width <= 1, 'the live announcement repeats the visible command')
+      await log.getByText('Esc to stop').waitFor()
+    },
+  },
   expanded: {
     path: '/session/cs_dark',
     run: async (page) => {

@@ -7,6 +7,7 @@ import { clock } from '@/lib/format'
 import { useTick } from '@/lib/useTick'
 import { Spinner, StatusMark } from '@/ui'
 import { asksToAct } from '../prompts'
+import { startedOf } from '../subsessions'
 import { callNow, LiveCall, liveCall } from './LiveCall'
 import { canLeave, ToBackground } from './ToBackground'
 
@@ -26,12 +27,18 @@ export function NowLine({ session, showsLast }: { session: string; showsLast: bo
   const slow = useSlow(session)
   // The card of what Nexus reads says it already, with its own spinner.
   const said = useLive(session, ({ rows, status }) => !lost(status) && cardSays(rows.at(-1)))
+  // Keep the expandable step. Announce the call without drawing it twice.
+  const repeated = useLive(session, ({ rows, status }) => {
+    const last = rows.at(-1)
+    return showsLast && !lost(status) && last?.kind === 'tool' && last.state === 'running' && last.name !== STEP && last.name !== 'Setup' && last.name !== 'AskUserQuestion' && !startedOf(last)
+  })
+  const quiet = repeated && !waits && !stopping
   useTick(1000)
   if (said && !waits && !stopping) return <div className="h-7" />
   return (
     <div className="flex h-7 items-center gap-2">
-      {waits ? <StatusMark mark="you" className="mr-0.5 -ml-5" /> : <Spinner size={12} className="-ml-5 shrink-0" />}
-      <div role="status" className="flex min-w-0">
+      {waits ? <StatusMark mark="you" className="mr-0.5 -ml-5" /> : !quiet && <Spinner size={12} className="-ml-5 shrink-0" />}
+      <div role="status" className={quiet ? 'sr-only' : 'flex min-w-0'}>
         <LiveCall call={waits ? liveCall('Waiting for you') : stopping ? liveCall('Stopping…') : call} atOnce={waits || stopping} still={waits} className={cn('gap-2', waits && 'text-foreground')} />
       </div>
       {slow && !showsLast && !waits && !stopping && <ToBackground key={slow} session={session} call={slow} />}
