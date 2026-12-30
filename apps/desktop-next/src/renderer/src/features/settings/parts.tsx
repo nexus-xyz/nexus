@@ -184,9 +184,9 @@ export const Block = ({ label, hint, anchor, action, children }: { label: string
 )
 
 /** The number that a page of money is about, first and large. */
-export const Figure = ({ label, value, of, children }: { label: string; value: string; of?: ReactNode; children?: ReactNode }) => (
+export const Figure = ({ label, value, of, children }: { label?: string; value: string; of?: ReactNode; children?: ReactNode }) => (
   <div className="flex flex-col gap-1.5 py-5">
-    <span className="text-sm text-muted-foreground">{label}</span>
+    {label && <span className="text-sm text-muted-foreground">{label}</span>}
     <span className="font-mono text-figure tracking-[-0.02em] break-all text-foreground tabular-nums">
       {value}
       <span className="ml-1.5 text-[0.5em] tracking-normal text-faint">USD</span>
