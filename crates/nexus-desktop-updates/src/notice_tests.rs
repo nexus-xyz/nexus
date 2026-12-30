@@ -111,7 +111,7 @@ fn allowed_links_and_unknown_fields() {
     assert!(leading_v.channels.is_empty());
 }
 
-/// The cases `packaging/notice.py` is tested on: the publisher refuses exactly the files the app would not show.
+/// The publisher and the app share these cases: the publisher refuses exactly the files the app would not show.
 #[test]
 fn the_app_agrees_with_the_publisher_on_every_shared_case() {
     let cases: serde_json::Value = serde_json::from_str(include_str!(
