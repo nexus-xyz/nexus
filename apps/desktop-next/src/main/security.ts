@@ -27,7 +27,7 @@ const CSP = [
   "font-src 'self' data:",
   "object-src 'none'",
   // Artifacts and PDF readers, each in a sandboxed frame without this app's origin (features/library).
-  "frame-src https: app://pdf",
+  "frame-src https: app://pdf app://pdf-index",
   "form-action 'none'",
   "base-uri 'none'",
   "frame-ancestors 'none'",
@@ -73,6 +73,12 @@ const frames = new Map([
   ['pdf', {
     page: 'pdf-reader.html', parent: ORIGIN,
     policy: "default-src 'none'; script-src app://pdf 'wasm-unsafe-eval'; worker-src app://pdf; style-src app://pdf 'unsafe-inline'; img-src app://pdf data: blob:; font-src app://pdf data:; connect-src app://pdf; frame-src app://xfa; form-action 'none'; base-uri 'none'; frame-ancestors app://nexus",
+  }],
+  // Reads files ahead, out of sight. An address of its own is a process of its own: a reader that shares one with the
+  // work on a whole file draws late, and keeps what that work left.
+  ['pdf-index', {
+    page: 'pdf-index.html', parent: ORIGIN,
+    policy: "default-src 'none'; script-src app://pdf-index 'wasm-unsafe-eval'; worker-src app://pdf-index; connect-src app://pdf-index; form-action 'none'; base-uri 'none'; frame-ancestors app://nexus",
   }],
   ['xfa', {
     page: 'pdf-xfa.html', parent: 'app://pdf',
@@ -202,7 +208,7 @@ export interface Asked {
 
 /** The app's own pages may copy text, show an artifact on the whole screen, and hear the person while they dictate or call (./microphone.ts). Nothing else. */
 export function permits(contents: Pick<WebContents, 'id'> | null, permission: string, asked: Asked): boolean {
-  if (frameHost(asked.requestingUrl) === 'xfa') return false
+  if (['xfa', 'pdf-index'].includes(frameHost(asked.requestingUrl) ?? '')) return false
   if (permission === 'clipboard-sanitized-write') return true
   // Presenting a deck. A frame cannot ask for it itself: it has no `allow`.
   if (permission === 'fullscreen') return contents !== null && trusted.has(contents.id) && asked.isMainFrame && isOwn(asked.requestingUrl ?? '')

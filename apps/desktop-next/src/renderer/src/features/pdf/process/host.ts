@@ -6,9 +6,10 @@ import { access } from './access'
 import { PDF_FRAME } from '@shared/pdfFrame'
 import { capture, Held } from './input'
 import { Lifecycle, WAKE_NEAR_PX } from './lifecycle'
-import { fromReader, type Open, type ToPane, type ToReader, type Visit } from './protocol'
+import { readerOpened } from './readers'
+import { fromReader, type Open, type Request, type ToPane, type ToReader, type Visit } from './protocol'
 
-const origin = 'app://pdf'
+export const origin = 'app://pdf'
 const FRAME_KEEP_MS = 2_000
 const CLOSE_GRACE_MS = 2_000
 /** The pane has round corners: a point there is of what is behind it. */
@@ -18,16 +19,24 @@ const CORNER_PX = 16
  * third, so a reader made ready at `0` came a second late.
  */
 const UNSEEN = '0.01'
-function createFrame() {
+export function createFrame(src = origin + '/pdf-reader.html') {
   const frame = document.createElement('iframe')
   frame.title = 'PDF'
   frame.name = PDF_FRAME
   frame.sandbox.add('allow-scripts', 'allow-same-origin')
   frame.allow = 'clipboard-write'
   frame.referrerPolicy = 'no-referrer'
-  frame.src = origin + '/pdf-reader.html'
+  frame.src = src
   frame.className = 'absolute inset-0 h-full w-full border-0'
   return frame
+}
+
+export function answer(port: MessagePort, request: ReturnType<typeof access>, asked: Request) {
+  const { id } = asked
+  void request(asked).then(
+    value => port.postMessage({ kind: 'answer', id, ok: true, value } satisfies ToReader),
+    () => port.postMessage({ kind: 'answer', id, ok: false } satisfies ToReader),
+  )
 }
 
 let warm: HTMLIFrameElement | undefined
@@ -151,7 +160,9 @@ export class Pane {
     return { theme: html.dataset.theme ?? '', size: getComputedStyle(html).fontSize, reduce: html.hasAttribute('data-reduce-motion'), ground }
   }
   private send(message: ToReader) { this.port?.postMessage(message) }
+  private closed?: () => void
   private open() {
+    this.closed ??= readerOpened()
     const frame = this.frame = warm ?? createFrame()
     warm = undefined
     frame.hidden = false
@@ -167,13 +178,8 @@ export class Pane {
       const { bytes, size, sha256, width, cut, mediaType } = source
       port1.onmessage = ({ data }) => {
         if (this.port !== port1 || !fromReader(data, source)) return
-        if (data.kind === 'call' || data.kind === 'block') {
-          const { id } = data
-          void this.request(data).then(
-            value => port1.postMessage({ kind: 'answer', id, ok: true, value } satisfies ToReader),
-            () => port1.postMessage({ kind: 'answer', id, ok: false } satisfies ToReader),
-          )
-        } else this.receive(data)
+        if (data.kind === 'call' || data.kind === 'block') answer(port1, this.request, data)
+        else this.receive(data)
       }
       port1.onmessageerror = () => this.life.died()
       // The browser closes the port when the frame's process ends.
@@ -271,6 +277,8 @@ export class Pane {
     }
   }
   private end() {
+    this.closed?.()
+    this.closed = undefined
     this.confirm?.(false)
     this.confirm = undefined
     const frame = this.frame

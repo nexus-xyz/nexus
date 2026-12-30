@@ -50,14 +50,20 @@ export interface Open {
   password?: string
   quote?: PdfQuote
 }
-export type ToReader = Open | { kind: 'theme'; look: Look } | { kind: 'quote'; quote: PdfQuote }
+/** Reads a file for its index and draws nothing. */
+export interface Index {
+  kind: 'index'
+  os: Platform['os']
+  source: Omit<PdfHead, 'block'>
+}
+export type ToReader = Open | Index | { kind: 'theme'; look: Look } | { kind: 'quote'; quote: PdfQuote }
   | { kind: 'rest' | 'end' | 'ping' | 'confirm' | 'left' } | { kind: 'input'; events: Input[]; focus: boolean }
   | { kind: 'answer'; id: number; ok: boolean; value?: unknown }
 
 type Method = Exclude<Extract<AppMethod, `app.pdf.${string}` | 'app.saveFile'>, 'app.pdf.picture'>
 export type Request = { kind: 'call'; id: number; method: Method; params: Record<string, unknown> }
   | { kind: 'block'; id: number; offset: number }
-export type ToPane = Request | { kind: 'drawn' | 'failed' | 'stumbled' | 'openOutside' | 'pong' }
+export type ToPane = Request | { kind: 'drawn' | 'indexed' | 'failed' | 'stumbled' | 'openOutside' | 'pong' }
   | { kind: 'link'; url: string } | { kind: 'ask'; words: string }
   | { kind: 'notice'; title: string; tone: 'neutral' | 'error' | 'success' }
   | { kind: 'key'; event: Input }
@@ -116,7 +122,7 @@ export function accepts(method: unknown, p: Record<string, unknown>): method is 
 export function fromReader(v: unknown, source: Pick<PdfHead, 'size' | 'width'>): v is ToPane {
   if (!object(v)) return false
   switch (v.kind) {
-    case 'failed': case 'stumbled': case 'drawn': case 'pong': case 'openOutside': return Object.keys(v).length === 1
+    case 'failed': case 'stumbled': case 'drawn': case 'indexed': case 'pong': case 'openOutside': return Object.keys(v).length === 1
     case 'block': return Object.keys(v).length === 3 && positive(v.id) && positive(v.offset) && v.offset < source.size && v.offset % source.width === 0
     case 'call': return Object.keys(v).length === 4 && positive(v.id) && object(v.params) && accepts(v.method, v.params)
     case 'link': return webLink(v.url)
@@ -129,13 +135,16 @@ export function fromReader(v: unknown, source: Pick<PdfHead, 'size' | 'width'>):
   }
 }
 
+const file = (v: unknown) => object(v) && v.bytes instanceof Uint8Array && positive(v.width) && (v.size === 0 || positive(v.size))
+  && v.bytes.length === Math.min(v.size, v.width) && (v.mediaType === undefined || text(v.mediaType)) && text(v.sha256) && bool(v.cut)
+const os = (v: unknown) => v === 'mac' || v === 'linux' || v === 'windows'
+
 export function fromPane(v: unknown): v is ToReader {
   if (!object(v)) return false
   switch (v.kind) {
-    case 'open': return object(v.source) && v.source.bytes instanceof Uint8Array && positive(v.source.width) && (v.source.size === 0 || positive(v.source.size))
-      && v.source.bytes.length === Math.min(v.source.size, v.source.width) && (v.source.mediaType === undefined || text(v.source.mediaType))
-      && text(v.source.sha256) && bool(v.source.cut) && text(v.path) && text(v.forAgent) && bool(v.ask) && bool(v.outside)
-      && (v.os === 'mac' || v.os === 'linux' || v.os === 'windows') && look(v.look) && (v.visit === undefined || visit(v.visit))
+    case 'index': return Object.keys(v).length === 3 && file(v.source) && os(v.os)
+    case 'open': return file(v.source) && text(v.path) && text(v.forAgent) && bool(v.ask) && bool(v.outside)
+      && os(v.os) && look(v.look) && (v.visit === undefined || visit(v.visit))
       && (v.password === undefined || text(v.password)) && (v.quote === undefined || quote(v.quote))
     case 'theme': return look(v.look)
     case 'quote': return quote(v.quote)

@@ -14,6 +14,7 @@ vi.mock('./microphone', () => ({ mayHear: () => true, onlySound: () => true }))
 vi.mock('node:fs/promises', () => ({
   readFile: async (path: string) => path.endsWith('renderer-manifest.json') ? JSON.stringify({
     'pdf-reader.html': { file: 'assets/reader.js', dynamicImports: ['engine'], assets: ['assets/worker.js', 'assets/font.ttf'] },
+    'pdf-index.html': { file: 'assets/ahead.js', imports: ['engine'] },
     'pdf-xfa.html': { file: 'assets/form.js', imports: ['engine'], css: ['assets/form.css'] },
     engine: { file: 'assets/pdf.js' },
     'index.html': { file: 'assets/app.js' },
@@ -47,7 +48,7 @@ it('serves only the form entry and its imports with a separate policy', async ()
     expect(response.headers.get('Content-Security-Policy')).toBe("default-src 'none'; script-src app://xfa 'wasm-unsafe-eval'; style-src app://xfa 'unsafe-inline'; img-src blob: data:; font-src blob: data:; form-action 'none'; base-uri 'none'; frame-ancestors app://pdf app://nexus")
   }
   const policy = (await handle({ url: app })).headers.get('Content-Security-Policy')
-  expect(policy).toBe("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; font-src 'self' data:; object-src 'none'; frame-src https: app://pdf; form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
+  expect(policy).toBe("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; font-src 'self' data:; object-src 'none'; frame-src https: app://pdf app://pdf-index; form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
 })
 
 it('allows the initial form load and blocks subsequent frame navigation', () => {
@@ -88,4 +89,18 @@ it('limits the PDF origin to its own imports and clipboard writes', async () => 
     expect(policy).toContain('frame-ancestors app://nexus')
     expect(policy).not.toContain('https:')
   }
+})
+
+it('gives the frame that reads ahead its own files and nothing else', async () => {
+  const ahead = 'app://pdf-index/pdf-index.html'
+  expect(isOwn(ahead)).toBe(false)
+  for (const permission of ['media', 'fullscreen', 'clipboard-read', 'clipboard-sanitized-write']) {
+    expect(permits(contents, permission, { isMainFrame: false, requestingUrl: ahead })).toBe(false)
+  }
+  serveRenderer()
+  const serve = fake.handle.mock.calls.at(-1)![1] as (request: { url: string }) => Promise<Response>
+  expect((await serve({ url: 'app://pdf-index/pdf-reader.html' })).status).toBe(404)
+  const policy = (await serve({ url: ahead })).headers.get('Content-Security-Policy')
+  expect(policy).toContain("default-src 'none'; script-src app://pdf-index 'wasm-unsafe-eval'")
+  expect(policy).not.toMatch(/frame-src|img-src|style-src|https:|app:\/\/pdf[ ;]/)
 })

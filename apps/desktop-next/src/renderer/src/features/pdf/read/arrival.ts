@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { inSession } from '@/models/change'
 import { mayKeep } from '@/models/kept'
-import { isPdfPath, readFile, useFileList } from '@/models/workbench/files'
+import { isPdfPath, pdfHead, readFile, useFileList } from '@/models/workbench/files'
 import { serverOf } from '@/models/workbench/server'
 import { platform } from '@/services/platform'
 
@@ -222,6 +222,16 @@ function start(session: string) {
     probe: (path) => inSession(session, 'readSessionFile', { path, length: 1 }),
     has: async (sha) => (await import('./arrivalIndex')).hasIndex(sha),
     async index(path, signal, idle, size, sha256) {
+      // The desktop app keeps pdf.js out of this page.
+      if (location.origin === 'app://nexus') {
+        const { indexAway } = await import('../process/indexAway')
+        for (;;) {
+          const file = await pdfHead(session, path)
+          if (signal.aborted || file.cut || file.size !== size || file.sha256 !== sha256) return
+          if (await indexAway(file, signal) || signal.aborted) return
+          await idle()
+        }
+      }
       const file = await readFile(session, path)
       if (signal.aborted || file.cut || file.size !== size || file.sha256 !== sha256) return
       const { indexPdf } = await import('./arrivalIndex')
