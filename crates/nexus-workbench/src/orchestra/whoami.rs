@@ -45,7 +45,7 @@ fn actions() -> (Vec<&'static str>, Vec<&'static str>) {
 
 pub(crate) async fn call(workbench: &Workbench, caller: &str) -> Result<Value, OrchError> {
     let caller_record = workbench.orchestrating_parent(caller)?;
-    let on_cloud = workbench.on_cloud_machine();
+    let on_cloud = workbench.inner.host.on_cloud_machine();
     let mut gaps = Vec::new();
 
     let mut sessions: Vec<Value> = workbench
@@ -57,11 +57,10 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str) -> Result<Value, O
                 .collect()
         })
         .unwrap_or_default();
-    let mesh = workbench.mesh_gateway().await.is_some();
+    let mesh = crate::linked::mesh::mesh_gateway(workbench).await.is_some();
     if mesh {
         sessions.extend(
-            workbench
-                .directory_for(&caller_record)
+            crate::linked::mesh::directory_for(workbench, &caller_record)
                 .into_iter()
                 .map(|entry| json!({"id": entry.id, "title": entry.title, "where": entry.kind, "reach": entry.reach})),
         );
@@ -81,7 +80,7 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str) -> Result<Value, O
         ));
     }
 
-    let bots = match workbench.bot_names().await {
+    let bots = match bot_names(workbench).await {
         Some(bots) => bots,
         None => {
             gaps.push(missing(
@@ -106,9 +105,9 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str) -> Result<Value, O
     Ok(json!({
         "self": caller,
         "kind": if on_cloud { "cloud" } else { "local" },
-        "owner": workbench.owner_identity(),
+        "owner": workbench.inner.host.session_choice_identity(),
         "computer": if on_cloud {
-            json!({"cloudSession": workbench.cloud_session_of(caller)})
+            json!({"cloudSession": workbench.inner.host.cloud_session(caller)})
         } else {
             json!({"id": workbench.computer_id().ok()})
         },
@@ -118,38 +117,24 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str) -> Result<Value, O
     }))
 }
 
-impl Workbench {
-    fn on_cloud_machine(&self) -> bool {
-        self.inner.host.on_cloud_machine()
+/// The bots this session may message, `{id, name}` each: None when the bot tools are off here.
+async fn bot_names(workbench: &Workbench) -> Option<Vec<Value>> {
+    if !workbench.bots_on().await {
+        return None;
     }
-
-    fn owner_identity(&self) -> Option<String> {
-        self.inner.host.session_choice_identity()
-    }
-
-    fn cloud_session_of(&self, thread_id: &str) -> Option<String> {
-        self.inner.host.cloud_session(thread_id)
-    }
-
-    /// The bots this session may message, `{id, name}` each: None when the bot tools are off here.
-    async fn bot_names(&self) -> Option<Vec<Value>> {
-        if !self.bots_on().await {
-            return None;
-        }
-        let gateway = self.inner.host.bots_gateway()?;
-        let listed = gateway.get("/v1/bots").await.ok()?;
-        let bots = listed
-            .get("bots")
-            .or_else(|| listed.get("data"))
-            .and_then(Value::as_array)
-            .map(|bots| {
-                bots.iter()
-                    .map(|bot| json!({"id": bot.get("id"), "name": bot.get("name")}))
-                    .collect()
-            })
-            .unwrap_or_default();
-        Some(bots)
-    }
+    let gateway = workbench.inner.host.bots_gateway()?;
+    let listed = gateway.get("/v1/bots").await.ok()?;
+    let bots = listed
+        .get("bots")
+        .or_else(|| listed.get("data"))
+        .and_then(Value::as_array)
+        .map(|bots| {
+            bots.iter()
+                .map(|bot| json!({"id": bot.get("id"), "name": bot.get("name")}))
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(bots)
 }
 
 #[cfg(test)]
