@@ -141,8 +141,8 @@ export function Terminals({ session, trailing, titleBar }: TerminalsProps) {
             />
           ))}
         </div>
-        <IconButton icon={Columns2} label="Split right" disabled={group.terminals.length >= MAX_SPLITS} onClick={() => (change((l) => l), run(split(session, group.id, 'row').then((made) => setFocused(made.id))))} />
-        <IconButton icon={Rows2} label="Split down" disabled={group.terminals.length >= MAX_SPLITS} onClick={() => (change((l) => l), run(split(session, group.id, 'column').then((made) => setFocused(made.id))))} />
+        <IconButton icon={Columns2} label="Split right" disabled={group.terminals.length >= MAX_SPLITS} onClick={() => (change((l) => l), run(split(session, group.id, 'row')))} />
+        <IconButton icon={Rows2} label="Split down" disabled={group.terminals.length >= MAX_SPLITS} onClick={() => (change((l) => l), run(split(session, group.id, 'column')))} />
         <IconButton icon={Plus} label="New terminal" onClick={open} />
         {trailing}
       </Bar>
@@ -180,8 +180,17 @@ interface PanesProps {
 
 /** The shells of one tab, with dividers to drag. */
 function Panes({ session, takes, group, name, shells, focused, onFocus, onRestart, onClose }: PanesProps) {
-  const [shares, setShares] = useState<Record<string, number>>({})
   const box = useRef<HTMLDivElement>(null)
+  // Both the shortcut and the buttons append a shell. Restoring an existing group is not a split.
+  const count = useRef(group.terminals.length)
+  useLayoutEffect(() => {
+    if (group.terminals.length > count.current) {
+      onFocus(group.terminals.at(-1)!)
+      box.current?.lastElementChild?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    }
+    count.current = group.terminals.length
+  }, [group.terminals, onFocus])
+  const [shares, setShares] = useState<Record<string, number>>({})
   const row = group.direction === 'row'
   const share = (id: string) => shares[id] ?? 1
   const drag = (before: string, after: string, delta: number) => {
@@ -208,7 +217,7 @@ function Panes({ session, takes, group, name, shells, focused, onFocus, onRestar
               onRestart={() => onRestart(id)}
             />
             {group.terminals.length > 1 && (
-              <IconButton size="sm" icon={X} label="Close this terminal" onClick={() => onClose(id)} className="absolute top-1 right-3 opacity-0 group-focus-within/pane:opacity-100 group-hover/pane:opacity-100" />
+              <IconButton size="sm" icon={X} label="Close this terminal" onClick={() => onClose(id)} className="absolute top-1 right-3 bg-well opacity-0 group-hover/pane:opacity-100 focus-visible:opacity-100" />
             )}
           </div>
         </Fragment>

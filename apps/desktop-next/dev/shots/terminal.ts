@@ -165,6 +165,12 @@ export default {
       await page.keyboard.press('Control+Shift+5')
       await page.waitForTimeout(300)
       if ((await shells.count()) !== 4) throw new Error('A tab took more than four shells')
+      const last = panel(page).locator('.xterm').last()
+      assert.ok(await last.evaluate((shell) => shell.contains(document.activeElement)), 'the new shell should have the cursor')
+      await page.keyboard.type('echo last')
+      await last.getByText('echo last').waitFor()
+      const shell = (await last.boundingBox())!
+      assert.ok(shell.x + shell.width <= page.viewportSize()!.width, 'the new shell is off screen')
     },
   },
   split: {
@@ -176,6 +182,10 @@ export default {
       await page.getByRole('button', { name: 'Close this terminal' }).nth(1).waitFor({ state: 'attached' })
       await page.keyboard.type('echo hello from the split')
       await page.getByText('echo hello from the split').waitFor()
+      const close = page.getByRole('button', { name: 'Close this terminal' }).last()
+      assert.equal(await close.evaluate((button) => getComputedStyle(button).opacity), '0')
+      await close.focus()
+      await page.waitForFunction(() => document.activeElement?.matches('button:focus-visible') && getComputedStyle(document.activeElement).opacity === '1')
       await page.getByRole('button', { name: 'New terminal' }).click()
       await page.getByRole('tab', { name: 'Terminal 2' }).waitFor()
       await page.getByRole('tab', { name: 'Terminal 1' }).click()
