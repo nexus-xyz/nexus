@@ -55,10 +55,10 @@ jobs:
     env:
       NEXUS_PUBLISHER: Nexus trial
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apps/desktop-next/resources/bin
           key: desktop-next-engine-${{ matrix.system }}-${{ needs.engine.outputs.commit }}

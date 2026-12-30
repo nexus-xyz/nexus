@@ -79,7 +79,7 @@ jobs:
       engine: ${{ steps.plan.outputs.engine }}
       version: ${{ steps.plan.outputs.version }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -121,7 +121,7 @@ jobs:
       NEXUS_DESKTOP_BETA_BOARD_ORIGIN: ${{ vars.NEXUS_DESKTOP_BETA_BOARD_ORIGIN }}
       NEXUS_DESKTOP_BETA_BOARD_ORG_SHA256: ${{ vars.NEXUS_DESKTOP_BETA_BOARD_ORG_SHA256 }}
     steps: &build-steps
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
@@ -178,7 +178,7 @@ jobs:
           cargo build --locked --profile host -p nexus-host --bin nexus-host --target "$TARGET"
           mkdir -p ../apps/desktop-next/resources/bin
           cp "target/$TARGET/host/nexus-host$([[ "$RUNNER_OS" != Windows ]] || echo .exe)" ../apps/desktop-next/resources/bin/
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           architecture: ${{ matrix.node }}
@@ -257,7 +257,7 @@ jobs:
       PLACE: ${{ inputs.place }}
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
@@ -368,7 +368,7 @@ jobs:
       PLACE: ${{ inputs.place }}
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
@@ -477,12 +477,12 @@ jobs:
       SYSTEM: ${{ matrix.system }}
       FILE: ${{ matrix.file }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
       # Not desktop-next-set-up: no job of a run that makes signed files reads or writes a cache.
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       # At once: each takes up to a minute.

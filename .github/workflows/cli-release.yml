@@ -101,7 +101,7 @@ jobs:
       # `cli-v<version>`, which a release's `release` job creates on the commit before it uploads.
       tag: ${{ steps.plan.outputs.tag }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -233,7 +233,7 @@ jobs:
     steps:
       # The candidate is main's head, or a `sha` that plan checked is on main. Only a dry run builds a commit off main,
       # and it runs on that branch, so it never writes to main's cache.
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ needs.plan.outputs.candidate }}
@@ -317,7 +317,7 @@ jobs:
       contents: read
     steps:
       # The scripts at the run's own commit, as `release` runs them.
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: apps/cli/release
@@ -392,7 +392,7 @@ jobs:
 
       # The scripts and the keys at the run's own commit on main, never at an older `sha`: SIGNING_PUB must match the
       # KMS key the environment names today.
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: |
@@ -408,7 +408,7 @@ jobs:
       - name: Stage the files
         run: apps/cli/release/stage.sh "$BINS" "$STAGE" "$VERSION" "$CHANNEL" "$COMMIT"
 
-      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
@@ -554,7 +554,7 @@ jobs:
           else
             echo "::notice title=Homebrew tap not updated::The cli-release environment has no RELEASE_ENGINE_APP_ID and RELEASE_ENGINE_APP_PRIVATE_KEY."
           fi
-      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         id: tap
         if: steps.tap-app.outputs.present == 'true'
         continue-on-error: true
