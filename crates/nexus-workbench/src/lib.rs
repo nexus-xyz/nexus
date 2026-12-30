@@ -186,6 +186,7 @@ mod kept_line;
 pub mod key_shapes;
 mod late_answer;
 mod launch_failure;
+mod left_running;
 mod line_owner;
 mod queued_turns;
 pub mod reader;
@@ -3007,6 +3008,9 @@ impl Workbench {
         // Before any agent starts again. A log it can't read keeps no session from starting.
         if let Err(error) = wake::crashed::report(self) {
             eprintln!("nexus-workbench: could not read the wake-ups a dead host lost: {error}");
+        }
+        if let Err(error) = left_running::report(self) {
+            eprintln!("nexus-workbench: could not read the background work a dead host lost: {error}");
         }
         // Inbox messages that waited when Nexus closed go out now, with no new send (`linked::inbox`).
         self.poke_all_inboxes();
