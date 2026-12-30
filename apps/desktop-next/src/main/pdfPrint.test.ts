@@ -323,3 +323,19 @@ it('gives each picture a full minute to decode, even when the book takes longer'
   for (const image of images) expect(image.decode).toHaveBeenCalledOnce()
   expect(await env.send(finish)).toBe('printed')
 })
+
+it.each([
+  ['می\u200cروم.pdf', 'میروم.pdf'],
+  ['🧑\u200d🔬 & notes.pdf', '🧑🔬 &amp; notes.pdf'],
+])('prints a name with joiners and removes them from the job title: %s', async (name, title) => {
+  const adding = env.send({ ...sheet, name })
+  expect(mock.create).toHaveBeenCalledOnce()
+  expect(env.get('1').status).toBe(200)
+  expect(await adding).toBe('ready')
+  expect(await env.html()).toContain(`<title>${title}</title>`)
+})
+
+it.each(['ab\u202e.pdf', 'a\u2066b.pdf', '\u200d.pdf'])('refuses a misleading or empty title: %s', async name => {
+  expect(await env.send({ ...sheet, name })).toBe('failed')
+  expect(mock.create).not.toHaveBeenCalled()
+})
