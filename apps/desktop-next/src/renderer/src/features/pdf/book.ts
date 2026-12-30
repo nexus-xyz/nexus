@@ -12,7 +12,7 @@ import { jumped, NO_TRAIL, type Trail, travelled } from './read/history'
 import { type Labels, printedLabels } from './read/labels'
 import { inferLabels } from './read/labelsInfer'
 import { type Entry, type Item, readOutline, type Spot } from './read/outline'
-import { fold, glyphsIn, indexPage, type PageIndex } from './read/pageIndex'
+import { fold, glyphsIn, indexForReader, type PageIndex } from './read/pageIndex'
 import { afterFirstPaint, marksByWindow, marksIdle } from './read/marks'
 import { AROUND, inOrder, type Mark, NO_PAGE, ordered, type Page, runningLines, runsOn, type Span, textAcross } from './read/text'
 import { between, fitted, type Pose, textBlock } from './read/textBlock'
@@ -561,7 +561,7 @@ export class Book {
     if (this.gone) return text
     this.texts.set(number, text)
     const index = this.index[number - 1]
-    if (!index || index.textStarts === NO_SNIPPET) this.index[number - 1] = indexPage(text.glyphs)
+    if (!index || index.textStarts === NO_SNIPPET) this.index[number - 1] = indexForReader(text)
     for (const old of this.texts.keys()) {
       if (this.texts.size <= HELD) break
       if (this.state.frames.some((frame) => frame.page === old)) continue
@@ -578,7 +578,7 @@ export class Book {
     if (this.indexing || this.state.finding || this.wanted || this.texts.has(at + 1)) return
     const page = this.index[at]
     if (!page || page.textStarts === NO_SNIPPET) return
-    this.index[at] = { ...page, text: '', textStarts: NO_SNIPPET }
+    this.index[at] = { ...page, forFind: undefined, text: '', textStarts: NO_SNIPPET }
     this.reading = undefined
   }
 
@@ -630,9 +630,9 @@ export class Book {
       const at = (from + n) % pages
       if (!this.index[at] || this.index[at].textStarts === NO_SNIPPET) {
         const page = await this.pdf.getPage(at + 1)
-        const text = pageText(await page.getTextContent({ includeMarkedContent: true, disableNormalization: true }), page.getViewport({ scale: 1 }), measure).glyphs
+        const text = pageText(await page.getTextContent({ includeMarkedContent: true, disableNormalization: true }), page.getViewport({ scale: 1 }), measure)
         if (this.gone) return
-        this.index[at] = indexPage(text)
+        this.index[at] = indexForReader(text)
       }
       found.push(at)
       if (performance.now() - since < 60 && n < pages - 1) continue
@@ -670,7 +670,7 @@ export class Book {
     const found = [...pages].sort((a, b) => a - b).flatMap((page) => {
       const index = this.index[page]
       if (!index || index.textStarts === NO_SNIPPET || matches.searched[page]) return []
-      const hits = findOn(page, index, this.wanted!, room)
+      const hits = findOn(page, index.forFind ?? index, this.wanted!, room)
       room -= hits.length
       return [{ page, hits }]
     })

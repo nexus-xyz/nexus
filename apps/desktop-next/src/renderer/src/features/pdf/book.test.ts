@@ -114,3 +114,18 @@ it('discards a page that finishes indexing after close', async () => {
   expect(book.index).toHaveLength(0)
   expect(saveIndex).not.toHaveBeenCalled()
 })
+
+it('finds a word in a page already on screen when the PDF turns the line clockwise', async () => {
+  fake.page.mockResolvedValueOnce({
+    getViewport: () => ({ width: 800, height: 600, transform: [0, 1, 1, 0, 0, 0] }),
+    getTextContent: async () => ({
+      items: [{ str: 'Aster', transform: [20, 0, 0, 20, 120, 405], width: 46.68, fontName: 'body' }],
+      styles: {},
+    }),
+  })
+  await book.text(1)
+  book.findAgain('aster', true)
+  await book.readAll()
+  expect(book.state.matches?.hits).toMatchObject([{ page: 0, first: 0, last: 4, found: 'Aster' }])
+  expect(book.leaf(1)?.text).toBe('a s t e r')
+})
