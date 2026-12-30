@@ -3,6 +3,7 @@ import type { HighlightResult } from 'streamdown/core'
 import { Button } from '@/ui/Button'
 import { coloured, highlighter } from '@/ui/highlighter'
 import { preview } from '../output/Text'
+import '../code.css'
 
 export function indent(line: string) {
   let n = 0
