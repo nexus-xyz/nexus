@@ -5,7 +5,7 @@
 //! event since the parent's previous wait (or since this wait began, for the first one). A parent that keeps waiting
 //! on children that are done, idle or blocked still reaches the guard.
 
-use super::{Tree, Workbench};
+use super::{Limits, Tree, Workbench, reached};
 use std::collections::HashMap;
 
 /// The last event seq of each child a wait covers, by child id.
@@ -29,6 +29,13 @@ impl Workbench {
             .collect()
     }
 
+    /// Whether the messages waiting in the tree of `root` stay in their inboxes: the spend cap or empty waits paused it.
+    /// The limit on automatic turns alone does not hold them, because each was counted when it was sent.
+    pub(super) fn tree_holds_inbox(&self, root: &str) -> bool {
+        let limits = self.config().orchestration;
+        self.trees().get(root).is_some_and(|tree| tree.stuck(&limits))
+    }
+
     /// The current seqs of the children in `baseline`.
     pub(super) fn wait_marks(&self, baseline: &Marks) -> Marks {
         baseline
@@ -46,6 +53,15 @@ impl Workbench {
 }
 
 impl Tree {
+    /// The spend cap or empty waits paused the tree.
+    pub(super) fn stuck(&self, limits: &Limits) -> bool {
+        self.trip.is_some()
+            || self
+                .idle_waits
+                .values()
+                .any(|n| reached(limits.max_idle_waits, *n as usize))
+    }
+
     /// Counts a wait of `parent` that ended, not superseded. A wait that brought a result, or one in which a covered
     /// child logged an event, starts the count again. Any other wait adds one.
     pub(super) fn count_wait(&mut self, parent: &str, baseline: &Marks, marks: Marks, results: bool) {

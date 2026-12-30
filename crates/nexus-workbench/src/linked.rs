@@ -607,7 +607,7 @@ impl Workbench {
     /// its pending results are offered (on the async runtime, when this runs on one). A tree they pause shows it.
     pub fn set_orchestration_limits(&self, limits: Limits) {
         let limits = limits.sanitized();
-        let changed: Vec<(String, bool)> = {
+        let (held, changed): (bool, Vec<(String, bool)>) = {
             let mut trees = self.trees();
             let before: HashSet<String> = trees
                 .keys()
@@ -628,7 +628,7 @@ impl Workbench {
                 }
             }
             // A released trip shows too when another limit still pauses the tree: its chip no longer names the cap.
-            trees
+            let changed = trees
                 .keys()
                 .filter_map(|root| {
                     let was = before.contains(root);
@@ -640,8 +640,14 @@ impl Workbench {
                     let shown = unpaused || released.contains(root) || (!was && paused);
                     shown.then(|| (root.clone(), unpaused))
                 })
-                .collect()
+                .collect();
+            (!before.is_empty(), changed)
         };
+        // A pause held the messages in its tree's inboxes. The pump checks each again.
+        if held && let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let this = self.clone();
+            runtime.spawn_blocking_boxed(move || this.poke_waiting_messages());
+        }
         for (root, unpaused) in changed {
             if unpaused {
                 self.arm_tree_result_resumes(&root);
@@ -673,14 +679,9 @@ impl Workbench {
     /// [`Workbench::tree_paused`] under a lock of the trees already held.
     fn paused_in(&self, trees: &HashMap<String, Tree>, root: &str) -> bool {
         let limits = self.config().orchestration;
-        trees.get(root).is_some_and(|tree| {
-            tree.trip.is_some()
-                || reached(limits.max_auto_turns, tree.auto_turns as usize)
-                || tree
-                    .idle_waits
-                    .values()
-                    .any(|n| reached(limits.max_idle_waits, *n as usize))
-        })
+        trees
+            .get(root)
+            .is_some_and(|tree| tree.stuck(&limits) || reached(limits.max_auto_turns, tree.auto_turns as usize))
     }
 
     /// Starts a linked session of `parent_id` (`start_session`): its row is saved and returned at once, with no
@@ -1573,6 +1574,8 @@ impl Workbench {
             if let Ok(below) = self.descendants(&record.summary.id) {
                 for below in below {
                     self.emit_summary(&below.summary.id);
+                    // The pause held its messages (`linked::inbox`).
+                    self.poke_inbox(&below.summary.id);
                 }
             }
         } else {
