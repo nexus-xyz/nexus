@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AuthState } from '@shared/contract'
 import type { Palette } from '@shared/rest/colours'
+import { builtinManifest } from '@shared/nexus-kit/theme-rules/builtin'
 import { ACCOUNT } from '@shared/nexus-kit/theme-rules/tokens'
 
 // The page's colours, as `document.documentElement.style` holds them. Every colour of the stylesheet has a value.
@@ -84,9 +85,13 @@ describe('a colour theme', () => {
     expect(manifest(imported)).toEqual({})
   })
 
-  it('that comes with Nexus passes the rules', async () => {
-    const [{ refusal }, { BUILT_IN }] = [await import('./palette'), await import('./builtIn')]
-    for (const { id, theme } of BUILT_IN) expect(refusal(theme), id).toBeUndefined()
+  it('that comes with Nexus is the theme rules\' own, named, and passes them', async () => {
+    const { refusal, BUILT_IN } = await import('./palette')
+    expect(BUILT_IN.map(({ id, theme }) => [id, theme.name])).toEqual([['graphite', 'Graphite'], ['paper', 'Paper'], ['harbor', 'Harbor']])
+    for (const { id, theme } of BUILT_IN) {
+      expect(refusal(theme), id).toBeUndefined()
+      expect({ light: theme.light, dark: theme.dark }, id).toEqual({ light: undefined, dark: undefined, ...builtinManifest(id) })
+    }
   })
 
   it('of VS Code, with comments, becomes one of ours and passes the rules', async () => {

@@ -4,9 +4,8 @@ import { confirm, Row, Section, useSave } from '@/features/settings'
 import { call } from '@/services/platform'
 import { Button, Select } from '@/ui'
 import type { Choices, Palette } from '@shared/rest/colours'
-import { BUILT_IN } from './builtIn'
 import { chosenPalette, nexusColours } from './chosenPalette'
-import { manifest, readPalette, refusal } from './palette'
+import { BUILT_IN, manifest, readPalette, refusal } from './palette'
 import { askBeforeWearing } from './themeLayout'
 
 const queryKey = ['colour-themes']

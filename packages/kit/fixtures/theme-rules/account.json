@@ -1,9 +1,48 @@
 {
   "suite": "account",
-  "about": "The account's choice and the theme it puts on, checked as the server checks it. `worn` is the id worn, or null for Nexus's own look; `imported` the number of imported themes kept.",
+  "about": "The account's choice and the theme it puts on, checked as the server checks it. `worn` is the id worn, or null for Nexus's own look; `imported` the number of imported themes kept; `modes`, `light` and `dark` the worn theme's modes and each mode as stored.",
   "cases": [
     { "name": "a built-in", "input": { "selected": "harbor", "imported": [], "version": 2 }, "expect": { "ok": true, "worn": "harbor", "modes": ["dark"] } },
     { "name": "a light built-in", "input": { "selected": "paper" }, "expect": { "ok": true, "worn": "paper", "modes": ["light"] } },
+    {
+      "name": "Graphite's colours, the same in every app",
+      "input": { "selected": "graphite" },
+      "expect": {
+        "ok": true, "worn": "graphite", "light": null,
+        "dark": {
+          "nx-bg": "#22211f", "nx-bg-subtle": "#252423", "nx-bg-raised": "#2c2b29", "popover": "#2c2b29", "nx-control-fill": "#2c2b29",
+          "nx-fg": "#dad7d2", "nx-fg-strong": "#dad7d2", "nx-fg-muted": "#a8a49e", "nx-icon": "#a8a49e", "nx-fg-faint": "#8c8882",
+          "nx-line": "#3a3835", "nx-ring": "#8c8882", "nx-primary": "#dad7d2", "nx-on-primary": "#1e1d1c", "nx-control-on": "#34322f",
+          "nx-fill-strong": "#34322f", "nx-hover": "#302e2c", "nx-frame": "#1e1d1c", "nx-bg-sunken": "#1e1d1c", "nx-code-well": "#1e1d1c"
+        }
+      }
+    },
+    {
+      "name": "Paper's colours, the same in every app",
+      "input": { "selected": "paper" },
+      "expect": {
+        "ok": true, "worn": "paper", "dark": null,
+        "light": {
+          "nx-bg": "#f7f4ee", "nx-bg-subtle": "#f4f1eb", "nx-bg-raised": "#fbf9f5", "popover": "#fbf9f5", "nx-control-fill": "#fbf9f5",
+          "nx-fg": "#26231f", "nx-fg-strong": "#26231f", "nx-fg-muted": "#5e5850", "nx-icon": "#5e5850", "nx-fg-faint": "#6f685e",
+          "nx-line": "#ddd7cc", "nx-ring": "#6f685e", "nx-primary": "#26231f", "nx-on-primary": "#fbf9f5", "nx-control-on": "#e9e4da",
+          "nx-fill-strong": "#e9e4da", "nx-hover": "#ece7df", "nx-frame": "#efebe4", "nx-bg-sunken": "#efebe4", "nx-code-well": "#f1ede5"
+        }
+      }
+    },
+    {
+      "name": "Harbor's colours, the same in every app",
+      "input": { "selected": "harbor" },
+      "expect": {
+        "ok": true, "worn": "harbor", "light": null,
+        "dark": {
+          "nx-bg": "#121b25", "nx-bg-subtle": "#141e29", "nx-bg-raised": "#1a2633", "popover": "#1a2633", "nx-control-fill": "#1a2633",
+          "nx-fg": "#d5dee8", "nx-fg-strong": "#d5dee8", "nx-fg-muted": "#9aabbd", "nx-icon": "#9aabbd", "nx-fg-faint": "#8597ab",
+          "nx-line": "#243243", "nx-ring": "#8db4da", "nx-primary": "#8db4da", "nx-on-primary": "#0f1720", "nx-control-on": "#213042",
+          "nx-fill-strong": "#213042", "nx-hover": "#1e2c3c", "nx-frame": "#0f1720", "nx-bg-sunken": "#0f1720", "nx-code-well": "#0f1720"
+        }
+      }
+    },
     {
       "name": "Nexus's own look, with an imported theme kept",
       "input": { "selected": "nexus", "imported": [{ "id": "custom-mine", "theme": { "version": 1, "name": "Mine", "dark": { "nx-bg": "#101820" } } }] },

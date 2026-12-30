@@ -74,7 +74,7 @@ fn outcome(suite: &str, input: &Value) -> Result<Value, Vec<Refusal>> {
                 }
                 Some(worn) => {
                     out.insert("worn".into(), worn.id.into());
-                    out.insert("modes".into(), modes(&worn.theme).into());
+                    theme_fields(&worn.theme, &mut out);
                 }
             }
         }

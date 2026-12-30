@@ -1,6 +1,17 @@
 import type { Palette } from '@shared/rest/colours'
 import { check, type ThemeRulesAnswer } from '@shared/nexus-kit/theme-rules'
+import { BUILT_IN as NAMED } from '@shared/nexus-kit/theme-rules/account'
+import { builtinManifest } from '@shared/nexus-kit/theme-rules/builtin'
 import { fromVsCode, isVsCode, plainJson } from './vscode'
+
+/**
+ * The themes that come with Nexus, as the theme rules define them for every app (nexus-kit/theme-rules/builtin.ts),
+ * with their names, in the order Settings lists them. A person's choice is kept by its `id`, on their account.
+ */
+export const BUILT_IN: readonly { id: string; theme: Palette }[] = NAMED.flatMap(([id, name]) => {
+  const modes = builtinManifest(id) as Pick<Palette, 'light' | 'dark'> | null
+  return modes ? [{ id, theme: { version: 1 as const, name, ...modes } }] : []
+})
 
 /**
  * The one map from a theme's colour tokens to the colours of ui/tokens.css (`--color-<name>`). Its keys are every token
