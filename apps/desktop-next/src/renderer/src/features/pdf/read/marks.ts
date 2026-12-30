@@ -107,23 +107,25 @@ export function afterFirstPaint(openedAt: number) {
   return new Promise<void>((done) => setTimeout(done, delay))
 }
 
-/** Offer nearby marks before reading either side of the window. */
-export async function* marksByWindow(pdf: PDFDocumentProxy, stop: () => boolean, pages: readonly number[]) {
+/** Offer nearby marks before reading either side of the window. `rest`: what to wait for before each page. */
+export async function* marksByWindow(pdf: PDFDocumentProxy, stop: () => boolean, pages: readonly number[], rest?: () => Promise<void> | undefined) {
   const from = Math.max(1, Math.min(...pages) - PAGE_MARGIN)
   const to = Math.min(pdf.numPages, Math.max(...pages) + PAGE_MARGIN)
-  yield await marksIn(pdf, stop, { from, to })
+  yield await marksIn(pdf, stop, { from, to, rest })
   for (const range of [{ from: 1, to: from - 1 }, { from: to + 1, to: pdf.numPages }]) {
     if (range.from > range.to || stop()) continue
     await marksIdle()
-    yield await marksIn(pdf, stop, range)
+    yield await marksIn(pdf, stop, { ...range, rest })
   }
 }
 
 /** Page by page, with room for the window between. */
-export async function marksIn(pdf: PDFDocumentProxy, stop = () => false, { from = 1, to = pdf.numPages, budgetMs = SCAN_BUDGET_MS } = {}): Promise<OtherMark[]> {
+export async function marksIn(pdf: PDFDocumentProxy, stop = () => false, { from = 1, to = pdf.numPages, budgetMs = SCAN_BUDGET_MS, rest = undefined as (() => Promise<void> | undefined) | undefined } = {}): Promise<OtherMark[]> {
   const found = new Map<string, OtherMark>()
   let start = performance.now()
   for (let n = from; n <= to && !stop(); n++) {
+    await rest?.()
+    if (stop()) break
     const page = await pdf.getPage(n)
     if (stop()) break
     const view = page.getViewport({ scale: 1 })

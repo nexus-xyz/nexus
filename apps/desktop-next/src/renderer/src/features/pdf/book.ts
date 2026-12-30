@@ -681,7 +681,9 @@ export class Book {
     if (!this.pdf || this.gone) return
     const { frames, page } = this.state
     try {
-      yield* marksByWindow(this.pdf, () => this.gone, frames.length ? frames.map((frame) => frame.page) : [page])
+      yield* marksByWindow(this.pdf, () => this.gone, frames.length ? frames.map((frame) => frame.page) : [page],
+        // One page can keep the worker that draws them all for a second.
+        () => this.pace?.settled())
     } catch (error) {
       // Closing the document rejects any pending page request.
       if (!this.gone) throw error

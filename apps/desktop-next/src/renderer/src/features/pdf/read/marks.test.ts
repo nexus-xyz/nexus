@@ -51,6 +51,23 @@ it('reads the window first and stops before the next idle range on close', async
   expect(pages).toHaveLength(92)
 })
 
+it('reads no page while it has to rest', async () => {
+  const pages: number[] = []
+  let go = () => {}
+  let flying: Promise<void> | undefined
+  const pdf = documentWithMarks((page) => {
+    pages.push(page)
+    if (page === 88) flying = new Promise((done) => (go = done))
+  })
+  const near = marksByWindow(pdf, () => false, [89, 90], () => flying).next()
+  await new Promise((done) => setTimeout(done))
+  expect(pages).toEqual([87, 88])
+  flying = undefined
+  go()
+  expect((await near).value).toMatchObject([{ page: 90 }])
+  expect(pages).toEqual([87, 88, 89, 90, 91, 92])
+})
+
 it('protects the first two seconds and a full second after a slow first paint', async () => {
   vi.useFakeTimers()
   const ready = vi.fn()
