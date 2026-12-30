@@ -58,7 +58,7 @@ env:
   CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
-  # Always report on pull requests and merge groups. Decide here before allocating the three runners.
+  # Always report on pull requests and merge groups. Decide here before allocating the runners.
   # Only an explicit false skips work. Only pushes may reuse a green queue run on the same inputs.
   changes:
     name: changes
@@ -99,6 +99,9 @@ jobs:
             .github/workflows/desktop.yml .github/scripts/ci_changed.py .github/scripts/cargo_closure.py .github/scripts/queue_proof.py
           CI_QUEUE_PROOF: |-
             desktop (ubuntu-latest) :: cargo clippy
+            desktop (macos-latest) lint :: cargo clippy
+            desktop (windows-latest) lint :: cargo clippy
+            desktop (windows-latest) lint :: cargo clippy nexus-workbench tests (Windows)
             desktop (macos-latest) :: cargo nextest
             desktop (windows-latest) :: cargo nextest
           CI_QUEUE_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
@@ -149,24 +152,21 @@ jobs:
       draft: ${{ needs.changes.outputs.draft }}
 
   desktop:
-    # Keeps the check names desktop (ubuntu-latest), desktop (macos-latest) and desktop (windows-latest).
-    name: desktop (${{ matrix.os }})
+    name: desktop (${{ matrix.os }})${{ matrix.lane == 'lint' && ' lint' || '' }}
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     strategy:
       fail-fast: false
       matrix:
+        # Lint beside tests on a full PR or queue run. On main, one job fills the cache for both.
+        # Drafts and installer-only changes need only one job per system.
+        os: [macos-latest, windows-latest]
+        lane: ${{ fromJSON(github.event_name != 'push' && needs.changes.outputs.rust != 'false' && needs.changes.outputs.draft != 'true' && '["lint","tests"]' || '["all"]') }}
         include:
           - os: ubuntu-latest
-            # Boat for a push to main or a merge group (reviewed code, as on main), or a pull request whose author and
-            # whoever started the run are both in NEXUS_DEV_LOGINS. Use RUNNER_OPEN_L while RUNNER_OPEN_M is unset.
-            # Everything else, and both unset: ubuntu-latest. This picks a machine, not a security boundary.
-            runner: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_M || vars.RUNNER_OPEN_L) || 'ubuntu-latest' }}
-          - os: macos-latest
-            runner: macos-latest
-          - os: windows-latest
-            runner: windows-latest
-    runs-on: ${{ matrix.runner }}
+            lane: all
+    # On Linux, keep the same runner selection as crates.yml.
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && (github.event_name == 'push' || github.event_name == 'merge_group' || (contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.event.pull_request.user.login) && contains(fromJSON(vars.NEXUS_DEV_LOGINS || '[]'), github.triggering_actor))) && (vars.RUNNER_OPEN_M || vars.RUNNER_OPEN_L) || matrix.os }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -192,26 +192,26 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
-        if: runner.os != 'Linux' && needs.changes.outputs.rust != 'false' && needs.changes.outputs.draft != 'true'
+        if: matrix.lane != 'lint' && runner.os != 'Linux' && needs.changes.outputs.rust != 'false' && needs.changes.outputs.draft != 'true'
         with:
           tool: cargo-nextest@0.9.146
       # crates.yml holds these crates to -D warnings on Linux.
       - name: cargo clippy
-        if: needs.changes.outputs.rust != 'false'
+        if: matrix.lane != 'tests' && needs.changes.outputs.rust != 'false'
         run: cargo clippy --locked -p nexus-host -p nexus-desktop-core --all-targets
       # nexus-workbench's own tests, which crates.yml lints on Linux only. Unix-only test code (std::os::unix, helpers
       # only cfg(unix) tests use) broke this build on Windows more than once. Held to -D warnings, as on Linux.
       # --no-deps: -D warnings applies to this crate only, not to the crates it depends on.
       - name: cargo clippy nexus-workbench tests (Windows)
-        if: runner.os == 'Windows' && needs.changes.outputs.rust != 'false'
+        if: matrix.lane != 'tests' && runner.os == 'Windows' && needs.changes.outputs.rust != 'false'
         run: cargo clippy --locked -p nexus-workbench --all-targets --all-features --no-deps -- -D warnings
       # crates.yml runs these suites on Linux and installs bubblewrap for the host sandbox tests.
       - name: cargo nextest
-        if: runner.os != 'Linux' && needs.changes.outputs.rust != 'false' && needs.changes.outputs.draft != 'true'
-        run: cargo nextest run --locked -p nexus-host -p nexus-desktop-core
+        if: matrix.lane != 'lint' && runner.os != 'Linux' && needs.changes.outputs.rust != 'false' && needs.changes.outputs.draft != 'true'
+        run: cargo nextest run --locked -p nexus-host -p nexus-desktop-core --profile desktop
       # The one-line installers, against a local fake feed. Each runner tests the script for its own system.
       - name: installer tests
-        if: needs.changes.outputs.install != 'false' && needs.changes.outputs.draft != 'true'
+        if: matrix.lane != 'lint' && needs.changes.outputs.install != 'false' && needs.changes.outputs.draft != 'true'
         run: node --test apps/desktop-next/packaging/install/install.test.mjs
 
   # The one desktop check the main ruleset requires. A matrix job that `if:` skips reports one check under its
