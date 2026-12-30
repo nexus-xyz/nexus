@@ -1,17 +1,19 @@
 import { memo, useState } from 'react'
-import { Copy, Download, MessageSquare, Paperclip, Pencil, Trash2 } from 'lucide-react'
+import { Copy, MessageSquare, Pencil, Trash2 } from 'lucide-react'
 import type { BoardInfo, BoardMessage } from '@shared/rest/board'
 import { PersonAvatar } from '@/features/faces'
 import { failed, notify } from '@/models/notices'
 import { call } from '@/services/platform'
 import { cn } from '@/lib/cn'
-import { Badge, Button, Dialog, Icon, IconButton, Textarea } from '@/ui'
+import { Badge, Button, Dialog, IconButton, Textarea } from '@/ui'
+import { LogoMarkSmall } from '@/ui/Logo'
 import { Markdown } from '@/ui/Markdown'
 import { refresh } from '../board'
-import { download } from '../files'
+import { Attachments } from './Attachments'
 import { EMOJI, readable } from '../text'
 import { EmojiPicker } from './Emoji'
 import { Profile } from './Profile'
+import { editable, shifted, stored } from '../mentions'
 import { userOf } from '../people'
 
 const time = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
@@ -31,41 +33,53 @@ interface Props {
   replies?: number
   /** The one that a link or a search led to. */
   wanted?: boolean
+  /** Only for a reply that the thread service identified. Names and handles can be copied. */
+  answer?: boolean
 }
 
-export const Message = memo(function Message({ message, info, onReply, replies = 0, wanted }: Props) {
+export const Message = memo(function Message({ message, info, onReply, replies = 0, wanted, answer }: Props) {
   const [editing, setEditing] = useState<string>()
   const [deleting, setDeleting] = useState(false)
   const { author, actor, deleted, text } = message
   const person = info.people.find((one) => one.actor === actor)
-  const name = author?.name || person?.name || 'Workspace member'
-  const mine = actor === info.me
+  const name = answer ? 'Nexus' : author?.name || person?.name || 'Workspace member'
+  const mine = !answer && actor === info.me
   const handle = (of: string) => info.people.find((one) => one.actor === of)?.handle
   const react = (emoji: string) =>
     void call('board.react', { id: message.id, emoji, remove: !!message.reactions[emoji]?.includes(info.me) })
       .then(() => changed(message))
       .catch(failed("Couldn't react"))
   const save = () => {
-    const next = editing!.trim()
+    const { words, mentions } = editable(text, handle)
+    const next = stored(editing!, shifted(words, editing!, mentions)).trim()
+    if (next.length > 10_000) return notify('Shorten the message to fit your mentions.')
     setEditing(undefined)
-    if (next && next !== readable(text, handle))
+    if (next && next !== text)
       void call('board.edit', { id: message.id, text: next, revision: message.revision })
         .then(() => changed(message))
         .catch(failed("Couldn't save the change"))
   }
   return (
     <article tabIndex={-1} aria-label={`${name}, ${when(message.createdAt)}`} data-message={message.id} aria-current={wanted || undefined} className={cn('group/message relative flex gap-3 rounded-md px-2 py-1.5 hover:bg-hover', wanted && 'bg-selected')}>
-      <Profile person={{ actor, name, handle: author?.handle || person?.handle, avatar: author?.avatar, agent: author?.agent }} info={info} twin className="mt-0.5 self-start rounded-full">
-        <PersonAvatar person={userOf(actor)} name={name} src={author?.avatar} size={28} />
-      </Profile>
+      {answer ? (
+        <span aria-hidden="true" className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg bg-foreground text-background">
+          <LogoMarkSmall className="size-5" />
+        </span>
+      ) : (
+        <Profile person={{ actor, name, handle: author?.handle || person?.handle, avatar: author?.avatar, agent: author?.agent }} info={info} twin className="mt-0.5 self-start rounded-full">
+          <PersonAvatar person={userOf(actor)} name={name} src={author?.avatar} size={28} />
+        </Profile>
+      )}
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-2">
-          <Profile person={{ actor, name, handle: author?.handle || person?.handle, avatar: author?.avatar, agent: author?.agent }} info={info} className="min-w-0 truncate rounded-sm text-sm font-semibold hover:underline">
-            {name}
-          </Profile>
-          {author?.agent && <Badge>Agent</Badge>}
+          {answer ? <span className="text-sm font-semibold">{name}</span> : (
+            <Profile person={{ actor, name, handle: author?.handle || person?.handle, avatar: author?.avatar, agent: author?.agent }} info={info} className="min-w-0 truncate rounded-sm text-sm font-semibold hover:underline">
+              {name}
+            </Profile>
+          )}
+          {!answer && author?.agent && <Badge>Agent</Badge>}
           <time className="shrink-0 text-xs text-faint">{when(message.createdAt)}</time>
-          {message.edited && !deleted && <span className="text-xs text-faint">edited</span>}
+          {!answer && message.edited && !deleted && <span className="text-xs text-faint">edited</span>}
         </div>
         {deleted ? (
           <p className="text-sm text-faint">This message was deleted.</p>
@@ -97,13 +111,7 @@ export const Message = memo(function Message({ message, info, onReply, replies =
             <Markdown text={readable(text, handle, (mention) => `**${mention}**`)} />
           </div>
         )}
-        {message.attachments.map((file) => (
-          <button key={file.id} type="button" onClick={() => void download(file.id, file.name)} className="transition-state mt-1 mr-1 inline-flex items-center gap-1.5 press rounded-sm bg-control px-2 py-1 text-xs text-secondary shadow-raised hover:bg-control-hover">
-            <Icon icon={Paperclip} size={12} />
-            {file.name}
-            <Icon icon={Download} size={12} className="text-faint" />
-          </button>
-        ))}
+        {!deleted && message.attachments.length > 0 && <Attachments files={message.attachments} />}
         {Object.keys(message.reactions).length > 0 && (
           <div className="mt-1 flex flex-wrap gap-1">
             {Object.entries(message.reactions).map(([emoji, actors]) => (

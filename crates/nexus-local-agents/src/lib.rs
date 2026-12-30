@@ -824,7 +824,7 @@ fn checked_login(agent: Agent, output: Option<&StatusOutput>) -> (Login, Option<
 
 type StatusOutput = (Option<i32>, String, String);
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn status_output(agent: Agent, bin: &Path, env: &HashMap<String, String>, cwd: &Path) -> Option<Option<StatusOutput>> {
     status_output_checked(agent, bin, env, cwd).ok().flatten()
 }
@@ -1339,7 +1339,12 @@ mod tests {
         };
         let dirs = search_path(&env);
         assert_eq!(dirs[0], empty);
-        assert!(dirs.contains(&bin), "{dirs:?}");
+        if cfg!(windows) {
+            // Windows looks only on `PATH` ([`common_dirs`] are Unix install folders).
+            assert_eq!(dirs, std::slice::from_ref(&empty));
+        } else {
+            assert!(dirs.contains(&bin), "{dirs:?}");
+        }
         // Only this test's folders: the common ones also include /usr/local/bin, which may hold a real agent.
         let dirs: Vec<PathBuf> = dirs.into_iter().filter(|d| d.starts_with(&dir)).collect();
         assert!(!detect_in(Agent::Claude, &dirs, &env).installed);
@@ -1684,20 +1689,24 @@ mod tests {
         let home = std::env::temp_dir().join(format!("nexus-agy-path-{}", uuid::Uuid::new_v4()));
         let home_text = home.to_string_lossy().into_owned();
         let mut command = Command::new("agy");
-        assert_eq!(
-            without_browser(&mut command, "", &|name: &str| (name == "HOME")
-                .then(|| home_text.clone())),
-            Some(())
-        );
+        let placed = without_browser(&mut command, "", &|name: &str| {
+            (name == "HOME").then(|| home_text.clone())
+        });
         let path = command
             .get_envs()
             .find(|(name, _)| *name == "PATH")
             .and_then(|(_, value)| value)
             .map(|value| value.to_string_lossy().into_owned());
-        assert_eq!(
-            path,
-            Some(home.join(".cache/nexus/no-browser").to_string_lossy().into_owned())
-        );
+        if cfg!(windows) {
+            // No `xdg-open` or `open` to stand in for ([`stand_ins`]): the command's `PATH` stays as it was.
+            assert_eq!((placed, path), (None, None));
+        } else {
+            assert_eq!(placed, Some(()));
+            assert_eq!(
+                path,
+                Some(home.join(".cache/nexus/no-browser").to_string_lossy().into_owned())
+            );
+        }
         let _ = std::fs::remove_dir_all(&home);
         // A later line that is not the answer does not hide it.
         assert_eq!(

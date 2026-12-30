@@ -1,6 +1,6 @@
 import { type ReactNode, Suspense, useRef, useState } from 'react'
 import { type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bell, Brain, Check, CircleAlert, Clock3, ExternalLink, type LucideIcon, Mail, SquareTerminal, X } from 'lucide-react'
+import { Bell, Brain, CalendarClock, Check, CircleAlert, Clock3, ExternalLink, type LucideIcon, Mail, SquareTerminal, X } from 'lucide-react'
 import type { Consent, Hold, NexusCard } from '@shared/nexus-agent/cards'
 import { showHidden } from '@shared/links'
 import { cn } from '@/lib/cn'
@@ -12,6 +12,7 @@ import { part } from '@/models/registry'
 import { sendMessage, useLive, useSessionRow } from '@/models/sessions'
 import { call } from '@/services/platform'
 import { Button, Icon } from '@/ui'
+import { keptFrom } from '@shared/nexus-agent/routines'
 import { GETS_STARTED, LOOKS_AGAIN } from '@shared/nexus-agent/words'
 import { useHold } from '../hold'
 import { CATALOG, ServiceLogo } from './ServiceLogo'
@@ -69,6 +70,8 @@ export function NexusCards({ card, session, at }: { card: NexusCard; session: st
       return <Replies replies={card.replies} session={session} at={at} />
     case 'watch':
       return <Alert card={card} />
+    case 'routine':
+      return <Schedule card={card} />
   }
 }
 
@@ -389,6 +392,46 @@ function Alert({ card }: { card: Of<'watch'> }) {
         offered && (
           <Button size="sm" loading={state === 'busy'} onClick={() => void create()}>
             Create alert
+          </Button>
+        )
+      )}
+    </Line>
+  )
+}
+
+/** Nexus offers to do something at set times. Nothing runs before the person says so, and one that is kept is not offered again. */
+function Schedule({ card }: { card: Of<'routine'> }) {
+  const client = useQueryClient()
+  const epoch = useScopeEpoch()
+  const view = useQuery({ queryKey: ['nexus', 'routines', epoch], queryFn: () => call('nexus.routines'), retry: false }).data
+  const [made, setMade] = useState<string>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+  const id = made ?? (view && keptFrom(view.routines, card.proposal)?.id)
+  const keep = async () => {
+    setBusy(true)
+    setError(undefined)
+    try {
+      setMade((await call('nexus.keepRoutine', { proposal: card.proposal, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' })).id)
+      void client.invalidateQueries({ queryKey: ['nexus', 'routines'] })
+    } catch (problem) {
+      setError((problem as Error).message)
+    }
+    setBusy(false)
+  }
+  return (
+    <Line icon={CalendarClock} words={id ? card.proposal.title : card.text} detail={error} bad={!!error}>
+      {id ? (
+        <>
+          <State live>Schedule on</State>
+          <Button size="sm" onClick={() => navigate('nexus', { routine: id })}>
+            Open
+          </Button>
+        </>
+      ) : (
+        view && (
+          <Button size="sm" loading={busy} onClick={() => void keep()}>
+            Keep
           </Button>
         )
       )}

@@ -91,7 +91,7 @@ The website gives each organization its own base, empty or `/app`. Switch throug
 | `/notifications?tab=<filter>` | Inbox |
 | `/library` | Artifacts |
 | `/board`, `/board/<channel>?thread=<id>&message=<id>` | Channels, at that message |
-| `/nexus` | The page of Nexus |
+| `/nexus`, `/nexus?routine=<id>` | The page of Nexus, and one of its schedules |
 | `/agent`, `/agent?c=<id>`, `/agent?view=<part>` | The page of Nexus, that conversation, and that part of its settings. Only read, never written |
 | `/settings/<page>`, `/overview`, `/usage/<tab>`, `/skills`, `/bots`, `/models` | Settings. `SETTINGS` in the same file has the pages that are at another address than their name |
 | `/bots/<id>` | A bot's page |

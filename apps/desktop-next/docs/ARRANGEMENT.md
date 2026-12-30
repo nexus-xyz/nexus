@@ -21,7 +21,18 @@ setArrangement(null) // the default interface
 - An id with no prefix (`terminal`), an unknown registry (`tools:files`) or an unknown id does nothing. So does an id that is `fixed`.
 - A change shows at once, with no reload: every list that the registry gives is drawn again.
 
-Nothing reads a theme's layout yet. Until it does, only tests, **Restore default interface** and the work modes call `setArrangement`.
+## A colour theme's layout
+
+The worn colour theme's `layout` (`crates/nexus-theme-rules/src/layout.rs`) is checked by the shared rules, then becomes an arrangement of its own (`features/appearance/themeLayout.ts`, through `setThemeArrangement`). It lies over the person's own `setArrangement`: both hide, and the person's order comes first. Work modes and theme layouts stay separate: a mode writes the person's own layer, so its hides add to the theme's and its order comes before the theme's. No theme, a theme without a layout, or a layout the rules refuse leaves the person's own as it was.
+
+| In the layout | In the registries |
+| --- | --- |
+| `sidePane.tabs` leaves out `changes`, `files` or `browser` | hides `tool:changes`, `tool:files`, `tool:browser` |
+| `sidePane.tabs` leaves out `terminal` | hides `slot:terminal` and `menu:session.terminal` |
+| the order of `sidePane.tabs` | the order of the `tool:` entries |
+| `sidebar` leaves out `artifacts` | hides `rail:artifacts` |
+
+The rules let a layout leave out only what the palette still opens, so no command is hidden. When the layout's `focus` names a page, `crates/nexus-theme-rules/src/page_notice.rs` says what happens: a theme picked in Settings asks first, with the host only ("Use Reading?" / "This theme suggests arxiv.org. You can open it in the Browser."); a theme that arrives already worn shows the notice "Reading suggests arxiv.org." with Open and Not now. Nothing opens the page by itself yet. An answer is kept on this device for that version of the theme, and only for what happened: Apply once the theme is saved, Open once the page opened, Not now when pressed (that version's notice does not come back; a new version, or picking the theme in Settings, asks again). Closing the notice answers nothing. A version is the theme as the rules keep it on the account, so the theme picked from a file and the same theme read back from the server are one version. A window that shows the default interface (`defaultInterface` in `models/surface.ts`) wears no arrangement at all and offers no page. **Restore default interface** clears the person's own arrangement and the chosen theme, and with that the theme's layout. The focused tool and its width are not read yet.
 
 ## Work modes
 

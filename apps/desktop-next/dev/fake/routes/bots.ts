@@ -1,3 +1,4 @@
+import { threadMachine } from './board'
 import { logOf, viewOf } from './reads'
 import { type Event, START, text, tool, turnEnd } from '../data'
 import type { World } from '../world'
@@ -449,6 +450,8 @@ export default {
   },
   // A run's session, and what its machine sent up.
   'GET /v1/sessions/:session': (request) => {
+    const plan = threadMachine(request.world, request.params.session!)
+    if (plan) return plan
     const log = state(request.world).logs[request.params.session!]
     const other = !log && viewOf(request.world, request.params.session!)
     if (other) return other

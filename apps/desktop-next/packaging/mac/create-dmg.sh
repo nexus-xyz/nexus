@@ -86,7 +86,7 @@ trap cleanup EXIT
 mkdir -p "$root/.background"
 cp "$assets/installer-background.tiff" "$root/.background/Installer.tiff"
 take_lock
-hdiutil create -quiet -fs HFS+ -volname Nexus -srcfolder "$root" -format UDRW "$work/writable.dmg"
+"$assets/image.sh" "$root" UDRW "$work/writable.dmg"
 # The first line that attach prints names the whole disk.
 device="$(hdiutil attach -nobrowse -noautoopen -mountpoint "$mount" "$work/writable.dmg" | awk '/^\/dev\// && !found { print $1; found = 1 }')"
 [[ -n "$device" ]] || { echo "hdiutil attach named no device" >&2; exit 1; }

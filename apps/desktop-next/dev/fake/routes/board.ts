@@ -24,6 +24,7 @@ export interface BoardSeed {
   failures?: number
   /** Nexus takes sessions from threads. */
   sessions?: boolean
+  earlier?: { root: string; cards: string[] }[]
   /** Every read waits this long, to see what loading looks like. */
   slow?: number
 }
@@ -66,6 +67,25 @@ function message(post: Post, id: string) {
   }
 }
 
+interface Conversation {
+  root: string
+  id: string | null
+  cards: string[]
+  choice?: { model: string | null; effort: string | null }
+  messages: string[]
+  due?: number
+}
+
+function receipt({ root, id, cards, due, choice }: Conversation) {
+  return { root, id, cards, card: cards[0], choice, working: due ? cards.slice(-1) : [], pending: !!due }
+}
+
+export function threadMachine(world: World, id: string) {
+  const board = world.rest?.boardState as State | undefined
+  const found = board && [...board.sessions.values()].find((session) => session.id === id)
+  if (found) return { id, location: 'cloud', payer: 'plan', agent: 'codex', state: 'running', threadId: 'ready', startedBy: { kind: 'room', id: found.root } }
+}
+
 interface State {
   channels: string[]
   rooms: { path: string; members: string[]; synced: boolean; note: null }[]
@@ -75,7 +95,7 @@ interface State {
   failures: number
   files: Map<string, { name: string; type: string; body: Buffer }>
   /** By the thread's root. `id` is null for a session someone else started. */
-  sessions: Map<string, { root: string; id: string | null; card: null }>
+  sessions: Map<string, Conversation>
 }
 
 function seedOf({ world }: Request): BoardSeed {
@@ -94,7 +114,7 @@ async function state(request: Request): Promise<State> {
     events: [],
     incoming: [...(seed.incoming ?? [])],
     failures: seed.failures ?? 0,
-    sessions: new Map(),
+    sessions: new Map((seed.earlier ?? []).map((thread) => [thread.root, { ...thread, id: null, messages: [] } as Conversation])),
     files: new Map(seed.posts.flatMap((post) => post.attachments ?? []).map((file) => [file.id, { name: file.name, type: file.type, body: Buffer.from('A file of the fake board.') }])),
   }))
 }
@@ -294,24 +314,48 @@ export default {
     return {}
   },
   // Sessions asked from a thread: only a world whose board has them on.
-  'GET /board/thread-sessions': async (request) => {
+  'GET /board/thread-sessions/plan': async (request) => {
     const board = await state(request)
     const root = request.query.get('root')
-    if (root === null) return { enabled: !!seedOf(request).sessions, agent: 'nexus', repo: 'acme/website' }
-    return { session: board.sessions.get(root) ?? null }
+    if (root === null) return { enabled: !!seedOf(request).sessions, agent: 'codex', payer: 'plan', modelControls: true }
+    const session = board.sessions.get(root)
+    return { session: session ? receipt(session) : null }
   },
-  'POST /board/thread-sessions': async (request) => {
+  'POST /board/thread-sessions/plan': async (request) => {
     const board = await state(request)
-    const source = one(board, (request.body as { message: string }).message)
+    const { message, payer, agent, choice, configured } = request.body as { message: string; payer: string; agent: string; choice?: Conversation['choice']; configured?: boolean }
+    if (payer !== 'plan' || agent !== 'codex') refuse('Expected a Codex plan.')
+    const source = one(board, message)
     if (!seedOf(request).sessions) throw new Refused(404, 'not_found', 'No sessions here.')
     if (source.by.actor !== 'nexus:user:u_sam') throw new Refused(403, 'forbidden', 'Only your own post asks.')
     if (board.rooms.some((room) => room.path === source.channel)) throw new Refused(403, 'forbidden', 'Not in a direct message.')
     if (!/(^|\s)@nexus\b/i.test(source.text.replace(/`[^`]*`/g, ''))) throw new Refused(400, 'tag_required', 'Name @nexus.')
     const root = source.re ?? source.id
-    const session = board.sessions.get(root) ?? { root, id: 'cs_login', card: null }
+    const session: Conversation = board.sessions.get(root) ?? { root, id: `cs_${(board.sessions.size + 1).toString(16).padStart(40, '0')}`, cards: [], messages: [] }
     if (session.id === null) throw new Refused(403, 'starter_only', 'Not your session.')
+    if (session.messages.includes(message)) return receipt(session)
+    if (session.due) throw new Refused(409, 'turn_pending', 'Wait for the last answer.')
+    if (choice && session.cards.length && !configured) refuse('Settings must be applied before a follow-up.')
+    session.choice = choice ?? session.choice
+    session.messages.push(message)
+    session.cards.push(add(board, { channel: source.channel, by: 'nexus', text: 'Thinking…', re: root }).id)
+    session.due = Date.now() + 400
     board.sessions.set(root, session)
-    return session
+    return receipt(session)
+  },
+  'POST /board/thread-sessions/answers': async (request) => {
+    const board = await state(request)
+    const session = board.sessions.get((request.body as { root: string }).root)
+    if (!session?.id) throw new Refused(403, 'starter_only', 'Not your session.')
+    if (session.due && Date.now() >= session.due) {
+      const card = one(board, session.cards.at(-1)!)
+      card.text = session.cards.length === 1 ? 'I shortened the quick start to three steps.' : 'I combined installation and setup.'
+      card.revision++
+      card.editedAt = new Date().toISOString()
+      happened(board, 'message.edited', card)
+      session.due = undefined
+    }
+    return { ...receipt(session), status: session.due ? 'waiting' : 'ready' }
   },
   'GET /board/events': async (request) => {
     const board = await state(request)

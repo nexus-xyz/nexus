@@ -8,3 +8,5 @@ export { Install, InstallStep } from './InstallStep'
 export { bareAgent, nextStep } from './next'
 export { about, inOrder, isConnected, isHere, nameOf, openWhen, runsWhere } from './words'
 export { GiveToken, TokenCommand } from './TokenCommand'
+
+export { MachinePlan, ByCode } from './MachinePlan'

@@ -10,7 +10,8 @@ export const Meters = ({ meters, stops }: { meters: readonly Meter[]; stops: boo
         <span className="text-hint text-muted-foreground tabular-nums">{one.text}</span>
       </div>
       <div role="meter" aria-label={one.label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(one.part * 100)} className="h-1.5 overflow-hidden rounded-full bg-muted">
-        <div className={cn('h-full rounded-full', stops && one.part >= 0.8 ? 'bg-waiting' : 'bg-primary')} style={{ width: `${one.part * 100}%` }} />
+        {/* The whole bar slides in from the left and the track cuts it: its round end keeps its shape at every value. */}
+        <div className={cn('slide-mark h-full rounded-full', stops && one.part >= 0.8 ? 'bg-waiting' : 'bg-primary')} style={{ translate: `${((Math.min(1, one.part) - 1) * 100).toFixed(2)}% 0` }} />
       </div>
     </div>
   ))

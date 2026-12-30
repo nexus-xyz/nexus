@@ -153,7 +153,7 @@ it('keeps typing while the server is away, and sends it all when it is back', as
   const server = new Server(['hello'])
   const { kept, keep } = device()
   const a = await server.edit({ keep, flush: 1, retry: 5, pause: 20, lookBlind: 10 })
-  const b = await server.edit()
+  const b = await server.edit({ pause: 20 })
   server.cut(a, true)
   type(a, 5, ' from the train')
   await expect.poll(() => a.offline).toBe(true)

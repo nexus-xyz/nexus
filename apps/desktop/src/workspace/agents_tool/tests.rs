@@ -275,6 +275,31 @@ fn ports_come_from_output_then_summary_then_the_command_line() {
 }
 
 #[test]
+fn a_row_shows_spend_else_its_timer_or_steps_and_a_subsession_pays_on_its_own() {
+    use super::model::row_meta;
+    use nexus_workbench::crew_fold::{AgentKind, AgentStatus};
+    let crew = fold_crew(&[tool(1, "a1", None)], SessionAgent::Claude);
+    let mut node = crew.nodes[1].clone();
+    node.started_at = 0;
+    node.ended_at = None;
+    node.status = AgentStatus::Running;
+    node.cost_usd = Some(0.);
+    // A priced child before its first call: its timer, not "$0.00".
+    assert_eq!(row_meta(&node, true, 5_000), Some("5s".into()));
+    node.cost_usd = Some(0.42);
+    assert_eq!(row_meta(&node, true, 5_000), Some("$0.42".into()));
+    // On the lead's plan a sub-agent of the lead shows no dollars, but a subsession pays on its own.
+    assert_eq!(row_meta(&node, false, 5_000), Some("5s".into()));
+    node.kind = AgentKind::Linked;
+    assert_eq!(row_meta(&node, false, 5_000), Some("$0.42".into()));
+    // Finished and unpriced (the fold left out its cost): its steps.
+    node.status = AgentStatus::Idle;
+    node.cost_usd = None;
+    node.steps = 3;
+    assert_eq!(row_meta(&node, true, 5_000), Some("3 steps".into()));
+}
+
+#[test]
 fn cost_shares_add_up_to_the_total_and_group_the_rest() {
     use super::model::cost_shares;
     let events: Vec<_> = (1..=6).map(|ix| tool(ix, &format!("a{ix}"), None)).collect();

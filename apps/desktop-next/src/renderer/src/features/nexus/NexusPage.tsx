@@ -25,8 +25,11 @@ import { useBrief } from './brief'
 import { ideasFor, readsLine } from './ideaList'
 import { NexusModelChip } from './Model'
 import { NexusItems } from './NexusItems'
+import { RoutineRows } from './Routines'
 import { useConnectorCatalog } from './useConnectorCatalog'
+import { useRoutines } from './useRoutines'
 
+const RoutinePage = part(() => import('./Routines').then((m) => m.RoutinePage))
 const Ideas = part(() => import('./Ideas').then((m) => m.Ideas))
 
 /** Whose words these are among the drafts: as those of a bot. */
@@ -37,7 +40,7 @@ const PATIENCE = 1000
 
 /** Nexus, the person's own agent and the first of their bots: ask it, what it wrote this morning, and what was asked before.
  * Each question starts a session like any other. */
-export function NexusPage() {
+export function NexusPage({ routine }: { routine?: string }) {
   const there = useNexusThere()
   if (!there)
     return (
@@ -48,6 +51,7 @@ export function NexusPage() {
         </div>
       </>
     )
+  if (routine) return <Suspense><RoutinePage key={routine} id={routine} /></Suspense>
   return (
     <>
       <Head />
@@ -152,17 +156,23 @@ function Under() {
   const { known: catalogKnown } = useConnectorCatalog()
   const listed = useLists((s) => s.loaded.nexus || !!s.failed.nexus)
   const rows = useRecent()
+  const { routines = [], known: routinesKnown } = useRoutines()
   const away = useNexusAway()
   const [late, setLate] = useState(false)
   useEffect(() => {
     const timer = setTimeout(() => setLate(true), PATIENCE)
     return () => clearTimeout(timer)
   }, [])
-  if (!late && !(known && briefKnown && catalogKnown && listed)) return null
+  if (!late && !(known && briefKnown && catalogKnown && listed && routinesKnown)) return null
   return (
     <div className="flex animate-fade flex-col gap-8 pt-8">
       {intro && <FirstTime intro={intro} />}
       {brief && <MorningBrief brief={brief} />}
+      {routines.length > 0 && (
+        <Part title="Schedules">
+          <RoutineRows routines={routines} />
+        </Part>
+      )}
       {rows.length > 0 && <Sessions rows={rows} />}
       <Slot name="nexus.below" />
       {!intro && !away && <MoreIdeas some={!brief && rows.length === 0} />}
