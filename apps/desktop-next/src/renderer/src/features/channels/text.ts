@@ -1,12 +1,12 @@
 import type { BoardPerson, BoardRoom } from '@shared/rest/board'
 
 /** A stored mention is an actor, `@[nexus:user:…]`. Shows it as the person's handle, and leaves code as it is. */
-export function readable(text: string, handle: (actor: string) => string | undefined, mark = (name: string) => name): string {
-  return text.replace(/(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`)|(?<![\p{L}\p{N}_@.\\-])@\[((?:nexus|slack):user:[^\s\]]+)\]/gu, (all, code: string | undefined, actor: string) => {
+export function readable(text: string, handle: (actor: string) => string | undefined, mark: (name: string, actor: string, offset: number) => string = (name) => name): string {
+  return text.replace(/(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`)|(?<![\p{L}\p{N}_@.\\-])@\[((?:nexus|slack):user:[^\s\]]+)\]/gu, (all, code: string | undefined, actor: string, offset: number) => {
     if (code) return code
     const name = handle(actor)
     // Never markup from a profile.
-    return mark(`@${name && /^[\p{L}\p{N}._+/-]{1,128}$/u.test(name) ? name : 'member'}`)
+    return mark(`@${name && /^[\p{L}\p{N}._+/-]{1,128}$/u.test(name) ? name : 'member'}`, actor, offset)
   })
 }
 

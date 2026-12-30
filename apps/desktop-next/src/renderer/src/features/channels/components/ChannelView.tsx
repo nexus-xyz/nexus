@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { Hash, MessageSquare, Search, Sparkles, Users, X } from 'lucide-react'
+import { Bell, BellOff, Ellipsis, Hash, MessageSquare, Search, Sparkles, Users, X } from 'lucide-react'
 import { serviceIcon } from '@/features/service-icon'
 import { useQuery } from '@tanstack/react-query'
 import type { BoardInfo, BoardRoom } from '@shared/rest/board'
@@ -9,11 +9,13 @@ import { navigate, replaceRoute } from '@/models/navigation'
 import { call } from '@/services/platform'
 import { useTitle } from '@/lib/useTitle'
 import { Button, EmptyState, Icon, IconButton, Popover, PopoverContent, PopoverTrigger, Splitter, ViewBar } from '@/ui'
-import { left, read, rootsOf, useBoard, useDirectory, useMarks, useThread, useThreads } from '../board'
+import { left, read, rootsOf, useBoard, useDirectory, useMarks, useThread, useThreads, useThreadSession, useThreadTarget } from '../board'
 import { discard, pendingIn, post, usePosts } from '../send'
+import { remember, rememberRoots, toggleMute, useMuted } from '../activity'
+import { muteKey } from '../unread'
 import { useThreadWidth, THREAD } from '../width'
 import { SearchMessages } from './Search'
-import { roomName } from '../text'
+import { readable, roomName } from '../text'
 import { useSlackHistory } from '../slack'
 import { Composer } from './Composer'
 import { ThreadSession } from './ThreadSession'
@@ -64,6 +66,7 @@ function Conversation({ info, channel, thread, wanted }: { info: BoardInfo; chan
   }, [channel, unread])
   useTitle(direct ? title : `#${title}`)
   const roots = rootsOf(threads.data)
+  useEffect(() => { if (roots) rememberRoots(roots) }, [roots])
   // One further back than what is here opens as a thread.
   const away = wanted !== undefined && !thread && !!roots && !roots.some(({ message }) => message.id === wanted)
   useEffect(() => {
@@ -86,19 +89,31 @@ function Conversation({ info, channel, thread, wanted }: { info: BoardInfo; chan
     window.addEventListener('keydown', press)
     return () => window.removeEventListener('keydown', press)
   }, [agent])
+  const tools = (
+    <>
+      <Mute channel={channel} />
+      {inSlack && <IconButton icon={SLACK} label="Open history in Slack" size="sm" className="no-drag" onClick={() => void call('app.openExternal', { url: inSlack })} />}
+      {agent && <IconButton icon={Sparkles} label="Ask Nexus privately" shortcut={keyCaps('Mod+J')} size="sm" className="no-drag" aria-pressed={asking} onClick={() => setAsking(!asking)} />}
+      <Members info={info} room={room} writers={(roots ?? []).map(({ message, last }) => (last ?? message).actor)} />
+    </>
+  )
   return (
     <>
-      <ViewBar border className={room?.synced ? '@container h-auto flex-wrap gap-y-0' : undefined}>
+      <ViewBar border className={room?.synced ? '@container/top h-auto flex-wrap gap-y-0' : '@container/top'}>
         <Icon icon={direct ? Users : Hash} className="text-icon" />
         <h1 className="min-w-0 flex-1 truncate text-base leading-bar font-semibold">{title}</h1>
         <IconButton icon={Search} label="Search messages" shortcut={keyCaps('Mod+F')} size="sm" className="no-drag" onClick={() => setSearching(true)} />
-        {room?.synced && <span className="shrink-0 text-xs text-faint @max-[400px]:order-last @max-[400px]:basis-full @max-[400px]:pb-2">Direct message synced with Slack</span>}
-        {inSlack && <IconButton icon={SLACK} label="Open history in Slack" size="sm" className="no-drag" onClick={() => void call('app.openExternal', { url: inSlack })} />}
-        {agent && <IconButton icon={Sparkles} label="Ask Nexus privately" shortcut={keyCaps('Mod+J')} size="sm" className="no-drag" aria-pressed={asking} onClick={() => setAsking(!asking)} />}
-        <Members info={info} room={room} writers={(roots ?? []).map(({ message, last }) => (last ?? message).actor)} />
+        {room?.synced && <span className="shrink-0 text-xs text-faint @max-[560px]/top:order-last @max-[560px]/top:basis-full @max-[560px]/top:pb-2">Direct message synced with Slack</span>}
+        <div className="hidden @md/top:contents">{tools}</div>
+        <Popover>
+          <PopoverTrigger asChild>
+            <IconButton icon={Ellipsis} label="More channel actions" size="sm" className="no-drag @md/top:hidden" />
+          </PopoverTrigger>
+          <PopoverContent align="end" className="flex w-auto items-center gap-1 p-1.5">{tools}</PopoverContent>
+        </Popover>
       </ViewBar>
       <div className="@container relative flex min-h-0 flex-1">
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div className={`flex min-w-0 flex-1 flex-col ${thread || (asking && agent) ? '@max-3xl:invisible' : ''}`}>
           {threads.isPending ? (
             <Rows />
           ) : threads.isError && !roots ? (
@@ -118,11 +133,16 @@ function Conversation({ info, channel, thread, wanted }: { info: BoardInfo; chan
           )}
           <Composer channel={channel} people={info.people} placeholder={direct ? `Message ${title}` : `Message #${title}`} />
         </div>
-        {asking && agent ? <PrivateAsk key={thread ?? ''} info={info} channel={channel} thread={thread} close={() => setAsking(false)} /> : thread && <Thread info={info} channel={channel} id={thread} wanted={wanted} />}
+        {asking && agent ? <PrivateAsk key={thread ?? ''} info={info} channel={channel} thread={thread} close={() => setAsking(false)} /> : thread && <Thread key={thread} info={info} channel={channel} id={thread} wanted={wanted} />}
       </div>
-      {searching && <SearchMessages info={info} close={() => setSearching(false)} />}
+      {searching && <SearchMessages channel={channel} info={info} close={() => setSearching(false)} />}
     </>
   )
+}
+
+function PendingText({ text }: { text: string }) {
+  const people = useBoard()?.people
+  return <p className="selectable text-base whitespace-pre-wrap opacity-60">{readable(text, (actor) => people?.find((item) => item.actor === actor)?.handle)}</p>
 }
 
 /** The messages, newest at the foot. It stays there as more come, unless the person scrolled up. `to`: the message to go to, once. */
@@ -145,6 +165,20 @@ function Log({ channel, re, count, to, children }: { channel: string; re?: strin
     fromFoot.current = log.scrollHeight - log.scrollTop
     put.current = log.scrollTop
   }, [count, pending.length])
+  // A long answer replaces a short "Thinking…" reply without changing the count.
+  // Follow that resize only if the reader was at the bottom before it arrived.
+  useLayoutEffect(() => {
+    const log = box.current!
+    const observer = new ResizeObserver(() => {
+      if (atFoot.current && log.scrollTop >= put.current - 1) {
+        log.scrollTop = log.scrollHeight
+        put.current = log.scrollTop
+        fromFoot.current = log.scrollHeight - log.scrollTop
+      }
+    })
+    observer.observe(log.firstElementChild!)
+    return () => observer.disconnect()
+  }, [])
   const went = useRef<string>(undefined)
   useLayoutEffect(() => {
     if (went.current === to) return
@@ -171,11 +205,11 @@ function Log({ channel, re, count, to, children }: { channel: string; re?: strin
         put.current = scrollTop
       }}
     >
-      <div className="mx-auto mt-auto flex w-full max-w-lane flex-col gap-1 px-4 py-3">
+      <div className={`mx-auto flex w-full max-w-lane flex-col gap-1 px-4 py-3 ${re ? '' : 'mt-auto'}`}>
         {children}
         {pending.map((one) => (
           <div key={one.key} className="flex flex-col gap-1 rounded-md px-2 py-1.5 pl-12">
-            <p className="selectable text-base whitespace-pre-wrap opacity-60">{one.text}</p>
+            <PendingText text={one.text} />
             {one.failed ? (
               <div role="alert" className="flex items-center gap-2 text-xs text-destructive">
                 Not sent. {one.failed}
@@ -196,20 +230,35 @@ function Log({ channel, re, count, to, children }: { channel: string; re?: strin
   )
 }
 
+function Mute({ channel, root }: { channel: string; root?: string }) {
+  const muted = useMuted((all) => all[muteKey(channel, root)])
+  const what = root ? 'thread' : channel.startsWith('dm/') ? 'conversation' : 'channel'
+  return <IconButton icon={muted ? BellOff : Bell} label={`${muted ? 'Unmute' : 'Mute'} ${what}`} aria-pressed={!!muted} size="sm" className="no-drag" onClick={() => toggleMute(channel, root)} />
+}
+
 function Thread({ info, channel, id, wanted }: { info: BoardInfo; channel: string; id: string; wanted?: string }) {
   const { data, isPending, isError, error, refetch } = useThread(id)
+  const target = useThreadTarget(channel)
+  const lookup = useThreadSession(id, !!target && !!data && !data.message.deleted)
+  const session = lookup.data
+  // The service identifies answer cards even for readers who cannot see a session ID.
+  const cards = new Set(session?.cards)
   const [width, setWidth] = useThreadWidth()
   // In a narrow window it covers the conversation, and the focus would stay on what is under it.
   const place = useRef<HTMLElement>(null)
   useEffect(() => place.current?.focus({ preventScroll: true }), [])
+  useEffect(() => {
+    if (data) remember(data.message.deleted ? [data.message] : [data.replies.at(-1) ?? data.message], true)
+  }, [data])
   return (
     <aside ref={place} tabIndex={-1} aria-label="Thread" style={{ '--thread': `${width}px` } as React.CSSProperties} className="outline-none animate-arrive absolute inset-0 z-10 flex flex-col border-l border-border bg-cover @3xl:relative @3xl:bg-transparent @3xl:w-(--thread) @3xl:shrink-0">
       <Splitter side="right" value={width} min={THREAD.min} max={THREAD.max} onChange={setWidth} onReset={() => setWidth(THREAD.usual)} className="absolute inset-y-0 -left-0.5 z-10 hidden @3xl:block" />
       <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border pr-2 pl-4">
-        <h2 className="flex-1 text-sm font-semibold">Thread</h2>
+        <h2 className="shrink-0 text-sm font-semibold">Thread</h2>
+        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{!channel.startsWith('dm/') && `#${channel}`}</span>
+        <Mute channel={channel} root={id} />
         <IconButton icon={X} label="Close thread" size="sm" onClick={() => navigate('channel', { channel })} />
       </div>
-      {data && <ThreadSession channel={channel} root={data.message.id} />}
       {isPending ? (
         <Rows />
       ) : isError && !data ? (
@@ -217,12 +266,16 @@ function Thread({ info, channel, id, wanted }: { info: BoardInfo; channel: strin
       ) : (
         <Log channel={channel} re={data!.message.id} count={data!.replies.length} to={wanted}>
           <Message message={data!.message} info={info} wanted={data!.message.id === wanted} />
-          <div className="my-1 border-t border-border" />
+          <div className="my-2 flex items-center gap-2 px-2 text-xs text-faint">
+            {data!.replies.length === 1 ? '1 reply' : `${data!.replies.length} replies`}
+            <div className="h-px flex-1 bg-border" />
+          </div>
           {data!.replies.map((reply) => (
-            <Message key={reply.id} message={reply} info={info} wanted={reply.id === wanted} />
+            <Message key={reply.id} message={reply} info={info} wanted={reply.id === wanted} answer={cards.has(reply.id)} />
           ))}
         </Log>
       )}
+      {data && !data.message.deleted && <ThreadSession channel={channel} root={data.message.id} target={target} session={session} retryLookup={lookup.isError && !session ? () => void lookup.refetch() : undefined} />}
       {data && <Composer channel={channel} re={data.message.id} people={info.people} placeholder="Reply" />}
     </aside>
   )
@@ -241,6 +294,7 @@ function Members({ info, room, writers }: { info: BoardInfo; room?: BoardRoom; w
       </PopoverTrigger>
       <PopoverContent align="end">
         <h2 className="mb-2 text-xs font-medium text-faint">{room ? 'In this conversation' : 'Wrote here recently'}</h2>
+        {room && <p className="mb-3 max-w-60 text-sm text-muted-foreground">{room.synced ? 'Messages also appear in Slack.' : 'Messages stay in this Nexus conversation.'}</p>}
         <ul className="scroll-y flex max-h-64 flex-col gap-1.5">
           {shown.map((person) => (
             <li key={person.actor} className="flex items-center gap-2">
