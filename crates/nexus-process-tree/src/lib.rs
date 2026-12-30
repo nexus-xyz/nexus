@@ -22,6 +22,8 @@
 mod children;
 mod environ;
 mod exe;
+#[cfg(windows)]
+mod inherit;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -39,6 +41,8 @@ mod windows;
 pub use children::has_child;
 pub use environ::{env_value, has_env, with_env};
 pub use exe::exe;
+#[cfg(windows)]
+pub use inherit::inheritable;
 #[cfg(target_os = "linux")]
 pub use linux::{close_inherited_on_exec, not_dumpable, term_on_parent_death};
 #[cfg(target_os = "macos")]
