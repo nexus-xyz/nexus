@@ -5,6 +5,13 @@
  *
  *   const checked = check("account_theme", theme);
  *   if (!checked.ok) show(checked.code, checked.at);
+ *
+ * The rules read a JavaScript value, not JSON text, so three differences from Rust stay. No theme the server stores
+ * meets them.
+ * - `"version": 1.0` reads as `1` and passes; Rust refuses it as `bad_version`.
+ * - An object lists integer-like keys (`"0"`) first, so with two unknown keys the first refusal can differ.
+ * - `contentHash` writes a whole float (`1.0`) as `1`. The only float a stored theme holds is `layout.focus.width`,
+ *   from 0.3 to 0.7, never whole.
  */
 import { check, type ThemeRulesAnswer, type ThemeRulesKind } from "./check";
 import { contrast as contrastOf, parse, parseCss } from "./colour";

@@ -20,41 +20,21 @@
     { "name": "a zero-width space in the host", "input": { "focus": { "tool": "browser", "url": "https://arx\u200biv.org/" } }, "expect": { "ok": false, "code": "bad_url" } },
     { "name": "an id named __proto__", "input": { "sidebar": ["__proto__"] }, "expect": { "ok": false, "code": "unknown_id", "at": "sidebar.__proto__" } },
     { "name": "a part named __proto__", "input": { "__proto__": {} }, "expect": { "ok": false, "code": "unknown_field", "at": "__proto__" } },
-    {
-      "name": "a dotted IPv4 address",
-      "pending": "the browser may open a plain four-byte IPv4 host",
-      "input": { "focus": { "tool": "browser", "url": "https://10.0.0.1/" } },
-      "expect": { "ok": false, "code": "bad_url" }
-    },
-    {
-      "name": "the loopback address",
-      "pending": "the browser may open a plain four-byte IPv4 host",
-      "input": { "focus": { "tool": "browser", "url": "https://127.0.0.1:8443/" } },
-      "expect": { "ok": false, "code": "bad_url" }
-    },
-    {
-      "name": "localhost",
-      "pending": "the host may be any name, local ones included",
-      "input": { "focus": { "tool": "browser", "url": "https://localhost/" } },
-      "expect": { "ok": false, "code": "bad_url" }
-    },
-    {
-      "name": "a name under localhost",
-      "pending": "the host may be any name, local ones included",
-      "input": { "focus": { "tool": "browser", "url": "https://app.localhost./" } },
-      "expect": { "ok": false, "code": "bad_url" }
-    },
-    {
-      "name": "a .local name",
-      "pending": "the host may be any name, local ones included",
-      "input": { "focus": { "tool": "browser", "url": "https://printer.local/" } },
-      "expect": { "ok": false, "code": "bad_url" }
-    },
-    {
-      "name": "a one-label host",
-      "pending": "the host may be a single label, which a network may resolve to an internal machine",
-      "input": { "focus": { "tool": "browser", "url": "https://intranet/" } },
-      "expect": { "ok": false, "code": "bad_url" }
-    }
+    { "name": "a dotted IPv4 address", "input": { "focus": { "tool": "browser", "url": "https://10.0.0.1/" } }, "expect": { "ok": false, "code": "bad_url", "at": "focus.url" } },
+    { "name": "the loopback address", "input": { "focus": { "tool": "browser", "url": "https://127.0.0.1:8443/" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "localhost", "input": { "focus": { "tool": "browser", "url": "https://localhost/" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "localhost in capitals, with a port", "input": { "focus": { "tool": "browser", "url": "https://LocalHost:8443/" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "a name under localhost", "input": { "focus": { "tool": "browser", "url": "https://app.localhost./" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "a .local name", "input": { "focus": { "tool": "browser", "url": "https://printer.local/" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "a .internal name", "input": { "focus": { "tool": "browser", "url": "https://wiki.internal/" } }, "expect": { "ok": false, "code": "bad_url", "at": "focus.url" } },
+    { "name": "a name deep under .internal", "input": { "focus": { "tool": "browser", "url": "https://a.b.corp.INTERNAL./x" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "a home.arpa name", "input": { "focus": { "tool": "browser", "url": "https://router.home.arpa/" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "a reverse-lookup .arpa name", "input": { "focus": { "tool": "browser", "url": "https://1.0.0.127.in-addr.arpa/" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "a .lan name", "input": { "focus": { "tool": "browser", "url": "https://nas.lan:5001/" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "a name under a .lan subdomain", "input": { "focus": { "tool": "browser", "url": "https://media.nas.Lan/" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "a one-label host","input": { "focus": { "tool": "browser", "url": "https://intranet/" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "a one-label host with a final dot", "input": { "focus": { "tool": "browser", "url": "https://intranet./" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": ".local in full-width letters, which a browser maps to .local", "input": { "focus": { "tool": "browser", "url": "https://printer.ｌｏｃａｌ/" } }, "expect": { "ok": false, "code": "bad_url" } },
+    { "name": "an IPv4 address in full-width digits, which a browser maps to digits", "input": { "focus": { "tool": "browser", "url": "https://１２７.0.0.１/" } }, "expect": { "ok": false, "code": "bad_url" } }
   ]
 }

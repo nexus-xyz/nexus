@@ -48,14 +48,34 @@
       "expect": { "ok": true, "layout": true, "layoutJson": { "focus": { "tool": "browser", "width": 0.6 } } }
     },
     {
-      "name": "a surface with no alpha left is laid over white, so white text on it cannot be read",
+      "name": "a see-through surface text sits on is refused, whatever its text",
       "input": { "version": 1, "name": "Clear", "dark": { "nx-bg": "#00000000", "nx-fg": "#ffffff" } },
-      "expect": { "ok": false, "code": "low_contrast" }
+      "expect": { "ok": false, "code": "translucent_text", "at": "dark.nx-bg", "codes": ["translucent_text"] }
     },
     {
-      "name": "a see-through surface over white keeps dark text readable",
+      "name": "a see-through surface text sits on is refused in light mode too",
       "input": { "version": 1, "name": "Clear light", "light": { "nx-bg": "#00000000" } },
+      "expect": { "ok": false, "code": "translucent_text", "at": "light.nx-bg" }
+    },
+    {
+      "name": "an alpha of one on a pair token is opaque, and stored without it",
+      "input": { "version": 1, "name": "Full", "light": { "nx-fg": "#1c1c1eff", "nx-bg": "rgba(251, 251, 252, 1)" } },
+      "expect": { "ok": true, "light": { "nx-bg": "#fbfbfc", "nx-fg": "#1c1c1e" } }
+    },
+    {
+      "name": "a token wins over its alias: text and surface set under both names, readable as written and as painted",
+      "input": { "version": 1, "name": "Both", "light": { "nx-fg": "#1c1c1e", "nx-bg": "#ffffff", "foreground": "#ffffff", "background": "#000000" } },
       "expect": { "ok": true, "modes": ["light"] }
+    },
+    {
+      "name": "a surface set by its alias under text set by its own name is measured as painted",
+      "input": { "version": 1, "name": "Mixed", "light": { "nx-fg": "#1c1c1e", "foreground": "#ffffff", "background": "#000000" } },
+      "expect": { "ok": false, "code": "low_contrast", "at": "light.nx-fg on background (1.2:1)" }
+    },
+    {
+      "name": "a token no text sits on may be see-through",
+      "input": { "version": 1, "name": "Hover", "dark": { "nx-hover": "#ffffff14", "border": "rgb(255 255 255 / 10%)" } },
+      "expect": { "ok": true, "dark": { "border": "#ffffff1a", "nx-hover": "#ffffff14" } }
     },
     { "name": "not an object", "input": [], "expect": { "ok": false, "code": "not_object" } },
     { "name": "no version", "input": { "name": "No version", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_version", "codes": ["bad_version"] } },

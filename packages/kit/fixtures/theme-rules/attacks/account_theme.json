@@ -27,22 +27,42 @@
     { "name": "a description that is not text", "input": { "version": 1, "name": "Desc", "description": ["<b>"], "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_description" } },
     {
       "name": "a right-to-left override in the description",
-      "pending": "the description takes any character but C0, C1, delete, < and >; format characters (Cf) such as U+202E pass",
       "input": { "version": 1, "name": "Desc", "description": "Calm \u202eblues", "dark": { "nx-bg": "#101820" } },
-      "expect": { "ok": false, "code": "bad_description" }
+      "expect": { "ok": false, "code": "bad_description", "at": "description" }
     },
+    { "name": "a bidi isolate in the description", "input": { "version": 1, "name": "Desc", "description": "Calm \u2067blues\u2069", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_description" } },
+    { "name": "a zero-width space in the description", "input": { "version": 1, "name": "Desc", "description": "Calm\u200bblues", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_description" } },
+    { "name": "a byte order mark before the description", "input": { "version": 1, "name": "Desc", "description": "\ufeffCalm blues", "dark": { "nx-bg": "#101820" } }, "expect": { "ok": false, "code": "bad_description" } },
     {
       "name": "an alpha pair on a text token",
-      "pending": "the account form measures a translucent text colour over its surface instead of refusing it",
       "input": { "version": 1, "name": "Alpha", "light": { "nx-fg": "#1c1c1ef0" } },
       "expect": { "ok": false, "code": "translucent_text", "at": "light.nx-fg" }
     },
     {
       "name": "an alpha on a surface text sits on",
-      "pending": "the account form lays a translucent surface over white instead of refusing it",
       "input": { "version": 1, "name": "Alpha", "light": { "nx-bg": "rgba(255, 255, 255, 0.9)" } },
       "expect": { "ok": false, "code": "translucent_text", "at": "light.nx-bg" }
     },
+    { "name": "an alpha in oklch on a text token", "input": { "version": 1, "name": "Alpha", "dark": { "nx-on-primary": "oklch(20% 0 0 / 50%)" } }, "expect": { "ok": false, "code": "translucent_text", "at": "dark.nx-on-primary" } },
+    {
+      "name": "text set by its alias on a surface set by its own name: apps paint foreground on nx-bg",
+      "input": { "version": 1, "name": "Alias", "light": { "foreground": "#ffffff", "background": "#000000", "nx-bg": "#ffffff" } },
+      "expect": { "ok": false, "code": "low_contrast", "at": "light.foreground on nx-bg (1.0:1)", "codes": ["low_contrast", "low_contrast"] }
+    },
+    {
+      "name": "text set by its own name on a surface set by its alias: apps paint nx-fg on background",
+      "input": { "version": 1, "name": "Alias", "dark": { "background": "#ffffff", "foreground": "#000000", "nx-fg": "#ffffff" } },
+      "expect": { "ok": false, "code": "low_contrast", "at": "dark.nx-fg on background (1.0:1)", "codes": ["low_contrast", "low_contrast"] }
+    },
+    {
+      "name": "the primary's text set by its alias: apps paint primary-foreground on nx-primary",
+      "input": { "version": 1, "name": "Alias", "light": { "nx-primary": "#000000", "primary": "#ffffff", "primary-foreground": "#000000" } },
+      "expect": { "ok": false, "code": "low_contrast", "at": "light.primary-foreground on nx-primary (1.0:1)", "codes": ["low_contrast"] }
+    },
+    { "name": "muted text set by its alias only, in light mode", "input": { "version": 1, "name": "Alias", "light": { "muted-foreground": "#fbfbfc" } }, "expect": { "ok": false, "code": "low_contrast", "at": "light.muted-foreground on nx-bg (1.0:1)" } },
+    { "name": "muted text set by its alias only, in dark mode", "input": { "version": 1, "name": "Alias", "dark": { "muted-foreground": "#18181a" } }, "expect": { "ok": false, "code": "low_contrast", "at": "dark.muted-foreground on nx-bg (1.0:1)" } },
+    { "name": "an alpha on an alias of a text token", "input": { "version": 1, "name": "Alpha", "light": { "muted-foreground": "#5c5c6080" } }, "expect": { "ok": false, "code": "translucent_text", "at": "light.muted-foreground" } },
+    { "name": "a short hex alpha on a surface","input": { "version": 1, "name": "Alpha", "dark": { "card": "#000a" } }, "expect": { "ok": false, "code": "translucent_text", "at": "dark.card" } },
     {
       "name": "a layout that hides the inbox",
       "input": { "version": 1, "name": "Hide", "dark": { "nx-bg": "#101820" }, "layout": { "sidebar": ["assistant", "new-session", "search", "more"] } },

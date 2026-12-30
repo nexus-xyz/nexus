@@ -36,7 +36,7 @@ beforeEach(() => {
 
 const fine = { version: 1, name: 'Harbor', light: { 'nx-bg': '#FFFFFF', 'nx-fg': '#111111', 'nx-hover': '#0000000D' }, dark: { 'nx-bg': 'rgb(16 16 16)', 'nx-fg': '#eeeeee' } }
 const refusals: [string, Record<string, unknown>, string, string][] = [
-  ['see-through text', { 'nx-fg': '#1c1c1e22' }, 'low_contrast', 'light.nx-fg on nx-bg'],
+  ['see-through text', { 'nx-fg': '#1c1c1e22' }, 'translucent_text', 'light.nx-fg'],
   ['an image', { 'nx-bg': 'url(https://example.com/a.png)' }, 'bad_colour', 'light.nx-bg'],
   ['a token Nexus does not have', { 'nx-glow': '#ffffff' }, 'unknown_token', 'light.nx-glow'],
   ['text too light to read', { 'nx-bg': '#ffffff', 'nx-fg': '#eeeeee' }, 'low_contrast', 'light.nx-fg on nx-bg'],
