@@ -394,7 +394,9 @@ impl AppRelay {
             // A browser call (no `tools`) on a cloud machine runs on the machine's own browser.
             Checked::Call(grant) => match self.browser.get() {
                 Some(browsers) if input["tools"].is_null() => browsers.answer(&grant.thread, &input["message"]),
-                _ if input["tools"].is_null() && self.nobody_answers() && self.hub.v2.offers(&Feature::Browser) => {
+                // A version 2 app that offers the browser takes it, unless a version 1 app of this computer is here. A
+                // phone or Gateway's stream is a version 1 client too, but no browser.
+                _ if input["tools"].is_null() && !self.hub.app_here() && self.hub.v2.offers(&Feature::Browser) => {
                     self.browse_in_app(&grant, &input["message"])
                 }
                 _ => self
@@ -633,8 +635,8 @@ impl AppRelay {
         Some(secret_error(message, &text))
     }
 
-    /// A browser call runs in a version 2 app that offers `browser`, in the session's own tabs. A version 1 app that is
-    /// here goes first.
+    /// A browser call runs in a version 2 app that offers `browser`, in the session's own tabs. A version 1 app of this
+    /// computer that is here goes first.
     fn browse_in_app(&self, grant: &Grant, message: &Value) -> Value {
         const GONE: &str = "ui_unavailable: the Nexus app closed before its browser answered. The page may have \
             changed: read it before you try again.";
@@ -645,6 +647,7 @@ impl AppRelay {
         else {
             return relayed(message, Err(GONE.into()));
         };
+        let workbench = server.api.workbench();
         let ask = |command: String, args: Value| async move {
             let known = |tool: &Value| tool["name"] == command.as_str();
             if !browser_routing::tool_definitions().iter().any(known) {
@@ -657,10 +660,7 @@ impl AppRelay {
                 command,
                 args,
             };
-            let asked = self
-                .hub
-                .v2
-                .ask(server.api.workbench(), &grant.thread, ask, BROWSER_WAIT);
+            let asked = self.hub.v2.ask(workbench, &grant.thread, ask, BROWSER_WAIT);
             asked.await.map_err(|why| match why {
                 Unanswered::Failed(why) | Unanswered::Refused(why) => why,
                 Unanswered::Denied => "The person said no.".to_owned(),
@@ -668,9 +668,10 @@ impl AppRelay {
                 Unanswered::Ended => "The run ended.".to_owned(),
             })
         };
-        // This runs on the socket's own thread, never the runtime's.
-        let answer = runtime.block_on(browser_routing::server::handle(message, crate::VERSION, ask));
-        answer.unwrap_or(Value::Null)
+        // Nexus's gate decides each site and purchase here, in the engine, and asks the person on any app. This runs on
+        // the socket's own thread, never the runtime's.
+        let gated = browser_routing::server::handle_gated(workbench, &grant.thread, message, crate::VERSION, ask);
+        runtime.block_on(gated).unwrap_or(Value::Null)
     }
 
     /// Whether an app is connected now to take a window command.

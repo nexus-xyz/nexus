@@ -87,6 +87,8 @@ mod mcp_commands;
 pub(crate) mod person;
 #[path = "store/plan_back.rs"]
 mod plan_back;
+#[path = "store/browser_sites.rs"]
+pub(crate) mod browser_sites;
 #[path = "store/schedule_person.rs"]
 pub(crate) mod schedule_person;
 pub use schedule_person::Owned as OwnedSchedule;
@@ -1397,6 +1399,7 @@ impl Store {
             .map_err(sql)?;
         self.forget_claude_trust(id)?;
         self.forget_memory_sharing(id)?;
+        browser_sites::forget_project(&self.db, id)?;
         self.delete_schedules("project_id = ?1", id)?;
         self.schedules_moved();
         Ok(())
@@ -2086,6 +2089,7 @@ impl Store {
         startup_memory::delete(&tx, id)?;
         person::forget(&tx, id)?;
         plan_back::forget(&tx, id)?;
+        browser_sites::forget_session(&tx, id)?;
         tx.execute("delete from threads where id = ?1", [id]).map_err(sql)?;
         tx.commit().map_err(sql)
     }

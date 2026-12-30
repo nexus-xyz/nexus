@@ -43,7 +43,7 @@ function follow(win: BrowserWindow) {
   win.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => void (isMainFrame && !isSameDocument && drop()))
 }
 
-const EMPTY: Omit<WebState, 'session'> = { tabs: [], active: null, closed: 0, holder: null, agent: { allowed: false, paused: false, doing: null, ask: null, handOver: null } }
+const EMPTY: Omit<WebState, 'session'> = { tabs: [], active: null, closed: 0, holder: null, agent: { allowed: false, paused: false, doing: null, handOver: null } }
 /** The session's Browser, if it has one: also the pages that an earlier run left. */
 const had = (session: string) => all.get(session) ?? (savedPages(session) ? open(session) : undefined)
 const stateFor = (session: string, win: BrowserWindow | null): WebState => had(session)?.browser.state(win) ?? { ...EMPTY, session }
@@ -287,11 +287,11 @@ export const webHandlers: Handlers<keyof WebApi> = {
   'app.web.say': (params) => {
     const session = typeof params.session === 'string' ? params.session : ''
     const one = all.get(session)
-    const { say, ask: id } = params
+    const { say } = params
     if (!one) return
     if (say === 'show') return ask({ kind: 'path', path: `/session/${encodeURIComponent(session)}` })
-    const known: WebSay[] = ['pause', 'resume', 'take-over', 'stop', 'allow-tab', 'allow-session', 'buy', 'deny']
-    if (known.includes(say)) one.agent.say(say, id)
+    const known: WebSay[] = ['pause', 'resume', 'take-over', 'stop']
+    if (known.includes(say)) one.agent.say(say)
   },
 }
 

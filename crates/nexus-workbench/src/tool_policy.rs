@@ -15,7 +15,7 @@ use crate::mcp_servers::{BROWSER, BUILTIN};
 
 pub mod ask;
 #[cfg(test)]
-mod ask_tests;
+pub(crate) mod ask_tests;
 pub mod levels;
 #[cfg(test)]
 mod tests;
@@ -111,7 +111,7 @@ pub fn own_gate(server: Server, tool: &str) -> bool {
                 || crate::orchestra::bot_setup::NAMES.contains(&tool)
         }
         Server::Nexus => tool == crate::app_tools::SECRET_TOOL_NAME,
-        // The browser asks for each site itself (`browser_routing`).
+        // The browser's gate asks for each site and each purchase (`browser_routing::gate`).
         Server::Browser => true,
     }
 }

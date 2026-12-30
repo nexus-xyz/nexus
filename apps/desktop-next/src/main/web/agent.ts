@@ -1,23 +1,22 @@
-import { showHidden } from '@shared/links'
-import type { WebAsk, WebSay } from '@shared/contract'
+import type { WebSay } from '@shared/contract'
 import { log } from '../log'
 import { tellOfAsk } from '../notify'
 import { webUrl } from '../security'
 import type { Browser, Tab } from './browser'
 import { onPage } from './page'
 import { jpegOf } from './picture'
-import { purchaseOf, sameControl, secretOf, siteOf, yesSite, type Control } from './rules'
+import { allows, CHANGED, hostOf, looksLikePurchase, needsPurchase, needsSite, REPLY_FIELD, secretOf, siteOf, UNCHECKED, UNSAID, wordOf, type Word } from './rules'
 
-// The agent in the Browser. It starts with no permission. The person gives it one site, in one tab or in all
-// of the session's (`yesSite` says what a site is), and takes it back at any time. Passwords, cards and IDs are theirs to type, and a purchase asks each time.
+// The agent in the Browser. Nexus's gate in the engine decides which sites it may use, and each purchase, as the
+// session's mode says, and asks the person as an approval of the session that any app answers
+// (nexus-workbench/src/browser_routing/gate.rs). Each call brings the gate's word (`Word`). The Browser keeps it: it
+// answers `needsSite` instead of reading or driving a page whose host has no yes, also when a page moved there. Passwords,
+// cards and IDs are the person's to type.
 
-const DECLINED = 'The person declined browser access. Do not use desktop capture as a substitute.'
-const UNANSWERED = 'Browser access was not answered within ten minutes. Ask again when the person returns.'
-const TOOK_OVER = 'The person took over the browser.'
-const MOVED = 'The page is on another site now. Use the browser again to ask the person for that one.'
+const TOOK_OVER = 'The person took over the browser. Wait until they give it back, then read the page again.'
+const MOVED = 'The page went to another site while the agent worked. Call again: Nexus asks the person for that site first.'
 const OVER = 'The request is over.'
 const NO_TAB = "Use browser_open with the website's address first."
-const ANSWER_IN = 10 * 60_000
 const LOADS_IN = 8_000
 /** The engine takes no larger answer. */
 const LARGEST = 1_000_000
@@ -42,20 +41,26 @@ interface Args {
   selector?: unknown
   text?: unknown
 }
+interface Control {
+  text: string
+  label: string
+  title: string
+  outer: string
+  page: { url: string }
+}
 const text = (value: unknown, most: number, missing: string) => {
   if (typeof value !== 'string' || value.length > most) throw new Error(missing)
   return value
 }
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+/** An answer that asks Nexus's gate for a yes, instead of a result. */
+const asksGate = (answer: unknown) => typeof answer === 'object' && answer !== null && REPLY_FIELD in answer
 
 const STEPS: Record<string, number> = { browser_back: -1, browser_forward: 1 }
-/** What the button says, for the card. The page writes it, so what hides in it is shown. */
-const buttonOf = ({ text, label, title }: Control) => showHidden(text || label || title).replace(/\s+/g, ' ').replace(/^(.{80}).+$/u, '$1…')
 
 export class Agent {
   /** Goes up when the person takes the Browser back: work from before then stops. */
   #epoch = 0
-  #answer: ((say: WebSay | null) => void) | undefined
   #resume = new Set<() => void>()
   /** One call after the other: parallel ones would click on each other's pages. */
   #last: Promise<unknown> = Promise.resolve()
@@ -92,9 +97,11 @@ export class Agent {
       check()
     }
     if (!Object.hasOwn(DOING, tool)) throw new Error('Unknown browser tool.')
+    const word = wordOf(args)
+    if (!word) throw new Error(UNCHECKED)
     await still()
     const { browser } = this
-    if (tool === 'browser_tabs') return this.#tabs()
+    if (tool === 'browser_tabs') return this.#tabs(word)
 
     const url = args.url === undefined ? null : webUrl(args.url)
     const opens = tool === 'browser_open' || tool === 'browser_new_tab'
@@ -103,28 +110,29 @@ export class Agent {
     if (args.tab !== undefined && !tab) throw new Error('There is no such tab. Use browser_tabs.')
     if (!opens && !tab) throw new Error(NO_TAB)
 
-    // A page of the person is not taken away by an address the agent opens: that gets a tab of its own.
-    const fresh = opens && (tool === 'browser_new_tab' || !tab || (args.tab === undefined && (tab.yes.size === 0 || !(browser.covers(tab) || !tab.url))))
-    if (fresh) {
-      // What it may do in the tab it has goes along. What it may do in the new one does not come back.
-      const from = new Set(this.#tab && browser.tabs.includes(this.#tab) ? this.#tab.yes : [])
-      await this.#need(url!, from, still, over, true)
-      tab = browser.newTab(null)
-      if (!tab) throw new Error('Twenty tabs are open. Close one, or use browser_open in a tab you have.')
-      for (const site of from) tab.yes.add(site)
-    } else if (opens) await this.#need(url!, tab!.yes, still, over)
-    // A step back leaves the page: what counts is the site it goes to, once the agent has the tab.
-    else if (STEPS[tool] && tab!.yes.size > 0) {
+    if (opens) {
+      if (!allows(word, url!)) return needsSite(url!)
+      // A page of the person is not taken away by an address the agent opens: that gets a tab of its own.
+      if (tool === 'browser_new_tab' || !tab || (args.tab === undefined && !tab.used)) {
+        tab = browser.newTab(null)
+        if (!tab) throw new Error('Twenty tabs are open. Close one, or use browser_open in a tab you have.')
+      }
+    } else {
+      // A step back or forward leaves the page: what counts is the page it goes to.
       const { navigationHistory } = tab!.contents
-      const to = navigationHistory.getEntryAtIndex(navigationHistory.getActiveIndex() + STEPS[tool])
-      if (to) await this.#need(to.url, tab!.yes, still, over)
-    } else await this.#site(tab!, still, over)
+      const to = STEPS[tool] ? navigationHistory.getEntryAtIndex(navigationHistory.getActiveIndex() + STEPS[tool])?.url : undefined
+      const at = to ?? tab!.url
+      if (!allows(word, at)) return needsSite(at)
+    }
     if (!tab || tab.contents.isDestroyed()) throw new Error('The tab closed.')
+    tab.used = true
     this.#tab = tab
     if (browser.active !== tab) browser.select(tab)
     this.show()
     // A page that sleeps loads first: the agent reads what is there.
     if (browser.wake(tab)) await this.#loaded(tab)
+    // While it loaded, a redirect may have taken it elsewhere.
+    if (!opens && !allows(word, tab.url)) return needsSite(tab.url)
 
     clearTimeout(this.#quiet)
     this.browser.agent.doing = DOING[tool]!
@@ -132,8 +140,11 @@ export class Agent {
     tab.contents.setBackgroundThrottling(false)
     browser.changed()
     try {
-      const answer = await this.#act(tool, tab, args, url, still, over)
+      const answer = await this.#act(tool, tab, args, url, word, still)
       check()
+      if (asksGate(answer)) return answer
+      // Where the page went is another site's business until the person says yes to that one.
+      if (!allows(word, tab.url)) return needsSite(tab.url, { tab: tab.id })
       const all = { ...(typeof answer === 'object' ? answer : { result: answer }), tab: tab.id }
       if (JSON.stringify(all).length > LARGEST) throw new Error('The answer is too large.')
       return all
@@ -147,53 +158,35 @@ export class Agent {
     }
   }
 
-  /** Asks for the site of `url`, unless `yes` or the whole session has it. */
-  async #need(url: string, yes: Set<string>, still: () => Promise<void>, over: AbortSignal, fresh = false) {
-    const site = yesSite(url)
-    if (!site) throw new Error(NO_TAB)
-    if (this.browser.yes.has(site) || yes.has(site)) return void yes.add(site)
-    const say = await this.#ask({ kind: 'control', site, price: null, fresh }, over)
-    await still()
-    if (say === 'allow-session') this.browser.yes.add(site)
-    yes.add(site)
-  }
-  /** Asks until the agent has a yes for the page that the tab shows: it can go to another site while the person thinks. */
-  async #site(tab: Tab, still: () => Promise<void>, over: AbortSignal) {
-    do {
-      await this.#need(tab.url, tab.yes, still, over)
-      if (tab.contents.isDestroyed()) throw new Error('The tab closed.')
-    } while (!this.browser.covers(tab))
-  }
-  /** Runs in the page, if that is still one the agent has a yes for. */
-  #page(tab: Tab, ...call: Parameters<typeof onPage> extends [Tab, ...infer Rest] ? Rest : never) {
-    if (!this.browser.covers(tab)) throw new Error(MOVED)
+  /** Runs in the page, if that is still on a host the gate allows. */
+  #page(tab: Tab, word: Word, ...call: Parameters<typeof onPage> extends [Tab, ...infer Rest] ? Rest : never) {
+    if (!allows(word, tab.url)) throw new Error(MOVED)
     return onPage(tab, ...call)
   }
 
   #target(): Tab | null {
     const { tabs, active } = this.browser
-    if (this.#tab && tabs.includes(this.#tab) && this.#tab.yes.size > 0) return this.#tab
+    if (this.#tab && tabs.includes(this.#tab) && this.#tab.used) return this.#tab
     return active
   }
 
-  /** The addresses of tabs the agent may not use stay the person's. */
-  #tabs() {
+  /** A tab on a host without a yes shows its host alone: its page stays the person's. */
+  #tabs(word: Word) {
     const { tabs, active } = this.browser
     return {
       active: active?.id ?? null,
       tabs: tabs.map((tab) => {
-        const allowed = this.browser.covers(tab)
-        return { tab: tab.id, ...(allowed && { url: tab.url, title: tab.asleep?.title ?? tab.contents.getTitle() }), active: tab === active, loading: tab.contents.isLoadingMainFrame(), agentAllowed: allowed }
+        const allowed = allows(word, tab.url)
+        return { tab: tab.id, url: allowed ? tab.url : (hostOf(tab.url) ?? ''), ...(allowed && { title: tab.asleep?.title ?? tab.contents.getTitle() }), active: tab === active, loading: tab.contents.isLoadingMainFrame(), agentAllowed: allowed }
       }),
     }
   }
 
-  async #act(tool: string, tab: Tab, args: Args, url: string | null, still: () => Promise<void>, over: AbortSignal): Promise<unknown> {
+  async #act(tool: string, tab: Tab, args: Args, url: string | null, word: Word, still: () => Promise<void>): Promise<unknown> {
     const { contents } = tab
     if (url && (tool === 'browser_open' || tool === 'browser_new_tab')) {
       this.browser.go(tab, url)
       await this.#loaded(tab)
-      await this.#site(tab, still, over)
       return { url: tab.url, title: contents.getTitle() }
     }
     if (tool === 'browser_back' || tool === 'browser_forward' || tool === 'browser_reload') {
@@ -202,24 +195,21 @@ export class Agent {
       if (tool === 'browser_forward' && !navigationHistory.canGoForward()) throw new Error('There is no page to go forward to.')
       this.browser.move(tab, tool === 'browser_back' ? 'back' : tool === 'browser_forward' ? 'forward' : 'reload')
       await this.#loaded(tab)
-      await this.#site(tab, still, over)
       return { url: tab.url, title: contents.getTitle() }
     }
     if (tool === 'browser_console') {
-      if (!this.browser.covers(tab)) throw new Error(MOVED)
+      if (!allows(word, tab.url)) throw new Error(MOVED)
       return { logs: tab.logs }
     }
     await this.#loaded(tab)
     await still()
-    // It was still loading, and a redirect took it elsewhere.
-    await this.#site(tab, still, over)
-    if (tool === 'browser_screenshot') return this.#screenshot(tab)
-    if (tool === 'browser_read') return { ...withoutSecrets(await this.#page(tab, 'read')) }
+    if (tool === 'browser_screenshot') return this.#screenshot(tab, word)
+    if (tool === 'browser_read') return { ...withoutSecrets(await this.#page(tab, word, 'read')) }
 
     const at = text(args.selector, 2_000, 'A selector is required.')
     if (tool === 'browser_type') {
       const words = text(args.text, 16_000, 'Text is required.')
-      const field = await this.#page(tab, 'describe', at)
+      const field = await this.#page(tab, word, 'describe', at)
       const secret = secretOf(field)
       if (secret) {
         this.browser.agent.handOver = secret
@@ -228,33 +218,31 @@ export class Agent {
         tellOfAsk(this.browser.session, `Type ${secret} on ${siteOf(tab.url)}. The agent cannot.`)
         throw new Error(`This field asks for ${secret}. Only the person can type it, and they were told. Wait for them, then read the page again.`)
       }
+      const asked = purchaseCheck(word, tab.url, JSON.stringify([field, tab.url]))
+      if (asked) return asked
       await still()
-      return { result: await this.#page(tab, 'type', at, words, JSON.stringify(field)) }
+      return { result: await this.#page(tab, word, 'type', at, words, JSON.stringify(field)) }
     }
 
-    let control = await this.#page(tab, 'control', at)
-    const purchase = purchaseOf(control)
-    if (purchase) {
-      const say = await this.#ask({ kind: 'purchase', site: siteOf(tab.url), price: purchase.price, ...(!purchase.sure && { button: buttonOf(control as Control) }) }, over)
-      if (say !== 'buy') throw new Error('The person did not allow this purchase.')
-      const now = await this.#page(tab, 'control', at)
-      if (!sameControl(control, now)) throw new Error('The page changed after the person said yes, so nothing was bought. Read it again.')
-      control = now
-    }
+    const control = (await this.#page(tab, word, 'control', at)) as Control
+    const { text: said, label, title, outer, page } = control
+    if (word.purchase === 'unsaid' && looksLikePurchase([said, label, title].join(' '))) throw new Error(UNSAID)
+    // The control as the person says yes to it. The page presses no other in its place (website.js, `click`).
+    const print = JSON.stringify([said, label, title, outer, page.url])
+    const asked = purchaseCheck(word, tab.url, print)
+    if (asked) return asked
     await still()
-    const { text: said, label, title, outer, page } = control as Control
-    const result = await this.#page(tab, 'click', at, JSON.stringify([said, label, title, outer, page.url]))
+    const result = await this.#page(tab, word, 'click', at, print)
     // A click often opens the next page. The next read should see that one.
     await wait(150)
     await this.#loaded(tab)
-    // Where it went is another site's business until the person says yes to that one.
-    return this.browser.covers(tab) ? { result, url: tab.url } : { result, note: MOVED }
+    return { result, url: tab.url }
   }
 
-  async #screenshot(tab: Tab) {
-    if (!this.browser.covers(tab)) throw new Error(MOVED)
+  async #screenshot(tab: Tab, word: Word) {
+    if (!allows(word, tab.url)) throw new Error(MOVED)
     const picture = await this.browser.picture(tab)
-    if (!this.browser.covers(tab)) throw new Error(MOVED)
+    if (!allows(word, tab.url)) throw new Error(MOVED)
     if (picture.isEmpty()) throw new Error('The page has no picture yet. Try again.')
     return { mediaType: 'image/jpeg', data: await jpegOf(picture, LARGEST - 1_000), name: 'browser.jpg' }
   }
@@ -267,49 +255,21 @@ export class Agent {
     if (tab.error) throw new Error(tab.error)
   }
 
-  async #ask(ask: Omit<WebAsk, 'id'>, over: AbortSignal): Promise<WebSay> {
-    const { agent, session } = this.browser
-    agent.ask = { id: crypto.randomUUID(), ...ask }
-    this.browser.changed()
-    if (ask.kind === 'purchase') this.show()
-    tellOfAsk(session, ask.kind === 'control' ? `The agent wants to use the browser on ${ask.site}.` : ask.button !== undefined ? `The agent wants to click a button on ${ask.site}. It may buy something.` : `The agent wants to buy something on ${ask.site}${ask.price ? ` for ${ask.price}` : ''}.`)
-    let timer: NodeJS.Timeout | undefined
-    let stop = () => {}
-    const say = await new Promise<WebSay | null | 'late' | 'over'>((resolve) => {
-      this.#answer = resolve
-      timer = setTimeout(() => resolve('late'), ANSWER_IN)
-      stop = () => resolve('over')
-      over.addEventListener('abort', stop)
-    })
-    clearTimeout(timer)
-    over.removeEventListener('abort', stop)
-    this.#answer = undefined
-    agent.ask = null
-    this.browser.changed()
-    if (say === 'late') throw new Error(UNANSWERED)
-    if (say === 'over') throw new Error(OVER)
-    if (say === null) throw new Error(TOOK_OVER)
-    if (say === 'deny') throw new Error(ask.kind === 'control' ? DECLINED : 'The person did not allow this purchase.')
-    return say
-  }
-
-  /** The person speaks. An answer counts only for the question it saw. */
-  say(say: WebSay, ask?: string) {
+  /** The person speaks. Pause and Take over keep what Nexus allowed: they only stop the agent until Resume. */
+  say(say: WebSay) {
     const { agent } = this.browser
-    if (say === 'allow-tab' || say === 'allow-session' || say === 'buy' || say === 'deny') {
-      if (!agent.ask || agent.ask.id !== ask || (say === 'buy') !== (agent.ask.kind === 'purchase' && say !== 'deny')) return
-      return this.#answer?.(say)
-    }
     if (say === 'pause') agent.paused = true
     else if (say === 'resume') {
       agent.paused = false
       agent.handOver = null
-    } else {
+    } else if (say === 'take-over') {
+      // What runs now stops, and the next call waits for the person.
+      this.#epoch++
+      agent.paused = true
+    } else if (say === 'stop') {
       this.revoke()
-      if (say === 'stop') {
-        log('info', 'the person stopped the agent from the Browser')
-        this.stopSession()
-      }
+      log('info', 'the person stopped the agent from the Browser')
+      this.stopSession()
     }
     if (!agent.paused) this.#go()
     this.browser.changed()
@@ -318,18 +278,23 @@ export class Agent {
     for (const resolve of this.#resume) resolve()
     this.#resume.clear()
   }
-  /** The agent has nothing any more, and asks again next time. */
+  /** The session stopped or ended: what runs stops, and the agent's tabs are the person's again. */
   revoke() {
     this.#epoch++
-    this.browser.yes.clear()
-    this.browser.agent = { allowed: false, paused: false, doing: null, ask: null, handOver: null }
+    this.browser.agent = { allowed: false, paused: false, doing: null, handOver: null }
     for (const tab of this.browser.tabs) {
-      tab.yes.clear()
+      tab.used = false
       if (!tab.contents.isDestroyed() && tab.contents.isLoadingMainFrame()) tab.contents.stop()
     }
-    this.#answer?.(null)
     this.#go()
   }
+}
+
+/** What the gate's purchase word asks of an action on the control `print` on the page at `url`: an answer instead of the action, or null to go on. */
+function purchaseCheck(word: Word, url: string, print: string) {
+  if (word.purchase === 'check') return needsPurchase(url, print)
+  if (typeof word.purchase === 'object' && word.purchase !== null && word.purchase.confirmed !== print) throw new Error(CHANGED)
+  return null
 }
 
 /** The page's own words about itself, without what is in a password, card or ID field. */

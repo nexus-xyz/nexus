@@ -1961,6 +1961,8 @@ export interface Commands {
   /** `suggestion` indexes the approval's `suggestions`; one out of range is ignored (nothing is remembered). */
   wb_project_orchestration_set: { args: { projectId: string; on: boolean }; result: Project };
   wb_session_start_overrides: { args: { clear: boolean }; result: number };
+  /** "Clear website data": every site the person let the agent's browser use on this host ends. How many there were. */
+  wb_browser_sites_forget: { args: Record<string, never>; result: number };
   wb_session_start_preference: { args: { projectId: string }; result: SessionStartPreference };
   wb_session_start_preference_set: { args: { projectId: string; preference: SessionStartPreference }; result: SessionStartPreference };
   /** Where a project's subsessions run: its own saved place, else Settings' choice. */

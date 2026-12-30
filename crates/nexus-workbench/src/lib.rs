@@ -1830,6 +1830,9 @@ struct Inner {
     presence_wake: tokio::sync::Notify,
     /// The tools of Nexus's own servers that the person allowed for a session, by session id ([`tool_policy::ask`]).
     tool_grants: tool_policy::ask::Grants,
+    /// The hosts each session's browser was seen on, by session id: the engine tells the browser which of them it may
+    /// use ([`browser_routing::gate`]).
+    browser_hosts: Mutex<HashMap<String, HashSet<String>>>,
     /// The last decision on a phone's pairing this computer failed to send, while it retries.
     pairing_send: Mutex<Option<session_sync::control::PairingFailure>>,
     /// What the command pass keeps between passes ([`session_sync::control_loop::PassMemory`]).
@@ -2733,6 +2736,7 @@ impl Workbench {
                 computer_presence: Mutex::new(None),
                 presence_wake: tokio::sync::Notify::new(),
                 tool_grants: Default::default(),
+                browser_hosts: Mutex::new(HashMap::new()),
                 pairing_send: Mutex::new(None),
                 control_pass: Default::default(),
                 reader,
@@ -9418,7 +9422,7 @@ impl Workbench {
         mut remember: Option<Value>,
         answers: Option<Map<String, Value>>,
     ) -> Result<()> {
-        if let Some(answered) = tool_policy::ask::answer_call(self, thread_id, request_id, decision) {
+        if let Some(answered) = tool_policy::ask::answer_call(self, thread_id, request_id, decision, remember.as_ref()) {
             return answered;
         }
         // The agent stopped before the answer came: its request ended with it, and the next message resumes the
@@ -9633,6 +9637,7 @@ impl Workbench {
     /// Interrupt goes on: it runs once the turn has ended, and its turn lifts the halt as it begins.
     pub fn interrupt(&self, thread_id: &str) -> Result<()> {
         self.admit_control(thread_id)?;
+        self.end_browser_sites(thread_id);
         // The turn is interrupted whether or not the halt could be saved; that error is said after.
         let halted = self.halt_for_interrupt(thread_id);
         let kept = self.stop_line(thread_id);
@@ -9808,6 +9813,7 @@ impl Workbench {
     /// without this.
     pub fn stop(&self, thread_id: &str) -> Result<()> {
         self.admit_control(thread_id)?;
+        self.end_browser_sites(thread_id);
         let kept = self.keep_line(thread_id);
         let stopped = self.stop_tree(thread_id, Some(linked::Halt::Person));
         // Each halt shows on its session's chip: one that was not running changes no status, so nothing else shows it.

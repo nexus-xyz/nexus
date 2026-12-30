@@ -1,4 +1,4 @@
-/* global addEventListener, removeEventListener, document, location, getComputedStyle, getSelection, CSS, HTMLElement, HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, HTMLButtonElement */
+/* global addEventListener, removeEventListener, document, location, getComputedStyle, getSelection, CSS, HTMLElement, HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement */
 /* Runs in a website, in a world of its own: the site cannot see or change it, and it has nothing of Nexus. */
 ;(() => {
   const selector = (element) => {
@@ -95,81 +95,23 @@
   const types = (element) => fills(element) && !['checkbox', 'radio'].includes(element.type)
   const unseen = (element) => (types(element) ? element.getAttribute('aria-label') || '' : [labelOf(element), ...[...element.querySelectorAll('img[alt],svg title,[aria-label]')].map((one) => one.getAttribute('alt') || one.getAttribute('aria-label') || one.textContent)].filter(Boolean).join(' ')).slice(0, 300)
   const textOf = (element) => (element.innerText || (element instanceof HTMLInputElement && FIELD_TYPES.includes(element.type) ? element.value : '') || '').trim().slice(0, 300)
-  /* This page, and what is part of it but not of its document: open shadow trees, and frames of the same site. */
-  const parts = (root) => {
-    const found = [root]
-    for (const element of root.querySelectorAll('*')) {
-      if (element.shadowRoot) found.push(...parts(element.shadowRoot))
-      else if (element.localName === 'iframe') {
-        const inner = element.contentDocument
-        if (inner?.body) found.push(...parts(inner))
-      }
-    }
-    return found
-  }
-  /* An amount of money in any language: a number beside a currency's sign, its code or its local short form. */
-  const CODES = Intl.supportedValuesOf('currency').join('|')
-  const LOCAL = 'kr|zł|Kč|Ft|lei|лв|руб|р\\.|грн|сум|дин|ден|TL|Rs|Rp|RM|Fr|SFr|KM|Bs|Lek|kn|円|元|圆|圓|원|บาท|ริงกิต|درهم|ريال|ر\\.س|د\\.إ|تومان|ج\\.م|رو|টাকা|रु'
-  const UNIT = `(?:\\p{Sc}|(?<![\\p{L}])(?:${CODES}|${LOCAL})(?![\\p{L}]))`
-  const AMOUNT = '\\p{Nd}[\\p{Nd}.,\'’\\s]*'
-  const MONEY = new RegExp(`${UNIT}\\s{0,3}${AMOUNT}|\\p{Nd}[\\-–—,.]{0,3}\\s{0,3}${UNIT}`, 'u')
-  const priced = (roots) =>
-    roots.some((root) => {
-      const shown = root.body ? [root.body] : [...root.children].filter((one) => !['style', 'script', 'template'].includes(one.localName))
-      const quiet = [...root.querySelectorAll('[itemprop=price],[aria-label],input')].map((one) => (one.matches('[itemprop=price]') ? '$' + (one.getAttribute('content') || '') : '') + ' ' + (one.getAttribute('aria-label') || '') + ' ' + (one.localName === 'input' && FIELD_TYPES.includes(one.type) ? one.value : ''))
-      return [...shown.map((one) => one.innerText || ''), ...quiet].some((text) => MONEY.test(text))
-    })
-  /* A field for a card or an account, here or in the frame of a company that takes payments. */
-  const PAYS = /stripe|adyen|braintree|paypal|klarna|checkout\.com|squareup|square-?cdn|mollie|worldpay|cybersource|authorize\.net|razorpay|mercadopago|payu|paddle|recurly|chargebee|spreedly|card-?(number|field|cvc|element)|payment/i
-  const paying = (roots) =>
-    roots.some(
-      (root) =>
-        !!root.querySelector('[autocomplete*="cc-" i]') ||
-        [...root.querySelectorAll('iframe')].some((frame) => /payment/i.test(frame.allow) || PAYS.test([frame.src, frame.name, frame.title, frame.id].join(' '))),
-    )
-
   globalThis.nexusPage = {
     read() {
       const elements = [...document.querySelectorAll(INTERACTIVE)].filter(visible)
       return { url: location.href, title: document.title, text: document.body?.innerText.slice(0, 16000) || '', elements: elements.slice(0, 200).map(field), more: Math.max(0, elements.length - 200) }
     },
     describe: (at) => describe(find(at)),
-    /* What a click would do: the words of the control that gets it, its form, the text around it, and whether money is on the page. */
+    /* The control that a click on `at` presses: its own words, and the words of the buttons and links it is inside of, which get the click too. */
     control(at) {
       const element = pressed(find(at))
-      const form = element.form || element.closest('form')
-      const submits = !!form && ((element instanceof HTMLButtonElement && element.type === 'submit') || (element instanceof HTMLInputElement && ['submit', 'image'].includes(element.type)))
-      let near = ''
-      for (let node = around(element); node && node !== document.documentElement; node = around(node)) {
-        near = node.innerText || ''
-        if (near.length > 600) break
-      }
-      /* A click also reaches the buttons and links that this one is inside of. */
       const outside = []
       for (let node = around(element); node; node = around(node)) if (node.matches(INTERACTIVE)) outside.push(node)
-      const totals = [...document.querySelectorAll('[class*=total i],[id*=total i],[data-testid*=total i],[aria-label*=total i]')]
-        .filter(visible)
-        .map((node) => (node.innerText || '').trim())
-        .filter(Boolean)
-        .slice(0, 6)
-        .join('\n')
-      const roots = parts(document)
       return {
         text: textOf(element),
         label: unseen(element),
         title: element.getAttribute('title') || '',
         outer: outside.flatMap((node) => [textOf(node), unseen(node)]).filter(Boolean).join(' ').slice(0, 600),
-        submits,
-        fills: fills(element) && outside.every(fills),
-        near: near.slice(0, 3000),
-        totals: totals.slice(0, 1000),
-        page: {
-          url: location.href,
-          title: document.title,
-          card: paying(roots),
-          priced: priced(roots),
-          fields: roots.flatMap((root) => [...root.querySelectorAll('input,textarea,select')]).filter((one) => !['hidden', 'submit', 'button', 'image', 'reset', 'checkbox', 'radio'].includes(one.type)).slice(0, 300).map(describe),
-        },
+        page: { url: location.href },
       }
     },
     /* `expected` is what the app looked at. Another button in its place by now is not pressed. */

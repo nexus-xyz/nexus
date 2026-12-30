@@ -43,11 +43,15 @@ impl Protocol for Silent {
     }
 }
 
-const SESSION: &str = "t";
+pub(crate) const SESSION: &str = "t";
 
 /// A workbench with one running session in `mode`.
-fn workbench(mode: &str) -> (Workbench, Arc<crate::Live>) {
-    let store = Store::in_memory().expect("a store");
+pub(crate) fn workbench(mode: &str) -> (Workbench, Arc<crate::Live>) {
+    workbench_on(Store::in_memory().expect("a store"), mode)
+}
+
+/// A workbench on `store` with one running session in `mode`, in a project.
+pub(crate) fn workbench_on(store: Store, mode: &str) -> (Workbench, Arc<crate::Live>) {
     let project = store.add_project(&std::env::temp_dir(), 1).expect("a project");
     let summary = json!({
         "id": SESSION, "projectId": project.id, "title": "Run it", "agent": "claude", "model": null,
@@ -92,7 +96,7 @@ fn open_ask(live: &crate::Live) -> String {
     id
 }
 
-fn approvals(wb: &Workbench) -> Vec<WbEvent> {
+pub(crate) fn approvals(wb: &Workbench) -> Vec<WbEvent> {
     wb.events(SESSION, 0)
         .expect("the log")
         .into_iter()
