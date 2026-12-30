@@ -27,7 +27,7 @@ export function Latex({ tex, plain }: { tex: string; plain?: string }) {
   }, [tex])
   return (
     <>
-      <div ref={target} hidden={drawn !== tex} className="selectable overflow-x-auto" />
+      <div data-notebook-latex ref={target} hidden={drawn !== tex} className="selectable overflow-x-auto" />
       {drawn !== tex && <Text text={plain || tex} />}
     </>
   )
