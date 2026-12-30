@@ -60,14 +60,19 @@ An agent's app actions that change the window (`do_app_action`: `window.read`, `
   rules for a catalog manifest (`shared/nexus-kit/theme-rules`, as `palette.ts` does), then checks again what the
   window would wear: the person's colours, what they kept, and the change over them. It shows the change as a preview,
   with the agent's reason and **Keep** and **Discard**. Left alone, the preview goes back after 30 seconds. A new
-  proposal takes the place of one that waits. The preview shows colours only: a change with a `layout` is refused,
-  `unsupported` at `layout`. The preview is the asking window's alone. The person's choice stays in the
-  page and never reaches the engine. A kept change shows in every open window of the person
-  (`features/agent-window/keptColours.ts`: the windows tell each other over a BroadcastChannel, and a window that opens
-  asks the others) until the agent's undo, until the person chooses other colours themselves, or until the app quits.
-  Nothing is written to the disk: a new start of the app wears none.
+  proposal takes the place of one that waits. A proposal that is not shown answers `{shown: false, refusals}` with no
+  `change_id`, so it has no undo. Each refusal is `{code, at, message}`: a code of the theme rules, or one of the
+  page's own:
+  - `unsupported` at `layout`: the preview shows colours only.
+  - `default_interface`: the window wears the default interface (Restore default interface, `models/surface.ts`). It
+    shows no proposal, and paints no kept colours.
+- The preview is the asking window's alone. The person's choice stays in the page and never reaches the engine. A kept
+  change shows in every open window of the person (`features/agent-window/keptColours.ts`: the windows tell each other
+  over a BroadcastChannel, and a window that opens asks the others) until the agent's undo, until the person chooses
+  other colours themselves, until Restore default interface (it clears them in every window and drops a preview), or
+  until the app quits. Nothing is written to the disk: a new start of the app wears none.
 - `read_interface` answers `{worn, pending}`: the person's colours with what they kept over them (catalog token names),
-  or `null`, and whether a preview waits. `undo_interface` takes back a preview that waits, or the last change kept,
+  or `null` (also in a window of the default interface), and whether a preview waits. `undo_interface` takes back a preview that waits, or the last change kept,
   and answers `{change_id, changed}`.
 - A request that comes again after a reconnect, with the same `id`, is done once.
 

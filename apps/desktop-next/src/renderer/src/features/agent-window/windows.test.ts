@@ -57,11 +57,13 @@ async function open() {
   windows.push(mine)
   const { setAuth } = await import('@/models/account')
   const preview = await import('./preview')
+  const { restoreHere } = await import('@/models/interface')
+  const { useShown } = await import('./shown')
   setAuth(person)
   await new Promise((done) => setTimeout(done))
   // What this window does, it does as the window the person is in.
   const here = <T>(act: () => T) => ((now = mine), act())
-  return { ...preview, here }
+  return { ...preview, here, restoreHere, useShown }
 }
 
 const night = { dark: { main: '#101014', text: '#e6e6e6' } }
@@ -92,6 +94,32 @@ describe('colours an agent proposed and the person kept', () => {
     one.here(() => one.keep(one.propose(night, 'Calmer.').change_id!))
     const later = await open()
     await vi.waitFor(() => expect(later.showing()).toEqual(night))
+  })
+
+  it('go from every window with Restore default interface, and a preview goes back', async () => {
+    const one = await open()
+    const two = await open()
+    one.here(() => one.keep(one.propose(night, 'Calmer.').change_id!))
+    await vi.waitFor(() => expect(two.showing()).toEqual(night))
+    one.here(() => one.propose({ light: { primary: '#0047ab' } }, 'Bluer.'))
+    expect(one.useShown.getState().shown).not.toBeNull()
+    // Main pushes the restore to every open window.
+    one.here(() => one.restoreHere())
+    two.here(() => two.restoreHere())
+    await vi.waitFor(() => expect(two.showing()).toBeUndefined())
+    expect(one.showing()).toBeUndefined()
+    expect(one.useShown.getState().shown).toBeNull()
+    await tick()
+    expect(one.read().worn).toBeNull()
+  })
+
+  it('go from every window when only one window restores (main did not answer)', async () => {
+    const one = await open()
+    const two = await open()
+    one.here(() => one.keep(one.propose(night, 'Calmer.').change_id!))
+    await vi.waitFor(() => expect(two.showing()).toEqual(night))
+    two.here(() => two.restoreHere())
+    await vi.waitFor(() => expect(one.showing()).toBeUndefined())
   })
 
   it('last only while the app runs: nothing is written, and a new start wears none', async () => {

@@ -1,4 +1,5 @@
 import { scopeKey } from '@/models/account'
+import { onRestore } from '@/models/interface'
 import { onScopeReset, scopedStore } from '@/models/scope'
 import type { Colours } from './preview'
 
@@ -54,3 +55,7 @@ channel?.addEventListener('message', ({ data }: MessageEvent<Word>) => {
 say({ kind: 'ask' })
 // Another person or organization here: theirs, if another window has it.
 onScopeReset(() => void say({ kind: 'ask' }))
+// "Restore default interface" (in every open window, or in this one alone when main does not answer): nothing kept.
+onRestore(() => {
+  if (useKeptColours.getState().current) putKept(null)
+})

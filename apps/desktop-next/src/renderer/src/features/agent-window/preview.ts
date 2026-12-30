@@ -1,5 +1,6 @@
 import { check as checkTheme } from '@shared/nexus-kit/theme-rules'
 import { catalogColours, chosenPalette, manifest } from '@/features/appearance'
+import { defaultInterface, onRestore } from '@/models/interface'
 import { type KeptColours, putKept, useKeptColours } from './keptColours'
 import { useShown } from './shown'
 
@@ -35,6 +36,7 @@ const WORDS: Record<string, string> = {
   translucent_text: 'Text, and what lies under text, is written #rrggbb, with no alpha.',
   low_contrast: 'Text would be too hard to read on its background.',
   unsupported: 'The preview in the Nexus app for Electron shows colours only: propose colours alone.',
+  default_interface: 'This window wears the default interface, which the person chose to get out of a theme that went wrong. It shows no proposals.',
 }
 
 /**
@@ -79,7 +81,8 @@ const STYLE = 'nx-agent-interface'
 function paint(change: Colours | undefined) {
   if (typeof document === 'undefined') return
   document.getElementById(STYLE)?.remove()
-  if (!change) return
+  // A window of the default interface wears none of the person's colours, an agent's kept ones neither (models/surface.ts).
+  if (!change || defaultInterface) return
   const now = getComputedStyle(document.documentElement)
   const lines: string[] = []
   for (const [token, targets] of Object.entries(catalogColours)) {
@@ -111,6 +114,7 @@ function settle() {
 
 /** Shows `change` as a preview, in place of one that waits (that one goes back). Answers what `propose_interface` does. */
 export function propose(change: unknown, why: string): { shown: boolean; refusals: Refusal[]; change_id?: string } {
+  if (defaultInterface) return { shown: false, refusals: [{ code: 'default_interface', at: '', message: WORDS.default_interface! }] }
   const checked = check(change)
   if ('refusals' in checked) return { shown: false, refusals: checked.refusals }
   // The rules again on what the window would wear: the person's colours, what they kept, and the change over them.
@@ -158,7 +162,7 @@ export function undo(id: string): boolean {
 /** What `read_interface` answers: the person's colours with what they kept over them, or null for Nexus's own, and
  *  whether a preview waits. */
 export function read(): { worn: Colours | null; pending: boolean } {
-  const now = worn()
+  const now = defaultInterface ? {} : worn()
   return { worn: Object.keys(now).length ? now : null, pending: !!preview }
 }
 
@@ -176,6 +180,8 @@ export function forget() {
 // What was kept shows in every window, at once: when another window keeps or takes back a change, and when the person
 // chooses other colours themselves (then what an agent kept over the old ones gives way, and a preview goes back).
 useKeptColours.subscribe(() => preview || paint(kept()?.change))
+// "Restore default interface" runs in every open window: nothing kept anywhere, and a preview here goes back.
+onRestore(forget)
 chosenPalette.subscribe(({ current }, { current: was }) => {
   if (JSON.stringify(current) === JSON.stringify(was)) return
   if (preview) settle()
