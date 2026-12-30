@@ -62,11 +62,6 @@ export function tiles(view: View, size = { width: 16, height: 9 }) {
   return cells
 }
 
-// Overlapping scenes share a single grid of pictures. Labels and range hits keep their own bounds.
-export function strip<T extends Range>(view: View, size: { width: number; height: number }, scenes: T[]) {
-  return { cells: tiles(view, size), scenes: visible(view, scenes) }
-}
-
 /**
  * The row of each clip, 0 at the bottom, in order of time. Clips share a row unless they overlap: then the nearer one
  * goes higher. Nearer is a higher `layer` and, on one layer, a later start. Without layers, later in the list.
@@ -83,6 +78,12 @@ export function rows<T extends Range & { id: string; layer?: number }>(clips: re
     count = Math.max(count, row + 1)
   }
   return { count, placed: placed.sort((a, b) => a.clip.from - b.clip.from || a.row - b.row) }
+}
+
+/** The rows to draw, counted from the bottom: those in a box `height` tall, scrolled `top` from its top, and one more on each side. */
+export function inView(count: number, top: number, height: number, row: number) {
+  const scrolled = Math.max(0, Math.min(top, count * row - height))
+  return { low: count - Math.ceil((scrolled + height) / row) - 1, high: count - Math.floor(scrolled / row) }
 }
 
 const two = (n: number) => String(n).padStart(2, '0')

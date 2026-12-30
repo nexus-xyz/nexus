@@ -59,9 +59,9 @@ export function Timeline({ film, playback, notes, ref }: Props) {
     const wheel = (e: WheelEvent) => {
       if (!e.ctrlKey && !e.metaKey) {
         if (e.deltaX || !e.deltaY) return
-        // Rows of clips scroll up and down first, while they have somewhere to go.
+        // On rows of clips that scroll, up and down is theirs, also at their ends: one gesture never turns sideways.
         const rows = (e.target as Element).closest('[data-rows]')
-        if (rows && (e.deltaY < 0 ? rows.scrollTop > 0 : rows.scrollTop + rows.clientHeight < rows.scrollHeight - 1)) return
+        if (rows && rows.scrollHeight > rows.clientHeight) return
         if (node.scrollWidth <= node.clientWidth) return
         e.preventDefault()
         node.scrollLeft += e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? node.clientWidth : 1)

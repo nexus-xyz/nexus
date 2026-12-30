@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { FilmSound } from '@shared/contract'
 import type { Range } from '@/models/film/clock'
-import { rows, stack, tiles, visible, type View } from '@/models/film/geometry'
+import { inView, rows, stack, tiles, visible, type View } from '@/models/film/geometry'
 import { Pictures } from '@/models/film/pictures'
 import type { OpenFilm } from '@/models/film/store'
 import { cn } from '@/lib/cn'
@@ -16,6 +16,8 @@ interface Row {
 
 /** A row when there is more than one, in px: half of the single row, so that two take the room of one. */
 const ROW = 32
+/** The most that the rows take, as `max-h-20`. */
+const TALL = 80
 
 export function Filmstrip({ film, view, select }: Row) {
   const { session, revision } = film
@@ -24,14 +26,17 @@ export function Filmstrip({ film, view, select }: Row) {
   const { count, placed } = useMemo(() => rows(film.timeline?.scenes ?? []), [film.timeline?.scenes])
   const rowOf = useMemo(() => new Map(placed.map(({ clip, row }) => [clip, row])), [placed])
   const cells = useMemo(() => tiles(view, film.open), [view, film.open])
-  const scenes = visible(view, placed.map(({ clip }) => clip))
   const many = count > 1
+  // A film can have thousands of rows: only those in view are drawn. Infinity is the bottom.
+  const [top, setTop] = useState(Infinity)
+  const { low, high } = inView(count, top, Math.min(TALL, count * ROW), ROW)
+  const scenes = visible(view, placed.filter(({ row }) => row >= low && row <= high).map(({ clip }) => clip))
   const ratio = film.open.width / film.open.height
   // A late picture changes its images only, even while the film is playing.
   useEffect(() => pictures.show(cells.map((cell) => cell.frame), (frame, url) => {
     for (const image of box.current!.querySelectorAll(`img[data-frame="${frame}"]`)) image.setAttribute('src', url)
   }), [pictures, cells])
-  // The bottom row, where the single row was, is in view first.
+  // The bottom row, where the single row was, is in view first. The scroll event then says where that is.
   useLayoutEffect(() => void (box.current!.scrollTop = box.current!.scrollHeight), [count])
   const picture = (frame: number, width: number) => (
     <img data-frame={frame} draggable={false} alt="" src={pictures.get(frame)} className={cn('h-full max-w-none', many && 'object-cover')} style={{ width: many ? width : Math.max(width, 64 * ratio) }} />
@@ -39,7 +44,7 @@ export function Filmstrip({ film, view, select }: Row) {
   const label = (clip: (typeof scenes)[number]['clip'], width: number) =>
     width > 36 && <span data-scene onDoubleClick={() => select(clip)} className="mx-1 mb-1 truncate rounded-xs bg-background px-1.5 py-0.5 text-xs font-medium">{clip.name}</span>
   return (
-    <div ref={box} data-rows={many || undefined} className={cn('relative rounded-sm', many ? 'scroll-y max-h-20 [scrollbar-width:none]' : 'h-16 overflow-hidden bg-muted')} role="group" aria-label="Scenes">
+    <div ref={box} data-rows={many || undefined} onScroll={(e) => setTop(e.currentTarget.scrollTop)} className={cn('relative rounded-sm', many ? 'scroll-y max-h-20 overscroll-contain [scrollbar-width:none]' : 'h-16 overflow-hidden bg-muted')} role="group" aria-label="Scenes">
       {many ? (
         <div className="relative" style={{ height: count * ROW }}>
           {scenes.map(({ clip, left, width }) => (

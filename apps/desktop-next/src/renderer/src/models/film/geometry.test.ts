@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { fit, hit, markers, pan, rows, scrollbar, span, stack, strip, ticks, tiles, time, visible, zoom } from './geometry'
+import { fit, hit, inView, markers, pan, rows, scrollbar, span, stack, ticks, tiles, time, visible, zoom } from './geometry'
 
 test('zoom anchors the frame under the pointer and fit reaches both ends', () => {
   const base = fit(360, 108000)
@@ -52,12 +52,12 @@ test('markers stay with the composition and move inside a shorter cut without ch
 
 test('cells use the aspect ratio while scene boundaries stay exact even when scrolled', () => {
   const scenes = [{ from: 0, to: 130 }, { from: 130, to: 300 }]
-  const wide = strip(fit(300, 300), { width: 16, height: 9 }, scenes)
-  expect(wide.cells.map(({ frame, width }) => [frame, width])).toEqual([[0, 114], [114, 114], [228, 72]])
-  expect(wide.scenes.map(({ left, width }) => [left, width])).toEqual([[0, 130], [130, 170]])
-  const narrow = strip({ ...fit(300, 300), left: 172, width: 35 }, { width: 9, height: 16 }, scenes)
-  expect(narrow.cells.map(({ frame }) => frame)).toEqual([144, 180])
-  expect(narrow.scenes.map(({ clip }) => clip)).toEqual([scenes[1]])
+  const wide = fit(300, 300)
+  expect(tiles(wide, { width: 16, height: 9 }).map(({ frame, width }) => [frame, width])).toEqual([[0, 114], [114, 114], [228, 72]])
+  expect(visible(wide, scenes).map(({ left, width }) => [left, width])).toEqual([[0, 130], [130, 170]])
+  const narrow = { ...wide, left: 172, width: 35 }
+  expect(tiles(narrow, { width: 9, height: 16 }).map(({ frame }) => frame)).toEqual([144, 180])
+  expect(visible(narrow, scenes).map(({ clip }) => clip)).toEqual([scenes[1]])
 })
 
 test('overlapping sounds take three lanes, count overflow and reuse lanes at a cut', () => {
@@ -82,7 +82,8 @@ test('edge scrubbing pans in bounded steps, and thumb travel reaches the final f
 test('5,000 overlapping scenes share nine images at 960 pixels', () => {
   const scenes = Array.from({ length: 5000 }, () => ({ from: 0, to: 1000000 }))
   const view = fit(960, 1000000)
-  const { cells, scenes: labels } = strip(view, { width: 1920, height: 1080 }, scenes)
+  const cells = tiles(view, { width: 1920, height: 1080 })
+  const labels = visible(view, scenes)
   expect(cells).toHaveLength(9)
   expect(new Set(cells.map(({ frame }) => frame)).size).toBe(9)
   expect(labels).toHaveLength(5000)
@@ -116,4 +117,11 @@ test('two hundred clips that all overlap get a row each, quickly', () => {
   const from = performance.now()
   expect(rows(many).count).toBe(200)
   expect(performance.now() - from).toBeLessThan(100)
+})
+
+test('only the rows in view are drawn, with one more on each side', () => {
+  // Five rows of 32 in a box of 80: at the bottom, at the top and scrolled past the end.
+  expect(inView(5, 80, 80, 32)).toEqual({ low: -1, high: 3 })
+  expect(inView(5, 0, 80, 32)).toEqual({ low: 1, high: 5 })
+  expect(inView(5, Infinity, 80, 32)).toEqual(inView(5, 80, 80, 32))
 })
