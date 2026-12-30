@@ -1579,11 +1579,12 @@ fn full_access_pick_answered_after_a_newer_pick_keeps_plan() {
 /// said, it runs `proceed-in-sandbox` in the sandbox.
 #[test]
 fn launch_arguments_follow_the_mode_the_switch_and_agys_auto() {
-    let settings = |permission: &str| {
-        vec![
-            "--settings".to_string(),
-            format!(r#"{{"toolPermission":"{permission}"}}"#),
-        ]
+    let settings = |permission: Option<&str>| {
+        let mut settings = json!({"permissions": {"allow": crate::harness::antigravity::allow_rules()}});
+        if let Some(permission) = permission {
+            settings["toolPermission"] = json!(permission);
+        }
+        vec!["--settings".to_string(), settings.to_string()]
     };
     let line = |sandbox: bool, settings: Vec<String>| {
         let mut line: Vec<String> = Vec::new();
@@ -1600,23 +1601,23 @@ fn launch_arguments_follow_the_mode_the_switch_and_agys_auto() {
             for mode in [PermissionMode::Default, PermissionMode::AcceptEdits] {
                 assert_eq!(
                     args(mode, switch, auto),
-                    line(switch, settings("request-review")),
+                    line(switch, settings(Some("request-review"))),
                     "{case}"
                 );
             }
             assert_eq!(
                 args(PermissionMode::Plan, switch, auto),
-                line(switch, Vec::new()),
+                line(switch, settings(None)),
                 "{case}"
             );
             assert_eq!(
                 args(PermissionMode::BypassPermissions, switch, auto),
-                line(switch, settings("always-proceed")),
+                line(switch, settings(Some("always-proceed"))),
                 "{case}"
             );
             let auto_line = match auto {
-                Some(true) => line(switch, Vec::new()),
-                _ => line(true, settings("proceed-in-sandbox")),
+                Some(true) => line(switch, settings(None)),
+                _ => line(true, settings(Some("proceed-in-sandbox"))),
             };
             assert_eq!(args(PermissionMode::Auto, switch, auto), auto_line, "{case}");
         }

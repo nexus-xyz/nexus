@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     acp::McpTool,
-    mcp_servers::{self, BROWSER, BUILTIN, SessionMcp},
+    mcp_servers::{BROWSER, BUILTIN, SessionMcp},
     orchestra,
 };
 
@@ -126,15 +126,10 @@ pub(super) fn configure(env: &mut HashMap<String, String>, mcp: &SessionMcp) {
         disabled.extend(SHELL_TOOLS.map(str::to_owned));
         env.insert("VIBE_DISABLED_TOOLS".into(), json!(disabled).to_string());
     }
-    let delivered = |server| match server {
-        BUILTIN => mcp.has_builtin_nexus(),
-        BROWSER => mcp.app_servers.browser && mcp.servers.iter().any(|entry| entry["name"] == BROWSER),
-        orchestra::SERVER => mcp.app_servers.session_tools.is_some(),
-        _ => false,
-    };
+    // Nexus decides each call of its own servers' tools by the session's mode ([`crate::nexus_tools`]).
     let mut tools = inherited_tools(env);
-    for (server, tool) in mcp_servers::antigravity_grants::nexus_read_only_tools(terminal(mcp)) {
-        if delivered(server) {
+    for (server, names) in crate::nexus_tools::delivered(mcp) {
+        for tool in names {
             let key = format!("{server}_{tool}");
             if mcp
                 .servers

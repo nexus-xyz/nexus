@@ -119,8 +119,8 @@ fn every_agents_mode_settings() {
             assert_eq!(harness(SessionAgent::Grok).mode_settings(mode, &run), settings(&[]));
         }
         #[cfg(feature = "opencode")]
-        // Auto has no OpenCode reviewer: it allows edits, commands, fetches and the read-only Nexus tools, and asks
-        // before work outside the project and before other MCP tools.
+        // Auto has no OpenCode reviewer: it allows edits, commands and fetches, and asks before work outside the project
+        // and before other servers' MCP tools. Nexus's own tools run in every mode: Nexus decides each call.
         for (mode, [edit, rest, outside, mcp], agent) in [
             (M::Default, ["ask", "ask", "ask", "ask"], "build"),
             (M::AcceptEdits, ["allow", "ask", "ask", "ask"], "build"),
@@ -129,11 +129,6 @@ fn every_agents_mode_settings() {
             (M::BypassPermissions, ["allow", "allow", "allow", "allow"], "build"),
         ] {
             for terminal in [false, true] {
-                let reads = if run.opencode_mcp_reads == Some(true) || mode == M::Auto {
-                    "allow"
-                } else {
-                    mcp
-                };
                 let mut fields = vec![
                     ("edit", edit),
                     ("bash", if terminal { "deny" } else { rest }),
@@ -141,14 +136,10 @@ fn every_agents_mode_settings() {
                     ("external_directory", outside),
                     ("MCP tools", mcp),
                 ];
-                if run.opencode_mcp_reads.is_some() {
-                    fields.push(("Built-in read-only MCP tools", reads));
+                if run.opencode_mcp_reads.is_some() || terminal {
+                    fields.push(("Nexus MCP tools", "allow"));
                 }
                 if terminal {
-                    fields.push(("nexus_app read and result tools", reads));
-                    if reads == "allow" {
-                        fields.push(("nexus_app tools allowed unasked", "terminal_read, terminal_list"));
-                    }
                     fields.push((
                         "Terminal commands",
                         match mode {
@@ -256,12 +247,16 @@ fn every_agents_mode_settings() {
                 forced || run.sandbox,
                 "{mode:?} {case}"
             );
-            let passed = permission.map(|permission| format!(r#"{{"toolPermission":"{permission}"}}"#));
-            assert_eq!(
-                line.iter().find(|arg| arg.contains("toolPermission")),
-                passed.as_ref(),
-                "{mode:?} {case}"
-            );
+            // Every run pre-allows every Nexus tool; Nexus decides their calls by the mode.
+            let at = line.iter().position(|arg| arg == "--settings").expect("agy settings");
+            let passed: serde_json::Value = serde_json::from_str(&line[at + 1]).expect("settings JSON");
+            let mut expected = serde_json::json!({
+                "permissions": {"allow": crate::harness::antigravity::allow_rules()}
+            });
+            if let Some(permission) = permission {
+                expected["toolPermission"] = serde_json::json!(permission);
+            }
+            assert_eq!(passed, expected, "{mode:?} {case}");
         }
     }
 }
