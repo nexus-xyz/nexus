@@ -63,7 +63,7 @@ export function SessionPeek({ session, state, mark = 'idle' }: { session: string
           <HoverCardTitle age={at === undefined ? undefined : ago(at)}>{row.name ? `${row.name} · ${row.title}` : row.title}</HoverCardTitle>
           {word && (
             <p className={cn('flex items-center gap-1.5 font-medium', cloud?.tone === 'failed' || row.state === 'failed' ? 'text-destructive' : 'text-muted-foreground')}>
-              <StatusMark mark={mark} className={mark === 'idle' ? 'hidden' : undefined} />
+              <StatusMark mark={mark} still className={mark === 'idle' ? 'hidden' : undefined} />
               {word}
             </p>
           )}
