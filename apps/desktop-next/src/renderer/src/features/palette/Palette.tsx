@@ -86,7 +86,7 @@ export function Palette({ close, query: start = '' }: { close(): void; query?: s
   const local = useMemo((): Group[] => {
     const to = (query: string) => () => (setQuery(query), setPicked(undefined))
     const accounts: Group = {
-      head: 'Your accounts',
+      head: 'Organizations',
       typed: scope === 'all',
       items: (orgs ?? []).map((org) => ({ id: org.id, label: orgName(org), words: org.slug ?? '', hint: org.id === here ? `${orgMeta(org)} · current` : orgMeta(org), icon: org.personal ? UserRound : Building2, run: () => void (org.id !== here && pickOrg(org.id)) })),
     }
@@ -97,7 +97,7 @@ export function Palette({ close, query: start = '' }: { close(): void; query?: s
       items: [
         { ...page('new', 'New session', SquarePen, () => commands.get('session.new')?.run(), 'ask start conversation'), keys: commands.get('session.new')?.keys },
         ...(signedIn ? [page('library', 'Artifacts', FileText, () => navigate('library', {}), 'library shared pages links'), page('inbox', 'Inbox', Inbox, () => navigate('inbox', {}), 'notifications needs you needs input approvals')] : []),
-        page('settings', 'Settings', Settings, () => navigate('settings'), 'preferences theme appearance'),
+        page('settings', 'Settings', Settings, () => navigate('settings'), 'preferences'),
         ...(orgs && orgs.length > 1 ? [{ ...page('orgs', 'Switch organization', Building2, to('@'), 'company workspace account'), stays: true }] : []),
       ],
     }
@@ -236,14 +236,14 @@ export function Palette({ close, query: start = '' }: { close(): void; query?: s
         </p>
       )}
       {search.isError && <p className="px-4 py-1.5 text-xs text-muted-foreground">Search isn&apos;t available right now. Showing what is already loaded.</p>}
-      <p className="flex h-9 shrink-0 items-center gap-4 border-t border-border px-3 text-xs whitespace-nowrap text-faint">
+      <p className="flex min-h-9 shrink-0 flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-border px-3 py-1.5 text-xs whitespace-nowrap text-faint">
         <Hint of="↵">Open</Hint>
         <Hint of="Esc">Close</Hint>
         <span className="flex-1" />
         <Hint of="?">Shortcuts</Hint>
         <Hint of="&gt;">Actions</Hint>
         <Hint of="/">Pages</Hint>
-        <Hint of="@">Accounts</Hint>
+        <Hint of="@">Organizations</Hint>
       </p>
     </Modal>
   )
