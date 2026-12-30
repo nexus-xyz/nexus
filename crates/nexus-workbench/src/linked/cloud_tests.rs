@@ -904,9 +904,12 @@ async fn a_working_cloud_child_beside_a_finished_local_one_is_no_loop() {
         // The parent is in a turn: only then can it wait.
         let (live, _input) = crate::test_live::test_live(Silent);
         live.state().spawned = true;
-        let mut all = s.workbench.inner.live.lock().expect("live registry");
-        all.insert("t_parent".into(), live.clone());
-        drop(all);
+        s.workbench
+            .inner
+            .live
+            .lock()
+            .expect("live registry")
+            .insert("t_parent".into(), live.clone());
         let cause = crate::steered_notices::TurnCause::Ordinary;
         let began = s.workbench.begin_turn("t_parent", &live, false, None, true, cause);
         assert!(began.expect("a turn"));
