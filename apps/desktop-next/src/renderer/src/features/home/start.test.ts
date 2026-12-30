@@ -3,7 +3,7 @@ import type { PlanApproval, PlansView } from '@shared/contract'
 import type { AgentAccess } from '@shared/rest/agents'
 
 vi.mock('@/services/platform', () => ({ platform: () => ({ has: { localEngine: true } }), call: async () => null, on: () => () => {} }))
-const { changed, choicesFor, folderFor, forgetChoices, lastWorkedIn, opensWith, savedProject, useChosen, usePicked, wishOf } = await import('./start')
+const { changed, choicesFor, folderFor, forgetChoices, goesNow, lastWorkedIn, opensWith, savedProject, useChosen, usePicked, wishOf } = await import('./start')
 const { payOf, sawPayer } = await import('./startWith')
 
 it('keeps what was picked for its own project only, until the session starts', () => {
@@ -49,6 +49,17 @@ it('opens with the last project, else where they worked, else the first', () => 
   expect([opens({}), opens({ last: 'b' }), opens({ recent: 'c' }), opens({ last: 'none' })]).toEqual(['a', 'b', 'c', undefined])
   // Nothing stands in for one that the list does not have yet.
   expect(opens({ last: 'gone', comes: true })).toBeUndefined()
+})
+
+it('sends what was sent before the lists were in, when it is clear where', () => {
+  const projects = ['a', 'b'].map((id) => ({ id }))
+  const goes = (shown: string | undefined, now: string | undefined, more: Partial<Parameters<typeof goesNow>[3]> = {}, all = projects) => goesNow(shown, now, all, { last: '', recent: '', ...more })
+  // It goes where they saw it go, and never to another one, however likely.
+  expect([goes('b', 'b'), goes('b', 'a', { last: 'a' }), goes('b', undefined)]).toEqual([true, false, false])
+  // None was shown. The one they mean without saying it: of the address, the last one, where they worked, the only one.
+  expect([goes(undefined, 'a', { asked: 'a', last: 'b' }), goes(undefined, 'b', { last: 'b', recent: 'a' }), goes(undefined, 'b', { recent: 'b' }), goes(undefined, 'a', {}, [{ id: 'a' }]), goes(undefined, undefined, {}, [])]).toEqual([true, true, true, true, true])
+  // Another one stands in for one that is gone, or the first of many: that is for them to say.
+  expect([goes(undefined, 'b', { asked: 'gone', last: 'b' }), goes(undefined, 'a', { last: 'gone', recent: 'a' }), goes(undefined, 'a')]).toEqual([false, false, false])
 })
 
 it('in the cloud the usual payer pays, and never another one without a word', () => {

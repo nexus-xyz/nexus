@@ -37,7 +37,7 @@ import { NoProjectPlace } from './NoProject'
 import { Recents } from './Recents'
 import { useCloudNotes } from '@/models/sessions/cloudNotes'
 import { PlanHint, Starters } from './Starters'
-import { changed, choicesFor, forgetChoices, type Intent, keepLast, lastWorkedIn, NONE, opensWith, savedProject, useChosen, useLastProject, usePicked } from './start'
+import { changed, choicesFor, forgetChoices, goesNow, type Intent, keepLast, keepShown, lastWorkedIn, NONE, opensWith, savedNow, savedProject, useChosen, useLastProject, usePicked } from './start'
 import { ACCESS, NotSeen, ownMachine, sawPayer, usePay, usePlanQuestion, useStart } from './startWith'
 import type { begin as Begin } from './begin'
 import { readBegin } from './index'
@@ -86,7 +86,7 @@ export function Home({ project: asked }: { project?: string }) {
   // With none picked before: where they worked last, looked up once, so that no session at work changes it meanwhile.
   const [recent, setRecent] = useState<string>()
   // Before the lists are in: the one that it will be, by what was there in the last run. A send waits for the list (`unsure`).
-  const saved = useSaved()
+  const saved = savedNow(useSaved())
   if (recent === undefined && !loading) setRecent(lastWorkedIn(useLists.getState().sessions.values(), savedProject(saved, asked, last)?.id) ?? '')
   const before = loading ? savedProject(saved, asked, last) : undefined
   /** That one is still to come, so no other stands in its place meanwhile. */
@@ -99,6 +99,11 @@ export function Home({ project: asked }: { project?: string }) {
   const picked = repo ? undefined : ((!asked && madeOf) || listed)
   const none = !picked && !repo
   useSaysProject(picked)
+  useEffect(() => {
+    if (!loading && !asked) keepShown(picked)
+    // The list makes its rows again while agents work.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, asked, picked?.id, picked?.name])
   const local = platform().has.localEngine
   const signedIn = useSignedIn() !== null
   const without = useStanding() === 'none'
@@ -192,13 +197,14 @@ export function Home({ project: asked }: { project?: string }) {
       if (over) return
       const same = early.words === readDraft('home')
       // The box takes it only once it no longer waits.
-      flushSync(() => setEarly(same && early.project !== picked?.id ? { ...early, look: true } : undefined))
-      if (!same || early.project !== picked?.id) return
+      const goes = goesNow(early.project, picked?.id, projects, { asked, last, recent })
+      flushSync(() => setEarly(same && !goes ? { ...early, look: true } : undefined))
+      if (!same || !goes) return
       unseen.current = !sawPayer(early.saw, tray, undefined)
       void Promise.resolve(sendBox('home')).finally(() => (unseen.current = false))
     })
     return () => void (over = true)
-    // `tray` is that of the draw in which all of it is read.
+    // `tray` and the lists are those of the draw in which all of it is read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [early, unsure, read, picked?.id])
   const looks = !!early?.look && early.words === readDraft('home')
@@ -309,6 +315,7 @@ export function Home({ project: asked }: { project?: string }) {
       { box: 'home', seen: { start: known, pay: unseen.current ? undefined : pay, said: refused instanceof NotSeen ? refused : undefined } },
     )
     if (at) keepLast(none ? NONE : at.id)
+    if (at) keepShown(picked)
     setRefused(undefined)
     forgetChoices()
     return sent

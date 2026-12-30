@@ -66,3 +66,35 @@ it('shows the project and the choices of the last run to the person who made the
   expect(third.shows()).toEqual(['ben-project', 'ben-project'])
   vi.unstubAllGlobals()
 })
+
+it('shows the last project before the website says who it is, only to the person whose page it is', async () => {
+  const disk = new Map<string, string>()
+  vi.stubGlobal('localStorage', { get length() { return disk.size }, key: (at: number) => [...disk.keys()][at] ?? null, getItem: (key: string) => disk.get(key) ?? null, setItem: (key: string, value: string) => disk.set(key, value), removeItem: (key: string) => disk.delete(key) })
+  const none = { sessions: [], projects: [] }
+  const open = async (person: string, org = 'acme') => {
+    vi.resetModules()
+    vi.doMock('@/services/site', () => ({ site: { person, org }, onSite: {} }))
+    const { setAuth } = await import('@/models/account')
+    const start = await import('./start')
+    return { ...start, known: () => setAuth({ status: 'signed-in', account: { gateway: 'https://gw', user: person, org, orgName: null, userName: null, email: null } }) }
+  }
+  const project = { id: 'pr_a', name: 'Bakery', server: 'cloud' as const }
+  const first = await open('ana')
+  expect(first.lastProject()).toBe('')
+  first.known()
+  first.keepShown(project)
+  const again = await open('ana')
+  expect(again.savedProject(again.savedNow(none), undefined, again.lastProject())).toEqual(project)
+  // From here on the lists say it.
+  again.known()
+  expect([again.savedNow(none), again.lastProject()]).toEqual([none, ''])
+  for (const [person, org] of [['ben', 'acme'], ['ana', 'other']] as const) {
+    const other = await open(person, org)
+    expect([other.savedNow(none), other.lastProject()]).toEqual([none, ''])
+  }
+  const { forgetPerson } = await import('@/services/forgetPerson')
+  await forgetPerson('ana').catch(() => {})
+  expect((await open('ana')).lastProject()).toBe('')
+  vi.doUnmock('@/services/site')
+  vi.unstubAllGlobals()
+})
