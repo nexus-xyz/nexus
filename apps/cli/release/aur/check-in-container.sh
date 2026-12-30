@@ -29,27 +29,13 @@ for src in /pkgs/*/; do
   namcap PKGBUILD
   echo "-- namcap $pkg"
   namcap "$pkg" | tee /tmp/namcap
-  # The one accepted error: the app lives in /opt, which namcap calls questionable and Arch allows for a large,
-  # self-contained app with its own libraries (CEF).
-  if grep ' E: ' /tmp/namcap | grep -vq "ELF files outside of a valid path ('opt/')"; then
+  if grep -q ' E: ' /tmp/namcap; then
     echo "namcap reported an error" >&2
     exit 1
   fi
 
   pacman -U --noconfirm "$pkg" > /dev/null
-  case "$name" in
-    nexus-desktop-bin)
-      missing="$(ldd /opt/nexus-desktop/nexus-desktop-gpui /opt/nexus-desktop/*.so | grep 'not found' || true)"
-      [ -z "$missing" ] || { echo "missing libraries: $missing" >&2; exit 1; }
-      test ! -e /opt/nexus-desktop/install.sh
-      # shellcheck disable=SC2016 # a literal $ORIGIN
-      readelf -d /opt/nexus-desktop/nexus-desktop-gpui | grep -q 'RUNPATH.*\[\$ORIGIN\]$'
-      timeout 20 nexus-desktop-gpui --version 2>&1 | head -3 || true
-      ;;
-    nexus-inc-cli-bin)
-      nexus --version
-      ;;
-  esac
+  nexus --version
   pacman -R --noconfirm "$name" > /dev/null
   echo "ok $name"
 done

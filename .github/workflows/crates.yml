@@ -9,7 +9,7 @@ on:
     types: [checks_requested]
   push:
     branches: [main]
-    paths: ["crates/**", "docs/protocol/README.md", "packages/kit/src/fixtures/served-requests.json", "packages/kit/fixtures/theme-rules/**", "apps/desktop-next/src/host/carry/copy.ts", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/crates.yml", ".github/scripts/ci_changed.py", ".github/scripts/queue_proof.py", ".github/scripts/cargo_closure.py"]
+    paths: ["crates/**", "VERSION", "PRIVACY.md", "apps/cli/tests/fixtures/agent-handshake.json", "apps/cli/tests/fixtures/interfaces/antigravity-usage.json", "apps/desktop-next/packaging/notice/testdata/**", "packages/kit/src/link/*.fixture.json", "packages/kit/scripts/agent-control.ts", "packages/kit/scripts/second-client.ts", "packages/kit/scripts/run-ts.mjs", "docs/protocol/README.md", "packages/kit/src/fixtures/served-requests.json", "packages/kit/fixtures/theme-rules/**", "apps/desktop-next/src/host/carry/copy.ts", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/crates.yml", ".github/scripts/ci_changed.py", ".github/scripts/queue_proof.py", ".github/scripts/cargo_closure.py"]
 
 permissions:
   contents: read
@@ -23,7 +23,8 @@ concurrency:
 env:
   # The paths whose change runs this workflow, the same as push's `paths:` above. Read by the job's first step.
   CI_PATHS: >-
-    crates/** docs/protocol/README.md packages/kit/src/fixtures/served-requests.json packages/kit/fixtures/theme-rules/** apps/desktop-next/src/host/carry/copy.ts Cargo.toml apps/*/Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml deny.toml .cargo/** build/** .github/workflows/crates.yml .github/scripts/ci_changed.py
+    crates/** VERSION PRIVACY.md apps/cli/tests/fixtures/agent-handshake.json apps/cli/tests/fixtures/interfaces/antigravity-usage.json apps/desktop-next/packaging/notice/testdata/** packages/kit/src/link/*.fixture.json packages/kit/scripts/agent-control.ts packages/kit/scripts/second-client.ts packages/kit/scripts/run-ts.mjs
+    docs/protocol/README.md packages/kit/src/fixtures/served-requests.json packages/kit/fixtures/theme-rules/** apps/desktop-next/src/host/carry/copy.ts Cargo.toml apps/*/Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml deny.toml .cargo/** build/** .github/workflows/crates.yml .github/scripts/ci_changed.py
     .github/scripts/queue_proof.py .github/scripts/cargo_closure.py
   # A push skips when a green merge queue run of this workflow on the same commit passed these (`job` or
   # `job :: step`), and the push changes neither the Rust cache key's inputs nor this file (.github/scripts/queue_proof.py).
@@ -36,20 +37,7 @@ env:
   CARGO_PROFILE_DEV_DEBUG: 0
   # Every crate in crates/, whose native clippy and tests run only here: the workspace minus the CLI, which has its
   # own workflow.
-  # The GPUI apps and the crates that only they use are being removed, so nothing here checks them.
-  CRATES: >-
-    --workspace --exclude nexus-cli
-    --exclude nexus-board-client --exclude nexus-browser --exclude nexus-desktop-agents
-    --exclude nexus-desktop-assistant --exclude nexus-desktop-channels --exclude nexus-desktop-chat-bar
-    --exclude nexus-desktop-code-view --exclude nexus-desktop-command-tray --exclude nexus-desktop-composer
-    --exclude nexus-desktop-gateway --exclude nexus-desktop-inbox --exclude nexus-desktop-keep-awake
-    --exclude nexus-desktop-mcp --exclude nexus-desktop-models --exclude nexus-desktop-new-session
-    --exclude nexus-desktop-pages --exclude nexus-desktop-protocol --exclude nexus-desktop-record
-    --exclude nexus-desktop-resources --exclude nexus-desktop-rich-text --exclude nexus-desktop-services
-    --exclude nexus-desktop-sessions --exclude nexus-desktop-settings --exclude nexus-desktop-setup
-    --exclude nexus-desktop-side --exclude nexus-desktop-side-chat --exclude nexus-desktop-sidebar
-    --exclude nexus-desktop-transcript --exclude nexus-desktop-ui --exclude nexus-desktop-voice
-    --exclude nexus-desktop-web --exclude nexus-desktop-gpui --exclude nexus-web-gpui
+  CRATES: --workspace --exclude nexus-cli
   # Crates that other repositories pin by git revision and build with their own toolchain. They may claim WIRE_RUST
   # instead of rust-toolchain.toml's version.
   WIRE_CRATES: nexus-protocol nexus-session-types nexus-agents nexus-providers nexus-theme-rules
@@ -141,7 +129,11 @@ jobs:
         if: ${{ steps.paths.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
         run: |
           channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
-          wrong="$(cargo metadata --locked --no-deps --format-version 1 \
+          metadata="$(cargo metadata --locked --no-deps --format-version 1)"
+          # An unlisted crate would miss every workspace check. Compare the manifests with Cargo's actual members.
+          diff -u <(printf '%s\n' apps/*/Cargo.toml crates/*/Cargo.toml | sort) \
+            <(jq -r '.workspace_root as $root | .packages[].manifest_path | ltrimstr($root + "/")' <<< "$metadata" | sort)
+          wrong="$(printf '%s\n' "$metadata" \
             | jq -r --arg channel "$channel" --arg wire "$WIRE_RUST" --arg crates "$WIRE_CRATES" '
               .packages[]
               | select(.rust_version != $channel)

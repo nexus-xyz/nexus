@@ -1,6 +1,6 @@
 """Tests for dmg_layout.py: the .DS_Store reads back as Finder reads it, and the layout fits its window.
 
-    python3 -I -m unittest discover -s packaging/macos
+    python3 -m unittest discover -s apps/desktop-next/packaging/mac
 """
 
 import plistlib

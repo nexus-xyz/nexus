@@ -32,9 +32,10 @@ on:
       - packages/kit/scripts/run-ts.mjs
       - packages/kit/src/protocol/**
       - packages/kit/src/idempotency-key.ts
-      - apps/desktop/packaging/**
+      - apps/desktop/packaging/install/**
       - apps/desktop-next/packaging/install/**
       - apps/desktop-next/packaging/notice/**
+      - apps/desktop-next/packaging/mac/*.py
       - apps/desktop-next/packaging/linux/install.sh
       - .github/workflows/desktop.yml
       - .github/scripts/ci_changed.py
@@ -91,7 +92,7 @@ jobs:
           CI_CARGO_CLOSURE: crates/nexus-host
           CI_PATHS: >-
             Cargo.toml apps/*/Cargo.toml crates/*/Cargo.toml Cargo.lock VERSION rust-toolchain.toml .cargo/**
-            .config/nextest.toml build/version.rs crates/clippy.toml crates/nexus-browser/src/page.js
+            .config/nextest.toml build/version.rs crates/clippy.toml
             apps/cli/tests/fixtures/interfaces/antigravity-usage.json
             apps/desktop-next/src/host/carry/copy.ts packages/kit/src/fixtures/served-requests.json
             packages/kit/package.json packages/kit/scripts/agent-control.ts packages/kit/scripts/second-client.ts
@@ -108,7 +109,7 @@ jobs:
         env:
           CI_PATHS: >-
             apps/desktop-next/packaging/install/** apps/desktop-next/packaging/linux/install.sh
-            apps/desktop/packaging/install/** apps/desktop/packaging/linux/install.sh
+            apps/desktop/packaging/install/**
             .github/workflows/desktop.yml .github/scripts/ci_changed.py .github/scripts/queue_proof.py
           CI_QUEUE_PROOF: |-
             desktop (ubuntu-latest) :: installer tests
@@ -119,8 +120,7 @@ jobs:
       - id: scripts
         env:
           CI_PATHS: >-
-            apps/desktop/packaging/*.py apps/desktop-next/packaging/notice/**
-            apps/desktop/packaging/move-feed-back.sh apps/desktop/packaging/linux/nfpm.yaml
+            apps/desktop-next/packaging/notice/** apps/desktop-next/packaging/mac/*.py
             .github/workflows/desktop.yml .github/scripts/ci_changed.py .github/scripts/queue_proof.py
           CI_QUEUE_PROOF: "changes :: Packaging script tests"
           CI_QUEUE_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
@@ -134,10 +134,9 @@ jobs:
       # This runner already has Python. A Python-only change needs no matrix.
       - name: Packaging script tests
         if: ${{ steps.scripts.outputs.run != 'false' && steps.paths.outputs.draft != 'true' }}
-        run: >-
-          python3 -m unittest apps/desktop/packaging/test_above_stable.py apps/desktop/packaging/test_feed.py
-          apps/desktop-next/packaging/notice/test_notice.py apps/desktop/packaging/homebrew/test_render.py
-          apps/desktop/packaging/linux/test_packages.py
+        run: |
+          python3 -m unittest apps/desktop-next/packaging/notice/test_notice.py
+          python3 -m unittest discover -s apps/desktop-next/packaging/mac
 
   # The Electron app's checks, only when it changed. A decision that did not come (empty) runs them.
   desktop-next:

@@ -86,7 +86,6 @@ class QueueRanTest(unittest.TestCase):
         api = FakeApi([run(1), run(2)], {1: [crates_job(step="skipped", run_id=1)], 2: [crates_job(run_id=2)]})
         self.assertTrue(ran(api)[0])
 
-    # As release.yml's green() reads a queue run: all three systems concluded success.
     def test_desktop_needs_all_three_systems(self) -> None:
         systems = [job("desktop (ubuntu-latest)"), job("desktop (macos-latest)"), job("desktop (windows-latest)")]
         self.assertTrue(ran(FakeApi([run()], {7: systems}), DESKTOP)[0])

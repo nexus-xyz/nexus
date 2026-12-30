@@ -1,6 +1,6 @@
 """The macOS installer's window: write the .DS_Store that Finder reads when it opens the disk image.
 
-    python3 -I packaging/macos/dmg_layout.py <mounted volume>
+    python3 -I apps/desktop-next/packaging/mac/dmg_layout.py <mounted volume>
 
 The window is the usual drag-to-install one: the image's one app on the left and the Applications link on the right, at 128 px,
 in a compact window with no toolbar or sidebar. Without this file, Finder opens the image with each

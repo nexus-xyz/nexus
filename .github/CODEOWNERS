@@ -6,7 +6,7 @@
 # last matching line wins, so these lines replace `team` for their paths. This adds no approval to a release itself.
 # Workflows, composite actions, the scripts they call, the pinned tools and this file.
 /.github/ @nexus-xyz/eng-infra
-# Desktop: packaging, signing, the feed and the move back (release.yml).
+# Forwarders at the published installer URLs.
 /apps/desktop/packaging/ @nexus-xyz/eng-infra
 # Electron desktop: packaging, signing and the feed.
 /apps/desktop-next/scripts/ @nexus-xyz/eng-infra
