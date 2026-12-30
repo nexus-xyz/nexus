@@ -61,7 +61,7 @@ function open(bytes: Uint8Array) {
   const task = pdfjs.getDocument({ data: bytes.slice(), ...OPTS, enableHWA: !!job.hwa, ...(job.disableFontFace && { disableFontFace: true }) } as Parameters<typeof pdfjs.getDocument>[0])
   return task
 }
-/** Device pixels a point at Fit width in a pane `job.viewW` CSS pixels wide (the GPUI bench's 728), at this screen's ratio. */
+/** Device pixels a point at Fit width in a pane `job.viewW` CSS pixels wide, at this screen's ratio. */
 const fitScale = (page: PDFPageProxy) => ((job.viewW ?? 728) * devicePixelRatio) / page.getViewport({ scale: 1 }).width
 async function draw(page: PDFPageProxy, scale: number) {
   const viewport = page.getViewport({ scale })

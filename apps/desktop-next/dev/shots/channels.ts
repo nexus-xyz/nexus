@@ -1,6 +1,26 @@
+import assert from 'node:assert/strict'
+import type { Page } from 'playwright-core'
 import type { Shots } from './shots'
 
+const actions = async (page: Page) => {
+  const screen = await page.context().newCDPSession(page)
+  await screen.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+  const message = page.getByRole('article').filter({ hasText: 'The new docs are live' })
+  const reply = message.getByRole('button', { name: 'Reply in thread' })
+  const text = message.getByText(/The new docs are live/)
+  await text.scrollIntoViewIfNeeded()
+  assert.equal(await reply.evaluate((el) => getComputedStyle(el).pointerEvents), 'none', 'A hidden action can take a tap')
+  const box = await text.boundingBox()
+  assert.ok(box)
+  await screen.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }] })
+  await screen.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  await message.and(page.locator(':focus')).waitFor()
+  assert.ok(await reply.evaluate((el) => el.checkVisibility({ checkOpacity: true }) && getComputedStyle(el).pointerEvents === 'auto'), 'Tapping the message did not reveal its actions')
+}
+
 export default {
+  actions: { world: 'channels', path: '/channel/general', run: actions },
+  'actions-phone': { world: 'channels', path: '/channel/general', size: [390, 844], run: actions },
   // The consent, before any press.
   slack: {
     world: 'channels',
@@ -41,6 +61,18 @@ export default {
     run: async (page) => {
       await page.getByRole('button', { name: /^About / }).first().click()
       await page.getByRole('button', { name: 'Message', exact: true }).waitFor()
+    },
+  },
+  'synced-message': {
+    world: 'channels',
+    path: '/channel/dm%2Fu_kit-u_sam',
+    run: async (page) => {
+      await page.route(/\/board\/dms$/, (route) => route.fulfill({ json: { dms: [{ path: 'dm/u_kit-u_sam', members: ['u_kit', 'u_sam'], synced: true }] } }))
+      await page.reload()
+      await page.getByText('Direct message synced with Slack').waitFor()
+      const title = page.getByRole('heading', { name: 'Kit Moreno' })
+      assert.ok(await title.evaluate((el) => el.scrollWidth <= el.clientWidth), 'the sync label cuts off the name')
+      await page.getByRole('button', { name: 'Members, 2' }).click({ trial: true })
     },
   },
   'profile-message': {

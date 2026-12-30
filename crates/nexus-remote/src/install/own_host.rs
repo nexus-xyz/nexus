@@ -1,6 +1,6 @@
 //! The host a keyless build brings with it: a static Linux `nexus-host` beside the app's own executable.
 //!
-//! A person's own build of the app (the gpui-dev "Nexus (dev)" build) carries host changes that no release has yet.
+//! A person's own build of the app (the development "Nexus (dev)" build) carries host changes that no release has yet.
 //! Without this, it installs the published host of its version on every machine, and those changes never run there.
 //!
 //! Why this is safe: only a keyless build (no updater key compiled in) takes the file beside it. Every shipped build has
@@ -38,7 +38,7 @@ pub fn beside(dir: &Path) -> Option<PathBuf> {
     is_static_elf(&head).then_some(path)
 }
 
-/// The executable's folder of this process, resolved: gpui-dev's `current` is a link to a build folder.
+/// The executable's folder of this process, resolved: the development build's `current` is a link to a build folder.
 pub fn own_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let exe = std::fs::canonicalize(&exe).unwrap_or(exe);

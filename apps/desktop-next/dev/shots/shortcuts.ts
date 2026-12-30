@@ -1,0 +1,45 @@
+import type { Page } from 'playwright-core'
+import type { Shots } from './shots'
+
+const path = '/settings?section=shortcuts'
+
+async function add(page: Page) {
+  const button = page.getByRole('button', { name: /^Change the shortcut of/ }).filter({ hasText: 'Add' }).first()
+  await button.click()
+  const recording = page.getByRole('button').filter({ hasText: 'Press keys' })
+  if (!(await recording.evaluate((el) => el === document.activeElement))) throw new Error('Add moved the row and lost focus')
+  await page.getByLabel('Search shortcuts').click()
+  await recording.waitFor({ state: 'hidden' })
+  await button.click()
+}
+
+async function record(page: Page) {
+  const row = page.locator('[data-anchor="session.new"]')
+  const change = row.getByRole('button', { name: /^Change the shortcut of New session/ })
+  const before = await change.getAttribute('aria-label')
+  await change.click()
+  if (!before?.includes('Alt N')) throw new Error('The current keys are missing')
+  if (await row.getByRole('button', { name: 'Clear' }).count()) throw new Error('Clear can remove the shortcut while recording')
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: before, exact: true }).click()
+  await page.getByRole('button', { name: /New session, press keys/i }).waitFor()
+}
+
+async function sheet(page: Page) {
+  await page.getByRole('button', { name: 'Show sidebar' }).or(page.getByRole('tab', { name: 'Work', exact: true })).first().waitFor()
+  await page.keyboard.press('Alt+/')
+  const dialog = page.getByRole('dialog')
+  const last = dialog.locator('section').last()
+  await last.waitFor()
+  if (await last.evaluate((el) => el.parentElement!.scrollWidth > el.parentElement!.clientWidth)) throw new Error('The last shortcut group is clipped')
+  await last.scrollIntoViewIfNeeded()
+}
+
+export default {
+  add: { path, run: add },
+  'add-phone': { path, size: [390, 844], run: add },
+  record: { path, run: record },
+  'record-phone': { path, size: [390, 844], run: record },
+  sheet: { world: 'channels', size: [1280, 600], run: sheet },
+  'sheet-phone': { world: 'channels', size: [390, 844], run: sheet },
+} satisfies Shots

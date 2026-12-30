@@ -67,6 +67,36 @@ impl HistorySecrets {
             .remember(values);
     }
 
+    /// Values given as secrets, whatever their names are: each as it is and trimmed, the token of a `Bearer` or `Basic`
+    /// header, and the password of a URL.
+    pub(crate) fn remember_given<'a>(&self, values: impl IntoIterator<Item = &'a str>) {
+        let mut secrets = Vec::new();
+        for value in values {
+            secrets.extend(credential_header_values("authorization", value).map(Cow::Borrowed));
+            if let Ok(url) = Url::parse(value.trim())
+                && let Some(password) = url.password()
+            {
+                remember_url_part(&mut secrets, password);
+            }
+        }
+        self.remember(secrets.iter().map(|value| value.as_ref()));
+    }
+
+    /// Settings' MCP servers as an app handed them: every value, and what their addresses hold.
+    pub(crate) fn remember_handed(&self, handed: &nexus_workbench::mcp_servers::Handed) {
+        self.remember_given(
+            handed
+                .values
+                .values()
+                .flat_map(|values| values.values())
+                .map(String::as_str),
+        );
+        let address = |server: &nexus_workbench::mcp_servers::McpServer| {
+            Some((server.name.clone(), serde_json::json!({ "url": server.url.as_ref()? })))
+        };
+        self.remember_mcp_credentials(&handed.servers.iter().filter_map(address).collect());
+    }
+
     /// The token of a plan login that an agent starts on, until [`Self::forget_plan_logins`].
     pub(crate) fn remember_plan_login(&self, token: &str) {
         self.0

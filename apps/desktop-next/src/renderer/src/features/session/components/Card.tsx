@@ -56,13 +56,13 @@ export function Card({ title, agent, logo, place, note, error, more = 0, childre
           {logo}
           {more > 0 && <span className="mt-0.5 shrink-0 text-xs text-faint tabular-nums">1 of {more + 1}</span>}
         </header>
-        <div className="flex max-h-96 min-h-0 flex-col gap-3 pl-11 empty:hidden">{children}</div>
+        <div className="flex max-h-96 min-h-0 flex-col gap-3 pl-11 empty:hidden [[data-hide-agent-logos]_&]:pl-0">{children}</div>
         {error && (
-          <p role="alert" className="pl-11 text-sm text-destructive">
+          <p role="alert" className="pl-11 text-sm text-destructive [[data-hide-agent-logos]_&]:pl-0">
             {error}
           </p>
         )}
-        <footer className="mt-auto flex flex-row-reverse flex-wrap-reverse items-center justify-end gap-2 pl-11">
+        <footer className="mt-auto flex flex-row-reverse flex-wrap-reverse items-center justify-end gap-2 pl-11 [[data-hide-agent-logos]_&]:pl-0">
           {note && <span className="mr-auto min-w-0 truncate text-xs text-muted-foreground">{note}</span>}
           {footer}
         </footer>

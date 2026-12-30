@@ -24,6 +24,18 @@ impl WaitGuard {
 }
 
 impl Links {
+    /// The parent sent cloud child `id` a message. `after` is the child's last turn end before it: only a later one can
+    /// answer the message.
+    pub(crate) fn messaged_cloud(&mut self, id: &str, after: i64) {
+        self.messaged.insert(id.into(), after);
+    }
+
+    /// The turn end that the answer to the parent's last message to cloud child `id` comes after. None: the parent sent
+    /// it none since this app started.
+    pub(crate) fn cloud_messaged_after(&self, id: &str) -> Option<i64> {
+        self.messaged.get(id).copied()
+    }
+
     /// Closes `parent_id`'s wait with `receipt` and puts the cloud `results` (each with whether it is the session's
     /// end) on their way in its answer. False when that wait is no longer the parent's: the results stay unread.
     pub(crate) fn carry_cloud(&mut self, parent_id: &str, receipt: &str, results: &[(SessionResult, bool)]) -> bool {

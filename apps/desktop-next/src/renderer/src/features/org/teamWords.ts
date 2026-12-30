@@ -1,4 +1,4 @@
-// The team forms' rules (GPUI teams/model.rs).
+// The team forms' rules.
 
 import { namesOf } from '@/lib/names'
 import { usd } from './format'

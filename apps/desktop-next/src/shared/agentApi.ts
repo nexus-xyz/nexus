@@ -1,4 +1,4 @@
-// Where the person's own agent answers, as the GPUI app decides it (crates/nexus-assistant/src/agent.rs: `agents_url`,
+// Where the person's own agent answers, as the desktop app decides it (crates/nexus-assistant/src/agent.rs: `agents_url`,
 // `default_agents_url`, `target`). The person's token goes there, so nothing else ever qualifies.
 
 const PRODUCTION_GATEWAY = 'https://api.nexus.inc'
@@ -22,7 +22,7 @@ export interface AgentEnv {
   url?: string
   /** `NEXUS_AGENT_VIA_GATEWAY`. */
   viaGateway?: string
-  /** The `agentsApiUrl` of the settings file GPUI writes. */
+  /** The `agentsApiUrl` of the settings file the desktop app writes. */
   setting?: string
 }
 

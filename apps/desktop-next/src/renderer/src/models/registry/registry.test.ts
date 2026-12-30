@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { arrange, createRegistry, setArrangement } from './registry'
+import { arrange, createRegistry, currentArrangement, setArrangement } from './registry'
 
 // `use` outside of React: the registry's subscription, to see what it tells.
 let subscribed: ((listener: () => void) => () => void) | undefined
@@ -73,5 +73,18 @@ describe('a registry', () => {
     setArrangement(null)
     expect(told).toHaveBeenCalledTimes(2)
     expect(registry.all()).toBe(registry.every())
+  })
+
+  it("gives back the person's own layer, exactly what it was given, whatever the registries do", () => {
+    // Work modes compare against it (features/appearance/modes.ts). A theme's layout must never show up in it.
+    expect(currentArrangement()).toBeNull()
+    const own = { hide: ['tool:files'] }
+    setArrangement(own)
+    const registry = filled('tool')
+    registry.add({ id: 'late' })
+    registry.all()
+    expect(currentArrangement()).toBe(own)
+    setArrangement(null)
+    expect(currentArrangement()).toBeNull()
   })
 })

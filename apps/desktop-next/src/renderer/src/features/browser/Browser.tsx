@@ -145,10 +145,10 @@ function TabStrip({ web, session }: { web: WebState; session: string }) {
         {web.tabs.map((tab, at) => {
           const active = tab.id === web.active
           return (
-            <div key={tab.id} className={cn('group transition-state flex h-7 min-w-24 max-w-44 flex-1 items-center gap-1.5 rounded-sm pr-1 pl-2 text-sm', active ? 'bg-selected text-foreground' : 'text-muted-foreground hover:bg-hover')}>
-              {tab.loading ? <Spinner size={12} /> : <Favicon key={tab.icon} src={tab.icon} />}
-              <button type="button" role="tab" aria-selected={active} tabIndex={active ? 0 : -1} title={nameOf(tab)} onClick={() => select(tab.id)} onKeyDown={(event) => step(event, at)} className="min-w-0 flex-1 truncate text-left">
-                {nameOf(tab)}
+            <div key={tab.id} className={cn('group transition-state flex h-7 min-w-24 max-w-44 flex-1 items-center gap-1.5 rounded-sm pr-1 text-sm', active ? 'bg-selected text-foreground' : 'text-muted-foreground hover:bg-hover')}>
+              <button type="button" role="tab" aria-selected={active} tabIndex={active ? 0 : -1} title={nameOf(tab)} onClick={() => select(tab.id)} onKeyDown={(event) => step(event, at)} className="flex min-w-0 flex-1 items-center gap-1.5 self-stretch rounded-sm pl-2 text-left focus-visible:-outline-offset-2">
+                {tab.loading ? <Spinner size={12} /> : <Favicon key={tab.icon} src={tab.icon} />}
+                <span className="truncate">{nameOf(tab)}</span>
               </button>
               {tab.agent && <span role="img" title="The agent may use this tab" aria-label="The agent may use this tab" className="size-1.5 shrink-0 rounded-full bg-info" />}
               <IconButton icon={X} size="sm" label={`Close ${nameOf(tab)}`} tooltip={false} className={cn('size-6! -m-[3px] rounded-control border-[3px]', !active && 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100')} onClick={() => act(call('app.web.close', { session, tab: tab.id }))} />

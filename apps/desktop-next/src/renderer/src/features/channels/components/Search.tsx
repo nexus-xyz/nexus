@@ -18,7 +18,9 @@ export function SearchMessages({ info, close }: { info: BoardInfo; close(): void
       <form
         onSubmit={(e) => {
           e.preventDefault()
-          setAsked(text.trim())
+          const next = text.trim()
+          if (next && next === asked && found.isError) void found.refetch()
+          else setAsked(next)
         }}
       >
         <SearchField autoFocus aria-label="Search messages" placeholder="Search this workspace" maxLength={256} value={text} onChange={(e) => setText(e.target.value)} />

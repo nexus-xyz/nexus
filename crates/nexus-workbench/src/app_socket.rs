@@ -8,8 +8,7 @@
 //! [`crate::secret_request::TOOLS`], or none for the browser), and one MCP JSON-RPC message. The reply is the
 //! message's JSON-RPC answer.
 //!
-//! - [`serve`] and [`read_request`]: the server's loop and its read of one request. Nexus GPUI (src/app_socket.rs)
-//!   serves with them.
+//! - [`serve`] and [`read_request`]: the server's loop and its read of one request. The desktop app serves with them.
 //! - [`Grants`]: the credentials, one per agent run, scoped to the session, the organization and the sign-in.
 //! - [`relay`]: the client side, which the built-in server uses (`mcp::relay_to_app`).
 //! - [`Relayed`]: a call the background service (nexus-host's `app_relay`) passes to the app over its connection.
@@ -181,7 +180,7 @@ impl Grants {
         token
     }
 
-    /// A new credential for `grant` that starts `servers` through the launcher (`nexus-desktop-mcp`'s `launch`), and
+    /// A new credential for `grant` that starts `servers` through the launcher, and
     /// does nothing else.
     pub fn add_launch(&mut self, grant: Grant, servers: Launchables) -> String {
         let token = self.add(grant);

@@ -1,4 +1,5 @@
 import type { Palette } from '@shared/rest/colours'
+import { fromVsCode, isVsCode, plainJson } from './vscode'
 
 // Only these colour properties can change. Text, fonts and layout stay with the app.
 const tokens: Record<string, [string, string]> = {
@@ -27,8 +28,9 @@ function color(value: string) {
 }
 
 export function readPalette(raw: string): Palette {
-  const theme = JSON.parse(raw) as Palette
-  if (theme?.version !== 1 || typeof theme.name !== 'string' || !theme.name.trim()) throw new Error('Choose a named Nexus theme.')
+  const read: unknown = JSON.parse(plainJson(raw))
+  const theme = isVsCode(read) ? fromVsCode(read) : (read as Palette)
+  if (theme?.version !== 1 || typeof theme.name !== 'string' || !theme.name.trim()) throw new Error('Choose a named Nexus or VS Code theme.')
   let found = false
   for (const mode of modes) {
     for (const [name, value] of Object.entries(theme[mode] ?? {})) {

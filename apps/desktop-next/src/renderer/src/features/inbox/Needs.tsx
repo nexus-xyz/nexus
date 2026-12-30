@@ -2,6 +2,8 @@ import { AlarmClock } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { CONTINUE } from '@shared/view-models'
 import { Answer, failureOf } from '@/features/session'
+import { cn } from '@/lib/cn'
+import { useSettings } from '@/models/settings'
 import { useProject } from '@/models/sessions'
 import { AgentTile, Button, IconButton } from '@/ui'
 import { open, tell } from './act'
@@ -25,7 +27,7 @@ export const Plain = ({ mark, title, children, actions }: { mark: ReactNode; tit
         {children}
       </div>
     </div>
-    <div className="mt-auto flex flex-wrap items-center gap-2 pl-11">{actions}</div>
+    <div className={cn('mt-auto flex flex-wrap items-center gap-2', !!mark && 'pl-11')}>{actions}</div>
   </>
 )
 
@@ -43,6 +45,7 @@ function From({ card }: { card: Card }) {
 /** A session that waits for an answer, with the answers, or one that stopped with an error. */
 export function SessionCard({ card }: { card: Card }) {
   const { session, row, kind } = card
+  const mark = useSettings((s) => s.agentLogos) && <AgentTile of={row.agent} />
   const opens = (
     <Button size="sm" onClick={() => open(card)}>
       Open session
@@ -63,14 +66,14 @@ export function SessionCard({ card }: { card: Card }) {
           session={session}
           about={<From card={card} />}
           otherwise={
-            <Plain mark={<AgentTile of={row.agent} />} title="Needs your input" actions={opens}>
+            <Plain mark={mark} title="Needs your input" actions={opens}>
               <From card={card} />
             </Plain>
           }
         />
       ) : (
         <Plain
-          mark={<AgentTile of={row.agent} />}
+          mark={mark}
           title={failure ? failure.words : 'Stopped with an error'}
           actions={
             <>

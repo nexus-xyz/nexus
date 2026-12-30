@@ -4,6 +4,7 @@
 
 use crate::support;
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
@@ -20,6 +21,10 @@ struct FakeGateway {
     delivered: Mutex<Vec<(String, Delivered)>>,
     turns: Mutex<Vec<(String, Turn)>>,
     refuse_take: Mutex<bool>,
+    /// The live lease's token by session, when this Gateway keeps leases: a take must name it.
+    leases: Option<Mutex<HashMap<String, i64>>>,
+    /// The next confirmation fails before this Gateway applies it, so the input stays in the queue.
+    lose_confirmation: Mutex<bool>,
     /// The queue read's refusal, as a Gateway without the route answers it.
     refusal: Option<CloudRefusal>,
 }
@@ -36,9 +41,25 @@ impl LocalChildren for FakeGateway {
             }
         })
     }
-    fn take(&self, session: String, computer: String) -> BoxFuture<'static, Result<i64, CloudRefusal>> {
+    fn take(
+        &self,
+        session: String,
+        computer: String,
+        seen: Option<i64>,
+    ) -> BoxFuture<'static, Result<i64, CloudRefusal>> {
+        let mut token = 41;
+        let mut held = false;
+        if let Some(leases) = &self.leases {
+            let mut leases = leases.lock().expect("leases");
+            let live = leases.get(&session).copied();
+            held = live.is_some() && live != seen;
+            if !held {
+                token = live.map_or(41, |live| live + 1);
+                leases.insert(session.clone(), token);
+            }
+        }
         self.takes.lock().expect("takes").push((session, computer));
-        if *self.refuse_take.lock().expect("lease") {
+        if held || *self.refuse_take.lock().expect("lease") {
             return Box::pin(async {
                 Err(CloudRefusal {
                     status: 409,
@@ -47,9 +68,18 @@ impl LocalChildren for FakeGateway {
                 })
             });
         }
-        Box::pin(async { Ok(41) })
+        Box::pin(async move { Ok(token) })
     }
     fn delivered(&self, session: String, delivered: Delivered) -> BoxFuture<'static, Result<(), CloudRefusal>> {
+        if std::mem::take(&mut *self.lose_confirmation.lock().expect("confirmation")) {
+            return Box::pin(async {
+                Err(CloudRefusal {
+                    status: 0,
+                    code: None,
+                    message: "connection lost".into(),
+                })
+            });
+        }
         let mut queue = self.queue.lock().expect("queue");
         for entry in queue
             .iter_mut()
@@ -332,6 +362,96 @@ async fn the_parent_messages_waits_for_and_stops_a_local_child_through_gateway()
         .expect("answered");
     assert_eq!(unknown.0, "cs_unknown");
     assert!(unknown.1.error.is_some());
+}
+
+/// Gateway gives a message again when its confirmation was lost. The agent gets it once. A later message with the same
+/// words is another message.
+#[tokio::test]
+async fn a_message_whose_confirmation_was_lost_reaches_the_child_once() {
+    let s = support::setup("local-child-once", support::bounded());
+    let repo = s.root.join("repo");
+    support::git(&repo, &["remote", "add", "origin", "https://github.com/Acme/Site.git"]);
+    let computer = s.workbench.computer_id().expect("this computer's id");
+    let gateway = Arc::new(FakeGateway {
+        computer: computer.clone(),
+        ..FakeGateway::default()
+    });
+    *s.host.local_children.lock().expect("host") = Some(gateway.clone());
+    let queue = |entry: Value| gateway.queue.lock().expect("queue").push(entry);
+    let confirmed = |seq: i64| {
+        let delivered = gateway.delivered.lock().expect("delivered");
+        delivered.iter().any(|(_, d)| d.seq == seq && d.error.is_none())
+    };
+    let thread = format!("t_{}", thread_request_id("cs_child"));
+    let said = || {
+        let events = s.workbench.events(&thread, 0).expect("events");
+        let again = |e: &&nexus_workbench::event::StoredEvent| matches!(&e.event, WbEvent::User { text, .. } if text == "Go on.");
+        events.iter().filter(again).count()
+    };
+
+    queue(start("cs_child", &computer, "Write the login tests."));
+    passes_until(&s, "the start", || confirmed(1)).await;
+    *gateway.lose_confirmation.lock().expect("confirmation") = true;
+    queue(input("cs_child", &computer, 2, "message", Some("Go on.")));
+    passes_until(&s, "the message", || said() == 1).await;
+    assert!(!confirmed(2), "its confirmation was lost");
+    passes_until(&s, "the second confirmation", || confirmed(2)).await;
+    assert_eq!(said(), 1, "the agent has it already");
+
+    queue(input("cs_child", &computer, 3, "message", Some("Go on.")));
+    passes_until(&s, "the later message", || confirmed(3)).await;
+    assert_eq!(said(), 2);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
+/// The lease of an earlier pass is still live when a turn ends or a stop comes. It is this computer's own, so neither
+/// waits for it to pass. Another runner's lease still refuses the computer.
+#[tokio::test]
+async fn the_computers_own_live_lease_does_not_delay_a_result_or_a_stop() {
+    let s = support::setup("local-child-lease", support::bounded());
+    let repo = s.root.join("repo");
+    support::git(&repo, &["remote", "add", "origin", "https://github.com/Acme/Site.git"]);
+    let computer = s.workbench.computer_id().expect("this computer's id");
+    let gateway = Arc::new(FakeGateway {
+        computer: computer.clone(),
+        leases: Some(Mutex::default()),
+        ..FakeGateway::default()
+    });
+    *s.host.local_children.lock().expect("host") = Some(gateway.clone());
+    let queue = |entry: Value| gateway.queue.lock().expect("queue").push(entry);
+    let leases = || gateway.leases.as_ref().expect("leases").lock().expect("leases");
+    let confirmed = |seq: i64| {
+        let delivered = gateway.delivered.lock().expect("delivered");
+        delivered.iter().any(|(_, d)| d.seq == seq && d.error.is_none())
+    };
+
+    queue(start("cs_child", &computer, "Write the login tests."));
+    passes_until(&s, "the first turn", || {
+        !gateway.turns.lock().expect("turns").is_empty()
+    })
+    .await;
+    let reported = gateway.turns.lock().expect("turns")[0].1.fencing_token;
+    assert_eq!(
+        leases().get("cs_child"),
+        Some(&reported),
+        "with the token that holds it"
+    );
+
+    queue(input("cs_child", &computer, 2, "stop", None));
+    s.workbench.local_children_once().await;
+    assert!(confirmed(2), "the stop does not wait");
+
+    // Another runner took it: refused while that lease is live, and taken once it passed.
+    leases().insert("cs_child".into(), 90);
+    queue(input("cs_child", &computer, 3, "stop", None));
+    s.workbench.local_children_once().await;
+    assert!(!confirmed(3), "another runner holds it");
+    leases().remove("cs_child");
+    s.workbench.local_children_once().await;
+    assert!(confirmed(3));
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
 }
 
 #[tokio::test]

@@ -2,7 +2,7 @@ import type { SessionRow } from '@shared/nexus-kit/protocol/types'
 import { modeName } from '@/lib/agentWords'
 import { agentOf } from '@/lib/format'
 
-// What the connection view says (GPUI nexus-workbench/src/connection_view.rs): what was not reported says so.
+// What the connection view says: what was not reported says so.
 
 /** The agent's own report about its process. */
 export interface Connection {

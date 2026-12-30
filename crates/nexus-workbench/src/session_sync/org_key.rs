@@ -64,7 +64,7 @@ pub enum OrgKeyState {
     Changed { confirmed: Shown, served: Shown },
 }
 
-/// What every shell that confirms the key says: the GPUI desktop, `nexus devices org-key` and `nexus-host pair`. One
+/// What every shell that confirms the key says: the desktop app, `nexus devices org-key` and `nexus-host pair`. One
 /// text for one meaning, so a person reads the same words on each.
 pub mod copy {
     /// The heading.

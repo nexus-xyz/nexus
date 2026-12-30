@@ -71,7 +71,7 @@ fn a_late_terminal_exit_cannot_reopen_a_recovered_watch() {
     drop(owner);
     let owner = crate::owner::StoreOwner::take(root.path()).expect("replacement owner");
     let reopened = Terminals::with_store(Arc::new(Mutex::new(open()))).expect("recover command");
-    assert_eq!(reopened.take_restarted().len(), 1);
+    assert_eq!(reopened.take_restarted("scope").len(), 1);
 
     {
         let mut state = entry.state();
@@ -98,7 +98,7 @@ fn a_late_terminal_exit_cannot_reopen_a_recovered_watch() {
     let _owner = crate::owner::StoreOwner::take(root.path()).expect("next owner");
     let again = Terminals::with_store(Arc::new(Mutex::new(open()))).expect("second recovery");
     assert!(
-        again.take_restarted().is_empty(),
+        again.take_restarted("scope").is_empty(),
         "the late exit caused a second restart notice"
     );
 }

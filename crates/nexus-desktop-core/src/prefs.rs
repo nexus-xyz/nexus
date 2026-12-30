@@ -32,7 +32,7 @@ pub struct Prefs {
     pub shortcut_status: ShortcutStatus,
     /// False: the organization turned the shortcut off (`GlobalShortcutEnabled`).
     pub shortcut_allowed: bool,
-    /// The screen recording's shortcut (crates/nexus-desktop-record).
+    /// The screen recording's shortcut.
     pub record_shortcut: String,
     pub record_shortcut_status: ShortcutStatus,
     /// False: not on this platform (macOS only).

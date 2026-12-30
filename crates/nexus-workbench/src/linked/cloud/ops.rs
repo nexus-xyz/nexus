@@ -30,6 +30,8 @@ struct CloudView {
     child: CloudChild,
     session: CloudSession,
     turn: Option<CloudTurn>,
+    /// The turn end before the parent's last message to it. The child answers that message in a later turn.
+    messaged_after: Option<i64>,
 }
 
 impl CloudView {
@@ -79,13 +81,14 @@ impl CloudView {
         !self.session.state.ended() && self.result().is_none() && !self.idle()
     }
 
-    /// Open, and its last turn ended and was read: it waits for a message.
+    /// Open, and its last turn ended and was read: it waits for a message. One that its parent sent since that turn is
+    /// still on its way: Gateway only queued it.
     fn idle(&self) -> bool {
         self.session.state == CloudState::Running
             && self
                 .turn
                 .as_ref()
-                .is_some_and(|turn| turn.seq <= self.child.delivered_seq)
+                .is_some_and(|turn| turn.seq <= self.child.delivered_seq && Some(turn.seq) > self.messaged_after)
     }
 
     fn status(&self) -> ThreadStatus {
@@ -128,7 +131,13 @@ impl Workbench {
             }
             _ => None,
         };
-        Ok(CloudView { child, session, turn })
+        let messaged_after = self.links().cloud_messaged_after(&child.id);
+        Ok(CloudView {
+            child,
+            session,
+            turn,
+            messaged_after,
+        })
     }
 
     /// Sends cloud child `child_id` a message from its parent (`message_session`). Gateway queues it, and wakes a
@@ -159,10 +168,16 @@ impl Workbench {
             .cloud_child(parent_id, child_id)?
             .ok_or_else(|| not_yours(child_id))?;
         self.allow_nexus(&parent, child.agent)?;
-        self.sessions()?
-            .message(child.id, format!("{lead}{text}"))
+        let sessions = self.sessions()?;
+        let (id, read) = (child.id.clone(), child.delivered_seq);
+        // Read before the send: after it, the last turn can be the answer already. A failed read stops no message.
+        let view = self.cloud_view(sessions.as_ref(), child).await.ok();
+        let last = view.and_then(|view| view.turn).map_or(read, |turn| turn.seq.max(read));
+        sessions
+            .message(id.clone(), format!("{lead}{text}"))
             .await
             .map_err(refusal_error)?;
+        self.links().messaged_cloud(&id, last);
         Ok(())
     }
 

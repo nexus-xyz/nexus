@@ -7,9 +7,14 @@ const say = (more: Partial<AfterTheFact>) => chargeNotice(after(more), 0.5)
 
 describe('why a payment failed', () => {
   it('names the amount and the reason, and what still works', () => {
-    expect(say({ phase: 'failed', failed: 'declined' })).toEqual({ title: "The last charge of $12.00 didn't go through: the card was declined.", body: 'Models that run on Nexus credits are paused until a charge goes through. Credits and your own keys still work.', action: 'fix', stops: true })
+    expect(say({ phase: 'failed', failed: 'declined' })).toEqual({ title: "The last charge of $12.00 didn't go through: the card was declined.", body: 'Models that the card pays for are paused until a charge goes through. Credits and your own keys still work.', action: 'fix', stops: true })
     expect(say({ phase: 'needs_confirmation', failed: 'authentication_required' })).toMatchObject({ action: 'confirm', stops: true })
     expect(say({ phase: 'disputed', failed: 'disputed' })).toMatchObject({ action: 'another', stops: true })
+  })
+  it.each(['retrying', 'needs_confirmation', 'disputed'])('distinguishes card payments from credits while %s', (phase) => {
+    const body = say({ phase })?.body
+    expect(body).toMatch(/models that the card pays for (are|stay) paused/i)
+    expect(body).toContain('Credits and your own keys still work.')
   })
   it('leaves out a reason it does not know, and an amount under a cent', () => {
     expect(say({ phase: 'failed', failed: 'moon_phase', unpaidUsd: 0.001 })?.title).toBe("The last charge didn't go through.")

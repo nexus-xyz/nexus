@@ -549,3 +549,64 @@ async fn a_root_with_a_watched_command_shows_no_background_agent() {
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
+
+/// In a paused tree, a watched command's exit starts no turn in an idle child. The transcript shows the notice, the
+/// parent gets the child's result, and the agent hears the notice with the session's next message.
+#[tokio::test]
+async fn a_watch_notice_starts_no_turn_in_a_paused_tree() {
+    let limits = nexus_workbench::Limits {
+        max_idle_waits: Some(1),
+        ..bounded()
+    };
+    let s = setup_with("watch-paused", limits, true, |config| Config {
+        terminal: true,
+        shell: nexus_workbench::process::Shell::sh(),
+        ..config
+    });
+    let (lead, child) = lead_and_child(&s).await;
+    let gate = gate(&s);
+    let command = watched_gate(&s, &child.id, "w1", &gate).await;
+    // A wait during which the child logs its last start-up rows is not empty: the next one is.
+    for _ in 0..5 {
+        wait_on(&s, &lead.id, &child.id, Duration::from_secs(1)).await;
+        if shown(&s, &lead.id).is_some_and(|lead| lead.crew_paused) {
+            break;
+        }
+    }
+    assert!(shown(&s, &lead.id).is_some_and(|lead| lead.crew_paused));
+    end_relay(&s, &child.id).await;
+
+    open(&gate);
+    wait_command_ended(&s.workbench, &child.id, &command).await;
+    wait_for(&s.workbench, &child.id, |events| watch_notices(events).len() == 1).await;
+    until("the parent is offered the result", || {
+        has_result(&s.workbench, &lead.id, &child.id)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let events = s.workbench.events(&child.id, 0).expect("events");
+    let starts = |events: &[nexus_workbench::event::StoredEvent]| {
+        events
+            .iter()
+            .filter(|e| matches!(e.event, WbEvent::TurnStart { .. }))
+            .count()
+    };
+    assert_eq!(starts(&events), 1, "a paused tree starts no turn by itself");
+
+    s.workbench.send(&child.id, "Go on").await.expect("the person writes");
+    let events = wait_for(&s.workbench, &child.id, |events| turn_ends(events).len() == 2).await;
+    assert_eq!((starts(&events), watch_notices(&events).len()), (2, 1));
+    let native = nexus_workbench::store::Store::open(&s.root.join("workbench.sqlite3"))
+        .and_then(|store| store.thread(&child.id))
+        .expect("store")
+        .expect("the child")
+        .native_id;
+    let heard = std::fs::read_to_string(s.host.memory.join(format!("{native}.prompts"))).expect("prompts");
+    assert_eq!(
+        heard.matches(&format!("({command}) exited with code 0")).count(),
+        1,
+        "{heard}"
+    );
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}

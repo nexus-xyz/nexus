@@ -27,11 +27,23 @@ async fn fake_browser(calls: Calls) -> u16 {
                 };
                 let (mut sink, mut source) = socket.split();
                 let mut next_target = 0;
+                // A dialog stops its page: the click's answer comes only after the dialog's.
+                let mut stopped: Vec<Value> = Vec::new();
                 while let Some(Ok(message)) = source.next().await {
                     let Ok(call) = serde_json::from_str::<Value>(message.to_text().unwrap_or_default()) else {
                         continue;
                     };
-                    let (replies, label) = reply(&call, &mut next_target);
+                    let (mut replies, label) = reply(&call, &mut next_target);
+                    if label == "page click(\"#delete\")" {
+                        stopped = std::mem::take(&mut replies);
+                        replies.push(json!({
+                            "method": "Page.javascriptDialogOpening",
+                            "params": {"type": "confirm", "message": "Delete the mug?"},
+                            "sessionId": call["sessionId"],
+                        }));
+                    } else if label.starts_with("Page.handleJavaScriptDialog") {
+                        replies.append(&mut stopped);
+                    }
                     calls.lock().expect("calls").push(label);
                     for reply in replies {
                         if sink.send(Message::text(reply.to_string())).await.is_err() {
@@ -100,6 +112,10 @@ fn reply(call: &Value, next_target: &mut u32) -> (Vec<Value>, String) {
         "Page.captureScreenshot" => {
             label = format!("capture {}", call["params"]["format"].as_str().unwrap_or_default());
             json!({"data": "iVBORw=="})
+        }
+        "Page.handleJavaScriptDialog" => {
+            label = format!("{method} {}", call["params"]["accept"]);
+            json!({})
         }
         "Runtime.evaluate" => {
             let expression = call["params"]["expression"].as_str().unwrap_or_default();
@@ -335,6 +351,30 @@ async fn a_secret_field_is_refused_on_the_machine_and_a_buy_click_is_not() {
     assert_eq!(
         calls.iter().filter(|call| call.starts_with("page click(")).count(),
         1,
+        "{calls:?}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A dialog stops its page. Nexus answers no, the click ends, its answer names the dialog, and the tab still works.
+#[tokio::test]
+async fn a_dialog_is_answered_and_the_agent_hears_of_it() {
+    let (browsers, calls, _hub, dir) = browsers().await;
+    let url = json!({"url": "https://shop.example.com/"});
+    tool(&browsers, "t1", "browser_open", url).await;
+    let clicked = tool(&browsers, "t1", "browser_click", json!({"selector": "#delete"})).await;
+    assert_eq!(clicked["isError"], false, "{clicked}");
+    assert_eq!(
+        text(&clicked)["dialogs"],
+        json!([{"tab": "t1", "type": "confirm", "message": "Delete the mug?", "answer": "dismissed"}])
+    );
+    let read = tool(&browsers, "t1", "browser_read", json!({})).await;
+    assert_eq!(read["isError"], false, "{read}");
+    assert_eq!(text(&read)["title"], "Shop");
+    assert!(text(&read)["dialogs"].is_null(), "named once: {read}");
+    let calls = calls.lock().expect("calls").clone();
+    assert!(
+        calls.iter().any(|call| call == "Page.handleJavaScriptDialog false"),
         "{calls:?}"
     );
     let _ = std::fs::remove_dir_all(dir);

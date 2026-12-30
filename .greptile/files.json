@@ -9,8 +9,12 @@
       "description": "This repository's own rules: where new code goes, designs, agent tools, agent ids."
     },
     {
-      "path": "apps/desktop/docs/code-guide.md",
-      "description": "The desktop app's rules: where code goes, state and data flow, render rules, GPUI traps."
+      "path": "apps/desktop-next/AGENTS.md",
+      "description": "The Electron desktop app's rules and reading order."
+    },
+    {
+      "path": "apps/desktop-next/docs/ARCHITECTURE.md",
+      "description": "The Electron desktop app's architecture: processes, layers, where state lives."
     }
   ]
 }
