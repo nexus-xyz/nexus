@@ -21,7 +21,7 @@ export function Closed({ session, why }: { session: string; why: Why }) {
   if (why === 'away') return <Line>{name ?? 'That computer'} is offline. You see the last saved version, and can send messages when it&apos;s back online.</Line>
   if (why === 'reads') return <Line>{READ_ONLY_WORDS}</Line>
   if (why === 'person') return <PersonOnly session={session} />
-  if (why === 'removed') return <Line>{agentOf(row ?? {})} was removed from your agents, so this session can&apos;t continue. You can still read it.</Line>
+  if (why === 'removed') return <StartsAnother session={session} project={row?.project ?? undefined} button="ready" words={`${agentOf(row ?? {})} was removed from your agents. You can still read this session.`} />
   if (why === 'stopped') return <StartsAnother session={session} project={row?.project ?? undefined} button="ready" words={STOPPED_WORDS} />
   if (why === 'ended') return <Ended session={session} project={row?.project ?? undefined} />
   if (why === 'folder') return <StartsAnother session={session} project={row?.project ?? undefined} button="ready" words="You can only read this session here. Its folder isn't available to this app." />

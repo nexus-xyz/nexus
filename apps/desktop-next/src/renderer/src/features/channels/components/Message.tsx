@@ -54,7 +54,7 @@ export const Message = memo(function Message({ message, info, onReply, replies =
         .catch(failed("Couldn't save the change"))
   }
   return (
-    <article aria-label={`${name}, ${when(message.createdAt)}`} data-message={message.id} aria-current={wanted || undefined} className={cn('group/message relative flex gap-3 rounded-md px-2 py-1.5 hover:bg-hover', wanted && 'bg-selected')}>
+    <article tabIndex={-1} aria-label={`${name}, ${when(message.createdAt)}`} data-message={message.id} aria-current={wanted || undefined} className={cn('group/message relative flex gap-3 rounded-md px-2 py-1.5 hover:bg-hover', wanted && 'bg-selected')}>
       <Profile person={{ actor, name, handle: author?.handle || person?.handle, avatar: author?.avatar, agent: author?.agent }} info={info} twin className="mt-0.5 self-start rounded-full">
         <PersonAvatar person={userOf(actor)} name={name} src={author?.avatar} size={28} />
       </Profile>
@@ -121,7 +121,7 @@ export const Message = memo(function Message({ message, info, onReply, replies =
         )}
       </div>
       {!deleted && editing === undefined && (
-        <div className="transition-state absolute -top-2 right-2 flex gap-0.5 rounded-md bg-lid p-0.5 opacity-0 shadow-pop ring-1 ring-ring-menu group-focus-within/message:opacity-100 group-hover/message:opacity-100 has-data-[state=open]:opacity-100">
+        <div className="transition-state pointer-events-none absolute -top-2 right-2 flex gap-0.5 rounded-md bg-lid p-0.5 opacity-0 shadow-pop ring-1 ring-ring-menu group-focus-within/message:pointer-events-auto group-focus-within/message:opacity-100 group-hover/message:pointer-events-auto group-hover/message:opacity-100 has-data-[state=open]:pointer-events-auto has-data-[state=open]:opacity-100">
           <EmojiPicker label="React" react onPick={react} />
           <IconButton
             icon={Copy}

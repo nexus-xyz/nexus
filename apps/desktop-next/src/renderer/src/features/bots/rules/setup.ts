@@ -18,9 +18,17 @@ export interface SetupLine {
 
 const known = ({ kind, filter }: Trigger) => kind === 'time' || !filter || !!(kind === 'github' ? readGithub(filter) : kind === 'slack' ? readSlack(filter) : kind === 'linear' && readLinear(filter))
 
+const inZone = (add: Trigger[], zone: string) => add.map((one): Trigger => (one.schedule && !one.schedule.timezone ? { ...one, schedule: { ...one.schedule, timezone: zone } } : one))
+
+/** An inline preview cannot know the person's zone when the schedule leaves it out. */
+export function previewOf({ state, change, preview }: Pick<Proposal, 'state' | 'change' | 'preview'>, zone: string) {
+  if (state !== 'open' || !change.add.some(({ schedule }) => schedule && !schedule.timezone)) return { change, preview }
+  return { change: { ...change, add: inZone(change.add, zone) }, preview: undefined }
+}
+
 /** `before`: the triggers it has. `zone`: the person's, which a schedule that names none is in. */
 export function linesOf({ projects, add, remove }: Pick<SetupChange, 'projects' | 'add' | 'remove'>, before: readonly Trigger[], names: Known, project: (id: string) => string, zone: string): SetupLine[] {
-  const zoned = add.map((one): Trigger => (one.schedule && !one.schedule.timezone ? { ...one, schedule: { ...one.schedule, timezone: zone } } : one))
+  const zoned = inZone(add, zone)
   return [
     ...groupsOf(zoned).map((group): SetupLine => {
       const [first] = group as [Trigger, ...Trigger[]]
@@ -44,7 +52,7 @@ export interface PreviewWords {
   none?: string
 }
 const MOST = 3
-const NONE = { no_recent_events: 'No matching events in the last 7 days', events_not_kept: "Nexus doesn't keep these events yet", unknown: 'No recent events to show' }
+const NONE = { no_recent_events: 'No matching events in the last 7 days', events_not_kept: "Can't show past events. The trigger still works.", unknown: 'No recent events to show' }
 
 /** `zone`: the person's, which the times are shown in. Undefined: the preview says nothing of these triggers. */
 export function previewWords(preview: SetupPreview | undefined, added: readonly number[] | undefined, zone: string, now: number): PreviewWords | undefined {

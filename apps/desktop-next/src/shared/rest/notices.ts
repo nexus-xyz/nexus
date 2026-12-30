@@ -23,7 +23,7 @@ declare module './api' {
   interface RestApi {
     'notices.list': { params: void; result: Notices }
     'notices.dismiss': { params: { id: string }; result: void }
-    /** Shape: crates/nexus-desktop-services/src/crash.rs. */
+    /** Send a crash report. */
     'notices.crash': { params: { name: string; message: string; occurredAt: string; version: string; system: string; note: string }; result: void }
   }
 }

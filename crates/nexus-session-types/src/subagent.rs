@@ -1,7 +1,7 @@
 //! Sub-agents (Claude Code's Task / Agent tool) in a session's timeline. A sub-agent's own work arrives with `parent`
 //! set to the tool call that started it. Its calls, thinking and text sit under that call, never in the main answer.
 //! The Nexus app folds this in TypeScript (the earlier desktop app's TypeScript's `place`, and `subagent.ts`); this is
-//! the same rule for Nexus GPUI, with their tests (`subagent/tests.rs`).
+//! the same rule for the desktop app, with their tests (`subagent/tests.rs`).
 //!
 //! [`Nest`] holds a timeline's entries as a tree: an entry whose `parent` names a call it holds goes under that call,
 //! and every other entry goes at the top. [`Nest::flatten`] hands the tree out in reading order, each entry with the

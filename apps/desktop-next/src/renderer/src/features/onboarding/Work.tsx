@@ -8,7 +8,7 @@ import { useWork } from './useWork'
 
 /** Where the person's work is. Nexus reads what they connect here, and finds the first tasks in it. */
 export function Work() {
-  const { rows, known, connect, stop, error } = useWork()
+  const { rows, known, connect, stop, error, retry, retrying } = useWork()
   const has = rows.some(({ standing }) => standing?.connected)
   const next = () => {
     if (has) settled('work')
@@ -20,10 +20,9 @@ export function Work() {
       step="work"
       title="Connect your work"
       waits={rows.some(({ waits }) => waits)}
-      // The way on needs nothing here, so there is no second one.
-      done
+      done={!retry}
       error={error}
-      next={{ label: 'Continue', run: next }}
+      next={retry ? { label: 'Try again', run: retry, busy: retrying } : { label: 'Continue', run: next }}
       body={
         <>
           {rows.length > 0 && (

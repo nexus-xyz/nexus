@@ -4,7 +4,7 @@ import type { Audience, Choice, PagePin, Sharing } from '../pages'
 import { bool, list, num, obj, query, seg, str, strings, type Obj } from '../read'
 import { readersOf } from '../share/readers'
 
-/** Which audiences the organization's rules turn off for `role`, in GPUI's words (sharing.rs, library_share.rs). `pages`: links for everyone to a page have a rule of their own. */
+/** Which audiences the organization's rules turn off for `role`, in the desktop app's words. `pages`: links for everyone to a page have a rule of their own. */
 export function blockedBy(settings: Obj, role: string, pages = false): Sharing['blocked'] {
   const mode = str(settings['artifacts.external']) || 'public'
   const admin = role === 'owner' || role === 'admin'

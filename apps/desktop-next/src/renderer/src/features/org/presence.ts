@@ -1,8 +1,8 @@
 import { doing } from '@/features/team'
 import type { Teammate } from '@shared/rest/team'
 
-// Who is online on Members, as GPUI's members_presence.rs has it. Gateway reports a teammate who hides their status as
-// offline, so only your own row can say that it is hidden.
+// Who is online on Members. Gateway reports a teammate who hides their status as offline, so only your own row can say
+// that it is hidden.
 
 export interface Live {
   status: 'active' | 'idle' | 'offline' | 'hidden'

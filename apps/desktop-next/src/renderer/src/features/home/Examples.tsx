@@ -1,5 +1,5 @@
 import { BookOpen, Bug, ChartColumn, FileText, FlaskConical, Globe } from 'lucide-react'
-import { writeDraft } from '@/models/drafts'
+import { addToDraft } from '@/models/drafts'
 import { ListHead, ListRow } from '@/ui'
 
 const STARTERS = [
@@ -18,7 +18,7 @@ export function Examples({ inProject }: { inProject: boolean }) {
     <section aria-label="Start from an example" className="mt-10 flex flex-col rounded-md in-data-art:bg-cover/85">
       <ListHead>Start from an example</ListHead>
       {(inProject ? IN_PROJECT : STARTERS).map(([icon, label, prompt]) => (
-        <ListRow key={label} icon={icon} label={label} onClick={() => writeDraft('home', prompt)} />
+        <ListRow key={label} icon={icon} label={label} onClick={() => addToDraft('home', prompt)} />
       ))}
     </section>
   )

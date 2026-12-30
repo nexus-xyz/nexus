@@ -1,5 +1,5 @@
-// Channels and direct messages, from a Board server (https://github.com/vercel/board), as crates/nexus-board-client
-// reads it. These handlers run where the token is, the host process or a browser on the fake, and so does the live
+// Channels and direct messages, from a Board server (https://github.com/vercel/board).
+// These handlers run where the token is, the host process or a browser on the fake, and so does the live
 // event stream: the page asks for what came after its cursor, and the call waits for it.
 import { type Pilot, pilotBoard } from '../boardTarget'
 import { Gateway, GatewayError } from '../gateway'
@@ -98,7 +98,7 @@ declare module './api' {
   }
 }
 
-/** The most a Board takes in one file (crates/nexus-board-client). */
+/** The most a Board takes in one file. */
 /** The session a thread asked Nexus for. `id` is only the starter's, who alone opens and steers it. */
 export interface ThreadSession {
   root: string
@@ -109,7 +109,7 @@ export type TurnAnswer = { session: ThreadSession } | { refused: string; retry: 
 
 const threadSession = (value: unknown): ThreadSession => ({ root: str(obj(value).root), id: str(obj(value).id) || null })
 
-/** What to say when Nexus takes no request from a post, in the GPUI app's words. */
+/** What to say when Nexus takes no request from a post, in the desktop app's words. */
 function refusedTurn(error: unknown): { refused: string; retry: boolean } {
   const { status, code } = error instanceof GatewayError ? error : { status: 0, code: '' }
   const no = (refused: string, retry = false) => ({ refused, retry })

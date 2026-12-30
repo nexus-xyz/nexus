@@ -5,10 +5,10 @@ import type { Units } from './exports'
 // the pages host's own words). The page is untrusted: everything it says is checked here, by itself it only marks a
 // spot, and nothing goes out before the person presses a button of the app. Into the frame go places, never words.
 
-/** Gateway's limits (GPUI page_comment_anchors.rs). */
+/** Gateway's limits. */
 const MAX_QUOTE = 2000
 const CONTEXT = 64
-/** The board that a pin on a part of a doc or a site names, as the GPUI app does. */
+/** The board that a pin on a part of a doc or a site names, as the desktop app does. */
 export const POINTED = 'page'
 const PIN_KEYS = new Set(['board', 'x', 'y', 'at', 'tag', 'layer', 'path', 'px', 'py'])
 

@@ -26,6 +26,12 @@ export async function yes(page: Page, name: string) {
   await pause(450)
   await button.click()
 }
+/** A no for the agent. Its card goes first, so that nothing after this takes it for the next question. */
+async function no(page: Page) {
+  const button = page.getByRole('button', { name: "Don't allow" })
+  await button.click()
+  await button.waitFor({ state: 'hidden' })
+}
 
 /** In a narrow pane, as here, these are in the menu. */
 async function more(page: Page, name: string) {
@@ -375,7 +381,7 @@ export const browser: Checks = {
     await pause(300)
     assert.ok(await page.getByRole('region', { name: 'The agent wants to use the browser' }).isVisible(), 'a press as the card came up allowed it')
     assert.equal(await page.getByRole('group', { name: /browser_read/ }).count(), 0)
-    await page.getByRole('button', { name: "Don't allow" }).click()
+    await no(page)
     assert.match(String((await refused).error), /declined browser access/)
 
     const read = agent.tool(SESSION, 'browser_read')
@@ -414,7 +420,7 @@ export const browser: Checks = {
     const title = () => inSite(app, '/checkout', 'document.title')
     const deny = agent.tool(SESSION, 'browser_click', { selector: '#pay' })
     await page.getByRole('heading', { name: /Buy on localhost:\d+ for \$20\.00/ }).waitFor()
-    await page.getByRole('button', { name: "Don't allow" }).click()
+    await no(page)
     assert.match(String((await deny).error), /did not allow/)
     const swapped = agent.tool(SESSION, 'browser_click', { selector: '#pay' })
     await page.getByRole('button', { name: 'Buy', exact: true }).waitFor()
@@ -432,7 +438,6 @@ export const browser: Checks = {
   'agent: a yes is for one site; a redirect, a link and a new tab to another one ask again': onBrowser(async ({ page, fake, base, site }) => {
     const agent = await fake.agent(base)
     const wants = (host: string) => page.getByRole('heading', { name: `Let the agent use the browser on ${host}?`, exact: true })
-    const no = () => page.getByRole('button', { name: "Don't allow" }).click()
     const localhost = new URL(site.url).host
     const read = agent.tool(SESSION, 'browser_read')
     await wants(localhost).waitFor()
@@ -442,14 +447,14 @@ export const browser: Checks = {
 
     const redirected = agent.tool(SESSION, 'browser_open', { url: `${site.url}/away` })
     await wants(site.other).waitFor()
-    await no()
+    await no(page)
     const refused = await redirected
     assert.match(String(refused.error), /declined/)
     assert.ok(!JSON.stringify(refused).includes('127.0.0.1'))
     for (const tool of ['browser_read', 'browser_screenshot', 'browser_console']) {
       const asked = agent.tool(SESSION, tool)
       await wants(site.other).waitFor()
-      await no()
+      await no(page)
       assert.match(String((await asked).error), /declined/, tool)
     }
     // Back on the first site it works without a question.
@@ -475,7 +480,7 @@ export const browser: Checks = {
     const press = agent.tool(SESSION, 'browser_click', { selector: '#icon' })
     await page.getByRole('heading', { name: /Click “Jetzt kaufen” on localhost:\d+\?/ }).waitFor()
     assert.equal(await title(), 'Laden')
-    await page.getByRole('button', { name: "Don't allow" }).click()
+    await no(page)
     assert.match(String((await press).error), /did not allow/)
     assert.equal(await title(), 'Laden')
     const again = agent.tool(SESSION, 'browser_click', { selector: '#icon' })
@@ -501,7 +506,7 @@ export const browser: Checks = {
     await page.getByRole('button', { name: 'Take over' }).click()
     assert.match(String((await taken).error), /took over/)
     const again = agent.tool(SESSION, 'browser_read')
-    await page.getByRole('button', { name: "Don't allow" }).click()
+    await no(page)
     assert.match(String((await again).error), /declined/)
   }),
 

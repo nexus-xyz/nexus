@@ -9,7 +9,7 @@ import { Wave } from './wave'
 import { Dictated } from './words'
 
 // One dictation at a time, into one field. The words go in as they are spoken and stay there to read over: nothing is
-// sent. After the workspace's dictation of the GPUI app (apps/desktop/src/workspace/mic.rs).
+// sent. After the workspace's dictation.
 
 const SILENT_AFTER = 4_000
 /** A refusal that asks nothing of the person leaves the button by itself. */

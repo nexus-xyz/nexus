@@ -1,5 +1,5 @@
 //! The hosts a person's `~/.ssh/config` names (and the files it includes), for the "Add a server" list. Patterns and
-//! negations are left out. Nexus GPUI's Servers page reads them here.
+//! negations are left out. The desktop app's Servers page reads them here.
 
 use std::path::{Path, PathBuf};
 

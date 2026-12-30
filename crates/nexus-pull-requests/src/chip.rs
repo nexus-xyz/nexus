@@ -1,5 +1,5 @@
 //! What the top bar's pull request chip and its card say: the chip's word after the number, the checks in one line,
-//! the review and merge lines, and which of a session's pull requests the form pushes to. Nexus GPUI says them
+//! the review and merge lines, and which of a session's pull requests the form pushes to. The desktop app says them
 //! from here.
 
 use crate::pull_request::PullRequestStatus;

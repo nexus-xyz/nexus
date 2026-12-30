@@ -88,11 +88,11 @@ function Conversation({ info, channel, thread, wanted }: { info: BoardInfo; chan
   }, [agent])
   return (
     <>
-      <ViewBar border>
+      <ViewBar border className={room?.synced ? '@container h-auto flex-wrap gap-y-0' : undefined}>
         <Icon icon={direct ? Users : Hash} className="text-icon" />
-        <h1 className="min-w-0 flex-1 truncate text-base font-semibold">{title}</h1>
+        <h1 className="min-w-0 flex-1 truncate text-base leading-bar font-semibold">{title}</h1>
         <IconButton icon={Search} label="Search messages" shortcut={keyCaps('Mod+F')} size="sm" className="no-drag" onClick={() => setSearching(true)} />
-        {room?.synced && <span className="shrink-0 text-xs text-faint">Direct message synced with Slack</span>}
+        {room?.synced && <span className="shrink-0 text-xs text-faint @max-[400px]:order-last @max-[400px]:basis-full @max-[400px]:pb-2">Direct message synced with Slack</span>}
         {inSlack && <IconButton icon={SLACK} label="Open history in Slack" size="sm" className="no-drag" onClick={() => void call('app.openExternal', { url: inSlack })} />}
         {agent && <IconButton icon={Sparkles} label="Ask Nexus privately" shortcut={keyCaps('Mod+J')} size="sm" className="no-drag" aria-pressed={asking} onClick={() => setAsking(!asking)} />}
         <Members info={info} room={room} writers={(roots ?? []).map(({ message, last }) => (last ?? message).actor)} />

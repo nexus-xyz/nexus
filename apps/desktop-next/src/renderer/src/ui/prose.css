@@ -131,8 +131,7 @@
   color: var(--color-muted-foreground);
 }
 
-/* Streamdown puts a table in a box in a box, with an empty bar for Copy. This is the table, with lines between its rows
-   only, and Copy on its corner. */
+/* Keep the table toolbar in flow so Copy cannot cover a heading, even when the table scrolls. */
 .prose table {
   border-collapse: collapse;
   font-size: var(--text-sm);
@@ -173,8 +172,15 @@
   background: none;
 }
 
-/* Copy of a table and of code: on the corner, for the pointer and for the keyboard. */
-.prose [data-streamdown="table-wrapper"] > div:first-child:not(:last-child),
+/* Copy of a table and of code: for the pointer and for the keyboard. */
+.prose [data-streamdown="table-wrapper"] > div:first-child:not(:last-child) {
+  transition: opacity var(--hover);
+}
+@media (hover: hover) {
+  .prose [data-streamdown="table-wrapper"]:not(:hover, :focus-within) > div:first-child:not(:last-child) {
+    opacity: 0;
+  }
+}
 .prose [data-streamdown="code-block"] > div:has([data-streamdown="code-block-actions"]) {
   position: absolute;
   top: 4px;
@@ -187,10 +193,10 @@
 .prose [data-streamdown="code-block"] > div:has([data-streamdown="code-block-actions"]) {
   background: var(--color-well);
 }
-.prose :is([data-streamdown="table-wrapper"], [data-streamdown="code-block"]):not(:hover, :focus-within) > :is([data-streamdown="code-block-header"], div:has(> button), div:has(> [data-streamdown="code-block-actions"])) {
+.prose [data-streamdown="code-block"]:not(:hover, :focus-within) > :is([data-streamdown="code-block-header"], div:has(> button), div:has(> [data-streamdown="code-block-actions"])) {
   opacity: 0;
 }
-.prose :is([data-streamdown="code-block-copy-button"], [data-streamdown="table-wrapper"] > div:first-child button) {
+.prose :is([data-streamdown="code-block-copy-button"], [data-streamdown="table-wrapper"] > div:first-child > div > button) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -203,7 +209,7 @@
 .prose [data-streamdown] button > svg {
   stroke-width: 1.75;
 }
-.prose :is([data-streamdown="code-block-copy-button"], [data-streamdown="table-wrapper"] > div:first-child button):hover {
+.prose :is([data-streamdown="code-block-copy-button"], [data-streamdown="table-wrapper"] > div:first-child > div > button):hover {
   color: var(--color-foreground);
   background: var(--color-hover);
 }

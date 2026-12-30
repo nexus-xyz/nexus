@@ -1,5 +1,5 @@
 //! A new terminal window that runs one command: resuming an agent's conversation from this computer (Settings ›
-//! History) and an agent's own plan login. Nexus GPUI's History page uses it.
+//! History) and an agent's own plan login. The desktop app's History page uses it.
 //!
 //! The command is written to a private script first, then the OS opens the script in a terminal: macOS with `open`
 //! (Terminal, or the app the person chose for `.command` files), Linux with the person's available terminal,

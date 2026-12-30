@@ -352,6 +352,8 @@ struct Registry {
     restarted: Vec<watch::restart::Restarted>,
     /// Restart notices a session's agent gets with its next message, by session.
     owed_notices: HashMap<String, Vec<String>>,
+    /// The sessions whose log was read for the notices an earlier run owed them.
+    owed_read: std::collections::HashSet<String>,
     /// Why no exit notice reached a watched command's session, by command id, for its parent's stall report.
     no_notice: HashMap<String, watch::NoNotice>,
     /// Each new execution gets it ([`Execution::played`]).
