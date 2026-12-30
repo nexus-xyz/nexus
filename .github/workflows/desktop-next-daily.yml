@@ -168,6 +168,8 @@ jobs:
           - { name: 'desktop, part 3 of 4', run: 'npx tsx dev/desktop/run.ts 3/4' }
           - { name: 'desktop, part 4 of 4', run: 'npx tsx dev/desktop/run.ts 4/4' }
           - { name: 'real engine, everyday work', run: 'npm run core:check' }
+          # Measure on its own runner. The daily parts always include the pinned engine, even after a cache miss.
+          - { name: 'opens in time', run: 'npm run perf engine' }
           - { name: 'real engine, stops and crashes', run: 'npx tsx dev/core-stop.ts && npx tsx dev/core-crash.ts && npx tsx --tsconfig tsconfig.web.json dev/core-stop-race.ts 40' }
           - { name: 'real engine, sidebar and moves', run: 'npx tsx dev/core-shell.ts && npx tsx dev/core-move.ts' }
           - { name: 'real engine, long conversations', run: 'npx tsx dev/core-walk.ts && npx tsx dev/core-long.ts' }

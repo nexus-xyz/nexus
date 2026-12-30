@@ -46,12 +46,9 @@ jobs:
             desktop-next / tests
             desktop-next / draws and size
             desktop-next / website asks once
-            desktop-next / nothing flickers, part 1 of 4
-            desktop-next / nothing flickers, part 2 of 4
-            desktop-next / nothing flickers, part 3 of 4
-            desktop-next / nothing flickers, part 4 of 4
+            desktop-next / nothing flickers, part 1 of 2
+            desktop-next / nothing flickers, part 2 of 2
             desktop-next / smoke
-            desktop-next / opens in time
         run: |
           python3 - <<'PY'
           import json
@@ -162,11 +159,13 @@ jobs:
           # Apart: on two processors the pages of the second would starve the start that the first counts.
           - { name: draws and size, run: 'npm run check -- "website build" draws' }
           - { name: website asks once, run: 'npm run check -- "website asks"' }
-          # Four parts take about as long as tests. Two windows on one runner lose frames.
-          - { name: 'nothing flickers, part 1 of 4', run: 'npm run flicker light 1/4' }
-          - { name: 'nothing flickers, part 2 of 4', run: 'npm run flicker light 2/4' }
-          - { name: 'nothing flickers, part 3 of 4', run: 'npm run flicker light 3/4' }
-          - { name: 'nothing flickers, part 4 of 4', run: 'npm run flicker light 4/4' }
+          # Keep account and access controls and the two recent regressions. Daily runs all scenes and all four looks.
+          - name: 'nothing flickers, part 1 of 2'
+            part: 1/2
+            run: &flicker >-
+              npm run flicker light "$FLICKER_PART" 'text button' popover dialog sheet 'people of a new project'
+              usage 'pull request' 'session card' 'no account' permissions
+          - { name: 'nothing flickers, part 2 of 2', part: 2/2, run: *flicker }
           - { name: smoke, run: 'npm run build && npm run smoke' }
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -189,6 +188,8 @@ jobs:
       - name: Let Electron make its sandbox
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: ${{ matrix.run }}
+        env:
+          FLICKER_PART: ${{ matrix.part }}
       - name: Pictures of what failed
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -281,36 +282,3 @@ jobs:
             exit 0
           fi
           node scripts/web/release.mjs
-
-  # How long a session takes to open on a real engine. desktop-next-engine.yml keeps one for each commit of the engine.
-  # A commit that has none yet is not measured: the next pull request is.
-  opens:
-    needs: [fake, keep-fake]
-    if: ${{ !cancelled() && needs.fake.result == 'success' && (needs.keep-fake.result == 'success' || needs.keep-fake.result == 'skipped') }}
-    name: opens in time
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      NEXUS_FAKE_SERVE: ${{ github.workspace }}/apps/desktop-next/.fake/serve
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          persist-credentials: false
-      - id: kept
-        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
-        with:
-          path: apps/desktop-next/resources/bin
-          key: desktop-next-engine-linux-x64-${{ needs.fake.outputs.commit }}
-      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
-        with:
-          path: apps/desktop-next/.fake
-          key: desktop-next-fake-${{ needs.fake.outputs.commit }}
-          fail-on-cache-miss: true
-      - uses: ./.github/actions/desktop-next-set-up
-        if: steps.kept.outputs.cache-hit == 'true'
-      - name: Let Electron make its sandbox
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - if: steps.kept.outputs.cache-hit == 'true'
-        run: npm run build && npm run perf engine
-      - if: steps.kept.outputs.cache-hit != 'true'
-        run: echo "::warning::No engine is kept for this commit yet, so nothing was measured."
