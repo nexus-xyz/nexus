@@ -81,7 +81,9 @@ export function watching(folder: string, change: (file: string) => void, fail: (
   function update(files: string[], assets: string, failed = false, assetFiles?: Iterable<string>, film: string[] = []) {
     if (closed) return
     if (!failed) focus = film
-    inputs = new Set(starting && failed && !files.length ? initial(folder) : files)
+    // A file can be away for the moment of its replacement, and the build that missed it does not name it.
+    const known = failed && !starting ? [...inputs, ...files] : files
+    inputs = new Set(starting && failed && !files.length ? initial(folder) : known)
     media = new Set(assetFiles)
     dirs = new Set([folder, join(folder, 'src'), ...files.map((file) => dirname(resolve(folder, file)))])
     const publicDir = join(folder, assets)
@@ -97,7 +99,8 @@ export function watching(folder: string, change: (file: string) => void, fail: (
     }
     if (!failed) starting = false
     if (closed || poll) return
-    if (broken !== failed) stop()
+    const renewed = broken !== failed
+    if (renewed) stop()
     broken = failed
     for (const [dir, handle] of watches) {
       if (dirs.has(dir)) continue
@@ -127,6 +130,14 @@ export function watching(folder: string, change: (file: string) => void, fail: (
         fallback(error as Error)
         break
       }
+    }
+    if (!renewed || poll) return
+    // The old watches took their pending events with them.
+    for (const file of inputs) {
+      const value = stamp(resolve(folder, file))
+      if (stamps.get(file) === value) continue
+      stamps.set(file, value)
+      change(file)
     }
   }
 
