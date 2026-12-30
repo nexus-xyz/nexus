@@ -19,13 +19,13 @@ export const useGauge = scopedStore(() => ({ open: false }))
 
 /** Whose budget it is, and whether a plan may pay there. */
 export function usePayer() {
-  const { signedIn, personal, orgName } = useAccess()
+  const { signedIn, personal, orgName, features } = useAccess()
   const access = useQuery({ queryKey: ['agents-access'], queryFn: () => call('agents.access'), enabled: signedIn, retry: false }).data
-  return { org: personal ? '' : orgName, plansAllowed: access?.plansAllowed, access }
+  return { chatgpt: features.botChatgpt === true, org: personal ? '' : orgName, plansAllowed: access?.plansAllowed, access }
 }
 export function usePays(bot: Pick<Bot, 'runsOn' | 'owner' | 'agent' | 'pays'>) {
-  const { org, plansAllowed } = usePayer()
-  return paysFor(bot, org, plansAllowed)
+  const { org, plansAllowed, chatgpt } = usePayer()
+  return paysFor(bot, org, plansAllowed, chatgpt)
 }
 
 export function usePlanRow(pays: PaysFor) {
@@ -33,8 +33,8 @@ export function usePlanRow(pays: PaysFor) {
   return planRow(pays, usePlansView(), platform().has.localEngine, plansAllowed)
 }
 export function useNewPays(bot: Pick<Bot, 'runsOn' | 'owner' | 'agent' | 'pays'>) {
-  const { org, access } = usePayer()
-  return newPays(bot, org, usePlansView(), access, platform().has.localEngine)
+  const { org, access, chatgpt } = usePayer()
+  return newPays(bot, org, usePlansView(), access, platform().has.localEngine, chatgpt)
 }
 /** The bot API takes a payer but no account id. Never silently substitute another account. */
 export function planLocked(pays: PaysFor | undefined, allowed: boolean | undefined, account?: string): string | undefined {

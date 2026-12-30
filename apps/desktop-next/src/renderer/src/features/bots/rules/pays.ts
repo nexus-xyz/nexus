@@ -20,7 +20,7 @@ export const planName = (agent: string) => agentOf(agent) === 'codex' ? 'ChatGPT
 export const needsComputer = (bot: Pick<Bot, 'agent' | 'pays'>) => bot.pays === 'plan' && agentOf(bot.agent) === 'claude'
 
 type Billing = Pick<Bot, 'runsOn' | 'owner' | 'agent' | 'pays'>
-export function paysFor(bot: Billing, org: string, plansAllowed: boolean | undefined): PaysFor | undefined {
+export function paysFor(bot: Billing, org: string, plansAllowed: boolean | undefined, chatgpt: boolean): PaysFor | undefined {
   if (bot.runsOn !== 'cloud') return undefined
   const agent = agentOf(bot.agent)
   const locked =
@@ -31,7 +31,14 @@ export function paysFor(bot: Billing, org: string, plansAllowed: boolean | undef
         : plansAllowed === false
           ? `${org || 'Your organization'} doesn't allow personal plans.`
           : undefined
-  return { agent, payer: !locked && bot.pays === 'plan' ? 'plan' : 'budget', plan: planName(agent), budget: org ? `${org} budget` : 'Team budget', locked }
+  const unavailable = agent === 'codex' && !chatgpt ? 'ChatGPT billing is unavailable for bots on this server.' : undefined
+  return {
+    agent,
+    payer: !locked && bot.pays === 'plan' ? 'plan' : 'budget',
+    plan: planName(agent),
+    budget: org ? `${org} budget` : 'Team budget',
+    locked: locked ?? unavailable,
+  }
 }
 
 export const PLAN_WAITS = 'Runs start while Nexus is open on your computer.'
@@ -62,9 +69,9 @@ export function planRow(pays: PaysFor, view: PlansView | undefined, desktop: boo
 }
 
 /** Respect the cloud route. An unavailable plan never silently switches a personal bot to the budget. */
-export function newPays(bot: Billing, org: string, view: PlansView | undefined, access: AgentAccess | undefined, desktop: boolean) {
+export function newPays(bot: Billing, org: string, view: PlansView | undefined, access: AgentAccess | undefined, desktop: boolean, chatgpt: boolean) {
   const allowed = access?.plansAllowed
-  const pays = paysFor(bot, org, allowed)!
+  const pays = paysFor(bot, org, allowed, chatgpt)!
   const { budget } = pays
   if (bot.pays === 'credits' || (pays.locked && bot.pays !== 'plan')) return { pays: 'credits' as const, budget }
   const row = planRow(pays, view, desktop, allowed)

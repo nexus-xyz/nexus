@@ -26,13 +26,13 @@ export const changeOf = ({ agent, model, effort, fast, payer }: Picked): BotChan
 
 export function BotModel({ bot, unpaid, onPick, words }: { bot: Runs; /** Nobody pays yet. */ unpaid?: boolean; onPick(change: BotChange, offered: Offered | undefined): void; words?: string }) {
   const { offered, project } = useOffered(bot.agent, bot.model, bot.projects)
-  const { org, plansAllowed } = usePayer()
-  const pays = paysFor(bot, org, plansAllowed)
+  const { org, plansAllowed, chatgpt } = usePayer()
+  const pays = paysFor(bot, org, plansAllowed, chatgpt)
   const pick = (picked: Picked) => {
     const change = changeOf(picked)
     // The picker lists the plans that a session can run on. A bot takes fewer.
     const checkPlan = change.pays === 'plan' || (change.agent && !change.pays && bot.pays === 'plan')
-    const locked = checkPlan && planLocked(paysFor({ ...bot, agent: change.agent ?? bot.agent, pays: 'credits' }, org, plansAllowed), plansAllowed, picked.account)
+    const locked = checkPlan && planLocked(paysFor({ ...bot, agent: change.agent ?? bot.agent, pays: 'credits' }, org, plansAllowed, chatgpt), plansAllowed, picked.account)
     if (locked) notify('This bot can’t run on that plan', { description: locked })
     else onPick(change, offered)
   }
