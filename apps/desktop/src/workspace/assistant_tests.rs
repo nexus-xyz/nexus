@@ -558,7 +558,7 @@ type EarsSender = futures::channel::mpsc::UnboundedSender<crate::voice::ears::He
 /// Voice mode's ears for the window test: the test speaks into them. Its asks reach the fixture's agent API.
 struct TestEars(Rc<RefCell<Option<EarsSender>>>, BackendProbe);
 
-impl crate::voice::pane::Senses for TestEars {
+impl crate::voice::Senses for TestEars {
     fn hear(&self) -> crate::voice::Hearing {
         let (out, events) = futures::channel::mpsc::unbounded();
         *self.0.borrow_mut() = Some(out);
@@ -583,8 +583,8 @@ impl crate::voice::speaker::Speaker for Quiet {
     }
 }
 
-/// A18·e: a voice call asks in the Assistant's conversation; when it ends, its card lands in the thread, then the
-/// write it asked for as its approval card, so the row says Needs you.
+/// A18·e: a voice call asks in the Assistant's conversation. The spoken turn and the write it asked for, as its
+/// approval card, land in the thread during the call, so the row says Needs you; the call's card lands when it ends.
 #[gpui_kit::test]
 fn a_voice_call_lands_its_card_and_its_write_in_the_thread(cx: &mut TestAppContext) {
     use crate::voice::ears::Heard;
@@ -624,12 +624,17 @@ fn a_voice_call_lands_its_card_and_its_write_in_the_thread(cx: &mut TestAppConte
     let (body, _) = last_ask(&backend);
     assert!(body.contains("Post it in general."), "{body}");
     answer(&backend, PENDING, cx);
+    assert_eq!(
+        entries(&page, cx),
+        before + 2,
+        "the spoken turn, then the write, while the call goes on"
+    );
 
-    let voice = page.read_with(cx, |page, _| page.voice()).expect("the voice pane");
+    let voice = page.read_with(cx, |page, _| page.voice()).expect("the call");
     voice.update(cx, |voice, cx| voice.end(cx));
     cx.run_until_parked();
-    assert!(page.read_with(cx, |page, _| page.voice()).is_none(), "the pane closed");
-    assert_eq!(entries(&page, cx), before + 2, "the card, then the write");
+    assert!(page.read_with(cx, |page, _| page.voice()).is_none(), "the call ended");
+    assert_eq!(entries(&page, cx), before + 3, "then the call's card");
     let conversation = page.read_with(cx, |page, _| page.conversation().map(String::from));
     assert_eq!(conversation.as_deref(), Some("c1"));
     assert!(page.read_with(cx, |page, _| page.row()).needs_you);
