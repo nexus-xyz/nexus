@@ -463,8 +463,8 @@ pub(crate) struct Outside {
     watched: HashSet<String>,
     waiting: HashSet<String>,
     claims: Vec<Claim>,
-    /// When a cloud machine's next scheduled run is due, epoch ms. Read from the store, which no lease may wait for
-    /// under `live`.
+    /// When a cloud machine's next scheduled run or continue is due, epoch ms. Read from the store, which no lease may
+    /// wait for under `live`.
     next_run: Option<i64>,
     /// The commands left running on purpose (`keep_running`): their claims serve ([`Claim::serves`]).
     serving: Vec<crate::running_work::Serving>,
@@ -680,7 +680,7 @@ impl Workbench {
                 .config()
                 .machine_awake
                 .is_some()
-                .then(|| self.next_schedule_at())
+                .then(|| self.next_wake_at(now_ms()))
                 .flatten(),
         }
     }

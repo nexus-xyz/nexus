@@ -2,7 +2,7 @@
 //!
 //! [`SessionStore`] takes what a `watchSession` subscription pushes, in order, and applies the rules in
 //! `docs/protocol`: skip an event it has, never keep a gap, let a final event replace its streamed text, and drop
-//! text it can no longer trust. It does no I/O and knows no UI toolkit. In GPUI, wrap it in an entity that views
+//! text it can no longer trust. It does no I/O and knows no UI toolkit. In the desktop app, wrap it in an entity that views
 //! observe, and notify when [`SessionStore::apply`] says something changed.
 //!
 //! [`SessionList`] and [`AccountList`] keep the rows of the list subscriptions in the same way.

@@ -9,7 +9,7 @@ import { platform } from '@/services/platform'
 
 const Cards = part(() => import('./TrayCards').then((m) => m.TrayCards))
 
-// Above the message box (GPUI shared_terminals): the commands that wait for the person, and for a few seconds those the
+// Above the message box: the commands that wait for the person, and for a few seconds those the
 // person allowed and that have ended.
 
 /** The most finished cards at once. */

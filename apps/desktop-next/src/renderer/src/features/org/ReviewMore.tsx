@@ -20,20 +20,32 @@ const listed = (text: string) => text.split(',').map((one) => one.trim()).filter
 
 interface Field { label: string; hint?: string; value: string; placeholder?: string; wide?: boolean; money?: boolean; right?(text: string): boolean; save(text: string): void }
 
-/** Goes into the draft as somebody leaves the field. One that is not right stays, and says so. */
-function Field({ label, hint, value, placeholder, wide, money, right = () => true, save, locked }: Field & { locked: boolean }) {
-  const [text, setText] = useState<string>()
+/** Keep unparsed input above More options. Closing it unmounts the fields, not the draft. */
+export function useReviewFields() {
+  type Entry = { text: string; wrong: boolean }
+  const [entries, setEntries] = useState<Record<string, Entry | undefined>>({})
+  const put = (label: string, entry?: Entry) => setEntries((all) => ({ ...all, [label]: entry }))
+  return { entries, put, invalid: Object.values(entries).some((entry) => entry?.wrong), clear: () => setEntries({}) }
+}
+
+type Fields = ReturnType<typeof useReviewFields>
+
+function Field({ label, hint, value, placeholder, wide, money, right = () => true, save, locked, fields }: Field & { locked: boolean; fields: Fields }) {
   const id = useId()
-  const wrong = text !== undefined && !right(text)
+  const entry = fields.entries[label]
+  const wrong = entry?.wrong
+  const reason = money ? 'Enter an amount above zero, such as 12.50.' : 'Enter a whole number from 1 to 9,999,999.'
   const width = wide ? 'w-64 max-w-full' : 'w-24'
   return (
-    <Row label={label} hint={hint}>
+    <Row label={label} hint={wrong ? <span id={id} className="text-destructive">{reason}</span> : hint}>
       {money && <span className="text-sm text-muted-foreground">$</span>}
       <div className={width}>
-        <Input id={id} aria-label={label} placeholder={placeholder} disabled={locked} aria-invalid={wrong} value={text ?? value} onChange={(event) => {
-          setText(event.target.value)
-          if (right(event.target.value)) save(event.target.value)
-        }} onBlur={() => !wrong && setText(undefined)} />
+        <Input aria-label={label} aria-describedby={wrong ? id : undefined} placeholder={placeholder} disabled={locked} aria-invalid={wrong} value={entry?.text ?? value} onChange={(event) => {
+          const text = event.target.value
+          const valid = right(text)
+          fields.put(label, { text, wrong: !valid })
+          if (valid) save(text)
+        }} onBlur={() => !wrong && fields.put(label)} />
       </div>
     </Row>
   )
@@ -43,9 +55,9 @@ const amount = (text: string) => /^\d+(\.\d{1,2})?$/.test(text) && Number(text) 
 const count = (text: string) => /^[1-9]\d{0,6}$/.test(text)
 
 /** What few repositories change. `set` puts it into the page's draft. */
-export function ReviewMore({ repo, config, locked, connected, set }: { repo: string; config: ReviewChoices; locked: boolean; connected: boolean; set(change: Partial<ReviewChoices>): void }) {
+export function ReviewMore({ repo, config, locked, connected, set, fields }: { fields: Fields; repo: string; config: ReviewChoices; locked: boolean; connected: boolean; set(change: Partial<ReviewChoices>): void }) {
   const { filters, output, caps, limits, model_plan: plan } = config
-  const field = (one: Field) => <Field key={one.label} {...one} locked={locked} />
+  const field = (one: Field) => <Field key={one.label} {...one} locked={locked} fields={fields} />
   const many = (label: string, value: string[], save: (next: string[]) => void, more?: Partial<Field>) => field({ label, value: value.join(', '), wide: true, save: (text) => save(listed(text)), ...more })
   return (
     <More holds={[]}>

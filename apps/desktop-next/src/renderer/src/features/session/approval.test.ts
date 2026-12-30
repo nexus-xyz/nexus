@@ -25,7 +25,7 @@ it('writes hidden characters out, and wants such a command read in its card', ()
   expect(lineOf('claude', prompt('Bash', { command: 'echo 👩‍💻 ok' })).whole).toBe(true)
 })
 
-// The cases of the GPUI app's fixture (crates/nexus-session-types/fixtures/approval_preview.json).
+// The cases of the desktop app's fixture (crates/nexus-session-types/fixtures/approval_preview.json).
 it.each([
   ['claude', 'Bash', { command: 'make check', description: 'Run the checks', timeout: 2000, run_in_background: false }, 'make check', undefined],
   ['codex', 'Bash', { command: 'cargo test', cwd: '/work', environmentId: 'local', timeout_ms: 1000, justification: 'Run tests' }, 'cargo test', '/work'],

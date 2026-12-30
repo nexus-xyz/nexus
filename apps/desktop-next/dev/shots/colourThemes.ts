@@ -30,4 +30,5 @@ const themes = {
     if (!(await main())) throw new Error('No color')
   },
 }
-export default { wide: appearance, phone: { ...appearance, size: [390, 844] }, themes } satisfies Shots
+const restore = { path: '/settings?section=appearance&row=default-interface', run: (page: Page) => page.getByRole('button', { name: 'Restore', exact: true }).waitFor() }
+export default { wide: appearance, phone: { ...appearance, size: [390, 844] }, themes, restore } satisfies Shots

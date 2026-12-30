@@ -1,7 +1,7 @@
 //! Comments on diff lines in the Changes view: lines picked in a file's diff and a comment join
 //! the composer's draft as a chip, so several can pile up before one send. On send each becomes plain Markdown the
 //! agent reads: the file, the lines, the picked diff in a fence, then the comment, ahead of what was typed. Picking
-//! itself is the app's own: GPUI Kit's diff selection in Nexus GPUI.
+//! itself is the app's own.
 
 use serde::{Deserialize, Serialize};
 

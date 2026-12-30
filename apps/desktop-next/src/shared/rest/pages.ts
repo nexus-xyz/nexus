@@ -1,7 +1,7 @@
 import { defineLater } from './api'
 import type { Readers } from './share'
 
-// One page of your own, and the comments on a page: the shapes of GPUI's library_share.rs and page_comment_rules.rs.
+// One page of your own, and the comments on a page.
 
 export type Audience = 'org' | 'teams' | 'people' | 'external' | 'public'
 export interface PageShare {

@@ -3,6 +3,7 @@ import type { Candidate } from '@shared/rest/projects'
 import { PersonAvatar } from '@/features/faces'
 import { useGithubTrip } from '@/models/github'
 import { AgentMark, Button, Spinner } from '@/ui'
+import { REPO_BOX } from './RepoPick'
 
 const names = (all: readonly string[]) => (all.length < 2 ? all.join('') : `${all.slice(0, -1).join(', ')} and ${all.at(-1)}`)
 
@@ -16,7 +17,7 @@ export function NoRepos({ org, admins, onChange }: { org: string; admins: readon
   const others = admins.length - shown.length
   const member = need === 'admin'
   return (
-    <div className="flex h-[172px] shrink-0 flex-col items-center justify-center gap-2 rounded-md px-6 text-center ring-1 ring-ring-control ring-inset">
+    <div className={`${REPO_BOX} items-center justify-center-safe gap-2 overflow-y-auto px-6 text-center`}>
       <AgentMark of="github" size={28} />
       <p className="text-sm font-medium">No repositories yet</p>
       {unread ? (

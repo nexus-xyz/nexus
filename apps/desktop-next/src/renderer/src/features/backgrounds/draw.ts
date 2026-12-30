@@ -1,9 +1,10 @@
 import type { Say } from './art.worker'
 import type { Art } from './choice'
-import { gridOf } from './fields'
+import { gridOf, MEADOW_PARTS } from './fields'
 
 export interface Drawing {
   move(on: boolean): void
+  colour(on: boolean): void
   stop(): void
 }
 
@@ -12,7 +13,15 @@ const inkOf = (room: Element) => (getComputedStyle(room).color.match(/[\d.]+/g) 
 
 /** Lays a canvas of dots in `room`, which `worker` draws, and keeps it to the room's size and the theme's ink. `start` goes to
  *  the worker with its first words. `seen`: its first picture is there. */
-export function dots(room: HTMLElement, worker: Worker, gridOf: (width: number, height: number, density: number) => { cell: number; dot: number; cols: number; rows: number }, start: object, seen?: () => void) {
+export function dots(
+  room: HTMLElement,
+  worker: Worker,
+  gridOf: (width: number, height: number, density: number) => { cell: number; dot: number; cols: number; rows: number },
+  start: object,
+  seen?: () => void,
+  /** What the worker is told of the theme's colours, at the start and each time they change. */
+  inks: () => object = () => ({ ink: inkOf(room) }),
+) {
   const canvas = document.createElement('canvas')
   // There with its first picture.
   canvas.className = 'turn-pose absolute top-0 left-0 max-w-none opacity-0'
@@ -40,7 +49,7 @@ export function dots(room: HTMLElement, worker: Worker, gridOf: (width: number, 
   }
   const first = fit() ?? { width: 1, height: 1, density: 1 }
   const offscreen = canvas.transferControlToOffscreen()
-  say({ kind: 'start', canvas: offscreen, ...first, ink: inkOf(room), ...start }, [offscreen])
+  say({ kind: 'start', canvas: offscreen, ...first, ...inks(), ...start }, [offscreen])
   worker.addEventListener('message', ({ data }) => {
     if (data !== 'drawn') return
     canvas.classList.remove('opacity-0')
@@ -58,9 +67,9 @@ export function dots(room: HTMLElement, worker: Worker, gridOf: (width: number, 
   })
   sizes.observe(room)
   const tint = () => {
-    say({ kind: 'ink', ink: inkOf(room) })
+    say({ kind: 'ink', ...inks() })
     // Once more when the page has the new colours for certain: ink of the old theme cannot be seen on the new one.
-    requestAnimationFrame(() => say({ kind: 'ink', ink: inkOf(room) }))
+    requestAnimationFrame(() => say({ kind: 'ink', ...inks() }))
   }
   const dark = matchMedia('(prefers-color-scheme: dark)')
   dark.addEventListener('change', tint)
@@ -69,6 +78,7 @@ export function dots(room: HTMLElement, worker: Worker, gridOf: (width: number, 
 
   return {
     say,
+    tint,
     stop() {
       clearTimeout(later)
       sizes.disconnect()
@@ -82,9 +92,31 @@ export function dots(room: HTMLElement, worker: Worker, gridOf: (width: number, 
   }
 }
 
-/** Puts `art` in `room`. */
-export function draw(room: HTMLElement, art: Art, moving: boolean, seen?: () => void): Drawing {
+/** Coloured Meadow's tokens (tokens.css), whole here so that Tailwind keeps them. */
+const MEADOW: Record<(typeof MEADOW_PARTS)[number], string> = { sky: '--color-meadow-sky', cloud: '--color-meadow-cloud', hills: '--color-meadow-hills', grass: '--color-meadow-grass' }
+
+/** A token's colour in `room`'s theme: `light-dark()` is worked out only on a property that uses it. */
+function colourOf(room: Element, token: string) {
+  const probe = document.createElement('i')
+  probe.style.color = `var(${token})`
+  room.append(probe)
+  const rgb = inkOf(probe)
+  probe.remove()
+  return rgb
+}
+
+/** Puts `art` in `room`, coloured if it has colours and `coloured` says so. */
+export function draw(room: HTMLElement, art: Art, moving: boolean, coloured: boolean, seen?: () => void): Drawing {
   const worker = new Worker(new URL('./art.worker.ts', import.meta.url), { type: 'module' })
-  const { say, stop } = dots(room, worker, gridOf, { art, moving }, seen)
-  return { move: (on) => say({ kind: 'moving', moving: on } satisfies Say), stop }
+  let colour = coloured
+  const inks = () => ({ ink: inkOf(room), colours: colour && art === 'meadow' ? MEADOW_PARTS.map((part) => colourOf(room, MEADOW[part])) : undefined })
+  const { say, stop, tint } = dots(room, worker, gridOf, { art, moving }, seen, inks)
+  return {
+    move: (on) => say({ kind: 'moving', moving: on } satisfies Say),
+    colour(on) {
+      colour = on
+      tint()
+    },
+    stop,
+  }
 }

@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { failed } from '@/models/notices'
 import { Button, Icon } from '@/ui'
 
-/** For what the person's role can't do: the question to send an owner or admin, copied (GPUI's locked controls). */
+/** For what the person's role can't do: the question to send an owner or admin, copied. */
 export function AskAdmin({ message, label = 'Ask an admin' }: { message: string; label?: string }) {
   const [asked, setAsked] = useState(false)
   if (asked)

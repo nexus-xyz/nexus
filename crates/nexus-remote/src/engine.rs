@@ -1,5 +1,5 @@
-//! Where a desktop app's Code commands go: the app's own workbench while it holds the store's lock, or the background
-//! service that holds it ("Keep agents running when Nexus quits", [`crate::local`]). Nexus GPUI's runner sends all its
+//! Where the desktop app's Code commands go: the app's own workbench while it holds the store's lock, or the background
+//! service that holds it ("Keep agents running when Nexus quits", [`crate::local`]). The desktop app's runner sends all its
 //! commands through it, and its outside access runs its tools through it.
 //!
 //! Each method has the name and the answer of the `nexus_workbench::api::Api` method the app called before, so the

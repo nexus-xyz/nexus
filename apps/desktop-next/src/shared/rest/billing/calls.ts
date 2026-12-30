@@ -41,7 +41,7 @@ const change = (value: unknown): PlanChange => {
 }
 
 const money = (value: unknown) => `$${(num(value) ?? 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}`
-/** What a redeemed code gave (GPUI billing/redeem.rs `gift`), in one line. */
+/** What a redeemed code gave, in one line. */
 export function gift(answer: unknown): string {
   const a = obj(answer)
   const p = a.promo ? obj(a.promo) : null

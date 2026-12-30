@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { MessageSquarePlus, Mic, Reply } from 'lucide-react'
 import { Dictate, useInvite } from '@/features/dictation'
 import { openSideChat } from '@/models/beside'
@@ -13,7 +13,27 @@ import type { Picked } from './Cite'
 
 /** Over the passage: the ways to answer it, then a box for the reply. */
 export function CiteMenu({ session, picked, onReply, onClose }: { session: string; picked: Picked; onReply(): void; onClose(): void }) {
+  const menu = useRef<HTMLDivElement>(null)
   const [replying, setReplying] = useState<string>()
+  // The reply can be wider than the toolbar and grow as the person types.
+  useLayoutEffect(() => {
+    const box = menu.current!
+    const place = () => {
+      const { offsetWidth: width, offsetHeight: height } = box
+      const above = picked.top - 6 - height
+      const top = above >= 8 ? above : picked.bottom + 6
+      box.style.left = `${Math.max(8, Math.min(picked.left - width / 2, innerWidth - width - 8))}px`
+      box.style.top = `${Math.max(8, Math.min(top, innerHeight - height - 8))}px`
+    }
+    place()
+    const resize = new ResizeObserver(place)
+    resize.observe(box)
+    window.addEventListener('resize', place)
+    return () => {
+      resize.disconnect()
+      window.removeEventListener('resize', place)
+    }
+  }, [picked])
   /** The reply is spoken. */
   const [spoken, setSpoken] = useState(false)
   const signedIn = useSignedIn()
@@ -28,7 +48,7 @@ export function CiteMenu({ session, picked, onReply, onClose }: { session: strin
     await openSideChat(session, undefined, (side) => writeDraft(side, `${quoteBlock(quote)}\n\n`))
   }
   return (
-    <div className="animate-pop fixed z-40 -translate-x-1/2 -translate-y-full rounded-md bg-lid p-1 shadow-pop ring-1 ring-ring-menu" style={{ top: picked.top - 6, left: picked.left }}>
+    <div ref={menu} className="animate-pop fixed z-40 w-max max-w-[calc(100vw-16px)] rounded-md bg-lid p-1 shadow-pop ring-1 ring-ring-menu">
       {replying === undefined ? (
         // Pressing a button must not clear the selection first.
         <div role="toolbar" aria-label="Selected text" className="flex gap-0.5" onPointerDown={(e) => e.preventDefault()}>
@@ -43,7 +63,7 @@ export function CiteMenu({ session, picked, onReply, onClose }: { session: strin
           {signedIn && <IconButton icon={Mic} label="Reply by voice" onClick={() => (setSpoken(true), reply())} />}
         </div>
       ) : (
-        <div data-box className="flex w-80 items-end gap-1">
+        <div data-box className="flex w-80 max-w-full items-end gap-1">
           <textarea
             autoFocus
             rows={1}

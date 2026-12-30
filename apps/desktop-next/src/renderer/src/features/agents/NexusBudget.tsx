@@ -18,10 +18,14 @@ export function NexusBudget() {
           </span>
         }
         label="Nexus budget"
-        hint={[`${figure} ${rest}`, used === undefined && `Resets ${resets}`].filter(Boolean).join(' · ')}
+        hint={
+          <>
+            {[`${figure} ${rest}`, used === undefined && `Resets ${resets}`].filter(Boolean).join(' · ')}
+            {used !== undefined && <LimitBars of={[{ name: 'Month', left: 100 - used, used, low: used >= 85, resets, back: resets }]} className="pointer-events-none mt-2" />}
+          </>
+        }
         open={() => navigate('settings', { section: 'usage' })}
       />
-      {used !== undefined && <LimitBars of={[{ name: 'Month', left: 100 - used, used, low: used >= 85, resets, back: resets }]} className="-mt-0.5 ml-11 pb-3" />}
     </Section>
   )
 }

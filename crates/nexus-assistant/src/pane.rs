@@ -1,5 +1,5 @@
-//! The Assistant's pane without GPUI: what it holds and how each answer of the agent API
-//! changes it. The view is the app's `pages/agent.rs`. The rules, wire types and words are `crate::agent`'s.
+//! The Assistant's pane without the desktop UI: what it holds and how each answer of the agent API
+//! changes it. The rules, wire types and words are `crate::agent`'s.
 //!
 //! The agent API is its own service, not Gateway. The Gateway backend calls it with the person's token
 //! (the app's `gateway::Gateway::agent`) and hands back its answer as [`Chunk`]s. Without an agent API, or signed out,

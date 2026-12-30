@@ -1,6 +1,6 @@
 ---
 name: desktop-sandbox
-description: Run a Nexus desktop build in a sandbox of its own and test it end to end without the person's mouse, keyboard or app. The Electron app (apps/desktop-next) by default; the GPUI app only when the person asks for it. The sandbox has its own store, settings and engine, a headless screen (Xvfb, or KWin), and the person's Nexus sign-in, device key and agent logins, so nobody signs in again. Agents click and type by role and text, read the accessibility tree, call the app and its engine, and take screenshots; the person can open any sandbox in a window. Use when the user says "test it in a sandbox", "e2e test the app", "spawn a sandbox", "screenshot the app", "check it in the running app", "open your sandbox", "gpui sandbox", or runs /desktop-sandbox [up|down|view|shot|click|call|...] [args]. Linux only.
+description: Test the Nexus Electron app (apps/desktop-next) in a Linux sandbox with its own screen, settings and engine. Use it for end-to-end tests, screenshots or /desktop-sandbox. Drive the app by role and text, read the accessibility tree and call the engine. The sandbox can copy the person's sign-in without touching their running app.
 ---
 
 # Desktop sandbox
@@ -10,9 +10,6 @@ A sandbox is a second app with its own folders, on a screen of its own. The pers
 
 Run the script as `.agent/skills/desktop-sandbox/scripts/nexus-sandbox` from a checkout of this repository. The
 examples below call it `nexus-sandbox`.
-
-This page is about the Electron app, which is the default. **Use the GPUI app only when the person asks for it**: then
-pass `--shell gpui` and read [references/gpui.md](references/gpui.md) instead of the rest of this page.
 
 ## Start one
 
@@ -49,7 +46,7 @@ and `-`. Pick one per test, such as the PR or the feature.
 
 | What | From | How |
 | --- | --- | --- |
-| Nexus sign-in | The Electron app's `vault.json`; else the GPUI app's | One entry, copied 0600 |
+| Nexus sign-in | The Electron vault or, if needed, the previous installation's vault | Copy only the Gateway entry with permissions 0600 |
 | Device key | Beside the sign-in (`<gateway>#e2e-device`) | Copied: Gateway sees the same computer and asks for no new device approval |
 | Claude Code, Codex and other agent logins | The person's `~/.claude`, `~/.codex`, ... | Nothing is copied: HOME stays the person's |
 | Settings | The app's `desktop.json`, its engine's `settings.json`, the Gateway address | Copied once; a sandbox never takes the global shortcut, never starts at login, skips the first steps |
@@ -120,8 +117,7 @@ start with `--no-sign-in`, or point the sandbox at a fake with `--env NEXUS_URL=
 - Linux only, with `dbus-run-session`, Node.js and the app's `npm ci` (the driver is its `playwright-core`).
 - A dev checkout runs Chromium without its sandbox (`--no-sandbox`) unless `chrome-sandbox` is setuid root. A packaged
   app keeps its own.
-- The `nexus` CLI's `sessions` commands talk to the GPUI app's outside-access socket, which the Electron app does not
-  have. Use `call` and `app` instead.
+- Use `call` and `app` for sessions. The `nexus` CLI cannot control Electron sessions.
 - An Xvfb screen has no window manager: the window keeps the size it asks for. `--window` and `view` need KWin.
 - Sandboxes live in `~/.local/share/nexus-sandboxes` (`NEXUS_SANDBOX_HOME` moves them). Each costs memory: the app,
   its engine and each MCP server an agent starts. Run a few, not dozens, and `down --purge` each one when done.

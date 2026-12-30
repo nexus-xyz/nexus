@@ -1,6 +1,5 @@
 //! Settings › Keep awake, below the master switch (`Settings::keep_awake`): which activities hold this computer awake,
-//! how long one piece of work may hold it, and whether the display stays on. The app's keep-awake worker applies it
-//! (`apps/desktop/src/keep_awake.rs`).
+//! how long one piece of work may hold it, and whether the display stays on. The app's keep-awake worker applies it.
 
 use nexus_workbench::awake::Activity;
 use serde::{Deserialize, Serialize};

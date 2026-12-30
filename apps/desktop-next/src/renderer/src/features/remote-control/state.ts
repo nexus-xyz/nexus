@@ -8,7 +8,7 @@ import { useRemoteOn } from './on'
 import { nextQuestion, type Question } from './questions'
 
 // Remote control as the engine on this computer has it, and the questions it asks the person. The window reads it every
-// 3 s while the person looks at it, as the GPUI app does, so a phone that asks is answered at once; and once a minute
+// 3 s while the person looks at it, as the desktop app does, so a phone that asks is answered at once; and once a minute
 // otherwise, which the person sees when they come back.
 
 declare module '@/models/registry' {

@@ -22,6 +22,8 @@ const PAGES: readonly (readonly [site: string, app: string])[] = [
   ['/library', '/library'],
   ['/board', '/channels'],
   ['/board/:channel', '/channel/:channel'],
+  ['/meetings', '/meetings'],
+  ['/meetings/:meeting', '/meeting/:meeting'],
 ]
 
 /** Addresses of before, and pages of the website that are part of another view here. They open that view, and the address then says its own. */
@@ -48,6 +50,8 @@ const OLD: readonly (readonly [site: string, app: string])[] = [
   ['/spend/calls/:call', '/settings?section=usage-calls&call=:call'],
   ['/products/:product', '/settings?section=usage&by=product'],
   ['/analytics', '/settings?section=usage'],
+  ['/meetings/notes', '/meetings?tab=notes'],
+  ['/meetings/series', '/meetings?tab=recurring'],
 ]
 
 /** A page of Settings: where the website has it, when that is not `/settings/<section>`. */
@@ -72,6 +76,7 @@ const SETTINGS: Record<string, string> = {
   bots: '/bots',
   models: '/models',
   'model-providers': '/models/providers',
+  apps: '/apps',
 }
 /** One team, as Settings names it: `row=team:<slug>`. The website has a page for each. */
 const TEAM = /^team:(.+)$/
@@ -166,6 +171,11 @@ export function fromSite(path: string, search = '', hash = ''): string | undefin
     const channel = query.get('channel')!
     query.delete('channel')
     return join(`/channel/${encodeURIComponent(channel)}`, query)
+  }
+  // One app, as emails and older notices name it.
+  if (page === '/apps' && query.get('app')) {
+    anchor = query.get('app')!
+    query.delete('app')
   }
   for (const [site, app] of [...OLD, ...PAGES]) {
     const named = fit(site, page)

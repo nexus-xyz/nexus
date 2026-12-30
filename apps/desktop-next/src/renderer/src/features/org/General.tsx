@@ -15,7 +15,7 @@ import { SyncedSessions } from './SyncedSessions'
 const ask = (title: string, name: string, value: unknown, body?: string) =>
   confirm({ title, body, action: 'Save', run: () => call('org.setSetting', { name, value }).then(() => void notify(savedText(name, value), { tone: 'success' })) })
 
-/** What GPUI says once a change is saved (pages/general.rs `saved_text`). */
+/** What the desktop app says once a change is saved. */
 function savedText(name: string, value: unknown): string {
   if (name === 'requireDeviceApprovals') return value ? 'Saved. New devices now need approval from a trusted device.' : 'Saved. New devices no longer need approval.'
   if (name === 'chatRetentionDays') return 'Saved. Messages older than this are deleted.'

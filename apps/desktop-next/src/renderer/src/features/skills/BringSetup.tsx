@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { confirm, Loaded, Note, Row, Section, useSave, useWeb } from '@/features/settings'
 import { useOffered } from '@/models/engineSettings'
 import { changeMcpServer, type Offered, offersOf, runsOf, useMcpServers } from '@/models/mcpServers'
+import { failed } from '@/models/notices'
 import { call } from '@/services/platform'
 import { Badge, Button, Checkbox } from '@/ui'
 import type { SetupFound } from '@shared/contract/setup'
@@ -106,7 +107,9 @@ export function BringSetup() {
         foot="Nothing leaves this computer until you click Import, and the files here are never changed. The keys and tokens of your MCP servers are not copied: you add them in MCP servers."
         action={
           <div className="flex items-center gap-2">
-            <Button size="sm" title="Also checks a project's .claude, .cursor, CLAUDE.md and AGENTS.md" onClick={() => void save.save(async () => setProject((await call('app.pickFolder')) ?? project))}>
+            <Button size="sm" title="Also checks a project's .claude, .cursor, CLAUDE.md and AGENTS.md" onClick={() => void call('app.pickFolder').then((folder) => {
+              if (folder) setProject(folder)
+            }, failed("Couldn't open the folder picker"))}>
               Choose folder…
             </Button>
             <Button size="sm" onClick={() => void scan.refetch()} loading={scan.isFetching}>

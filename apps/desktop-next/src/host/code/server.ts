@@ -8,7 +8,7 @@ import { log } from '../log'
 import { type ServerKind, SERVERS } from './languages'
 import { frame, type Message, reader } from './wire'
 
-// One language server for one project (GPUI language_server/protocol.rs). It ends with the last file that is open in it.
+// One language server for one project. It ends with the last file that is open in it.
 
 const START_MS = 15_000
 const JAVA_START_MS = 45_000

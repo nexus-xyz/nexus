@@ -1,6 +1,6 @@
 //! Privacy and trust for a native shell: the agent API's pause, what Nexus can see per account, and
 //! Revoke all access, read strictly as the kit's `agent-privacy.ts` reads them, with the words of Nexus UI's
-//! `lib/agent-privacy.ts`. Nexus GPUI draws it (`desktop-gpui/src/pages/assistant_views/privacy.rs`).
+//! `lib/agent-privacy.ts`.
 //!
 //! - `GET` and `PUT /agent/pause` with `{"paused"}`: whether the person paused the Assistant.
 //! - `GET /agent/privacy`: the pause, the person's live agent links, and per connected account what Nexus reads, what

@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 
 /**
  * What a bot's run answered: the text its agent wrote in the run's own cloud session, after the last prompt. The desktop
- * draws the run's whole transcript (`crates/nexus-desktop-models/src/bots_runs.rs`); the phone shows the answer, and
+ * draws the run's whole transcript; the phone shows the answer, and
  * Open shows the session's transcript (`cloud-sessions/[id]`). The events come from Gateway's stored history, so reading
  * never wakes the run's machine.
  */

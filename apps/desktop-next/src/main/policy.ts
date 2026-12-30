@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { app } from 'electron'
 
-// What an administrator set on this computer. The keys and places are the GPUI app's (crates/nexus-desktop-core
+// What an administrator set on this computer. The keys and places are the desktop app's (crates/nexus-desktop-core
 // policy.rs): macOS preferences, the Windows policy key, nothing on Linux.
 
 const isOff = (value: string) => /^(0+|0x0+|false|no|off|disabled)$/i.test(value.trim())
@@ -27,7 +27,7 @@ async function registry(): Promise<Found> {
   return found
 }
 
-/** macOS preferences of the GPUI app's domain, with what a configuration profile forces over the person's own. */
+/** macOS preferences of the desktop app's domain, with what a configuration profile forces over the person's own. */
 async function preferences(): Promise<Found> {
   const script = `ObjC.import('Foundation'); const all = $.NSUserDefaults.alloc.initWithSuiteName('xyz.nexus.mac'); const found = {}; for (const name of ${JSON.stringify(NAMES)}) { const value = all.objectForKey(name); if (value.isNil()) continue; found[name] = String(ObjC.unwrap(value)); if (all.objectIsForcedForKeyInDomain(name, 'xyz.nexus.mac')) found.forced = [...(found.forced ?? []), name] }; JSON.stringify(found)`
   try {

@@ -89,7 +89,7 @@ function One({ entry, mark }: { entry: Entry; mark: Marking }) {
     <li className={cn(pageRow, 'group/item min-h-10')}>
       <Dot on={!entry.read} />
       <EntryMark entry={entry} />
-      <button type="button" onClick={open} className={cn('min-w-0 flex-1 truncate py-1.5 text-left text-sm', entry.read ? 'text-secondary' : 'font-medium text-foreground')}>
+      <button type="button" onClick={open} className={cn('min-w-0 flex-1 py-1.5 text-left text-sm wrap-anywhere', entry.read ? 'text-secondary' : 'font-medium text-foreground')}>
         {entry.title}
         {entry.count > 1 && ` (${entry.count})`}
         {!entry.read && <span className="sr-only">, unread</span>}

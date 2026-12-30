@@ -356,7 +356,7 @@ pub(super) fn start(
                     state.output.push(&bytes[..n]);
                     state.last_output = Some(std::time::Instant::now());
                     output.moves();
-                    // A screen answers a cursor query only for a person's command (GPUI's `accepts_input`), so
+                    // A screen answers a cursor query only for a person's command, so
                     // answer the agent's. Unanswered, ConPTY holds the command's output, and a tool that probes the
                     // terminal (`gh` asks for its colours, then the cursor) waits seconds for each query. The
                     // cursor answer tells the probe that no colour answer comes. Two answers re-run a command on

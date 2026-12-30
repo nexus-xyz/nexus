@@ -1,5 +1,5 @@
 //! App actions from outside the app: the `nexus` CLI (`nexus app do`) and other clients the person granted outside
-//! access (nexus-desktop-mcp's `outside`). No session acts, so the change has no transcript row; the person's notice
+//! access. No session acts, so the change has no transcript row; the person's notice
 //! names the client instead, and its Undo works as an agent's does.
 
 use serde_json::{Value, json};

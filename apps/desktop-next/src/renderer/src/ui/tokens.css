@@ -261,6 +261,12 @@
   --color-note-iris: #a9b8ff;
   --color-note-orchid: #dca7ec;
   --color-note-ink: #111113;
+  /* Meadow, coloured (features/backgrounds): dots of these lie on the page, or on a see-through window's wash, as the
+     ink's do. In light the clouds are a slate blue: white dots would not show on white. */
+  --color-meadow-sky: light-dark(#2f74cc, #7cb8ff);
+  --color-meadow-cloud: light-dark(#6b7f99, #e3eaf3);
+  --color-meadow-hills: light-dark(#3a7a74, #6fae9c);
+  --color-meadow-grass: light-dark(#3d8c3f, #72bf5e);
 
   /* Shadows */
   --shadow-sm: 0 1px 2px light-dark(rgb(0 0 0 / 0.06), transparent); /* lift: light buttons and cards */
@@ -389,7 +395,7 @@
 }
 
 /*
- * A see-through window (models/glass.ts, after GPUI's frost.rs). The desktop, blurred by the system, shows through the
+ * A see-through window. The desktop, blurred by the system, shows through the
  * window's wash; the card with the list and the page lies on that, and is denser: it holds the words. The alphas and the
  * strength of `--glass-more` (0 at Frost, 1 at Glass) come from the page's root, light and dark. What floats lies on a
  * blur of its own, and stays more solid than the page: it covers text. Without `data-glass` nothing here counts, and nothing blurs.

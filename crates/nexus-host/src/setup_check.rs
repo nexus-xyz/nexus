@@ -19,7 +19,7 @@ use nexus_workbench::cloud_setup::{FailureReport, ReportOutput};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::cloud::{CloudFile, Sources};
+use crate::cloud::{CloudFile, Sources, is_outage};
 use crate::files::Credentials;
 use crate::secrets::{Redactor, UNAVAILABLE, Unavailable, UploadSecrets};
 use crate::server::Server;
@@ -39,6 +39,14 @@ pub struct CheckFile {
 const LOOK: Duration = Duration::from_secs(5);
 /// The host stops looking after this; Gateway fails a check with no answer on its own.
 const GIVE_UP: Duration = Duration::from_secs(65 * 60);
+/// How many times a report is sent while Gateway can't be reached or can't answer. How the check ended is sent for about
+/// ten minutes, since Gateway fails a check it hears no end of. `verifying` stops sooner: the end is reported after it.
+const TRIES: (u32, u32) = (5, 15);
+/// The wait after the first try, twice as long after each next one, and the longest.
+#[cfg(not(test))]
+const WAITS: (Duration, Duration) = (Duration::from_secs(2), Duration::from_secs(60));
+#[cfg(test)]
+const WAITS: (Duration, Duration) = (Duration::from_millis(1), Duration::from_millis(5));
 /// The longest step Gateway keeps.
 const MAX_STEP: usize = 500;
 
@@ -191,7 +199,7 @@ pub(crate) async fn watch(
     }
 }
 
-/// Sends a report, a few times when Gateway does not answer. Gateway's refusal is only logged.
+/// Sends a report, again while Gateway does not answer ([`TRIES`]). Gateway's refusal is only logged.
 async fn send(
     sources: &Sources,
     file: &CloudFile,
@@ -223,7 +231,9 @@ async fn send_report(
     outcome: Option<&Outcome>,
     secrets: &UploadSecrets,
 ) {
-    for attempt in 0..5u32 {
+    let tries = if outcome.is_some() { TRIES.1 } else { TRIES.0 };
+    let mut wait = WAITS.0;
+    for attempt in 1..=tries {
         let Ok(redactor) = secrets.snapshot().await else {
             eprintln!("nexus-host: setup report withheld. {UNAVAILABLE}");
             return;
@@ -240,13 +250,16 @@ async fn send_report(
             .await
         {
             Ok(_) => return,
-            Err(nexus_client::Error::Core(core)) => {
-                eprintln!("nexus-host: Gateway refused the setup check's report: {}", core.message);
+            Err(error) if !is_outage(&error) => {
+                eprintln!("nexus-host: Gateway refused the setup check's report: {error}");
                 return;
             }
             Err(error) => {
                 eprintln!("nexus-host: could not send the setup check's report: {error}");
-                tokio::time::sleep(Duration::from_secs(2u64.pow(attempt + 1))).await;
+                if attempt < tries {
+                    tokio::time::sleep(wait).await;
+                    wait = (wait * 2).min(WAITS.1);
+                }
             }
         }
     }
@@ -324,6 +337,54 @@ mod tests {
             version: Some(2),
             script: None,
         }
+    }
+
+    fn ready() -> Outcome {
+        Outcome {
+            ok: true,
+            commit: Some("abcdef1".into()),
+            step: None,
+            output: None,
+        }
+    }
+
+    /// One 500 dropped how the check ended, and Gateway failed the check an hour later.
+    #[tokio::test]
+    async fn a_checks_end_reaches_gateway_after_an_outage() {
+        let dir = tempfile::tempdir().expect("host folder");
+        let secrets = UploadSecrets::for_test(dir.path());
+        let failures = std::sync::atomic::AtomicUsize::new(0);
+        let (url, seen) = crate::test_http::gateway_replies(8, move |_, _| {
+            match failures.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0..7 => (500, json!({ "error": { "message": "Something went wrong." } })),
+                _ => (200, json!({})),
+            }
+        })
+        .await;
+        let client = Client::new(crate::gateway::client_options(&url, None));
+        send_report(&client, "cm_1", &check(), Some(&ready()), &secrets).await;
+
+        let requests = tokio::time::timeout(Duration::from_secs(10), seen).await;
+        let requests = requests.expect("sent until Gateway took it").expect("requests");
+        let sent: Value = serde_json::from_slice(&requests[7].1).expect("report JSON");
+        assert_eq!(sent["status"], "ok");
+    }
+
+    /// Gateway answered: the check is over, or the machine is not its own.
+    #[tokio::test]
+    async fn a_refused_report_is_not_sent_again() {
+        let dir = tempfile::tempdir().expect("host folder");
+        let secrets = UploadSecrets::for_test(dir.path());
+        let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = sent.clone();
+        let (url, _seen) = crate::test_http::gateway_replies(2, move |_, _| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            (409, json!({ "error": { "message": "The check is over." } }))
+        })
+        .await;
+        let client = Client::new(crate::gateway::client_options(&url, None));
+        send_report(&client, "cm_1", &check(), Some(&ready()), &secrets).await;
+        assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     /// A ready setup is `ok`, with or without a saved script: with none, the Nexus default ran.

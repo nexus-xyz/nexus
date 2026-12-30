@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { LocalBanner } from '@/features/local-banner'
 import { allLimits, readBefore } from '@/lib/limits'
 import { AllowDevice, bareAgent, InstallStep, inOrder, isHere, type Manages, nameOf, openWhen, PlanRow, PlanWaiting, runsWhere, useConnecting } from '@/features/plans'
@@ -190,13 +190,15 @@ function TerminalSetup() {
   return (
     <Section title="Set up any terminal" foot="The test request uses Nexus Gateway and may incur a charge.">
       {(['claude', 'codex'] as const).map((id) => (
-        <Row key={id} label={id === 'claude' ? 'Claude Code' : 'Codex'} lead={<AgentMark of={id} />}>
-          <Button size="sm" aria-expanded={agent === id} onClick={() => setAgent(agent === id ? undefined : id)}>
-            {agent === id ? 'Hide steps' : 'Show steps'}
-          </Button>
-        </Row>
+        <Fragment key={id}>
+          <Row label={id === 'claude' ? 'Claude Code' : 'Codex'} lead={<AgentMark of={id} />}>
+            <Button size="sm" aria-expanded={agent === id} onClick={() => setAgent(agent === id ? undefined : id)}>
+              {agent === id ? 'Hide steps' : 'Show steps'}
+            </Button>
+          </Row>
+          {agent === id && <Commands agent={id} gateway={gateway} />}
+        </Fragment>
       ))}
-      {agent && <Commands agent={agent} gateway={gateway} />}
     </Section>
   )
 }
@@ -216,7 +218,7 @@ function Commands({ agent, gateway }: { agent: 'claude' | 'codex'; gateway?: str
   ]
   if (origin.startsWith('https://') && !origin.includes("'")) steps.unshift(['Install Nexus with Node.js 22.6 or later', `curl -fsSL '${origin}/install.sh' | bash`])
   return steps.map(([label, text]) => (
-    <Row key={label} label={label} hint={<code className="selectable break-words font-hint">{text}</code>}>
+    <Row key={label} nested label={label} hint={<code className="selectable break-words font-hint">{text}</code>}>
       <Button size="sm" aria-label={`Copy command: ${label}`} onClick={() => void navigator.clipboard.writeText(text).then(() => notify('Copied'), failed("Couldn't copy the command"))}>
         Copy
       </Button>

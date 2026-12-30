@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { failed, notify } from '@/models/notices'
 import { call } from '@/services/platform'
-import { Badge, Button, Checkbox, Dialog, FieldLabel, Input, Select, Textarea } from '@/ui'
+import { Badge, Button, Checkbox, Dialog, FieldLabel, Select, Textarea } from '@/ui'
 import { originName, readMemoryFile } from '@shared/nexus-agent/memoryFile'
 import { ASK_THE_OTHER, type Kind, MOST_NOTES, NOTE_CHARS, type Prepared, prepareExport, prepareText } from '@shared/nexus-agent/memoryImport'
 import type { Note } from '@shared/nexus-agent/settings'
@@ -143,9 +143,15 @@ function Review({ found, from, room, back, close }: { found: Prepared; from: str
       )}
       <ul className="divide-y divide-border">
         {rows.map((row, at) => (
-          <li key={at} className="flex items-center gap-3 px-1 py-2">
-            <Checkbox label={`Import “${row.text}”`} disabled={row.known} checked={row.on} onCheckedChange={(on) => change(at, { on })} />
-            {row.known ? <span className="min-w-0 flex-1 text-sm break-words text-muted-foreground">{row.text}</span> : <span className="min-w-0 flex-1"><Input aria-label="Note" className="w-full" value={row.text} onChange={(event) => change(at, { text: event.target.value })} /></span>}
+          <li key={at} className="flex items-start gap-3 px-1 py-2">
+            <span className={row.known ? undefined : 'pt-2'}>
+              <Checkbox label={`Import “${row.text}”`} disabled={row.known} checked={row.on} onCheckedChange={(on) => change(at, { on })} />
+            </span>
+            {row.known ? (
+              <span className="min-w-0 flex-1 text-sm break-words text-muted-foreground">{row.text}</span>
+            ) : (
+              <Textarea aria-label="Note" rows={1} className="min-h-8! min-w-0 flex-1 resize-none! field-sizing-content" value={row.text} onChange={(event) => change(at, { text: event.target.value })} />
+            )}
             {row.known && <Badge>Already saved</Badge>}
           </li>
         ))}

@@ -34,7 +34,7 @@ const all = {
       if (body.config) Object.assign(intent, JSON.parse(String(body.config)))
       return route.fulfill({ json: { ok: true, repo: body.repo, drafts: body.draft_rules ? [
         { path: '.review-bot/rules/errors.md', state: 'proposed', text: '---\ntitle: Errors say what to do next\n---\nAn error message names the problem and the next step.' },
-        { path: '.review-bot/rules/tests.md', state: 'proposed', text: '---\ntitle: A fix comes with a test\n---\nA pull request that fixes a bug adds a test that fails without it.' },
+        { path: '.review-bot/rules/tests.md', state: 'proposed', text: '---\ntitle: A fix comes with a test\n---\nA pull request that fixes a bug adds a test that fails without it. Reproduce the issue with the smallest input that fails. Use the same steps after the fix. Make sure the test checks the result, not just that the code runs. Describe any steps that need a real device.' },
       ] : [] } })
     })
     await page.getByRole('button', { name: 'Review settings' }).first().click()
@@ -50,4 +50,77 @@ const all = {
     if (JSON.stringify([filters.skip_title, filters.skip_labels, output.suggestions, Object.keys(rest)]) !== '[["WIP"],["wip","no-review"],true,[]]') throw new Error(JSON.stringify(sent.at(-1)))
   },
 }
-export default { wide: review, phone: { ...review, size: [390, 844] }, all, 'all-phone': { ...all, size: [390, 3000] } } satisfies Shots
+const suggestions = (state: 'reading' | 'failed' | 'long') => ({
+  path: all.path,
+  run: async (page: Page) => {
+    await all.run(page)
+    const again = page.getByRole('button', { name: 'Suggest again' })
+    const text = page.getByText(/^A pull request that fixes a bug/)
+    await text.scrollIntoViewIfNeeded()
+    if (state === 'long') {
+      if (await text.evaluate((el) => el.scrollHeight > el.clientHeight)) throw new Error('The rule is cut short')
+      return
+    }
+    await page.route('**/v1/robustness/review/connect', (route) => {
+      if (state === 'failed') return route.fulfill({ json: { drafts_error: 'The repository did not answer.' } })
+    })
+    await again.click()
+    if (state === 'reading') {
+      if (!(await again.locator('svg').count())) throw new Error('Suggest again has no spinner')
+      if (await page.getByRole('button', { name: 'Keep these' }).locator('svg').count()) throw new Error('Keep shows a spinner')
+    } else {
+      await page.getByText(/The repository did not answer/).waitFor()
+      if (await page.getByText(/Not saved/).count()) throw new Error('A failed suggestion looked like a failed save')
+      await page.getByRole('alert').filter({ hasText: "Couldn't suggest rules" }).waitFor()
+    }
+  },
+})
+
+const limits = (connected: boolean, correct: boolean) => ({
+  path: all.path,
+  run: async (page: Page) => {
+    await page.route('**/v1/robustness/review/status?*', (route) => route.fulfill({ json: {
+      contract: 1, viewer: { can: { configure: true } },
+      repository: { repo: new URL(route.request().url()).searchParams.get('repo'), connected, intent: {} },
+    } }))
+    await page.getByRole('button', { name: 'Review settings' }).first().click()
+    const more = page.getByRole('button', { name: 'More options' })
+    await more.click()
+    const files = page.getByRole('textbox', { name: 'Most files' })
+    const price = page.getByRole('textbox', { name: 'Most per hour' })
+    const save = page.getByRole('button', { name: connected ? 'Save' : 'Set up Review', exact: true })
+    await files.fill('1500')
+    await files.fill('1500x')
+    await price.fill('12.501')
+    await files.evaluate((input) => input.scrollIntoView({ block: 'center' }))
+    if (await save.isEnabled()) throw new Error('An invalid limit can be saved')
+    await page.getByText(/Enter a whole number/).waitFor()
+    await page.getByText(/Enter an amount/).waitFor()
+    if (!correct) return
+    await more.click()
+    await files.waitFor({ state: 'hidden' })
+    if (await save.isEnabled()) throw new Error('A hidden invalid limit can be saved')
+    await more.click()
+    if ((await files.inputValue()) !== '1500x') throw new Error('The invalid limit was lost')
+    await files.fill('1500')
+    if (await save.isEnabled()) throw new Error('An invalid amount can be saved')
+    await price.fill('12.50')
+    if (!(await save.isEnabled())) throw new Error('Valid limits cannot be saved')
+  },
+})
+
+export default {
+  limits: limits(true, false),
+  'correct-limits': limits(true, true),
+  'setup-limits': limits(false, true),
+  wide: review,
+  phone: { ...review, size: [390, 844] },
+  all,
+  'all-phone': { ...all, size: [390, 3000] },
+  reading: suggestions('reading'),
+  'reading-phone': { ...suggestions('reading'), size: [390, 844] },
+  failed: suggestions('failed'),
+  'failed-phone': { ...suggestions('failed'), size: [390, 844] },
+  long: suggestions('long'),
+  'long-phone': { ...suggestions('long'), size: [390, 844] },
+} satisfies Shots
