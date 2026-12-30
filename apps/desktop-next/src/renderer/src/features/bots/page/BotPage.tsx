@@ -4,6 +4,7 @@ import type { Bot } from '@shared/rest/bots'
 import { navigate, replaceRoute } from '@/models/navigation'
 import { useNexusThere } from '@/models/nexusState'
 import { useAccess } from '@/models/access'
+import { cn } from '@/lib/cn'
 import { Button, EmptyState, Icon, IconButton, Loaded, Menu, MenuContent, MenuTrigger, Skeleton, Tabs, TabsList, TabsTrigger, Tooltip, ViewBar } from '@/ui'
 import { pauseBot, useActing, useAdmin, useBot, useRenamingBot } from '../api'
 import { BotItems } from '../BotMenu'
@@ -76,7 +77,7 @@ function Head({ bot, tab }: { bot: Bot; tab: Tab }) {
             </h1>
           )}
           {bot.owner === 'company' && (
-            <Tag>
+            <Tag className="phone:hidden">
               <Icon icon={Building2} size={12} /> <span className="@max-[640px]:hidden">{orgName || 'Company'} bot</span>
             </Tag>
           )}
@@ -127,4 +128,4 @@ const PageTabs = ({ bot, tab }: { bot: string; tab: Tab }) => (
   </Tabs>
 )
 
-const Tag = ({ children }: { children: React.ReactNode }) => <span className="flex h-5 shrink-0 items-center gap-1 rounded-sm bg-well px-1.5 text-xs text-muted-foreground">{children}</span>
+const Tag = ({ children, className }: { children: React.ReactNode; className?: string }) => <span className={cn('flex h-5 shrink-0 items-center gap-1 rounded-sm bg-well px-1.5 text-xs text-muted-foreground', className)}>{children}</span>
