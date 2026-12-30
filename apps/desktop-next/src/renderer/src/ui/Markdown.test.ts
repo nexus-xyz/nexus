@@ -24,6 +24,23 @@ it.each([
   expect(draw({ text })).toContain(kept)
 })
 
+it.each(['if a[i](j and LAST', 'a ![x](y more. LAST', 'see [x](y "z) and LAST'])('keeps the words after a `](` that nothing closes: %j', (text) => {
+  expect(draw({ text })).toContain('LAST')
+})
+
+it.each(['https://exam', './src/ma', 'src/ma'])('still hides an address that was stopped halfway: %s', (address) => {
+  const html = draw({ text: `See [the docs](${address}` })
+  expect(html).toContain('the docs')
+  expect(html).not.toContain(address)
+  expect(html).not.toContain('](')
+})
+
+it.each(['See [the docs](', 'See [the docs](https://exam\n'])('reads a link that was stopped as before: %j', (text) => {
+  const html = draw({ text })
+  expect(html).toContain('the docs')
+  expect(html).not.toContain('](')
+})
+
 // What was cut is now read as Markdown. Its HTML stays words, and nothing loads or runs by itself.
 it.each([
   'a <script>alert(1) b',
@@ -36,6 +53,9 @@ it.each([
   'a <b\nonclick=alert(1) c',
   'a <b [x](javascript:alert(1)) <javascript:alert(1)>',
   'ends in <scr',
+  'x[1](javascript:alert(1) and b',
+  '[a](<img src=x onerror=alert(1) b',
+  '![a](https://evil.example/p.png and b',
 ])('draws no HTML of an answer: %j', (text) => {
   for (const streaming of [true, false]) {
     const html = draw({ text, streaming })

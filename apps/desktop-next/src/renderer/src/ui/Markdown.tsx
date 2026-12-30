@@ -210,10 +210,21 @@ const notebookLinks: StreamdownProps['remarkPlugins'] = [...Object.values(defaul
 const COMPONENTS: StreamdownProps['components'] = { a: Link, inlineCode: Code, img: RemotePicture }
 const PLAIN: StreamdownProps['components'] = { img: RemotePicture }
 
-// What gets closed for a half-written answer. A tag is left out only while the words still come: in finished text
-// `i<b` looks like one, and all that follows it would be lost.
+// What gets closed for a half-written answer. While the words still come, a half-written tag is left out. In finished
+// text `i<b` looks like one, and all that follows it would be lost. So would what follows a `](` that nothing closes,
+// unless it is an address that was stopped halfway.
 const COMING: StreamdownProps['remend'] = { htmlTags: true }
 const COME: StreamdownProps['remend'] = { htmlTags: false }
+const NO_LINKS: StreamdownProps['remend'] = { htmlTags: false, links: false, images: false }
+// A `)` that closes it. One behind a quote may belong to a title, so it does not count.
+const CLOSED = /^(?:[^()"']|\([^()"']*\))*\)/
+const HALF_ADDRESS = /^(?:(?:https?:|mailto:|file:|#|\.{0,2}\/|[\w.-]+\/)\S*)?$/
+function repair(text: string, streaming: boolean) {
+  if (streaming) return COMING
+  const at = text.lastIndexOf('](')
+  const rest = text.slice(at + 2).trimEnd()
+  return at < 0 || CLOSED.test(rest) || HALF_ADDRESS.test(rest) ? COME : NO_LINKS
+}
 
 interface MarkdownProps {
   text: string
@@ -231,7 +242,7 @@ export const Markdown = memo(function Markdown({ text, streaming = false, whole 
   const content = files && !code ? asPaths(source) : source
   return (
     <div className="prose selectable">
-      <Streamdown plugins={plugins} controls={controls} lineNumbers={false} isAnimating={streaming} parseIncompleteMarkdown={!whole} remend={streaming ? COMING : COME} animated={false} components={code ? { ...components, code } : components} remarkPlugins={files && code ? notebookLinks : undefined}>
+      <Streamdown plugins={plugins} controls={controls} lineNumbers={false} isAnimating={streaming} parseIncompleteMarkdown={!whole} remend={repair(content, streaming)} animated={false} components={code ? { ...components, code } : components} remarkPlugins={files && code ? notebookLinks : undefined}>
         {/* Until the math library is here, a formula reads as its words, not as dollar signs. */}
         {withoutMarks(content, !!plugins.math)}
       </Streamdown>
