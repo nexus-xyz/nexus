@@ -51,8 +51,20 @@ pub(crate) fn hold_for(status: u16, headers: &[(String, String)]) -> Option<Dura
 
 /// When a client may send its next call. Gateway limits each credential, so every client of this process with the same
 /// Gateway and credential shares one ([`Hold::of`]): every window, view and loop of one app waits for one window.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Hold(Arc<Mutex<Option<Instant>>>);
+#[derive(Debug, Clone)]
+pub(crate) struct Hold {
+    until: Arc<Mutex<Option<Instant>>>,
+    now: fn() -> Instant,
+}
+
+impl Default for Hold {
+    fn default() -> Self {
+        Self {
+            until: Arc::default(),
+            now: Instant::now,
+        }
+    }
+}
 
 impl Hold {
     /// The hold of `api_key` on Gateway `base` in this process. A client without a credential gets its own.
@@ -73,8 +85,8 @@ impl Hold {
 
     /// Hold every call for `wait` from now, unless a longer hold already stands.
     pub(crate) fn extend(&self, wait: Duration) {
-        let until = Instant::now() + wait;
-        let mut held = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let until = (self.now)() + wait;
+        let mut held = self.until.lock().unwrap_or_else(|p| p.into_inner());
         if held.is_none_or(|held| held < until) {
             *held = Some(until);
         }
@@ -89,15 +101,23 @@ impl Hold {
 
     /// How long the next call still waits.
     pub(crate) fn left(&self) -> Option<Duration> {
-        let held = *self.0.lock().unwrap_or_else(|p| p.into_inner());
-        held.and_then(|until| until.checked_duration_since(Instant::now()))
+        let held = *self.until.lock().unwrap_or_else(|p| p.into_inner());
+        held.and_then(|until| until.checked_duration_since((self.now)()))
             .filter(|left| !left.is_zero())
     }
 
-    /// Wait out the hold, if one stands.
+    /// Each response can extend the hold to at most 60 seconds from now.
+    /// Later responses can extend it again, so a caller can wait longer than 60 seconds in total.
     pub(crate) async fn wait(&self) {
-        if let Some(left) = self.left() {
+        while let Some(left) = self.left() {
             tokio::time::sleep(left).await;
+        }
+    }
+
+    #[cfg(feature = "blocking")]
+    pub(crate) fn wait_blocking(&self, sleep: impl Fn(Duration)) {
+        while let Some(left) = self.left() {
+            sleep(left);
         }
     }
 }
