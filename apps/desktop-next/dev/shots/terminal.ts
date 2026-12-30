@@ -12,8 +12,91 @@ const open = async (page: Page) => {
 const at = { world: 'workbench', path: '/session/cs_bench' }
 const tall = async (page: Page) => Math.round((await panel(page).boundingBox())!.height)
 
+// Hold the exit of the shell until the person has chosen where to type.
+async function readyToExit(page: Page) {
+  let exit: (() => void) | undefined
+  await page.routeWebSocket(/\/engine$/, (socket) => {
+    const server = socket.connectToServer()
+    server.onMessage((message) => {
+      const frame = JSON.parse(String(message)) as { event?: string; sub?: number; payload?: { terminal: string } }
+      if (frame.event === 'terminalOutput' && frame.payload?.terminal === 'tm_sh')
+        exit = () => socket.send(JSON.stringify({ sub: frame.sub, event: 'terminalExit', payload: { terminal: 'tm_sh', exitCode: 0 } }))
+      socket.send(message)
+    })
+  })
+  await page.reload()
+  await open(page)
+  assert.ok(exit)
+  return exit
+}
+
 export default {
   open: { ...at, run: open },
+  // The shell that opens under the next tab must not take the next arrow.
+  tabs: {
+    ...at,
+    run: async (page) => {
+      await open(page)
+      await page.getByRole('button', { name: 'New terminal' }).click()
+      const tabs = page.getByRole('tablist', { name: 'Terminals' })
+      await tabs.getByRole('tab', { name: 'Terminal 2' }).press('ArrowLeft')
+      await page.getByText('git status').first().waitFor()
+      assert.equal(await tabs.locator('[aria-selected=true]:focus').count(), 1)
+      await page.keyboard.press('ArrowRight')
+      await tabs.getByRole('tab', { name: 'Terminal 2', selected: true }).waitFor()
+      assert.equal(await tabs.locator('[aria-selected=true]:focus').count(), 1)
+    },
+  },
+  rename: {
+    ...at,
+    run: async (page) => {
+      await open(page)
+      const tab = page.getByRole('tab', { selected: true, name: 'Terminal 1' })
+      await tab.press('F2')
+      const name = page.getByRole('textbox', { name: 'Terminal name' })
+      await name.fill('server')
+      await name.press('Escape')
+      assert.ok(await tab.evaluate((button) => button === document.activeElement))
+      await page.keyboard.press('F2')
+      await name.fill('server')
+      await name.press('Enter')
+      assert.ok(await page.getByRole('tab', { name: 'server' }).evaluate((button) => button === document.activeElement))
+    },
+  },
+  remove: {
+    ...at,
+    run: async (page) => {
+      await open(page)
+      await page.getByRole('button', { name: 'New terminal' }).click()
+      const second = page.getByRole('tab', { name: 'Terminal 2' })
+      await second.press('Delete')
+      await second.waitFor({ state: 'detached' })
+      await page.getByText('git status').first().waitFor()
+      assert.ok(await page.getByRole('tab', { name: 'Terminal 1' }).evaluate((button) => button === document.activeElement))
+    },
+  },
+  exit: {
+    ...at,
+    run: async (page) => {
+      const exit = await readyToExit(page)
+      const box = page.locator('main textarea[data-composer]')
+      await box.fill('Keep typing')
+      exit()
+      await page.getByRole('button', { name: /Press Enter to start a new one/ }).waitFor()
+      assert.ok(await box.evaluate((field) => field === document.activeElement))
+    },
+  },
+  'exit-focused': {
+    ...at,
+    run: async (page) => {
+      const exit = await readyToExit(page)
+      await panel(page).locator('.xterm').click()
+      exit()
+      const restart = page.getByRole('button', { name: /Press Enter to start a new one/ })
+      await restart.waitFor()
+      assert.ok(await restart.evaluate((button) => button === document.activeElement))
+    },
+  },
   /** Under the session and the side pane. */
   pane: {
     ...at,

@@ -1,4 +1,4 @@
-import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
+import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { Columns2, Plus, Rows2, SquareTerminal, X } from 'lucide-react'
 import type { Terminal } from '@shared/nexus-kit/protocol/types'
@@ -28,6 +28,14 @@ export function Terminals({ session, trailing, titleBar }: TerminalsProps) {
   const layout = useLayout(session)
   const [refused, setRefused] = useState<string>()
   const [focused, setFocused] = useState<string>()
+  const tabs = useRef<HTMLDivElement>(null)
+  const deleting = useRef<HTMLButtonElement | null>(null)
+  // Closing waits for the server. Return to the selected tab only if the person did not move on.
+  useLayoutEffect(() => {
+    if (!deleting.current || deleting.current.isConnected) return
+    deleting.current = null
+    if (document.activeElement === document.body) tabs.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus()
+  }, [list.data])
   // Open one shell on first use. Do not reopen it after the person closes the last shell.
   const first = useRef<string>(undefined)
   const { mutate: start, isPending: starting } = useMutation({ mutationFn: newGroup, onSuccess: (made) => setFocused(made.id), onError: failed("The terminal didn't start") })
@@ -110,7 +118,7 @@ export function Terminals({ session, trailing, titleBar }: TerminalsProps) {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <Bar titleBar={titleBar}>
-        <div role="tablist" aria-label="Terminals" className="scroll-x flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
+        <div ref={tabs} role="tablist" aria-label="Terminals" className="scroll-x flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
           {now.groups.map((g, i) => (
             <Tab
               key={g.id}
@@ -121,8 +129,15 @@ export function Terminals({ session, trailing, titleBar }: TerminalsProps) {
                 change((l) => ({ ...l, groups: l.groups.map((one) => (one.id === g.id ? { ...one, name } : one)) }))
                 changeTerminal(session, g.terminals[0]!, { kind: 'rename', title: name }).catch(() => {})
               }}
-              onClose={() => void end(g.terminals)}
-              onStep={(step) => change((l) => ({ ...l, active: l.groups[(i + step + l.groups.length) % l.groups.length]!.id }))}
+              onClose={(from) => {
+                deleting.current = from ?? null
+                void end(g.terminals)
+              }}
+              onStep={(step) => {
+                const next = (i + step + now.groups.length) % now.groups.length
+                change((l) => ({ ...l, active: l.groups[next]!.id }))
+                tabs.current?.querySelectorAll<HTMLElement>('[role="tab"]')[next]?.focus()
+              }}
             />
           ))}
         </div>
@@ -233,9 +248,14 @@ function Divider({ row, onDrag }: { row: boolean; onDrag(delta: number): void })
   )
 }
 
-function Tab({ name, selected, onSelect, onRename, onClose, onStep }: { name: string; selected: boolean; onSelect(): void; onRename(name: string): void; onClose(): void; onStep(step: number): void }) {
+function Tab({ name, selected, onSelect, onRename, onClose, onStep }: { name: string; selected: boolean; onSelect(): void; onRename(name: string): void; onClose(from?: HTMLButtonElement): void; onStep(step: number): void }) {
   const [editing, setEditing] = useState<string>()
   const tab = useRef<HTMLButtonElement>(null)
+  const restore = useRef(false)
+  useLayoutEffect(() => {
+    if (restore.current) tab.current?.focus()
+    restore.current = false
+  }, [editing])
   useEffect(() => {
     if (selected) tab.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, [selected])
@@ -253,19 +273,21 @@ function Tab({ name, selected, onSelect, onRename, onClose, onStep }: { name: st
         onChange={(e) => setEditing(e.target.value)}
         onBlur={save}
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return
           if (e.key === 'Enter') save()
           else if (e.key === 'Escape') setEditing(undefined)
           else return
+          restore.current = true
           e.preventDefault()
           e.stopPropagation()
         }}
         className="h-7 w-32 text-sm"
       />
     )
-  const keys = (e: KeyboardEvent) => {
+  const keys = (e: KeyboardEvent<HTMLButtonElement>) => {
     if (e.key === 'F2') setEditing(name)
     else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') onStep(e.key === 'ArrowRight' ? 1 : -1)
-    else if (e.key === 'Delete') onClose()
+    else if (e.key === 'Delete') onClose(e.currentTarget)
     else return
     e.preventDefault()
     e.stopPropagation()
@@ -275,7 +297,7 @@ function Tab({ name, selected, onSelect, onRename, onClose, onStep }: { name: st
       <button ref={tab} type="button" role="tab" aria-selected={selected} tabIndex={selected ? 0 : -1} title="Double-click to rename" onClick={onSelect} onDoubleClick={() => setEditing(name)} onKeyDown={keys} className="h-7 max-w-40 truncate pr-1 pl-2.5">
         {name}
       </button>
-      <IconButton size="sm" icon={X} label={`Close ${name}`} tooltip={false} tabIndex={-1} onClick={onClose} />
+      <IconButton size="sm" icon={X} label={`Close ${name}`} tooltip={false} tabIndex={-1} onClick={() => onClose()} />
     </span>
   )
 }
