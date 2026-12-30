@@ -43,6 +43,14 @@ const overlay = (page: Page) =>
   })
 
 export const settings: Checks = {
+  'settings: the session notification label follows its switch': async ({ page }) => {
+    await section(page, 'notifications')
+    const sessions = page.getByRole('switch', { name: 'Session notifications', exact: true })
+    await sessions.click()
+    await page.getByText('Session notifications are off', { exact: true }).waitFor()
+    await sessions.click()
+    await page.getByText('Session notifications are on', { exact: true }).waitFor()
+  },
   'settings: another organization from the pill, and the way back from Personal': async ({ page }) => {
     const pill = page.getByRole('radiogroup', { name: 'Whose settings' })
     const arrow = page.getByRole('button', { name: /^Switch organization/ })
