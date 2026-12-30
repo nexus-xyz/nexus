@@ -1,6 +1,7 @@
-import { type KeyboardEvent, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { keepFilePlace, placeOf } from '@/models/places'
+import { takeFocus } from '@/models/workbench/files'
 import { Button, EmptyState } from '@/ui'
 import { openNotebook } from '../read'
 import type { Notebook as Book } from '../notebook'
@@ -42,6 +43,7 @@ function Cells({ book: { cells, language }, session, path, image }: Props & { bo
       scroller.current?.focus({ preventScroll: true })
     }
   }, [])
+  useEffect(() => takeFocus(path, scroller), [path])
   // Source and preview have different scroll positions. Store the cell and offset separately because heights vary.
   const row = path + '\0cell'
   const offset = path + '\0offset'

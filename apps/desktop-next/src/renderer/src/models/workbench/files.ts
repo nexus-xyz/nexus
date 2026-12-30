@@ -276,9 +276,35 @@ export interface FilesView {
 const fresh: FilesView = { tabs: [], closed: [], expanded: {}, query: '', by: 'name', all: false, preview: true, drafts: {} }
 const MAX_TABS = 20
 
-/** A file that was opened to be typed in: its editor takes the cursor once it is drawn, if that is soon. */
+/** A file that was asked for by hand: its view takes the cursor once it is drawn, if that is soon. */
 export const useCursor = scopedStore<{ path?: string; asked: number }>(() => ({ asked: -Infinity }))
-export const focusFile = (path: string) => useCursor.setState({ path, asked: performance.now() })
+// A person who types after asking keeps the cursor where they type.
+const stopAsking = () => useCursor.setState({ asked: -Infinity })
+export function focusFile(path: string) {
+  globalThis.window?.addEventListener('input', stopAsking, { capture: true, once: true })
+  useCursor.setState({ path, asked: performance.now() })
+}
+
+/** Gives `target` the focus when its file is asked for. Returns how to stop listening. */
+export function takeFocus(path: string, target: { readonly current: { focus(options?: FocusOptions): void } | null }) {
+  let later: ReturnType<typeof setTimeout> | undefined
+  function look() {
+    clearTimeout(later)
+    const { path: wanted, asked } = useCursor.getState()
+    if (wanted !== path || performance.now() - asked > 5_000) return
+    // After the dialog that asked has given the focus back.
+    later = setTimeout(() => {
+      target.current?.focus({ preventScroll: true })
+      stopAsking()
+    }, 80)
+  }
+  look()
+  const stop = useCursor.subscribe(look)
+  return () => {
+    stop()
+    clearTimeout(later)
+  }
+}
 
 export const useFilesViews = scopedStore<Record<string, FilesView>>(() => ({}))
 export const useFilesView = (session: string): FilesView => useFilesViews((s) => s[session]) ?? fresh
