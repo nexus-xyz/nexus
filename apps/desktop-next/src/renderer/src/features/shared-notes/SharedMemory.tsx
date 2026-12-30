@@ -149,18 +149,18 @@ function Notes({ notes, unreadable }: { notes: readonly Note[]; unreadable: numb
           </>
         }
       >
-        {chosen.length > 0 && (
+        {shown.length > 0 && (
           <Row
-            lead={<Checkbox label="Select all notes" checked={chosen.length === shown.length ? true : 'indeterminate'} onCheckedChange={() => setPicked(new Set(chosen.length === shown.length ? [] : shown.map(({ id }) => id)))} />}
-            label={`${chosen.length} selected`}
+            lead={<Checkbox label="Select all notes" checked={chosen.length === shown.length ? true : chosen.length ? 'indeterminate' : false} onCheckedChange={() => setPicked(new Set(chosen.length === shown.length ? [] : shown.map(({ id }) => id)))} />}
+            label={chosen.length ? `${chosen.length} selected` : 'Select all notes'}
           >
-            <Button size="sm" onClick={() => setOpen({ kind: 'move', notes: chosen })}>
+            <Button size="sm" disabled={!chosen.length} onClick={() => setOpen({ kind: 'move', notes: chosen })}>
               Move
             </Button>
-            <Button size="sm" onClick={() => setOpen({ kind: 'copy', notes: chosen })}>
+            <Button size="sm" disabled={!chosen.length} onClick={() => setOpen({ kind: 'copy', notes: chosen })}>
               Copy
             </Button>
-            <Button size="sm" onClick={() => remove(chosen)}>
+            <Button size="sm" disabled={!chosen.length} onClick={() => remove(chosen)}>
               Delete
             </Button>
           </Row>

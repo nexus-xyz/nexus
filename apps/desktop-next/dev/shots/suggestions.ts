@@ -28,7 +28,7 @@ export default {
       await box(page).fill(typed)
       await page.getByRole('button', { name: 'Pull request #12, open' }).click()
       await page.getByRole('button', { name: 'Checks, comments and merge' }).click()
-      await page.getByRole('button', { name: 'Send to agent' }).click()
+      await page.getByRole('button', { name: 'Draft message to agent' }).click()
       assert.ok((await box(page).inputValue()).startsWith(`${typed}\n\nFix pull request #12`))
     },
   },

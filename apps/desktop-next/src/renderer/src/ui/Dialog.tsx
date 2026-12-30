@@ -23,9 +23,10 @@ function Leaves({ sheet, quick }: { sheet?: boolean; quick?: boolean }) {
   return <span ref={mark} hidden />
 }
 
+// Each portal paints its shade after the previous panel and before its own.
 function Shade({ quick }: { quick?: boolean }) {
   return (
-    <D.Overlay className={cn(quick ? 'animate-quick' : 'animate-fade', 'no-drag fixed inset-0 z-40 bg-scrim')}>
+    <D.Overlay className={cn(quick ? 'animate-quick' : 'animate-fade', 'no-drag fixed inset-0 z-50 bg-scrim')}>
       <Leaves quick />
     </D.Overlay>
   )
@@ -79,7 +80,7 @@ export function Dialog({ open, onOpenChange, title, mark, description, children,
           {/* The room above it: what fills the box to its edges, and what scrolls in it, start at the same line. */}
           <div className={cn('scroll-y -mt-1 flex min-h-0 flex-col gap-4 px-5 pb-5 empty:hidden', full && 'max-sm:flex-1')}><Comes>{children}</Comes></div>
           {footer && (
-            <div className="flex shrink-0 items-center justify-end gap-2 border-t border-border px-5 py-3">
+            <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3">
               {cancel && (
                 <D.Close asChild>
                   <Button>{cancel}</Button>

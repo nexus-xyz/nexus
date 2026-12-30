@@ -251,20 +251,20 @@ function Members({ team, manage, userId, spent, makeDefault }: { team: TeamDetai
               <>
                 {member ? (
                   <>
-                    <div className="truncate">
+                    <div>
                       {member.name || member.email || 'Someone'}
                       {member.userId === userId && ' (you)'}
                     </div>
-                    {member.name && <div className="truncate text-xs text-muted-foreground">{member.email}</div>}
+                    {member.name && <div className="text-xs text-muted-foreground">{member.email}</div>}
                   </>
                 ) : (
                   <>
-                    <div className="truncate">{waiting!.email}</div>
-                    <div className="truncate text-xs text-muted-foreground">Pending until they join</div>
+                    <div>{waiting!.email}</div>
+                    <div className="text-xs text-muted-foreground">Pending until they join</div>
                   </>
                 )}
                 {/* A narrow card has no room for more columns: what they say goes under the name. */}
-                <span className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground lg:hidden">
+                <span className="hidden flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground @max-3xl:flex">
                   {memberFacts({
                     lead: (member ?? waiting)!.lead,
                     pending: !member,
@@ -272,7 +272,7 @@ function Members({ team, manage, userId, spent, makeDefault }: { team: TeamDetai
                     home: waiting?.home ?? false,
                     spentUsd: member ? spent?.[member.userId] : undefined,
                   }).map((fact) => (
-                    <span key={fact.key} className="min-w-0 sm:whitespace-nowrap">
+                    <span key={fact.key} className="min-w-0">
                       {fact.key === 'role' ? (
                         <>
                           <span className="sr-only">{fact.label}: </span>
@@ -287,9 +287,9 @@ function Members({ team, manage, userId, spent, makeDefault }: { team: TeamDetai
               </>
             ),
           },
-          { head: 'Role', wide: true, cell: ({ member, waiting }) => <Badge tone={(member ?? waiting)!.lead ? 'info' : 'neutral'}>{roleLabel((member ?? waiting)!.lead)}</Badge> },
-          { head: 'Spent, 30 days', wide: true, end: true, cell: ({ member }) => spendLabel(member ? spent?.[member.userId] : undefined) },
-          { head: 'Default team', wide: true, cell: ({ member, waiting }) => defaultTeamLabel(!member, member?.isDefault ?? false, waiting?.home ?? false) },
+          { head: 'Role', wide: 'very', cell: ({ member, waiting }) => <Badge tone={(member ?? waiting)!.lead ? 'info' : 'neutral'}>{roleLabel((member ?? waiting)!.lead)}</Badge> },
+          { head: 'Spent, 30 days', wide: 'very', end: true, cell: ({ member }) => spendLabel(member ? spent?.[member.userId] : undefined) },
+          { head: 'Default team', wide: 'very', cell: ({ member, waiting }) => defaultTeamLabel(!member, member?.isDefault ?? false, waiting?.home ?? false) },
           {
             head: '',
             cell: ({ member, waiting }) => (

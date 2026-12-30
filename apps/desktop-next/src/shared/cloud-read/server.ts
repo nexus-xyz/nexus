@@ -3,6 +3,7 @@ import type { Rest } from '../rest/api'
 import { bool, list, num, obj, type Obj, query, seg, str } from '../rest/read'
 import type { Served } from '../served'
 import { eventsOfChat } from './chat'
+import { fromRoom, roomSessions } from '../channelSessions'
 import { chatOf, type Held, sessionOf } from './rows'
 import { READ_ONLY, READ_ONLY_WORDS } from './words'
 
@@ -70,6 +71,7 @@ const final = (error: unknown) => {
 export class CloudReads implements Served {
   readonly #peers = new Set<Peer>()
   #rows = new Map<string, Held>()
+  #rooms = new Set<string>()
   readonly #watched = new Map<string, Watched>()
   #lookedAt = Date.now()
   /** Calls in a row that Gateway did not want or could not answer. */
@@ -281,6 +283,8 @@ export class CloudReads implements Served {
     // Better some of them than none, and the rest with the next look.
     if (!this.#loaded && !parts.includes('read')) return
     const next = whole && all ? found : new Map([...this.#rows, ...found])
+    this.#rooms = roomSessions([...next.values()].map(({ row, root, startedBy }) => ({ id: row.id, parent: row.parent, root, startedBy })), this.#rooms)
+    for (const id of this.#rooms) next.delete(id)
     const changed = [...next].filter(([id, { row }]) => JSON.stringify(this.#rows.get(id)?.row) !== JSON.stringify(row)).map(([, { row }]) => row)
     const removed = [...this.#rows.keys()].filter((id) => !next.has(id))
     this.#rows = next
@@ -312,6 +316,8 @@ export class CloudReads implements Served {
   }
 
   async #held(session: string): Promise<Held> {
+    const missing = () => refuse('not_found', 'session_not_found', 'This session is not here.')
+    if (this.#rooms.has(session)) return missing()
     const known = this.#rows.get(session)
     if (known) return known
     // Opened by its link before the list is here. A chat says so by its id.
@@ -320,7 +326,17 @@ export class CloudReads implements Served {
       if (error.status !== 404 && error.status !== 400) throw error
       return read('/v1/chat/sessions', chatOf)
     })
-    return found ?? refuse('not_found', 'session_not_found', 'This session is not here.')
+    if (!found || fromRoom({ id: session, startedBy: found.startedBy })) return missing()
+    // A direct link can arrive before the list. Verify its ancestry before serving events.
+    const seen = new Set([session])
+    for (let ancestor = found.root && found.root !== session ? found.root : found.row.parent; ancestor;) {
+      if (seen.has(ancestor) || this.#rooms.has(ancestor) || seen.size > 32) return missing()
+      seen.add(ancestor)
+      const parent = this.#rows.get(ancestor) ?? sessionOf(obj(await this.rest().get(`/v1/sessions/${seg(ancestor)}`)), this.org?.id)
+      if (!parent || fromRoom({ id: ancestor, startedBy: parent.startedBy })) return missing()
+      ancestor = parent.row.parent
+    }
+    return found
   }
 
   async #projects(): Promise<Project[]> {

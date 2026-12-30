@@ -9,6 +9,8 @@ export interface ArtifactView {
   open?: string
   /** The version the person went back to. None: the latest, also when a newer one comes. */
   version?: number
+  /** The person edits it by hand. */
+  editing?: boolean
   /** What was open before the list: its row is marked. */
   last?: string
   /** The list shows the whole Library, not only what this session made. */
@@ -24,9 +26,10 @@ const change = (session: string, next: ArtifactView) => useViews.put(session, { 
 export const pageKey = (id: string) => `page:${id}`
 
 /** Shows an artifact at its latest version. The tab itself opens with `openTool`. */
-export const showArtifact = (session: string, open: string) => change(session, { open, last: open, version: undefined })
+export const showArtifact = (session: string, open: string) => change(session, { open, last: open, version: undefined, editing: undefined })
 export const showVersion = (session: string, version: number | undefined) => change(session, { version })
-export const showArtifacts = (session: string) => change(session, { open: undefined, version: undefined })
+export const showArtifacts = (session: string) => change(session, { open: undefined, version: undefined, editing: undefined })
+export const editArtifact = (session: string, editing: boolean) => change(session, { editing: editing || undefined, version: undefined })
 export const showWholeLibrary = (session: string, all: boolean) => change(session, { all })
 
 /** The session on this device that has this artifact open, or had it last. */

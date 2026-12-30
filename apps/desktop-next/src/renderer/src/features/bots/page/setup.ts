@@ -8,7 +8,7 @@ import { now } from '@/services/core'
 import { call } from '@/services/platform'
 import { queryClient } from '@/services/query'
 import { localZone } from '../rules/cron'
-import { setupRefusal } from '../rules/setup'
+import { previewOf, setupRefusal } from '../rules/setup'
 import { triggersChanged } from './triggers'
 
 // What a bot proposes to change of itself, or a new bot that it proposes, and the person's answer. The server holds both:
@@ -26,8 +26,10 @@ export function useProposals(bot: string, busy: boolean) {
 
 /** When the triggers of a proposal would fire: the one that came with it, or else asked for while it is open. */
 export function usePreview(bot: Bot, proposal: Proposal) {
-  const on = proposal.state === 'open' && !proposal.outdated && proposal.change.add.length > 0 && !proposal.preview
-  return useQuery({ queryKey: ['bot-preview', bot.id, proposal.id], queryFn: () => call('bots.preview', { bot: bot.id, change: proposal.change }), enabled: on, retry: false, staleTime: 300_000 }).data ?? proposal.preview
+  const zone = localZone()
+  const { change, preview } = previewOf(proposal, zone)
+  const on = proposal.state === 'open' && !proposal.outdated && change.add.length > 0 && !preview
+  return useQuery({ queryKey: ['bot-preview', bot.id, proposal.id, zone], queryFn: () => call('bots.preview', { bot: bot.id, change }), enabled: on, retry: false, staleTime: 300_000 }).data ?? preview
 }
 
 /** Says why Gateway refused, in plain words, or what failed when the reason is not one this app knows. */

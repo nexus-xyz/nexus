@@ -1,11 +1,14 @@
 import { memo, useState, type DragEvent, type ReactNode } from 'react'
-import { ArrowDown, ArrowUp, FolderMinus, FolderPlus, Hash, MoreHorizontal, Pencil, Plus, RefreshCw, Users } from 'lucide-react'
+import { ArrowDown, ArrowUp, Bell, BellOff, ListFilter, FolderMinus, FolderPlus, Hash, MoreHorizontal, Pencil, Plus, RefreshCw, Users } from 'lucide-react'
 import { serviceIcon } from '@/features/service-icon'
 import { navigate } from '@/models/navigation'
 import { openOverlay } from '@/models/overlay'
 import { cn } from '@/lib/cn'
 import { Button, Chevron, Collapse, ContextMenu, ContextMenuItem, Icon, IconButton, Input, ListRow, Menu, MenuContent, MenuItem, MenuTrigger, Skeleton, StatusMark } from '@/ui'
-import { refresh, useBoard, useDirectory, useMarks, useOpenChannel } from '../board'
+import { ActivityLinks } from './Activity'
+import { toggleMute, useMuted } from '../activity'
+import { muteKey } from '../unread'
+import { clearUnread, refresh, useBoard, useDirectory, useMarks, useOpenChannel } from '../board'
 import { addGroup, fileChannel, foldGroup, moveGroup, nameProblem, removeGroup, renameGroup, useGroups } from '../groups'
 import { roomName } from '../text'
 import { useSlack } from '../slack'
@@ -19,6 +22,7 @@ const DRAGGED = 'application/x-nexus-channel'
 
 /** The group whose name is being typed. */
 const useRenaming = scopedStore<{ at?: number }>(() => ({}))
+const useFilter = scopedStore(() => ({ unreadOnly: false }))
 const setRenaming = (at: number | undefined) => useRenaming.setState({ at })
 
 /** What stands beside the tab's name: what can be done to the list of channels. */
@@ -28,8 +32,10 @@ export function ChannelActions() {
 
 function Actions() {
   const slack = useSlack().data
+  const { unreadOnly } = useFilter()
   return (
     <>
+      <IconButton icon={ListFilter} label={unreadOnly ? 'Show all chats' : 'Show unread only'} aria-pressed={unreadOnly} active={unreadOnly} size="sm" onClick={() => useFilter.setState({ unreadOnly: !unreadOnly })} />
       {slack && <IconButton icon={SLACK} label={slack.linked ? 'Slack connected' : 'Connect Slack'} size="sm" onClick={() => openOverlay('slack')} />}
       <IconButton icon={Plus} label="New channel" size="sm" onClick={() => openOverlay('new-channel')} />
       <IconButton icon={FolderPlus} label="New channel group" size="sm" onClick={() => setRenaming(addGroup())} />
@@ -54,7 +60,9 @@ function Nav() {
   const { data, isPending, isError } = directory
   const groups = useGroups()
   const renaming = useRenaming((s) => s.at)
-  const rooms = data?.rooms
+  const { unreadOnly } = useFilter()
+  const shown = (path: string) => !unreadOnly || unread.includes(path)
+  const rooms = data?.rooms?.filter((room) => shown(room.path))
 
   const row = (path: string) => {
     const bold = unread.includes(path) && open !== path
@@ -78,7 +86,8 @@ function Nav() {
   })
   const groupSection = (at: number) => {
     const group = groups[at]!
-    const paths = group.paths.filter((path) => data?.channels.includes(path))
+    const paths = group.paths.filter((path) => data?.channels.includes(path) && shown(path))
+    if (unreadOnly && !paths.length && renaming !== at) return null
     return (
       <section key={group.name} aria-label={group.name} className="mt-2" {...dropOn(at)}>
         {renaming === at ? (
@@ -110,12 +119,14 @@ function Nav() {
       </section>
     )
   }
-  const loose = data?.channels.filter((path) => !groups.some((group) => group.paths.includes(path))) ?? []
+  const loose = data?.channels.filter((path) => shown(path) && !groups.some((group) => group.paths.includes(path))) ?? []
   const line = (text: string) => <div className="flex h-line items-center pl-8 text-sm text-faint">{text}</div>
 
   // The tab is named "Channels", so the channels in no group stand under that name, before the groups.
   return (
     <>
+      {data && <ActivityLinks directory={data} />}
+      {unreadOnly && <Button size="sm" variant="ghost" icon={ListFilter} onClick={() => useFilter.setState({ unreadOnly: false })}>Show all chats</Button>}
       {isPending ? (
         <div aria-busy className="flex flex-col gap-3 py-2 pl-8">
           <Skeleton width="60%" />
@@ -143,7 +154,7 @@ function Nav() {
           'Direct messages',
           <IconButton icon={Plus} label="New direct message" size="sm" onClick={() => openOverlay('new-direct-message')} />,
           rooms.length === 0
-            ? line('No direct messages yet.')
+            ? line(unreadOnly ? 'No unread messages.' : 'No direct messages yet.')
             : rooms.map((room) => {
                 const name = roomName(room, info.me, info.people)
                 return <Row key={room.path} {...row(room.path)} label={name} lead={room.members.length > 2 ? <Icon icon={Users} size={18} className="text-icon" /> : <PersonAvatar person={room.members.find((id) => id !== userOf(info.me))} name={name} size={20} className="-m-0.5 bg-selected!" />} />
@@ -162,6 +173,7 @@ interface RowProps {
 }
 
 function Row({ path, open, bold, dot, label, lead }: RowProps & { label: string; lead: ReactNode }) {
+  const muted = useMuted((all) => all[muteKey(path)])
   return (
     <ListRow
       lead={<span className="flex size-4 shrink-0 items-center justify-center">{lead}</span>}
@@ -169,7 +181,7 @@ function Row({ path, open, bold, dot, label, lead }: RowProps & { label: string;
       selected={open}
       aria-label={bold ? `${label}, unread` : label}
       className={cn(bold && 'font-semibold text-foreground!')}
-      trailing={dot && <StatusMark mark="unread" />}
+      trailing={muted ? <Icon icon={BellOff} size={13} className="text-faint" /> : dot && <StatusMark mark="unread" />}
       onClick={() => navigate('channel', { channel: path })}
     />
   )
@@ -191,11 +203,14 @@ function Head({ name, open, onClick, children }: { name: string; open: boolean; 
 /** Memoized: an organization can have hundreds, and one press changes two. */
 const ChannelRow = memo(function ChannelRow({ groups, ...row }: RowProps & { groups: ReturnType<typeof useGroups> }) {
   const { path } = row
+  const muted = useMuted((all) => all[muteKey(path)])
   const at = groups.findIndex((group) => group.paths.includes(path))
   return (
     <ContextMenu
       content={
         <>
+          {row.bold && <ContextMenuItem onSelect={() => clearUnread(path)}>Mark as read</ContextMenuItem>}
+          <ContextMenuItem icon={muted ? Bell : BellOff} onSelect={() => toggleMute(path)}>{muted ? 'Unmute channel' : 'Mute channel'}</ContextMenuItem>
           {groups.map((group, i) => i !== at && (
             <ContextMenuItem key={group.name} icon={FolderPlus} onSelect={() => fileChannel(path, i)}>
               Move to {group.name}

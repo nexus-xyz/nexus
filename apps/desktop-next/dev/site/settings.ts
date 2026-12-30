@@ -179,6 +179,23 @@ export async function settings(tools: Parameters<typeof eachOf>[0]) {
         await page.screenshot({ path: join(out, `push-${colorScheme}.png`) })
       }
     }),
+    () => each('settings: empty skills only offers imports the browser can do', async (_site, _context, page) => {
+      await opened(page, 'acme')
+      await page.route('**/v1/skills', (route) => route.fulfill({ json: { skills: [] } }))
+      await page.goto('/app/acme/skills')
+      await page.getByText('No skills yet').waitFor()
+      await page.getByRole('button', { name: 'Import a file…' }).waitFor()
+      if (process.env.SHOTS) {
+        for (const width of [1280, 390]) {
+          await page.setViewportSize({ width, height: 844 })
+          for (const colorScheme of ['light', 'dark'] as const) {
+            await page.emulateMedia({ colorScheme })
+            await page.screenshot({ path: join(out, `skills-${width}-${colorScheme}.png`), animations: 'disabled' })
+          }
+        }
+      }
+      is('desktop import', await page.getByRole('button', { name: 'Import settings' }).count(), 0)
+    }),
     () => each('settings: a link to one skill and to one repository opens it, and Back leaves the list', async (_site, _context, page) => {
       await opened(page, 'acme')
       for (const [address, one, list] of [['/skills#skl_1', 'release-notes', 'Your skills'], ['/settings/repositories#acme%2Fwebsite', 'acme/website', 'Repositories']] as const) {

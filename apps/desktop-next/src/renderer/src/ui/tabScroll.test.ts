@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { scrollForTab, tabsFit } from './tabs'
+import { scrollForTab, tabsFit } from './tabScroll'
 
 describe('the scrolled place of the open tab', () => {
   it('leaves a row that fits where it is', () => {

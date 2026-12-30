@@ -167,8 +167,8 @@ function List({ session }: { session: string }) {
         <Dialog
           open
           onOpenChange={() => setAsking(false)}
-          title={`Delete ${declined.length} ${declined.length === 1 ? 'command' : 'commands'} from History?`}
-          description="This clears the list of past commands. The agent's permissions don't change."
+          title={`Delete ${declined.length} declined ${declined.length === 1 ? 'command' : 'commands'}?`}
+          description="Other commands stay in History. The agent's permissions don't change."
           footer={
             <>
               <Button onClick={() => setAsking(false)}>
@@ -198,6 +198,7 @@ function notes({ record, bypass, bypassCode, background, state }: Terminal): str
 
 function Command({ session, command, open, onToggle }: { session: string; command: Terminal; open: boolean; onToggle(open: boolean): void }) {
   const [renaming, setRenaming] = useState<string>()
+  const returnFocus = useRef(false)
   const status = statusOf(command)
   const running = command.state === 'running'
   const waits = command.state === 'awaitingUser'
@@ -236,16 +237,28 @@ function Command({ session, command, open, onToggle }: { session: string; comman
             onChange={(e) => setRenaming(e.target.value)}
             onBlur={save}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || (e.key !== 'Enter' && e.key !== 'Escape')) return
+              e.preventDefault()
+              e.stopPropagation()
+              returnFocus.current = true
               if (e.key === 'Enter') save()
-              else if (e.key === 'Escape') {
-                e.stopPropagation()
-                setRenaming(undefined)
-              }
+              else setRenaming(undefined)
             }}
             className="h-7 min-w-0 flex-1 text-sm"
           />
         ) : (
-          <button type="button" data-row aria-expanded={open} onClick={() => onToggle(!open)} className="flex min-w-0 flex-1 items-center gap-1.5 text-left">
+          <button
+            ref={(button) => {
+              if (!button || !returnFocus.current) return
+              returnFocus.current = false
+              button.focus()
+            }}
+            type="button"
+            data-row
+            aria-expanded={open}
+            onClick={() => onToggle(!open)}
+            className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+          >
             <Chevron open={open} className="text-faint" />
             <span className={cn('min-w-0 flex-1 truncate text-sm', !command.title && 'font-mono')} title={command.command ?? command.title}>
               {command.title || command.command}

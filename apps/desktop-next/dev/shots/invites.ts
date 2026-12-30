@@ -85,6 +85,17 @@ export default {
     path: members,
     run: async (page) => {
       await page.getByText('Kim Park').first().waitFor()
+      const people = page.getByRole('table', { name: 'People' })
+      const email = people.getByText(/sam@example\.com · you/)
+      if (await email.evaluate((el) => el.scrollWidth > el.clientWidth)) throw new Error('The current person’s address or label is clipped')
+      const watch = people.getByRole('button', { name: 'Watch' })
+      await watch.waitFor()
+      if (await people.getByRole('columnheader', { name: 'Activity' }).isVisible()) {
+        const activity = people.getByRole('cell', { name: /Running 2 agents/ })
+        const text = await activity.getByText('Running 2 agents').boundingBox()
+        const button = await watch.boundingBox()
+        if (!text || !button || button.y >= text.y + text.height) throw new Error('Watch wrapped below the activity')
+      }
       for (const name of [/^Invite/, /^Pending invitations/, /^Not joined/, 'Email domains']) if (await region(page, name).count()) throw new Error(`A member sees ${name}`)
     },
   },

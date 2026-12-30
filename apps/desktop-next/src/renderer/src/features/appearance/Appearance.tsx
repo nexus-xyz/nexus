@@ -130,7 +130,7 @@ function WorkMode() {
 function TextSize() {
   const zoom = useSettings((s) => s.zoom)
   return (
-    <Row label="Text size" anchor="text-size" hint={<span className="text-base text-foreground">Applies to replies and code.</span>}>
+    <Row label="Text size" anchor="text-size" hint="Changes the size of everything in the window.">
       {zoom !== 1 && (
         <Button size="sm" variant="ghost" onClick={() => setZoom(1)}>
           Reset

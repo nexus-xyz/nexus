@@ -38,24 +38,26 @@ export function PlanHint() {
   const data = useQuery({ queryKey: ['agents-access'], queryFn: () => call('agents.access'), enabled: access.signedIn && !hidden, retry: false }).data
   if (hidden || !data?.plansAllowed || data.agents.some((one) => one.route === 'subscription')) return null
   return (
-    <div className="mt-3 flex h-5 items-center justify-center gap-1.5 text-sm text-muted-foreground">
+    <div className="mt-3 flex min-h-5 flex-wrap items-center justify-center gap-x-1.5 gap-y-1 px-3 text-center text-sm text-muted-foreground">
       {/* As in today's app (start_hints.rs) and at nexus.inc/docs/pricing: "Your own plans and keys cost nothing extra." */}
-      <span className="fade-end">Use your Claude or ChatGPT plan at no extra cost</span>
-      <span aria-hidden className="text-faint">
+      <span>Use your Claude or ChatGPT plan at no extra cost</span>
+      <span aria-hidden className="text-faint max-sm:hidden">
         ·
       </span>
-      <button type="button" onClick={() => navigate('settings', { section: 'agents' })} className="transition-state shrink-0 rounded-xs text-foreground hover:underline">
-        Connect a plan
-      </button>
-      <IconButton
-        size="sm"
-        icon={X}
-        label="Don't show again"
-        onClick={() => {
-          writeJson(HIDDEN, true)
-          setHidden(true)
-        }}
-      />
+      <span className="flex items-center gap-1.5">
+        <button type="button" onClick={() => navigate('settings', { section: 'agents' })} className="transition-state shrink-0 rounded-xs text-foreground hover:underline">
+          Connect a plan
+        </button>
+        <IconButton
+          size="sm"
+          icon={X}
+          label="Don't show again"
+          onClick={() => {
+            writeJson(HIDDEN, true)
+            setHidden(true)
+          }}
+        />
+      </span>
     </div>
   )
 }

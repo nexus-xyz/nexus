@@ -19,7 +19,8 @@ async function draw(kind: 'diagram' | 'math', code: string, dark: boolean, id: s
   }
   if (loadsFromWeb(code)) throw new Error('It loads content from the web.')
   const { mermaid } = await import('@streamdown/mermaid')
-  const config = { theme: dark ? ('dark' as const) : ('neutral' as const), securityLevel: 'strict' as const, suppressErrorRendering: true }
+  // Mermaid's default flowchart shadows turn into a glow on dark backgrounds.
+  const config = { look: 'classic', theme: dark ? 'dark' : 'neutral', securityLevel: 'strict', suppressErrorRendering: true } as const
   return (await mermaid.getMermaid(config).render(id, code)).svg
 }
 

@@ -210,7 +210,7 @@ export function DiffList({ session, files, split, folded, onFold, place, show, f
       {/* The bar lies over the lines: their colours reach the edge. */}
       <ScrollArea
         className="h-full font-mono text-xs leading-5"
-        viewport={{ ref: scroller, onScroll: scrolled, tabIndex: 0, role: 'group', 'aria-label': 'Changes by line. Arrow keys pick lines, Enter comments.', onKeyDown: keys, onPointerUp: release, className: '!overflow-x-hidden' }}
+        viewport={{ ref: scroller, onScroll: scrolled, tabIndex: 0, role: 'group', 'aria-label': 'Changes by line. Arrow keys pick lines, Enter comments.', onKeyDown: keys, onPointerUp: release, className: '!overflow-x-hidden focus-visible:-outline-offset-2' }}
       >
         <div className="relative" style={{ height: virtual.getTotalSize() }}>
           {virtual.getVirtualItems().map((item) => {
@@ -307,7 +307,7 @@ function FileHead({ row: { diff, folded }, onFold, session, back }: { row: Extra
   return (
     <FileMenu session={session} diff={diff} back={back}>
       <div className={cn('group transition-state relative flex h-8 items-center bg-well font-sans text-sm hover:bg-hover', !folded && 'border-b border-border')}>
-        <button type="button" aria-expanded={!folded} onClick={() => onFold(path, !folded)} className="flex h-full min-w-0 flex-1 items-center gap-2 px-2.5 text-left">
+        <button type="button" aria-expanded={!folded} onClick={() => onFold(path, !folded)} className="flex h-full min-w-0 flex-1 items-center gap-2 px-2.5 text-left focus-visible:-outline-offset-2">
           <Chevron open={!folded} size={14} className="text-icon" />
           <StatusLetter status={status} />
           <span className="flex min-w-0 flex-1" title={from ? `${from} is now ${path}` : path}>

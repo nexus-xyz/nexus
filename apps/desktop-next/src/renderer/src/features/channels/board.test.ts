@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { boardUrl, parseFrame, readMessage } from '@shared/rest/board'
 import { mentionAt, readable, roomName } from './text'
-import { heard, ringing } from './unread'
+import { byPriority, heard, markRead, muteKey, ringing } from './unread'
 
 const event = (cursor: string, channel: string, by: string, type = 'message.posted') => ({ cursor, type, message: readMessage({ id: cursor, channel, by: { actor: by }, text: 'Hi' }) })
 
@@ -44,4 +44,24 @@ it('rings for a direct message and for a mention, once it is new, and never for 
   const events = [posted('1', 'dm/x', 'ada', 'Hi'), posted('2', 'help', 'ada', 'Hi all'), posted('3', 'help', 'ada', 'Hi @[me]'), posted('4', 'dm/x', 'me', 'Yo'), posted('5', 'dm/x', 'ada', 'Old', 600_000)]
   expect(ringing(events, 'me', now).map(({ id }) => id)).toEqual(['1', '3'])
   expect(heard({ paths: [] }, events.slice(1, 3), 'me', undefined).mentions).toEqual(['help'])
+})
+
+it('a thread mute lets a direct mention through, but a channel mute takes precedence', () => {
+  const reply = event('r1', 'general', 'ana')
+  reply.message.re = 'root'
+  reply.message.createdAt = new Date().toISOString()
+  const one = { [muteKey('general', 'root')]: true } as const
+  const all = { ...one, [muteKey('general')]: true } as const
+  expect(heard({ paths: [] }, [reply], 'me', undefined, one).paths).toEqual([])
+  reply.message.text = 'Hi @[me]'
+  expect(heard({ paths: [] }, [reply], 'me', undefined, one).mentions).toEqual(['general'])
+  expect(ringing([reply], 'me', Date.now(), one)).toEqual([reply.message])
+  expect(heard({ paths: [] }, [reply], 'me', undefined, all).paths).toEqual([])
+  expect(ringing([reply], 'me', Date.now(), all)).toEqual([])
+})
+it('prioritizes mentions and direct messages and preserves the event cursor when marking read', () => {
+  const marks = { cursor: 'c8', paths: ['release', 'dm/ana', 'team', 'others'], mentions: ['team'] }
+  expect(byPriority(marks)).toEqual(['dm/ana', 'team', 'release', 'others'])
+  expect(markRead(marks, 'team')).toEqual({ cursor: 'c8', paths: ['release', 'dm/ana', 'others'], mentions: [] })
+  expect(markRead(marks)).toEqual({ cursor: 'c8', paths: [], mentions: [] })
 })

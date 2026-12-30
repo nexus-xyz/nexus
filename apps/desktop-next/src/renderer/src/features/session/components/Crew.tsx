@@ -11,18 +11,16 @@ import { failed } from '@/models/notices'
 import { now } from '@/services/core'
 import { useTick } from '@/lib/useTick'
 import { agentName, duration, modelName } from '@/lib/format'
-import { cn } from '@/lib/cn'
-import { Button, Icon, IconButton, Spinner, type Status, StatusMark } from '@/ui'
+import { Button, Icon, IconButton, Spinner } from '@/ui'
 import { type AgentNode, flat, linesOf, stepLine } from '../crewTree'
 import { goTo } from '../find'
 import { forPerson, isPlan, isSecret } from '../prompts'
 import { isQuestion } from '../questions'
 import { live } from '../subsessions'
-import { CrewMap, stateWord } from './CrewMap'
+import { AgentMark, AgentStatus, stateWord } from './AgentStatus'
+import { CrewMap } from './CrewMap'
 import { Requests } from './Permission'
 import { stopCrew } from './CrewLine'
-
-const MARK: Record<AgentNode['state'], Status> = { running: 'running', needs: 'you', failed: 'failed', completed: 'idle', stopped: 'idle' }
 
 /** Waiting cards pinned on top of the list. */
 const WAITING = 2
@@ -128,13 +126,13 @@ function Tree({ root, picked, pick, open }: { root: AgentNode; picked: string; p
               onClick={() => open(node.id)}
               className="focus-ring transition-state flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-hover"
             >
-              <StatusMark mark={MARK[node.state]} />
+              <AgentMark node={node} />
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="truncate text-sm text-foreground">{node.name}</span>
                 <span className="truncate text-xs text-faint">{meta(node)}</span>
               </span>
               {/* A mark says what runs and what is done; words are for what wants a look. */}
-              <span className={cn('shrink-0 text-xs', node.state === 'needs' ? 'text-waiting' : node.state === 'failed' ? 'text-destructive' : node.state === 'stopped' ? 'text-faint' : 'sr-only')}>{stateWord(node)}</span>
+              <AgentStatus node={node} />
             </button>
             {node.children.length > 0 && <IconButton size="sm" tabIndex={-1} icon={folded.has(node.id) ? ChevronRight : ChevronDown} label={folded.has(node.id) ? `Show what ${node.name} started` : `Hide what ${node.name} started`} onClick={() => fold(node.id, !folded.has(node.id))} />}
           </div>

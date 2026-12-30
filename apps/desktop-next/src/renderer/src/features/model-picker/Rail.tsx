@@ -28,7 +28,7 @@ interface Props {
 export function Rail({ id, pins, accounts, connect, view, current, active, spent, hintOf, onView, onConnect }: Props) {
   const item = 'transition-state press relative flex w-9 shrink-0 flex-col items-center justify-center gap-1 rounded-control outline-none hover:bg-hover'
   return (
-    <div role="tablist" aria-orientation="vertical" aria-label="Accounts" className="scroll-y relative isolate flex min-h-0 flex-col items-center gap-0.5 border-r border-border py-1.5">
+    <div role="tablist" aria-orientation="vertical" aria-label="Accounts" onMouseDown={(e) => e.target !== e.currentTarget && e.preventDefault()} className="scroll-y relative isolate flex min-h-0 flex-col items-center gap-0.5 border-r border-border py-1.5">
       <Highlight of='[aria-selected="true"]' look={active ? 'rounded-control bg-pressed' : undefined} className="highlight-quick" />
       {pins && (
         <Tooltip label="Pinned" side="left">

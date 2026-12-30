@@ -87,7 +87,7 @@ export function TextCard({ card }: { card: Draft }) {
 
   if (over) return frame(note(over))
   // Another computer than a Mac, or its contacts did not answer: the words, to copy.
-  if (look.isError || contacts?.access === 'none') return frame(<>{words}{about}</>)
+  if (look.isError || contacts?.access === 'none') return frame(<>{words}{about}{note('Copy this draft into your messaging app to send it.')}</>)
   if (!contacts || busy) return frame(<>{words}{note(busy ? 'Waiting for your contacts…' : 'Looking in your contacts…')}</>)
   if (contacts.access === 'ask')
     return frame(

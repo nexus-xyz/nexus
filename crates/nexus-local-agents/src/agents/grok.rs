@@ -272,7 +272,13 @@ mod tests {
         std::fs::create_dir_all(&cwd)?;
         let grok = local(Agent::Grok);
         let canonical = std::fs::canonicalize(&cwd)?.display().to_string();
-        let encoded = canonical.replace('/', "%2F").replace(' ', "%20");
+        // The separators of both systems, a drive's colon and the `?` of Windows' `\\?\` form are all reserved.
+        let encoded = canonical
+            .replace('/', "%2F")
+            .replace('\\', "%5C")
+            .replace(':', "%3A")
+            .replace('?', "%3F")
+            .replace(' ', "%20");
         let sessions = profile.join("sessions").join(encoded);
         let write = |id: &str| {
             std::fs::create_dir_all(sessions.join(id))?;

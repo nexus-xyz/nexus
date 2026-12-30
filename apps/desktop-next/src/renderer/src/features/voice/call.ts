@@ -188,6 +188,10 @@ export class Call {
 
   // ---- The ears
 
+  get micOpen() {
+    return this.#earsOpen
+  }
+
   #closeEars() {
     this.#opening++
     this.#earsOpen = false
