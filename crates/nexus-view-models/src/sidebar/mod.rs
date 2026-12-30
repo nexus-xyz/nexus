@@ -67,6 +67,8 @@ pub struct Group {
     pub rows: Vec<Row>,
     /// The families and chats behind "Show N more".
     pub hidden: usize,
+    /// Whether the list is cut when it is not shown whole: "Show less" would hide rows.
+    pub cut: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -293,12 +295,18 @@ impl<'a> Reading<'a> {
             })
             .flatten();
 
-        let keep = lists::keep_families(tree.iter().map(|(row, depth)| (*depth, self.stays(row))));
+        let families_kept = lists::keep_families(tree.iter().map(|(row, depth)| (*depth, self.stays(row))));
         let all = self.searching || arrangement.show_all.contains(&key);
-        let (shown, hidden) = lists::limited(&keep, all);
+        let (shown, hidden) = lists::limited(&families_kept, all);
         // The chats have five places of their own.
         let keep: Vec<bool> = chats.iter().map(|row| self.is_open(row)).collect();
         let (chats_shown, chats_hidden) = lists::limited(&keep, all);
+        // Nothing, when the list fits or all that would go must stay in sight.
+        let cut = if all {
+            lists::limited(&families_kept, false).1 + lists::limited(&keep, false).1 > 0
+        } else {
+            hidden + chats_hidden > 0
+        };
         let in_sight = lists::in_shown_family(tree.iter().map(|(_, depth)| *depth), &shown);
 
         let facts: Vec<(usize, bool, bool)> = tree
@@ -324,6 +332,7 @@ impl<'a> Reading<'a> {
             mark,
             rows,
             hidden: hidden + chats_hidden,
+            cut,
         }
     }
 

@@ -15,7 +15,7 @@ import { toggle, useSelect } from '../select'
 import { renameProject } from '../projects'
 import { useRenamingProject, useRenamingSection } from '../sections'
 import { DropMark } from './DropMark'
-import { Away, FEW, idsOf, Rows, ShowMore, useNear } from './Rows'
+import { Away, FEW, idsOf, Rows, ShowMore, showsMore, useNear } from './Rows'
 import { SessionRow } from './SessionRow'
 
 /** Where a new session in a project would run. A shared project can start in a folder of this computer or in the cloud, so its "+" says which. */
@@ -44,7 +44,7 @@ interface Props {
  * of its height: it draws nothing and asks its server nothing. `long`: the list is. `first`: it is in the first picture.
  */
 export const Group = memo(function Group({ long, first, ...props }: Props & { long: boolean; first: boolean }) {
-  const { kind, id, name, folded, rows, hidden, key } = props.group
+  const { kind, id, name, folded, rows, key } = props.group
   const box = useRef<HTMLElement>(null)
   const near = useNear(box, first, rows) || !long
   // A project the person just added can be out of sight in a long list. (A new section's name field scrolls by itself.)
@@ -67,7 +67,7 @@ export const Group = memo(function Group({ long, first, ...props }: Props & { lo
       </section>
     )
   // The head, then each row, one line for a list with none, and "Show more".
-  const lines = folded ? 0 : (rows.length || 1) + Number(hidden > 0 || all)
+  const lines = folded ? 0 : (rows.length || 1) + Number(showsMore(props.group, all))
   return (
     <section ref={box} aria-label={name} className="relative mt-2" style={{ height: `calc(var(--spacing-row) + ${lines} * var(--spacing-line))` }} data-away={folded || rows.length === 0 ? undefined : idsOf(rows)}>
       {!folded && <Away rows={rows} top="var(--spacing-row)" />}
@@ -189,7 +189,7 @@ function Whole({ group, letters }: Props) {
           )}
           <Rows rows={rows} still={searching}>{(row) => <SessionRow key={viewOf(row.id)} row={row} indent letter={letters[row.id]} group={searching ? undefined : key} pick />}</Rows>
           {rows.length === 0 && !unread && <div className="flex h-line items-center pl-8 text-sm text-faint">{kind === 'section' ? 'Drag a session here' : 'No sessions yet'}</div>}
-          <ShowMore group={key} hidden={hidden} />
+          <ShowMore group={key} hidden={hidden} cut={group.cut} />
       </Collapse>
     </>
   )
