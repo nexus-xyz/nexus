@@ -10,6 +10,10 @@ export interface UsageDay {
   date: string
   count: number | null
 }
+/** A day's sessions by how they ended. Null: not counted yet. */
+export interface SessionDay extends UsageDay {
+  ended: Record<'succeeded' | 'failed' | 'interrupted' | 'lost', number> | null
+}
 export interface SessionCounts {
   started: number
   succeeded: number
@@ -25,7 +29,9 @@ export interface AgentUsage extends SessionCounts {
   /** Only the person's own: they are a member. */
   own: boolean
   people: number | null
-  days: UsageDay[]
+  /** The first day that is counted, when it is after the first one asked for. */
+  since: string
+  days: SessionDay[]
   agents: (SessionCounts & { key: string })[]
   routes: (SessionCounts & { key: string })[]
 }
@@ -56,8 +62,12 @@ export interface PlanUsage extends PlanFigures {
 export interface CloudUsage {
   sessions: number | null
   hours: number | null
+  /** The part of the hours that the plan pays. */
+  planHours: number | null
+  /** The first day whose hours are counted, when it is after the first one asked for. */
+  since: string
   days: UsageDay[]
-  people: { userId: string; sessions: number; hours: number }[]
+  people: { userId: string; sessions: number; hours: number; planHours: number }[]
   /** The plan's hours this month. `unavailable`: they could not be read. Null: the plan has none. */
   plan: { used: number; included: number; resetsAt: string } | 'unavailable' | null
 }
@@ -74,11 +84,17 @@ export interface ArtifactUsage {
   audiences: { key: string; count: number }[]
   authors: { userId: string; count: number }[]
   days: UsageDay[]
+  /** Pages made and versions written in these days. Null: this server does not count them. */
+  made: { pages: number; versions: number } | null
+  /** Who opened pages and shares, by day. Empty: this server does not count them. */
+  views: { date: string; by: Record<'member' | 'external' | 'public', number> | null }[]
 }
 
 /** Pull requests of coding agents. Null: not counted, as lines are without the GitHub app. */
 export interface PullRequestFigures {
   opened: number | null
+  /** Those with figures from GitHub: the lines and merges are of these. */
+  measured: number | null
   merged: number | null
   added: number | null
   removed: number | null
@@ -121,13 +137,20 @@ export interface AgentRuns {
   /** Over every page. */
   totals: { calls: number; costUsd: number | null; planSessions: number; planReported: number; planEstimateUsd: number | null } | null
 }
-export type AgentRunsOf = { from?: string; to?: string; person?: string; status?: string; limit?: number; cursor?: string }
+/** A file, and what asks for its next part when it stopped at the server's row limit. */
+export interface ExportedFile {
+  text: string
+  next?: { cursor: string; from?: string; to?: string }
+  /** It may have stopped there, and the server does not say. */
+  unsure?: boolean
+}
+export type AgentRunsOf = { from?: string; to?: string; person?: string; status?: string; agent?: string; via?: string; team?: string; limit?: number; cursor?: string }
 
 declare module './api' {
   interface RestApi {
     'analytics.agents': { params: Span; result: AgentUsage | null }
     /** A file of Gateway's figures, as text. */
-    'analytics.export': { params: { what: 'analytics/usage' | 'spend/calls' | 'agents/sessions'; format?: 'csv' | 'jsonl'; from?: string; to?: string; groupBy?: string } & CallsOf; result: string }
+    'analytics.export': { params: { what: 'analytics/usage' | 'spend/calls' | 'agents/sessions'; format?: 'csv' | 'jsonl'; from?: string; to?: string; agent?: string; via?: string; cursor?: string } & CallsOf; result: ExportedFile }
     /** Whether the website passes on the session and JSON Lines files yet. */
     'analytics.exportsPassed': { params: void; result: boolean }
     'analytics.runs': { params: AgentRunsOf; result: AgentRuns }

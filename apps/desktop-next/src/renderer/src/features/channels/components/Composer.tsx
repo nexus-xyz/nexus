@@ -1,13 +1,16 @@
-import { useId, useRef, useState, type KeyboardEvent } from 'react'
-import { ArrowUp, Bold, Code, Italic, Link, List, Paperclip, Strikethrough, X } from 'lucide-react'
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { ArrowUp, Bold, Code, Italic, Link, List, Paperclip, Sparkles, Strikethrough, Type, X } from 'lucide-react'
 import type { BoardPerson } from '@shared/rest/board'
 import { PersonAvatar } from '@/features/faces'
 import { Highlight, Icon, IconButton, Spinner, TextBox } from '@/ui'
 import { attach, clearFiles, dropFile, useFiles } from '../files'
-import { destination, send, setDraft, useDrafts } from '../send'
-import { useTakesSessions } from '../board'
+import { destination, send, setDraft, useDrafts, useMentions } from '../send'
+import { navigate, useNavigation } from '@/models/navigation'
+import { useRequestControls } from './RequestControls'
 import { EMOJI, format, type Format, mentionAt, NEXUS } from '../text'
 import { EmojiPicker } from './Emoji'
+import { notify } from '@/models/notices'
+import { type Mention, stored } from '../mentions'
 import { userOf } from '../people'
 
 const FORMATS: [Format, string, typeof Bold][] = [
@@ -25,27 +28,35 @@ export function Composer({ channel, re, placeholder, people }: { channel: string
   const at = destination(channel, re)
   const text = useDrafts((drafts) => drafts[at] ?? '')
   const box = useRef<HTMLTextAreaElement>(null)
-  const [caret, setCaret] = useState(0)
   const list = useId()
+  const [caret, setCaret] = useState(0)
   const [chosen, setChosen] = useState(0)
   const [dismissed, setDismissed] = useState<number>()
   const mention = mentionAt(text, caret)
-  const nexus = useTakesSessions(channel)
-  const offered = mention && mention.from !== dismissed ? (nexus ? [NEXUS, ...people] : people).filter((p) => p.handle.toLowerCase().startsWith(mention.typed) || p.name.toLowerCase().startsWith(mention.typed)).slice(0, 6) : []
+  const [formatting, setFormatting] = useState(false)
+  // Restore the selection with this edit. A later frame could move it after the person already started typing.
+  const pending = useRef<{ text: string; from: number; to: number } | null>(null)
+  useLayoutEffect(() => {
+    const edit = pending.current
+    if (!edit) return
+    pending.current = null
+    if (!box.current || box.current.value !== edit.text) return
+    box.current.focus()
+    box.current.setSelectionRange(edit.from, edit.to)
+  })
+  const write = (edit: { text: string; from: number; to: number }, person?: Mention) => {
+    pending.current = edit
+    setCaret(edit.to)
+    setDraft(at, edit.text, person)
+  }
+  const request = useRequestControls(channel, re, at, text, (next) => write({ text: next, from: next.length, to: next.length }))
+  const offered = mention && mention.from !== dismissed ? (request.mine ? [NEXUS, ...people.filter((person) => person.handle.toLowerCase() !== 'nexus')] : people).filter((p) => p.handle.toLowerCase().startsWith(mention.typed) || p.name.toLowerCase().startsWith(mention.typed)).slice(0, 6) : []
   const active = Math.min(chosen, offered.length - 1)
   const files = useFiles((all) => all[at] ?? NONE)
   const picker = useRef<HTMLInputElement>(null)
   const uploading = files.some((file) => !file.id)
-  const ready = (text.trim() !== '' || files.length > 0) && !uploading
+  const ready = (text.trim() !== '' || files.length > 0) && !uploading && !request.blocked
 
-  /** Changes the text and puts the selection back in the box. */
-  const write = (next: { text: string; from: number; to: number }) => {
-    setDraft(at, next.text)
-    requestAnimationFrame(() => {
-      box.current?.focus()
-      box.current?.setSelectionRange(next.from, next.to)
-    })
-  }
   const insert = (put: string) => {
     const { selectionStart: from, selectionEnd: to } = box.current!
     write({ text: text.slice(0, from) + put + text.slice(to), from: from + put.length, to: from + put.length })
@@ -53,21 +64,23 @@ export function Composer({ channel, re, placeholder, people }: { channel: string
 
   const put = (person: BoardPerson) => {
     const next = `${text.slice(0, mention!.from)}@${person.handle} ${text.slice(caret)}`
-    setDraft(at, next)
     const end = mention!.from + person.handle.length + 2
-    requestAnimationFrame(() => {
-      box.current?.setSelectionRange(end, end)
-      setCaret(end)
-    })
+    write({ text: next, from: end, to: end }, person === NEXUS ? undefined : { at: mention!.from, actor: person.actor, name: `@${person.handle}` })
   }
   const submit = () => {
     if (!ready) return
+    const words = stored(text, useMentions.getState()[at] ?? []).trim()
+    if (words.length > 10_000) return notify('Shorten the message to fit your mentions.')
     setDraft(at, '')
     clearFiles(at)
-    void send(channel, text.trim(), re, files.map((file) => file.id!), nexus)
+    const { route } = useNavigation.getState()
+    request.reset()
+    void send(channel, words, re, files.map((file) => file.id!), request.intent, (root) => {
+      if (useNavigation.getState().route === route && route.name === 'channel') navigate('channel', { channel, thread: root })
+    })
   }
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.nativeEvent.isComposing) return
+    if (event.nativeEvent.isComposing || request.key(event)) return
     if (offered.length > 0) {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') setChosen((active + (event.key === 'ArrowDown' ? 1 : -1) + offered.length) % offered.length)
       else if (event.key === 'Enter' || event.key === 'Tab') put(offered[active]!)
@@ -81,7 +94,8 @@ export function Composer({ channel, re, placeholder, people }: { channel: string
     }
   }
   return (
-    <div className="relative mx-auto w-full max-w-lane px-4 pb-3">
+    <div data-composer className="relative mx-auto w-full max-w-lane px-4 pb-3" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) request.close() }}>
+      {request.panel}
       {offered.length > 0 && (
         <div id={list} role="listbox" aria-label="People" className="absolute bottom-full left-4 isolate z-10 mb-1 flex w-64 flex-col gap-px rounded-md bg-menu floats p-1 shadow-pop ring-1 ring-ring-menu">
           <Highlight of='[aria-selected="true"]' className="highlight-quick" />
@@ -103,10 +117,13 @@ export function Composer({ channel, re, placeholder, people }: { channel: string
           attach(at, e.dataTransfer.files)
         }}
       >
-        <div role="toolbar" aria-label="Formatting" className="mb-1 flex flex-wrap items-center gap-0.5">
-          {FORMATS.map(([kind, label, icon]) => (
+        {request.controls}
+        <div role="toolbar" aria-label="Message tools" className="mb-1 flex flex-wrap items-center gap-0.5">
+          <IconButton icon={Type} label="Formatting" size="sm" aria-pressed={formatting} active={formatting} onMouseDown={(event) => event.preventDefault()} onClick={() => setFormatting(!formatting)} />
+          {formatting && FORMATS.map(([kind, label, icon]) => (
             <IconButton key={kind} icon={icon} label={label} size="sm" onMouseDown={(e) => e.preventDefault()} onClick={() => write(format(text, box.current!.selectionStart, box.current!.selectionEnd, kind))} />
           ))}
+          {request.mine && !request.intent && <IconButton icon={Sparkles} size="sm" label="Mention Nexus" onClick={() => write({ text: `@nexus ${text}`, from: text.length + 7, to: text.length + 7 })} />}
           <EmojiPicker label="Emoji" onPick={(name) => insert(EMOJI[name]!)} />
           <IconButton icon={Paperclip} label="Attach files" size="sm" onClick={() => picker.current?.click()} />
           <input
@@ -138,12 +155,14 @@ export function Composer({ channel, re, placeholder, people }: { channel: string
           rows={1}
           aria-label={placeholder}
           aria-autocomplete="list"
-          aria-controls={offered.length ? list : undefined}
-          aria-activedescendant={offered.length ? `${list}-${active}` : undefined}
+          aria-controls={offered.length ? list : request.list}
+          aria-activedescendant={offered.length ? `${list}-${active}` : request.option}
           placeholder={placeholder}
           value={text}
           maxLength={10_000}
           onChange={(e) => {
+            request.close()
+            setDismissed(undefined)
             setDraft(at, e.target.value)
             setCaret(e.target.selectionStart)
             setChosen(0)

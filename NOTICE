@@ -3,105 +3,42 @@ Copyright 2025-2026 Nexus Laboratories, Inc.
 
 This product is licensed under the MIT license. See the LICENSE file.
 
-The full list of third-party software in a desktop release package (Rust crates, npm packages, CEF, fonts and
-marks), with the full text of each license, is in apps/desktop/THIRD_PARTY_NOTICES.txt.
+The Electron desktop app (apps/desktop-next) has its own list: apps/desktop-next/NOTICE.
+The desktop package includes THIRD_PARTY_NOTICES.txt for npm packages and ENGINE_THIRD_PARTY_NOTICES.txt
+for the engine's Rust crates.
 
 This product includes software developed by others. Each item below keeps its own license.
-The Apache-2.0 items require their attribution notices to travel with every copy, so this file stays.
 
-Patched copies of GPUI (vendor/gpui and the vendor/gpui_* folders)
-  Copyright 2022-2025 Zed Industries, Inc.
-  Licensed under the Apache License, Version 2.0.
-  Our changes are marked with comments that start with "Nexus" and are described in vendor/README.md.
-
-Motion code from Zeron (apps/desktop/src/workspace/launch_motion.rs)
-  https://github.com/zeronsh/zeron
-  Copyright (c) 2026 Wing
-  Licensed under the MIT license.
-  Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
-  documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
-  rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to
-  permit persons to whom the Software is furnished to do so, subject to the following conditions:
-  The above copyright notice and this permission notice shall be included in all copies or substantial portions of
-  the Software.
-  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
-  WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
-  COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
-  OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-File and folder icons from Material Icon Theme 5.40.0 (apps/desktop/assets/file_icons, apps/desktop/src/file_icons/table.rs)
-  https://github.com/material-extensions/vscode-material-icon-theme
-  Copyright (c) 2025 Material Extensions
-  Licensed under the MIT license. The license text is in apps/desktop/licenses/third-party/material-icon-theme-LICENSE.
-  Some icons draw other projects' logos. Each logo is a trademark of its owner, and the MIT license does not cover it.
-
-Language file names and extensions from Visual Studio Code (apps/desktop/src/file_icons/table.rs)
-  https://github.com/microsoft/vscode
-  Copyright (c) 2015 - present Microsoft Corporation
-  Licensed under the MIT license. The license text is in apps/desktop/licenses/third-party/vscode-LICENSE.
-
-Selectable message text adapted from GPUI Base 0.9 (apps/desktop/src/workspace/message_text.rs)
-  https://github.com/longbridge/gpui-kit
-  Copyright 2024 - 2026 Longbridge <https://longbridge.com>
-  Licensed under the Apache License, Version 2.0. The license text is in apps/desktop/THIRD_PARTY_NOTICES.txt,
-  in the Apache-2.0 entry for gpui-base 0.9.0. Modified by Nexus Laboratories, Inc.
-
-Backdrop blur code ported from zui
-  New files: vendor/gpui/src/backdrop_blur.rs, vendor/gpui_renderer_wgpu/src/wgpu_backdrop.rs,
-  vendor/gpui_renderer_d3d11/src/directx_renderer/backdrop.rs,
-  vendor/gpui_renderer_d3d11/src/directx_renderer/backdrop_tests.rs.
-  Ported parts, marked by comments that name zui: vendor/gpui/src/scene.rs, vendor/gpui/src/window.rs,
-  vendor/gpui_platform_apple/build.rs, vendor/gpui_platform_apple/src/metal_renderer.rs, vendor/gpui_platform_apple/src/shaders.metal,
-  vendor/gpui_renderer_wgpu/src/wgpu_renderer.rs, vendor/gpui_renderer_wgpu/src/shaders.wgsl,
-  vendor/gpui_renderer_d3d11/src/directx_renderer.rs, vendor/gpui_renderer_d3d11/src/shaders.hlsl.
-  https://github.com/zeronsh/zui
-  Copyright 2022 - 2025 Zed Industries, Inc.
-  Licensed under the Apache License, Version 2.0. The license text is in apps/desktop/licenses/third-party/zui-LICENSE-APACHE.
-  Modified by Nexus Laboratories, Inc.
-
-global-hotkey 0.8.0 (vendor/global-hotkey)
-  Copyright 2022-2022 Tauri Programme within The Commons Conservancy
-  Licensed under the Apache License, Version 2.0 or the MIT license, at your option. Used here under the MIT license.
-  The license texts are in vendor/global-hotkey.
-
-Rich-text renderer bundle (apps/desktop/rich-text/assets/renderer.js, renderer.css)
-  Built by Nexus from its own code and 66 third-party npm packages, including KaTeX, Mermaid and DOMPurify.
-  Each package keeps its own license (ISC, MIT, Apache-2.0, BSD-3-Clause, MPL-2.0 or Apache-2.0, EPL-2.0).
-  The name, version, source and full license text of every package are in
-  apps/desktop/rich-text/assets/renderer.js.packages.json, with KATEX-LICENSE.txt, MERMAID-LICENSE.txt and
-  renderer.js.LEGAL.txt beside it. KaTeX's fonts are under the SIL Open Font License 1.1.
-  elkjs 0.9.3 is under the Eclipse Public License 2.0. Its source is at https://github.com/kieler/elkjs.
-  khroma 2.1.0 declares no license field; its license file (MIT) is included in the package list.
-
-The Electron desktop app (apps/desktop-next) has its own list: apps/desktop-next/NOTICE.
-
-Other companies' marks (apps/desktop/assets/connectors, apps/desktop/assets/marks)
+Other companies' marks (apps/desktop-next/src/renderer/src/ui/assets/services, apps/desktop-next/src/renderer/src/ui/assets/marks)
   The app uses these logos to identify MCP servers, agents and model makers.
   Maker marks appear when the app talks to a model directly or lists it in the catalog.
   Anthropic's mark also identifies the Claude agent. OpenAI's mark also identifies the Codex agent.
   Google's Gemini mark also identifies the Antigravity agent.
   Each logo is a trademark of its owner. The MIT license does not cover these logos, and their use here does not
   mean that the owner sponsors or endorses this product.
-  Airtable logo (apps/desktop/assets/connectors/airtable.svg)
-    A trademark of Airtable. The drawing is the simple-icons 16.35.0 `airtable` icon (CC0-1.0), unaltered.
+  Airtable logo (apps/desktop-next/src/renderer/src/ui/assets/services/airtable.svg)
+    A trademark of Airtable. The drawing is from gilbarbara/logos (CC0-1.0), by @iconify-json/logos 1.2.21.
     Used under https://www.airtable.com/company/trademark-guidelines
-  GitHub mark (apps/desktop/assets/connectors/github.svg, and icons/github.svg in the gpui-kit-assets crate)
-    A trademark of GitHub, Inc. The drawing is the simple-icons 16.35.0 `github` icon (CC0-1.0), unaltered.
+  GitHub mark (apps/desktop-next/src/renderer/src/ui/assets/services/github.svg,
+    apps/desktop-next/src/renderer/src/ui/assets/marks/github.svg)
+    A trademark of GitHub, Inc. The drawing in services is GitHub's mark from
+    https://brand.github.com/foundations/logo. The drawing in marks is the simple-icons 16.35.0 `github` icon
+    (CC0-1.0), unaltered.
     Used under https://brand.github.com/foundations/logo
-  Slack logo (apps/desktop/assets/connectors/slack.svg)
-    A trademark of Slack Technologies, LLC, a Salesforce company. The drawing is `SLA-Slack-icon-RGB.svg` from Slack's
-    media kit (https://slack.com/media-kit), unaltered; only the canvas around it is widened to match the other logos.
+  Slack logo (apps/desktop-next/src/renderer/src/ui/assets/services/slack.svg)
+    A trademark of Slack Technologies, LLC, a Salesforce company. The drawing is from gilbarbara/logos (CC0-1.0),
+    by @iconify-json/logos 1.2.21.
     Used under https://slack.com/media-kit
-  PostHog logo (apps/desktop/assets/connectors/posthog.svg)
-    A trademark of PostHog. The drawing is the simple-icons 16.35.0 `posthog` icon (CC0-1.0), unaltered.
+  PostHog logo (apps/desktop-next/src/renderer/src/ui/assets/services/posthog.svg)
+    A trademark of PostHog. The drawing is from gilbarbara/logos (CC0-1.0), by @iconify-json/logos 1.2.21.
     Used under https://posthog.com/handbook/company/brand-assets
-  OpenCode logo (apps/desktop/assets/marks/opencode-light.svg, opencode-dark.svg)
+  OpenCode logo (apps/desktop-next/src/renderer/src/ui/AgentMark.tsx, apps/mobile/src/agent-marks.ts)
     A trademark of Anomaly. The drawings are the official light and dark logos from OpenCode's brand kit, unaltered.
-    The phone app draws the same paths and colours (apps/mobile/src/agent-marks.ts).
+    Both apps draw the same paths and colours.
     Drawn as OpenCode's brand page asks: https://opencode.ai/brand
     The logo names the agent. Its use here does not mean Anomaly sponsors or endorses this product.
-  Grok logomark and SpaceXAI symbol (apps/desktop/assets/marks/grok-on-light.svg,
-    grok-on-dark.svg, spacexai-on-light.svg, spacexai-on-dark.svg)
+  Grok logomark and SpaceXAI symbol (apps/desktop-next/src/renderer/src/ui/assets/marks/grok.svg,
+    apps/desktop-next/src/renderer/src/ui/assets/marks/xai.svg, apps/mobile/src/agent-marks.ts)
     The phone app draws the Grok logomark's same paths and colours (apps/mobile/src/agent-marks.ts).
     Trademarks of SpaceX Super Intelligence LLC, the developer of Grok.
     The drawings are the official files from its brand kit, unaltered.
@@ -112,29 +49,18 @@ Other companies' marks (apps/desktop/assets/connectors, apps/desktop/assets/mark
     xAI's consumer terms also mention permission for logo use.
     This repository has not recorded a separate permission.
     Their use here does not mean SpaceX Super Intelligence LLC sponsors or endorses this product.
-  Z.ai mark (apps/desktop/assets/marks/zai.svg)
+  Z.ai mark (apps/desktop-next/src/renderer/src/ui/assets/marks/zai.svg,
+    apps/mobile/src/generated/providers.ts)
     The drawing comes from lobe-icons `@lobehub/icons-static-svg` (MIT).
     The drawing paths are unaltered. The SVG file omits titles and presentation attributes.
     The mark is a trademark of its owner.
     https://github.com/lobehub/lobe-icons
     Copyright (c) 2023 LobeHub
     The MIT license covers only the drawing.
-    See apps/desktop/licenses/third-party/lobe-icons-LICENSE.
-
-Chromium Embedded Framework (CEF)
-  Release packages include CEF and Chromium. They are downloaded at build time and are not stored in this repository.
-  CEF is licensed under a BSD-style license. Chromium and its components carry their own licenses.
-  See the credits file shipped inside each package.
-  libcef contains FFmpeg and other code under the GNU Lesser General Public License (LGPL) version 2.1 or later. The
-  LGPL 2.1 text is in FFmpeg's entry in that credits file. Release packages ship the CEF project's own build, unmodified,
-  from https://cef-builds.spotifycdn.com, with its default settings, which leave the proprietary codecs (H.264, AAC)
-  out. THIRD_PARTY_NOTICES.txt names the exact CEF and Chromium version.
-  Written offer: for three years from the date you received a release package, Nexus Laboratories, Inc. will give
-  anyone who asks a complete machine-readable copy of the corresponding source code of the CEF and Chromium version in
-  that package, FFmpeg included, with the scripts used to build it, on a physical medium or by download, for no more
-  than our cost of doing so. The offer is open to anyone, not only to people who received the package from us.
-  To ask, write to legal@nexus.inc and say the package version and your platform.
+    See licenses/lobe-icons-LICENSE for the MIT license text.
+  The phone app also uses simple-icons drawings in apps/mobile/src/generated/providers.ts.
+  See licenses/simple-icons-LICENSE.md for the CC0-1.0 text. CC0 does not cover trademarks.
 
 Rust crates
-  The app depends on Rust crates from crates.io under their own licenses.
+  The desktop engine and the command-line tool depend on Rust crates from crates.io under their own licenses.
   Run `cargo tree` for the list, and `cargo deny check licenses` to check them against the project's policy.

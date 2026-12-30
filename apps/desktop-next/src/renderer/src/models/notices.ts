@@ -12,6 +12,8 @@ export interface Notice {
   stays?: boolean
   /** One thing to do about it, such as Undo. */
   action?: { label: string; run(): void }
+  /** A quieter second answer beside `action`, such as Not now. Either one closes the notice. */
+  other?: { label: string; run(): void }
   /** What it is about. The next one about the same thing takes its place. */
   about?: string
 }
@@ -19,8 +21,8 @@ export interface Notice {
 let next = 1
 export const useNotices = scopedStore<readonly Notice[]>(() => [], { early: true })
 
-export const notify = (title: string, { tone = 'neutral', description, stays, action, about }: Partial<Omit<Notice, 'id' | 'title'>> = {}) =>
-  useNotices.setState((notices) => [...notices.filter((one) => !about || one.about !== about), { id: next++, tone, title, description, stays, action, about }].slice(-3), true)
+export const notify = (title: string, { tone = 'neutral', description, stays, action, other, about }: Partial<Omit<Notice, 'id' | 'title'>> = {}) =>
+  useNotices.setState((notices) => [...notices.filter((one) => !about || one.about !== about), { id: next++, tone, title, description, stays, action, other, about }].slice(-3), true)
 export const dismissNotice = (id: number) => useNotices.setState((notices) => notices.filter((notice) => notice.id !== id), true)
 
 /** The thing that it was about is over, and there is nothing more to say. */

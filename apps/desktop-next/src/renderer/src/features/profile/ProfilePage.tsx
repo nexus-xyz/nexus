@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { PersonAvatar, PHOTO_DIALOG } from '@/features/faces'
-import { Loaded, Row, Section, useSave } from '@/features/settings'
+import { Loaded, Row, Section, useSave, useWeb } from '@/features/settings'
 import { useSignedIn } from '@/models/account'
 import { useOrgs } from '@/models/orgs'
 import { openOverlay } from '@/models/overlay'
@@ -30,6 +30,7 @@ function Editor({ data, handle }: { data: Profile; handle?: string }) {
   const busy = visibility.busy || about.busy
   const rename = useSave(['orgs'], ['me'], ['referrals'])
   const me = useSignedIn()?.user
+  const web = useWeb()
   const [next, setNext] = useState<string>()
   const [title, setTitle] = useState<string>()
   const [links, setLinks] = useState<string[]>()
@@ -62,6 +63,7 @@ function Editor({ data, handle }: { data: Profile; handle?: string }) {
       )}
       <Section title="Visibility" action={visibility.status}>
         <Row label="Public profile" hint={data.public && !data.shown ? 'Your organization keeps your profile private.' : 'Anyone can see a public profile.'}>
+          {data.shown && handle && web.site && <Button size="sm" onClick={() => web.openUrl(`${web.site}/${encodeURIComponent(handle)}`)}>View</Button>}
           <Switch label="Public profile" checked={data.public} disabled={busy} onCheckedChange={(value) => void update(visibility, () => call('profile.update', { public: value }))} />
         </Row>
         <Row label="Show activity">

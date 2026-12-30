@@ -3,6 +3,7 @@ import { X } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { confirm, Note, Row, Section, Status } from '@/features/settings'
 import { useAccess } from '@/models/access'
+import { useBills } from '@/models/billing'
 import { navigate } from '@/models/navigation'
 import { failed, notify } from '@/models/notices'
 import { call } from '@/services/platform'
@@ -25,13 +26,12 @@ const notSent = (results: Result[]) => results.filter((one) => one.status === 'f
 
 /** One send at a time: a dry run first, then the question where there is one to ask, then the send. */
 function useInviting() {
-  const access = useAccess()
   const client = useQueryClient()
   const granted = useQuery({ queryKey: ['members', 'granted'], queryFn: () => call('members.seatsGranted') })
   const [report, setReport] = useState<Report>()
   const [sending, setSending] = useState<readonly string[]>()
   const pressed = useRef(false)
-  const canBill = access.can('org.billing')
+  const canBill = useBills()
 
   const finish = async (done: InviteAnswer, role: string) => {
     if (done.unsure) setReport({ error: `${done.unsure} Some invitations may have been sent. Look at the pending invitations before you send again.` })

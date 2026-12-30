@@ -3,6 +3,23 @@ import type { Shots } from './shots'
 
 // The Artifacts tab beside a session: the page the agent made, comments on spots of it, and what Nexus does with them.
 
+function cardAudience(keys: boolean) {
+  return {
+    ...at,
+    run: async (page: Page) => {
+      const log = page.getByRole('log')
+      await log.getByRole('button', { name: 'Actions for Spend dashboard' }).last().waitFor()
+      const share = log.getByRole('button', { name: 'Share', exact: true }).last()
+      if (keys) await share.press('Enter')
+      else await share.click()
+      await page.getByRole('dialog').getByRole('tab', { name: 'Export' }).waitFor()
+      await page.keyboard.press('Escape')
+      await page.getByRole('dialog').waitFor({ state: 'hidden' })
+      if ((await share.getAttribute('title')) !== 'Anyone with the link') throw new Error('Show the same audience as the Library')
+    },
+  }
+}
+
 const at = { world: 'artifacts', path: '/session/cs_pages', size: [1440, 900] as [number, number], settings: { paneWidth: 700 } }
 const pane = (page: Page) => page.getByRole('complementary', { name: 'Session tools' })
 const card = (page: Page, title: string) => page.getByRole('button', { name: `${title} Open` })
@@ -258,6 +275,8 @@ export default {
       await page.getByRole('menuitem', { name: 'Version history…' }).waitFor()
     },
   },
+  'card-audience': cardAudience(false),
+  'card-keys': cardAudience(true),
   /** Share, from the card under the answer. */
   'card-share': {
     ...at,

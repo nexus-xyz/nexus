@@ -29,7 +29,7 @@ export function SelectionBar({ notebook, frame, onCopy, onAsk }: { notebook: Not
   if (!box) return null
   return (
     <div role="toolbar" aria-label="Selection" className={bar} style={under(book, frame, box, onAsk ? 280 : 210)} onMouseDown={(event) => event.preventDefault()}>
-      <Hues label="Highlight" onPick={(hue) => void notebook.mark(selection, { hue })} />
+      <Hues keys label="Highlight" onPick={(hue) => void notebook.mark(selection, { hue })} />
       <span aria-hidden className="mx-1 h-4 w-px bg-border" />
       <IconButton icon={StickyNote} label="Add note" shortcut={keyCaps('N')} onClick={() => void notebook.mark(selection, { card: true })} />
       <IconButton icon={Copy} label="Copy with citation" onClick={onCopy} />
@@ -47,7 +47,7 @@ export function PassageBar({ notebook, frame }: { notebook: Notebook; frame: Fra
   if (!box) return null
   return (
     <div role="toolbar" aria-label="Highlight" className={bar} style={under(notebook.book, frame, box, 210)} onMouseDown={(event) => event.preventDefault()}>
-      <Hues value={[note.hue]} label="Color" onPick={(hue) => notebook.recolour(note.id, hue)} />
+      <Hues keys value={[note.hue]} label="Color" onPick={(hue) => notebook.recolour(note.id, hue)} />
       <span aria-hidden className="mx-1 h-4 w-px bg-border" />
       <IconButton icon={StickyNote} label={note.card ? 'Edit note' : 'Add note'} onClick={() => notebook.edit(note.id)} />
       <IconButton icon={Trash2} label={note.card ? 'Delete note' : 'Delete highlight'} onClick={() => notebook.remove(note.id)} />

@@ -1,4 +1,4 @@
-//! A custom ACP agent's approved artwork, decoded. `nexus_desktop_ui::profile_mark` draws it.
+//! A custom ACP agent's approved artwork, decoded.
 
 use std::sync::Arc;
 

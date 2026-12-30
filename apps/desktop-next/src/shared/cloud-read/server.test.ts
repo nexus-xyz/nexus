@@ -277,3 +277,18 @@ it('is no steady stream: calls in an hour with the list open, with a session ope
   expect(hidden).toBeLessThan(60)
   expect(asked).toEqual([])
 })
+
+it('keeps room answers and their descendants out of personal history in any page order', async () => {
+  const root = view('thread', { startedBy: { kind: 'room', id: 'message' } })
+  const child = view('child', { parentSessionId: 'thread', archived: true })
+  routes['/v1/sessions'] = (query) => query.get('cursor')
+    ? { sessions: [root, view('mine')], nextCursor: null }
+    : { sessions: [child, view('nested', { parentSessionId: 'child' })], nextCursor: 'next' }
+  routes['/v1/sessions/thread'] = () => root
+  routes['/v1/sessions/child'] = () => child
+  await expect(client.call('getSession', { session: 'child' })).rejects.toMatchObject({ code: 'session_not_found' })
+  const { rows } = await client.call('listSessions', {})
+  expect(rows.map(({ id }) => id)).toEqual(['mine'])
+  await expect(client.call('getSession', { session: 'thread' })).rejects.toMatchObject({ code: 'session_not_found' })
+  await expect(client.call('getSession', { session: 'nested' })).rejects.toMatchObject({ code: 'session_not_found' })
+})

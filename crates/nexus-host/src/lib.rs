@@ -61,6 +61,7 @@ pub mod personal_files;
 mod plan_accounts;
 pub mod plan_from_app;
 pub mod plan_login;
+pub mod project_copy;
 mod project_memory;
 pub mod project_secrets;
 pub mod provision;

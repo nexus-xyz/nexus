@@ -43,9 +43,14 @@ const OLD: readonly (readonly [site: string, app: string])[] = [
   ['/settings/data', '/settings?section=data'],
   ['/members', '/settings?section=members'],
   ['/repositories', '/settings?section=repositories'],
+  ['/repositories/review', '/settings?section=repositories'],
   ['/usage/breakdown', '/settings?section=usage'],
   ['/usage/adoption', '/settings?section=usage'],
   ['/usage/limits', '/settings?section=usage-limits'],
+  ['/spend', '/settings?section=usage&by=product'],
+  ['/spend/calls/:call', '/settings?section=usage-calls&call=:call'],
+  ['/products/:product', '/settings?section=usage&by=product'],
+  ['/analytics', '/settings?section=usage'],
   ['/meetings/notes', '/meetings?tab=notes'],
   ['/meetings/series', '/meetings?tab=recurring'],
 ]
@@ -157,6 +162,12 @@ export function fromSite(path: string, search = '', hash = ''): string | undefin
   }
   const about = fit('/settings/assistant/:part', page)?.part
   if (about && about !== 'memory' && AGENT[about]) return AGENT[about]
+  // One page had three views, each with its own filters: they are pages here, and know those filters.
+  if (page === '/observe') {
+    const view = query.get('view')
+    if (view !== 'sessions') query.delete('view')
+    return join(`/settings?section=${view === 'spend' || view === 'sessions' ? 'usage-calls' : 'usage'}`, query)
+  }
   if (page === '/board' && query.get('channel')) {
     const channel = query.get('channel')!
     query.delete('channel')
@@ -166,6 +177,11 @@ export function fromSite(path: string, search = '', hash = ''): string | undefin
   if (page === '/apps' && query.get('app')) {
     anchor = query.get('app')!
     query.delete('app')
+  }
+  // One repository's review settings.
+  if (page === '/repositories/review' && query.get('repo')) {
+    anchor = query.get('repo')!
+    query.delete('repo')
   }
   for (const [site, app] of [...OLD, ...PAGES]) {
     const named = fit(site, page)

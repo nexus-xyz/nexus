@@ -8,7 +8,7 @@ import { ahead, whole } from './part'
 import { createRegistry } from './registry'
 
 export { ahead, holdParts, idle, loadPart, part, preloadParts, sessionParts, tryAgain, type Part, whole } from './part'
-export { type Arrangement, currentArrangement, setArrangement } from './registry'
+export { type Arrangement, currentArrangement, setArrangement, setThemeArrangement } from './registry'
 export { ARRANGEMENT_VERSION, PUBLIC_IDS } from './public'
 
 // A layout may hide and order the entries of commands, tools, menus, slots and the rail by `<registry>:<id>`, such as

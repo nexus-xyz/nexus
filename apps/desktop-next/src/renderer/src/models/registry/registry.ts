@@ -56,7 +56,15 @@ export function arrange<T extends Entry>(sorted: readonly T[], name: ArrangedReg
 let arrangement: Arrangement | null = null
 /** The person's own layer: what `setArrangement` was given last. */
 let own: Arrangement | null = null
+/** The worn colour theme's layout, under the person's own layer. */
+let themed: Arrangement | null = null
 const resets = new Set<() => void>()
+
+/** Both at once: the theme's hides too, and the person's order comes first. A default-interface window wears neither. */
+function worn() {
+  arrangement = defaultInterface ? null : own && themed ?{ hide: [...(themed.hide ?? []), ...(own.hide ?? [])], order: [...(own.order ?? []), ...(themed.order ?? [])] } : (own ?? themed)
+  for (const reset of resets) reset()
+}
 
 /** The person's own layer, exactly what `setArrangement` was given last. Not what the registries show, which other
  *  layers (a theme's layout) or the default interface can change. */
@@ -65,8 +73,13 @@ export const currentArrangement = () => own
 /** Changes what the arranged registries show, at once and without a reload. `null`: the default interface, which a window opened with it keeps. */
 export function setArrangement(next: Arrangement | null) {
   own = next
-  arrangement = defaultInterface ? null : next
-  for (const reset of resets) reset()
+  worn()
+}
+
+/** The worn colour theme's layout, over the person's own arrangement (features/appearance/themeLayout.ts). `null`: no theme layout, so the person's own again. */
+export function setThemeArrangement(next: Arrangement | null) {
+  themed = next
+  worn()
 }
 
 /** `name`: an arrangement can hide and order its entries. */

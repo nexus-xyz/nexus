@@ -3,6 +3,7 @@ import { defineLater } from './api'
 // The organization's teams (nexus-client org_teams.rs).
 
 export interface Team {
+  id: string
   slug: string
   name: string
   level: string

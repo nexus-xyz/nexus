@@ -58,8 +58,10 @@ pub use changes::Changes;
 
 pub(crate) mod behind;
 pub(crate) mod changes;
+mod from_copy;
 mod history;
 mod later;
+pub mod project_copy;
 mod siblings;
 
 use history::ClonedBy;
@@ -326,6 +328,8 @@ struct Inner {
     end: Option<behind::End>,
     /// Each repository when the script behind the sessions began, primary first. None: it does not run again.
     began: Vec<clone::Began>,
+    /// The clones stay shallow: their history is not fetched here ([`project_copy`]).
+    no_history: bool,
     /// The clones' history, which waits until the script no longer works in them.
     history: Option<clone::HistoryAfterSetup>,
     /// The setup is over, but a process of its user may live: the state on disk stays `setup`, so the person's sign-ins
@@ -497,6 +501,15 @@ impl Setup {
 
     fn checkout(&self) -> Checkout {
         self.inner().checkout.clone()
+    }
+
+    /// The clones' history is not fetched after the setup. Set before [`Setup::claim`].
+    fn leave_history(&self) {
+        self.inner().no_history = true;
+    }
+
+    fn leaves_history(&self) -> bool {
+        self.inner().no_history
     }
 
     /// The project's saved setup script; none or a blank one runs the Nexus default. Set before [`Setup::claim`].
@@ -804,6 +817,13 @@ impl Setup {
         let mut inner = self.inner();
         inner.failure_report = report.failure;
         inner.changes = report.changes;
+        inner.changes_told = false;
+    }
+
+    /// What the copy's setup changed that its repositories did not get.
+    fn set_changes(&self, changes: Option<Changes>) {
+        let mut inner = self.inner();
+        inner.changes = changes;
         inner.changes_told = false;
     }
 
@@ -1238,7 +1258,12 @@ pub fn run(
     if let Start::CutOff(dest) = start {
         return run_again(setup, &dest, home, path, secrets).map(|()| dest);
     }
+    let copy = |repo: &str, at: &Checkout, dest: &Path, auth: &GithubAuth| {
+        let source = source(repo).ok_or_else(|| format!("{repo} is not a GitHub repository."))?;
+        clone::refresh_at(&source, at, dest, path, auth)
+    };
     let steps = Steps {
+        copy: &copy,
         warm: &warm,
         fetch: &fetch,
         stop: &stop,
@@ -1291,8 +1316,10 @@ type Fetch<'a> = &'a (dyn Fn(&clone::Plan, &Path, &str, &GithubAuth, &dyn Fn(Pro
 /// stage and a failure give it.
 type Agents<'a> = &'a dyn Fn(&Path, &[PathBuf], &str) -> Result<(), String>;
 
-/// What [`run_with`] runs: the saved copy's taker, the clone and the setup's runner.
+/// What [`run_with`] runs: the update of a repository of the project's copy, the saved copy's taker, the clone and the
+/// setup's runner.
 struct Steps<'a> {
+    copy: from_copy::Refresh<'a>,
     warm: Warm<'a>,
     fetch: Fetch<'a>,
     /// Ends every `fetch` that runs, once true.
@@ -1314,6 +1341,7 @@ fn run_with(
     steps: &Steps,
 ) -> Result<PathBuf, String> {
     let Steps {
+        copy,
         warm,
         fetch,
         stop,
@@ -1322,6 +1350,7 @@ fn run_with(
     let checkout = setup.checkout();
     let parent = setup.parent();
     let mut again = false;
+    let mut set_up = false;
     let dest = match start {
         Start::SetupAt(dest) => {
             again = setup.handed_over();
@@ -1343,6 +1372,11 @@ fn run_with(
                 let source = source(repo).ok_or_else(|| format!("{repo} is not a GitHub repository."))?;
                 // Checked first: a bad folder or branch from Gateway never reaches the saved copy or git.
                 let plan = plan_at(repo, &checkout)?;
+                if let Some(taken) = from_copy::take(setup, repo, siblings, home, auth.as_ref(), copy) {
+                    set_up = !taken.stale;
+                    setup.clone_finished();
+                    return Ok(taken.dest);
+                }
                 let place = siblings::Place {
                     parent: &parent,
                     home,
@@ -1389,12 +1423,20 @@ fn run_with(
             }
         }
     };
+    if set_up {
+        // Each repository's history comes in the background already.
+        setup.setting_up(&dest);
+        setup.look_who_has(&setup.all_folders(&dest));
+        return Ok(dest);
+    }
     let (siblings, tokens) = (setup.sibling_folders(), setup.history_tokens());
     // The clones' history arrives once the setup gave them back to the host's user, when this goes.
-    setup.inner().history = Some(
-        clone::HistoryAfterSetup::new(std::iter::once(dest.clone()).chain(siblings).collect(), path)
-            .with_tokens(tokens),
-    );
+    if !setup.leaves_history() {
+        setup.inner().history = Some(
+            clone::HistoryAfterSetup::new(std::iter::once(dest.clone()).chain(siblings).collect(), path)
+                .with_tokens(tokens),
+        );
+    }
     let _release = ReleaseHistory(setup);
     setup.setting_up(&dest);
     // Written for each run: a script an earlier run left never runs in place of this one.
@@ -1503,6 +1545,11 @@ mod tests {
         fn token(&self) -> BoxFuture<'static, Result<String, TokenError>> {
             Box::pin(async { Err(TokenError::Failed("none".into())) })
         }
+    }
+
+    /// For the machines whose disk is no copy.
+    pub(super) fn no_copy(_: &str, _: &Checkout, _: &Path, _: &GithubAuth) -> Result<(), String> {
+        Err("this disk is no copy".into())
     }
 
     pub(super) fn dir(name: &str) -> PathBuf {
@@ -1786,6 +1833,7 @@ mod tests {
             Some(auth.clone()),
             &|_| false,
             &Steps {
+                copy: &no_copy,
                 warm: &warm,
                 fetch: &clone_with,
                 stop: &AtomicBool::new(false),
@@ -1856,6 +1904,7 @@ mod tests {
             Some(auth.clone()),
             &|_| false,
             &Steps {
+                copy: &no_copy,
                 warm: &warm,
                 fetch: &clone_with,
                 stop: &AtomicBool::new(false),
@@ -1904,6 +1953,7 @@ mod tests {
             Some(auth.clone()),
             &|_| false,
             &Steps {
+                copy: &no_copy,
                 warm: &warm,
                 fetch: &clone_with,
                 stop: &AtomicBool::new(false),
@@ -1929,6 +1979,7 @@ mod tests {
             None,
             &|_| true,
             &Steps {
+                copy: &no_copy,
                 warm: &warm,
                 fetch: &clone_with,
                 stop: &AtomicBool::new(false),
@@ -1957,6 +2008,7 @@ mod tests {
             None,
             &|_| false,
             &Steps {
+                copy: &no_copy,
                 warm: &warm,
                 fetch: &clone_with,
                 stop: &AtomicBool::new(false),
@@ -1979,7 +2031,7 @@ mod tests {
 
     /// A bare repository `name` under `root` with one commit, with an `.agents/setup` saying `setup` when given.
     #[cfg(unix)]
-    fn bare(root: &Path, name: &str, setup: Option<&str>) -> PathBuf {
+    pub(super) fn bare(root: &Path, name: &str, setup: Option<&str>) -> PathBuf {
         let work = root.join(format!("work-{name}"));
         std::fs::create_dir_all(&work).unwrap_or_else(|e| panic!("{e}"));
         std::fs::write(work.join("README"), name).unwrap_or_else(|e| panic!("{e}"));
@@ -2060,6 +2112,7 @@ mod tests {
             .claim("acme/web", file.clone(), Arc::new(NoToken), &home)
             .unwrap_or_else(|| panic!("nothing to run"));
         let steps = Steps {
+            copy: &no_copy,
             warm: &warm,
             fetch: &fetch,
             stop: &AtomicBool::new(false),
@@ -2165,6 +2218,7 @@ mod tests {
             Some(auth.clone()),
             &|_| false,
             &Steps {
+                copy: &no_copy,
                 warm: &warm,
                 fetch: &fetch,
                 stop: &AtomicBool::new(false),
@@ -2335,6 +2389,7 @@ mod tests {
             Some(auth.clone()),
             &|_| false,
             &Steps {
+                copy: &no_copy,
                 warm: &warm,
                 fetch: &fetch,
                 stop: &AtomicBool::new(false),
@@ -2411,6 +2466,7 @@ mod tests {
         let agents = |_: &Path, _: &[PathBuf], _: &str| Ok(());
         let auth = GithubAuth::new("ghs_secret123").unwrap_or_else(|| panic!("plain"));
         let steps = Steps {
+            copy: &no_copy,
             warm: &warm,
             fetch: &fetch,
             stop: &AtomicBool::new(false),
@@ -2474,6 +2530,7 @@ mod tests {
             Some(auth.clone()),
             &|_| false,
             &Steps {
+                copy: &no_copy,
                 warm: &warm,
                 fetch: &fetch,
                 stop: &AtomicBool::new(false),
@@ -2514,6 +2571,7 @@ mod tests {
             Some(auth.clone()),
             &|_| false,
             &Steps {
+                copy: &no_copy,
                 warm: &warm,
                 fetch: &clone_with,
                 stop: &AtomicBool::new(false),
@@ -2535,6 +2593,7 @@ mod tests {
             Some(auth.clone()),
             &known,
             &Steps {
+                copy: &no_copy,
                 warm: &warm,
                 fetch: &clone_with,
                 stop: &AtomicBool::new(false),

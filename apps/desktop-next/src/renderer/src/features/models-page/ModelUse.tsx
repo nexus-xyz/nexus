@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { Copy } from 'lucide-react'
 import { Bars, everyDay, Facts } from '@/features/org'
-import { Note, One, Row, Section } from '@/features/settings'
+import { Note, One, Row, Section, Waiting } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { navigate } from '@/models/navigation'
 import { notify } from '@/models/notices'
@@ -49,9 +49,9 @@ function Spent({ model, from, to, admin }: { model: Model; from: string; to: str
   return (
     <Section title={admin ? 'Spend, last 30 days' : 'Your spend, last 30 days'}>
       {report.isError ? (
-        <Note>Spend is unavailable.</Note>
+        <p className="py-3 text-sm text-muted-foreground">Spend is unavailable.</p>
       ) : !days ? (
-        <Note>Loading spend…</Note>
+        <Waiting what="spend" />
       ) : (
         <>
           <div className="py-3">
@@ -76,10 +76,14 @@ function People({ model, from, to }: { model: Model; from: string; to: string })
   }
   const top = [...sums].sort((a, b) => b[1].usd - a[1].usd || b[1].calls - a[1].calls).slice(0, 5)
   if (!top.length) return null
+  const nameOf = (userId: string) => {
+    if (!budgets.data) return budgets.isError ? 'Name unavailable' : 'Loading name…'
+    return budgets.data.people.find((p) => p.userId === userId)?.name || 'Someone who left'
+  }
   return (
     <Section title="Top people" hint={calls.data.nextCursor ? `From the latest ${LATEST} calls.` : undefined}>
       {top.map(([userId, sum]) => (
-        <Row key={userId} label={budgets.data?.people.find((p) => p.userId === userId)?.name || 'Someone who left'} hint={`${sum.calls} ${sum.calls === 1 ? 'call' : 'calls'}`}>
+        <Row key={userId} label={nameOf(userId)} hint={`${sum.calls} ${sum.calls === 1 ? 'call' : 'calls'}`}>
           <span className="text-sm text-secondary tabular-nums">{money(sum.usd)}</span>
         </Row>
       ))}

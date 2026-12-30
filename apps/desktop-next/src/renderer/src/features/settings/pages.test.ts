@@ -123,7 +123,9 @@ describe("the settings' list", () => {
     const alone = layout(settingsSections.all(), access({ personal: true })).map((one) => one.label)
     expect(new Set(alone).size).toBe(alone.length)
     const member = rows(access({}, []))
-    for (const one of ['Overview', 'External shares', 'Policies: Connectors', 'Billing', 'Calls', 'Budgets', '> Referrals']) expect(member, one).not.toContain(one)
+    for (const one of ['Overview', 'External shares', 'Policies: Connectors', 'Calls', 'Budgets', '> Referrals']) expect(member, one).not.toContain(one)
+    // Their seat, the free period and whom to ask are there.
+    expect(member).toContain('Billing')
     // Without an account nothing of the website is offered.
     expect(rows(access({ signedIn: false }, [])).filter((one) => one.startsWith('↗'))).toEqual([])
   })

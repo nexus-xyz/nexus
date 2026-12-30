@@ -9,6 +9,9 @@ export type Source = { machine: string; thread: string } | 'chat' | undefined
 export interface Held {
   row: SessionRow
   source: Source
+  /** Private ancestry is used only to remove channel work before publishing the list. */
+  root?: string
+  startedBy?: unknown
 }
 
 const time = (value: unknown) => (Number.isNaN(Date.parse(str(value))) ? undefined : str(value))
@@ -31,6 +34,8 @@ export function sessionOf(one: Obj, org?: string): Held | undefined {
   const thread = str(one.threadId)
   const asks = one.lifecycle === 'needs-you'
   return {
+    root: str(one.rootSessionId),
+    startedBy: one.startedBy,
     source: machine && thread ? { machine, thread } : undefined,
     row: {
       id,

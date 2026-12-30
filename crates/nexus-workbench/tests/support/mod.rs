@@ -389,7 +389,7 @@ pub struct Setup {
 impl Setup {
     /// Waits for the log or session summary to change until the predicate holds.
     pub async fn wait_for_event(&self, id: &str, done: impl Fn(&[StoredEvent]) -> bool) -> Vec<StoredEvent> {
-        tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::time::timeout(WAIT, async {
             loop {
                 let changed = self.host.events_changed.notified();
                 let events = self.workbench.events(id, 0).expect("events");
@@ -600,15 +600,21 @@ pub fn thread(workbench: &Workbench, id: &str) -> ThreadSummary {
         .unwrap_or_else(|| panic!("no thread {id}"))
 }
 
+/// How long a helper waits for a condition before it fails the test. A wait returns as soon as its condition holds, so
+/// this only bounds a failure. A full parallel run on a busy machine starts agent processes many seconds late, and a
+/// shorter budget failed tests whose condition did come true (#3571).
+pub const WAIT: Duration = Duration::from_secs(60);
+
 pub async fn wait_for(workbench: &Workbench, id: &str, done: impl Fn(&[StoredEvent]) -> bool) -> Vec<StoredEvent> {
-    for _ in 0..400 {
+    let deadline = Instant::now() + WAIT;
+    loop {
         let events = workbench.events(id, 0).unwrap_or_default();
         if done(&events) {
             return events;
         }
+        assert!(Instant::now() < deadline, "timed out; events: {events:#?}");
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    panic!("timed out; events: {:#?}", workbench.events(id, 0).unwrap_or_default());
 }
 
 /// The worktrees in `dir`, sorted.
@@ -620,9 +626,9 @@ pub fn worktrees_in(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// Waits until `dir` holds exactly the worktrees `expected` (sorted), for up to 20 s.
+/// Waits until `dir` holds exactly the worktrees `expected` (sorted), for up to [`WAIT`].
 pub async fn until_worktrees(dir: &Path, expected: &[PathBuf]) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + WAIT;
     while worktrees_in(dir) != expected {
         assert!(
             Instant::now() < deadline,
@@ -634,13 +640,11 @@ pub async fn until_worktrees(dir: &Path, expected: &[PathBuf]) {
 }
 
 pub async fn until_stopped(workbench: &Workbench, id: &str) {
-    for _ in 0..400 {
-        if !workbench.is_live(id) {
-            return;
-        }
+    let deadline = Instant::now() + WAIT;
+    while workbench.is_live(id) {
+        assert!(Instant::now() < deadline, "the agent of {id} is still running");
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    panic!("the agent of {id} is still running");
 }
 
 pub fn turn_ends(events: &[StoredEvent]) -> Vec<TurnStatus> {
@@ -744,9 +748,9 @@ pub async fn start(s: &Setup, parent: &str, agent: SessionAgent, title: &str, pr
         .unwrap_or_else(|e| panic!("{e}"))
 }
 
-/// Polls `done` until it holds, for up to 20 s.
+/// Polls `done` until it holds, for up to [`WAIT`].
 pub async fn until(what: &str, done: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + WAIT;
     while !done() {
         assert!(Instant::now() < deadline, "timed out waiting until {what}");
         tokio::time::sleep(Duration::from_millis(25)).await;

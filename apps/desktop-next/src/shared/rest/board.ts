@@ -2,6 +2,7 @@
 // These handlers run where the token is, the host process or a browser on the fake, and so does the live
 // event stream: the page asks for what came after its cursor, and the call waits for it.
 import { type Pilot, pilotBoard } from '../boardTarget'
+import { type Delivery, type PlanState, type Receipt, type RequestTurn, type ThreadSession, type ThreadTarget, type TurnAnswer, threadSession, threadTarget, turnBody, verifiedPlan } from '../threadPlans'
 import { Gateway, GatewayError } from '../gateway'
 import { defineRest, type Rest } from './api'
 import { bool, list, num, obj, query, seg, str, strings, type Obj } from './read'
@@ -73,10 +74,12 @@ declare module './api' {
     /** Where each synced channel's history is in Slack, by the channel's path. */
     'board.slackHistory': { params: void; result: Record<string, string> }
     /** Null: there are no channels for this person here. */
-    'board.sessions': { params: void; result: boolean }
+    'board.sessions': { params: void; result: ThreadTarget | null }
+    'board.verifyPlan': { params: Receipt; result: PlanState | null }
+    'board.answers': { params: { root: string }; result: Delivery }
     'board.session': { params: { root: string }; result: ThreadSession | null }
     /** `message`: the posted message that names @nexus. */
-    'board.askNexus': { params: { message: string }; result: TurnAnswer }
+    'board.askNexus': { params: RequestTurn; result: TurnAnswer }
     'board.open': { params: void; result: BoardInfo | null }
     'board.directory': { params: void; result: BoardDirectory }
     'board.threads': { params: { channel: string; before?: string }; result: { threads: BoardThread[]; older: string | null } }
@@ -98,35 +101,59 @@ declare module './api' {
   }
 }
 
-/** The most a Board takes in one file. */
-/** The session a thread asked Nexus for. `id` is only the starter's, who alone opens and steers it. */
-export interface ThreadSession {
-  root: string
-  id: string | null
-}
-/** `retry`: asking again with the same message may work. */
-export type TurnAnswer = { session: ThreadSession } | { refused: string; retry: boolean }
-
-const threadSession = (value: unknown): ThreadSession => ({ root: str(obj(value).root), id: str(obj(value).id) || null })
+// Older servers can ignore unknown fields. Never send a subscription request to the credits route.
+const PLAN = '/thread-sessions/plan'
 
 /** What to say when Nexus takes no request from a post, in the desktop app's words. */
 function refusedTurn(error: unknown): { refused: string; retry: boolean } {
   const { status, code } = error instanceof GatewayError ? error : { status: 0, code: '' }
   const no = (refused: string, retry = false) => ({ refused, retry })
-  if (code === 'starter_only') return no('Only the person who started this session can message it.')
+  if (code === 'starter_only') return no('Only the person who first asked Nexus in this thread can follow up.')
   if (status === 401) return no('Sign in again to ask Nexus.')
   if (code === 'session_permission_required') return no('You need permission to run a session in this workspace.')
+  if (code === 'model_controls_disabled' || code === 'invalid_choice') return no('Check the model and effort before asking Nexus again.')
   if (status === 403) return no("You can't request a session from this post.")
   if (status === 404) return no('This thread is unavailable for sessions.')
   if (code === 'tag_required') return no('Use @nexus in your message outside code or a quote.')
   if (code === 'session_refused') return no('Nexus declined the request. Check the workspace settings.')
   if (code === 'sessions_busy') return no('Nexus is busy. Try again in a moment.', true)
-  if (code === 'turn_pending') return no('The update may already be queued. Check the session before sending another.')
+  if (code === 'turn_pending') return no('The update may already be queued. Check this thread before sending another.')
   if (status === 409) return no('The session is starting. Try again in a moment.', true)
   return no("Message posted. Nexus couldn't confirm the session.", true)
 }
 
 export const MAX_FILE = 4 * 1024 * 1024
+
+/** Bound streamed and compressed responses too. A thumbnail does not need a file on disk. */
+export async function readAttachment(response: Response) {
+  if (!response.body) throw new Error("Couldn't read the attachment.")
+  const reader = response.body.getReader()
+  const parts: Uint8Array[] = []
+  let length = 0
+  try {
+    const limit = new Error('The file is over the 4 MB limit.')
+    if (Number(response.headers.get('content-length')) > MAX_FILE) throw limit
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      length += value.byteLength
+      if (length > MAX_FILE) throw limit
+      parts.push(value)
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => {})
+    throw error
+  } finally {
+    reader.releaseLock()
+  }
+  const result = new Uint8Array(length)
+  let offset = 0
+  for (const part of parts) {
+    result.set(part, offset)
+    offset += part.byteLength
+  }
+  return result
+}
 
 const base64 = (bytes: Uint8Array) => {
   let text = ''
@@ -336,19 +363,34 @@ async function channels(client: Gateway): Promise<{ channels: string[]; cursor: 
 }
 
 export default defineRest<'board'>({
-  /** Whether Nexus takes sessions from threads here. A board without it says no. */
   'board.sessions': async (_params, rest) => {
-    const answer = await (await board(rest)).client.get('/thread-sessions').catch(() => null)
-    return bool(obj(answer).enabled) === true
+    try {
+      return threadTarget(await (await board(rest)).client.get(PLAN))
+    } catch (error) {
+      if (error instanceof GatewayError && error.status === 404) return null
+      throw error
+    }
   },
   'board.session': async ({ root }, rest) => {
-    const { session } = obj(await (await board(rest)).client.get(`/thread-sessions${query({ root })}`))
-    return session ? threadSession(session) : null
+    const { session } = obj(await (await board(rest)).client.get(`${PLAN}${query({ root })}`))
+    return session ? threadSession(session, root) : null
   },
-  'board.askNexus': async ({ message }, rest) => {
+  'board.verifyPlan': async (receipt, rest) => {
+    if (!/^cs_[0-9a-f]{40}$/.test(receipt.id)) return null
+    const own = obj(await rest.get(`/v1/sessions/${seg(receipt.id)}`))
+    if (!verifiedPlan(own, receipt)) return null
+    return { machine: str(obj(own.machine).id) || null, connected: !!str(own.threadId), ended: !!own.stoppedAt || ['failed', 'stopped', 'deleted'].includes(str(own.state)) }
+  },
+  'board.answers': async ({ root }, rest) => {
+    const answer = obj(await (await board(rest)).client.post('/thread-sessions/answers', { root }))
+    const status = answer.status
+    if (status !== 'ready' && status !== 'more' && status !== 'waiting' && status !== 'disabled') throw new Error("Couldn't check this answer.")
+    return { session: threadSession(answer, root), status }
+  },
+  'board.askNexus': async (request, rest) => {
     const { client } = await board(rest)
     try {
-      return { session: threadSession(await client.post('/thread-sessions', { message })) }
+      return { session: threadSession(await client.post(PLAN, turnBody(request)), request.root) }
     } catch (error) {
       return refusedTurn(error)
     }
@@ -432,8 +474,7 @@ export default defineRest<'board'>({
   },
   'board.download': async ({ id }, rest) => {
     const response = await bytes(await board(rest), `/attachments/${seg(id)}`)
-    const body = new Uint8Array(await response.arrayBuffer())
-    if (body.length > MAX_FILE) throw new Error('The file is over the 4 MB limit.')
+    const body = await readAttachment(response)
     return { type: response.headers.get('content-type') ?? 'application/octet-stream', data: base64(body) }
   },
   'board.search': async ({ query: q }, rest) => list(obj(await (await board(rest)).client.get(`/search${query({ q })}`)).messages).map(readMessage),
