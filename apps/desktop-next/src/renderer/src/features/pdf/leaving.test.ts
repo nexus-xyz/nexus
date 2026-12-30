@@ -156,6 +156,19 @@ it('tries once more for a tab that was closed and whose save was refused, and co
   expect(state.failed).toBe(1)
 })
 
+it('does not count a tab that closes while the app saves, when its draft reaches the disk', async () => {
+  const key = gate<string>()
+  const notebook = await open(bookOf(key.promise))
+  card(notebook)
+  const state = leave()
+  await settle()
+  notebook.close()
+  key.resolve('file')
+  await settle()
+  expect(disk.written).toHaveLength(1)
+  expect(state.failed).toBe(0)
+})
+
 it('says when a note starts to wait and when none waits any more', async () => {
   const notebook = await open()
   disk.waiting = []

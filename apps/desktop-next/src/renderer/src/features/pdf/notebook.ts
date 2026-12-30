@@ -153,7 +153,8 @@ export class Notebook implements Holder {
     // Again while the person goes on typing, not after a refusal: that would not end.
     do await this.write()
     while (this.dirty && this.state.saved && !this.gone)
-    return this.dirty ? this.file : undefined
+    // A tab that closed gave its notes to a draft, and the draft is counted.
+    return this.dirty && !this.gone ? this.file : undefined
   }
 
   // Finding passages again.
