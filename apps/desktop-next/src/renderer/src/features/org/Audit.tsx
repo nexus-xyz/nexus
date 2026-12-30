@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Copy, Download } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Loaded, Note, Row, Section, Table } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { notify } from '@/models/notices'
@@ -23,14 +23,21 @@ export function Audit() {
     return () => clearTimeout(later)
   }, [typed])
   const teams = useQuery({ queryKey: ['teams', 'tree'], queryFn: () => call('teams.tree'), retry: false })
-  const filters = { since: since === 'all' ? undefined : since, action: area === 'all' ? undefined : area, team: team === 'all' ? undefined : team, actor: actor || undefined }
+  const filters = useMemo(() => ({
+    since: since === 'all' ? undefined : since,
+    action: area === 'all' ? undefined : area,
+    team: team === 'all' ? undefined : team,
+    actor: actor || undefined,
+  }), [since, area, team, actor])
   const events = useInfiniteQuery({
     queryKey: ['audit', filters],
     queryFn: ({ pageParam }) => call('audit.list', { ...filters, cursor: pageParam || undefined }),
     initialPageParam: '',
     getNextPageParam: (last) => last.nextCursor || undefined,
   })
-  const [csv, setCsv] = useState<{ busy?: boolean; said?: string }>({})
+  const [csv, setCsv] = useState<{ busy?: boolean; filters?: typeof filters; said?: string; failed?: boolean }>({})
+  // A result belongs to the filters used for that download, even if it finishes later.
+  const said = csv.filters === filters && csv.said
   const download = async () => {
     setCsv({ busy: true })
     try {
@@ -38,9 +45,9 @@ export function Audit() {
       const day = new Date().toISOString().slice(0, 10)
       const saved = await call('app.saveText', { name: `nexus-audit-${access.orgSlug}-${day}.csv`, text })
       const rows = Math.max(0, text.split(/\r?\n/).filter(Boolean).length - 1)
-      setCsv({ said: saved ? `Saved ${rows} change${rows === 1 ? '' : 's'}, the oldest included.` : '' })
+      setCsv({ filters, said: saved ? `Saved ${rows} change${rows === 1 ? '' : 's'}, the oldest included.` : '' })
     } catch (error) {
-      setCsv({ said: `The CSV didn't download: ${(error as Error).message}` })
+      setCsv({ filters, failed: true, said: `The CSV didn't download: ${(error as Error).message}` })
     }
   }
   const scope = events.data?.pages[0]?.scope
@@ -52,7 +59,8 @@ export function Audit() {
         {!!teams.data?.length && <Select label="Team" value={team} onValueChange={setTeam} options={[{ value: 'all', label: 'Any team' }, ...teams.data.map((t) => ({ value: t.slug, label: t.name }))]} />}
         <SearchField aria-label="Person's email" placeholder="Person's email" value={typed} onChange={(e) => setTyped(e.target.value)} className="min-w-36 flex-1" />
       </div>
-      {csv.said && <Note>{csv.said}</Note>}
+      <div role="status">{said && !csv.failed && <Note>{said}</Note>}</div>
+      {said && csv.failed && <Note tone="danger"><span role="alert">{said}</span></Note>}
       <Loaded query={events} what="the log">
         {(data) => {
           const all = data.pages.flatMap((p) => p.events)
