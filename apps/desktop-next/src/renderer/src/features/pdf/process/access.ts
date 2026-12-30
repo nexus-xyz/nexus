@@ -5,7 +5,7 @@ import { cachedIdentity } from '../read/alias'
 import { sourceIdentity } from '../read/key'
 import { readingOf } from '../reading'
 import { PdfSource } from '../source'
-import { finishNotes, mergeNotes, readSucceeded, takeNotes } from '../noteSaving'
+import { borrowNotes, finishNotes, mergeNotes, readSucceeded } from '../noteSaving'
 import type { Drafts, Request } from './protocol'
 
 /** Bind every persistent record to the file in this pane, including records addressed by content. */
@@ -23,7 +23,10 @@ export function access(source: PdfHead, file: string) {
       throw error
     })
   }
+  const identity = async () => ({ ...await lookup(), file })
   let ended = false
+  let borrowed: ReturnType<typeof borrowNotes>
+  let saving = 0
   const run = async (request: Request) => {
     if (request.kind === 'block') return source.block(request.offset)
     const { method, params } = request
@@ -43,17 +46,32 @@ export function access(source: PdfHead, file: string) {
     if (method === 'app.pdf.notes') {
       const result = await call(method, { ...params, file } as Params<typeof method>)
       readSucceeded(file)
-      const pending = !ended && takeNotes(file)
-      return pending ? { notes: mergeNotes(result.notes, pending), carried: true } : result
+      if (ended) return result
+      borrowed ??= borrowNotes(file, identity)
+      return borrowed ? { notes: mergeNotes(result.notes, borrowed.notes), carried: true } : result
     }
-    const bound = ['app.pdf.keepNotes', 'app.pdf.reading'].includes(method)
+    if (method === 'app.pdf.keepNotes') {
+      const pending = borrowed
+      saving++
+      try {
+        const answer = await call(method, { ...params, file } as Params<typeof method>)
+        pending?.saved()
+        if (borrowed === pending) borrowed = undefined
+        return answer
+      } finally {
+        if (!--saving && ended) borrowed?.finish()
+      }
+    }
+    const bound = method === 'app.pdf.reading'
     return call(method, (bound ? { ...params, file } : params) as Params<typeof method>)
   }
   return Object.assign(run, {
-    finish({ notes }: Drafts) {
-      if (ended) return
+    end() {
       ended = true
-      finishNotes(file, notes, async () => ({ ...await lookup(), file }))
+      if (!saving) borrowed?.finish()
+    },
+    finish({ notes }: Drafts) {
+      finishNotes(file, notes, identity)
     },
   })
 }

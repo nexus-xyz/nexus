@@ -41,10 +41,28 @@ export function takeNotes(file: string) {
   return notes
 }
 
+// A replacement reader supersedes both an older reader and its pending disk read.
+// Keep the edits on the page until the new reader's save has reached the app.
+export function borrowNotes(file: string, identity: () => Promise<FileNotes>) {
+  const pending = waiting.get(file)
+  if (!pending) return
+  const notes = [...pending]
+  waiting.set(file, notes)
+  return {
+    notes,
+    saved() { if (waiting.get(file) === notes) waiting.delete(file) },
+    finish() { if (waiting.get(file) === notes) saveWaiting(file, notes, identity) },
+  }
+}
+
 /** Finish from the page's own bytes. The closed book no longer has them. */
 export function finishNotes(file: string, local: readonly Note[], identity: () => Promise<FileNotes>, reading?: ReturnType<typeof readNotes>) {
   const edits = mergeNotes(waiting.get(file) ?? [], local)
   waiting.set(file, edits)
+  saveWaiting(file, edits, identity, reading)
+}
+
+function saveWaiting(file: string, edits: readonly Note[], identity: () => Promise<FileNotes>, reading?: ReturnType<typeof readNotes>) {
   let failures = 0
   let attempt = 0
   const finish = async () => {

@@ -104,6 +104,98 @@ function closing() {
   return { pane, port, frame: frames[0]! }
 }
 
+const read = { kind: 'call', method: 'app.pdf.notes', id: 7, params: { key } }
+const empty = { notes: [], carried: false }
+const oak = expect.objectContaining({ notes: [expect.objectContaining({ id: 'oak' })] })
+
+async function closingWithDraft() {
+  const first = closing()
+  const disk = Promise.withResolvers<typeof empty>()
+  invoke.mockReturnValueOnce(disk.promise)
+  first.pane.close()
+  first.port.receive(drafts)
+  await vi.advanceTimersByTimeAsync(0)
+  return disk
+}
+
+it('ignores a late read after a quick reopen and close without another edit', async () => {
+  const disk = await closingWithDraft()
+  const second = closing()
+  const late = Promise.withResolvers<typeof empty>()
+  invoke.mockReturnValueOnce(late.promise).mockResolvedValueOnce(true)
+  second.port.receive(read)
+  await vi.advanceTimersByTimeAsync(0)
+  second.pane.close()
+  late.resolve(empty)
+  await vi.advanceTimersByTimeAsync(0)
+  disk.resolve(empty)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(invoke).toHaveBeenLastCalledWith('app.pdf.keepNotes', oak)
+})
+
+it('saves a handed draft if the reader dies before its first save', async () => {
+  const disk = await closingWithDraft()
+  const second = closing()
+  invoke.mockResolvedValueOnce(empty).mockResolvedValueOnce(empty).mockResolvedValueOnce(true)
+  second.port.receive(read)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(second.port.postMessage).toHaveBeenCalledWith(expect.objectContaining({ value: oak }))
+  second.port.dispatchEvent(new Event('close'))
+  disk.resolve(empty)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(invoke).toHaveBeenLastCalledWith('app.pdf.keepNotes', oak)
+  expect(invoke.mock.calls.filter(([m]) => m === 'app.pdf.keepNotes')).toHaveLength(1)
+  second.pane.close()
+})
+
+it('lets a replacement in the same pane claim drafts before the dead reader answers', async () => {
+  const disk = await closingWithDraft()
+  const { pane, ports } = setup()
+  const late = Promise.withResolvers<typeof empty>()
+  invoke.mockReturnValueOnce(late.promise).mockResolvedValueOnce(empty).mockResolvedValueOnce(true)
+  ports[0]!.receive(read)
+  await vi.advanceTimersByTimeAsync(0)
+  ports[0]!.dispatchEvent(new Event('close'))
+  late.resolve(empty)
+  await vi.advanceTimersByTimeAsync(0)
+  ports[1]!.receive(read)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(ports[1]!.postMessage).toHaveBeenCalledWith(expect.objectContaining({ value: oak }))
+  ports[1]!.receive({ ...read, method: 'app.pdf.keepNotes', params: { key, notes: [] } })
+  await vi.advanceTimersByTimeAsync(0)
+  pane.close()
+  disk.resolve(empty)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(invoke).toHaveBeenLastCalledWith('app.pdf.keepNotes', expect.objectContaining({ notes: [] }))
+})
+
+it('accepts drafts during the grace period after a reader error, even as its replacement starts', async () => {
+  const { pane, port, frame } = closing()
+  invoke.mockResolvedValueOnce(empty).mockResolvedValueOnce(true)
+  port.receive({ kind: 'failed' })
+  port.receive(drafts)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(invoke).toHaveBeenLastCalledWith('app.pdf.keepNotes', oak)
+  await vi.advanceTimersByTimeAsync(2_001)
+  expect(frame.removed).toBe(true)
+  pane.close()
+})
+
+it.each([true, false, 'notes-only'])('does not repeat a handed edit after the new save answered %s', async result => {
+  const disk = await closingWithDraft()
+  const second = closing()
+  invoke.mockResolvedValueOnce(empty).mockResolvedValueOnce(result)
+  second.port.receive(read)
+  await vi.advanceTimersByTimeAsync(0)
+  second.port.receive({ ...read, method: 'app.pdf.keepNotes', params: { key, notes: [] } })
+  await vi.advanceTimersByTimeAsync(0)
+  second.pane.close()
+  disk.resolve(empty)
+  await vi.advanceTimersByTimeAsync(3000)
+  expect(invoke).toHaveBeenCalledTimes(3)
+  expect(invoke).toHaveBeenLastCalledWith('app.pdf.keepNotes', expect.objectContaining({ notes: [] }))
+})
+
 it('accepts a final save after the timer save was already on its way', async () => {
   const { pane, port } = closing()
   pane.close()

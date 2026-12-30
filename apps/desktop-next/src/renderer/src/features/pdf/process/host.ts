@@ -51,7 +51,7 @@ export interface View {
 }
 
 export class Pane {
-  private request: ReturnType<typeof access>
+  private request?: ReturnType<typeof access>
   private frame?: HTMLIFrameElement
   private port?: MessagePort
   private picture?: HTMLCanvasElement
@@ -77,7 +77,6 @@ export class Pane {
   })
 
   constructor(private host: HTMLElement, private props: ReaderProps, private view: View) {
-    this.request = access(props.source, props.file)
     const signal = this.off.signal
     host.addEventListener('focusout', () => { if (this.life.phase === 'parked') this.focus = false }, { signal })
     window.addEventListener('focus', () => this.life.wake(), { signal })
@@ -163,18 +162,19 @@ export class Pane {
       const { port1, port2 } = new MessageChannel()
       this.port = port1
       const { source, path, forAgent, onAsk, openOutside } = this.props
+      const request = this.request = access(source, this.props.file)
       const { bytes, size, sha256, width, cut, mediaType } = source
       port1.onmessage = ({ data }) => {
         if (this.port !== port1 || !fromReader(data, source)) return
         if (data.kind === 'call' || data.kind === 'block') {
           const { id } = data
-          void this.request(data).then(
+          void request(data).then(
             value => port1.postMessage({ kind: 'answer', id, ok: true, value } satisfies ToReader),
             () => port1.postMessage({ kind: 'answer', id, ok: false } satisfies ToReader),
           )
         } else this.receive(data)
       }
-      port1.onmessageerror = () => this.life.died()
+      port1.onmessageerror = () => { if (this.port === port1) this.life.died() }
       // The browser closes the port when the frame's process ends.
       port1.addEventListener('close', () => { if (this.port === port1) this.life.died() })
       frame.contentWindow.postMessage({
@@ -184,7 +184,7 @@ export class Pane {
       } satisfies Open, origin, [port2])
       this.opened = true
     }
-    frame.onerror = () => this.life.died()
+    frame.onerror = () => { if (this.frame === frame) this.life.died() }
     frame.onload = connect
     if (frame.isConnected && this.host.moveBefore) {
       this.host.moveBefore(frame, null)
@@ -272,13 +272,16 @@ export class Pane {
     }
   }
   private end() {
+    const request = this.request
+    this.request = undefined
+    request?.end()
     this.confirm?.(false)
     this.confirm = undefined
     const frame = this.frame
     const port = this.port
     this.send({ kind: 'end' })
     this.port = undefined
-    if (this.off.signal.aborted && frame?.isConnected && port && document.body.moveBefore) {
+    if (frame?.isConnected && port && request && document.body.moveBefore) {
       // Keep the channel alive through React cleanup so a last edit can still reach the file.
       frame.hidden = true
       document.body.moveBefore(frame, null)
@@ -288,11 +291,11 @@ export class Pane {
         const drafts = !received && closingNotes(data)
         if (drafts) {
           received = true
-          return this.request.finish(drafts)
+          return request.finish(drafts)
         }
         if (!fromReader(data, source) || data.kind !== 'call') return
         if (data.method !== 'app.pdf.keepNotes' && data.method !== 'app.pdf.keepReading') return
-        void this.request(data).catch(() => {})
+        void request(data).catch(() => {})
       }
       const dispose = () => { port.onmessage = null; port.close(); frame.remove() }
       port.addEventListener('close', dispose, { once: true })
