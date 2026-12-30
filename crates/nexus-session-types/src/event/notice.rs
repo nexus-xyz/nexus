@@ -47,6 +47,8 @@ pub enum NoticeKind {
     Omitted,
     /// A watched command ended (`terminal::watch`).
     Watch(WatchNotice),
+    /// A watched command printed nothing for a while, so it may be hung (`terminal::watch::silence`).
+    Silent(SilentNotice),
     /// What became of a wake-up that an update of Nexus outlived (`wake::kept`).
     Wakeup(WakeupNotice),
     /// An agent changed the app through an app action, or undid such a change (`app_actions::undo`).
@@ -108,6 +110,23 @@ pub enum WatchEnd {
     Stopped,
     /// Its exit status could not be read.
     NoCode,
+}
+
+/// A silent watched command, as its notice says it ([`NoticeKind::Silent`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SilentNotice {
+    /// The command's execution id.
+    pub id: String,
+    /// The name the agent saw (`terminal::watch::notice_name`); empty when it had none.
+    pub name: String,
+    /// How long it had printed nothing, in minutes.
+    pub minutes: u64,
+    /// Its last line of output, cleaned as its name is. None when it printed no line, or its output is private.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<String>,
+    /// False for a row that says the agent was not told.
+    pub delivered: bool,
 }
 
 /// A wake-up the agent set, kept while a newer Nexus takes over ([`NoticeKind::Wakeup`]).
