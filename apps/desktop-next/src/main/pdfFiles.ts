@@ -1,6 +1,6 @@
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
-import { bounded, isNotesKey, type Note, noteOf } from '../shared/pdfNotes'
+import { applied, bounded, changeOf, isNotesKey, type Note, type NoteChange, noteOf } from '../shared/pdfNotes'
 
 // What a person leaves in a PDF that is not in the file itself. The files are those of today's app (nexus #2510), in
 // this app's own folder. What today's app kept is read when we have nothing yet, and never written.
@@ -41,6 +41,10 @@ export function pdfFiles(own: string, todays: string, saving: boolean) {
   }
   /** Where nothing may be written, for as long as the app is open. */
   const unsaved = new Map<string, readonly Note[]>()
+  // Changes made while a file could not be read: they go over what it holds, once that reads.
+  const unapplied = new Map<string, readonly NoteChange[]>()
+  // The saves taken in, so that one that is sent again changes nothing.
+  const taken = new Set<string>()
   // An early save can move a damaged file aside before the first read.
   const damaged = new Set<string>()
   const mineIn = join(own, 'pdf-notes')
@@ -81,6 +85,22 @@ export function pdfFiles(own: string, todays: string, saving: boolean) {
     const all = [...Object.entries(paths).filter(([path]) => path !== file), [file, { key, at: seconds(), ...(id && { id }) }] as const]
     await writeWhole(list, JSON.stringify(Object.fromEntries(all.sort(([, a], [, b]) => (a?.at ?? 0) - (b?.at ?? 0)).slice(-PATHS))))
   }
+  /** Ours, else today's app's, else what the file had before it changed. */
+  async function found(key: string, id: string | undefined, file: string) {
+    for (const folder of [mineIn, theirsIn]) {
+      const notes = await notesIn(folder, key)
+      if (notes) return { notes, carried: false, ours: folder === mineIn }
+    }
+    for (const folder of [mineIn, theirsIn]) {
+      const paths = folder === mineIn ? await readPaths(folder, lostList) : await readPaths(folder).catch((): Paths => ({}))
+      const before = Object.hasOwn(paths, file) ? paths[file] : undefined
+      const same = id ? Object.values(paths).filter((one) => one?.id === id && one.key !== key).sort((a, b) => b.at - a.at)[0] : undefined
+      for (const one of [before, same]) {
+        const notes = one && isNotesKey(one.key) && one.key !== key ? await notesIn(folder, one.key, key) : undefined
+        if (notes?.length) return { notes, carried: true, ours: false }
+      }
+    }
+  }
   return {
     async reading(file: unknown): Promise<unknown> {
       if (!isPath(file)) return null
@@ -107,23 +127,17 @@ export function pdfFiles(own: string, todays: string, saving: boolean) {
         const answer = (notes: Note[], carried: boolean) =>
           damaged.delete(key) ? { notes, carried, damaged: true as const } : { notes, carried }
         const waiting = unsaved.get(key)
-        if (waiting) return answer([...waiting], saving)
-        for (const folder of [mineIn, theirsIn]) {
-          const found = await notesIn(folder, key)
-          if (found) {
-            // Repair a missing path on reopen, but a bad list must not hide notes found by key.
-            if (saving && folder === mineIn) await rememberPath({ key, id, file }).catch(() => {})
-            return answer(found, false)
-          }
+        const changes = unapplied.get(key)
+        if (changes) {
+          const whole = await found(key, id, file).then((had) => changes.reduce(applied, had?.notes ?? []), () => waiting!)
+          return answer([...whole], saving)
         }
-        for (const folder of [mineIn, theirsIn]) {
-          const paths = folder === mineIn ? await readPaths(folder, lostList) : await readPaths(folder).catch((): Paths => ({}))
-          const before = Object.hasOwn(paths, file) ? paths[file] : undefined
-          const same = id ? Object.values(paths).filter((one) => one?.id === id && one.key !== key).sort((a, b) => b.at - a.at)[0] : undefined
-          for (const one of [before, same]) {
-            const found = one && isNotesKey(one.key) && one.key !== key ? await notesIn(folder, one.key, key) : undefined
-            if (found?.length) return answer(found, true)
-          }
+        if (waiting) return answer([...waiting], saving)
+        const had = await found(key, id, file)
+        if (had) {
+          // Repair a missing path on reopen, but a bad list must not hide notes found by key.
+          if (saving && had.ours) await rememberPath({ key, id, file }).catch(() => {})
+          return answer(had.notes, had.carried)
         }
         // A file with no notes at all may be the one that the damaged list led to.
         if (listLost) damaged.add(key)
@@ -131,16 +145,45 @@ export function pdfFiles(own: string, todays: string, saving: boolean) {
         return answer([], false)
       })
     },
-    /** Answers whether they are there after a restart. */
+    /**
+     * `some`: all the notes, or a `NoteChange`. Answers whether they are there after a restart. A change that is
+     * refused has no answer, so its writer keeps it.
+     */
     async keepNotes(of: NotesFor, some: unknown): Promise<boolean | 'notes-only'> {
       const { key, id, file } = asked(of)
-      if (!key || !file || !Array.isArray(some)) return false
-      const notes = bounded(some.flatMap((one) => noteOf(one) ?? []))
-      if (!saving) {
-        unsaved.set(key, notes)
+      if (!key || !file) return false
+      const all = Array.isArray(some) ? bounded(some.flatMap((one) => noteOf(one) ?? [])) : undefined
+      const change = all ? undefined : changeOf(some)
+      const refused = () => new Error('PDF note change refused')
+      if (!all && !change) {
+        if (some && typeof some === 'object') throw refused()
         return false
       }
-      return inTurn(async () => {
+      const done = inTurn(async () => {
+        let notes = all!
+        let read = true
+        if (change) {
+          const name = `${key} ${change.save}`
+          const fresh = taken.has(name) ? [] : [change]
+          const changes = [...(unapplied.get(key) ?? []), ...fresh]
+          let had = unapplied.has(key) ? undefined : unsaved.get(key)
+          const after = had ? fresh : changes
+          try {
+            had ??= (await found(key, id, file))?.notes ?? []
+          } catch {
+            read = false
+          }
+          notes = (read ? after : fresh).reduce(applied, [...(had ?? unsaved.get(key) ?? [])])
+          if (bounded(notes).length < notes.length) throw refused()
+          if (!read) unapplied.set(key, changes)
+          taken.add(name)
+          if (taken.size > 1_000) taken.delete(taken.values().next().value!)
+        }
+        if (read) unapplied.delete(key)
+        if (!saving || !read) {
+          unsaved.set(key, notes)
+          return false
+        }
         try {
           // A last save can arrive before this process has opened the file. Preserve damaged originals too.
           await notesIn(mineIn, key)
@@ -154,7 +197,8 @@ export function pdfFiles(own: string, todays: string, saving: boolean) {
         }
         unsaved.delete(key)
         return rememberPath({ key, id, file }).then(() => true, () => 'notes-only' as const)
-      }).catch(() => false)
+      })
+      return change ? done : done.catch(() => false)
     },
 
     async imports(key: unknown): Promise<Imports> {

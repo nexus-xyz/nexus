@@ -36,12 +36,18 @@ export const readPdfNotes = async (person: string, { key, id, file }: Api['app.p
   const before = own ?? newest(all.filter((row) => row.file === file)) ?? (id ? newest(all.filter((row) => row.id === id)) : undefined)
   return { notes: [...(before?.notes ?? [])], carried: !own && !!before?.notes.length }
 }
-export const keepPdfNotes = async (person: string, { key, id, file, notes }: Api['app.pdf.keepNotes']['params']): Promise<boolean> =>
-  mayWrite() &&
-  inStore(person, 'readwrite', (store) => store.put({ key, id, file, notes, at: Date.now() } satisfies Row)).then(
-    () => true,
-    () => false,
+export const keepPdfNotes = async (person: string, of: Api['app.pdf.keepNotes']['params']): Promise<boolean> => {
+  // The page here still sends the whole list. A change is refused, so its writer keeps it.
+  if (!('notes' in of)) throw new Error('PDF note changes are not kept in a browser yet')
+  const { key, id, file, notes } = of
+  return (
+    mayWrite() &&
+    inStore(person, 'readwrite', (store) => store.put({ key, id, file, notes, at: Date.now() } satisfies Row)).then(
+      () => true,
+      () => false,
+    )
   )
+}
 /** They signed out. */
 export const dropPdfNotes = (person: string): Promise<void> =>
   new Promise((done) => {

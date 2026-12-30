@@ -131,4 +131,39 @@ export function bounded(notes: readonly Note[]): Note[] {
   const over = notes.findIndex((note, n) => n >= MOST_NOTES || (points += pointsOf(note)) > MOST_POINTS)
   return over < 0 ? [...notes] : notes.slice(0, over)
 }
+/**
+ * What one writer changed since it last read or saved, so that two writers of a file do not undo each other. `save`
+ * names this save, the same when it is sent again. A removal says which version of the note was seen.
+ */
+export interface NoteChange {
+  save: string
+  put: readonly Note[]
+  remove: readonly { id: string; edited: number }[]
+}
+
+/** A newer version is neither removed nor replaced. On a tie the later save wins. */
+export function applied(notes: readonly Note[], { put, remove }: NoteChange): Note[] {
+  const all = new Map(notes.map((note) => [note.id, note]))
+  for (const { id, edited } of remove) if ((all.get(id)?.edited ?? Infinity) <= edited) all.delete(id)
+  for (const note of put) if ((all.get(note.id)?.edited ?? 0) <= note.edited) all.set(note.id, note)
+  return [...all.values()]
+}
+
+const listed = <T>(value: unknown, one: (each: unknown) => T | undefined): T[] | undefined => {
+  if (!Array.isArray(value) || value.length > MOST_NOTES) return
+  const all = value.map(one)
+  return all.includes(undefined) ? undefined : (all as T[])
+}
+/** Undefined unless all of it is whole and within bounds: nothing is cut from a change. */
+export function changeOf(value: unknown): NoteChange | undefined {
+  const { save, put, remove } = (value ?? {}) as Partial<Record<keyof NoteChange, unknown>>
+  if (typeof save !== 'string' || !save || save.length > 64) return
+  const puts = listed(put, noteOf)
+  const removes = listed(remove, (each) => {
+    const { id, edited } = (each ?? {}) as { id?: unknown; edited?: unknown }
+    return typeof id === 'string' && id && Number.isSafeInteger(edited) ? { id, edited: edited as number } : undefined
+  })
+  return puts && removes && bounded(puts).length === puts.length ? { save, put: puts, remove: removes } : undefined
+}
+
 export const isNotesKey = (key: unknown): key is string => typeof key === 'string' && /^[0-9a-f]{1,12}-[0-9a-f]{32}$/.test(key)

@@ -1,7 +1,7 @@
 import type { Cue } from '../cue'
 import type { ErrorSeen } from '../errorReport'
 import type { SetupFound } from './setup'
-import type { Note } from '../pdfNotes'
+import type { Note, NoteChange } from '../pdfNotes'
 import type { ServerNotice } from '../serverNotice'
 import type { FilmApi, FilmEvents } from './film'
 import type { ContactsApi } from './contacts'
@@ -122,7 +122,7 @@ export interface AppApi extends DesktopApi, ContactsApi, MicrophoneApi, WebApi, 
   /** The notes in a PDF, by the hash of its bytes (`key`, features/pdf/read/key.ts). `carried`: they were made in the file as it was before. */
   'app.pdf.notes': { params: { key: string; id?: string; file: string }; result: { notes: Note[]; carried: boolean; damaged?: true } }
   /** False: they are here only for as long as the app is open. 'notes-only': they are saved, but not yet in the list that finds them when the file changes. */
-  'app.pdf.keepNotes': { params: { key: string; id?: string; file: string; notes: readonly Note[] }; result: boolean | 'notes-only' }
+  'app.pdf.keepNotes': { params: { key: string; id?: string; file: string } & ({ notes: readonly Note[] } | NoteChange); result: boolean | 'notes-only' }
   /** Which marks of other apps in a PDF were imported (their ids), and whether the person wanted none, as today's app keeps it. */
   'app.pdf.imports': { params: { key: string }; result: { imported: string[]; notNow: boolean } }
   'app.pdf.keepImports': { params: { key: string; imported: readonly string[]; notNow: boolean }; result: void }
