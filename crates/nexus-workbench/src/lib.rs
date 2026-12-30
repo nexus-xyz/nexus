@@ -3004,6 +3004,10 @@ impl Workbench {
             record.summary.listed_at = Some(now_ms());
             self.store().save_thread(&record)?;
         }
+        // Before any agent starts again. A log it can't read keeps no session from starting.
+        if let Err(error) = wake::crashed::report(self) {
+            eprintln!("nexus-workbench: could not read the wake-ups a dead host lost: {error}");
+        }
         // Inbox messages that waited when Nexus closed go out now, with no new send (`linked::inbox`).
         self.poke_all_inboxes();
         // Watched commands Nexus closed on sent no notice: their sessions hear it now (`terminal::watch::restart`).
