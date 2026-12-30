@@ -57,7 +57,7 @@ export function FindBar({ session }: { session: string }) {
   return (
     <div
       role="search"
-      className="animate-pop absolute top-head right-4 z-20 mt-1 flex flex-col rounded-md bg-lid p-1 shadow-pop ring-1 ring-ring-menu"
+      className="animate-pop absolute inset-x-4 top-head z-20 mt-1 ml-auto flex w-fit flex-col rounded-md bg-lid p-1 shadow-pop ring-1 ring-ring-menu"
       onKeyDown={(e) => {
         if (e.key !== 'Escape' || e.defaultPrevented || e.nativeEvent.isComposing) return
         e.preventDefault()
@@ -65,39 +65,43 @@ export function FindBar({ session }: { session: string }) {
         closeFind()
       }}
     >
-      <div className="flex items-center gap-1">
-      <Input
-        autoFocus
-        aria-label="Find in this session"
-        onFocus={(e) => e.currentTarget.select()}
-        placeholder="Find in the session"
-        value={query}
-        onChange={(e) => (setQuery(e.target.value), setBack(0))}
-        onKeyDown={(e) => {
-          const option = e.altKey && OPTIONS.find(({ code }) => code === e.code)
-          if (option) toggle(option.key)
-          else if (e.key === 'Enter') step(e.shiftKey ? -1 : 1)
-          else return
-          e.preventDefault()
-          e.stopPropagation()
-        }}
-        className="h-7 w-52 text-sm"
-      />
-      {OPTIONS.map(({ key, label, sign }) => (
-        <Tooltip key={key} label={label}>
-          <button type="button" aria-label={label} aria-pressed={!!options[key]} onClick={() => toggle(key)} className="transition-state h-6 min-w-6 rounded-sm px-1 text-xs text-muted-foreground hover:bg-hover aria-pressed:bg-selected aria-pressed:text-foreground">
-            {sign}
-          </button>
-        </Tooltip>
-      ))}
-      <span role="status" className="w-20 text-center text-xs text-faint">
-        {!query ? '' : !pattern ? 'Invalid pattern' : whole === 'reading' ? 'Searching…' : matches.length ? `${(back % matches.length) + 1} of ${matches.length}${whole === 'failed' ? '+' : ''}` : whole === 'failed' ? 'Not found yet' : 'No matches'}
-      </span>
-      <IconButton icon={ChevronUp} label="Earlier match" size="sm" disabled={!matches.length} onClick={() => step(1)} />
-      <IconButton icon={ChevronDown} label="Later match" size="sm" disabled={!matches.length} onClick={() => step(-1)} />
-      <IconButton icon={X} label="Close" size="sm" onClick={closeFind} />
+      <div className="flex flex-wrap items-center justify-end gap-1">
+        <div className="flex flex-1 items-center gap-1">
+          <Input
+            autoFocus
+            aria-label="Find in this session"
+            onFocus={(e) => e.currentTarget.select()}
+            placeholder="Find in the session"
+            value={query}
+            onChange={(e) => (setQuery(e.target.value), setBack(0))}
+            onKeyDown={(e) => {
+              const option = e.altKey && OPTIONS.find(({ code }) => code === e.code)
+              if (option) toggle(option.key)
+              else if (e.key === 'Enter') step(e.shiftKey ? -1 : 1)
+              else return
+              e.preventDefault()
+              e.stopPropagation()
+            }}
+            className="h-7 w-52 min-w-24 flex-1 text-sm"
+          />
+          {OPTIONS.map(({ key, label, sign }) => (
+            <Tooltip key={key} label={label}>
+              <button type="button" aria-label={label} aria-pressed={!!options[key]} onClick={() => toggle(key)} className="transition-state h-6 min-w-6 rounded-sm px-1 text-xs text-muted-foreground hover:bg-hover aria-pressed:bg-selected aria-pressed:text-foreground">
+                {sign}
+              </button>
+            </Tooltip>
+          ))}
+        </div>
+        <div className="flex items-center gap-1">
+          <span role="status" className="w-20 text-center text-xs text-faint">
+            {!query ? '' : !pattern ? 'Invalid pattern' : whole === 'reading' ? 'Searching…' : matches.length ? `${(back % matches.length) + 1} of ${matches.length}${whole === 'failed' ? '+' : ''}` : whole === 'failed' ? 'Not found yet' : 'No matches'}
+          </span>
+          <IconButton icon={ChevronUp} label="Earlier match" size="sm" disabled={!matches.length} onClick={() => step(1)} />
+          <IconButton icon={ChevronDown} label="Later match" size="sm" disabled={!matches.length} onClick={() => step(-1)} />
+          <IconButton icon={X} label="Close" size="sm" onClick={closeFind} />
+        </div>
       </div>
-      <div className="flex items-center gap-2 px-1 pt-0.5 text-xs text-faint">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 pt-0.5 text-xs text-faint">
         <Menu>
           <MenuTrigger asChild>
             <button type="button" aria-label="Where to find" className="focus-ring transition-state flex h-5 items-center gap-1 rounded-xs px-1 text-muted-foreground hover:bg-hover hover:text-foreground">
@@ -113,7 +117,7 @@ export function FindBar({ session }: { session: string }) {
             ))}
           </MenuContent>
         </Menu>
-        <span className="min-w-0 flex-1 truncate">
+        <span className="grow empty:hidden">
           {pattern && whole === 'failed' && "Couldn't load earlier messages · "}
           {pattern && whole !== 'reading' && scope === 'all' && kinds.map(counted).join(' · ')}
           {pattern && whole !== 'reading' && scope !== 'all' && !matches.length && kinds.length > 0 && (
@@ -127,7 +131,7 @@ export function FindBar({ session }: { session: string }) {
             </>
           )}
         </span>
-        <button type="button" className="focus-ring shrink-0 rounded-sm px-1 text-muted-foreground hover:underline" onClick={() => openOverlay('palette', { query })}>
+        <button type="button" className="focus-ring ml-auto shrink-0 rounded-sm px-1 text-muted-foreground hover:underline" onClick={() => openOverlay('palette', { query })}>
           Search all sessions…
         </button>
       </div>
