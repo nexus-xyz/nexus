@@ -86,12 +86,13 @@ pub const NAMES: [&str; 22] = [
     WHOAMI,
 ];
 
-/// The tools the agent asks the person for at every call: what they write outlasts the crew. Claude Code gets every
-/// other tool pre-allowed, and Codex approves every other tool itself. A `start_session` in another project asks the
-/// person on its own card ([`crate::session_choice`]). `request_schedule_enable` writes nothing: the person's click on
-/// its card turns the schedule on ([`crate::schedules::approval`]). `schedule_session` only adds a draft: it is off,
-/// never above the session's permission mode, and changes no other schedule ([`Workbench::schedule_for`]). So that
-/// card is the one question.
+/// The tools that the harnesses leave out of their pre-allowed tools: what they write outlasts the crew. Claude Code
+/// gets every other tool pre-allowed, and Codex approves every other tool itself. The workbench allows the agent's ask
+/// about one of these once, and Nexus's gate decides the call ([`crate::tool_policy`], Reach): it asks the person,
+/// except in Full access. A `start_session` in another project asks the person on its own card
+/// ([`crate::session_choice`]). `request_schedule_enable` writes nothing: the person's click on its card turns the
+/// schedule on ([`crate::schedules::approval`]). `schedule_session` only adds a draft: it is off, never above the
+/// session's permission mode, and changes no other schedule ([`Workbench::schedule_for`]).
 pub const ASKS: [&str; 1] = [UNSCHEDULE];
 
 /// Said in every tool that brings back another agent's words.

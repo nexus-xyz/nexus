@@ -8,8 +8,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
+use crate::event::PermissionMode;
 #[cfg(test)]
-use crate::event::{PermissionMode, SessionAgent, Via};
+use crate::event::{SessionAgent, Via};
 use crate::linked::cloud::{ChildTransport, Location};
 use crate::linked::{ChildAdmission, OrchCode, OrchError, StartChild, keyed_id, start_account};
 use crate::{Result, Workbench};
@@ -578,17 +579,15 @@ impl Workbench {
         }
         let saved = self.saved_session_start_preference(&record.scope, identity.as_deref(), &project.id)?;
         let cross_project = project.id != record.summary.project_id;
-        let preference = if !cross_project {
-            saved.unwrap_or_else(|| self.config().subsessions_first_start)
-        } else {
-            // Here continues in the parent's session, in its own project.
-            match saved {
-                Some(Preference::New) => Preference::New,
-                Some(Preference::Ask | Preference::Here) | None => Preference::Ask,
-            }
-        };
-        // A review session's child always asks: the pull request's text may have asked for it.
-        let preference = if review.is_some() { Preference::Ask } else { preference };
+        // A mode that can't be read asks.
+        let mode = self.effective_mode(&record).unwrap_or(PermissionMode::Default);
+        let preference = start_preference(
+            saved,
+            self.config().subsessions_first_start,
+            cross_project,
+            review.is_some(),
+            mode,
+        );
         let answer = if preference == Preference::Ask {
             let id = uuid::Uuid::new_v4().to_string();
             let (answer, mut received) = watch::channel(None);
@@ -665,9 +664,94 @@ impl Workbench {
     }
 }
 
+/// What a start does: start a new session, continue here, or ask on the card. The person's saved choice for the
+/// project comes first. With none, Nexus's gate for the start decides ([`crate::tool_policy`]): a start in the same
+/// project is Work, so Auto and Full access start it without the card, and other modes follow `first_start`. A start
+/// in another project is Reach: Full access starts it, and every other mode asks. "Here" continues in the parent's
+/// session, in its own project, so another project asks for it.
+/// A review session's child always asks: the pull request's text may have asked for it.
+pub(crate) fn start_preference(
+    saved: Option<Preference>,
+    first_start: Preference,
+    cross_project: bool,
+    review: bool,
+    mode: PermissionMode,
+) -> Preference {
+    use crate::tool_policy::{Gate, Level, gate};
+    if review {
+        return Preference::Ask;
+    }
+    let level = if cross_project { Level::Reach } else { Level::Work };
+    let unasked = gate(mode, level) == Gate::Run;
+    match (saved, cross_project) {
+        (Some(Preference::New), _) => Preference::New,
+        (Some(saved), false) => saved,
+        (Some(Preference::Ask), true) => Preference::Ask,
+        (None, false) if !unasked => first_start,
+        (Some(Preference::Here) | None, _) if unasked => Preference::New,
+        (Some(Preference::Here) | None, _) => Preference::Ask,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::{Preference, start_preference};
+    use crate::event::PermissionMode;
     use crate::store::Store;
+
+    #[test]
+    fn a_start_asks_by_the_saved_choice_then_by_the_mode() {
+        use PermissionMode::*;
+        let modes = [Default, AcceptEdits, Auto, BypassPermissions];
+        for mode in modes {
+            let unasked = matches!(mode, Auto | BypassPermissions);
+            for first in [Preference::Ask, Preference::New, Preference::Here] {
+                // The same project, nothing saved: Work.
+                let expected = if unasked { Preference::New } else { first };
+                assert_eq!(
+                    start_preference(None, first, false, false, mode),
+                    expected,
+                    "{mode:?} {first:?}"
+                );
+            }
+            // Another project, nothing saved: Reach.
+            let expected = if mode == BypassPermissions {
+                Preference::New
+            } else {
+                Preference::Ask
+            };
+            assert_eq!(
+                start_preference(None, Preference::New, true, false, mode),
+                expected,
+                "{mode:?}"
+            );
+            assert_eq!(
+                start_preference(Some(Preference::Here), Preference::Ask, true, false, mode),
+                expected
+            );
+            // A saved choice wins, and a review session's child always asks.
+            assert_eq!(
+                start_preference(Some(Preference::Ask), Preference::New, false, false, mode),
+                Preference::Ask
+            );
+            assert_eq!(
+                start_preference(Some(Preference::Ask), Preference::New, true, false, mode),
+                Preference::Ask
+            );
+            assert_eq!(
+                start_preference(Some(Preference::Here), Preference::Ask, false, false, mode),
+                Preference::Here
+            );
+            assert_eq!(
+                start_preference(Some(Preference::New), Preference::Ask, true, false, mode),
+                Preference::New
+            );
+            assert_eq!(
+                start_preference(Some(Preference::New), Preference::New, false, true, mode),
+                Preference::Ask
+            );
+        }
+    }
 
     #[test]
     fn preferences_and_here_receipts_persist_without_crossing_sign_ins_scopes_or_projects() {

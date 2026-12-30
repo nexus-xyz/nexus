@@ -309,7 +309,8 @@ impl ApprovalReview {
 
 /// Claude Code's `--permission-mode`. On screen: Ask first, Auto, Auto-accept edits, Plan only, Full access. Each agent
 /// maps the mode to its own setting. That setting decides what the agent runs without asking. Who answers an ask that
-/// still comes: `nexus_workbench::driver::answers_ask`.
+/// still comes: `nexus_workbench::driver::answers_ask`. Nexus's own tools (`nexus_app`, `nexus`, `nexus_browser`) follow
+/// one gate by mode instead: `nexus_workbench::tool_policy`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PermissionMode {
@@ -357,7 +358,8 @@ impl PermissionMode {
     }
 
     /// Whether the mode runs tools without asking first: Auto and Full access. In these modes the workbench answers
-    /// Nexus's own agent's permission asks (`nexus_workbench::driver::answers_ask`).
+    /// Nexus's own agent's permission asks (`nexus_workbench::driver::answers_ask`). Nexus's gate for its own tools
+    /// still asks in Auto before a tool that reaches past the session (`nexus_workbench::tool_policy::gate`).
     pub fn allows_unasked(self) -> bool {
         matches!(self, PermissionMode::Auto | PermissionMode::BypassPermissions)
     }
