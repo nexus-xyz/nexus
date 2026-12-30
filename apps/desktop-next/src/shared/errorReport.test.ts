@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { browserOf, deviceOf } from './device'
 import { errorSeen, keyOf, tellNow } from './errorReport'
 import errorsRest from './rest/errors'
+import feedbackRest from './rest/feedback'
+import noticesRest from './rest/notices'
 
 const folder = 'https://nexus.example/app/gpui-bundle/'
 const FRAME = `    at Hn (${folder}assets/index-Ab_1-x.js:12:345)`
@@ -81,8 +83,31 @@ it('one error is told once in six hours, and few in an hour', () => {
 })
 
 it('says the system in words that Gateway takes', () => {
-  expect(deviceOf('0.1.0', 'win32 10.0.26100')).toEqual({ appVersion: '0.1.0', appBuild: null, platform: 'windows', osVersion: '10.0.26100' })
+  expect(deviceOf('0.1.0', 'win32 10.0.26100')).toEqual({ appVersion: '0.1.0', appBuild: null, platform: 'windows', osVersion: '10.0' })
   expect(deviceOf('', 'web')).toEqual({ appVersion: 'unknown', appBuild: null, platform: 'web', osVersion: 'unknown' })
+  expect(deviceOf('0.1.0+ab12', 'web Chrome 143')).toEqual({ appVersion: '0.1.0', appBuild: 'ab12', platform: 'web', osVersion: 'Chrome 143' })
   expect(browserOf('Mozilla/5.0 (Macintosh) AppleWebKit/605 (KHTML, like Gecko) Version/18.1 Safari/605')).toBe('Safari 18.1')
   expect(browserOf('Mozilla/5.0 Chrome/143.0.0.0 Safari/537.36 Edg/143.0.1')).toBe('Edge 143')
+})
+
+it('sends only the major and minor parts of the OS version', () => {
+  const sent = (system: string) => deviceOf('0.1.0', system).osVersion
+  expect(sent('win32 10.0.26100')).toBe('10.0')
+  expect(sent('darwin 15.1.1')).toBe('15.1')
+  expect(sent('linux 6.8.0-45-generic')).toBe('6.8')
+  expect(sent('linux 24')).toBe('24')
+  for (const garbled of ['linux', 'linux ', 'darwin .1', 'win32 10.0-rc', 'linux 6.8-rc1', 'darwin 12345.1', 'linux Fedora 44', 'win32 ١٠.٠']) expect(sent(garbled)).toBe('unknown')
+})
+
+it('a crash, an error report and feedback send the short OS version', async () => {
+  const bodies: unknown[] = []
+  const rest = { post: async (_: string, body: unknown) => void bodies.push(body) } as never
+  const seen = errorSeen(errorWith('x'), { folder })!
+  await errorsRest['errors.send']!({ errors: [seen], version: '0.1.0', system: 'darwin 15.1.1' }, rest)
+  await noticesRest['notices.crash']!({ name: 'panic', message: 'x', occurredAt: '1970-01-01T00:00:00.000Z', version: '0.1.0', system: 'win32 10.0.26100', note: '' }, rest)
+  await feedbackRest['feedback.send']!({ kind: 'bug', message: 'x', screen: '/home', version: '0.1.0', system: 'linux 6.8.0-45-generic' }, rest)
+  const [report, crash, feedback] = bodies as [{ reports: { osVersion: string }[] }, { osVersion: string; crash: { osVersion: string } }, { osVersion: string }]
+  expect(report.reports[0]!.osVersion).toBe('15.1')
+  expect([crash.osVersion, crash.crash.osVersion]).toEqual(['10.0', '10.0'])
+  expect(feedback.osVersion).toBe('6.8')
 })
