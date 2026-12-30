@@ -6,12 +6,9 @@ use crate::test_paths::abs;
 #[test]
 fn a_file_tool_names_its_absolute_path() {
     let (file, notebook, folder) = (abs("/w/b/src/a.rs"), abs("/w/b/n.ipynb"), abs("/w/b"));
-    assert_eq!(touched_paths(&json!({"file_path": file})), [file.clone()]);
-    assert_eq!(touched_paths(&json!({"notebook_path": notebook})), [notebook.clone()]);
-    assert_eq!(
-        touched_paths(&json!({"pattern": "x", "path": folder})),
-        [folder.clone()]
-    );
+    assert_eq!(touched_paths(&json!({"file_path": file})), [file]);
+    assert_eq!(touched_paths(&json!({"notebook_path": notebook})), [notebook]);
+    assert_eq!(touched_paths(&json!({"pattern": "x", "path": folder})), [folder]);
     // A relative path has no folder to read it from.
     assert!(touched_paths(&json!({"file_path": "src/a.rs"})).is_empty());
     assert!(touched_paths(&json!({"file_path": 3})).is_empty());
