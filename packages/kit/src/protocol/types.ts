@@ -905,6 +905,11 @@ export type EngineSettings = {
    * this: the app that shows them applies the lock.
    */
   localHistory: boolean;
+  /**
+   * The person lets any program of theirs on this computer, such as the `nexus` CLI, list, start, message and stop
+   * the engine's sessions. Only the person's own apps change it.
+   */
+  outsideAccess?: boolean;
 };
 
 /** `engineUpdateChanged`: all that an update waits for now. Replace what you have. Empty: nothing holds an update. */
@@ -3886,6 +3891,7 @@ export type UpdateEngineSettingsArgs = {
   worktrees?: WorktreesChange | null;
   hooks?: HookChange | null;
   localHistory?: boolean | null;
+  outsideAccess?: boolean | null;
   idempotencyKey: string;
 };
 

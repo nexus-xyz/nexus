@@ -5721,6 +5721,11 @@
         "localHistory": {
           "type": "boolean",
           "description": "The person lets the apps on this computer show conversations from other coding tools. An organization can lock\nthis: the app that shows them applies the lock."
+        },
+        "outsideAccess": {
+          "type": "boolean",
+          "description": "The person lets any program of theirs on this computer, such as the `nexus` CLI, list, start, message and stop\nthe engine's sessions. Only the person's own apps change it.",
+          "default": false
         }
       },
       "required": [
@@ -15132,6 +15137,12 @@
           ]
         },
         "localHistory": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "outsideAccess": {
           "type": [
             "boolean",
             "null"

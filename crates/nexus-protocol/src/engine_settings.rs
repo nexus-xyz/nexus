@@ -19,6 +19,10 @@ pub struct EngineSettings {
     /// The person lets the apps on this computer show conversations from other coding tools. An organization can lock
     /// this: the app that shows them applies the lock.
     pub local_history: bool,
+    /// The person lets any program of theirs on this computer, such as the `nexus` CLI, list, start, message and stop
+    /// the engine's sessions. Only the person's own apps change it.
+    #[serde(default)]
+    pub outside_access: bool,
 }
 
 /// The sessions that an agent starts.
@@ -133,6 +137,8 @@ pub struct UpdateEngineSettingsArgs {
     pub hooks: Option<HookChange>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_history: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside_access: Option<bool>,
     pub idempotency_key: String,
 }
 

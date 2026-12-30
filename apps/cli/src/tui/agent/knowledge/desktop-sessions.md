@@ -15,14 +15,14 @@ Read this before you start, stop, archive or hand off a Code session of Nexus fo
   A session is also its name (any case), exact title, or a pull request it owns.
   A name wins over a title, which must be unique in the newest 200.
   `nexus sessions name` or the app's `/name` sets a unique name for Claude Code's SendMessage.
-- Run inside a session, `nexus sessions send` sends as that session, not as the person.
-  The message waits in the target's inbox, framed as your request.
-  Only commands the agent writes get the session's send token (`NEXUS_SESSION_SEND_TOKEN`).
-  A command without it sends nothing. The person sends as themself from their own terminal, outside Nexus.
+- Run inside a session, `nexus sessions` only lists, shows and waits. A change needs a person outside the session.
+  Use the `inbox_send` tool to message another session. The message waits in the target's inbox, framed as your request.
+  The person sends as themself from their own terminal, outside Nexus.
 - A busy session's messages wait in its inbox. `inbox_read` reads yours mid-turn.
   `inbox_status` and `inbox_edit` check or change one you sent.
   `message_session`, `message_status` and `edit_message` are their old names, kept for one release.
-- It needs Outside access (macOS, Linux): Settings › MCP servers. Each client asks once.
+- It needs the app open, with Settings › Privacy › Let other apps control sessions on.
+  Then any program the person runs can list, start, message and stop their sessions.
 
 ## Which tool to use
 

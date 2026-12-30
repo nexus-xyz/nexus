@@ -37,6 +37,7 @@ const defaults = (): EngineSettings => ({
   },
   hooks: { hooks: [], locked: false },
   localHistory: false,
+  outsideAccess: false,
 });
 
 /** `most` or less. 0 takes the limit away. */
@@ -124,6 +125,7 @@ export class FakeEngineSettings {
       worktrees: change.worktrees ? worktrees(now.worktrees, change.worktrees) : now.worktrees,
       hooks: { ...now.hooks, hooks: change.hooks ? hooks(now.hooks.hooks, change.hooks) : now.hooks.hooks },
       localHistory: change.localHistory ?? now.localHistory,
+      outsideAccess: change.outsideAccess ?? now.outsideAccess,
     };
     return this.now();
   }

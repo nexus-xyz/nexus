@@ -236,6 +236,7 @@ fn start_configured(name: &str, terminal: bool, cloud: bool) -> Running {
         )),
         runners: None,
         tools_host: None,
+        outside: Default::default(),
     });
     let socket = root.join("host.sock");
     let (stop, stopped) = watch::channel(false);

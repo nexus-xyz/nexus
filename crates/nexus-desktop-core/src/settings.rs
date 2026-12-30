@@ -122,8 +122,8 @@ pub struct Settings {
     /// "Answer cards by voice"). Default false ([`Settings::answers_cards_by_voice`]): not approved for everyone yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer_cards_by_voice: Option<bool>,
-    /// Whether scripts, the `nexus` CLI and other agents may ask for access to Code sessions (src/outside/). Default
-    /// false: no socket listens.
+    /// Whether any program of this person, such as the `nexus` CLI, may list, start, message and stop the app's Code
+    /// sessions (nexus-host's `outside`). Default false: the engine admits no program but the app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outside_access: Option<bool>,
     /// Read conversations created outside Nexus for Computer > History. Default false.

@@ -282,6 +282,7 @@ async fn a_relayed_app_hands_a_cloud_machine_its_mcp_servers() {
         shells: None,
         runners: None,
         tools_host: Some(host.clone()),
+        outside: Default::default(),
     });
 
     let (app, side) = tokio::io::duplex(64 * 1024);
@@ -367,6 +368,7 @@ async fn a_relayed_app_answers_a_cloud_machines_tool_call() {
         shells: None,
         runners: None,
         tools_host: Some(host),
+        outside: Default::default(),
     });
 
     let (app, side) = tokio::io::duplex(64 * 1024);
@@ -511,6 +513,7 @@ async fn only_a_relayed_app_takes_a_cloud_machines_kept_note_changes() {
         shells: None,
         runners: None,
         tools_host: Some(host),
+        outside: Default::default(),
     };
     let token = relay.grant("t1", "gw|acme", "ns_1", "me");
     for text in ["first", "second"] {
