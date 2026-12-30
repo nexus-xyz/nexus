@@ -41,8 +41,17 @@ function Tile({ label, query, value, beside, part }: { label: string; query: Use
   return (
     <div role="group" aria-label={label} className="flex min-w-0 flex-col gap-1 rounded-md bg-card p-4 ring-1 ring-ring-panel">
       <span className="text-hint text-muted-foreground">{label}</span>
-      <span className="text-lg font-semibold text-foreground tabular-nums">{value ?? (query.isError ? '–' : '…')}</span>
-      <span className="text-hint text-faint">{beside ?? (query.isError ? query.error?.message : '')}</span>
+      {query.isError && value === undefined ? (
+        <>
+          <span role="alert" className="text-sm text-foreground">Couldn&apos;t load this figure.</span>
+          <Button size="sm" className="self-start" loading={query.isFetching} onClick={() => void query.refetch()}>Try again</Button>
+        </>
+      ) : (
+        <>
+          <span className="text-lg font-semibold text-foreground tabular-nums">{value ?? '…'}</span>
+          <span className="text-hint text-faint">{beside}</span>
+        </>
+      )}
       {part !== undefined && (
         <span aria-hidden className="mt-1 h-1.5 overflow-hidden rounded-full bg-muted">
           <span className={cn('block h-full rounded-full', TONES[part >= 1 ? 'danger' : part > 0.8 ? 'waiting' : 'ok'])} style={{ width: `${Math.min(1, part) * 100}%` }} />
@@ -65,7 +74,7 @@ function Figures() {
     <div className="@container mb-6">
       <div className="grid gap-3 @md:grid-cols-2 @2xl:grid-cols-4">
         {s && s.budgetUsd !== null ? (
-          <Tile label={access.personal ? 'Your budget left' : 'Organization budget left'} query={spend} value={usd(Math.max(0, s.budgetUsd - s.spentUsd))} beside={`of ${usd(s.budgetUsd)}${every}${resets && ` · ${resets}`}`} part={s.spentUsd / (s.budgetUsd || 1)} />
+          <Tile label={access.personal ? 'Your budget used' : 'Organization budget used'} query={spend} value={usd(s.spentUsd)} beside={`of ${usd(s.budgetUsd)}${every}${resets && ` · ${resets}`}`} part={s.spentUsd / (s.budgetUsd || 1)} />
         ) : s && s.remainingUsd !== null ? (
           <Tile label="Left for you" query={spend} value={usd(Math.max(0, s.remainingUsd))} beside={resets.replace('r', 'R')} />
         ) : (
@@ -96,41 +105,43 @@ function Setup() {
     { label: 'Add a provider key', done: !!keys.data?.providers.some((one) => one.key !== 'none' && one.key !== 'nexus'), section: 'providers', can: access.can('provider_keys.manage'), action: 'Open Provider keys' },
   ]
   const done = steps.filter((one) => one.done).length
-  const terminal = <Row label="Set up any terminal" open={() => navigate('settings', { section: 'agents' })} />
+  const terminal = <Row label="Set up any terminal" open={() => navigate('settings', { section: 'agents', row: 'terminal' })} />
   if (away || done === steps.length) return <Section>{terminal}</Section>
   return (
-    <Section
-      title="Finish setup"
-      hint={`${done} of ${steps.length} done`}
-      anchor="setup"
-      action={
-        <Button size="sm" variant="ghost" onClick={() => useSetup.put('hidden', true)}>
-          Hide setup
-        </Button>
-      }
-    >
-      {terminal}
-      {steps.map((one) => (
-        <Row
-          key={one.label}
-          label={
-            <span className={cn('flex items-center gap-2', one.done && 'text-faint')}>
-              <Icon icon={one.done ? CircleCheck : Circle} size={15} className={one.done ? 'text-success' : 'text-icon'} />
-              {one.label}
-              {one.done && <span className="sr-only">, done</span>}
-            </span>
-          }
-        >
-          {one.done ? null : one.can ? (
-            <Button size="sm" onClick={() => navigate('settings', { section: one.section })}>
-              {one.action}
-            </Button>
-          ) : (
-            <AskAdmin message={`Could you do a setup step for ${access.orgName || 'our organization'} in Nexus? It is “${one.label}”.`} />
-          )}
-        </Row>
-      ))}
-    </Section>
+    <>
+      <Section
+        title="Finish setup"
+        hint={`${done} of ${steps.length} done`}
+        anchor="setup"
+        action={
+          <Button size="sm" variant="ghost" onClick={() => useSetup.put('hidden', true)}>
+            Hide setup
+          </Button>
+        }
+      >
+        {steps.map((one) => (
+          <Row
+            key={one.label}
+            label={
+              <span className={cn('flex items-center gap-2', one.done && 'text-faint')}>
+                <Icon icon={one.done ? CircleCheck : Circle} size={15} className={one.done ? 'text-success' : 'text-icon'} />
+                {one.label}
+                {one.done && <span className="sr-only">, done</span>}
+              </span>
+            }
+          >
+            {one.done ? null : one.can ? (
+              <Button size="sm" onClick={() => navigate('settings', { section: one.section })}>
+                {one.action}
+              </Button>
+            ) : (
+              <AskAdmin message={`Could you do a setup step for ${access.orgName || 'our organization'} in Nexus? It is “${one.label}”.`} />
+            )}
+          </Row>
+        ))}
+      </Section>
+      <Section>{terminal}</Section>
+    </>
   )
 }
 

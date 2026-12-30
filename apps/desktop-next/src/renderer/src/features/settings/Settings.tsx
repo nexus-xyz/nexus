@@ -25,6 +25,12 @@ export function Settings({ section, row: asked }: { section?: string; row?: stri
     const root = body.current
     if (!row || !root) return
     let timer: ReturnType<typeof setTimeout> | undefined
+    let resize: ResizeObserver | undefined
+    const watch = new AbortController()
+    const stop = () => {
+      resize?.disconnect()
+      watch.abort()
+    }
     const find = () => {
       const found = root.querySelector<HTMLElement>(`[data-anchor="${CSS.escape(row)}"]`)
       if (!found || timer) return
@@ -39,13 +45,26 @@ export function Settings({ section, row: asked }: { section?: string; row?: stri
       found.tabIndex = -1
       found.classList.add('outline-none')
       found.focus({ preventScroll: true })
-      timer = setTimeout(() => marked.classList.remove(...mark), 1600)
+      // A list above the link can grow as its accounts arrive. Keep the marked row in view until the person moves on.
+      resize = new ResizeObserver(() => {
+        if (document.activeElement !== found) return stop()
+        const view = root.getBoundingClientRect()
+        const box = found.getBoundingClientRect()
+        if (box.height <= view.height && (box.top < view.top || box.bottom > view.bottom)) found.scrollIntoView({ block: 'center' })
+      })
+      if (root.firstElementChild) resize.observe(root.firstElementChild)
+      for (const event of ['wheel', 'pointerdown', 'keydown']) root.addEventListener(event, stop, { passive: true, signal: watch.signal })
+      timer = setTimeout(() => {
+        stop()
+        marked.classList.remove(...mark)
+      }, 1600)
     }
     const observer = new MutationObserver(find)
     observer.observe(root, { childList: true, subtree: true })
     find()
     return () => {
       observer.disconnect()
+      stop()
       clearTimeout(timer)
     }
   }, [row, open?.id])
