@@ -98,9 +98,11 @@ TestFlight ("TestFlight" below).
   The rules follow the desktop's (`src/bot-rules.ts`, `src/bot-run-line.ts`, `src/bot-triggers.ts`).
 - **Sign-in:** Apple, Google and email open the system sign-in sheet and use an authorization code with PKCE.
   On iOS 17.4 and later, the sheet returns directly to Nexus through its verified HTTPS callback on `nexus.inc`.
-  iOS uses a private browser session so people can switch accounts after they sign out.
   Android and older iOS return through `xyz.nexus.app:/auth` after a confirmation in the browser.
-  Android shares its browser session. To switch accounts, tap "Use another account" on the Continue page.
+  The sheet shares the system browser's session: Safari's on iOS, the default browser's Custom Tab on Android.
+  The person picks an account they already use there. iOS first asks whether Nexus may use nexus.inc to sign in.
+  To switch accounts, tap "Use another account" on the Continue page.
+  Signing out of the app revokes its token. It does not sign the browser out of Nexus UI or of Google.
   Email opens the identity provider's email form, including codes and passwords for accounts that have one.
   The identity provider handles password recovery, device verification and MFA.
   Deploy Gateway and Nexus UI before releasing a mobile build that uses the new HTTPS callback.
