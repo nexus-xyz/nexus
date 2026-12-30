@@ -1,8 +1,7 @@
-# The Nexus Desktop workspace: the app and its crates.
+# The Nexus workspace: the CLI and the shared crates.
 [workspace]
 resolver = "3"
-members = ["apps/desktop", "apps/cli", "apps/web", "crates/*"]
-exclude = ["vendor"]
+members = ["apps/cli", "crates/*"]
 
 [workspace.package]
 edition = "2024"
@@ -36,7 +35,6 @@ nexus-protocol = { path = "crates/nexus-protocol", version = "0.1.0" }
 nexus-protocol-client = { path = "crates/nexus-protocol-client", version = "0.1.0" }
 nexus-session-store = { path = "crates/nexus-session-store", version = "0.1.0" }
 nexus-session-types = { path = "crates/nexus-session-types" }
-nexus-view-models = { path = "crates/nexus-view-models" }
 nexus-workbench = { path = "crates/nexus-workbench" }
 nix = { version = "=0.31.3", default-features = false, features = ["poll", "signal", "user"] }
 qrcodegen = "=1.8.0"
@@ -71,71 +69,8 @@ dbg_macro = "warn"
 todo = "warn"
 unwrap_used = "warn"
 
-# GPUI's crates (the official `gpui` 0.3.0 set that GPUI Kit 1.0.0 pins), with Nexus changes: surfaces from
-# textures made outside the renderer, backdrop blur, window zoom, smooth wheel scrolling, idle X11 loops and more.
-# The changes are marked "Nexus" and listed in `vendor/README.md`. Drop these when GPUI has them, or move them to a
-# fork.
-[patch.crates-io]
-gpui = { path = "vendor/gpui" }
-gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
-# Stops the X11 refresh timer while a window has nothing to draw: upstream wakes the main thread every vsync
-# (vendor/README.md).
-gpui_platform_linux = { path = "vendor/gpui_platform_linux" }
-# Its X11 thread sleeps until there's an event instead of waking every 50 ms (vendor/README.md).
-global-hotkey = { path = "vendor/global-hotkey" }
-# Without the modules that run processes, so it builds for the browser (vendor/README.md).
-alacritty_terminal = { path = "vendor/alacritty_terminal" }
-# Builds on the pinned Rust: upstream calls Option::map_or_default, unstable there (vendor/README.md).
-gpui_platform_macos = { path = "vendor/gpui_platform_macos" }
-# GPUI's Metal renderer (macOS): draws IOSurface-backed BGRA surfaces, a web page's frames, and keeps each surface's
-# owner until the GPU has finished the frame (vendor/README.md).
-gpui_platform_apple = { path = "vendor/gpui_platform_apple" }
-# GPUI's Windows platform and its D3D11 renderer: draws a D3D11 texture made outside it as a surface
-# (vendor/README.md).
-gpui_platform_windows = { path = "vendor/gpui_platform_windows" }
-gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
-# GPUI's browser platform (`apps/web`): takes the `unicode-properties` the theme rules need (vendor/README.md).
-gpui_platform_web = { path = "vendor/gpui_platform_web" }
-
-# The default release profile, without LTO across crates: the fastest optimized build. `dist` below adds thin LTO
-# for a shipped build.
 [profile.release]
 debug = "line-tables-only"
-
-# The edit loop (`cargo run --profile fast`): every dependency optimized as in `release`, so GPUI, CEF's frames and
-# images run as fast; this crate at opt-level 1 and built incrementally, so an edit rebuilds only what changed.
-[profile.fast]
-inherits = "release"
-incremental = true
-
-[profile.fast.package.nexus-desktop-gpui]
-opt-level = 1
-codegen-units = 256
-
-# Shipped builds (`packaging/`): thin LTO across every crate, 16 codegen units, line tables and symbols kept. The
-# packaging scripts split them into a debug file per platform (Linux `.debug`, macOS `.dSYM`, Windows `.pdb`) keyed by
-# the binary's build id, publish it beside the packages, and strip the binary they ship. Debug info does not change
-# the generated code. Fat LTO with one codegen unit compiled the app crate on one core: 19.7 minutes of the 8-core Windows release
-# build, against 5.2 with these settings, for packages 1 to 2.5% larger. Panics still unwind: `abort`
-# would end the app on a panic in any background thread.
-[profile.dist]
-inherits = "release"
-lto = "thin"
-codegen-units = 16
-debug = "line-tables-only"
-strip = "none"
-
-# The web app's build (`apps/web/scripts/build.sh`): optimized for size, since the browser downloads it. No debug info.
-[profile.web]
-inherits = "release"
-# "s", not "z": "z" saves 11% more download but costs about 45% more CPU per frame (apps/web/README.md, Loading).
-opt-level = "s"
-# Fat LTO with one codegen unit: 3% less download than thin with 16 units, at a longer link.
-lto = "fat"
-codegen-units = 1
-debug = false
-strip = "debuginfo"
-panic = "abort"
 
 # nexus-host's release build (`cargo build --profile host -p nexus-host`, the release workflow): thin LTO, stripped, and a panic ends the process.
 [profile.host]

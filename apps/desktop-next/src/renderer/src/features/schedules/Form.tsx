@@ -1,9 +1,10 @@
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useId, useState } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import type { Choice } from '@shared/nexus-kit/protocol/types'
 import { modeWords, NEVER_ASKS, payWords } from '@/lib/agentWords'
 import { cn } from '@/lib/cn'
 import { plainError } from '@/lib/errorWords'
+import { agentName, modelName } from '@/lib/format'
 import type { OverlayProps } from '@/models/registry'
 import { promptOf, updateSchedule, useSchedules } from '@/models/schedules'
 import { useLists } from '@/models/sessions'
@@ -33,6 +34,7 @@ const USUAL = '-'
 function Fields({ start, id, projects, close }: { start: Draft; id: string; projects: { value: string; label: string }[]; close(): void }) {
   const [draft, setDraft] = useState(start)
   const [more, setMore] = useState(false)
+  const form = useId()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string>()
   const set = (change: Partial<Draft>) => {
@@ -80,13 +82,16 @@ function Fields({ start, id, projects, close }: { start: Draft; id: string; proj
           <Button disabled={saving} onClick={close}>
             Cancel
           </Button>
-          <Button variant="primary" loading={saving} onClick={() => void submit()}>
+          <Button type="submit" form={form} variant="primary" loading={saving}>
             Save
           </Button>
         </>
       }
     >
-      <div className="flex flex-col gap-5">
+      <form id={form} className="flex flex-col gap-5" onSubmit={(event) => {
+        event.preventDefault()
+        if (!saving) void submit()
+      }}>
         <FieldLabel label="Message" hint="Each run starts a new session with this message. The agent sees only this message and the project.">
           <Textarea data-autofocus value={draft.prompt} placeholder="Review yesterday's changes and list what looks risky" onChange={(e) => set({ prompt: e.target.value })} className="min-h-28" />
         </FieldLabel>
@@ -107,11 +112,11 @@ function Fields({ start, id, projects, close }: { start: Draft; id: string; proj
           </div>
         )}
         <Field label="Agent">
-          <Select className="w-full" label="Agent" value={agentNow} onValueChange={(next) => set({ agent: next, model: undefined, effort: undefined, provider: undefined, mode: undefined })} options={named(choices?.agent, agentNow)} />
+          <Select className="w-full" label="Agent" value={agentNow} onValueChange={(next) => set({ agent: next, model: undefined, effort: undefined, provider: undefined, mode: undefined })} options={named(choices?.agent, agentNow, agentName)} />
         </Field>
         <div className="grid grid-cols-2 gap-3">
           <Field label="Model">
-            <Select className="w-full" label="Model" value={model ?? USUAL} onValueChange={(next) => set({ model: next === USUAL ? undefined : next, effort: undefined })} options={[{ value: USUAL, label: 'Default model' }, ...named(choices?.model, model)]} />
+            <Select className="w-full" label="Model" value={model ?? USUAL} onValueChange={(next) => set({ model: next === USUAL ? undefined : next, effort: undefined })} options={[{ value: USUAL, label: 'Default model' }, ...named(choices?.model, model, modelName)]} />
           </Field>
           {!!choices?.effort.length && (
             <Field label="Effort">
@@ -161,15 +166,15 @@ function Fields({ start, id, projects, close }: { start: Draft; id: string; proj
             </div>
           </Collapse>
         </div>
-      </div>
+      </form>
     </Sheet>
   )
 }
 
 /** The choices, with the value of now when the server does not list it any more. */
-const named = (choices: readonly Choice[] | undefined, now?: string) => {
+const named = (choices: readonly Choice[] | undefined, now?: string, label = (value: string) => value) => {
   const all = (choices ?? []).map(({ value, name }) => ({ value, label: name }))
-  return now && !all.some(({ value }) => value === now) ? [{ value: now, label: now }, ...all] : all
+  return now && !all.some(({ value }) => value === now) ? [{ value: now, label: label(now) }, ...all] : all
 }
 
 const Field = ({ label, children }: { label: string; children: ReactNode }) => (

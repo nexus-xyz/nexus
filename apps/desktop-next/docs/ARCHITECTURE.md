@@ -86,7 +86,8 @@ The window lays out two parts that are not in the side pane: the terminal panel 
 What the core has no word for about a file on this computer (blame, language servers, AI suggestions) is `src/host/code`. The page names a place and a path; the host finds the folder and refuses a file outside of it.
 Views load on first use (`part(() => import(…))`) and are fetched ahead when the app is idle.
 One that does not come leaves its own place empty and is tried again. A page or a whole view says so instead, and its "Try again" loads the page anew: Chromium asks for a failed file only once in a page. What must be there without a network, such as the offline strip, is no `part`.
-The palette is the exception: it is in the first load, because keys typed right after Ctrl+K must not be lost.
+Two are in the first load. The palette, because keys typed right after Ctrl+K must not be lost. New session, because it is the first screen: as a part it came in some 40 small files, after the first one had run.
+In a browser, the REST calls that the first screen makes are in `src/shared/rest/first.ts`. The others come with the first use, or when the app is idle.
 
 ## 4. State
 

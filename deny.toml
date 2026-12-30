@@ -1,4 +1,4 @@
-# cargo-deny for Nexus Desktop's GPUI workspace: RustSec advisories, licenses and sources.
+# cargo-deny for the Nexus workspace: RustSec advisories, licenses and sources.
 # From this directory, run `cargo deny --locked check advisories licenses sources` (cargo-deny 0.20.2).
 # The release runs the advisories check before any package builds.
 
@@ -12,15 +12,9 @@ version = 2
 yanked = "deny"
 ignore = [
     # chrono is unmaintained. Remove it when these paths move to jiff or time.
-    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, with no known vulnerability; GPUI, nexus-host and nexus-workbench use it" },
-    # The UI kit and its assets reach these dependencies.
-    { id = "RUSTSEC-2024-0384", reason = "instant is unmaintained, with no known vulnerability; gpui-base and gpui-component 0.9 use it" },
-    { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained, with no known vulnerability; a compile-time macro crate, through gpui-component 0.9 and image's exr (pulp)" },
-    { id = "RUSTSEC-2025-0134", reason = "rustls-pemfile is unmaintained, with no known vulnerability; gpui-pre-reqwest 0.12 (gpui-kit-assets) uses it" },
-    { id = "RUSTSEC-2026-0206", reason = "rustybuzz is unmaintained, with no known vulnerability; usvg 0.45 and 0.46 (resvg, vendor/gpui) use it" },
-    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained, with no known vulnerability; fontdb (cosmic-text in vendor/gpui_renderer_wgpu, usvg) uses it" },
-    # The Linux tray: tray-icon, muda and gtk pin gtk-rs 0.18, whose glib-macros is a compile-time macro crate.
-    { id = "RUSTSEC-2024-0370", reason = "proc-macro-error is unmaintained, with no known vulnerability; gtk-rs 0.18 (tray-icon, muda, gtk) uses it" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, with no known vulnerability; nexus-host, nexus-workbench and nexus-view-models use it" },
+    { id = "RUSTSEC-2026-0206", reason = "rustybuzz is unmaintained, with no known vulnerability; usvg (resvg in nexus-workbench) uses it" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained, with no known vulnerability; fontdb (usvg in resvg) uses it" },
 ]
 
 [licenses]
@@ -44,19 +38,10 @@ confidence-threshold = 0.9
 # Copyleft and unusual licenses are allowed for the named crate only, so a new crate under one of them fails the check
 # until it is reviewed too.
 exceptions = [
-    # MPL-2.0, unmodified. option-ext ships (through dirs-sys). dwrote is a Windows dependency of zed-font-kit, which
-    # the Windows build does not use. cbindgen is a macOS build-dependency of vendor/gpui_platform_apple.
+    # MPL-2.0, unmodified. option-ext ships (through dirs-sys).
     { allow = ["MPL-2.0"], crate = "option-ext" },
-    { allow = ["MPL-2.0"], crate = "dwrote" },
-    { allow = ["MPL-2.0"], crate = "cbindgen" },
-    # CC0-1.0: notify ships. tiny-keccak runs inside the const-random-macro proc-macro (Linux).
-    { allow = ["CC0-1.0"], crate = "notify" },
-    { allow = ["CC0-1.0"], crate = "tiny-keccak" },
-    # Build time only: download-cef fetches CEF with ureq (webpki-roots) and unpacks it with bzip2 (libbz2-rs-sys).
     # webpki-root-certs is a wasm32 and dev dependency of rustls-platform-verifier.
-    { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
     { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" },
-    { allow = ["bzip2-1.0.6"], crate = "libbz2-rs-sys" },
 ]
 
 # The Nexus crates (this app, the shared desktop crates and nexus-client) are MIT, and they are checked like

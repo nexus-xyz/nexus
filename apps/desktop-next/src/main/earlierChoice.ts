@@ -3,8 +3,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 
 // The one choice of today's app (nexus-desktop-gpui) that this app takes over: whether errors are sent without asking.
-// Nothing here writes in its folder. The file and the key: nexus: crates/nexus-desktop-services/src/paths.rs
-// (`app_settings_file`, `error_reports`).
+// Nothing here writes in its folder.
 
 function settingsFile(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, home: string): string {
   const folder =

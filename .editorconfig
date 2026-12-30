@@ -22,12 +22,3 @@ insert_final_newline = unset
 trim_trailing_whitespace = unset
 indent_style = unset
 indent_size = unset
-
-# Vendored crates and the bundled rich-text renderer keep their upstream format.
-[{vendor/**,apps/desktop/rich-text/assets/**}]
-charset = unset
-end_of_line = unset
-insert_final_newline = unset
-trim_trailing_whitespace = unset
-indent_style = unset
-indent_size = unset

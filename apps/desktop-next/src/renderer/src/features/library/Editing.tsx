@@ -3,6 +3,7 @@ import { editorParts } from '@/features/files'
 import { loadAgain } from '@/lib/whenLoaded'
 import { Button } from '@/ui'
 import type { LibraryRow } from '@shared/rest/library'
+import type { CanvasEditProps } from './edit/CanvasEdit'
 import type { EditProps } from './edit/Edit'
 import { Waiting } from './PageFrame'
 
@@ -16,10 +17,22 @@ const load = async () => {
   return { default: (props: EditProps) => <Edit {...props} parts={parts} /> }
 }
 const Edit = lazy(() => loadAgain(load))
+const loadCanvas = async () => {
+  const [{ CanvasEdit }, parts] = await Promise.all([import('./edit/CanvasEdit'), editorParts()])
+  return { default: (props: CanvasEditProps) => <CanvasEdit {...props} parts={parts} /> }
+}
+const Canvas = lazy(() => loadAgain(loadCanvas))
 
 export const PageEdit = (props: EditProps) => (
   <Suspense fallback={<Waiting />}>
     <Edit key={props.page} {...props} />
+  </Suspense>
+)
+
+/** The strip over a design or a deck that is edited where it is. */
+export const CanvasStrip = (props: CanvasEditProps) => (
+  <Suspense fallback={<div className="h-10 shrink-0 border-b border-border" />}>
+    <Canvas key={props.page} {...props} />
   </Suspense>
 )
 

@@ -19,6 +19,7 @@ mod loop_guard;
 pub mod merge;
 pub(crate) mod merge_back;
 pub mod merged;
+pub mod mesh;
 pub mod messages;
 pub(crate) use messages::MessageTiming;
 pub mod outbox;

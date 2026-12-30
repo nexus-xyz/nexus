@@ -30,7 +30,53 @@ const link = async (page: Page) => {
   await box(page).getByText('2 newer messages are private.').waitFor()
 }
 
+const searchTeams = (keys: boolean, send = true) => ({
+  path: '/session/ch_trip',
+  world: 'share',
+  run: async (page: Page) => {
+    const teams = Array.from({ length: 8 }, (_, i) => ({ name: 'Team ' + i, slug: 'team-' + i }))
+    await page.route('**/v1/teams', (route) => route.fulfill({ json: { teams } }))
+    await open(page)
+    const dialog = box(page)
+    const teamsRow = dialog.getByRole('radio', { name: /^Teams/ })
+    const first = dialog.getByRole('checkbox', { name: 'Team 0' })
+    if (keys) {
+      await teamsRow.press('Space')
+      await first.press('Space')
+    } else {
+      await teamsRow.click()
+      await first.click()
+    }
+    const search = dialog.getByRole('textbox', { name: 'Search teams' })
+    await search.fill('Team 1')
+    const share = dialog.getByRole('button', { name: 'Share', exact: true })
+    if (!(await share.isEnabled())) throw new Error('No team selected')
+    await share.evaluate((button) => button.addEventListener('click', () => button.setAttribute('data-pressed', '')))
+    await search.press('Enter')
+    if (await dialog.locator('[data-pressed]').count()) throw new Error('Search must keep the team selection open')
+    await search.fill('')
+    if (!(await first.isChecked())) throw new Error('The chosen team changed')
+    if (!send) return
+    if (keys) await share.press('Enter')
+    else await share.click()
+    await dialog.getByText('Team 0 can open it').waitFor()
+  },
+})
+
 export default {
+  search: searchTeams(false, false),
+  'search-share': searchTeams(false),
+  'search-keys': searchTeams(true),
+  audience: at('ch_trip', async (page) => {
+    const dialog = box(page)
+    const org = dialog.getByRole('radio', { name: /^Anyone at Acme/ })
+    await org.press('ArrowDown')
+    const teams = dialog.getByRole('radio', { name: /^Teams/ })
+    if (!(await teams.isChecked()) || !(await teams.evaluate((el) => el === document.activeElement))) throw new Error('ArrowDown should select and focus Teams')
+    await teams.press('ArrowUp')
+    await org.press('ArrowUp')
+    if (!(await dialog.getByRole('radio', { name: /^People outside/ }).isChecked())) throw new Error('Arrows should skip unavailable choices')
+  }, { world: 'share-rules' }),
   form: at('ch_trip', form),
   'form-narrow': at('ch_trip', form, NARROW),
   // Chosen, shared, copied, and stopped again.
@@ -89,8 +135,14 @@ export default {
   }),
   change: at('ch_mail', async (page) => {
     await press(page, 'Change access')
-    await box(page).getByRole('textbox', { name: 'Email addresses' }).fill('kim@partner.example, nope')
+    const emails = box(page).getByRole('textbox', { name: 'Email addresses' })
+    await emails.fill('kim@partner.example, nope')
+    await gone(page, /Not an email address/)
+    if (await box(page).getByRole('button', { name: 'Share', exact: true }).isEnabled()) throw new Error('Complete the address first')
+    await emails.blur()
     await box(page).getByText('Not an email address: nope').waitFor()
+    const chosen = box(page).getByRole('radio', { checked: true })
+    if ((await chosen.locator('svg').count()) !== 2) throw new Error('Mark the chosen audience')
   }),
   // What the organization does not allow stays in sight, with the reason.
   rules: at('ch_trip', async (page) => {

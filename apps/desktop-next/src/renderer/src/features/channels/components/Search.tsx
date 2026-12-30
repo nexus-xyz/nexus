@@ -64,7 +64,7 @@ export function SearchMessages({ info, channel, close }: { info: BoardInfo; chan
           : !results.length ? <p className="text-faint">Nothing matches “{asked}” here.</p>
           : results.map((message, i) => (
             <button key={message.id} type="button" aria-current={i === active || undefined}
-              className={cn('transition-state shrink-0 rounded-control px-2 py-1.5 text-left hover:bg-hover', i === active && 'bg-selected')}
+              className={cn('transition-state shrink-0 rounded-control px-2 py-1.5 text-left hover:bg-hover focus-visible:-outline-offset-2', i === active && 'bg-selected')}
               onClick={() => open(message)}>
               <span className="block text-xs text-faint">
                 {[message.channel.startsWith('dm/') ? 'Direct message' : `#${message.channel}`, message.author?.name ?? person(message.actor)?.name, when(message.createdAt)].filter(Boolean).join(' · ')}

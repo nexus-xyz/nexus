@@ -15,15 +15,23 @@ export const draftServer = (id: string, shown: () => void): DraftServer => ({
 /** Between two tries to listen, when the last one failed or was over at once. */
 const AGAIN = 3_000
 
-/** Follows the page's stream until `signal`. `hears`: whether it tells of changes now. */
+/** The server was there and said no: another try gets the same answer. */
+const refuses = (error: unknown) => {
+  const { status } = (error ?? {}) as { status?: unknown }
+  return typeof status === 'number' && [400, 403, 404, 409].includes(status)
+}
+
+/** Follows the page's stream until `signal`, or until the server refuses it. `hears`: whether it tells of changes now. */
 export async function listen(id: string, on: { events(events: readonly DraftEvent[]): void; hears(yes: boolean): void }, signal: AbortSignal): Promise<void> {
   const ear = crypto.randomUUID()
   signal.addEventListener('abort', () => void call('pageDraft.hush', { ear }).catch(() => {}), { once: true })
   while (!signal.aborted) {
     const began = Date.now()
-    const { events, ended } = await call('pageDraft.hear', { id, ear }).catch(() => ({ events: [], ended: true }))
+    let over = false
+    const { events, ended } = await call('pageDraft.hear', { id, ear }).catch((error: unknown) => ((over = refuses(error)), { events: [], ended: true }))
     if (signal.aborted) return
     on.hears(!ended)
+    if (over) return
     if (events.length) on.events(events)
     if (ended && Date.now() - began < AGAIN) await new Promise((go) => setTimeout(go, AGAIN))
   }

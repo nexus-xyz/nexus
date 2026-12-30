@@ -2,6 +2,7 @@ import type { Terminal } from '@shared/nexus-kit/protocol/types'
 import { failed } from '@/models/notices'
 import { declineCommand, editCommand, runCommand, useEdits } from '@/models/workbench/commands'
 import { Button, Textarea } from '@/ui'
+import { useAim } from '@/ui/aim'
 
 /** The command of a request: its whole text, or the box the person edits it in. */
 export function RequestText({ command }: { command: Terminal }) {
@@ -30,8 +31,9 @@ export function RequestText({ command }: { command: Terminal }) {
 export const run = (session: string, command: Terminal) => void runCommand(session, command).catch(failed("The command didn't run"))
 
 /** Decline, Edit and Run. "Edit" only where the whole text shows. */
-export function RequestActions({ session, command, open, runLabel = 'Run' }: { session: string; command: Terminal; open: boolean; runLabel?: string }) {
+export function RequestActions({ session, command, open, place, grouped }: { session: string; command: Terminal; open: boolean; place: string; grouped?: boolean }) {
   const edit = useEdits((s) => s[command.id])
+  const aim = useAim(JSON.stringify([session, command.id, command.command, edit, place]))
   return (
     <div className="flex shrink-0 gap-1.5">
       <Button size="sm" variant="ghost" onClick={() => void declineCommand(session, command).catch(failed("Couldn't decline"))}>
@@ -42,15 +44,8 @@ export function RequestActions({ session, command, open, runLabel = 'Run' }: { s
           {edit === undefined ? 'Edit' : 'Cancel edit'}
         </Button>
       )}
-      <Button
-        size="sm"
-        variant="primary"
-        disabled={edit !== undefined && !edit.trim()}
-        // A held key answers one request, and no more.
-        onKeyDown={(e) => e.repeat && e.preventDefault()}
-        onClick={() => run(session, command)}
-      >
-        {runLabel}
+      <Button size="sm" variant={grouped ? 'secondary' : 'primary'} disabled={edit !== undefined && !edit.trim()} {...aim(() => run(session, command))}>
+        Run
       </Button>
     </div>
   )
