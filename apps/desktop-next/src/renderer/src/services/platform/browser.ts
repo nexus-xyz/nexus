@@ -304,6 +304,7 @@ export function browserPlatform(): Platform {
     'app.draftFile.drop': async (params) => (await import('./draftFiles')).dropKept(params),
     // Safari draws HEIC itself (features/composer/files.ts); other browsers have no way to.
     'app.jpegOf': () => null,
+    'app.pdf.print': () => 'failed',
     // It takes only what is an hour old, so it can wait until the page has nothing else to do.
     'app.draftFile.sweep': async (params) => {
       await new Promise((resolve) => requestIdleCallback(resolve))
