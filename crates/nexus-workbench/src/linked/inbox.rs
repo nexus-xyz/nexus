@@ -473,6 +473,13 @@ impl Workbench {
         Ok(Vec::new())
     }
 
+    /// Whether the messages waiting in the tree of `root` stay in their inboxes: the spend cap or empty waits paused it.
+    /// The limit on automatic turns alone does not hold them, because each was counted when it was sent.
+    fn tree_holds_inbox(&self, root: &str) -> bool {
+        let limits = self.config().orchestration;
+        self.trees().get(root).is_some_and(|tree| tree.stuck(&limits))
+    }
+
     /// Whether the session may take its inbox now: not halted, dormant (archived or settled), stopping or starting, not
     /// in a tree that holds its messages ([`Workbench::tree_holds_inbox`]), and idle.
     fn inbox_open(&self, thread_id: &str) -> crate::Result<bool> {

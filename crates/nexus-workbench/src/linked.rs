@@ -451,6 +451,17 @@ pub(crate) struct Tree {
     asked: HashSet<String>,
 }
 
+impl Tree {
+    /// The spend cap or empty waits paused the tree.
+    fn stuck(&self, limits: &Limits) -> bool {
+        self.trip.is_some()
+            || self
+                .idle_waits
+                .values()
+                .any(|n| reached(limits.max_idle_waits, *n as usize))
+    }
+}
+
 /// A keyed child's id: the same parent and key always name the same session. Every name starts with the parent's id
 /// (`t_…`), so a crew member's id ([`crew`]) is never one.
 pub(crate) fn keyed_id(parent_id: &str, key: &str) -> String {
