@@ -20,6 +20,7 @@ import { type Check as CheckRow, type MergeMethod, type Note, type Pull, toFix }
 import { readDetails, readPull, talkOf, trouble } from './read'
 import { PULL_CALLS, usePulls, useSource } from './source'
 import { Threads } from './Threads'
+import { badgeOf } from './tone'
 
 const METHODS: Record<MergeMethod, string> = { squash: 'Squash and merge', merge: 'Merge', rebase: 'Rebase and merge' }
 /** What each one leaves on the branch. */
@@ -28,7 +29,6 @@ const RESULT: Record<MergeMethod, (base: string) => string> = {
   merge: (base) => `All its commits are added to ${base}, with a merge commit.`,
   rebase: (base) => `All its commits are added to ${base} one by one, without a merge commit.`,
 }
-const STATES = { open: ['Open', 'success'], draft: ['Draft', 'neutral'], merged: ['Merged', 'info'], closed: ['Closed', 'danger'] } as const
 
 /** One pull request of a session: what it is, its checks and reviews, and merging it. */
 export function PullView({ session, number }: { session: string; number: string }) {
@@ -55,7 +55,7 @@ export function PullView({ session, number }: { session: string; number: string 
   const reload = () => Promise.all([read.refetch(), !!pull && !pull.talk && more.refetch()])
   const title = pull?.title || brief?.title
   const url = pull?.url ?? brief?.url
-  const state = pull?.state ?? brief?.state
+  const badge = badgeOf(pull?.state ?? brief?.state ?? '')
   const back = () => navigate('session', { session })
   const github = () => url && void call('app.openExternal', { url })
 
@@ -81,7 +81,7 @@ export function PullView({ session, number }: { session: string; number: string 
         <h1 className="min-w-0 flex-1 truncate text-sm font-medium" title={`#${number}${title ? ` · ${title}` : ''}`}>
           #{number} {title && <span className="max-sm:hidden">· {title}</span>}
         </h1>
-        {state && state in STATES && <Badge tone={STATES[state as keyof typeof STATES][1]}>{STATES[state as keyof typeof STATES][0]}</Badge>}
+        {badge && <Badge tone={badge[1]}>{badge[0]}</Badge>}
         <IconButton icon={RotateCw} label="Refresh" disabled={!able} onClick={() => void reload()} busy={read.isFetching || more.isFetching} />
         {url && (
           <>
