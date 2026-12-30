@@ -606,6 +606,18 @@ impl Workbench {
         )
     }
 
+    /// The agent checks of every subsession start, local or cloud: another agent than the parent's only while
+    /// cross-agent subsessions are on, and only an agent the person left on for subsessions.
+    pub(crate) fn child_agent_allowed(&self, parent: SessionAgent, child: SessionAgent) -> Result<(), OrchError> {
+        if child != parent && self.config().cross_agent_off {
+            return refuse(
+                OrchCode::AgentNotAllowed,
+                cross_agent_refusal(parent, "starts only {agent} subsessions"),
+            );
+        }
+        self.subsession_agent_allowed(child)
+    }
+
     /// Applies this computer's subsession settings and watched command wake-up limit.
     /// Existing sessions keep their own subsession switch.
     pub fn set_subsessions(&self, subsessions: Subsessions) {
@@ -1095,15 +1107,8 @@ impl Workbench {
                 ),
             );
         }
-        // Any agent, on either route, unless the person turned cross-agent subsessions off. A child of another agent runs
-        // on that agent's account chosen in Settings ([`child_via`], `account` below).
-        if child.agent != p.agent && self.config().cross_agent_off {
-            return refuse(
-                OrchCode::AgentNotAllowed,
-                cross_agent_refusal(p.agent, "starts only {agent} subsessions"),
-            );
-        }
-        self.subsession_agent_allowed(child.agent)?;
+        // A child of another agent runs on that agent's account chosen in Settings ([`child_via`], `account` below).
+        self.child_agent_allowed(p.agent, child.agent)?;
         if link.spawned_by == SPAWNED_BY_AGENT {
             agent_may_spend(p, child.agent)?;
         }
