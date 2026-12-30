@@ -31,7 +31,8 @@ nexus budgets show me                  # the person's own month
 
 Owners and admins set the organization's budget, the team caps and the product budgets. Owners set the default limit for each person.
 Owners, and the admins an owner allows, set one person's limit.
-A product budget is set in Nexus UI, in Settings, then Budgets, then Products: Change opens the budget sheet with an amount and Day, Week or Month.
+In Nexus Desktop, open Settings › Usage and billing › Budgets.
+Under **Product budgets**, choose **Set** or **Change**. Enter the amount and choose a daily, weekly or monthly budget.
 No `nexus` command sets a product budget yet. The API is `PUT /v1/budgets/products/{product}/{capability}` with `limitUsd` and `every` (`day`, `week` or `month`).
 
 ```sh
@@ -71,13 +72,11 @@ nexus budgets set ada@acme.example 200           # one person's limit
 
 A `402` message names the level that refused the call and when the limit resets.
 
-## Native desktop limits
+## Limits in Nexus Desktop
 
-In GPUI, Budgets search and `/settings/budgets` open Usage's Limits tab.
-Ordinary Usage opens Overview. Limits shows organization and person limits, the card usage limit, and read-only team caps.
-The Gateway's permissions and `canManage`/`canGrant` decide who changes each value. A displayed owner role grants nothing.
-The card limit requires `org.billing`. It changes the existing enabled payment mode; it does not turn payments on.
-Payment settings opens native Billing. Stripe setup still uses a browser.
-Writes serialize across this Limits view. Changed sign-ins discard old replies and block old controls.
-Product budget sheets remain in Nexus web; Limits links there. Team cap edits remain in the CLI.
-Native manual acceptance is pending for keyboard focus, scrolling, narrow layouts, account switches, and real Gateway errors.
+- Under **Usage and billing**, open **Usage** to see spending.
+  Search settings for **Budgets** or open `/settings/budgets` to see the limits if you have access.
+- **Budgets** shows the organization budget, team and product budgets, the default per person and individual limits.
+  Gateway controls which budgets you can change. **Who can change limits** lets owners choose admins to manage limits.
+- With `org.billing`, open **Billing** to set the **Monthly limit** for card charges.
+  Changing the limit does not turn on **Pay as you go**. Stripe opens in your browser for card setup.

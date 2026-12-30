@@ -7,7 +7,7 @@ import { Icon } from '@/ui'
 import { controlledLine } from './questions'
 
 // "Controlled from iPhone · 2 min ago" in an open session's bar, for ten minutes after a device's command ran in it on
-// this computer, as the GPUI app has it beside the title (apps/desktop/src/workspace/controlled_from.rs). It asks when
+// this computer, as the desktop app has it beside the title. It asks when
 // the session changes, at most once a second, and again every 20 s while the line shows so its time moves.
 
 const ASK_EVERY_MS = 20_000

@@ -29,7 +29,7 @@ pub(crate) fn in_fence(text: &str) -> bool {
     fence.is_some()
 }
 
-/// Byte offsets match GPUI's text selection. Invalid boundaries leave the input alone.
+/// Byte offsets match the desktop app's text selection. Invalid boundaries leave the input alone.
 pub fn markdown_newline(text: &str, start: usize, end: usize) -> Option<TextEdit> {
     if start == 0 || end < start || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
         return None;

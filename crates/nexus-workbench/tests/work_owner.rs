@@ -64,12 +64,20 @@ impl Shared {
         let s = setup(name, bounded());
         s.workbench.shutdown().await;
         s.host.person.store(true, SeqCst);
-        let slow = ("FAKE_CLAUDE_SLOW_MS".to_owned(), "1500".to_owned());
-        s.host.extra.lock().expect("extra").extend([slow]);
-        Shared {
+        let shared = Shared {
             s,
             gateway: gateway().await,
-        }
+        };
+        shared.hold_slow_turns(false);
+        shared
+    }
+
+    /// Whether a `slow` turn works on until something stops it. Off, it ends by itself 1.5 s in, so a resumed turn ends
+    /// without help. On, a turn that a shutdown must cut is still at work however long the test takes to get there.
+    pub(crate) fn hold_slow_turns(&self, hold: bool) {
+        let ms = if hold { "600000" } else { "1500" };
+        let mut extra = self.s.host.extra.lock().expect("extra");
+        extra.insert("FAKE_CLAUDE_SLOW_MS".to_owned(), ms.to_owned());
     }
 
     /// Nexus starts with the sign-in `token`, as after an update, and Gateway has named it when this returns.
@@ -133,12 +141,14 @@ impl Shared {
     /// Nexus stops in the middle of Ada's turn, with a message that waits behind it. The session.
     async fn cut(&self) -> String {
         let workbench = self.start("ada_1").await;
+        self.hold_slow_turns(true);
         let id = self.at_work(&workbench, "slow work").await;
         workbench
             .queue_message(&id, "and then this", vec![])
             .await
             .expect("queued");
         workbench.shutdown().await;
+        self.hold_slow_turns(false);
         id
     }
 }
@@ -435,6 +445,7 @@ async fn a_cut_scheduled_run_ends_with_the_turn_that_goes_on() {
         shared.names_nobody(id);
     }
     let due = taken.next_run_at.expect("a time");
+    shared.hold_slow_turns(true);
     ada.run_schedules(due).await;
     let session = |id: &str| {
         let run = ada.schedule_view_of(id).expect("schedule").schedule.runs.remove(0);
@@ -445,6 +456,7 @@ async fn a_cut_scheduled_run_ends_with_the_turn_that_goes_on() {
         wait_for(&ada, id, |events| reads(events) == 1).await;
     }
     ada.shutdown().await;
+    shared.hold_slow_turns(false);
 
     // What the run says after a tick, and whether the schedule still counts it as at work.
     let run = |workbench: &Workbench, id: &str| {

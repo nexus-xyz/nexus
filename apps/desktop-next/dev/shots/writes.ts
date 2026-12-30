@@ -84,8 +84,36 @@ export default {
   appearance: write('appearance', async (page) => {
     await page.getByRole('radio', { name: 'Fit window' }).click()
     await page.locator(':root[data-width=fit]').waitFor()
-    await page.getByRole('switch', { name: 'Reduce motion' }).click()
+    const motion = page.getByRole('switch', { name: 'Reduce motion' })
+    const sounds = page.getByRole('switch', { name: 'Sounds' })
+    await motion.click()
     await page.locator(':root[data-reduce-motion]').waitFor()
+    assert.equal(await sounds.isChecked(), false, 'Reduced motion silences sounds')
+    assert.ok(await sounds.isDisabled())
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    assert.ok(await sounds.isDisabled())
+    await motion.click()
+    await sounds.and(page.locator(':enabled')).waitFor()
+    assert.ok(await sounds.isChecked(), 'The saved sound preference returns')
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await sounds.and(page.locator(':disabled')).waitFor()
+    assert.equal(await sounds.isChecked(), false)
+    await motion.click()
+    await sounds.scrollIntoViewIfNeeded()
+  }),
+  'conversation-width': write('appearance', async (page) => {
+    await page.getByRole('radio', { name: 'Custom' }).click()
+    await page.getByRole('slider', { name: 'Share of the window' }).fill('100')
+    const line = page.getByText(/In this window: column/)
+    await line.scrollIntoViewIfNeeded()
+    const size = page.viewportSize()!
+    if (size.width === 390) {
+      assert.match(await line.innerText(), /column 342 px/)
+      await page.setViewportSize({ ...size, width: 500 })
+      await page.getByText(/column 452 px/).waitFor()
+      await page.setViewportSize(size)
+      await page.getByText(/column 342 px/).waitFor()
+    }
   }),
   devices: write('cloud-machines', async (page) => {
     await choose(page, 'Your computer for cloud sessions', 'Build box')
@@ -131,8 +159,8 @@ export default {
     await click(page, 'triage')
     await click(page, 'Reject…')
     await page.getByLabel('Reason').fill('It sends issue text elsewhere.')
-    await click(page, 'Confirm')
-    await see(page, 'Refused')
+    await click(page, 'Reject request')
+    await see(page, 'Rejected')
   }) },
   catalog: write('catalog', async (page) => {
     await click(page, 'Review kit')
@@ -220,7 +248,7 @@ export default {
     run: async (page) => {
       await click(page, 'Actions for Launch plan')
       await page.getByRole('menuitem', { name: 'Add to a session…' }).click()
-      await click(page.getByRole('dialog'), 'New session')
+      await page.getByRole('option', { name: 'New session', exact: true }).first().click()
       await referred(page, 'Launch plan')
       await see(page, /^Launch plan \(.*\)\.md$/)
     },
@@ -231,7 +259,7 @@ export default {
       await click(page, 'Actions for Spend dashboard')
       await page.getByRole('menuitem', { name: 'Add to a session…' }).click()
       await page.getByLabel('Search sessions').fill('date library')
-      await click(page.getByRole('dialog'), 'Pick a date library')
+      await page.getByRole('option', { name: 'Pick a date library' }).click()
       await referred(page, 'Spend dashboard')
       await see(page, /^Spend dashboard \(.*\)\.txt$/)
     },
@@ -557,7 +585,7 @@ export default {
       await sheet.getByRole('button', { name: 'Editor: what Platform can do' }).waitFor()
       // Someone outside only reads, at the version that shows when it is held there.
       await add('jo@partner.test')
-      await see(page, 'Outside Acme')
+      await see(page, /^External/)
       await sheet.getByRole('switch', { name: 'Always show the latest version' }).click()
       await see(page, 'Viewers see version 4. Editors always see the latest.')
       await again()

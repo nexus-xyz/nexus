@@ -73,7 +73,7 @@ export function sourcesOf(message: Extract<AgentMessage, { kind: "answer" }>): {
  * One entry of the conversation on screen: your question, or the agent's reply (one or more messages). `readBack`: a
  * reply read back from the agent API, which shows no line under it.
  */
-export type Entry = { id: string; role: "user"; text: string } | { id: string; role: "agent"; messages: AgentMessage[]; readBack?: true };
+export type Entry = { id: string; role: "user"; text: string; spoken?: true } | { id: string; role: "agent"; messages: AgentMessage[]; readBack?: true };
 
 /**
  * Restore complete messages when available. Legacy turns omit answer metadata, so their footer stays hidden.

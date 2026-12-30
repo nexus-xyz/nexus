@@ -20,7 +20,7 @@ export function LiveCall({ call, atOnce, still, className }: { call: string; atO
   return (
     <Swap of={shown} line className={className}>
       {service && <CallLogo key={service} service={service} />}
-      <span className={cn('shrink-0', !still && 'shimmer')}>{words}</span>
+      <span className={cn('max-w-full shrink-0 truncate', !still && 'shimmer')}>{words}</span>
       {about && <span title={about} className="min-w-0 truncate font-mono text-xs text-muted-foreground">{about}</span>}
     </Swap>
   )

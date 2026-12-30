@@ -1,13 +1,12 @@
-import { type ReactNode, useState } from 'react'
+import type { ReactNode } from 'react'
 import { READ_ONLY_WORDS } from '@shared/cloud-read/words'
 import { STOPPED_WORDS } from '@shared/planLogins'
 import { agentOf } from '@/lib/format'
 import { LocalBanner } from '@/features/local-banner'
 import { useFiles } from '@/features/composer'
 import { useDraft } from '@/models/drafts'
-import { failed } from '@/models/notices'
 import { openOverlay } from '@/models/overlay'
-import { canRestore, signInOnceMore, updateSession, useLive, useNeverRan, useSessionRow } from '@/models/sessions'
+import { cancelSignInOnceMore, canRestore, signInOnceMore, updateSession, useLive, useNeverRan, useSessionRow, useSigningInAgain } from '@/models/sessions'
 import { useKeptBack, useUnsettled } from '@/models/sessions/ended'
 import { stop } from '@/models/sessions/stopHold'
 import { Button } from '@/ui'
@@ -22,7 +21,7 @@ export function Closed({ session, why }: { session: string; why: Why }) {
   if (why === 'away') return <Line>{name ?? 'That computer'} is offline. You see the last saved version, and can send messages when it&apos;s back online.</Line>
   if (why === 'reads') return <Line>{READ_ONLY_WORDS}</Line>
   if (why === 'person') return <PersonOnly session={session} />
-  if (why === 'removed') return <Line>{agentOf(row ?? {})} was removed from your agents, so this session can&apos;t continue. You can still read it.</Line>
+  if (why === 'removed') return <StartsAnother session={session} project={row?.project ?? undefined} button="ready" words={`${agentOf(row ?? {})} was removed from your agents. You can still read this session.`} />
   if (why === 'stopped') return <StartsAnother session={session} project={row?.project ?? undefined} button="ready" words={STOPPED_WORDS} />
   if (why === 'ended') return <Ended session={session} project={row?.project ?? undefined} />
   if (why === 'folder') return <StartsAnother session={session} project={row?.project ?? undefined} button="ready" words="You can only read this session here. Its folder isn't available to this app." />
@@ -73,11 +72,7 @@ function StartsAnother({ session, project, words, button }: { session: string; p
 /** They can still read, stop and delete it. */
 function PersonOnly({ session }: { session: string }) {
   const running = useLive(session, (s) => s.turn !== undefined)
-  const [signs, setSigns] = useState(false)
-  const again = () => {
-    setSigns(true)
-    signInOnceMore().catch(failed("Couldn't sign in")).finally(() => setSigns(false))
-  }
+  const signs = useSigningInAgain()
   return (
     <Line>
       <span className="text-pretty">This session runs on a personal plan, so only its owner can continue it. If it&apos;s yours, sign in to Nexus again.</span>
@@ -86,9 +81,14 @@ function PersonOnly({ session }: { session: string }) {
           Stop
         </Button>
       )}
-      <Button size="sm" loading={signs} onClick={again}>
+      <Button size="sm" loading={signs} onClick={() => void signInOnceMore()}>
         Sign in again
       </Button>
+      {signs && (
+        <Button size="sm" variant="ghost" onClick={cancelSignInOnceMore}>
+          Cancel
+        </Button>
+      )}
     </Line>
   )
 }

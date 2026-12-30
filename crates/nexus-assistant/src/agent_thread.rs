@@ -1,7 +1,6 @@
 //! The Assistant thread's quick replies and link cards, read strictly as the kit's
 //! `agent-chat.ts` reads them (`answerSuggestions`, `answerSessions`), with the cards' words as Nexus UI
-//! writes them (`agent-session-card.tsx`). Nexus GPUI draws them
-//! (`desktop-gpui/src/pages/agent/thread_links.rs`).
+//! writes them (`agent-session-card.tsx`).
 //!
 //! Each reader drops an entry that is not one and keeps the rest, so a bad entry never drops the answer. A link is
 //! http(s) only, or the desktop's own `nexus://new?` draft link for a desktop session: a `javascript:` URL never

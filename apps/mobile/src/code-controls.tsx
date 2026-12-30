@@ -4,7 +4,8 @@ import { router } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useAimed } from "./aim";
-import { approvalPreview, type PreviewBody } from "./approval-preview";
+import { ApprovalBody } from "./approval-body";
+import { approvalPreview, canAllow, withheldText } from "./approval-preview";
 import { useAuth } from "./auth";
 import { deliveryPending, deliveryText, deliveryUnderway, SLOW_DELIVERY_MS, slotOf, type ControlState, type Delivery, type Slot } from "./code-control";
 import { controlOffText } from "./computer-reasons";
@@ -19,10 +20,9 @@ import { TextInput } from "./controls";
 import { haptic } from "./haptics";
 import { showHidden } from "./hidden-chars";
 import { Icon } from "./icon";
-import { Markdown } from "./markdown";
 import { SessionMark } from "./nav-row";
 import { activityText, planProgress } from "./session-activity";
-import { font, mono, text, useTheme, type Theme } from "./theme";
+import { font, mono, text, useTheme } from "./theme";
 import { useCodeControl } from "./use-code-control";
 import { useCodeDraft, useCodeStores } from "./use-code-draft";
 import { useLate } from "./use-late";
@@ -309,6 +309,9 @@ function ApprovalCard({ approval, agent, disabled, onSubmit }: { approval: Appro
     answers: question && decision === "allow" ? codeAnswers(questions, choices) : null,
   });
   const preview = useMemo(() => (question ? null : approvalPreview(approval.tool, approval.input, agent)), [question, approval.tool, approval.input, agent]);
+  // A long request folds; Allow waits until the person opened it, as the desktop waits until all of it was in view.
+  const [open, setOpen] = useState(false);
+  const allowOff = disabled || (question ? !complete : !preview || !canAllow(preview, open));
   const aimed = useAimed(approval.requestId);
   const heading = question ? "The agent has a question" : preview?.verb ?? approval.tool;
   return (
@@ -367,8 +370,12 @@ function ApprovalCard({ approval, agent, disabled, onSubmit }: { approval: Appro
             />
           </View>
         );
-      }) : preview?.body ? (
-        <PreviewView body={preview.body} theme={theme} />
+      }) : preview?.withheld ? (
+        <Text style={[styles.description, { color: theme.foreground }]} accessibilityRole="alert" testID={`code-approval-withheld-${approval.requestId}`}>
+          {withheldText(preview.withheld)}
+        </Text>
+      ) : preview?.body ? (
+        <ApprovalBody body={preview.body} theme={theme} open={open} onOpen={() => setOpen(true)} />
       ) : null}
       {question && !questions.length ? <Text style={[styles.description, { color: theme.muted }]}>This question couldn't be displayed. Skip it to ask the agent to try again.</Text> : null}
       {!question && note === null ? (
@@ -395,48 +402,15 @@ function ApprovalCard({ approval, agent, disabled, onSubmit }: { approval: Appro
           <Text style={[styles.buttonText, { color: theme.foreground }]}>{question ? "Skip" : instead ? "Deny with note" : preview?.choices.deny ?? "Deny"}</Text>
         </Pressable>
         {preview?.choices.always ? (
-          <Pressable {...aimed(() => answer("allowSession"))} disabled={disabled} style={[styles.button, { borderColor: theme.border }, disabled && styles.dim]} accessibilityRole="button" accessibilityState={{ disabled }} accessibilityHint="Allows this kind of request for the rest of the session" testID={`code-approval-always-${approval.requestId}`}>
+          <Pressable {...aimed(() => answer("allowSession"))} disabled={allowOff} style={[styles.button, { borderColor: theme.border }, allowOff && styles.dim]} accessibilityRole="button" accessibilityState={{ disabled: allowOff }} accessibilityHint="Allows this kind of request for the rest of the session" testID={`code-approval-always-${approval.requestId}`}>
             <Text style={[styles.buttonText, { color: theme.foreground }]}>{preview.choices.always}</Text>
           </Pressable>
         ) : null}
-        <Pressable {...aimed(() => answer("allow"))} disabled={disabled || (question && !complete)} style={[styles.button, { backgroundColor: theme.primary, borderColor: theme.primary }, (disabled || (question && !complete)) && styles.dim]} accessibilityRole="button" accessibilityState={{ disabled: disabled || (question && !complete) }}>
+        <Pressable {...aimed(() => answer("allow"))} disabled={allowOff} style={[styles.button, { backgroundColor: theme.primary, borderColor: theme.primary }, allowOff && styles.dim]} accessibilityRole="button" accessibilityState={{ disabled: allowOff }} testID={`code-approval-allow-${approval.requestId}`}>
           <Text style={[styles.buttonText, { color: theme.onPrimary }]}>{question ? "Submit answer" : preview?.choices.allow ?? "Allow once"}</Text>
         </Pressable>
       </View>
     </View>
-  );
-}
-
-/**
- * What the request would do, as the desktop's dock previews it: a command or the tool's input in a code box, an edit
- * as its lines (added ones filled), a plan as Markdown. Code keeps its lines and scrolls sideways in its own box.
- */
-function PreviewView({ body, theme }: { body: PreviewBody; theme: Theme }) {
-  if (body.kind === "plan") {
-    return (
-      <ScrollView style={[styles.preview, styles.plan, { backgroundColor: theme.grouped }]} nestedScrollEnabled>
-        <Markdown source={body.text} />
-      </ScrollView>
-    );
-  }
-  return (
-    <ScrollView style={[styles.preview, { backgroundColor: theme.grouped }]} nestedScrollEnabled>
-      <ScrollView horizontal contentContainerStyle={styles.previewInner} showsHorizontalScrollIndicator={false}>
-        {body.kind === "diff" ? (
-          <View>
-            {body.rows.map((row, i) => (
-              <Text key={i} selectable style={[styles.code, { color: row.sign === "+" ? theme.foreground : theme.tertiary, backgroundColor: row.sign === "+" ? theme.fill : undefined }]}>
-                {`${row.sign === "-" ? "−" : row.sign} ${row.text}`}
-              </Text>
-            ))}
-          </View>
-        ) : (
-          <Text selectable style={[styles.code, { color: theme.foreground }]}>
-            {body.kind === "command" ? `$ ${body.text}` : body.text}
-          </Text>
-        )}
-      </ScrollView>
-    </ScrollView>
   );
 }
 
@@ -450,9 +424,7 @@ const styles = StyleSheet.create({
   approvalHead: { flexDirection: "row", alignItems: "center", gap: 6, marginLeft: -4 },
   headingCode: { fontFamily: mono, fontSize: 14 },
   extra: { ...text.caption, fontFamily: font.regular, fontVariant: ["tabular-nums"] },
-  preview: { maxHeight: 180, borderRadius: 10, borderCurve: "continuous" },
-  plan: { paddingHorizontal: 12, paddingVertical: 4 },
-  previewInner: { padding: 10 }, status: { minHeight: 24, paddingHorizontal: 24, justifyContent: "center" }, toolbar: composerControls.toolbar, settings: composerControls.choices,
+  status: { minHeight: 24, paddingHorizontal: 24, justifyContent: "center" }, toolbar: composerControls.toolbar, settings: composerControls.choices,
   approvals: { maxHeight: 340 },
   approvalList: { gap: 10, paddingBottom: 8, paddingHorizontal: 16 },
   approval: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 16, padding: 14, gap: 10 },
@@ -462,7 +434,6 @@ const styles = StyleSheet.create({
   option: { minHeight: 44, borderWidth: 1, borderRadius: 12, padding: 10, flexDirection: "row", alignItems: "center", gap: 9 },
   optionWords: { flex: 1, gap: 2 },
   answer: { minHeight: 44, borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, paddingHorizontal: 12, ...text.base, fontFamily: font.regular },
-  code: { fontFamily: mono, fontSize: 12, lineHeight: 18 },
   buttons: { flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", gap: 12, paddingTop: 4 },
   button: { minHeight: 44, borderWidth: 1, borderRadius: 22, paddingHorizontal: 18, alignItems: "center", justifyContent: "center" },
   buttonText: { ...text.sm, fontFamily: font.medium },

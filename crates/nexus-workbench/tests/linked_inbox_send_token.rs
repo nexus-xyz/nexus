@@ -16,11 +16,14 @@ async fn run(workbench: &Workbench, thread: &str, command: &str, human: bool) ->
         .terminal(thread, "run", json!({"command": command, "request_id": id}), human)
         .await
         .expect("run the command");
-    finish(workbench, thread, &started["id"]).await
+    finish(workbench, thread, &started["id"], human).await
 }
 
-async fn finish(workbench: &Workbench, thread: &str, id: &Value) -> String {
-    let (mut output, mut after) = (String::new(), 0);
+/// The output of command `id` once it ends. For the person's command, the test answers each cursor position query
+/// (`ESC[6n`, which Windows' console asks before it runs anything) as the person's terminal view would; Nexus answers
+/// an agent's.
+async fn finish(workbench: &Workbench, thread: &str, id: &Value, human: bool) -> String {
+    let (mut output, mut after, mut answered) = (String::new(), 0, 0);
     for _ in 0..30 {
         let read = workbench
             .terminal(
@@ -33,12 +36,30 @@ async fn finish(workbench: &Workbench, thread: &str, id: &Value) -> String {
             .expect("read the command");
         output.push_str(read["output"].as_str().unwrap_or_default());
         after = read["next"].as_u64().expect("next cursor");
+        let queries = output.matches("\u{1b}[6n").count();
+        while human && answered < queries {
+            workbench
+                .terminal(thread, "input", json!({"id": id, "data": "\u{1b}[1;1R"}), true)
+                .await
+                .expect("answer the cursor query");
+            answered += 1;
+        }
         if !matches!(read["terminal"]["status"].as_str(), Some("starting" | "running")) {
             assert_eq!(read["terminal"]["exitCode"], 0, "{read}");
-            return output;
+            // What the command printed between its `@@` marks: Windows' console adds escapes around it, and cmd prints
+            // an unset variable as written.
+            let printed = output
+                .split("@@")
+                .nth(1)
+                .unwrap_or_else(|| panic!("no marks: {output:?}"));
+            return ["NEXUS_SESSION_ID", SEND_TOKEN_VAR, TOKEN_VAR]
+                .iter()
+                .fold(printed.to_string(), |printed, name| {
+                    printed.replace(&format!("%{name}%"), "")
+                });
         }
     }
-    panic!("the command did not end in 30 s");
+    panic!("the command did not end in 30 s: {output:?}");
 }
 
 fn launch_var(launch: &Launched, name: &str) -> String {
@@ -65,7 +86,13 @@ async fn an_agents_terminal_command_sends_as_its_session_and_the_persons_cannot(
     let send_token = launch_var(&launch, SEND_TOKEN_VAR);
     assert!(!send_token.is_empty() && send_token != launch_var(&launch, TOKEN_VAR));
 
-    let print = format!(r#"printf '%s|%s|%s' "$NEXUS_SESSION_ID" "${SEND_TOKEN_VAR}" "${TOKEN_VAR}""#);
+    // The terminal's shell is `sh`, or `cmd` on Windows, where `^|` is a plain `|` and an unset variable prints as
+    // written ([`finish`] reads that as empty).
+    let print = if cfg!(windows) {
+        format!("echo @@%NEXUS_SESSION_ID%^|%{SEND_TOKEN_VAR}%^|%{TOKEN_VAR}%@@")
+    } else {
+        format!(r#"printf '@@%s|%s|%s@@' "$NEXUS_SESSION_ID" "${SEND_TOKEN_VAR}" "${TOKEN_VAR}""#)
+    };
     // The agent's command: its session, its run's send token, and never the full grant token.
     let agent = run(&s.workbench, &lead.id, &print, false).await;
     assert_eq!(agent, format!("{}|{send_token}|", lead.id));
@@ -89,7 +116,8 @@ async fn an_agents_terminal_command_sends_as_its_session_and_the_persons_cannot(
         .terminal(&worker.id, "execute", json!({"id": staged["id"]}), true)
         .await
         .expect("the person runs it");
-    let approved = finish(&s.workbench, &worker.id, &staged["id"]).await;
+    // The person started it, so their terminal view answers its console.
+    let approved = finish(&s.workbench, &worker.id, &staged["id"], true).await;
     let worker_token = approved.split('|').nth(1).unwrap_or_default().to_string();
     assert!(!worker_token.is_empty() && worker_token != send_token, "{approved}");
 

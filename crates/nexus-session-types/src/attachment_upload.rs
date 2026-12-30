@@ -2,7 +2,7 @@
 //! goes first in pieces ([`CHUNK_BYTES`]) and the message names it by its upload id. An [`UploadRun`] counts how much of
 //! each file has gone, and the person can cancel it. A cancelled or failed send deletes what it uploaded.
 //!
-//! Nexus GPUI uses this.
+//! The desktop app uses this.
 
 use std::collections::BTreeMap;
 use std::future::Future;

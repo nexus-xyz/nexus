@@ -66,8 +66,8 @@ function waitOf(method: string, path: string): number {
 
 /** How long one answer serves everybody who opens with the same question. */
 const HELD = 5_000
-/** A write that only says "I am here" or "I saw it" changes none of what is held. */
-const changes = (method: string, path: string) => method !== 'GET' && !/^\/v1\/presence\b|\/read$/.test(path)
+/** A write that only says "I am here" or "I saw it", or what is typed in a page now, changes none of what is held. */
+const changes = (method: string, path: string) => method !== 'GET' && !/^\/v1\/presence\b|\/read$|^\/v1\/pages\/[^/]+\/(doc|preview)$/.test(path)
 
 export interface GatewayOptions {
   base: string

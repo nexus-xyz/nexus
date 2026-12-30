@@ -3,7 +3,7 @@ import type { Project } from '@shared/nexus-kit/protocol/types'
 import { Row, Section, useSave } from '@/features/settings'
 import { ask } from '@/models/change'
 import { useLists } from '@/models/sessions'
-import { Select } from '@/ui'
+import { Button, Select } from '@/ui'
 
 const CHOICES = [
   { value: 'shared', label: 'Shared' },
@@ -30,8 +30,17 @@ export function ProjectMemory() {
 }
 
 function One({ project: { id, name } }: { project: Project }) {
-  const now = useQuery({ queryKey: ['project', id], queryFn: () => ask('local', 'getProjectSettings', { project: id }) }).data?.sharedMemory
+  const read = useQuery({ queryKey: ['project', id], queryFn: () => ask('local', 'getProjectSettings', { project: id }) })
+  const now = read.data?.sharedMemory
   const { save, status, busy } = useSave(['project', id], ['folder', id])
+  if (read.isError && !now)
+    return (
+      <Row label={name} hint="Couldn't load this setting.">
+        <Button size="sm" loading={read.isFetching} onClick={() => void read.refetch()}>
+          Try again
+        </Button>
+      </Row>
+    )
   return (
     <Row label={name} hint={now ? HINTS[now] : undefined}>
       {status}

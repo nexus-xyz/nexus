@@ -5,7 +5,7 @@ import { cn } from '@/lib/cn'
 import { agentName } from '@/lib/format'
 import { serviceOf, toolKind, toolWords } from '@/lib/toolWords'
 import { ICONS } from './ToolCall'
-import { Button, Chevron, Icon, Menu, MenuContent, MenuItem, MenuTrigger } from '@/ui'
+import { BoxSide, Button, Chevron, Icon, Menu, MenuContent, MenuItem, MenuTrigger } from '@/ui'
 import { useAim } from '@/ui/aim'
 import { commandOf, folderOf, isShownRun, lineOf, needsLabel, placeLine } from '../approval'
 import { featureOf } from '../prompts'
@@ -50,7 +50,7 @@ export function Permission({ session, prompt, more, agent }: CardProps) {
       footer={
         <>
           {!denying && offered('deny') && !needsApp && (
-            <div className={cn('flex flex-wrap', !small && 'mr-auto -ml-2.5')}>
+            <div className={cn('flex flex-wrap', !small && 'mr-auto -ml-2.5 @max-lg/footer:basis-full')}>
               {whole && rules.length > 0 && (
                 <Menu>
                   <MenuTrigger asChild>
@@ -58,14 +58,16 @@ export function Permission({ session, prompt, more, agent }: CardProps) {
                       Allow always…
                     </Button>
                   </MenuTrigger>
-                  <MenuContent side="top">
-                    {rules.map(({ decision, label, rule }) => (
-                      // Where it is remembered is the choice, so the server's words for it stay.
-                      <MenuItem key={decision} detail={rule ? showHidden(rule) : undefined} onSelect={() => aimed() && void answer(decision)}>
-                        {label}
-                      </MenuItem>
-                    ))}
-                  </MenuContent>
+                  <BoxSide value="bottom">
+                    <MenuContent>
+                      {rules.map(({ decision, label, rule }) => (
+                        // Where it is remembered is the choice, so the server's words for it stay.
+                        <MenuItem key={decision} detail={rule ? showHidden(rule) : undefined} onSelect={() => aimed() && void answer(decision)}>
+                          {label}
+                        </MenuItem>
+                      ))}
+                    </MenuContent>
+                  </BoxSide>
                 </Menu>
               )}
               <Button size="sm" variant="ghost" disabled={sent} className="text-muted-foreground" onClick={() => setDenying(true)}>
@@ -97,7 +99,12 @@ export function Permission({ session, prompt, more, agent }: CardProps) {
           )}
           {whole && offered('allow') && (
             <Button size={small} variant="primary" disabled={sent} {...allowing}>
-              Allow<YesKeys />
+              Allow
+              {!small && (
+                <span className="contents @max-[400px]/footer:hidden">
+                  <YesKeys />
+                </span>
+              )}
             </Button>
           )}
         </>
@@ -106,7 +113,7 @@ export function Permission({ session, prompt, more, agent }: CardProps) {
       {typeof reason === 'string' && reason && (simple || ask?.description) && <p className="selectable text-sm break-words text-muted-foreground">{showHidden(reason)}</p>}
       {ask ? (
         <div className="relative flex min-h-0 flex-col">
-          <Request agent={agent} tool={ask.tool} input={ask.input} region={region} />
+          <Request agent={agent} tool={ask.tool} input={ask.input} region={region} withCopy={!small} />
           {!small && (
             <div className="absolute top-[7px] right-2 rounded-sm bg-well">
               <CopyButton label="Copy the request" text={() => text ?? ''} />

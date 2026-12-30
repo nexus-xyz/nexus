@@ -1,4 +1,4 @@
-// Where the web app is, as GPUI computes it (crates/nexus-client/src/config.rs `ui_url`, nexus-desktop-values
+// Where the web app is, as the desktop app computes it (crates/nexus-client/src/config.rs `ui_url`, nexus-desktop-values
 // `web_url.rs`). The Gateway's address is not the web app's: `api.nexus.inc` serves no pages.
 
 export type UiUrlSources = {

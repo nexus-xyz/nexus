@@ -22,22 +22,12 @@ paths = [
 ]
 
 [[allowlists]]
-description = "Modifier-key prose in global-hotkey's docs"
-targetRules = ["generic-api-key"]
-paths = ['''(^|/)vendor/global-hotkey/src/hotkey\.rs$''']
-
-[[allowlists]]
 description = "A keyboard shortcut (Mod+Shift+Enter) of a command in the Electron app's side pane"
 targetRules = ["generic-api-key"]
 condition = "AND"
 paths = ['''(^|/)features/side-pane/register\.ts$''']
 regexTarget = "line"
 regexes = ['''^\s*keys: 'Mod\+''']
-
-[[allowlists]]
-description = "A key count in the minified rich-text renderer's statistics"
-targetRules = ["generic-api-key"]
-paths = ['''(^|/)rich-text/assets/renderer\.js$''']
 
 [[allowlists]]
 description = "An item reference passed to read_secret against a fake runner, in vault_op.rs's test module"
@@ -87,11 +77,10 @@ regexTarget = "line"
 regexes = ['''export const PASSKEY_PRF_LABEL = "''']
 
 [[allowlists]]
-description = "Fake tokens and device ids in the kit's and the phone app's TypeScript tests (diagnostics, e2e, pairing)"
+description = "Fake tokens and device ids in the kit's TypeScript tests (diagnostics, e2e, pairing)"
 targetRules = ["generic-api-key"]
 paths = [
   '''(^|/)kit/src/diagnostics\.test\.ts$''',
   '''(^|/)kit/src/e2e\.test\.ts$''',
   '''(^|/)kit/src/pairing\.test\.ts$''',
-  '''(^|/)apps/mobile/src/diagnostics\.test\.ts$''',
 ]

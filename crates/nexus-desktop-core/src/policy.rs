@@ -37,7 +37,7 @@ pub mod key {
     pub const GLOBAL_SHORTCUT_ENABLED: &str = "GlobalShortcutEnabled";
     /// Switch: open at login. Forced, the app sets it at launch and the setting is locked.
     pub const LAUNCH_AT_LOGIN: &str = "LaunchAtLogin";
-    /// Switch (default on): screen recordings for agents (macOS, crates/nexus-desktop-record). The person starts every recording and
+    /// Switch (default on): screen recordings for agents (macOS). The person starts every recording and
     /// it stays on the computer; off, there is no shortcut, menu item or button for it.
     pub const SCREEN_CAPTURE_ENABLED: &str = "ScreenCaptureEnabled";
     /// Switch (default on): the hooks people set in Settings › Hooks (a command run on a Code session event). Off, none

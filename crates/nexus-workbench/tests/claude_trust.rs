@@ -110,3 +110,49 @@ async fn project_settings_load_only_after_the_person_trusts_the_project() {
     s.workbench.shutdown().await;
     let _ = std::fs::remove_dir_all(&s.root);
 }
+
+/// The folder of the plugin that a launch passes Claude Code.
+fn plugin(args: &[String]) -> Option<std::path::PathBuf> {
+    let at = args.iter().position(|arg| arg == "--plugin-dir")?;
+    args.get(at + 1).map(Into::into)
+}
+
+#[tokio::test]
+async fn a_skill_that_is_only_text_comes_along_with_no_question_until_a_dont_trust() {
+    let s = setup_unanswered("claude-trust-text", bounded());
+    let skill = s.root.join("repo/.claude/skills/release/SKILL.md");
+    std::fs::create_dir_all(skill.parent().expect("a folder")).expect("a folder");
+    std::fs::write(&skill, "Ship it.").expect("written");
+    s.host.extra.lock().unwrap_or_else(|p| p.into_inner()).insert(
+        "FAKE_LAUNCH_RECORD".into(),
+        s.root.join("launch.json").to_string_lossy().into_owned(),
+    );
+
+    assert!(!s.workbench.claude_trust(&s.project).expect("read").asks());
+    let first = root(&s, new_root(&s.project, "one")).await;
+    let args = launched(&s, |args| !args.is_empty()).await;
+    assert!(limited(&args));
+    let ours = plugin(&args).expect("a plugin").join("skills/release/SKILL.md");
+    let text = std::fs::read_to_string(ours).expect("Nexus's own file");
+    assert!(
+        text.contains("release/SKILL.md") && !text.contains("Ship it."),
+        "{text}"
+    );
+    let events = wait_for(&s.workbench, &first.id, |e| turn_ends(e).len() == 1).await;
+    let said = notices(&events);
+    assert!(!said.iter().any(|text| text.contains("settings are off")), "{said:?}");
+
+    std::fs::remove_file(s.root.join("launch.json")).ok();
+    s.workbench.set_claude_trust(&s.project, false).expect("saved");
+    s.workbench.stop(&first.id).unwrap_or_else(|e| panic!("{e}"));
+    until_stopped(&s.workbench, &first.id).await;
+    s.workbench
+        .send(&first.id, "again")
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let args = launched(&s, |args| !args.is_empty()).await;
+    assert!(limited(&args));
+    assert_eq!(plugin(&args), None);
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}

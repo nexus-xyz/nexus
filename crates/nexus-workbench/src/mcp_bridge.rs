@@ -1,7 +1,7 @@
 //! The stdio sides of the app's tools that need no UI toolkit, shared by the desktop app's binary and `nexus-host`
 //!: the app socket's address from a run's environment, the `nexus_browser` relay loop, and Gemini's form of
-//! a tool schema. `nexus-desktop-mcp` re-exports them for the apps; `nexus-host` serves them on a person's own server,
-//! which has no desktop binary. Each keeps the host a static binary: nothing here reads a keychain or a GUI.
+//! a tool schema. `nexus-host` serves them on a person's own server, which has no desktop binary. Each keeps the host
+//! a static binary: nothing here reads a keychain or a GUI.
 
 use std::io::{BufRead, BufReader, Read};
 use std::net::SocketAddr;

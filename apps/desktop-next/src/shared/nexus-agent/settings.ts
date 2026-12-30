@@ -6,6 +6,7 @@ import { bool, list, num, obj, type Obj, seg, str, strings } from '../rest/read'
 import { type AgentAnswer, agentCall, refusalOf } from './call'
 import { safeUrl } from './cards'
 import { fieldsOf, NAME_MAX, type NexusVoice, voiceOf } from './personality'
+import { routineOf, type RoutineProposal, routinesOf, type RoutinesView, runOf } from './routines'
 import { agentTarget } from './target'
 import { changedOf, holdsSecret, usesOf, vaultOf } from './vault'
 import { hourOf, LOOK_AT } from './words'
@@ -285,7 +286,7 @@ export function watchOf(value: unknown): Watch | undefined {
 // ---- Calls
 
 /** The service is there and does not offer this: no route, or a switch that is off. */
-const isOff = ({ status, body }: AgentAnswer) => status === 404 || status === 405 || (status === 503 && ['watches_off', 'brief_off', 'vault_off', 'memory_off', 'agents_api_unconfigured'].includes(refusalOf({ status, body }).code))
+const isOff = ({ status, body }: AgentAnswer) => status === 404 || status === 405 || (status === 503 && ['watches_off', 'routines_off', 'brief_off', 'vault_off', 'memory_off', 'agents_api_unconfigured'].includes(refusalOf({ status, body }).code))
 
 const SAID: Record<string, string> = {
   watch_already: 'That already happened, so there is nothing to alert you about.',
@@ -297,6 +298,8 @@ const SAID: Record<string, string> = {
   watch_unreadable: "Couldn't load that right now. Try again in a moment.",
   watch_gone: 'This alert no longer exists.',
   vault_off: 'No password manager or card is linked to Nexus here yet.',
+  routines_full: 'You have the maximum number of schedules. Delete one first.',
+  routines_refused: "Your organization doesn't allow schedules. Ask an owner or admin.",
   ask_gone: 'That request is no longer waiting. Ask Nexus again.',
 }
 
@@ -322,6 +325,16 @@ const lookOf = (one: Obj): Look => ({ id: must(words(one.id)), at: must(/^\d\d:\
 const modelOf = (body: unknown): AnswerModel => ({ model: must(words(obj(body).model)), models: list(body, 'models').flatMap((one) => (str(one.id) ? [{ id: str(one.id), name: str(one.name) || str(one.id), maker: str(one.maker) }] : [])) })
 
 const onOf = (body: unknown): { on: boolean } | undefined => (typeof obj(body).enabled === 'boolean' ? { on: obj(body).enabled === true } : undefined)
+
+/** Its refusals share codes with those of the alerts, and mean something else. */
+const KEEPS: Record<string, string> = {
+  link_needed: "Couldn't get the access that runs need while you're away. Try again in a moment.",
+  paused: 'Nexus is paused. Resume it first.',
+}
+const keepRoutine = (ask: Ask, body: unknown) =>
+  ask('POST', '/agent/routines', body).catch((error: unknown) => {
+    throw error instanceof GatewayError && KEEPS[error.code ?? ''] ? new GatewayError(KEEPS[error.code!]!, error.status, error.code, null) : error
+  })
 
 /** A refusal of the vault, which holds no secret either. */
 const vaultAsk = (ask: Ask): Ask => (method, path, body) =>
@@ -410,8 +423,18 @@ const calls: Record<string, Handler> = {
     return { on: kept ? lookOf(kept) : null } satisfies Looks
   },
   'nexus.keepLook': async ({ session, timezone }: { session: string; timezone: string }, ask) =>
-    lookOf(obj(obj(await ask('POST', '/agent/routines', { title: 'Look for work', prompt: 'Look for work you can take on.', said: `Yes, at ${hourOf(LOOK_AT)}`, schedule: { at: LOOK_AT, days: ['mon', 'tue', 'wed', 'thu', 'fri'], timezone }, look: { conversation: session } })).routine)),
+    lookOf(obj(obj(await keepRoutine(ask, { title: 'Look for work', prompt: 'Look for work you can take on.', said: `Yes, at ${hourOf(LOOK_AT)}`, schedule: { at: LOOK_AT, days: ['mon', 'tue', 'wed', 'thu', 'fri'], timezone }, look: { conversation: session } })).routine)),
   'nexus.stopLook': async ({ id }: { id: string }, ask) => void (await ask('DELETE', `/agent/routines/${seg(id)}`)),
+  'nexus.routines': async (_p, ask) => {
+    const body = await ask('GET', '/agent/routines')
+    return { routines: routinesOf(body), max: must(num(obj(body).max)) } satisfies RoutinesView
+  },
+  'nexus.routine': async ({ id }: { id: string }, ask) => {
+    const body = obj(await ask('GET', `/agent/routines/${seg(id)}`))
+    return { routine: must(routineOf(body.routine)), runs: list(body.runs).flatMap((one) => runOf(one) ?? []) }
+  },
+  'nexus.keepRoutine': async ({ proposal, timezone }: { proposal: RoutineProposal; timezone: string }, ask) => must(routineOf(obj(await keepRoutine(ask, { ...proposal, schedule: { ...proposal.schedule, timezone } })).routine)),
+  'nexus.deleteRoutine': async ({ id }: { id: string }, ask) => void (await ask('DELETE', `/agent/routines/${seg(id)}`)),
   'nexus.introSeen': async (_p, ask) => void (await ask('POST', '/agent/intro/seen', {})),
 
   'nexus.memory': async (_p, ask) => memoryOf(await ask('GET', '/agent/memory')),

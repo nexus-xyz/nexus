@@ -143,6 +143,17 @@ export default {
       await page.locator('.cm-content').waitFor()
     },
   },
+  // Before any session: the files of the project's folder on this computer.
+  mentionHome: {
+    path: '/?project=pr_app',
+    run: async (page) => {
+      await page.getByText('What should we build?').waitFor()
+      await composer(page).pressSequentially('Look at @log')
+      await page.getByRole('option', { name: /login\.ts/ }).waitFor()
+      await composer(page).press('Enter')
+      await page.waitForFunction(() => document.querySelector('textarea')?.value === 'Look at @src/auth/login.ts ')
+    },
+  },
   history: {
     path: '/session/cs_login',
     run: async (page) => {

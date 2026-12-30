@@ -1,4 +1,4 @@
-// The rules for a SKILL.md's text, as GPUI has them (crates/nexus-desktop-pages/src/skills_model.rs).
+// The rules for a SKILL.md's text, as the desktop app has them.
 
 export const MAX_BYTES = 1024 * 1024
 export const TOO_BIG = 'A SKILL.md is at most 1 MiB of UTF-8 text.'

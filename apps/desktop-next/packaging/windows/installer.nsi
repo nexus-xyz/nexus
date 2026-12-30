@@ -1,6 +1,6 @@
 ; The installer for Windows of the app that takes the place of today's. For the current user only, so it asks for no
 ; administrator. It has the folder, the program's name, the Start menu entry, the entry in Settings > Apps, the login item
-; and the nexus:// handler of the app before it (apps/desktop/packaging/windows/installer.nsi), so either is installed
+; and the nexus:// handler of the app before it, so either is installed
 ; over the other and there is one Nexus.
 ;
 ;   makensis /DVERSION=<version> /DSTAGE=<folder with the program> /DICON=<icon.ico> /DOUTFILE=<out> installer.nsi

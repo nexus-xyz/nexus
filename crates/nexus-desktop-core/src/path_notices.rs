@@ -6,8 +6,8 @@
 //! - **One device per computer and Gateway.** Its token is random, kept in the keychain (`<gateway>#notify-device`)
 //!   and reused, so registering again answers the same device. Registering it in another organization moves it
 //!   there: Gateway revokes the old row as `replaced`. On Windows and Linux an older Nexus install reads the same
-//!   entry, so they are one device. On macOS, Nexus GPUI keeps its own token and never asks for the old app's: the
-//!   token costs nothing to make again, and a keychain dialog does.
+//!   entry, so they are one device. On macOS, the desktop app keeps its own token and never asks for the old app's:
+//!   the token costs nothing to make again, and a keychain dialog does.
 //! - **Follows the sign-in.** A new sign-in, organization or Gateway registers again. Sign-out revokes the device
 //!   before the credential is dropped ([`PathNotices::sign_out`]), within [`SIGN_OUT_LIMIT`].
 //! - **Collects every [`EVERY`]**, at once after a sign-in, and doubles the wait on a failure up to [`MOST`]. A 404
@@ -19,8 +19,8 @@
 //!   once a sign-in), so the shell can mute a group on this computer only ([`crate::notify_rules`]).
 //!
 //! The loop ([`PathNotices::run`]) needs no toolkit: the shell gives it a [`Host`], which says who is signed in and
-//! shows a notice. Nexus GPUI's is its `path_notices.rs`, which runs the loop only while it owns the Code sessions
-//! store, so one app on a computer collects at a time.
+//! shows a notice. It runs the loop only while the app owns the Code sessions store, so one app on a computer collects
+//! at a time.
 //!
 //! Code sessions keep their own notices ([`crate::notify`]). Gateway's cloud session moments (`sessions.*`) do come this
 //! way; one the app already heard from its connected machine is skipped ([`crate::session_echo`], [`Host::heard`]).

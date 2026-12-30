@@ -52,7 +52,7 @@ test('reads repositories however they are written', () => {
   for (const text of ['/home/me/repo', 'name', '../a/b', 'file:///a/b', 'o/..']) expect(repoOf(text), text).toBeNull()
 })
 
-// The cases of the GPUI app (crates/nexus-session-types/src/hidden_chars.rs).
+// The cases of the desktop app (crates/nexus-session-types/src/hidden_chars.rs).
 test.each([
   ['rm \u202Etxt.sh', 'rm ⟨U+202E⟩txt.sh'],
   ['a\u200Bb\u0007c\u{E0041}d\uE000', 'a⟨U+200B⟩b⟨U+0007⟩c⟨U+E0041⟩d⟨U+E000⟩'],

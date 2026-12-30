@@ -2,7 +2,7 @@ import type { Connection } from './connections'
 import { list, type Obj, obj, str } from './read'
 
 // Did the right account come back from the sign-in at the service? Asked after the browser was opened for it. The rules
-// are GPUI's (crates/nexus-desktop-pages/src/connectors/return_check.rs).
+// are the desktop app's.
 
 export type AccountScope = 'user' | 'org'
 

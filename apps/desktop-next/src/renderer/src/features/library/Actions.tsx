@@ -5,6 +5,7 @@ import { confirm, useWeb } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { navigate } from '@/models/navigation'
 import { notify } from '@/models/notices'
+import { openOverlay } from '@/models/overlay'
 import { call } from '@/services/platform'
 import { ContextMenu, ContextMenuItem, ContextMenuSeparator, IconButton, Menu, MenuContent, MenuItem, type MenuItemProps, MenuSeparator, MenuTrigger } from '@/ui'
 import type { LibraryRow } from '@shared/rest/library'
@@ -13,6 +14,7 @@ import type { Exported } from './Export'
 import { fileName, type Units } from './exports'
 import { pageOf } from './items'
 import { dropOpened } from './opened'
+import { FRAMES } from './PageFrame'
 import { ShareDialog } from './Share'
 import { Versions } from './Versions'
 
@@ -70,14 +72,14 @@ function useActions(row: LibraryRow, open?: Open) {
       <Item onSelect={browser}>Open in browser</Item>
       {!row.revoked && <Item onSelect={() => setShows('add')}>Add to a session…</Item>}
       {(row.own || row.link) && !row.revoked && <Item onSelect={() => void copy().catch(failed("Couldn't load this item."))}>Copy link</Item>}
-      {open && row.page && <Item onSelect={() => void client.invalidateQueries({ queryKey: ['library', 'frame'] })}>Reload</Item>}
+      {open && row.page && <Item onSelect={() => void client.invalidateQueries({ queryKey: FRAMES })}>Reload</Item>}
       {(row.own || (!row.page && !row.revoked)) && <Line />}
       {row.own && <Item onSelect={() => setShows('share')}>Share…</Item>}
       {row.own && <Item onSelect={() => setShows('export')}>Export…</Item>}
       {row.own && <Item onSelect={() => setShows('versions')}>Version history…</Item>}
       {!row.page && !row.revoked && <Item onSelect={download}>Download Markdown…</Item>}
       {(manages || row.own) && <Line />}
-      {manages && row.outside && <Item onSelect={browser}>Manage access in browser…</Item>}
+      {manages && row.guests && <Item onSelect={() => openOverlay('share-outside', { id: row.id, title: row.title })}>Manage access…</Item>}
       {manages && (
         <Item destructive onSelect={stop}>
           Stop sharing…

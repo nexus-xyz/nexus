@@ -11,7 +11,7 @@ import { alertLine, CADENCE, firedText, targetName, whenText } from './words'
 const at = (time: string) => new Date(time).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
 const nameOf = (watch: Watch) => [targetName(watch.target), watch.title].filter(Boolean).join(' · ')
 
-/** What Nexus watches for this person (GPUI's Watches). A service that keeps none has no such section here. */
+/** What Nexus watches for this person. A service that keeps none has no such section here. */
 export function Alerts({ open }: { open(id: string): void }) {
   const query = useWatches()
   const { save, status, busy } = useSave(['nexus', 'watches'])

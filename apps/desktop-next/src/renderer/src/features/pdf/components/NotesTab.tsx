@@ -26,7 +26,9 @@ export function NotesTab({ notebook, path, onGo, onNew }: { notebook: Notebook; 
     return grouped(inPageOrder(now).filter((note) => kept(note, { words, hues })), outline)
   }, [notes, places, outline, words, hues, notebook])
   const rows = useMemo(() => groups.flatMap(({ title, notes }) => [{ title, count: notes.length } as const, ...notes.map((note) => ({ note }) as const)]), [groups])
-  const [at, setAt] = useState(1)
+  const [position, setAt] = useState(1)
+  // A filter can leave the previous position on a heading or beyond the end.
+  const at = rows[position] && 'note' in rows[position] ? position : rows.findIndex((row) => 'note' in row)
   const scroll = useRef<HTMLDivElement>(null)
   // eslint-disable-next-line react-hooks/incompatible-library
   const virtual = useVirtualizer({ count: rows.length, getScrollElement: () => scroll.current, estimateSize: (n) => ('note' in rows[n]! ? 32 : 30), overscan: 12 })

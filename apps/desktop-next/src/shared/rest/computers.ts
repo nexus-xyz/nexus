@@ -2,8 +2,7 @@ import { GatewayError } from '../gateway'
 import { defineRest } from './api'
 import { list, obj, str } from './read'
 
-// The computers that run the local subsessions a cloud session starts (crates/nexus-client/src/computers.rs,
-// crates/nexus-desktop-pages/src/subsessions/default_computer.rs).
+// The computers that run the local subsessions a cloud session starts (crates/nexus-client/src/computers.rs).
 
 export interface LocalComputers {
   computers: { id: string; name: string }[]

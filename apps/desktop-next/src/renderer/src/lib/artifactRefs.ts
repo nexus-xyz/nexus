@@ -1,5 +1,5 @@
 // The artifacts a message refers to, written as a block of lines at its end. The message box and the transcript show
-// them as chips; the words sent are the text as it is. A port of crates/nexus-desktop-services/src/artifact_refs.rs.
+// them as chips; the words sent are the text as it is.
 
 const HEADER = 'Referenced Nexus artifacts:'
 const LINE = /^- (.+) · [^·]+ · (?:page|share|chat) (\S+) · (latest|v\d+[^·]*) · (\S+)$/

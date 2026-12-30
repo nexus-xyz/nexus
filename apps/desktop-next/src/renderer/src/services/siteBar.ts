@@ -1,4 +1,4 @@
-import { asWebsite, fromSite, owned, toSite } from '@shared/siteAddress'
+import { fromSite, owned, toSite } from '@shared/siteAddress'
 import type { AddressBar } from './address'
 import { orgPath, site } from './site'
 
@@ -38,7 +38,7 @@ export const pathBar: AddressBar = {
   leaves: (address) => !drawnHere(address),
   enter(address) {
     if (drawnHere(address)) return true
-    window.open(asWebsite(sitePath(address)!), '_blank', 'noopener')
+    window.open(sitePath(address), '_blank', 'noopener')
     return false
   },
   go(steps) {

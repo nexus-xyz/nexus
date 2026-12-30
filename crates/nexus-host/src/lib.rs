@@ -61,6 +61,7 @@ pub mod personal_files;
 mod plan_accounts;
 pub mod plan_from_app;
 pub mod plan_login;
+pub mod project_copy;
 mod project_memory;
 pub mod project_secrets;
 pub mod provision;
@@ -103,7 +104,7 @@ use crate::server::{HostInfo, Hub, PROTOCOL, Server};
 
 pub type Result<T> = std::result::Result<T, String>;
 
-/// The desktop app's version: an app asks for a host of exactly its own (build.rs).
+/// The host's version: this crate's `VERSION` file plus the git short sha (`build.rs`).
 pub const VERSION: &str = env!("NEXUS_HOST_VERSION");
 
 /// The machine's name, as the approval page and the hello show it.

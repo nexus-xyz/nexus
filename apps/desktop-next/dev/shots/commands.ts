@@ -1,5 +1,12 @@
-import type { Page } from 'playwright-core'
+import type { Locator, Page } from 'playwright-core'
 import type { Shots } from './shots'
+
+const paneRun = (page: Page) => page.getByRole('complementary', { name: 'Session tools' }).getByRole('button', { name: 'Run', exact: true })
+const press = async (button: Locator) => {
+  await button.waitFor()
+  await button.page().waitForTimeout(400)
+  await button.click()
+}
 
 const open = async (page: Page) => {
   await page.getByRole('button', { name: 'Show the side pane' }).click()
@@ -9,13 +16,13 @@ const open = async (page: Page) => {
 const at = { world: 'workbench', path: '/session/cs_bench' }
 
 export default {
-  active: { ...at, run: async (page) => { await open(page); await page.getByRole('button', { name: 'Run command' }).waitFor() } },
+  active: { ...at, run: async (page) => { await open(page); await paneRun(page).waitFor() } },
   run: {
     ...at,
     run: async (page) => {
       await open(page)
-      await page.getByRole('button', { name: 'Run command' }).click()
-      await page.getByRole('button', { name: 'Run command' }).waitFor({ state: 'detached' })
+      await press(paneRun(page))
+      await paneRun(page).waitFor({ state: 'detached' })
       await page.getByRole('button', { name: 'npm run dev', exact: true }).click()
       await page.getByText('VITE ready').waitFor()
     },
@@ -84,7 +91,7 @@ export default {
     run: async (page) => {
       const tray = page.getByRole('region', { name: 'Commands for you to run' })
       await tray.getByRole('button', { name: 'Review' }).click()
-      await tray.getByRole('button', { name: 'Run all' }).click()
+      await press(tray.getByRole('button', { name: 'Run all' }))
       await tray.waitFor({ state: 'detached' })
     },
   },
@@ -96,7 +103,7 @@ export default {
       const tray = page.getByRole('region', { name: 'Commands for you to run' })
       await tray.getByText('1 command needs your approval to run').waitFor()
       if (await tray.getByRole('button', { name: /^(Run|Decline) all$/ }).count()) throw new Error('One command has two sets of answers.')
-      await tray.getByRole('button', { name: 'Run', exact: true }).click()
+      await press(tray.getByRole('button', { name: 'Run', exact: true }))
       await open(page)
       await page.getByRole('button', { name: 'npm publish --access public', exact: true }).click()
       await page.getByRole('listitem').filter({ hasText: 'npm publish' }).getByRole('button', { name: 'Stop', exact: true }).click()
@@ -108,8 +115,8 @@ export default {
     ...at,
     run: async (page) => {
       await open(page)
-      await page.getByRole('button', { name: 'Run command' }).click()
-      await page.getByRole('button', { name: 'Run command' }).waitFor({ state: 'detached' })
+      await press(paneRun(page))
+      await paneRun(page).waitFor({ state: 'detached' })
       await page.getByRole('button', { name: 'More for npm run dev', exact: true }).click()
       await page.getByRole('menuitem', { name: 'Move to Background' }).click()
       await page.getByRole('tab', { name: /^Background/ }).click()

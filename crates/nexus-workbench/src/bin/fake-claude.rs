@@ -208,7 +208,12 @@ fn queue_probe(rx: &mpsc::Receiver<Value>, session: &str, replays: bool) -> bool
     let mut step = 0;
     let mut taken = 0;
     let mut boundary = Instant::now();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    // `FAKE_CLAUDE_PROBE_MS`: how long the probe works on when nothing interrupts it (10 s unless set).
+    let probe_ms = std::env::var("FAKE_CLAUDE_PROBE_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .unwrap_or(10_000);
+    let deadline = Instant::now() + Duration::from_millis(probe_ms);
     while Instant::now() < deadline {
         if Instant::now() >= boundary {
             if step > 0 {
@@ -1471,7 +1476,9 @@ fn main() {
                     let relay = std::env::var("FAKE_CLAUDE_DIR")
                         .ok()
                         .map(|dir| std::path::Path::new(&dir).join("relay"));
-                    let deadline = Instant::now() + Duration::from_secs(30);
+                    // Only a safety net for a test that never ends its lead. A shorter one ended a lead's turn, and so
+                    // its wait, in the middle of a slow parallel run (#3571).
+                    let deadline = Instant::now() + Duration::from_secs(600);
                     let mut calls = 0;
                     while Instant::now() < deadline {
                         match rx.recv_timeout(Duration::from_millis(20)) {

@@ -393,3 +393,6 @@ impl Shells {
 #[cfg(all(test, unix))]
 #[path = "shell_pty_tests.rs"]
 mod tests;
+#[cfg(all(test, windows))]
+#[path = "shell_pty_windows_tests.rs"]
+mod windows_tests;

@@ -33,7 +33,7 @@ function stopEngine(home: string) {
  * The environment of an Electron app that talks to a fake world. Everything it could read of the person is somewhere
  * else: home, settings, keychain and the socket of the real service.
  */
-export async function fakeEnv(base: string, more: (home: string) => Promise<Record<string, string>> = fakeEngine(base)): Promise<{ env: Record<string, string>; home: string; remove(): Promise<void> }> {
+export async function fakeEnv(base: string, more: (home: string) => Promise<Record<string, string>> = async () => engine(base)): Promise<{ env: Record<string, string>; home: string; remove(): Promise<void> }> {
   // With a space, as on a Windows with a full name. `NEXUS_LONG_HOME=1`: also so long that no socket fits in it.
   const made = await mkdtemp(join(tmpdir(), 'nexus fake-'))
   const home = process.env.NEXUS_LONG_HOME ? join(made, `Ada ${'Longname '.repeat(10)}Lovelace`) : made
@@ -43,8 +43,9 @@ export async function fakeEnv(base: string, more: (home: string) => Promise<Reco
     return join(home, name)
   }
   // However the script ends: a step that fails, or a time limit from outside.
-  process.once('exit', () => stopEngine(home))
-  for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => process.exit(1))
+  const stop = () => stopEngine(home)
+  const exit = () => process.exit(1)
+  process.once('exit', stop).once('SIGTERM', exit).once('SIGINT', exit)
   const electron = await at('electron')
   // No global shortcut, no first run, and no question about agents that work when a script closes the app.
   await writeFile(join(electron, 'desktop.json'), JSON.stringify({ shortcut: null, keepAgents: true, onboarding: 'done' }))
@@ -54,6 +55,8 @@ export async function fakeEnv(base: string, more: (home: string) => Promise<Reco
     env: {
       ...kept,
       HOME: home,
+      USERPROFILE: home,
+      LOCALAPPDATA: await at('local'),
       APPDATA: await at('appdata'),
       XDG_CONFIG_HOME: await at('config'),
       XDG_DATA_HOME: await at('data'),
@@ -70,6 +73,7 @@ export async function fakeEnv(base: string, more: (home: string) => Promise<Reco
     },
     home,
     remove: async () => {
+      process.off('exit', stop).off('SIGTERM', exit).off('SIGINT', exit)
       stopEngine(home)
       for (let tries = 0; engineOf(home) && tries < 50; tries++) await new Promise((done) => setTimeout(done, 100))
       await rm(made, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
@@ -77,4 +81,11 @@ export async function fakeEnv(base: string, more: (home: string) => Promise<Reco
   }
 }
 
-const fakeEngine = (base: string) => async () => ({ NEXUS_ELECTRON_ENGINE_URL: `${base.replace('http', 'ws')}/engine` })
+export const engine = (base: string) => ({ NEXUS_ELECTRON_ENGINE_URL: `${base.replace('http', 'ws')}/engine` })
+/** Starts the app with these settings of this computer. */
+export const saved = (prefs: object) => async (home: string, base: string) => {
+  await writeFile(join(home, 'electron', 'desktop.json'), JSON.stringify({ shortcut: null, keepAgents: true, onboarding: 'done', ...prefs }))
+  return engine(base)
+}
+/** Nobody was signed in on this computer before. */
+export const newcomer = async (home: string, base: string) => ({ ...(await saved({ onboarding: null })(home, base)), NEXUS_API_KEY: '' })

@@ -24,7 +24,7 @@ export function codeOf(local: LocalService, push: <E extends HostEventName>(even
   return { engine, documents: new Documents(engine, { problems: (doc, version, problems) => push('code.problems', { doc, version, problems }), gone: (docs) => push('code.gone', { docs }) }) }
 }
 
-/** Nearby code, as GPUI sends it: 4 KiB before the cursor and 1 KiB after it. In characters, so never more than this. */
+/** Nearby code, as the desktop app sends it: 4 KiB before the cursor and 1 KiB after it. In characters, so never more than this. */
 const [BEFORE, AFTER] = [4_096, 1_024]
 
 export const codeHandlers: Handlers<keyof CodeApi> = {

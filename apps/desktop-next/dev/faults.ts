@@ -4,6 +4,9 @@ import { startFake } from './fake/server'
 import { buildPage } from './page'
 import { hashOf, inSession } from './hash'
 import { typedTests } from './typed'
+import { canvasTests } from './canvas-editing'
+import { editingTests } from './editing'
+import { whiteboardTests } from './whiteboard-editing'
 
 // `npm run faults`: what must hold when something breaks. The real page on the fake, with one named call delayed, lost
 // or refused, the connection dropped, two windows on one storage, another person, or one server away.
@@ -117,7 +120,7 @@ interface Opening {
 }
 
 /** Their world: `default` for a test that is not here. */
-const worlds: Record<string, string> = { 'typed words: to a bot': 'bots', 'typed words in a slow start': 'slow-start', 'slow cloud start on a plan': 'slow-start-plan', 'slow cloud start that keeps what waited': 'slow-start-keeps', 'slow cloud start that can be ended': 'slow-start-ends', 'slow cloud start': 'slow-start', 'older cloud machine': 'older-machine' }
+const worlds: Record<string, string> = { 'typed words: to a bot': 'bots', 'typed words in a slow start': 'slow-start', 'slow cloud start on a plan': 'slow-start-plan', 'slow cloud start that keeps what waited': 'slow-start-keeps', 'slow cloud start that can be ended': 'slow-start-ends', 'slow cloud start': 'slow-start', 'older cloud machine': 'older-machine', 'canvas editing': 'canvases' }
 const worldOf = (name: string) => Object.entries(worlds).find(([start]) => name.startsWith(start))?.[1] ?? 'default'
 
 const box = (page: Page) => page.locator('main textarea[data-composer]:not([inert] *)')
@@ -177,9 +180,7 @@ async function attach(page: Page, name: string) {
 const tests: Record<string, (stage: Stage) => Promise<void>> = {
   async 'older cloud machine: a side chat is said plainly, the words stay, and another session has one'({ wire, open }) {
     const page = await open('/session/cs_old')
-    const website = page.getByRole('button', { name: 'Open on the website' })
     await say(page, '/side why this way?')
-    await website.waitFor()
     await page.getByText("This cloud machine can't do that yet.", { exact: true }).waitFor()
     await holds(page, '/side why this way?')
     is('forks offered after the refusal', await page.getByRole('button', { name: 'Fork from here' }).count(), 0)
@@ -472,6 +473,18 @@ const tests: Record<string, (stage: Stage) => Promise<void>> = {
     is('its files', (wire.sent('sendSessionMessage')[0]!.args!.attachments as string[]).length, 1)
     await go(page, '/')
     await holds(page, '')
+  },
+  async 'a start before the projects are in waits for those of this computer, also when its engine takes long'({ wire, open }) {
+    // On a device that kept nothing yet. After 4 s New session goes on with the cloud's list alone.
+    await wire.leave('local')
+    const page = await open('/')
+    await say(page, 'Bake the bread')
+    await page.waitForTimeout(6_000)
+    is('starts', wire.sent('createSession').length, 0)
+    await holds(page, 'Bake the bread')
+    wire.back('local')
+    await until(() => wire.sent('createSession').length === 1)
+    is('its project', wire.sent('createSession')[0]!.args!.project, 'pr_app')
   },
   async 'a start that fails says why on its page, keeps every word, and goes again'({ wire, open }) {
     const page = await open('/')
@@ -1498,7 +1511,7 @@ Object.assign(tests, {
   },
 } satisfies typeof tests)
 
-Object.assign(tests, typedTests({ box, go }))
+Object.assign(tests, typedTests({ box, go }), editingTests({ go }), canvasTests({ go }), whiteboardTests({ go }))
 
 const asked = process.argv.slice(2).join(' ')
 const jobs = Object.entries(tests).filter(([name]) => name.includes(asked))

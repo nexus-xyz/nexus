@@ -67,10 +67,11 @@ const TABS: { id: SessionTab; label: string }[] = [{ id: "summary", label: "Summ
  *
  * When Gateway's session server serves the session, it opens on the served screen (`/session/[id]`), read and steered
  * as a computer's session is; this screen is then only for its files, changes and machine (`manage`). Otherwise (an
- * end-to-end organization, the server or Remote control off) this screen reads and steers it, as before.
+ * end-to-end organization, the server or Remote control off) this screen reads and steers it, as before. `attach` (from
+ * the served screen, which takes no files) opens the attachment sheet.
  */
 export default function CloudSession() {
-  const { id, thread, ask, manage } = useLocalSearchParams<{ id: string; thread?: string; ask?: string; manage?: string }>();
+  const { id, thread, ask, manage, attach } = useLocalSearchParams<{ id: string; thread?: string; ask?: string; manage?: string; attach?: string }>();
   const core = useCore();
   const kept = manage === "1";
   // A `cm_…` id names a machine: its session's id is known once the cloud list read it (`CloudTranscript`).
@@ -78,10 +79,10 @@ export default function CloudSession() {
   const [writing, setWriting] = useState<string>();
   const served = useOpenServed(kept || thread ? undefined : id, writing === screen || !!cloudStartFiles(core, id));
   if (served) return <Loading alone />;
-  return <CloudTranscript key={screen} id={id} thread={thread} ask={ask === "1"} kept={kept} onWriting={() => setWriting(screen)} />;
+  return <CloudTranscript key={screen} id={id} thread={thread} ask={ask === "1"} kept={kept} attach={attach === "1"} onWriting={() => setWriting(screen)} />;
 }
 
-function CloudTranscript({ id, thread, ask, kept, onWriting }: { id: string; thread?: string; ask: boolean; kept: boolean; onWriting: () => void }) {
+function CloudTranscript({ id, thread, ask, kept, attach, onWriting }: { id: string; thread?: string; ask: boolean; kept: boolean; attach: boolean; onWriting: () => void }) {
   const core = useCore();
   const { ui } = useAuth();
   const navigation = useNavigation();
@@ -109,8 +110,9 @@ function CloudTranscript({ id, thread, ask, kept, onWriting }: { id: string; thr
     return TRANSCRIPT_VIEWS.find(({ id }) => id === saved) ?? TRANSCRIPT_VIEWS[0];
   });
   const row = view.row;
-  const startFiles = useCloudStartFiles(core, row?.sessionId ?? id);
+  const startFiles = useCloudStartFiles(core, row?.sessionId ?? id, hasFiles);
   const startPending = startFiles.pending;
+  const [attaching, setAttaching] = useState(attach);
   const sleepDetail = row?.asleep ? cloudSleepDetail(row.sleptBecause) : null;
   const sendBlockedReason = sleepDetail?.blocksSend ? sleepDetail.text : undefined;
   const title = view.session?.title?.trim() || row?.title || "Cloud session";
@@ -258,11 +260,11 @@ function CloudTranscript({ id, thread, ask, kept, onWriting }: { id: string; thr
     });
   };
 
-  const startNotice = <CloudStartNotice files={startFiles} disabled={!!busy} />;
+  const startNotice = <CloudStartNotice files={startFiles} disabled={!!busy} onAttach={() => { haptic("tap"); Keyboard.dismiss(); setAttaching(true); }} />;
   if (!row) return <>
     <Stack.Screen options={{ title: "Cloud session" }} />
     {view.missing ? <NotHere /> : view.error ? <Blank title="Couldn’t open this session" body={view.error} action={{ label: "Retry", onPress: view.refresh }} /> : <Loading alone />}
-    {startNotice}
+    {startFiles.delivery ? startNotice : null}
   </>;
 
   const target = hostMachine ? { machineId: hostMachine.id, machineState: hostMachine.state, sessionId: row.sessionId } : null;
@@ -379,7 +381,7 @@ function CloudTranscript({ id, thread, ask, kept, onWriting }: { id: string; thr
           style={[composerControls.input, { color: theme.foreground }]} accessibilityLabel="Message this session" testID="cloud-session-draft" />
         <View style={composerControls.toolbar}>
           <View style={composerControls.choices}>
-            <CloudAttachButton attachments={attachments} disabled={busy === "send"} />
+            <CloudAttachButton attachments={attachments} disabled={busy === "send"} shown={attaching} onShown={setAttaching} />
           </View>
           <ComposerSend theme={theme} onPress={stopping ? () => stop(false) : () => void send()} stopping={stopping}
             disabled={!!busy || (!stopping && (!!sendBlockedReason || !hasDraft || attachments.preparing || startPending))} loading={busy === "send" || busy === "stop"}

@@ -1,8 +1,8 @@
 import { BOT_MESSAGE_MAX, BOT_NAME_MAX, CoreError, pausedByHand, type Bot, type BotPauseReason, type BotRunStatus, type CreateBotRequest, type RunCard } from "@nexus/kit";
 
 /**
- * The plain rules the bot screens draw with, as the desktop's (`crates/nexus-desktop-models/src/bots_rows.rs` and
- * `bots_menu.rs`) and with its words: the drawer's order, a bot's status, the New bot form's checks and the menu.
+ * The plain rules the bot screens draw with, and the desktop's words: the drawer's order, a bot's status,
+ * the New bot form's checks and the menu.
  */
 
 /** The bot rows the drawer shows before "All bots" takes the rest. */

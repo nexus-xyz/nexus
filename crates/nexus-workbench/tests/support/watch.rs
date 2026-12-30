@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use super::{Setup, bounded, new_root, root, setup_with, wait_for};
+use super::{Setup, WAIT, bounded, new_root, root, setup_with, wait_for};
 
 pub struct Launched {
     pub args: Vec<String>,
@@ -42,7 +42,7 @@ pub fn record_launches(s: &Setup) {
 }
 
 pub async fn launched(s: &Setup, ready: impl Fn(&Launched) -> bool) -> Launched {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + WAIT;
     loop {
         let found = std::fs::read_to_string(record_path(s))
             .ok()

@@ -1,8 +1,8 @@
 # Cloud machines for the desktop app: a provider's API behind
 # one trait (boat.dev first: create, wake, sleep, delete, SSH key, preview and desktop links, run a command), and a
 # `nexus_remote::machine::Link` that wakes the machine and refreshes its key and host key before every connect, then
-# installs and reaches nexus-host over SSH exactly as for a person's own server; and a desktop app's cloud machines
-# through Gateway (src/desktop), which Nexus GPUI runs. No UI toolkit, and it builds
+# installs and reaches nexus-host over SSH exactly as for a person's own server; and the desktop app's cloud machines
+# through Gateway (src/desktop), which the desktop app runs. No UI toolkit, and it builds
 # on Windows, macOS and Linux: each app gives it its settings, keychain, sign-in and callbacks.
 [package]
 name = "nexus-cloud"

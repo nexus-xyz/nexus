@@ -4,7 +4,7 @@ use nexus_protocol::terminals::TerminalChange;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::terminal::pager_tests::workbench;
+use crate::terminal::run_fixture::workbench;
 
 const SESSION: &str = "pager";
 

@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { confirm, Loaded, Row, Section, useSave } from '@/features/settings'
+import { useAccess } from '@/models/access'
 import { failed, notify } from '@/models/notices'
 import { call } from '@/services/platform'
 import { Badge, Button, Input, Select } from '@/ui'
@@ -164,7 +165,9 @@ export function Plans({ data }: { data: Billing }) {
 }
 
 /** Seats: bought on the plan with a priced preview, then given to members. */
-export function SeatsSection({ data }: { data: Billing }) {
+/** Without `data` the person may not change the number. An admin gives seats out, and each member sees whether they have one. */
+export function SeatsSection({ data }: { data?: Billing }) {
+  const access = useAccess()
   const client = useQueryClient()
   const seats = useQuery({ queryKey: ['billing', 'seats'], queryFn: () => call('billing.seats') })
   const save = useSave(['billing'])
@@ -172,6 +175,7 @@ export function SeatsSection({ data }: { data: Billing }) {
   const [typed, setTyped] = useState<string | null>(null)
   const s = seats.data
   if (!s || s.limit === null) return null
+  const mine = s.members.find((m) => m.userId === access.userId)
   const next = Number(typed ?? s.limit)
   const valid = Number.isInteger(next) && next >= 1 && next <= s.max
   const review = () =>
@@ -190,7 +194,7 @@ export function SeatsSection({ data }: { data: Billing }) {
     })
   return (
     <Section title="Seats" anchor="seats" hint={`${s.assigned} of ${s.limit} in use · ${s.free > 0 ? `${s.free} free` : 'none free'}`} action={save.status}>
-      {s.source === 'stripe' && data.live ? (
+      {s.source === 'stripe' && data?.live ? (
         <Row label="Number of seats" hint="You see the price before you confirm.">
           <form
             className="flex items-center gap-2"
@@ -205,10 +209,12 @@ export function SeatsSection({ data }: { data: Billing }) {
             </Button>
           </form>
         </Row>
-      ) : (
-        <Row label="Nexus sets your number of seats. Ask your Nexus contact to change it." />
+      ) : access.role === 'member' ? (
+        <Row label={mine?.holdsSeat ? 'You have a seat' : "You don't have a seat"} hint={mine?.holdsSeat ? undefined : 'The plan pays only for people with a seat. An admin can give you one.'} />
+      ) : s.source === 'stripe' && access.can('org.billing') ? null : (
+        <Row label={s.source === 'stripe' ? 'An owner changes the number of seats.' : 'Nexus sets your number of seats. Ask your Nexus contact to change it.'} />
       )}
-      {[...s.members].sort((a, b) => Number(a.holdsSeat) - Number(b.holdsSeat) || a.name.localeCompare(b.name)).map((m) => (
+      {access.role !== 'member' && [...s.members].sort((a, b) => Number(a.holdsSeat) - Number(b.holdsSeat) || a.name.localeCompare(b.name)).map((m) => (
         <Row key={m.userId} label={m.name} hint={m.holdsSeat ? 'Has a seat' : 'No seat · no plan allowance'}>
           <Button size="sm" disabled={!m.holdsSeat && s.free === 0} aria-label={`${m.holdsSeat ? 'Remove the seat of' : 'Give a seat to'} ${m.name}`} onClick={() => void save.save(() => call('billing.setSeat', { userId: m.userId, holds: !m.holdsSeat }))}>
             {m.holdsSeat ? 'Remove seat' : 'Give seat'}

@@ -12,7 +12,7 @@ export function Range({ label, shown, onChange, ...range }: { label: string; val
         aria-valuetext={shown}
         onChange={(e) => onChange(Number(e.target.value))}
         style={{ '--at': (range.value - range.min) / (range.max - range.min) } as CSSProperties}
-        className="h-1 min-w-0 flex-1 appearance-none rounded-full bg-sunk bg-[linear-gradient(var(--color-primary),var(--color-primary))] bg-[length:calc(8px+(100%-16px)*var(--at))_100%] bg-no-repeat outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4 focus-visible:ring-offset-card disabled:opacity-40 [&::-webkit-slider-thumb]:size-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-primary [&::-webkit-slider-thumb]:shadow-solid"
+        className="h-6 min-w-0 flex-1 appearance-none rounded-full bg-sunk bg-clip-content bg-origin-content py-2.5 bg-[linear-gradient(var(--color-primary),var(--color-primary))] bg-[length:calc(8px+(100%-16px)*var(--at))_100%] bg-no-repeat outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-card disabled:opacity-40 [&::-webkit-slider-thumb]:size-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-primary [&::-webkit-slider-thumb]:shadow-solid"
       />
       <span className="w-12 shrink-0 text-right text-foreground tabular-nums">{shown}</span>
     </label>
