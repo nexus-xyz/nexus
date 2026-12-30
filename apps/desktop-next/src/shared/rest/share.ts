@@ -34,8 +34,9 @@ export interface SessionSharing extends Pick<Sharing, 'blocked' | 'expiry' | 'te
   newer?: number
   /** Your own email, which is nobody to share with. */
   me: string
-  /** The only domains that people outside may have. Empty: any. */
+  /** Includes subdomains. An empty list allows any domain except those named below. */
   domains: string[]
+  deniedDomains: string[]
   /** Whether people outside may go on with a copy. */
   outsideMayContinue: boolean
 }
