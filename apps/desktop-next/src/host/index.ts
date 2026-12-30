@@ -18,7 +18,6 @@ import { codeOf } from './rpc/code'
 import type { HostContext } from './context'
 import { bridge, cutsWindows, TOKEN_EXPIRED } from './core'
 import { installedLatex } from './latex/installed'
-import { onDemand } from './latex/onDemand'
 import { LocalService, wsTransport } from './local'
 import { log, toMain } from './log'
 import { NexusAgent, serveHere } from './nexus'
@@ -103,9 +102,8 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
   auth.beforeSignOut = remote.beforeSignOut
   remote.watchOn((on) => toMain({ kind: 'remote-on', on }))
   const code = codeOf(local, broadcast)
-  const shipped = process.env.NEXUS_ELECTRON_LATEX!
   const root = join(dataDir(), 'latex')
-  const startCompiler = onDemand(async () => {
+  const latex = installedLatex(root, async shipped => {
     const { LatexService } = await import('./latex/service')
     const compiler = new LatexService({
       engine: code.engine,
@@ -120,7 +118,6 @@ async function start({ appVersion, hostBinary, packaged, replaces }: Extract<Mai
     process.once('exit', () => compiler.stopNow())
     return compiler
   })
-  const latex = installedLatex(shipped, root, startCompiler)
   const context: HostContext = { auth, local, plans, remote, code, latex, cloudOff: () => cloud.off, cloudLooked: (looks) => cloud.looked(looks), sessionOpened: (session) => carry.opened(session), authState: () => (restoring ? { status: 'checking' } : auth.state()) }
 
   /** Ends the windows' core connections, by server. */

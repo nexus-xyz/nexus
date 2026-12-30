@@ -9,14 +9,16 @@ import { latexHandlers as call } from './latex'
 
 vi.mock('node:child_process', () => ({ execFile: vi.fn(), spawn: vi.fn() }))
 
-test('all eight methods leave the data directory untouched without a compiler', async ({ onTestFinished }) => {
+test.for(['unset', 'missing'])('all eight methods leave the data directory untouched with the compiler path %s', async (pathState, { onTestFinished }) => {
   const data = await mkdtemp(join(tmpdir(), 'without-compiler-'))
   onTestFinished(() => rm(data, { recursive: true, force: true }))
   const fetch = vi.fn()
   vi.stubGlobal('fetch', fetch)
   onTestFinished(() => { vi.unstubAllGlobals() })
   const start = vi.fn(async () => { throw new Error('Started the LaTeX service') })
-  const latex = installedLatex(join(data, 'missing'), join(data, 'latex'), start)
+  vi.stubEnv('NEXUS_ELECTRON_LATEX', pathState === 'unset' ? undefined : join(data, 'missing'))
+  onTestFinished(() => { vi.unstubAllEnvs() })
+  const latex = installedLatex(join(data, 'latex'), start)
   const context = { latex } as HostContext
   const doc = 'paper'
   const path = 'main.tex'
