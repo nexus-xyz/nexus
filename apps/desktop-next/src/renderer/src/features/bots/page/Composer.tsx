@@ -1,7 +1,7 @@
 import { type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Pencil, X } from 'lucide-react'
 import type { Bot, Run } from '@shared/rest/bots'
-import { Box, SendButton, Shell, Stash, StopButton, Tools, Tray } from '@/features/composer'
+import { Box, PHONE_FIELD, SendButton, Shell, Stash, StopButton, Tools, Tray } from '@/features/composer'
 import { Dictate, useInvite } from '@/features/dictation'
 import { LANE } from '@/features/session'
 import { useAccess } from '@/models/access'
@@ -132,7 +132,7 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
       </Collapse>
       <Shell>
       <Box onClick={() => field.current?.focus()}>
-        <div className="flex items-end gap-1 px-1.5 pt-1">
+        <div className="flex items-end gap-1 px-1.5 pt-1 phone:flex-wrap phone:gap-y-0">
           <TextBox
             ref={field}
             data-composer
@@ -147,9 +147,9 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
               change(event.target.value)
             }}
             onKeyDown={press}
-            className={cn('selectable mb-1 field-sizing-content max-h-[clamp(38px,25vh,240px)] min-w-0 flex-1 resize-none bg-transparent px-2.5 py-2 text-base leading-normal text-foreground outline-none placeholder:text-faint focus-visible:shadow-none focus-visible:outline-none', invite === 'Speak now' && 'placeholder:text-foreground')}
+            className={cn('selectable mb-1 field-sizing-content max-h-[clamp(38px,25vh,240px)] min-w-0 flex-1 resize-none bg-transparent px-2.5 py-2 text-base leading-normal text-foreground outline-none placeholder:text-faint focus-visible:shadow-none focus-visible:outline-none', PHONE_FIELD, 'phone:mb-0 phone:basis-full', invite === 'Speak now' && 'placeholder:text-foreground')}
           />
-          <Tools className="mb-1.5">
+          <Tools className="mb-1.5 phone:ml-auto">
             <Dictate field={draft} disabled={!!no} />
             {stop && <StopButton disabled={stopping} onClick={stop} />}
             {(text.trim() || !stop) && <SendButton label={runs.some(live) ? 'Queue' : 'Send'} disabled={sending || !chat || !!no || !text.trim()} onClick={() => void send()} />}

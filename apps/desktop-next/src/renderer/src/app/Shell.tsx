@@ -9,7 +9,7 @@ import { useNavigation, useRoute } from '@/models/navigation'
 import { closePane, useMaximized, useOpenTool, usePane } from '@/models/pane'
 import { idle } from '@/models/registry'
 import { useHasMachine, useOpenSession, useSessionRow, useSidebar } from '@/models/sessions'
-import { foldSidebar, RAIL, SIDEBAR, setSidebarWidth, useSettings, useSidebarOver, useSidebarShown } from '@/models/settings'
+import { foldSidebar, RAIL, SIDEBAR, setSidebarWidth, usePhone, useSettings, useSidebarOver, useSidebarShown } from '@/models/settings'
 import { usePanel } from '@/models/workbench/panel'
 import { isProjectPlace } from '@/models/workbench/place'
 import { platform } from '@/services/platform'
@@ -113,6 +113,8 @@ export function Shell() {
   const now = { session, tool, max, drawer }
   const [had, setHad] = useState(now)
   const forward = useNavigation((s) => s.forward.length > 0)
+  const back = useNavigation((s) => s.back.length > 0)
+  const phone = usePhone()
   /** The pane that was closed, while it still leaves. */
   const [leaving, setLeaving] = useState<typeof now>()
   if (had.session !== session || had.tool !== tool || had.max !== max || had.drawer !== drawer) {
@@ -159,7 +161,7 @@ export function Shell() {
     )
 
   // Only in a tiny window do the views' bars hold the window's buttons.
-  const lead = tiny ? `${lights + BUTTONS + (forward ? FORWARD : 0)}px` : '0px'
+  const lead = tiny ? `${lights + BUTTONS - (phone && !back ? FORWARD : 0) + (forward ? FORWARD : 0)}px` : '0px'
   const trail = tiny ? controls : '0px'
   const beside = shown?.session && shown.tool && (
     <div

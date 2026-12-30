@@ -360,6 +360,8 @@
     --animate-facet: none;
   }
 }
+/* A phone: a small window that is pressed with a finger. `isPhone` in models/settings.ts says the same. */
+@custom-variant phone (@media (max-width: 679px) and (pointer: coarse));
 @custom-variant still {
   @media (prefers-reduced-motion: reduce) {
     & {

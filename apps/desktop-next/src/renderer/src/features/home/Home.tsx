@@ -325,14 +325,14 @@ export function Home({ project: asked }: { project?: string }) {
         {/* The message box is in the middle of the window, a little above it as the eye likes: not it and the title together.
             It stays there: more lines, a word under it or a list go down from it and move nothing. */}
         <div className="h-[calc(45%-130px)] min-h-12 shrink-0" />
-        <div className="mx-auto flex w-full max-w-[calc(var(--spacing-lane)+48px)] flex-col px-6 pb-12">
+        <div className="mx-auto flex w-full max-w-[calc(var(--spacing-lane)+48px)] flex-col px-6 pb-12 phone:px-4">
           {/* At a cold start the page is there at once: the mark turns until the sidebar's lists are in. */}
           <div data-title className="flex flex-col">
           <Turning turn={loading ? 'animate-spin' : ''} className="self-center text-foreground"><LogoMark className="size-8" /></Turning>
           <h1 className="mt-2 mb-5 text-center text-lg text-foreground">What should we build?</h1>
           </div>
           <OpensDown>
-          <Composer draft="home" cloud={toCloud && !cannot} projectFiles={projectFiles} blocked={askCopy || cut || nowhere || unsure || waits || dead || !!start.error || !!cannot} why={why} quiet onBlocked={() => (unsure && !dead && !cut ? setEarly({ project: (picked ?? awaited)?.id, words: readDraft('home'), saw: tray }) : steps.current?.querySelectorAll('[data-step]').forEach(draw))} placeholder={PLACEHOLDER} onSend={send} where={
+          <Composer draft="home" cloud={toCloud && !cannot} projectFiles={projectFiles} blocked={askCopy || cut || nowhere || unsure || waits || dead || !!start.error || !!cannot} why={why} quiet onBlocked={() => (unsure && !dead && !cut ? setEarly({ project: (picked ?? awaited)?.id, words: readDraft('home'), saw: tray }) : steps.current?.querySelectorAll('[data-step]').forEach(draw))} placeholder={PLACEHOLDER} brief="Build anything" onSend={send} where={
             <>
               <ProjectChip project={group ?? awaited} unnamed={unnamed} projects={visible.filter(({ id }) => id !== workspace)} onPick={pick} onRepo={pickRepo} goes={repoGoes(signedIn, notYet, local)} repo={repo} />
               {none && !awaited && !unnamed && (local || notAllowed) && (signedIn || without) && <NoProjectPlace place={inCloud || notAllowed ? 'cloud' : 'here'} without={without} onPick={(place) => (setRefused(undefined), setChosen({}), setReached((without || notYet) && place === 'cloud'), !without && !(notYet && place === 'cloud') && usePicked.setState({ cloud: place === 'cloud' }))} />}

@@ -2,6 +2,7 @@ import { type ClipboardEvent, type KeyboardEvent, memo, type ReactNode, Suspense
 import { Plus } from 'lucide-react'
 import { dropReplies, keepDraft, onDraft, readDraft, repliesOf, restoreStashed, stash, stashed, takeSent, useReplies } from '@/models/drafts'
 import { cursorWanted } from '@/models/box'
+import { usePhone } from '@/models/settings'
 import { keysLabel } from '@/models/keys'
 import { follows, letGo, sending, useSending } from '@/models/sending'
 import { samePerson } from '@/models/scope'
@@ -17,7 +18,7 @@ import { joinRefs, type Ref, splitRefs } from '@/lib/artifactRefs'
 import { Chips } from './Chips'
 import { Refs } from './Refs'
 import { Replies } from './Replies'
-import { Box, SendButton, Shell, StopButton, Tools, Tray } from './shell'
+import { Box, PHONE_FIELD, SendButton, Shell, StopButton, Tools, Tray } from './shell'
 import { Stash } from './Stash'
 import { addFiles, cloudStop, filesOf, NEXUS_NO_FILES, removeFile, useFiles } from './files'
 import type { SuggestionsProps } from './Suggestions'
@@ -33,6 +34,8 @@ export interface ComposerProps {
   draft: string
   session?: string
   placeholder: string
+  /** The same in fewer words, for one line of a phone. */
+  brief?: string
   /** A turn runs: an empty composer offers Stop, and a message goes to the queue. */
   busy?: boolean
   /** Sending has to wait, such as while a session starts. Typing does not. */
@@ -83,7 +86,7 @@ export const sendBox = async (draft: string) => boxes.get(draft)?.(true)
 
 // What stands around the words, apart: a key draws the words again and nothing else (dev/draws.ts).
 
-const Attach = memo(({ onClick }: { onClick(): void }) => <IconButton icon={Plus} label="Attach files" className="rounded-tool!" onClick={onClick} />)
+const Attach = memo(({ onClick }: { onClick(): void }) => <IconButton icon={Plus} label="Attach files" className="rounded-tool! phone:size-11" onClick={onClick} />)
 
 const End = memo(({ draft, session, onStop, sends, why, busy, blocked, onSend }: Pick<ComposerProps, 'draft' | 'session' | 'onStop' | 'why' | 'busy' | 'blocked'> & { sends: boolean; onSend(): void }) => (
   <Tools>
@@ -109,7 +112,7 @@ const Under = memo(({ draft, where, children, open, onOpenChange }: Pick<Compose
  * wraps: then the text takes the whole width with the buttons under it, until the box is empty again. (Going back as
  * soon as the text fits would jump: beside the buttons it wraps sooner than over them.)
  */
-export function Composer({ draft, session, placeholder, busy, blocked, why: given, quiet, onBlocked, nexus, cloud, projectFiles, note, tall = false, where, children, history, suggestion, onSend, onStop, onEmptyEnter }: ComposerProps) {
+export function Composer({ draft, session, placeholder, brief, busy, blocked, why: given, quiet, onBlocked, nexus, cloud, projectFiles, note, tall = false, where, children, history, suggestion, onSend, onStop, onEmptyEnter }: ComposerProps) {
   const field = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
   const listId = useId()
@@ -134,7 +137,9 @@ export function Composer({ draft, session, placeholder, busy, blocked, why: give
   // Passages of answers that the person replied to go with it too.
   const replies = useReplies((all) => all[draft])
   const empty = !text.trim() && files.length === 0 && comments === 0 && !replies?.length
-  const offered = !text && suggestion
+  const phone = usePhone()
+  // A phone has no Tab to take it with.
+  const offered = !text && !phone && suggestion
   const stops = !!busy && !!onStop
 
   // Referenced artifacts are chips; the box holds the person's own words.
@@ -146,7 +151,8 @@ export function Composer({ draft, session, placeholder, busy, blocked, why: give
   }
 
   const [wrapped, setWrapped] = useState(false)
-  const stacked = tall || wrapped
+  // A phone has no room for the words beside its buttons.
+  const stacked = tall || wrapped || phone
   useLayoutEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- measured before the first paint of what was typed
     if (!split.body) setWrapped(false)
@@ -349,7 +355,7 @@ export function Composer({ draft, session, placeholder, busy, blocked, why: give
             ref={field}
             rows={1}
             value={split.body}
-            placeholder={invite ?? (offered ? `${offered}  ·  Tab` : placeholder)}
+            placeholder={invite ?? (offered ? `${offered}  ·  Tab` : (phone && brief) || placeholder)}
             aria-label={placeholder}
             aria-description={quiet ? why : undefined}
             aria-autocomplete="list"
@@ -363,9 +369,9 @@ export function Composer({ draft, session, placeholder, busy, blocked, why: give
             onBlur={() => setWord(undefined)}
             onKeyDown={press}
             onPaste={paste}
-            className={cn('selectable row-start-1 field-sizing-content max-h-[clamp(38px,25vh,240px)] w-full resize-none bg-transparent py-2 text-box text-foreground outline-none placeholder:text-faint focus-visible:shadow-none focus-visible:outline-none', stacked ? 'col-span-full px-2.5' : 'col-start-2 mb-1 px-1.5', tall && 'min-h-[calc(2lh+16px)]', invite === 'Speak now' && 'placeholder:text-foreground')}
+            className={cn('selectable row-start-1 field-sizing-content max-h-[clamp(38px,25vh,240px)] w-full resize-none bg-transparent py-2 text-box text-foreground outline-none placeholder:text-faint focus-visible:shadow-none focus-visible:outline-none', PHONE_FIELD, stacked ? 'col-span-full px-2.5' : 'col-start-2 mb-1 px-1.5', tall && 'min-h-[calc(2lh+16px)]', invite === 'Speak now' && 'placeholder:text-foreground')}
           />
-          <div className={cn('col-start-1 flex pb-2 pl-0.5', stacked ? 'row-start-2' : 'row-start-1')}>
+          <div className={cn('col-start-1 flex pb-2 pl-0.5 phone:-ml-1.5 phone:pb-1.5', stacked ? 'row-start-2' : 'row-start-1')}>
             {!nexus && (
               <>
                 <input ref={picker} type="file" multiple hidden onChange={(e) => (void addFiles(draft, [...(e.target.files ?? [])]), (e.target.value = ''))} />

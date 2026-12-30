@@ -23,7 +23,8 @@ export function RunButton({ bot, held }: { bot: Bot; held?: string }) {
   }
   const button = (
     <Button size="sm" variant="ghost" icon={Zap} disabled={acting || !!why} onClick={() => void press()}>
-      Run now
+      {/* On a phone the name of the bot has the room. */}
+      <span className="phone:sr-only">Run now</span>
     </Button>
   )
   const label = why ?? payer
