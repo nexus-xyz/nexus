@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { bounds } from './bounds'
 import { crop, Draw, grid, partsOf } from './draw'
+import { Queue } from './queue'
 
 const built = {
   revision: '12345678', film: '0123456789abcdef.js', vendor: '0123456789abcdef.js', assets: 'public',
@@ -51,4 +52,27 @@ it('scales CSS pixels, follows a resize on the right, and clips to the window', 
   expect(bounds(place, 1, [150, 200])?.width).toBe(150)
   expect(bounds({ ...place, rect: null }, 1, [300, 200])).toBeNull()
   expect(bounds(place, NaN, [300, 200])).toBeNull()
+})
+
+it('serves looks in order before newer then older thumbnails, without overlap', async () => {
+  const queue = new Queue()
+  const owner = {}
+  const order: string[] = []
+  const add = (name: string, urgent = false) => queue.add(owner, urgent, async () => order.push(name))
+  const jobs = [add('working'), add('old'), add('look', true), add('new'), add('look again', true)]
+  expect(order).toEqual(['working'])
+  await Promise.all(jobs)
+  expect(order).toEqual(['working', 'look', 'look again', 'new', 'old'])
+})
+
+it('cancels one session without touching another and rejects work after close', async () => {
+  const queue = new Queue()
+  const owner = {}
+  const active = queue.add(owner, true, (signal) => new Promise((done) => signal.addEventListener('abort', () => done('late'))))
+  const pending = queue.add(owner, false, async () => 'late')
+  const other = queue.add({}, false, async () => 'other')
+  queue.cancel(owner)
+  expect(await Promise.all([active, pending, other])).toEqual([null, null, 'other'])
+  queue.close()
+  expect(await queue.add({}, true, async () => 'late')).toBeNull()
 })

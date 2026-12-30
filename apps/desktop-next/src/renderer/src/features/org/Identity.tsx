@@ -59,7 +59,7 @@ export function BillingManagers({ members }: { members: Member[] }) {
   const managers = query.data
   if (query.isPending) return null
   return (
-    <Section title="Who can manage billing" action={status} hint="These admins can change the plan, cards, seats, credits and usage limit.">
+    <Section title="Who can manage billing" action={status} hint="Admins you allow can change the plan, cards, seats, credits and usage limit.">
       {!managers ? <Note>Billing permissions are unavailable.</Note> : !admins.length ? <Note>There are no admins yet.</Note> : admins.map((person) => {
         const allow = !managers.includes(person.userId)
         const name = person.name || person.email

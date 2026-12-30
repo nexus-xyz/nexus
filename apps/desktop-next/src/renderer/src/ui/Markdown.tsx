@@ -213,10 +213,12 @@ const PLAIN: StreamdownProps['components'] = { img: RemotePicture }
 interface MarkdownProps {
   text: string
   streaming?: boolean
+  /** Somebody wrote all of it: nothing is closed for them, and nothing that looks half-written is left out. */
+  whole?: boolean
   code?: DefaultComponents['code']
 }
 
-export const Markdown = memo(function Markdown({ text, streaming = false, code }: MarkdownProps) {
+export const Markdown = memo(function Markdown({ text, streaming = false, whole = false, code }: MarkdownProps) {
   const source = richText(text)
   const plugins = usePlugins(source)
   const files = useContext(FileOpener) !== null
@@ -224,7 +226,7 @@ export const Markdown = memo(function Markdown({ text, streaming = false, code }
   const content = files && !code ? asPaths(source) : source
   return (
     <div className="prose selectable">
-      <Streamdown plugins={plugins} controls={controls} lineNumbers={false} isAnimating={streaming} animated={false} components={code ? { ...components, code } : components} remarkPlugins={files && code ? notebookLinks : undefined}>
+      <Streamdown plugins={plugins} controls={controls} lineNumbers={false} isAnimating={streaming} parseIncompleteMarkdown={!whole} animated={false} components={code ? { ...components, code } : components} remarkPlugins={files && code ? notebookLinks : undefined}>
         {/* Until the math library is here, a formula reads as its words, not as dollar signs. */}
         {withoutMarks(content, !!plugins.math)}
       </Streamdown>

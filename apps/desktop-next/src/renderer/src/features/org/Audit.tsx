@@ -102,7 +102,8 @@ function Event({ event }: { event: AuditEvent }) {
   const [open, setOpen] = useState(false)
   const [meta, setMeta] = useState(false)
   const changed = changes(event)
-  const who = `${event.actor}${event.actorKind ? ` (${kindText(event.actorKind)})` : ''}`
+  const kind = kindText(event.actorKind)
+  const who = kind ? `${event.actor} (${kind})` : event.actor
   return (
     <>
       <Row label={event.action.startsWith('github.') ? <span className="flex items-center gap-2"><ServiceGlyph id="github" name="GitHub" size="size-4" />{eventText(event.action)}</span> : eventText(event.action)} hint={[when(event.at), who, targetName(event), surfaceText(event.surface)].filter(Boolean).join(' · ')} open={() => setOpen(true)} />

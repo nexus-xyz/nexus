@@ -60,7 +60,7 @@ export function Text({ text, errorName, errorMessage, muted, markdown }: { text:
   const { shown, more } = preview(text, steps, errorName !== undefined)
   return (
     <>
-      {markdown ? <Markdown text={shown} /> : lines(shown, muted, errorName, errorMessage)}
+      {markdown ? <Markdown text={shown} whole /> : lines(shown, muted, errorName, errorMessage)}
       {more && <Button size="sm" variant="ghost" onClick={() => setExpanded({ text, steps: steps + 1 })}>{more}</Button>}
       {steps > 0 && <Button size="sm" variant="ghost" onClick={() => setExpanded(undefined)}>Show less</Button>}
     </>
