@@ -255,7 +255,7 @@ function Command({ session, command, open, onToggle }: { session: string; comman
         {command.private && <Badge>Hidden from agent</Badge>}
         <Badge tone={status.tone}>{status.word}</Badge>
         <span className="shrink-0 text-xs text-faint">{age(Date.parse(command.createdAt), now())}</span>
-        {!running && !waits && <IconButton size="sm" icon={Trash2} label="Delete from command history" onClick={() => void remove()} className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100" />}
+        {!running && !waits && <IconButton size="sm" icon={Trash2} label="Delete from command history" onClick={() => void remove()} className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100" />}
         {running && !command.record && <IconButton size="sm" icon={Square} label="Stop" disabled={!!command.stopping} onClick={() => void change({ kind: 'stop' })} />}
         <Menu>
           <MenuTrigger asChild>
