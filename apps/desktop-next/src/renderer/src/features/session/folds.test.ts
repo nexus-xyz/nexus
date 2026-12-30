@@ -66,6 +66,13 @@ describe('the header', () => {
     expect(cardOf([tool(linear), tool(slack), tool(github), tool('Bash', 'running')], true).label).toBe('Using 4 tools')
   })
 
+  it('has words for a sub-agent, alone and among other steps', () => {
+    expect(cardOf([tool('Task', 'running')], true).label).toBe('Running a sub-agent')
+    expect(cardOf([tool('Task'), tool('Read'), tool('Read', 'running')], true).label).toBe('Exploring 2 files, running a sub-agent')
+    expect(head('Read', 'Task', 'Bash')).toBe('Explored a file, ran a command, ran a sub-agent')
+    expect(cardOf([tool('ToolSearch', 'running')], true).label).not.toBe('')
+  })
+
   it('does not count what Nexus does for itself, unless there is nothing else', () => {
     const name = tool('mcp__nexus_app__do_app_action', 'done', { id: 'session.rename' })
     expect(cardOf([name, tool('Read'), tool('Read')])).toMatchObject({ label: 'Explored 2 files', marks: 'read' })
