@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { Suspense, useState } from 'react'
 import { retryLocal, takeOver, useConnection, useTakingOver } from '@/models/connection'
 import type { LocalState } from '@shared/contract'
 import { part } from '@/models/registry'
@@ -31,7 +31,7 @@ export function LocalBanner() {
   const trying = tries.running || (state === 'starting' && !!problem)
   if (problem && !waiting && state !== 'ready') return <Problem problem={problem} trying={trying} again={tries.done > 0} retry={() => void retry()} />
 
-  if (update?.waitsFor.length && (state === 'ready' || state === 'update-waits')) return <UpdateWaits update={update} closed={state !== 'ready'} />
+  if (update?.waitsFor.length && (state === 'ready' || state === 'update-waits')) return <Suspense><UpdateWaits update={update} closed={state !== 'ready'} /></Suspense>
 
   // A try on the way says "starting": the line stays while this waits for the other app.
   const words = waiting ? 'Quit the other Nexus app. Waiting for it to quit…' : WORDS[state]
