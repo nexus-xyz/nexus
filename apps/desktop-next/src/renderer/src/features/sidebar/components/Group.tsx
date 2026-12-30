@@ -10,7 +10,7 @@ import { useSchedules } from '@/models/schedules'
 import { cn } from '@/lib/cn'
 import { travels } from '@/ui/motion'
 import { Checkbox, Chevron, Collapse, Icon, IconButton, type IconType, Input, Menu, MenuContent, MenuTrigger, ProjectIcon, StatusMark } from '@/ui'
-import { dropTarget, endDrag, startDrag, useDrag, useDropMark } from '../drag'
+import { draggedSessions, dropTarget, endDrag, startDrag, takesSession, useDrag, useDropMark } from '../drag'
 import { toggle, useSelect } from '../select'
 import { renameProject } from '../projects'
 import { useRenamingProject, useRenamingSection } from '../sections'
@@ -102,9 +102,7 @@ function Whole({ group, letters }: Props) {
       if (drag.kind === 'group') return drag.id !== key ? (after ? 'after' : 'before') : undefined
       // A session is filed in a section, or goes back to its own project.
       if (drag.kind !== 'session' || drag.from === key) return
-      const { sessions, joined } = useLists.getState()
-      const project = sessions.get(drag.id!)?.row.project
-      return kind === 'section' || (project && (joined.aliases.get(project) ?? project) === id) ? 'into' : undefined
+      return takesSession({ kind, id }, drag.id!) ? 'into' : undefined
     },
     (drag, after) => {
       if (drag.kind === 'group') {
@@ -112,8 +110,7 @@ function Whole({ group, letters }: Props) {
         const order = movedAll(listed, [drag.id!], key, after)
         return order && orderGroups(order)
       }
-      const { ids } = useSelect.getState()
-      fileSessions(ids.has(drag.id!) ? [...ids] : [drag.id!], kind === 'section' ? id : undefined)
+      fileSessions(draggedSessions(drag), kind === 'section' ? id : undefined)
     },
   )
 

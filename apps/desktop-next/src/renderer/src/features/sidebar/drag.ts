@@ -1,5 +1,8 @@
 import type { DragEvent } from 'react'
+import type { SidebarGroup } from '@shared/view-models'
 import { scopedStore } from '@/models/scope'
+import { useLists } from '@/models/sessions'
+import { useSelect } from './select'
 
 // What is dragged in the sidebar: a section or project by its key, or a session by its id, and where it would land.
 
@@ -49,6 +52,20 @@ export function dropTarget(id: string, takes: (drag: Drag, after: boolean) => 'b
       endDrag()
     },
   }
+}
+
+/** A session dragged from another group can go into this one: any section takes it, a project only its own sessions. */
+export function takesSession(group: Pick<SidebarGroup, 'kind' | 'id'>, session: string): boolean {
+  if (group.kind === 'section') return true
+  const { sessions, joined } = useLists.getState()
+  const project = sessions.get(session)?.row.project
+  return !!project && (joined.aliases.get(project) ?? project) === group.id
+}
+
+/** The sessions a drag moves: the picked ones when the dragged one is among them. */
+export const draggedSessions = (drag: Drag): string[] => {
+  const { ids } = useSelect.getState()
+  return ids.has(drag.id!) ? [...ids] : [drag.id!]
 }
 
 /** Where the drop on `id` would land, for its line or fill. */
