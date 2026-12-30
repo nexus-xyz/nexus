@@ -78,7 +78,7 @@ function Viewer({ files, index, select }: { files: Attachment[]; index: number; 
         else return
         event.preventDefault()
       }}>
-        <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
+        <div className="drag flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
           <span className="min-w-0 flex-1 truncate text-sm font-medium">{file.name}</span>
           <span className="text-xs text-muted-foreground max-sm:hidden">{fileSize(file.size)}</span>
           <IconButton icon={Download} label="Download" onClick={() => void download(file.id, file.name)} />
