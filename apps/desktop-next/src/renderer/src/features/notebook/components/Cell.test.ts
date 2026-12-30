@@ -127,3 +127,11 @@ it('indexes the words that a Markdown cell draws', () => {
   expect(words.join(' ')).toContain('H2O')
   for (const hidden of ['x.test/a', '**', '~~', '|', '[^1]']) expect(section!.text).not.toContain(hidden)
 })
+
+it('marks the notice for a missing image as the reader\'s own words, which search passes over', () => {
+  const html = renderToStaticMarkup(createElement(Cell, {
+    cell: { kind: 'markdown', key: 'a', at: 1, source: '![](walrus.png)', attachments: new Map() },
+    language: 'python', session: 's', image: () => undefined,
+  }))
+  expect(html).toMatch(/<p data-notice[^>]*>Couldn&#x27;t show the image “walrus\.png”\./)
+})
