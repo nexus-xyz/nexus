@@ -54,7 +54,7 @@ const GROUPS: Record<string, string> = {
 
 export type Kind = 'approval' | 'security' | 'billing' | 'request' | 'integration' | 'activity'
 /** A settings section of this app, an artifact of the Library, or a path of the web app. */
-export type Target = { settings: string; row?: string } | { artifact: string } | { web: string } | { site: string }
+export type Target = { settings: string; row?: string } | { artifact: string } | { meeting: string } | { web: string } | { site: string }
 
 export interface Entry {
   id: string
@@ -91,7 +91,7 @@ export function targetOf(item: Notification): Target | undefined {
   }
   if (item.subject.type === 'artifact' && item.subject.id) return { artifact: item.subject.id }
   if (type === 'app_hosting' && source?.appId) return { web: `/apps?app=${encodeURIComponent(source.appId)}` }
-  if (type === 'meeting' && source?.meetingId) return { web: `/meetings/${encodeURIComponent(source.meetingId)}` }
+  if (type === 'meeting' && source?.meetingId) return { meeting: source.meetingId }
   if (type === 'limit_change') return { settings: 'usage-limits' }
   if (type === 'spend' || type === 'usage_month' || kind === 'usage.hard_stop_reached' || kind === 'usage.month_report') return { settings: 'usage' }
   // A reviewer sees the requests, the person who asked sees their connectors.
