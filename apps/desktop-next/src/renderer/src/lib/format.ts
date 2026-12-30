@@ -81,6 +81,9 @@ export const dayOf = (at: string): string => format(at, 'day', { month: 'short',
 /** "3:40 PM", for the time beside a message. */
 export const timeOfDay = (at: string): string => format(at, 'time', { hour: 'numeric', minute: '2-digit' })
 
+/** "3:40:12 PM", for the steps of a run. */
+export const timeWithSeconds = (at: string): string => format(at, 'seconds', { hour: 'numeric', minute: '2-digit', second: '2-digit' })
+
 /** "0:12". */
 export function clock(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000))
