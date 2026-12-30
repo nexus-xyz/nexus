@@ -11,7 +11,9 @@
 
 use std::future::Future;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 use crate::event::SessionAgent;
 use crate::start_timing::{self, Timing};

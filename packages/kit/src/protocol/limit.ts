@@ -30,7 +30,7 @@ export function limitBar(row: Row): LimitBar | undefined {
   const { scheduled } = row.limited;
   const resetsAt = Date.parse(row.limited.resetsAt ?? "");
   if (Number.isNaN(resetsAt)) return { scheduled };
-  const atReset = scheduled ? { label: "Turn off", sends: false } : { label: "Continue at reset", sends: true };
+  const atReset = scheduled ? { label: "Don't continue at reset", sends: false } : { label: "Continue at reset", sends: true };
   return { resetsAt, scheduled, atReset };
 }
 

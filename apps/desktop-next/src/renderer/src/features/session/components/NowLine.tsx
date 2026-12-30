@@ -45,7 +45,8 @@ export function NowLine({ session, showsLast, saysWaits }: { session: string; sh
   if (said && !waits && !stopping) return <div className="h-7" />
   return (
     <div className="flex min-h-7 items-center gap-x-2 @max-[400px]:flex-wrap">
-      {quiet ? null : waits ? <StatusMark mark="you" className="mr-0.5 -ml-5" /> : <Spinner size={12} className="-ml-5 shrink-0" />}
+      {/* The mark starts the line in the transcript's column, where the rows above start. */}
+      {quiet ? null : waits ? <StatusMark mark="you" className="mr-0.5" /> : <Spinner size={12} className="shrink-0" />}
       <div role="status" className={quiet ? 'sr-only' : 'flex min-w-0 animate-fade @max-[400px]:flex-1'}>
         <LiveCall key={String(quiet)} call={waits ? liveCall('Waiting for you') : stopping ? liveCall('Stopping…') : call} atOnce={waits || stopping} still={waits} className={cn('gap-2', waits && 'text-foreground')} />
       </div>

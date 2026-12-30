@@ -141,6 +141,12 @@ export interface Group {
   items: Entry[]
 }
 
+export function countedTitle(title: string, items: readonly { count: number }[]) {
+  const count = items.reduce((n, entry) => n + entry.count, 0)
+  if (count <= 1) return title
+  return title.endsWith(' a call') ? `${title.slice(0, -' a call'.length)} ${count} calls` : `${title} ×${count}`
+}
+
 export function groupsOf(entries: readonly Entry[]): Group[] {
   const groups: Group[] = []
   const days = new Map<string, Group>()
@@ -160,10 +166,7 @@ export function groupsOf(entries: readonly Entry[]): Group[] {
         group.items.push(next)
         i++
       }
-      if (group.items.length > 1) {
-        const count = group.items.reduce((n, e) => n + e.count, 0)
-        group.title = head.title.endsWith(' a call') ? `${head.title.slice(0, -' a call'.length)} ${count} calls` : `${head.title} ×${count}`
-      }
+      if (group.items.length > 1) group.title = countedTitle(head.title, group.items)
     }
     groups.push(group)
   }
