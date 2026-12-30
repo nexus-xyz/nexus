@@ -22,7 +22,7 @@ it('keeps the indent together and adds breaks without inserting text into either
   for (const tokens of [undefined, [[{ content: ' '.repeat(12) }, { content: source.slice(12, 36) }, { content: source.slice(36) }]]]) {
     const html = renderToStaticMarkup(codeLines(source, tokens))
     expect(html).toContain('class="whitespace-pre">' + ' '.repeat(30) + '</span>')
-    expect(html.replace(/<\/?(?:span|code)[^>]*>/g, '')).toBe(' '.repeat(30) + 'query(<wbr/>a,<wbr/>b.<wbr/>c/<wbr/>d_<wbr/>e)')
+    expect(html.replace(/<\/?(?:span|code)[^>]*>/g, '')).toBe(' '.repeat(30) + 'query(<wbr/>a,<wbr/>b.<wbr/>c/<wbr/>d_e)')
     expect(html.replace(/<[^>]+>/g, '')).toBe(source)
   }
 })
@@ -32,4 +32,9 @@ it('caps break elements even when every character in an expanded MiB could wrap'
   const html = renderToStaticMarkup(codeLines(text))
   expect(html.match(/<wbr/g)).toHaveLength(2048)
   expect(html.replace(/<[^>]+>/g, '')).toBe(text)
+})
+
+it('keeps snake case names whole when they fit on the next line', () => {
+  const html = renderToStaticMarkup(codeLines('is_id_in_test_set(id_column, test_ratio)'))
+  expect(html).toContain('is_id_in_test_set(<wbr/>id_column,<wbr/> test_ratio)')
 })

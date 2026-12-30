@@ -19,7 +19,7 @@ function breaks(text: string, budget: { left: number }) {
   if (!budget.left) return text
   const parts: ReactNode[] = []
   let start = 0
-  for (const match of text.matchAll(/[(,./_]/g)) {
+  for (const match of text.matchAll(/[(,./]/g)) {
     const end = match.index + 1
     parts.push(text.slice(start, end), <wbr key={end} />)
     start = end
