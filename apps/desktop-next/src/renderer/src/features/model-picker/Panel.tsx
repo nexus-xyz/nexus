@@ -170,7 +170,7 @@ export function Panel({ at, agent, model, effort, fast, provider, account, sessi
             <>
               {!search && <Head account={shown} spent={isSpent(shown, now)} says={[whole, goes].filter(Boolean).join(' ')} />}
               <div ref={body} className="flex min-h-0 flex-1 flex-col">
-                <PickerList id={id} aria-label="Models" aria-busy={reading && rows.length === 0} resting={zone !== 'models'} className={cn('flex-1', !search && 'pt-0')}>
+                <PickerList id={id} aria-label="Models" onMouseDown={(e) => e.target !== e.currentTarget && e.preventDefault()} aria-busy={reading && rows.length === 0} resting={zone !== 'models'} className={cn('flex-1', !search && 'pt-0')}>
                   {rows.length === 0 && (reading ? <Reading /> : <div className="m-auto flex max-w-60 flex-col items-center gap-3 px-2 py-3 text-center text-sm text-pretty text-muted-foreground"><p>{search ? 'No model matches.' : (whole ?? (shown?.agent ? `${agentName(shown.agent)} chooses its own model.` : 'There is no provider key for these agents yet. An admin can add one in Settings.'))}</p>{bare && <Button size="sm" onClick={() => pickBare() && onClose()}>Use this account</Button>}</div>)}
                   {rows.map((row) => {
                     const why = whyOf(row)
@@ -191,7 +191,7 @@ export function Panel({ at, agent, model, effort, fast, provider, account, sessi
                             {whose && <CutName className="text-xs text-muted-foreground">{whose}</CutName>}
                           </span>
                         }
-                        detail={(why !== whole && why) || spent}
+                        detail={why && why !== whole ? <span className="block text-pretty whitespace-normal">{why}</span> : spent}
                         checked={inUse(row)}
                         active={row.key === active}
                         aria-disabled={!!why}
