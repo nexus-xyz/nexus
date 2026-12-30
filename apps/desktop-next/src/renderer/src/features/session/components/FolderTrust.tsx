@@ -23,7 +23,7 @@ export function useFolderTrust(project: string, agent: string, told: (words: str
     setError(undefined)
     call('local.trustFolder', { project, trusted }).then(
       () => {
-        told(trusted ? `Trusted. ${name} will use this project's settings from your next message.` : "Project settings stay off. You can change this from the project's menu in the sidebar.")
+        told(trusted ? `Trusted. ${name} will use this project's settings from your next message.` : "Project settings stay off. In the project's sidebar menu, choose Trust and memory.")
         void client.invalidateQueries({ queryKey: ['folder', project] })
       },
       (failed: Error) => setError(failed.message),
@@ -95,11 +95,9 @@ function Ask({ project, agent, look }: { project: string; agent: string; look: '
       </div>
     )
   return (
-    <Pill>
+    <Pill className="in-data-art:bg-cover/85">
       <Icon icon={Shield} size={14} className="shrink-0 text-icon" />
-      <span className="min-w-0 truncate" title={look === 'new' ? turnsOn : undefined}>
-        {look === 'new' ? `Off in this project: ${turnsOn}` : 'Project settings are off'}
-      </span>
+      <span className="min-w-0 wrap-anywhere">{look === 'new' ? `Off in this project: ${turnsOn}` : 'Project settings are off'}</span>
       <Popover open={open} onOpenChange={change}>
         <PopoverTrigger asChild>
           <Button size="sm" variant="ghost">
