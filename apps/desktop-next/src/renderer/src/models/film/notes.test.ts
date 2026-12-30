@@ -340,6 +340,23 @@ it('never counts a rebuild of the same files, a failed build or a progress updat
   expect(markers(view)[0]?.state).toBe('done')
 })
 
+it.each([
+  { problem: { kind: 'run' as const, at: null, text: 'Failed' } },
+  { building: true },
+  { none: { why: 'untrusted' as const } },
+])('keeps a note sent when the turn ends over a film that does not work: %o', async (broken) => {
+  const view = await open()
+  const note = await view.addNote('s', target, 'hold')
+  await view.sendNoteNow('s', note)
+  const notes = markers(view)
+  view.useFilms.setState({ s: { session: 's', revision: 'bbbbbbbb', open: { id: 'Sample' }, ...broken } as unknown as FilmState })
+  view.seeTurns('s', notes, [
+    { kind: 'user', seq: 11, key: 'user:11', text: wire.requests[0]!.text, images: [] },
+    { kind: 'end', key: 'end:t1', seq: 12, status: 'completed' },
+  ])
+  expect(markers(view)[0]?.state).toBe('sent')
+})
+
 it('does not mistake leaving an old version or a later status push for a build', async () => {
   const view = await open()
   const note = await view.addNote('s', { ...target, version: 1 }, 'hold')

@@ -12,6 +12,9 @@ const ended = kept<{ session: string; revision: string }>('filmEnded', { stays: 
 
 const filmKey = (project: string | null | undefined, composition: string) => project == null ? composition : JSON.stringify([project, composition])
 
+/** The revision of the files as they are now. An old version and a film that does not work have none. */
+const liveRevision = (state: FilmState) => state.showing || state.building || state.problem || state.none ? null : state.revision
+
 // Only settled user rows count. A queued message can be moved into a different turn before it is read.
 export function seeTurns(session: string, notes: FilmNote[], rows: readonly Row[], latest: ReadonlyMap<string, string> = new Map()) {
   for (const note of notes) {
@@ -23,7 +26,7 @@ export function seeTurns(session: string, notes: FilmNote[], rows: readonly Row[
     if (at < 0 || !rows.slice(at + 1).some((row) => row.kind === 'end')) continue
     // The film can already be open when the composer starts listening.
     const film = useFilms.getState()[session]
-    const current = !film?.showing && film?.open?.id === note.composition && (note.project === undefined || note.project === film.project) ? film.revision : null
+    const current = film?.open?.id === note.composition && (note.project === undefined || note.project === film.project) ? liveRevision(film) : null
     const known = current ?? latest.get(filmKey(note.project, note.composition))
     // A note about an old version has no live revision to compare with. The first one seen from here on is its start.
     const start = note.version == null ? note.revision : known ?? ''
@@ -34,13 +37,14 @@ export function seeTurns(session: string, notes: FilmNote[], rows: readonly Row[
 
 /** An edit has another revision. A build of the same files, such as after an export, has the same one. */
 export function seeRevision(notes: FilmNote[], state: FilmState) {
-  if (!state.revision || state.showing || state.building || state.problem || state.none) return
+  const revision = liveRevision(state)
+  if (!revision) return
   for (const note of notes) {
     if (note.project !== undefined && note.project !== state.project) continue
     const end = ended.getState()[note.id]
     if (note.state !== 'sent' || end?.session !== state.session || state.open?.id !== note.composition || finished.getState()[note.id]) continue
-    if (!end.revision) ended.put(note.id, { ...end, revision: state.revision })
-    else if (state.revision !== end.revision) finished.put(note.id, { session: state.session })
+    if (!end.revision) ended.put(note.id, { ...end, revision })
+    else if (revision !== end.revision) finished.put(note.id, { session: state.session })
   }
 }
 
@@ -56,8 +60,9 @@ export function useNoteProgress(session: string, notes: FilmNote[]) {
   useEffect(() => {
     return useFilms.subscribe((all, before) => {
       const state = all[session]
-      if (state === before[session] || !state?.open || !state.revision || state.showing) return
-      latest.current.set(filmKey(state.project, state.open.id), state.revision)
+      const revision = state && state !== before[session] && liveRevision(state)
+      if (!revision || !state.open) return
+      latest.current.set(filmKey(state.project, state.open.id), revision)
       seeRevision(notes, state)
     })
   }, [session, notes])
