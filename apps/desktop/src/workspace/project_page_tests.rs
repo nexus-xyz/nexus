@@ -152,6 +152,30 @@ fn the_page_over_a_session_hides_the_workbench_overview(cx: &mut TestAppContext)
     );
 }
 
+/// A main area too narrow for every tab scrolls them inside the page, and the tab that opens comes into view.
+#[gpui_kit::test]
+fn a_narrow_page_keeps_the_open_tab_inside_it(cx: &mut TestAppContext) {
+    let (workspace, backend, cx) = fixture(cx);
+    gateway(&workspace, &backend, "acme", cx);
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(560.), gpui_kit::px(800.)));
+    let page = open(&workspace, "gw:web", Tab::General, cx);
+    for (tab, selector) in [
+        (Tab::Computer, "project-tab-computer"),
+        (Tab::Servers, "project-tab-servers"),
+        (Tab::General, "project-tab-general"),
+    ] {
+        page.update(cx, |page, cx| page.open_tab(tab, cx));
+        cx.run_until_parked();
+        draw(cx);
+        let area = cx.debug_bounds("project-page").expect("the page");
+        let shown = cx.debug_bounds(selector).expect("the tab");
+        assert!(
+            shown.left() >= area.left() && shown.right() <= area.right(),
+            "{selector} is at {shown:?}, outside the page at {area:?}"
+        );
+    }
+}
+
 #[gpui_kit::test]
 fn an_organization_admin_with_a_row_gets_a_tag_and_no_control(cx: &mut TestAppContext) {
     let (workspace, backend, cx) = fixture(cx);

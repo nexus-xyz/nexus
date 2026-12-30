@@ -154,6 +154,8 @@ pub(super) struct ProjectPage {
     pub row: String,
     pub target: Target,
     pub tab: Tab,
+    /// The tab strip's scroll, for a page too narrow for every tab.
+    tabs_scroll: ScrollHandle,
     /// The organization's name as the person reads it.
     pub org: String,
     /// The person's id: their row says "you".
@@ -249,6 +251,7 @@ impl ProjectPage {
             row,
             target,
             tab,
+            tabs_scroll: ScrollHandle::new(),
             org,
             person,
             mode,
@@ -337,6 +340,7 @@ impl ProjectPage {
             self.server_arrival.forget();
         }
         self.tab = tab;
+        self.tabs_scroll.scroll_to_item(self.tab_index());
         self.menu = None;
         self.picker = None;
         let personal = self.personal(cx);
