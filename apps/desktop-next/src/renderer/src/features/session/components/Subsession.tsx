@@ -145,7 +145,7 @@ function Now({ child, state, agent }: { child: string; state: CardState; agent?:
     return <p className="truncate text-sm text-muted-foreground">{prompts[0]?.summary || 'Needs your input in its own session'}</p>
   }
   const last = rows.findLast((one) => one.kind === 'tool')
-  return <LiveCall still call={last?.state === 'running' ? callNow(last, true) : liveCall('Starting…')} className="gap-1.5 text-sm text-muted-foreground" />
+  return <LiveCall still call={last?.state === 'running' ? callNow(last, true) : liveCall(last ? 'Thinking…' : 'Starting…')} className="gap-1.5 text-sm text-muted-foreground" />
 }
 
 /** The open body of a running card: its task, what it did and its plan. */
@@ -161,7 +161,7 @@ function Running({ child, prompt }: { child: string; prompt?: string }) {
   return (
     <div className="flex flex-col gap-1.5">
       {prompt && (
-        <div className="rounded-sm bg-well px-3 py-2 text-sm text-muted-foreground">
+        <div className="text-sm text-muted-foreground">
           <p className={cn('selectable whitespace-pre-wrap', !whole && 'line-clamp-2')}>{prompt}</p>
           {(prompt.length > 160 || prompt.includes('\n')) && (
             <button type="button" onClick={() => setWhole(!whole)} className="focus-ring rounded-sm text-xs hover:text-foreground">
