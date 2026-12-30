@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { useIsMutating, useMutation, useQuery } from '@tanstack/react-query'
 import { ExternalLink, GitPullRequest } from 'lucide-react'
 import type { PullRequest } from '@shared/nexus-kit/protocol/types'
@@ -12,10 +12,20 @@ import { readPull, trouble } from './read'
 import { useSource } from './source'
 import { TONE } from './tone'
 
-function checksLine(pull: Pull) {
+/** On one line, with the names of what failed: a line of their own would come late and make the card grow. */
+function Checks({ pull }: { pull: Pull }) {
   const count = (state: string) => pull.checks.filter((c) => c.state === state).length
-  const parts = (['failed', 'running', 'passed', 'skipped'] as const).flatMap((state) => (count(state) ? [`${count(state)} ${state}`] : []))
-  return parts.join(' · ') || 'No checks'
+  const rest = (['running', 'passed', 'skipped'] as const).flatMap((state) => (count(state) ? [`${count(state)} ${state}`] : [])).join(' · ')
+  const failed = pull.checks.filter((c) => c.state === 'failed').map((c) => c.name)
+  if (!failed.length) return rest || 'No checks'
+  return (
+    <span className="flex min-w-0" title={`Failed: ${failed.join(', ')}`}>
+      <span className="truncate text-destructive">
+        {failed.length} failed: {failed.join(', ')}
+      </span>
+      {rest && <span className="shrink-0 whitespace-pre"> · {rest}</span>}
+    </span>
+  )
 }
 
 /** Where one of the session's pull requests stands, and the way to its page. */
@@ -28,7 +38,6 @@ export function ChipCard({ session, pulls }: { session: string; pulls: PullReque
   // The same read as the page's.
   const read = useQuery({ queryKey: ['workbench', session, 'pull', number], enabled: able, staleTime: 30_000, retry: false, queryFn: () => readPull(session, number, brief.url) })
   const pull = read.data
-  const broken = pull?.checks.filter((c) => c.state === 'failed') ?? []
   const unpushed = !!git?.upstream?.ahead
   // The push can outlive the card. A new card for this session must still show it.
   const mutationKey = ['workbench', session, 'push']
@@ -39,8 +48,8 @@ export function ChipCard({ session, pulls }: { session: string; pulls: PullReque
     onSuccess: () => notify('Pushed.', { tone: 'success' }),
     onError: failed("Couldn't push"),
   })
-  const rows = pull && [
-    ['Checks', checksLine(pull)],
+  const rows: [string, ReactNode][] | undefined = pull && [
+    ['Checks', <Checks key="checks" pull={pull} />],
     ['Review', reviewLine(pull)],
     ['Merge', pull.conflicts ? 'Has conflicts with the base branch' : pull.unknown ? 'Checking for conflicts…' : 'No conflicts'],
     ['Into', pull.base],
@@ -66,23 +75,22 @@ export function ChipCard({ session, pulls }: { session: string; pulls: PullReque
         {[`#${brief.number}`, pull?.title || brief.title].filter(Boolean).join(' · ')}
         {(pull?.state ?? brief.state) !== 'open' && <span className="ml-1 text-muted-foreground capitalize">{pull?.state ?? brief.state}</span>}
       </p>
-      {read.isPending && able && <Skeleton className="h-16" />}
-      {able && read.error && <p className="text-xs text-muted-foreground">{trouble(read.error).title}</p>}
-      {rows && (
-        <dl className="grid grid-cols-[4rem_1fr] gap-y-1 text-xs">
-          {rows.map(([name, value]) => (
-            <div key={name} className="contents">
-              <dt className="text-muted-foreground">{name}</dt>
-              <dd className="min-w-0 break-words">{value}</dd>
-            </div>
-          ))}
-        </dl>
-      )}
-      {broken.length > 0 && (
-        <p className="truncate text-xs text-destructive" title={broken.map((c) => c.name).join(', ')}>
-          Failed: {broken.slice(0, 3).map((c) => c.name).join(', ')}
-          {broken.length > 3 && ` and ${broken.length - 3} more`}
-        </p>
+      {able && (
+        // As high as its four rows from the start, so that the card keeps its size when they come.
+        <div className="min-h-19 text-xs">
+          {read.isPending && <Skeleton className="h-19" />}
+          {read.error && <p className="text-muted-foreground">{trouble(read.error).title}</p>}
+          {rows && (
+            <dl className="grid grid-cols-[4rem_1fr] gap-y-1">
+              {rows.map(([name, value]) => (
+                <div key={name} className="contents">
+                  <dt className="text-muted-foreground">{name}</dt>
+                  <dd className="min-w-0 break-words">{value}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+        </div>
       )}
       <div className="flex justify-end gap-2">
         {unpushed && (
