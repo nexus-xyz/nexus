@@ -148,6 +148,7 @@ export function Panel({ at, agent, model, effort, fast, provider, account, sessi
         <Rail id={id} pins={pins.length > 0} accounts={accounts} connect={connect} view={search ? '' : view} current={current} active={zone === 'rail'} spent={(one) => isSpent(one, now)} hintOf={(one) => hintOf(one, now)} onView={(key) => (show(key), setZone('models'))} onConnect={goConnect} />
         <div className="flex min-h-0 min-w-0 flex-col">
           <SearchRow
+            autoFocus
             role="combobox"
             className="h-11"
             aria-expanded

@@ -7,8 +7,14 @@ const search = (page: Page) => page.getByRole('combobox', { name: 'Search models
 const click = {
   world: 'accounts-four',
   run: async (page: Page) => {
+    // Open with the keyboard before the panel loads. The popover can take focus first.
+    await page.addInitScript('window.requestIdleCallback = () => 0')
+    await page.route(/\/assets\/Panel-.*\.js/, (route) => void setTimeout(() => void route.continue(), 300))
+    await page.reload()
+    await page.locator('html[data-ready]').waitFor()
     await open(page)
     const input = search(page)
+    assert.ok(await input.evaluate((el) => el === document.activeElement), 'Model search did not get focus on open')
     const list = page.getByRole('listbox', { name: 'Models' })
     await list.getByRole('option', { name: /Sonnet/ }).first().click()
     const active = await input.getAttribute('aria-activedescendant')
