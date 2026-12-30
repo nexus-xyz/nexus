@@ -101,6 +101,14 @@ const DECK = `<main>
 const slide = (name: string) => DECK.indexOf(`<section data-slide="${name}"`)
 const order = (source: string) => [...source.matchAll(/data-slide="(\w)"/g)].map((match) => match[1]).join('')
 
+it('moves slides over a long run of comments', () => {
+  const [a, b] = ['<section data-slide="A"></section>', '<section data-slide="B"></section>']
+  const notes = '<!-- a --> '.repeat(20_000)
+  const moves = [{ slide: a.length + notes.length, before: 0 }]
+  expect(withEdits(a + notes + b, edits({ moves })).source).toBe(b + notes + a)
+  const open = `${a}${'<!-->'.repeat(200)}<p></p>${b}`
+  expect(withEdits(open, edits({ moves: [{ slide: open.length - b.length, before: 0 }] })).refused).toMatch(/can't move/)
+})
 it('moves slides that stand side by side, whole', () => {
   const moved = (...moves: Edits['moves']) => withEdits(DECK, edits({ moves }))
   const first = moved({ slide: slide('C'), before: slide('A') })
