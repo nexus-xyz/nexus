@@ -16,7 +16,8 @@ function ofChat(messages: readonly Obj[]): StoredEvent[] {
   // A picture is drawn, so the note that a file was there stays for files alone.
   const isFile = (one: Obj) => !str(one.mediaType).startsWith('image/')
   const events = eventsOfChat(messages.map((one) => ({ ...withSources(one), attachments: list(one.attachments).filter(isFile) })))
-  const asked = messages.filter((one) => one.role === 'user' && !Number.isNaN(Date.parse(str(one.createdAt))))
+  // The same ones that eventsOfChat leaves out.
+  const asked = messages.filter((one) => one.role === 'user' && one.rewound !== true && !Number.isNaN(Date.parse(str(one.createdAt))))
   let at = 0
   return events.map((one) => {
     if (one.event.kind !== 'user') return one

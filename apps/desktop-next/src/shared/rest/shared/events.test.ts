@@ -8,6 +8,7 @@ describe('eventsOfShared', () => {
   it('gives each question of a chat its own pictures, and says that a file was there', () => {
     const events = eventsOfShared({
       messages: [
+        { id: 'm0', role: 'user', content: 'Taken back', rewound: true, createdAt: at, attachments: [{ id: 'att_0', type: 'image', mediaType: 'image/png' }] },
         { id: 'm1', role: 'user', content: 'First', createdAt: at },
         { id: 'm2', role: 'assistant', content: 'One', status: 'complete', createdAt: at },
         { id: 'm3', role: 'user', content: 'Second', createdAt: at, attachments: [{ id: 'att_1', type: 'image', mediaType: 'image/png' }, { id: 'att_2', type: 'file', name: 'costs.csv', mediaType: 'text/csv' }] },
