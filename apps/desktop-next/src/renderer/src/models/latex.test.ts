@@ -249,3 +249,13 @@ test('a rejected retry for a pending file clears the previous PDF', async () => 
   await vi.advanceTimersByTimeAsync(0)
   expect(rpc).toHaveBeenLastCalledWith('latex.close', { view: 'late' })
 })
+
+test('a late push from the previous file does not hide the new file’s error', async () => {
+  rpc.mockResolvedValueOnce({ view: 'old', state: idle })
+  await compile('s', 'main.tex')
+  rpc.mockRejectedValueOnce(new Error('Open failed'))
+  followFile('s', 'other.tex')
+  await vi.advanceTimersByTimeAsync(0)
+  push({ ...state, run: 9 })
+  expect(previewOf('s')).toMatchObject({ path: 'other.tex', trouble: 'crashed', state: undefined })
+})
