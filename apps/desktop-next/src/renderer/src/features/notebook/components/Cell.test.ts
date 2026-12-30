@@ -135,3 +135,11 @@ it('marks the notice for a missing image as the reader\'s own words, which searc
   }))
   expect(html).toMatch(/<p data-notice[^>]*>Couldn&#x27;t show the image “walrus\.png”\./)
 })
+
+// A notebook's text is whole: what looks like the start of a tag is not one still being written.
+it('keeps the text after a less-than sign', () => {
+  const cell = prose('Keep while a<b holds.\n\nThe next paragraph.\n\n    for (i=0; i<n; i++) {\n      total += i;\n    }')
+  expect(cell).toContain('a&lt;b holds.')
+  expect(cell).toContain('The next paragraph.')
+  expect(cell.replaceAll('<wbr/>', '')).toContain('total += i;')
+})
