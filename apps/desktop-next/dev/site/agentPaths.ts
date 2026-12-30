@@ -36,7 +36,7 @@ PUT /agent/vault/card
 POST /agent/vault/asks/:/decline
 GET,POST /agent/watches
 GET,POST /agent/routines
-DELETE /agent/routines/:
+GET,DELETE /agent/routines/:
 GET,PATCH,DELETE /agent/watches/:
 `
   .trim()

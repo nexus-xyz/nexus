@@ -1,7 +1,7 @@
 import { GatewayError } from '../../gateway'
 import { defineRest } from '../api'
 import { bool, list, num, obj, type Obj, query, seg, str } from '../read'
-import type { Call } from '../usage'
+import type { Call, Report } from '../usage'
 
 /** A figure's exact decimal twin when Gateway sends it, so this app and the website say the same cent. */
 const amount = (o: Obj, name: string) => num(o[`${name}Decimal`]) ?? num(o[name])
@@ -29,6 +29,26 @@ const callOf = (c: Obj): Call => ({
   why: { reason: str(c.reason), limitUsd: str(c.overspendLimitUsd), askedUsd: str(c.overspendAmountUsd), overUsd: str(c.overspendOverUsd), period: str(c.overspendPeriod) },
 })
 
+const groupOf = (g: Obj): Report['groups'][number] => ({
+  key: str(g.key),
+  label: str(g.label) || str(g.key),
+  calls: num(g.calls) ?? 0,
+  spentUsd: amount(g, 'spentUsd') ?? 0,
+  share: num(g.share) ?? 0,
+  inputTokens: num(g.inputTokens) ?? 0,
+  outputTokens: num(g.outputTokens) ?? 0,
+  failed: num(obj(g.callsByStatus).failed) ?? 0,
+  errorRate: num(g.errorRate) ?? null,
+  ...(str(g.slug) && { slug: str(g.slug) }),
+  ...(str(g.level) && { level: str(g.level) }),
+  ...(g.deleted === true ? { gone: 'Deleted' as const } : g.revoked === true && { gone: 'Revoked' as const }),
+  ...(g.hasChildren === true && { hasChildren: true }),
+  ...(g.direct === true && { direct: true }),
+})
+
+/** The team a report is under, with those over it. */
+const underOf = (u: Obj) => ({ name: str(u.name) || str(u.slug), path: list(u.path).map((one) => ({ slug: str(one.slug), name: str(one.name) || str(one.slug) })) })
+
 export default defineRest<'usage'>({
   'usage.spend': async (_p, rest) => {
     const a = obj(await rest.shared('/v1/spend'))
@@ -47,10 +67,11 @@ export default defineRest<'usage'>({
       outputTokens: num(totals.outputTokens) ?? 0,
       stoppedUsd: amount(obj(totals.overspendPrevented), 'amountUsd') ?? 0,
       ...(str(a.product) && { product: str(a.product) }),
-      groups: list(a.groups).map((g) => ({ key: str(g.key), label: str(g.label) || str(g.key), calls: num(g.calls) ?? 0, spentUsd: amount(g, 'spentUsd') ?? 0, share: num(g.share) ?? 0, inputTokens: num(g.inputTokens) ?? 0, outputTokens: num(g.outputTokens) ?? 0, failed: num(obj(g.callsByStatus).failed) ?? 0, ...(str(g.slug) && { slug: str(g.slug) }), ...(g.hasChildren === true && { hasChildren: true }), ...(g.direct === true && { direct: true }) })),
+      ...(str(obj(a.under).slug) && { under: underOf(obj(a.under)) }),
+      groups: list(a.groups).map(groupOf),
       days: list(a.series).map((d) => {
         const by = Object.fromEntries(Object.entries({ ...obj(d.groups), ...obj(d.groupsDecimal) }).map(([key, value]) => [key, num(value) ?? 0]))
-        return { date: str(d.date) || str(d.day), spentUsd: amount(d, 'spentUsd') ?? Object.values(by).reduce((sum, value) => sum + value, 0), ...(Object.keys(by).length > 0 && { by }) }
+        return { date: str(d.date) || str(d.day), calls: num(d.calls) ?? 0, spentUsd: amount(d, 'spentUsd') ?? Object.values(by).reduce((sum, value) => sum + value, 0), ...(Object.keys(by).length > 0 && { by }) }
       }),
     }
   },
@@ -77,7 +98,7 @@ export default defineRest<'usage'>({
       canGrant: bool(a.canGrant),
       scope: str(a.scope) || 'own',
       personDefaultUsd: num(obj(a.personDefault).monthlyUsd) ?? null,
-      people: list(a.people).map((p) => ({ userId: str(p.userId), name: str(p.name) || str(p.email) || 'Someone', limitUsd: num(p.limitUsd) ?? null, spentUsd: num(p.spentUsd) ?? 0, atLimit: bool(p.atLimit), reservedUsd: num(p.reservedUsd) ?? 0, source: str(p.source) || 'none', role: str(p.role) || 'member', limitManager: bool(p.limitManager) })),
+      people: list(a.people).map((p) => ({ userId: str(p.userId), name: str(p.name) || str(p.email) || 'Someone', email: str(p.email), remainingUsd: num(p.remainingUsd) ?? null, limitUsd: num(p.limitUsd) ?? null, spentUsd: num(p.spentUsd) ?? 0, atLimit: bool(p.atLimit), reservedUsd: num(p.reservedUsd) ?? 0, source: str(p.source) || 'none', role: str(p.role) || 'member', limitManager: bool(p.limitManager) })),
     }
   },
   'usage.setOrgBudget': async ({ usd, period }, rest) => void (await rest.post('/v1/orgs/budget', { budgetUsdDecimal: usd, ...(period && { period }) })),

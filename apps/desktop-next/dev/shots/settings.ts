@@ -736,8 +736,8 @@ export default {
     world: 'member',
     path: '/settings?section=usage',
     run: async (page) => {
-      await page.getByText('$41.80').waitFor()
-      await page.getByText('You spent $58.20 of your $100.00 limit this month.').waitFor()
+      await page.getByText('$58.20').waitFor()
+      await page.getByText('$41.80 left for you this month', { exact: false }).waitFor()
       for (const name of ['Spend breakdown', 'Biggest changes', 'Active people']) if (await page.getByRole('region', { name }).count()) throw new Error(`A member sees ${name}`)
       // Only the page's own tabs: the bar at the left edge has one named Artifacts too.
       const tabs = page.getByRole('tablist').filter({ hasText: 'Usage' })
@@ -782,7 +782,7 @@ export default {
       await page.getByRole('option', { name: 'By team' }).click()
       await page.getByRole('button', { name: 'People of Platform' }).click()
       await page.getByRole('button', { name: 'Calls of Ana Lima' }).click()
-      await page.getByRole('button', { name: 'Clear the filter on Team: Platform' }).waitFor()
+      await page.getByRole('combobox', { name: 'Team' }).getByText('Platform').waitFor()
       const find = page.getByRole('textbox', { name: 'Find a call by ID' })
       await find.fill('call_nope')
       await find.press('Enter')
@@ -802,7 +802,11 @@ export default {
   },
   'usage-agents': at('usage-agents', 'Personal subscriptions', { size: [1280, 1500] }),
   'usage-cloud': at('usage-cloud', 'Former member', { size: [1280, 1500] }),
-  'usage-artifacts': at('usage-artifacts', 'Top authors'),
+  'usage-artifacts': at('usage-artifacts', 'Top authors', { size: [1280, 1500] }),
+  'usage-artifacts-phone': { ...at('usage-artifacts', 'Top authors'), size: [390, 1700] },
+  'usage-agents-phone': { ...at('usage-agents', 'Personal subscriptions'), size: [390, 1500] },
+  'usage-tall': at('usage', 'Spend breakdown', { size: [1280, 1500] }),
+  'usage-tall-phone': { ...at('usage', 'Spend breakdown'), size: [390, 1700] },
   'usage-cloud-phone': { ...at('usage-cloud', 'By person'), size: [390, 780] },
   'usage-uncounted': { ...at('usage-cloud', 'Not available'), world: 'uncounted', refused: '404' },
   /** An earlier month, with the figures of the website's overview. */
@@ -820,7 +824,56 @@ export default {
     run: async (page) => {
       await page.getByRole('combobox', { name: 'Group by' }).click()
       await page.getByRole('option', { name: 'By team' }).click()
-      await page.getByText('Platform itself').waitFor()
+      await page.getByRole('table', { name: 'Spend by team' }).getByText('Platform itself').waitFor()
+      await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: 'Engineering' }).waitFor()
+    },
+  },
+  /** An old link: chosen days, by team, the person's own calls. The bar of a day says each part. */
+  'usage-asked': {
+    path: '/settings?section=usage&from=2026-12-12&to=2026-12-20&by=team&person=me',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Clear the filter on Only you' }).waitFor()
+      await page.getByRole('table', { name: 'Spend by team' }).getByText('Deleted').waitFor()
+      if (page.url().includes('from=')) throw new Error('The address still asks')
+      await page.getByRole('button', { name: /Dec 15 .*See its calls/ }).hover()
+      await page.getByRole('tooltip').getByText('Platform').waitFor()
+    },
+  },
+  'usage-choose': {
+    path: '/settings?section=usage',
+    run: async (page) => {
+      await page.getByRole('combobox', { name: 'Time range' }).click()
+      await page.getByRole('option', { name: 'Choose days…' }).click()
+      await page.getByLabel('First day').fill('2026-12-23')
+      await page.getByLabel('Last day').fill('2026-12-20')
+      await page.getByText('The first day is after the last one.').waitFor()
+    },
+  },
+  /** One call, opened by its address, with the ways to the ones beside it. */
+  'usage-call': {
+    path: '/settings?section=usage-calls&call=call_3',
+    run: async (page) => {
+      await page.getByText('4 of 6').waitFor()
+      await page.keyboard.press('j')
+      await page.getByText('5 of 6').waitFor()
+      await page.getByText('The limit that stopped it').waitFor()
+    },
+  },
+  'usage-call-phone': { path: '/settings?section=usage-calls&call=call_3', size: [390, 844], run: (page) => page.getByText('4 of 6').waitFor() },
+  /** A file that stopped at the server's row limit offers its next part. */
+  'usage-export-part': {
+    path: '/settings?section=usage-calls',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Export' }).click()
+      await page.getByRole('menuitem', { name: 'JSON Lines' }).click()
+      await page.getByRole('button', { name: 'Export part 2' }).waitFor()
+    },
+  },
+  'usage-runs-asked': {
+    path: '/settings?section=usage-calls&view=sessions&agent=codex&via=subscription',
+    run: async (page) => {
+      await page.getByRole('table', { name: 'Agent sessions' }).getByText('Sam Example').waitFor()
+      if (await page.getByRole('table', { name: 'Agent sessions' }).getByText('Kim Park').count()) throw new Error('The filter is not used')
     },
   },
   'usage-limits': at('budgets', 'Default per person'),

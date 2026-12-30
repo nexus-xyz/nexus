@@ -946,6 +946,28 @@ fn take_copy(
     }
 }
 
+/// Brings the clone of GitHub's `source`, at `dest`, to the newest commit of `at`'s branch, else of the default one.
+/// `dest` stays where it is. What git does not track stays too.
+pub(crate) fn refresh_at(
+    source: &Source,
+    at: &Checkout,
+    dest: &Path,
+    path: &str,
+    auth: &GithubAuth,
+) -> Result<(), String> {
+    let (Some(parent), Some(name)) = (dest.parent(), dest.file_name().and_then(|name| name.to_str())) else {
+        return Err("no folder name".into());
+    };
+    let at = Checkout {
+        folder: Some(name.to_string()),
+        branch: at.branch.clone(),
+    };
+    let parent = parent.to_string_lossy();
+    refresh(source, &at, dest, &parent, Path::new("/"), path, Some(auth), &|_| {})
+        .map(drop)
+        .map_err(|(_, error)| error)
+}
+
 /// Moves the saved copy at `copy` to the clone's folder (`at`'s, else the repository's name), and fetches and checks
 /// out `origin`'s default branch, or `at`'s branch, at its newest commit, shallow and blobless as a clone. Its history
 /// follows in the background ([`deepen`]). `chosen` hears the clone's folder first. On an error, where the copy is now.

@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { Loaded, Note, Section } from '@/features/settings'
 import { call } from '@/services/platform'
 import { Badge, Button } from '@/ui'
-import { usd } from './format'
+import { resetDay, usd } from './format'
 import { PER, SetBudget } from './SetBudget'
 
 /** A budget for each part of Nexus, over everyone's calls to it. Hidden when there are none. */
@@ -23,7 +23,7 @@ export function ProductBudgets() {
                 <div key={key} className="flex flex-col gap-2 py-3">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
                     <span className="text-foreground">{name}</span>
-                    {budget && left! <= 0 && <Badge tone="danger">Used up</Badge>}
+                    {budget && left! <= 0 && <Badge tone="danger">Used up{budget.resetsAt && ` until ${resetDay(budget.resetsAt)}`}</Badge>}
                     {budget && left! > 0 && left! <= budget.limitUsd * 0.2 && <Badge tone="warning">Almost used up</Badge>}
                     <span className="ml-auto flex items-center gap-2">
                       <span className="text-hint text-muted-foreground tabular-nums">{budget ? `${usd(budget.spentUsd)} of ${usd(budget.limitUsd)} ${PER[budget.period]}` : 'No budget'}</span>

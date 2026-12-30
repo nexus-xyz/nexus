@@ -4,6 +4,9 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 
 use super::*;
 
+/// The command the fake model runs to print `hello.py`, in the shell that runs it: `sh`, or `cmd` on Windows.
+const PRINT_HELLO: &str = if cfg!(windows) { "type hello.py" } else { "cat hello.py" };
+
 /// Lines the test writes, as the agent's stdin.
 struct Input {
     lines: Receiver<String>,
@@ -266,7 +269,7 @@ fn answer(mut stream: std::net::TcpStream) {
             ) + &chunk(json!({}), Some("tool_calls"))
         }
         1 => {
-            chunk(call("run_command", json!({ "command": "cat hello.py" })), None)
+            chunk(call("run_command", json!({ "command": PRINT_HELLO })), None)
                 + &chunk(json!({}), Some("tool_calls"))
         }
         _ => chunk(json!({ "content": "Done." }), None) + &chunk(json!({}), Some("stop")),
@@ -377,7 +380,7 @@ fn a_program_drives_a_turn_and_its_approvals() {
         (Some("edit"), Some("hello.py"))
     );
     let ask = run.next("approve", &mut seen);
-    assert_eq!(ask["ask"]["command"], "cat hello.py");
+    assert_eq!(ask["ask"]["command"], PRINT_HELLO);
     run.send(json!({ "type": "decide", "decision": "allow" }));
     let ran = run.next("tool", &mut seen);
     assert_eq!(ran["tool"]["output"], "print(\"hello\")\n");
@@ -475,7 +478,7 @@ fn read_only_refuses_edits_and_commands_without_asking() {
         refused,
         [
             (Some("edit hello.py"), Some("declined")),
-            (Some("run cat hello.py"), Some("declined"))
+            (Some(format!("run {PRINT_HELLO}").as_str()), Some("declined"))
         ]
     );
     assert_eq!(

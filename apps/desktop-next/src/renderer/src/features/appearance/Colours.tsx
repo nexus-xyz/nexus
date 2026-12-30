@@ -7,6 +7,7 @@ import type { Choices, Palette } from '@shared/rest/colours'
 import { BUILT_IN } from './builtIn'
 import { chosenPalette, nexusColours } from './chosenPalette'
 import { manifest, readPalette, refusal } from './palette'
+import { askBeforeWearing } from './themeLayout'
 
 const queryKey = ['colour-themes']
 export function Colours() {
@@ -27,13 +28,22 @@ export function Colours() {
   /** One that the person brought: only that can be published or removed. */
   const current = data.imported.find((entry) => entry.id === data.selected)
   const refused = current && refusal(current.theme)
-  const change = (selected: string, imported: Choices['imported'] = data.imported) => void save.save(async () => {
+  // Answers whether the theme was saved: a failed save shows in the row.
+  const wear = (selected: string, imported: Choices['imported']) => save.save(async () => {
     const result = await call('colours.save', { selected, imported, version: data.version })
     // A choice of the person's: this device wears it again.
     nexusColours.put('on', undefined)
     cache.setQueryData(queryKey, result)
     setPreview(undefined)
   })
+  // A theme whose layout opens a page asks first, as the shared rules say (themeLayout.ts). The person's Apply is
+  // kept only once the theme is saved.
+  const change = (selected: string, imported: Choices['imported'] = data.imported) => {
+    const theme = imported.find((entry) => entry.id === selected)?.theme
+    const ask = theme && askBeforeWearing(theme)
+    if (!ask) return void wear(selected, imported)
+    confirm({ title: `Use ${theme.name}?`, body: ask.question, action: 'Apply', run: () => ask.apply(() => wear(selected, imported)) })
+  }
   const pick = async (chosen: File) => {
     setError('')
     setPreview(undefined)

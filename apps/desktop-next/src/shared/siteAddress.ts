@@ -46,6 +46,10 @@ const OLD: readonly (readonly [site: string, app: string])[] = [
   ['/usage/breakdown', '/settings?section=usage'],
   ['/usage/adoption', '/settings?section=usage'],
   ['/usage/limits', '/settings?section=usage-limits'],
+  ['/spend', '/settings?section=usage&by=product'],
+  ['/spend/calls/:call', '/settings?section=usage-calls&call=:call'],
+  ['/products/:product', '/settings?section=usage&by=product'],
+  ['/analytics', '/settings?section=usage'],
   ['/meetings/notes', '/meetings?tab=notes'],
   ['/meetings/series', '/meetings?tab=recurring'],
 ]
@@ -157,6 +161,12 @@ export function fromSite(path: string, search = '', hash = ''): string | undefin
   }
   const about = fit('/settings/assistant/:part', page)?.part
   if (about && about !== 'memory' && AGENT[about]) return AGENT[about]
+  // One page had three views, each with its own filters: they are pages here, and know those filters.
+  if (page === '/observe') {
+    const view = query.get('view')
+    if (view !== 'sessions') query.delete('view')
+    return join(`/settings?section=${view === 'spend' || view === 'sessions' ? 'usage-calls' : 'usage'}`, query)
+  }
   if (page === '/board' && query.get('channel')) {
     const channel = query.get('channel')!
     query.delete('channel')

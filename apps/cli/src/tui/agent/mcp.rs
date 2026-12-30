@@ -583,7 +583,22 @@ mod tests {
               *'"tools/call"'*) printf '{"jsonrpc":"2.0","method":"notifications/message"}\n{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"pong"}],"isError":true}}\n' "$id" ;;
             esac
           done"#;
-        let config = json!({ "mcpServers": { "shell": { "command": "sh", "args": ["-c", script] } } });
+        // The same server in PowerShell, as Windows has no `sh`.
+        let windows = concat!(
+            "while ($null -ne ($line = [Console]::In.ReadLine())) { ",
+            "$id = [regex]::Match($line, '\"id\":(\\d+)').Groups[1].Value; ",
+            "if ($line.Contains('\"initialize\"')) { [Console]::Out.WriteLine('{\"jsonrpc\":\"2.0\",\"id\":' + $id + ',\"result\":{}}') } ",
+            "elseif ($line.Contains('\"tools/list\"')) { [Console]::Out.WriteLine('{\"jsonrpc\":\"2.0\",\"id\":' + $id + ',\"result\":{\"tools\":[{\"name\":\"echo\"}]}}') } ",
+            "elseif ($line.Contains('\"tools/call\"')) { [Console]::Out.WriteLine('{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}'); ",
+            "[Console]::Out.WriteLine('{\"jsonrpc\":\"2.0\",\"id\":' + $id + ',\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"pong\"}],\"isError\":true}}') } ",
+            "[Console]::Out.Flush() }"
+        );
+        let server = if cfg!(windows) {
+            json!({ "command": "powershell", "args": ["-NoProfile", "-NonInteractive", "-Command", windows] })
+        } else {
+            json!({ "command": "sh", "args": ["-c", script] })
+        };
+        let config = json!({ "mcpServers": { "shell": server } });
         let (mcp, notes) = Mcp::start(&config, &|_: &str| None, Duration::from_secs(10));
         assert!(notes.is_empty(), "{notes:?}");
         assert_eq!(
