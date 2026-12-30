@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { cn } from '@/lib/cn'
 import { call } from '@/services/platform'
+import { usePageCalls } from '../calls/usePageCalls'
 import { type FrameWatch, watchFrame } from '../frameWatch'
 import { Waiting } from '../PageFrame'
 
@@ -43,7 +44,7 @@ export function LivePage({ page, title, news }: { page: string; title: string; n
   return (
     <div className="relative h-full overflow-clip bg-paper">
       {frames.map(({ n, url }) => (
-        <Frame key={n} url={url} title={title} shown={n === shown} onDone={(here) => done(n, here)} />
+        <Frame key={n} page={page} url={url} title={title} shown={n === shown} onDone={(here) => done(n, here)} />
       ))}
       {shown === undefined && (
         <div className="absolute inset-0 bg-cover">
@@ -54,17 +55,20 @@ export function LivePage({ page, title, news }: { page: string; title: string; n
   )
 }
 
-function Frame({ url, title, shown, onDone }: { url: string; title: string; shown: boolean; onDone(here: boolean): void }) {
+function Frame({ page, url, title, shown, onDone }: { page: string; url: string; title: string; shown: boolean; onDone(here: boolean): void }) {
   const frame = useRef<HTMLIFrameElement>(null)
   const watch = useRef<FrameWatch>(undefined)
+  // It can read, and neither pay nor save: it loads again as the person types.
+  const calls = usePageCalls(frame, { id: page, preview: true })
   const done = useEffectEvent(onDone)
+  const heard = useEffectEvent((said: unknown) => void (watch.current?.heard(said) || calls.hear(said)))
   useEffect(() => {
     const mine = watchFrame({ here: () => done(true), lost: () => done(false) })
     watch.current = mine
-    const hear = (event: MessageEvent) => event.source && event.source === frame.current?.contentWindow && mine.heard(event.data)
+    const hear = (event: MessageEvent) => event.source && event.source === frame.current?.contentWindow && heard(event.data)
     window.addEventListener('message', hear)
     return () => (window.removeEventListener('message', hear), mine.end())
   }, [])
-  // As in PageFrame: scripts only, with no way to this window.
-  return <iframe ref={frame} title={title} src={url} sandbox="allow-scripts" referrerPolicy="no-referrer" onLoad={() => watch.current?.loaded()} aria-hidden={!shown} tabIndex={shown ? undefined : -1} className={cn('absolute inset-0 h-full w-full border-0 bg-paper', !shown && 'pointer-events-none opacity-0')} />
+  // As in PageFrame: no way to this window.
+  return <iframe ref={frame} title={title} src={url} sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox" referrerPolicy="no-referrer" onLoad={() => watch.current?.loaded()} aria-hidden={!shown} tabIndex={shown ? undefined : -1} className={cn('absolute inset-0 h-full w-full border-0 bg-paper', !shown && 'pointer-events-none opacity-0')} />
 }

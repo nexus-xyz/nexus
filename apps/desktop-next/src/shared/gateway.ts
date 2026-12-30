@@ -56,18 +56,20 @@ function base64Of(bytes: Uint8Array): string {
 const OPEN = ['GET /', 'POST /v1/auth/device', 'POST /v1/auth/token', 'POST /v1/auth/logout', 'GET /v1/client-notices']
 const openTo = (method: string, path: string) => OPEN.includes(`${method} ${path}`)
 
+/** What the code of a page asks for: a model's answer, and rows that are read from a database again. */
+const SLOW = /^\/v1\/(chat\/completions|pages\/[^/]+\/queries\/[^/]+\/run)$/
 /** How long a call may take. A connector run (`POST /v1/connectors/{name}/{operation}`, or its `…/read` twin) may
  *  take Gateway up to 125 s, so it waits a little longer: the person then reads Gateway's own answer, not this abort. */
 function waitOf(method: string, path: string): number {
   const [, v1, connectors, ...rest] = path.replace(/\?.*/, '').split('/')
   const run = method === 'POST' && v1 === 'v1' && connectors === 'connectors' && (rest.length === 2 || (rest.length === 3 && rest[2] === 'read'))
-  return run ? 130_000 : 20_000
+  return run || (method === 'POST' && SLOW.test(path)) ? 130_000 : 20_000
 }
 
 /** How long one answer serves everybody who opens with the same question. */
 const HELD = 5_000
-/** A write that only says "I am here" or "I saw it", or what is typed in a page now, changes none of what is held. */
-const changes = (method: string, path: string) => method !== 'GET' && !/^\/v1\/presence\b|\/read$|^\/v1\/pages\/[^/]+\/(doc|preview)$/.test(path)
+/** A write that only says "I am here" or "I saw it", or what is typed in a page now or kept by its code, changes none of what is held. */
+const changes = (method: string, path: string) => method !== 'GET' && !/^\/v1\/presence\b|\/read$|^\/v1\/pages\/[^/]+\/(doc$|preview$|storage\/)/.test(path) && !SLOW.test(path)
 
 export interface GatewayOptions {
   base: string

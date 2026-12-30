@@ -18,8 +18,8 @@ export interface PageNow {
   /** SHA-256 of its source, in hex. */
   sha: string
 }
-/** What the page's stream tells: an update, the cursors, a new version, or that readers see newer text. */
-export type DraftEvent = { type: 'doc'; seed: number; update: string } | { type: 'awareness'; update: string } | { type: 'version'; version: number; sha: string } | { type: 'preview'; version: number; sha: string }
+/** What the page's stream tells: an update, the cursors, a new version, that readers see newer text, or that a query has new rows. */
+export type DraftEvent = { type: 'doc'; seed: number; update: string } | { type: 'awareness'; update: string } | { type: 'version'; version: number; sha: string } | { type: 'preview'; version: number; sha: string } | { type: 'query'; name: string; paramsKey: string; readAt: string }
 
 declare module './api' {
   interface RestApi {

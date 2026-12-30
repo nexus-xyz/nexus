@@ -1,0 +1,17 @@
+// A page that uses all of `window.nexus`: it keeps a note and votes, asks a model, reads its file and its rows, and
+// has a link. The pages host puts a script like SHIM in each page; this one says the same words.
+
+const SHIM = `(()=>{let n=0;const waits=new Map(),hears=new Set();addEventListener('message',e=>{const m=e.data;if(e.source!==parent||!m||m.nexus!==1)return;if(m.event==='query')return hears.forEach(f=>f(m.data));const w=waits.get(m.id);if(!w)return;waits.delete(m.id);m.error?w[1](Object.assign(new Error(m.error.message),{code:m.error.code})):w[0](m.result)});const ask=(method,params)=>new Promise((yes,no)=>{const id=++n;waits.set(id,[yes,no]);parent.postMessage({nexus:1,id,method,params},'*')});window.nexus={complete:p=>ask('complete',p),storage:{get:(key,options)=>ask('storage.get',{key,options}),set:(key,value,options)=>ask('storage.set',{key,value,options}),delete:(key,options)=>ask('storage.delete',{key,options}),list:(prefix,options)=>ask('storage.list',{prefix,options})},fs:{readFile:(name,options)=>ask('fs.readFile',{name,options})},query:(name,params)=>ask('query',{name,params}),onQuery:f=>(hears.add(f),ask('query.subscribe'))}})()`
+
+const RUN = `const $=id=>document.getElementById(id),why=at=>e=>{$(at).textContent=e.code+': '+e.message};
+const rows=()=>nexus.query('signups',{since:'2026-11-01'}).then(r=>{$('rows').replaceChildren(...r.rows.map(([week,count])=>{const d=document.createElement('div');d.style.cssText='flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:6px;font-size:12px;color:#666';const b=document.createElement('div');b.style.cssText='width:100%;background:#0a66ff;border-radius:4px;height:'+count/3+'px';d.append(count,b,week);return d}));$('state').textContent=r.pending?'No rows yet':r.rows.length+' weeks'},why('state'));
+rows();nexus.onQuery(rows);
+nexus.storage.get('note').then(v=>{if(v)$('note').value=v.value},why('kept'));
+$('note').onchange=e=>nexus.storage.set('note',e.target.value).then(()=>{$('kept').textContent='Kept'},why('kept'));
+const votes=()=>nexus.storage.get('votes',true).then(v=>{$('votes').textContent=(v?v.value:0)+' votes'},why('votes'));votes();
+$('vote').onclick=async()=>{const v=await nexus.storage.get('votes',{shared:true});nexus.storage.set('votes',String(Number(v?v.value:0)+1),{shared:true}).then(votes,why('votes'))};
+$('sum').onclick=()=>nexus.complete('Say in one line how sign-ups go.').then(t=>{$('said').textContent=t},why('said'));
+nexus.fs.readFile('goals.csv',{encoding:'utf8'}).then(t=>{$('goal').textContent='Goal: '+t.split('\\n')[1].split(',')[1]+' a week'},why('goal'))`
+
+const BUTTON = 'font:inherit;padding:6px 14px;border:1px solid #ccc;border-radius:8px;background:#fff'
+export const PULSE = `<script>${SHIM}</script><h1 style="font-size:24px;margin:0 0 4px">Sign-ups each week</h1><p style="color:#666;margin:0 0 20px"><span id="goal">…</span> · <span id="state">…</span></p><div id="rows" style="display:flex;gap:12px;align-items:stretch;height:180px;border-bottom:1px solid #ddd;margin-bottom:20px"></div><p><button id="sum" style="${BUTTON}">Summarize</button> <button id="vote" style="${BUTTON}">Vote for this page</button> <span id="votes"></span></p><p id="said"></p><p><label>Your note <input id="note" style="font:inherit;padding:6px 10px;border:1px solid #ccc;border-radius:8px"></label> <span id="kept" style="color:#666"></span></p><p><a href="https://example.com/report" target="_blank" rel="noreferrer">The full report</a></p><script>${RUN}</script>`

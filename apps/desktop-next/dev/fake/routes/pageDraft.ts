@@ -15,7 +15,7 @@ interface Draft {
 }
 const draftOf = (world: World, id: string) => part(world, `draft:${id}`, (): Draft => ({ parts: [], next: 1, hears: new Set() }))
 const shaOf = (text: string) => createHash('sha256').update(text).digest('hex')
-const tell = (world: World, id: string, type: string, data: object) => draftOf(world, id).hears.forEach((hear) => hear(`event: ${type}\ndata: ${JSON.stringify({ pageId: id, ...data })}\n\n`))
+export const tell = (world: World, id: string, type: string, data: object) => draftOf(world, id).hears.forEach((hear) => hear(`event: ${type}\ndata: ${JSON.stringify({ pageId: id, ...data })}\n\n`))
 const versionOf = (world: World, id: string) => {
   const { latestVersion: version, title, format } = pageNow(world, id)
   return { pageId: id, version, title, format, contentSha256: shaOf(textOf(world, id, version)) }
