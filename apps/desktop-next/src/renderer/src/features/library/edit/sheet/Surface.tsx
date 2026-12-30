@@ -302,7 +302,7 @@ export function Surface({ grid, onSave }: { grid: Grid; onSave(): void }) {
     const { place } = under(event)
     if (pull === 'cells' ? place.row !== to.row || place.column !== to.column : place[pull] !== to[pull]) choose({ inside: true, on: pull, place }, true)
   }
-  const click = (event: { target: EventTarget; nativeEvent: Event; clientX: number; clientY: number }) => {
+  const click = (event: { currentTarget: Element; target: EventTarget; nativeEvent: Event; clientX: number; clientY: number }) => {
     if (elsewhere(event) || (event.nativeEvent as globalThis.PointerEvent).pointerType !== 'touch' || event.target instanceof HTMLTextAreaElement || (event.target as Element).closest('[data-list]')) return
     const found = under(event)
     const name = addressOf(found.place)
