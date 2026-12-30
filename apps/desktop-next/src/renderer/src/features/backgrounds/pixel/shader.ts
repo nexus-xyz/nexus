@@ -2,7 +2,9 @@
 // low so the land stays in view; art pixels stay square blocks (the art is Scale2x'd once, then sampled nearest). The
 // sky is the theme's gradient. Clouds slide as one rigid layer by fractions of a pixel: a screen pixel that a block's
 // edge crosses mixes the two sides by how much of it each covers, so the motion is smooth and no block changes width.
-// Grass sways by whole art pixels. A dusk tint taken from the sky lies over the land.
+// Grass sways by whole art pixels, in the wind and where the pointer has just been. A dusk tint taken from the sky lies
+// over the land.
+import { MARKS } from './pointer'
 
 /** Art pixels to one pixel of the texture: the art is Scale2x'd before it is drawn. */
 export const K = 2
@@ -26,6 +28,9 @@ uniform float clouds;
 uniform float wind;
 uniform vec3 skyc[6];
 uniform float skyn;
+// Where the pointer has just been (pointer.ts): each mark (x, y) in canvas pixels from the top left, z how far the
+// grass there leans right now (signed: the way the pointer went), 0 for no mark.
+uniform vec4 trail[${MARKS}];
 const vec2 ANCHOR = vec2(.5, .7);
 const float K = ${K}.;
 
@@ -95,7 +100,25 @@ void main() {
     float gust = smoothstep(.35, 1., sin(t * .45 - px.x * .025 / K) * .5 + .5);
     float wave = sin(t * 2.2 - px.x * .09 / K + px.y * .06 / K);
     float reach = (kind > .9 ? mix(.6, 2.2, front) : (kind > .4 ? .9 : 0.)) * K * wind;
-    float shift = floor(wave * reach * gust + .5);
+    // The pointer walks through the grass: each mark leans the grass around it the way the pointer went, on the mark's
+    // own clock, so a wake follows the pointer. Near the foot of the window a mark reaches wide and bends far; towards
+    // the horizon it is small and flat. Nothing is pushed apart, so there is no lens. Bushes and trees give a little.
+    float give = kind > .9 ? 1. : (kind > .4 ? .3 : 0.);
+    float bend = 0.;
+    if (give > 0.) {
+      for (int i = 0; i < ${MARKS}; i++) {
+        vec4 mk = trail[i];
+        if (mk.z == 0.) continue;
+        vec2 mp = (mk.xy - screen * ANCHOR) / scale + world * ANCHOR - off;
+        float depth = clamp((mp.y - horizon * size.y) / ((1. - horizon) * size.y), 0., 1.);
+        float r = mix(6., 20., depth) * K;
+        vec2 d = (a - mp) * vec2(1., mix(3.2, 1.8, depth));
+        float near = 1. - smoothstep(0., r, length(d));
+        bend += mk.z * near * near;
+      }
+      bend *= -mix(.5, 3.6, front) * give * K;
+    }
+    float shift = floor(wave * reach * gust + bend + .5);
     if (shift != 0.) {
       vec2 from = vec2(fold(px.x + shift), px.y);
       if (abs(what(from).b - kind) < .05) base = at(from).rgb;

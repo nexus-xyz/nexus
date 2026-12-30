@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { double, scale2x } from './scale2x'
+import { Trail } from './pointer'
 import type { PixelSceneBackground } from './scene'
 import { FRAGMENT, K, rgb, VERTEX } from './shader'
 
@@ -79,10 +80,25 @@ export function PixelScene({ scene, images, moving, failed }: { scene: PixelScen
       gl.uniform1i(where(name), unit)
     }
 
+    // The pointer leans the grass along its path, wherever it is over the window; not while the scene stands still.
+    const trail = new Trail()
+    const trailAt = where('trail')
+    const onMove = (e: PointerEvent) => {
+      if (!go.current) return
+      const r = el.getBoundingClientRect()
+      if (!r.width || !r.height) return
+      trail.move(((e.clientX - r.left) * el.width) / r.width, ((e.clientY - r.top) * el.height) / r.height, performance.now(), el.width)
+    }
+    const onLeave = () => trail.leave()
+    window.addEventListener('pointermove', onMove, { passive: true })
+    document.documentElement.addEventListener('pointerleave', onLeave, { passive: true })
+
     const start = performance.now()
     let last = 0
     const draw = (now: number) => {
       if (!ready) return
+      if (!go.current) trail.clear()
+      gl.uniform4fv(trailAt, go.current ? trail.pack(now) : trail.packed)
       gl.uniform1f(time, (now - start) / 1000)
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
     }
@@ -128,6 +144,8 @@ export function PixelScene({ scene, images, moving, failed }: { scene: PixelScen
     return () => {
       stopped = true
       sizes.disconnect()
+      window.removeEventListener('pointermove', onMove)
+      document.documentElement.removeEventListener('pointerleave', onLeave)
       cancelAnimationFrame(frame)
       gl.getExtension('WEBGL_lose_context')?.loseContext()
     }
