@@ -8,7 +8,7 @@ export const listedShortcut = (command: Command) => possible(command) && !comman
 const POWERS: Record<string, 'folderPicker' | 'desktop' | 'newWindow'> = { 'project.open': 'folderPicker', 'browser.toggle': 'desktop', 'window.new': 'newWindow' }
 const possible = ({ id }: Command) => !POWERS[id] || platform().has[POWERS[id]]
 
-/** The parts of the app that keys belong to, in the order they are listed: those of today's app (GPUI's shortcuts_page.rs). */
+/** The parts of the app that keys belong to, in the order they are listed: those of today's app. */
 export const AREAS = ['App', 'Session list', 'In a session', 'Message box', 'Workbench', 'Navigation'] as const
 export type Area = (typeof AREAS)[number]
 

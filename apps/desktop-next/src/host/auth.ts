@@ -10,7 +10,7 @@ import { type Answer, browserPage, listen, type Listener } from './browserSignIn
 import { forgetAccount, keepAccount, keepLastOrg, keepWithout, keptAccount, keptWithout, lastOrg, type Without } from './lastAccount'
 
 // Sign-in in the browser (browserSignIn.ts). A server that does not have it yet gives a code to type there, as for
-// `nexus auth login` and GPUI (crates/nexus-client/src/device.rs).
+// `nexus auth login` and the desktop app (crates/nexus-client/src/device.rs).
 
 /** Nexus's own desktop app. A server that records the app refuses an id that it does not know. */
 const DESKTOP_CLIENT_ID = process.env.NEXUS_DESKTOP_CLIENT_ID || 'nxc_desktop'

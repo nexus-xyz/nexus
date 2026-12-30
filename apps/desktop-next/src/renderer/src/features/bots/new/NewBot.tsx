@@ -87,6 +87,9 @@ export function NewBotDialog({ close, company = false }: { close(): void; compan
           <div className="-ml-2 flex min-w-0 flex-1">
             <BotModel bot={bot} unpaid={!!missing} onPick={({ model, effort, ...rest }) => (setCantPay(undefined), setRuns((was) => ({ ...was, ...rest, ...(model !== undefined && { model: model ?? undefined }), ...(effort !== undefined && { effort: effort ?? undefined }) })))} />
           </div>
+          <Button disabled={creating} onClick={close}>
+            Cancel
+          </Button>
           <Button variant="primary" loading={creating} onClick={() => void create()}>
             {creating ? 'Creating…' : 'Create bot'}
           </Button>

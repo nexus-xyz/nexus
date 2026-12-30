@@ -220,7 +220,7 @@ export default {
     run: async (page) => {
       await click(page, 'Actions for Launch plan')
       await page.getByRole('menuitem', { name: 'Add to a session…' }).click()
-      await click(page.getByRole('dialog'), 'New session')
+      await page.getByRole('option', { name: 'New session', exact: true }).first().click()
       await referred(page, 'Launch plan')
       await see(page, /^Launch plan \(.*\)\.md$/)
     },
@@ -231,7 +231,7 @@ export default {
       await click(page, 'Actions for Spend dashboard')
       await page.getByRole('menuitem', { name: 'Add to a session…' }).click()
       await page.getByLabel('Search sessions').fill('date library')
-      await click(page.getByRole('dialog'), 'Pick a date library')
+      await page.getByRole('option', { name: 'Pick a date library' }).click()
       await referred(page, 'Spend dashboard')
       await see(page, /^Spend dashboard \(.*\)\.txt$/)
     },

@@ -8,7 +8,6 @@ import { agentAccounts } from './connections'
 
 const none = (what: string) => new Refused(404, 'not_found', `No ${what} here.`)
 const runsOn = (world: World) => part(world, 'runsOn', () => ({ runsOn: 'cloud', allowed: ['cloud', 'this-computer'] }))
-const meetings = (world: World) => part(world, 'meetings', () => ({ autoJoin: 'off', externalGuests: 'allowed', effective: { autoJoin: 'off', externalGuests: 'allowed' } }))
 const talk = ({ world, params }: Request) => {
   const found = nexusOf(world).talks.find(({ id }) => id === params.id)
   if (!found) throw none('conversation')
@@ -126,12 +125,6 @@ export default {
     const found = part(world, 'profiles', (): Record<string, unknown>[] => []).find((one) => one.id === params.id)
     if (!found) throw new Refused(404, 'agent_profile_not_found', 'No such profile.')
     return Object.assign(found, body)
-  },
-  'GET /v1/meetings/status': () => ({ enabled: true }),
-  'GET /v1/meetings/settings': ({ world }) => meetings(world),
-  'PUT /v1/meetings/settings': ({ world, body }) => {
-    const now = Object.assign(meetings(world), body)
-    return Object.assign(now, { effective: { autoJoin: now.autoJoin, externalGuests: now.externalGuests } })
   },
   'GET /v1/agent/model': ({ world }) => ({ model: nexusOf(world).model, models: MODELS }),
   'PUT /v1/agent/model': ({ world, body }) => {

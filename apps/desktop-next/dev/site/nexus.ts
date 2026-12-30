@@ -51,6 +51,28 @@ export async function nexusInTrouble(tools: Parameters<typeof eachOf>[0]) {
     }
   }
   await inTurns([
+    () => each('Nexus: a draft text from another device says how to send it', async (_site, _context, page) => {
+      await nexus(page)
+      // Make a draft as on a device with Messages, then read it back on the website.
+      await page.route('**/agent/ask', (route) => route.continue({ postData: JSON.stringify({ ...route.request().postDataJSON(), texts: true }) }), { times: 1 })
+      await say(page, 'text Ana that the demo works')
+      const card = log(page).getByRole('article', { name: 'Text to Ana' })
+      await card.waitFor()
+      await page.reload()
+      await card.getByRole('button', { name: 'Copy text' }).waitFor()
+      await card.getByText('Looking in your contacts…').waitFor({ state: 'hidden' })
+      if (process.env.SHOTS) {
+        for (const width of [1280, 390]) {
+          await page.setViewportSize({ width, height: 844 })
+          for (const colorScheme of ['light', 'dark'] as const) {
+            await page.emulateMedia({ colorScheme })
+            await card.scrollIntoViewIfNeeded()
+            await page.screenshot({ path: `out/site-shots/text-${width}-${colorScheme}.png`, animations: 'disabled' })
+          }
+        }
+      }
+      is('manual send instruction', await card.getByText('Copy this draft into your messaging app to send it.').count(), 1)
+    }),
     () => each('Nexus: a question asked offline stays with its words, and goes once when the person says so', async (site, context, page) => {
       await talked(page)
       const sent = tried(page)

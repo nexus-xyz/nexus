@@ -2,7 +2,7 @@ import type { Blocks } from './blocks'
 import type { Box, Glyph } from './glyphs'
 
 // What a selection covers and how it reads: on a page and across pages, without the running headers and footers in
-// between, and with a word that a hyphen broke made whole. The rules are the GPUI app's (nexus #2515, #2523, #2919).
+// between, and with a word that a hyphen broke made whole. The rules are the desktop app's (nexus #2515, #2523, #2919).
 
 /** One end of a selection: a page, from 0, and a glyph on it. */
 export interface Mark {

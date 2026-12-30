@@ -3,7 +3,7 @@
 /** Without case or accents, so that `revision` finds `Revisión`. */
 export const fold = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
 
-/** Names that pages had, here and in GPUI (settings_registry.rs `also`). */
+/** Names that pages had, here and in the desktop app. */
 export const ALSO: Record<string, string> = {
   preferences: 'appearance',
   'this-computer': 'computer',
@@ -72,6 +72,8 @@ const MOVED: Record<string, readonly Address[]> = {
   'computer:voice-cards': [{ section: 'voice', row: 'voice-cards' }],
   'computer:shortcut': [{ section: 'shortcuts', row: 'shortcut' }],
   'appearance:show-online': [{ section: 'privacy', row: 'show-online' }],
+  // The website has Notifications on its page of preferences, so a row there is at that address.
+  ...Object.fromEntries(['web-push', 'matrix', 'month-report', 'pause', 'computer', 'muted'].map((row) => [`appearance:${row}`, [{ section: 'notifications', row }]])),
   // What the website calls a part of a page.
   'appearance:error-reports': [{ section: 'privacy', row: 'error-reports' }],
   'appearance:reduce-motion': [{ section: 'appearance', row: 'motion' }],

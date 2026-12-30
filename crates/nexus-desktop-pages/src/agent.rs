@@ -28,7 +28,8 @@
 //! send and on a reply (`services/sounds.rs`). Hovering a bubble offers the six tapbacks; the one picked sits in a 22 px pill on
 //! its corner (`reactions.rs`).
 //!
-//! Voice mode (A18, A25) is `crate::voice`: a voice button before the send circle opens its pane beside the thread.
+//! Voice mode (A18, A25) is `crate::voice`: Voice, before the send circle, starts a call that lives in the composer.
+//! Each turn lands in the thread as the person's message, and Nexus's answer shows as its voice says it.
 //! When the call ends, its card lands here, then the writes it asked for as approval cards. macOS only for now.
 
 use nexus_desktop_ui::glass::FloatingGround;
@@ -203,8 +204,8 @@ pub struct AgentPage {
     _forgetting: HashMap<String, Task<()>>,
     /// The live step line while Nexus thinks (A1·C b), a view of its own.
     step: Entity<thread_links::StepLine>,
-    /// Voice mode's pane while a call is open, and until an answer still coming has landed.
-    voice: Option<(Entity<crate::voice::VoicePane>, Subscription)>,
+    /// Voice mode's call while it is open, and until an answer still coming has landed.
+    voice: Option<(Entity<crate::voice::VoiceCall>, Subscription)>,
     /// Today's morning brief (A1), at the top of the thread (`thread_brief.rs`).
     brief: BriefState,
     /// A login Nexus asks to use waits over the chat for the person's answer (A8·b), as on Passwords and payments.
@@ -620,11 +621,16 @@ impl AgentPage {
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // In a call the composer waits: the call asks in this conversation.
+        let text = self.composer.read(cx).value().to_string();
+        // In a call, typed words go into it: the call asks in this conversation, and its answer lands as a spoken one.
         if self.in_call(cx) {
+            let call = self.voice.as_ref().map(|(voice, _)| voice);
+            if crate::voice::in_composer::type_words(call, &text, cx) {
+                self.boxed.clear();
+                self.composer.update(cx, |state, cx| state.set_value("", window, cx));
+            }
             return;
         }
-        let text = self.composer.read(cx).value().to_string();
         let Some((shown, wire)) = self.boxed.wire(&text) else {
             return;
         };
@@ -660,21 +666,21 @@ impl AgentPage {
         cx.notify();
     }
 
-    /// A voice call is open (its pane shows).
+    /// A voice call is open (the composer holds it).
     fn in_call(&self, cx: &App) -> bool {
         self.voice.as_ref().is_some_and(|(voice, _)| !voice.read(cx).ended())
     }
 
     /// The voice button: open voice mode in this conversation. The microphone is asked for only now.
     pub fn start_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let senses: std::rc::Rc<dyn crate::voice::pane::Senses> = std::rc::Rc::new(self.ctx.gateway.clone());
+        let senses: std::rc::Rc<dyn crate::voice::Senses> = std::rc::Rc::new(self.ctx.gateway.clone());
         self.start_voice_with(senses, self.ctx.gateway.voice(), window, cx);
     }
 
     /// [`AgentPage::start_voice`] with its senses and voice given, for the tests.
     pub fn start_voice_with(
         &mut self,
-        senses: std::rc::Rc<dyn crate::voice::pane::Senses>,
+        senses: std::rc::Rc<dyn crate::voice::Senses>,
         speaker: Box<dyn crate::voice::speaker::Speaker>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -683,25 +689,56 @@ impl AgentPage {
             return;
         }
         let conversation = self.pane.conversation.clone();
-        let voice = cx.new(|cx| crate::voice::VoicePane::new(senses, speaker, conversation, window, cx));
+        let voice = cx.new(|cx| crate::voice::VoiceCall::new(senses, speaker, conversation, cx));
         let subscription = cx.subscribe_in(&voice, window, |this, _, event, window, cx| {
             this.voice_event(event, window, cx)
         });
         self.voice = Some((voice, subscription));
+        // The box says the call's state instead (`voice::in_composer::overlay`).
+        self.composer.update(cx, |state, cx| {
+            state.set_placeholder("", window, cx);
+            state.focus(window, cx);
+        });
         cx.notify();
+    }
+
+    /// ⇧⌘V: start a call, or end the one open. From the keyboard, the composer switches at once.
+    pub fn toggle_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        crate::voice::in_composer::mark_keyed();
+        match self.voice.as_ref().filter(|_| self.in_call(cx)) {
+            Some((voice, _)) => voice.clone().update(cx, |voice, cx| voice.end(cx)),
+            None if crate::voice::speaker::BUILT => self.start_voice(window, cx),
+            None => {}
+        }
     }
 
     fn voice_event(&mut self, event: &crate::voice::VoiceEvent, window: &mut Window, cx: &mut Context<Self>) {
         use crate::voice::VoiceEvent;
         match event {
             VoiceEvent::Kept(conversation) => self.pane.conversation = Some(conversation.clone()),
-            VoiceEvent::Ended { summary, writes } => {
+            VoiceEvent::Heard { words, spoken } => {
+                if *spoken {
+                    crate::voice::in_composer::note_spoken(words);
+                }
+                self.pane.voice_turn(words);
+                self.arrivals.sent = Some((self.pane.entries.len() - 1, Instant::now()));
+                self.relayout(cx);
+                self.scroll.scroll_to_bottom();
+            }
+            VoiceEvent::Answered(messages) => {
+                self.pane.voice_answer(messages.clone());
+                self.arrivals.received = Some((self.pane.entries.len() - 1, Instant::now()));
+                self.relayout(cx);
+                self.scroll.scroll_to_bottom();
+            }
+            VoiceEvent::Ended { summary, .. } => {
                 self.voice = None;
-                if self.pane.land_voice(summary.clone(), writes.clone()) {
+                if self.pane.land_voice(summary.clone()) {
                     self.arrivals.received = Some((self.pane.entries.len() - 1, Instant::now()));
                     self.relayout(cx);
                     self.scroll.scroll_to_bottom();
                 }
+                self.placeholder(window, cx);
                 if self.viewing {
                     self.composer.update(cx, |state, cx| state.focus(window, cx));
                 }
@@ -715,9 +752,9 @@ impl AgentPage {
         cx.notify();
     }
 
-    /// The voice pane, while a call is open, for the view tests.
+    /// The voice call, while one is open, for the view tests.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn voice(&self) -> Option<Entity<crate::voice::VoicePane>> {
+    pub fn voice(&self) -> Option<Entity<crate::voice::VoiceCall>> {
         self.voice.as_ref().map(|(voice, _)| voice.clone())
     }
 
@@ -973,7 +1010,7 @@ impl AgentPage {
 
     /// The latest reply's waiting writes have all been decided: nothing needs the person.
     fn decided_last(&self) -> bool {
-        let Some(Entry::Agent(messages)) = self.pane.entries.last() else {
+        let Some(Entry::Agent(messages)) = self.pane.last_reply() else {
             return false;
         };
         messages.iter().all(|message| match self.decisions.resolve(message) {
@@ -1281,6 +1318,24 @@ impl Render for AgentPage {
             };
             thread = thread.child(row);
         }
+        // In a call, Nexus's answer as its voice says it: each word fades in as it is said.
+        if let Some(reveal) = self
+            .voice
+            .as_ref()
+            .and_then(|(voice, _)| voice.read(cx).reveal().cloned())
+            && !reveal.text.is_empty()
+        {
+            let (text, fading) = crate::voice::composer_view::revealed(&reveal, palette.foreground, cx.reduce_motion());
+            if fading {
+                window.request_animation_frame();
+            }
+            let column = v_flex()
+                .flex_1()
+                .min_w(px(0.))
+                .items_start()
+                .child(bubble(palette, true).child(text));
+            thread = thread.child(from_nexus(entries.len(), false, column, palette));
+        }
         if let Some(draft) = &self.pane.draft {
             let thinking = draft.text.is_empty();
             let bubble = thread_message::draft(draft, self.draft.as_ref(), &self.step, &self.typing, palette);
@@ -1336,16 +1391,33 @@ impl Render for AgentPage {
         // The composer (A22): the field over a bar, and the 28 px round button at its end in the ink, full once there
         // is text, Stop while Nexus answers.
         let in_call = self.in_call(cx);
-        let send_enabled = !busy && !in_call && self.boxed.wire(self.composer.read(cx).value().as_ref()).is_some();
+        let call = self.voice.as_ref().map(|(voice, _)| voice.clone());
+        let box_empty = self.composer.read(cx).value().is_empty();
+        let send_enabled = !busy && self.boxed.wire(self.composer.read(cx).value().as_ref()).is_some();
         let composer = composer_box(widths.composer, palette)
+            // Esc ends a call; Space, with nothing typed, talks over Nexus.
+            .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                let call = this.voice.as_ref().map(|(voice, _)| voice);
+                if crate::voice::in_composer::key(call, &event.keystroke, box_empty, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .children(self.composer_menu(palette, cx))
             .children(self.composer_chips(palette, cx))
             .child(
                 div()
                     .min_h(px(20.))
+                    .relative()
                     .text_size(px(14.5))
                     .line_height(relative(1.45))
-                    .child(Textarea::new(&self.composer).appearance(false)),
+                    .child(Textarea::new(&self.composer).appearance(false))
+                    .children(crate::voice::in_composer::overlay(
+                        call.as_ref(),
+                        box_empty,
+                        14.5,
+                        palette,
+                        cx,
+                    )),
             )
             .child(
                 h_flex()
@@ -1355,9 +1427,19 @@ impl Render for AgentPage {
                     .children(self.model_chip(palette, cx))
                     .children(self.runs_on_chip(palette, cx))
                     .child(div().flex_1())
-                    // Voice mode (A18): before the send circle, quiet as the attach button. macOS only for now.
-                    .when(crate::voice::speaker::BUILT && !busy, |bar| {
-                        bar.child(voice_button(in_call, palette, cx))
+                    // Voice mode (A18): before the send circle, Voice ⇄ mute and End call. macOS only for now.
+                    .when(crate::voice::speaker::BUILT && (!busy || in_call), |bar| {
+                        let page = cx.entity().downgrade();
+                        bar.child(crate::voice::in_composer::controls(
+                            "agent-voice",
+                            call.as_ref(),
+                            None,
+                            move |window, cx| {
+                                page.update(cx, |page, cx| page.start_voice(window, cx)).ok();
+                            },
+                            palette,
+                            cx,
+                        ))
                     })
                     .child(if busy {
                         stop_button(palette)
@@ -1372,10 +1454,19 @@ impl Render for AgentPage {
             .card_open
             .then(|| self.contact_card_view((HEADER_BOTTOM + scrolled).max(48.), palette, cx));
 
-        // In a call its pane sits beside the thread; in a narrow window, over it.
-        let voice = self.voice.as_ref().filter(|_| in_call).map(|(voice, _)| voice.clone());
-        let beside = f32::from(window.viewport_size().width) >= 900.;
-        let chat = v_flex()
+        let notice = crate::voice::in_composer::notice("agent-voice-notice", call.as_ref(), palette, cx);
+        let hint = crate::voice::in_composer::hint("agent-voice", call.as_ref(), palette, cx);
+        let composer = div()
+            .relative()
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .children(notice.map(|notice| div().w(px(widths.composer)).max_w_full().child(notice)))
+            .child(composer)
+            // In the room under the box, so the box stays put as a call starts.
+            .children(hint.map(|hint| div().absolute().left_0().right_0().bottom(px(-20.)).child(hint)));
+        v_flex()
             .flex_1()
             .min_w(px(0.))
             .h_full()
@@ -1421,22 +1512,7 @@ impl Render for AgentPage {
                     .pb(px(20.))
                     .items_center()
                     .child(composer),
-            );
-        h_flex().relative().size_full().child(chat).children(voice.map(|voice| {
-            div()
-                .h_full()
-                .flex_none()
-                .map(|pane| {
-                    if beside {
-                        pane.w(px(crate::voice::pane::WIDTH))
-                            .border_l_1()
-                            .border_color(palette.border)
-                    } else {
-                        pane.absolute().top_0().left_0().size_full()
-                    }
-                })
-                .child(voice)
-        }))
+            )
     }
 }
 
@@ -1469,12 +1545,16 @@ impl AgentPage {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
+        let spoken = crate::voice::in_composer::was_spoken(&text);
         let bubble = person_bubble(text, palette);
         v_flex()
             .w_full()
             .items_end()
             .gap(px(4.))
             .child(self.reactable(reactions::key(ix, None), ix * 100, Side::Person, bubble, palette, cx))
+            .when(spoken, |row| {
+                row.child(crate::voice::in_composer::spoken_label(palette))
+            })
             .children((sent == Some(Sent::NotSent)).then(|| self.not_sent(palette, cx)))
     }
 
@@ -1646,11 +1726,4 @@ impl AgentPage {
         let id = key.0 * 100 + key.1 + 1;
         self.reactable(reactions::key(key.0, Some(key.1)), id, Side::Nexus, bubble, palette, cx)
     }
-}
-
-/// The composer's voice button (A18, `voice::pane::button`): a click opens voice mode in this conversation.
-fn voice_button(in_call: bool, palette: Palette, cx: &mut Context<AgentPage>) -> Stateful<Div> {
-    crate::voice::pane::button("agent-voice", in_call, palette).when(!in_call, |button| {
-        button.on_click(cx.listener(|this, _, window, cx| this.start_voice(window, cx)))
-    })
 }

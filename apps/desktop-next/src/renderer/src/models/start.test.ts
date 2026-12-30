@@ -53,6 +53,10 @@ async function restart(cloudOff: boolean, cloud: string) {
 }
 
 vi.setConfig({ testTimeout: 30_000 })
+it('each window restores the default interface when main says so, whichever window asked', async () => {
+  await run(false)
+  expect(heard.get('app.restoreDefaultInterface')).toBe((await import('./interface')).restoreHere)
+})
 it('a start with the cloud switched off keeps the words for cloud sessions', async () => {
   expect(await restart(true, 'session_not_found')).toBe('an hour of words')
 })

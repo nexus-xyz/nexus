@@ -13,7 +13,7 @@ import { type CallFilters, daysOf, useView } from './usageDays'
 import { Export } from './UsageExport'
 import { UsageRuns } from './UsageRuns'
 
-/** A call's state in GPUI's words (usage/model.rs `Call::state`). */
+/** A call's state in words. */
 const stateOf = (c: Call) =>
   c.status === 'settled' ? 'Done' : c.status === 'failed' ? 'Failed' : c.status === 'refused' ? `Blocked · ${c.level === 'person' ? 'person limit' : c.level === 'team' ? 'team limit' : 'budget'}` : 'Stopped'
 

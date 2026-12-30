@@ -116,7 +116,7 @@ export async function runSaved(session: string, one: { command: string; name?: s
   }
 }
 
-// ---- A saved command's own key (GPUI project_commands.rs)
+// ---- A saved command's own key
 
 /** Whether `event` is the key saved as `shortcut`, such as `Mod+Alt+Shift+KeyR`: the physical key, with those modifiers and no more. */
 export function isShortcut(shortcut: string, event: Pick<KeyboardEvent, 'code' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>, mac: boolean): boolean {

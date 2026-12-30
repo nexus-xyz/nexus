@@ -2,7 +2,7 @@
 //! the administrator's managed policy, the sign-in and this computer's device key in the OS keychain, the preferences
 //! that need no plugin, the panel's geometry, the page the app window opens at launch, the background service's rules,
 //! what a title bar's double click does, and the terminal window that resumes a conversation. Nexus
-//! GPUI uses it. Nothing here takes an `AppHandle`: what needs the toolkit comes in through a seam the shell provides
+//! The desktop app uses it. Nothing here takes an `AppHandle`: what needs the toolkit comes in through a seam the shell provides
 //! ([`app::set_version`], [`notify::Notifier`]).
 
 pub use nexus_assistant::{

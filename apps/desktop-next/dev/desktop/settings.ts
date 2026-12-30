@@ -43,6 +43,14 @@ const overlay = (page: Page) =>
   })
 
 export const settings: Checks = {
+  'settings: the session notification label follows its switch': async ({ page }) => {
+    await section(page, 'notifications')
+    const sessions = page.getByRole('switch', { name: 'Session notifications', exact: true })
+    await sessions.click()
+    await page.getByText('Session notifications are off', { exact: true }).waitFor()
+    await sessions.click()
+    await page.getByText('Session notifications are on', { exact: true }).waitFor()
+  },
   'settings: another organization from the pill, and the way back from Personal': async ({ page }) => {
     const pill = page.getByRole('radiogroup', { name: 'Whose settings' })
     const arrow = page.getByRole('button', { name: /^Switch organization/ })
@@ -170,7 +178,7 @@ export const settings: Checks = {
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().sort((a, b) => a.id - b.id)[0]!.focus())
     const record = async (name: string, keys: string) => {
       await section(page, 'shortcuts')
-      await page.getByRole('button', { name: `Change the shortcut of ${name}`, exact: true }).click()
+      await page.getByRole('button', { name: `Change the shortcut of ${name},` }).click()
       await page.getByText('Press the new shortcut, or Esc to cancel.').waitFor()
       await page.keyboard.press(keys)
     }
@@ -208,7 +216,8 @@ export const settings: Checks = {
       const registered = (keys: string) => again.app.evaluate(({ globalShortcut }, keys) => globalShortcut.isRegistered(keys), keys)
       const change = async (keys: string) => {
         await section(again.page, 'shortcuts')
-        await again.page.getByRole('button', { name: 'Change the shortcut of Ask Nexus' }).click()
+        await again.page.getByRole('button', { name: 'Change the shortcut of Ask Nexus,' }).click()
+        await again.page.getByRole('button', { name: 'Change the shortcut of Ask Nexus, press keys' }).waitFor()
         await again.page.getByText('Press the new shortcut, or Esc to cancel.').waitFor()
         await again.page.keyboard.press(keys)
       }

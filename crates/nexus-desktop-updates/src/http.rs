@@ -1,5 +1,5 @@
 //! A feed over HTTP: read a channel's `latest.json` and download one update file, with deadlines and failure codes.
-//! Nexus GPUI checks its feed with these and verifies the bytes with [`crate::verify`].
+//! The desktop app checks its feed with these and verifies the bytes with [`crate::verify`].
 //!
 //! The client is the host's: it must not follow redirects, so a request never leaves the URL it was meant for.
 //! TLS is reqwest's `rustls-no-provider` with aws-lc-rs installed by [`install_tls`].

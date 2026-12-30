@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { begun, captionParts, saidThrough, spread, timed, wordsThrough, type WordTime } from "./voice-reveal";
+import { begun, saidThrough, spread, timed, wordsThrough, type WordTime } from "./voice-reveal";
 
-// The caption shows only the words the voice has begun, in time with the audio.
+// The thread shows only the words the voice has begun, in time with the audio.
 
 const close = (actual: number[], expected: number[]) => actual.forEach((value, i) => expect(value).toBeCloseTo(expected[i], 9));
 
@@ -28,14 +28,12 @@ describe("the reveal", () => {
     expect(timed("Hi.", [])).toBeUndefined();
   });
 
-  it("ends the caption at the word being said, which the view emphasizes", () => {
+  it("ends what shows at the word being said", () => {
     const text = "One  two three.";
     expect(saidThrough(text, 0)).toBe("");
     expect(saidThrough(text, 2)).toBe("One  two");
     expect(saidThrough(text, 3)).toBe(text);
     expect(saidThrough(text, 9), "past the end, all of it").toBe(text);
-    expect(captionParts("One  two")).toEqual({ before: "One  ", current: "two" });
-    expect(captionParts("")).toEqual({ before: "", current: "" });
   });
 
   it("counts the phone voice's words from its boundary events", () => {

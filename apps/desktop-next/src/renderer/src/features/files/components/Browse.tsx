@@ -26,7 +26,7 @@ export function Browse({ session, title }: { session: string; title?: string }) 
       {!isProjectPlace(session) && <IconButton
         size="sm"
         icon={TextSearch}
-        label={by === 'name' ? 'Search in the text of files' : 'Find files by name'}
+        label="Search in the text of files"
         aria-pressed={by === 'text'}
         active={by === 'text'}
         onClick={() => {

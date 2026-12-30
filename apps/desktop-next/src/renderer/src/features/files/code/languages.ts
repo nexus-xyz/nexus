@@ -19,7 +19,7 @@ import type { Extension } from '@codemirror/state'
 // The editor's languages, a file of their own: to read their tables takes as long as the rest of the editor, and one
 // after the other neither of the two holds up the page (../index.ts).
 
-// The rest of the languages GPUI colours, by their older line-by-line modes.
+// The rest of the languages the desktop app colours, by their older line-by-line modes.
 const MODES: Record<string, StreamParser<unknown>> = {
   toml, go, sh: shell, bash: shell, zsh: shell, sql: standardSQL, c, h: c, cc: cpp, cpp, hpp: cpp, java, cs: csharp, kt: kotlin, kts: kotlin, rb: ruby, swift,
 }

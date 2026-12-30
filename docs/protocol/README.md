@@ -97,7 +97,7 @@ Calls about different resources do not wait for each other.
 The app sends its hello first:
 
 ```json
-{"hello": {"protocol": 2, "token": "…", "client": {"name": "nexus-web", "version": "0.42.0"}, "features": ["window", "secret"]}}
+{"hello": {"protocol": 2, "token": "…", "client": {"name": "nexus-desktop-electron", "version": "0.42.0"}, "features": ["window", "secret"]}}
 ```
 
 The server answers:
@@ -114,7 +114,7 @@ The server answers:
 ```
 
 - `protocol` is the version of this message format. This page specifies version 2.
-  Version 1 is the engine's older format, which today's desktop app speaks.
+  Version 1 is the engine's older format, which the older GPUI desktop app speaks. The Electron app speaks version 2.
 - A server that does not speak the app's version answers an error with code `protocol_unsupported`.
   The error carries the server's own hello, then the server closes.
 - `features` names optional parts. A server sends a feature's messages only to an app that listed it.

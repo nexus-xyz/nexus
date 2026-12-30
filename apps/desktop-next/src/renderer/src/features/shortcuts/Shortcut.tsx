@@ -3,7 +3,7 @@ import { Row } from '@/features/settings'
 import { refusal } from './refusals'
 import { takenBy } from './taken'
 import { plain, useDesktop } from '@/models/desktop'
-import { keyCaps, keysOfGlobal, modifierNames } from '@/models/keys'
+import { keyCaps, keysLabel, keysOfGlobal, modifierNames } from '@/models/keys'
 import { call, platform } from '@/services/platform'
 import { Button, Keys } from '@/ui'
 import { globalKeys } from './globalKeys'
@@ -74,7 +74,7 @@ export function Shortcut({ value, problem }: { value: string | null; problem: st
         size="sm"
         variant={recording || value === null ? 'secondary' : 'ghost'}
         className="-mr-1.5 px-1.5!"
-        aria-label="Change the shortcut of Ask Nexus"
+        aria-label={`Change the shortcut of Ask Nexus, ${recording ? 'press keys' : value ? keysLabel(keysOfGlobal(value)) : 'off'}`}
         onClick={() => {
           setError(undefined)
           setRecording(true)

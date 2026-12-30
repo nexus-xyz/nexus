@@ -30,7 +30,7 @@ use crate::motion;
 use crate::palette::Palette;
 pub(super) use nexus_desktop_composer::attachment_chips::{artifact_chips, attachment_chips};
 #[rustfmt::skip]
-pub(super) use crate::ui::composer_parts::{drop_overlay, toolbar_slot, HALO_WIDTH, halo_room, composer_frame, composer_tray, composer_shell, LINE_TOOL_LIFT, composer_line, composer_line_input, composer_line_tools, composer_stack, composer_stack_input, composer_stack_row, line_stacks, classic_input, classic_toolbar, attach_ring, send_circle, stop_ring, composer_note_line, activity_dot, activity_pill};
+pub(super) use crate::ui::composer_parts::{drop_overlay, toolbar_slot, HALO_WIDTH, halo_room, composer_frame, composer_tray, composer_shell, LINE_TOOL_LIFT, composer_line, composer_line_input, composer_line_tools, composer_stack, composer_stack_input, composer_stack_row, line_stacks, classic_input, classic_toolbar, with_overlay, attach_ring, send_circle, stop_ring, composer_note_line, activity_dot, activity_pill};
 
 /// Whether the composer's session works or waits on the person.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -397,12 +397,17 @@ impl Workspace {
                 if minimal {
                     return shell;
                 }
-                let text = classic_input(Workspace::pill_textarea(
-                    Textarea::new(&self.composer.text)
-                        .appearance(false)
-                        .on_paste(paste.clone()),
-                    cx.weak_entity(),
-                ))
+                let text = with_overlay(
+                    classic_input(Workspace::pill_textarea(
+                        Textarea::new(&self.composer.text)
+                            .appearance(false)
+                            .on_paste(paste.clone()),
+                        cx.weak_entity(),
+                    )),
+                    super::session_voice::composer_overlay(self, palette, cx),
+                    6.,
+                    6.,
+                )
                 .id("composer-text")
                 .when_some(
                     match &self.view {
@@ -442,8 +447,14 @@ impl Workspace {
                         bar.child(leaving(self.render_launch_right(palette, cx)))
                     })
                     .children(line_pill.take())
-                    .child(self.render_mic(palette, cx))
-                    .children(super::session_voice::composer_button(self, trading, palette, cx))
+                    // The mic, which mute replaces in a call, then Voice ⇄ End call (`session_voice.rs`).
+                    .child(super::session_voice::composer_controls(
+                        self,
+                        trading,
+                        self.render_mic(palette, cx).into_any_element(),
+                        palette,
+                        cx,
+                    ))
                     .child(toolbar_slot(
                         "stop-slot",
                         busy && !trading && !editing,
@@ -502,10 +513,15 @@ impl Workspace {
                 let tools = composer_line_tools()
                     // A chat's pill stays in the line, before the mic; a Code session's goes to the strip.
                     .children(line_pill)
-                    .child(self.render_mic(palette, cx))
-                    // Voice mode: one button before the send circle, as the Assistant's, wherever this
-                    // composer can send (`session_voice::composer_button`).
-                    .children(super::session_voice::composer_button(self, trading, palette, cx))
+                    // Voice mode: the mic, which mute replaces in a call, then Voice ⇄ End call, wherever this
+                    // composer can send (`session_voice::composer_controls`).
+                    .child(super::session_voice::composer_controls(
+                        self,
+                        trading,
+                        self.render_mic(palette, cx).into_any_element(),
+                        palette,
+                        cx,
+                    ))
                     .child(toolbar_slot(
                         "stop-slot",
                         busy && !trading && !editing,
@@ -586,11 +602,15 @@ impl Workspace {
                     composer_line()
                         .children(attach)
                         .child(
-                            composer_line_input(textarea)
-                                .relative()
-                                .child(measure)
-                                .id("composer-text")
-                                .when_some(max_height, |area, height| area.max_h(px(height)).overflow_y_scroll()),
+                            with_overlay(
+                                composer_line_input(textarea),
+                                super::session_voice::composer_overlay(self, palette, cx),
+                                0.,
+                                0.,
+                            )
+                            .child(measure)
+                            .id("composer-text")
+                            .when_some(max_height, |area, height| area.max_h(px(height)).overflow_y_scroll()),
                         )
                         .child(tools),
                 )
@@ -762,10 +782,14 @@ impl Workspace {
                 .debug_selector(|| "composer-stack".into())
                 .w_full()
                 .child(motion::reveal("composer-pay", pay.is_some(), pay))
+                // A voice call's notice: a poor connection, a refused microphone, minutes used up.
+                .children(super::session_voice::composer_notice(self, palette, cx))
                 .child(note)
                 .child(tray)
                 .child(composer)
-                .children(strip),
+                // The strip; while Nexus speaks in a call, "Talk or press Space to interrupt · Esc ends the call"
+                // over it, so the box never moves.
+                .children(super::session_voice::under_box(self, strip, palette, cx)),
             cx,
         )
     }

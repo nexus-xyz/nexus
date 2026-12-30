@@ -9,13 +9,15 @@ import { Swap } from './Swap'
 
 export function Avatar({ name, src, size = 24, square, className }: { name: string | null | undefined; src?: string | null; size?: number; square?: boolean; className?: string }) {
   const picture = useOwnPicture(src)
+  // Photos fill their circle. Logos keep the whole image, even on a dark surface.
+  const fit = square ? 'size-full bg-paper object-contain' : 'size-full object-cover'
   const [broken, setBroken] = useState<string>()
   // Already in the page, such as a photo this device keeps: it is there with the first frame, and no initials before it.
   const here = picture?.startsWith('data:') && picture !== broken ? picture : undefined
   return (
     <A.Root className={cn('inline-flex shrink-0 items-center justify-center overflow-hidden bg-muted select-none', square ? 'rounded-sm' : 'rounded-full', className)} style={{ width: size, height: size }}>
-      {here ? <img src={here} alt="" draggable={false} onError={() => setBroken(here)} className="size-full object-cover" /> : <>
-      {picture && picture !== broken && <A.Image src={picture} alt="" className="size-full object-cover" />}
+      {here ? <img src={here} alt="" draggable={false} onError={() => setBroken(here)} className={fit} /> : <>
+      {picture && picture !== broken && <A.Image src={picture} alt="" className={fit} />}
       {/* Drawn by CSS: a drawing of the name, and no words that a button around it would have to say. */}
       <A.Fallback className="font-semibold text-secondary before:content-[attr(data-initials)]" style={{ fontSize: Math.max(9, Math.round(size * 0.38)) }} data-initials={initials(name)} />
       </>}

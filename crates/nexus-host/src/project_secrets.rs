@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 
 use crate::cloud::CloudFile;
 use crate::files::Credentials;
+use crate::secrets::HistorySecrets;
 
 /// How long a setup's start waits for Nexus. A machine that boots after a sleep starts its host before the network is up
 /// or its new sign-in arrived: Gateway brings that within 40 seconds or puts the machine back to sleep.
@@ -39,18 +40,21 @@ struct Refused {
 }
 
 /// Asks Nexus for the machine's project secrets, from the host's folder (`cloud.json`, `credentials`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct FromNexus {
     pub cloud: PathBuf,
     pub credentials: PathBuf,
+    /// Where the host keeps the values that it takes out of what it sends. None: it takes none out.
+    pub(crate) known: Option<HistorySecrets>,
 }
 
 impl FromNexus {
     /// The source for the host whose folder is `dir`.
-    pub fn in_dir(dir: &Path) -> FromNexus {
+    pub(crate) fn in_dir(dir: &Path, known: Option<HistorySecrets>) -> FromNexus {
         FromNexus {
             cloud: dir.join("cloud.json"),
             credentials: dir.join(nexus_credentials::machine_key::CREDENTIALS_FILE),
+            known,
         }
     }
 
@@ -87,7 +91,13 @@ impl FromNexus {
             )
             .await;
         match answer {
-            Ok(answer) => Ok(secrets_in(&answer)),
+            Ok(answer) => {
+                let secrets = secrets_in(&answer);
+                if let Some(known) = &self.known {
+                    known.remember_given(secrets.pairs().iter().map(|(_, value)| value.as_str()));
+                }
+                Ok(secrets)
+            }
             Err(error) => refusal(error),
         }
     }
@@ -276,7 +286,7 @@ mod tests {
     #[tokio::test]
     async fn a_host_that_is_no_cloud_machine_asks_nothing() {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-        let source = FromNexus::in_dir(dir.path());
+        let source = FromNexus::in_dir(dir.path(), None);
         assert_eq!(source.for_agent().await, Ok(Secrets::default()));
         // A cloud machine without its Nexus key cannot ask, and says so.
         std::fs::write(dir.path().join("cloud.json"), r#"{"machineId":"cm_1"}"#).unwrap_or_else(|e| panic!("{e}"));
