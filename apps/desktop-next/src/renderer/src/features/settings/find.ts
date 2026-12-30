@@ -3,7 +3,7 @@
 /** Without case or accents, so that `revision` finds `Revisión`. */
 export const fold = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
 
-/** Names that pages had, here and in GPUI (settings_registry.rs `also`). */
+/** Names that pages had, here and in the desktop app. */
 export const ALSO: Record<string, string> = {
   preferences: 'appearance',
   'this-computer': 'computer',

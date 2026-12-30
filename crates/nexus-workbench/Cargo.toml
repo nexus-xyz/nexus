@@ -39,7 +39,7 @@ path = "src/bin/fake-agy.rs"
 test = false
 
 [features]
-# Optional parts that GPUI and the Rust CLI opt in to.
+# Optional parts that the desktop app and the Rust CLI opt in to.
 opencode = ["nexus-client/mcp", "nexus-session-types/opencode"]
 # Grok sessions. Desktop and the CLI enable this feature by default.
 grok = ["nexus-agents/grok", "nexus-session-types/grok"]

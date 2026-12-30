@@ -3,8 +3,6 @@
 The colour theme and layout rules every Nexus app follows, in one crate so each app accepts and refuses the same
 themes. It has no UI toolkit and no I/O, and it builds for `wasm32-unknown-unknown`.
 
-The desktop app uses it today (`crates/nexus-desktop-ui`: `colour_theme`, `colour_theme_account`,
-`colour_theme_builtin`, `theme_layout`), and keeps only what draws: the palette mapping and the worn theme.
 JavaScript apps use the TypeScript port in the kit (`packages/kit/src/theme-rules/`).
 
 ## Fixtures

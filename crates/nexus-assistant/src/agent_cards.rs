@@ -1,5 +1,5 @@
 //! The Assistant's cards and first open for a native shell, read strictly from the agent API's answers, with their
-//! words. Nexus GPUI draws them (`desktop-gpui/src/pages/agent.rs`). Each part names the kit
+//! words. Each part names the kit
 //! module it follows.
 //!
 //! - The Connect card (`kit/src/agent-chat.ts`'s `answerConnects`): a connector the answer needed.
@@ -123,7 +123,7 @@ pub struct ConnectorPresentation {
     pub icon: Option<(String, u32)>,
 }
 
-// Chat events identify services by id. Update this cache from GPUI entity callbacks.
+// Chat events identify services by id. Update this cache from the app's entity callbacks.
 thread_local! {
  static PRESENTATIONS: std::cell::RefCell<std::collections::BTreeMap<String,ConnectorPresentation>> =
  const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };

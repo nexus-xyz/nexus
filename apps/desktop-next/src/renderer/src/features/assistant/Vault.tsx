@@ -26,7 +26,7 @@ export function VaultRow({ open }: { open(): void }) {
   )
 }
 
-/** Which logins Nexus may use, what it asks for, and its card (GPUI: assistant_views/vault.rs). No secret comes here. */
+/** Which logins Nexus may use, what it asks for, and its card. No secret comes here. */
 export function VaultPage({ back }: { back(): void }) {
   const query = useVault()
   const [log, setLog] = useState(false)

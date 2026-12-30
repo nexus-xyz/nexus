@@ -1,6 +1,6 @@
 import type { Art } from './choice'
 
-// The pictures, drawn dot by dot. The first six come from the fields that GPUI's `backdrop_live.rs` draws them from (there
+// The pictures, drawn dot by dot. The first six come from generated fields (there
 // after Nexus's own `assets/backgrounds/make`), with time in them. Meadow is this app's own:
 //
 // - Eclipse: the light slides along the planet's edge, the corona's rays turn, and the stars twinkle.

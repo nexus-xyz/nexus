@@ -26,20 +26,22 @@ export function MovedBar({ session }: { session: string }) {
   const back = from && !why && !!status?.can?.includes('moveSession')
   const was = nameOf(moved.from)
   return (
-    <Pill role="status">
-      <span className="min-w-0 flex-1 text-pretty">
+    <Pill role="status" className="flex-wrap gap-y-1 max-sm:py-2">
+      <span className="min-w-40 flex-1 text-pretty [overflow-wrap:anywhere]">
         <span className="text-foreground">This session now runs on {nameOf(moved.to) ?? 'another account'}.</span>{' '}
         {was ? `It was on ${was}${why ? `, which ${why}` : ''}.` : 'It was on an account that is no longer connected.'}
         {back && ` If you switch back, ${row.busy ? 'this turn still finishes here, and ' : ''}the agent may not remember what was done since.`}
       </span>
-      <Button size="sm" onClick={() => keepPayer(row)}>
-        Keep account
-      </Button>
-      {back && (
-        <Button size="sm" onClick={() => void configureSession(session, { account: moved.from })}>
-          Switch back
+      <span className="ml-auto flex max-w-full flex-wrap justify-end gap-2">
+        <Button size="sm" onClick={() => keepPayer(row)}>
+          Keep account
         </Button>
-      )}
+        {back && (
+          <Button size="sm" onClick={() => void configureSession(session, { account: moved.from })}>
+            Switch back
+          </Button>
+        )}
+      </span>
     </Pill>
   )
 }

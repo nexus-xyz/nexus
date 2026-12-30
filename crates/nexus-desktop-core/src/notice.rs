@@ -1,6 +1,6 @@
 //! The workbench's notice: a short line at the foot of the window that outlives the panel that raised it, with one
 //! action at most (Undo after an archive). One at a time: a newer one replaces the older, and an action runs only while
-//! its notice is still the one on screen. Nexus GPUI draws from [`Notices`].
+//! its notice is still the one on screen. The desktop app draws from [`Notices`].
 
 use std::time::Duration;
 

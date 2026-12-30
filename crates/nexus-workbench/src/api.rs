@@ -1216,7 +1216,7 @@ impl Api {
                 }
             }
             // The sessions with their live fields, and nothing else: no agent check and no Gateway call, so a window
-            // may read it on each reconnect (GPUI's `live_fields.rs`).
+            // may read it on each reconnect.
             "wb_threads" => json(
                 blocking({
                     let wb = self.wb.clone();

@@ -24,6 +24,13 @@ const setup = {
       return ''
     })
     assert.equal(broken, '', `The command breaks ${broken}`)
+    const month = page.getByRole('meter', { name: 'Month' })
+    await month.scrollIntoViewIfNeeded()
+    const target = await month.evaluate((bar) => {
+      const { x, y, width, height } = bar.getBoundingClientRect()
+      return document.elementFromPoint(x + width / 2, y + height / 2)?.closest('button')?.textContent
+    })
+    assert.equal(target, 'Nexus budget', 'the meter should open the same usage page as its label')
   },
 }
 

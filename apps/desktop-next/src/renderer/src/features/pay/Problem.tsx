@@ -15,7 +15,7 @@ export function StopLine({ stop, onRetry, onPickModel }: { stop: Stop; onRetry?(
     <Pill role="alert" className="flex-wrap">
       <Icon icon={Gauge} size={14} className="text-warning" />
       {/* With more than one thing to do, the words have their line and the buttons the next. */}
-      <p className={cn('selectable min-w-0 flex-1 text-foreground', stop.smaller && onPickModel && 'basis-4/5 py-1')}>
+      <p className={cn('selectable min-w-40 flex-1 text-foreground', stop.smaller && onPickModel && 'basis-4/5 py-1')}>
         {stop.what} {stop.why && <span className="text-muted-foreground">{stop.why}</span>}
       </p>
       {stop.smaller && onPickModel && (

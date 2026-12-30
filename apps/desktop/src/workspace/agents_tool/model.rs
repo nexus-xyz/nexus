@@ -254,6 +254,30 @@ pub(super) fn port_of(node: &AgentNode) -> Option<String> {
         })
 }
 
+/// The dollar figure a node shows, when the lead's session shows dollars (`usd`, `Workspace::shows_usd`). A
+/// subsession pays on its own: the crew fold already left out its cost when its plan pays or Nexus does not price its
+/// agent, so the lead's plan does not hide it. A sub-agent of the lead follows the lead.
+pub(in crate::workspace) fn shown_cost(node: &AgentNode, usd: bool) -> Option<f64> {
+    node.cost_usd.filter(|_| usd || node.kind == AgentKind::Linked)
+}
+
+/// A sub-agent row's note on the right: what it spent, else its timer while it runs, else its steps. A priced child
+/// before its first call costs $0.00, so its timer or steps say more until it spends.
+pub(super) fn row_meta(node: &AgentNode, usd: bool, now: i64) -> Option<String> {
+    match shown_cost(node, usd).filter(|cost| *cost > 0.) {
+        Some(cost) => Some(crate::ui::format::usd_flat(cost)),
+        None if node.status.is_live() => Some(crew_fold::elapsed(
+            (node.ended_at.unwrap_or(now) - node.started_at).max(0),
+        )),
+        None if node.steps > 0 => Some(format!(
+            "{} {}",
+            node.steps,
+            if node.steps == 1 { "step" } else { "steps" }
+        )),
+        None => None,
+    }
+}
+
 /// One slice of the session total's bar: who spent it, the route hue it wears, and how much.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Share {

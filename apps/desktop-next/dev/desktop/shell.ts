@@ -6,6 +6,7 @@ import electron from 'electron'
 import type { Page } from 'playwright-core'
 import { type Checks, desk, pause, secondLaunch, until, windows } from './lab'
 import { hashOf } from '../hash'
+import { onBrowser } from './browser'
 
 /** The window shell by hand: its size, keys, the sidebar, the shortcuts page, notices and the tray. */
 const hash = hashOf
@@ -13,6 +14,18 @@ const go = (page: Page, to: string) => page.evaluate((to) => void (location.hash
 const modKey = (key: string) => spawnSync('xdotool', ['key', '--clearmodifiers', key])
 
 export const shell: Checks = {
+  'window: a compact Browser tab closes without closing the pane': onBrowser(async ({ page, app }) => {
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(900, 700))
+    await page.keyboard.press('Control+Shift+B')
+    await page.getByText('Open a page').waitFor()
+    const browser = page.getByRole('tab', { name: 'Browser', selected: true })
+    await browser.and(page.getByTitle('Browser', { exact: true })).waitFor()
+    const close = page.getByRole('button', { name: 'Close Browser', exact: true })
+    assert.ok(await close.isVisible(), 'the open tab has a close button')
+    await close.click()
+    await page.getByRole('tab', { name: 'Browser' }).waitFor({ state: 'detached' })
+    await page.getByRole('tab', { name: 'Changes', selected: true }).waitFor()
+  }, null),
   'window: 1280 x 820, never smaller than 720 x 480, and Ctrl+Q quits': async ({ app }) => {
     const [size, least] = await app.evaluate(({ BrowserWindow }) => {
       const win = BrowserWindow.getAllWindows()[0]!

@@ -5,7 +5,7 @@ use nexus_desktop_updates::manifest::{Manifest, package_target};
 
 const SAMPLE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../apps/desktop/packaging/testdata/latest.json"
+    "/../../apps/desktop-next/packaging/notice/testdata/latest.json"
 ));
 
 /// The package keys the release publishes: one per platform it builds.

@@ -1,6 +1,6 @@
 import type { Shots } from './shots'
 
-// The see-through window over a painted desktop (`&wallpaper`), as the GPUI app's NEXUS_FROST_PREVIEW has it.
+// The see-through window over a painted desktop (`&wallpaper`), as NEXUS_FROST_PREVIEW has it.
 
 const session: Shots[string] = {
   path: '/session/cs_login',

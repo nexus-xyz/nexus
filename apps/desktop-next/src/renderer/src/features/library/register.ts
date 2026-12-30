@@ -5,7 +5,7 @@ import { DueAnswers } from './DueAnswers'
 
 declare module '@/models/navigation/route' {
   interface Routes {
-    library: { tab?: string; open?: string; v?: string }
+    library: { tab?: string; open?: string; v?: string; edit?: string }
   }
 }
 

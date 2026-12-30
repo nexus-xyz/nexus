@@ -8,24 +8,23 @@ Releases ([CHANGELOG.md](CHANGELOG.md)).
 
 | Artifact | Where it is set |
 | --- | --- |
-| Nexus Desktop (`apps/desktop`) | `version` in `apps/desktop/Cargo.toml` |
+| Nexus Desktop (`apps/desktop-next`) | `version` for a build beside the older app, and `versionInstalled` for a release that takes its place, in `apps/desktop-next/package.json` |
 | `nexus-host` (`crates/nexus-host`) | `crates/nexus-host/VERSION`. Never lower it |
 | `nexus` CLI (`apps/cli`) | the root `VERSION` file |
 | Phone app (`apps/mobile`) | `apps/mobile/VERSION`, with the version in `app.json` |
 | `@nexus/kit` (`packages/kit`) | none: each release is one commit |
 | `@nexus-xyz/protocol` (built from `packages/kit`) | the version given to `pack-client.mjs` |
 | `nexus-client` | `version` in `crates/nexus-client/Cargo.toml` |
-| `nexus-agents`, `nexus-providers`, `nexus-local-agents`, `nexus-agent-memory` | `[workspace.package] version` in the root `Cargo.toml` |
+| `nexus-client-core`, `nexus-credentials`, `nexus-agent-memory`, `nexus-agents`, `nexus-providers`, `nexus-local-agents` | `[workspace.package] version` in the root `Cargo.toml` |
 
 The root `VERSION` file is the CLI's version. `apps/cli/build.rs` reads it through `build/version.rs` and adds the
 git short sha, so `nexus version` says `<VERSION>+<sha>`. The `version` in the CLI's own `Cargo.toml` (from the
 workspace) is not used by the CLI.
 
-`VERSION` does not set the desktop app's version. The app's version is `version` in `apps/desktop/Cargo.toml`.
-The app and `nexus-host` read `VERSION` only to get the git sha they add to the host's version.
-While `apps/desktop` is here, raise `crates/nexus-host/VERSION` with it: the old app asks for a host of its own version.
+`VERSION` does not set the desktop app's version. That comes from `apps/desktop-next/package.json`.
+`nexus-host` reads `VERSION` only to get the git sha it adds to the host's version.
 
-The crates' versions are separate again. `nexus-client` has its own. The other four take the workspace version.
+The crates' versions are separate again. `nexus-client` has its own. The other six take the workspace version.
 None is published to crates.io yet. The internal crates (`publish = false`) are never released on their own.
 
 ## How each artifact is released
@@ -36,18 +35,29 @@ releases, with its own token. Each workflow's header comment says what it publis
 
 | Artifact | Workflow | Tag |
 | --- | --- | --- |
-| Desktop, stable | `release.yml`, channel `stable` | `v<x.y.z>` |
-| Desktop, beta | `release.yml`, channel `beta` | `v<x.y.z>-beta.<N>`, a prerelease |
-| Desktop, rehearsal | `release.yml`, channel `rehearsal` | none |
+| Desktop, installed stable | `desktop-next-release.yml`, channel `stable`, place `installed` | `v<x.y.z>` |
+| Desktop, installed beta | `desktop-next-release.yml`, channel `beta`, place `installed` | `v<x.y.z>-beta.<N>`, a prerelease |
+| Desktop, beside beta | `desktop-next-release.yml`, channel `beta`, place `beside` | `desktop-next-v<x.y.z>-beta.<N>`, a prerelease |
+| Desktop, dry run | `desktop-next-release.yml`, `dry_run` on | none |
+| Switch of the older GPUI app | `desktop-next-release.yml`, `switch_to` a version or `off` | none |
+| Move the Electron feed back | `desktop-next-release.yml`, `move_back_to` set to a published version | none |
 | CLI | `cli-release.yml`, `dry_run` off | `cli-v<VERSION>`; a beta (`cli-v<x.y.z>-<pre>`) is a prerelease |
 | Phone app | `mobile-release.yml`, `dry_run` off | `mobile-v<apps/mobile/VERSION>` |
 | Kit | `kit-release.yml`, on its own for each push to `main` that changes `packages/kit` | `kit-<commit sha>`, a prerelease |
 | `@nexus-xyz/protocol` | none yet: by hand, see below | none |
 | Crates | none yet | none |
 
-To release the desktop app step by step, follow `apps/desktop/packaging/RELEASE-YOURSELF.md`. The desktop's release
-design, and what the release needs, are in `apps/desktop/packaging/RELEASE.md` and
-`apps/desktop/packaging/ON-DEMAND-RELEASE.md`. The phone app's are in `apps/mobile/README.md`, "Releases".
+`release.yml` keeps its file name: the downloads bucket trusts its cloud identity only for that file on `main`.
+Its `next` job checks the files again, makes the tag, uploads them and moves the feed. `desktop-next-release.yml`
+calls it for a release, a feed move back and the switch.
+With `next=back`, `release.yml` moves only the Electron feed. It does not change the older app’s `latest.json`.
+The older GPUI app gets no new releases. People who still run it get Nexus Desktop through `latest.json` and its
+`next` entry, as the switch in [apps/desktop-next/docs/RELEASE.md](apps/desktop-next/docs/RELEASE.md) describes.
+
+The desktop app's release design and steps are in [apps/desktop-next/docs/RELEASE.md](apps/desktop-next/docs/RELEASE.md).
+What to do for a user who is stuck on an old version is in
+[apps/desktop-next/docs/STUCK-UPDATES.md](apps/desktop-next/docs/STUCK-UPDATES.md).
+The phone app's release is in [apps/mobile/README.md](apps/mobile/README.md), "Releases".
 
 ### The core protocol's client for npm
 
@@ -71,3 +81,4 @@ A published version never changes. To fix a release, release the next number.
 
 1. Make sure the commit is on `main` and its checks are green.
 2. For the CLI, the phone app or a crate, raise the version in a pull request first, and merge it.
+3. For the desktop app, set `versionInstalled` or `version` in `apps/desktop-next/package.json` in a pull request first, and merge it.

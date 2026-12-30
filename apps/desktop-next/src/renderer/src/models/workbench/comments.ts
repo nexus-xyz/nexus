@@ -2,7 +2,7 @@ import { bySession, kept } from '../kept'
 import { scopedStore } from '../scope'
 
 // Comments on lines of a diff. They wait by the composer as chips, and go ahead of the next message as Markdown the
-// agent reads: the same text as the GPUI app's (nexus-workbench/src/diff_comment.rs).
+// agent reads: the same text as the desktop app's (nexus-workbench/src/diff_comment.rs).
 
 export interface Comment {
   id: string

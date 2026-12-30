@@ -7,7 +7,7 @@ import { visible } from '@/lib/visible'
 import { useAccess } from '@/models/access'
 import { navigate, replaceRoute, useNavigation } from '@/models/navigation'
 import { notify } from '@/models/notices'
-import { call } from '@/services/platform'
+import { call, platform } from '@/services/platform'
 import { Badge, Button, EmptyState, IconButton, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Select, Textarea } from '@/ui'
 import type { LibrarySkill, SkillDetail } from '@shared/rest/catalog'
 import { PublishSkill } from './PublishSkill'
@@ -40,6 +40,7 @@ export function PromotionRequests() {
 type Open = { id: string; name: string } | { draft: string } | null
 
 function Yours({ onRequest }: { onRequest(id: string): void }) {
+  const local = platform().has.localEngine
   const skills = useQuery({ queryKey: ['skills', 'mine'], queryFn: () => call('catalog.mine') })
   // A Gateway without the catalog answers this with an error: there is then nothing to publish to.
   const published = useQuery({ queryKey: ['skills', 'published'], queryFn: () => call('catalog.published'), retry: false })
@@ -86,10 +87,12 @@ function Yours({ onRequest }: { onRequest(id: string): void }) {
               </Row>
             ))}
             {all.length === 0 && (
-              <Row label="No skills yet" hint="Write one, import a SKILL.md file, or import the skills you already use.">
-                <Button size="sm" onClick={() => navigate('settings', { section: 'bring-setup' })}>
-                  Import settings
-                </Button>
+              <Row label="No skills yet" hint={local ? 'Write one, import a SKILL.md file, or import the skills you already use.' : 'Write one, or import a SKILL.md file.'}>
+                {local && (
+                  <Button size="sm" onClick={() => navigate('settings', { section: 'bring-setup' })}>
+                    Import settings
+                  </Button>
+                )}
               </Row>
             )}
           </Section>
@@ -158,9 +161,8 @@ function Detail({ id, name, back, onRequest }: { id: string; name: string; back(
       hint={visible(skill.description)}
       action={<Actions skill={skill} version={version} back={back} edit={(content) => setEditing({ content, base: skill.version })} request={() => setAsking(version)} />}
     >
-      <div className="mb-3 flex min-h-7 items-center gap-3 text-sm text-muted-foreground">
-        {skill.versions.length > 1 ? <Select label="Version" value={String(version)} onValueChange={(v) => setPicked(Number(v))} options={skill.versions.map((v) => ({ value: String(v), label: made(v) }))} /> : made(version)}
-        <span className="flex-1" />
+      <div className="mb-3 flex min-h-7 flex-wrap items-center gap-3 text-sm text-muted-foreground">
+        {skill.versions.length > 1 ? <Select className="shrink-0" label="Version" value={String(version)} onValueChange={(v) => setPicked(Number(v))} options={skill.versions.map((v) => ({ value: String(v), label: made(v) }))} /> : made(version)}
         <Link name={skill.name} />
       </div>
       <Text key={version} id={id} version={version} />
@@ -180,14 +182,14 @@ function Link({ name }: { name: string }) {
   const { live } = useLive(name)
   if (!live) return null
   return (
-    <>
+    <span className="ml-auto flex items-center gap-3 whitespace-nowrap">
       <Badge tone="success">Published</Badge>
       {live.handle && (
         <button type="button" className="underline" onClick={() => web.openSite(`/${live.handle}/${live.slug}`)}>
           View on the web
         </button>
       )}
-    </>
+    </span>
   )
 }
 

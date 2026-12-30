@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import { checkCitations, citations, normalise } from './cite'
 import { fold } from './pageIndex'
 
-// The cases are of the GPUI app's checker: nexus #2915.
+// The cases are of the desktop app's checker: nexus #2915.
 
 const SIX = ['i', 'ii', 'iii', '1', '2', '3']
 const BOOK = [

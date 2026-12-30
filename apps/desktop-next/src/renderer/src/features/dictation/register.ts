@@ -13,7 +13,6 @@ defineCommand({
   label: 'Dictate',
   icon: Mic,
   group: 'Session',
-  // GPUI has no key for it.
   keys: 'Mod+Shift+Y',
   when: () => useAccount.getState().auth.status === 'signed-in' && button() !== null,
   run: () => button()?.click(),

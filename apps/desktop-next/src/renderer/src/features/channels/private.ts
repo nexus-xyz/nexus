@@ -4,7 +4,7 @@ import { call } from '@/services/platform'
 import { readable } from './text'
 
 // "Ask Nexus privately" beside a channel or a thread. Each one keeps its own talk and draft, only this person sees
-// it, and nothing is posted from here (GPUI: nexus-desktop-channels/src/nexus.rs).
+// it, and nothing is posted from here.
 
 export interface Turn {
   question: string

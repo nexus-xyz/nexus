@@ -1,6 +1,6 @@
-import { useQuery } from '@tanstack/react-query'
+import { type QueryKey, useQuery } from '@tanstack/react-query'
 import { X } from 'lucide-react'
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import type { GatewayProject } from '@shared/rest/projects'
 import { confirm, DangerRow, Row, Section, useSave } from '@/features/settings'
 import { useAccess } from '@/models/access'
@@ -12,32 +12,51 @@ import { call } from '@/services/platform'
 import { IconButton, Input, Select } from '@/ui'
 
 /** A field that saves on Enter and when it is left. Nothing typed, or Escape, keeps what was there. */
-function Saved({ label, value, placeholder, may, empty, max, onSave }: { label: string; value: string; placeholder?: string; may: boolean; empty?: boolean; max?: number; onSave(value: string): void }) {
+function Saved({ label, hint, field, value, placeholder, may, empty, max, refresh, onSave, children }: {
+  label: string
+  hint?: string
+  field: string
+  children?: ReactNode
+  value: string
+  placeholder?: string
+  may: boolean
+  empty?: boolean
+  max?: number
+  refresh: QueryKey[]
+  onSave(value: string): Promise<unknown>
+}) {
+  // A blur saves only this field. Tab must still reach the next one while the request runs.
+  const { save, busy, status } = useSave(...refresh)
   const [typed, setTyped] = useState<string>()
   const done = () => {
     const next = typed?.trim()
     setTyped(undefined)
-    if (next !== undefined && next !== value && (next || empty)) onSave(next)
+    if (next !== undefined && next !== value && (next || empty)) void save(() => onSave(next))
   }
   return (
-    <Input
-      aria-label={label}
-      disabled={!may}
-      value={typed ?? value}
-      placeholder={placeholder}
-      maxLength={max}
-      className="w-56"
-      onChange={(event) => setTyped(event.target.value)}
-      onBlur={done}
-      onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing) return
-        if (event.key === 'Enter') event.currentTarget.blur()
-        if (event.key === 'Escape' && typed !== undefined) {
-          event.stopPropagation()
-          setTyped(undefined)
-        }
-      }}
-    />
+    <Row label={<span className="flex flex-wrap items-center gap-x-2">{label}{status}</span>} hint={hint}>
+      <span className="flex items-center gap-2">
+        <Input
+          aria-label={field}
+          disabled={!may || busy}
+          value={typed ?? value}
+          placeholder={placeholder}
+          maxLength={max}
+          className="w-56"
+          onChange={(event) => setTyped(event.target.value)}
+          onBlur={done}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return
+            if (event.key === 'Enter') event.currentTarget.blur()
+            if (event.key === 'Escape' && typed !== undefined) {
+              event.stopPropagation()
+              setTyped(undefined)
+            }
+          }}
+        />
+        {children}
+      </span>
+    </Row>
   )
 }
 
@@ -47,28 +66,49 @@ export function General({ project }: { project: GatewayProject }) {
   const org = orgName || 'the organization'
   const linked = useQuery({ queryKey: ['linked-repos'], queryFn: () => call('projects.linkedRepos'), retry: false, enabled: admin })
   const described = useQuery({ queryKey: ['project-description', id], queryFn: () => call('projects.description', { project: id }), retry: false })
-  const naming = useSave(['project', id], ['project-description', id])
   // Null: the server keeps none. A member sees the row when there is something to read.
   const about = typeof described.data === 'string' && (admin || described.data) ? described.data : null
   const listing = useSave(['project', id], ['project-setup', id])
   const more = (linked.data ?? []).filter(({ key }) => !repos.some((repo) => repo.key === key))
   return (
     <>
-      <Section title="About" action={naming.status}>
-        <Row label="Name" hint={personal ? 'Only you see it.' : `Everyone in ${org} sees it.`}>
-          <Saved label="Project name" value={name} may={admin && !naming.busy} onSave={(next) => void naming.save(() => call('projects.rename', { project: id, name: next }).then(readCloudProjects))} />
-        </Row>
+      <Section title="About">
+        <Saved
+          label="Name"
+          hint={personal ? 'Only you see it.' : `Everyone in ${org} sees it.`}
+          field="Project name"
+          value={name}
+          may={admin}
+          refresh={[['project', id]]}
+          onSave={(next) => call('projects.rename', { project: id, name: next }).then(readCloudProjects)}
+        />
         {about !== null && (
-          <Row label="Description">
-            <Saved label="Project description" value={about} placeholder="What it's for" empty max={2000} may={admin && !naming.busy} onSave={(text) => void naming.save(() => call('projects.saveDescription', { project: id, text }))} />
-          </Row>
+          <Saved
+            label="Description"
+            field="Project description"
+            value={about}
+            placeholder="What it's for"
+            empty
+            max={2000}
+            may={admin}
+            refresh={[['project-description', id]]}
+            onSave={(text) => call('projects.saveDescription', { project: id, text })}
+          />
         )}
       </Section>
       <Section title={`Repositories (${repos.length})`} hint="Cloud machines clone each one at its branch." action={listing.status}>
         {repos.map((repo) => (
-          <Row key={repo.key} label={repo.name}>
-            <span className="flex items-center gap-2">
-            <Saved label={`Branch of ${repo.name}`} value={repo.base} placeholder="The default branch" empty may={admin && !listing.busy} onSave={(base) => void listing.save(() => call('projects.setRepo', { project: id, repo: repo.key, base: base || null }))} />
+          <Saved
+            key={repo.key}
+            label={repo.name}
+            field={`Branch of ${repo.name}`}
+            value={repo.base}
+            placeholder="The default branch"
+            empty
+            may={admin}
+            refresh={[['project', id], ['project-setup', id]]}
+            onSave={(base) => call('projects.setRepo', { project: id, repo: repo.key, base: base || null })}
+          >
             {admin && (
               <IconButton
                 icon={X}
@@ -77,8 +117,7 @@ export function General({ project }: { project: GatewayProject }) {
                 onClick={() => confirm({ title: `Remove ${repo.name} from ${name}?`, body: "New sessions won't have it. Copies that are already cloned aren't deleted. Nexus checks the project's setup again.", action: 'Remove', danger: true, run: () => call('projects.removeRepo', { project: id, repo: repo.key }).then(refreshLinks) })}
               />
             )}
-            </span>
-          </Row>
+          </Saved>
         ))}
         {repos.length === 0 && <Row label="No repositories yet" hint="Sessions start in an empty folder." />}
         {admin && (

@@ -52,11 +52,19 @@ export function arrange<T extends Entry>(sorted: readonly T[], name: ArrangedReg
   return kept.map((item) => (item.fixed ? item : moving[at++]!))
 }
 
+/** What the registries show. In a window opened with the default interface, nothing. */
 let arrangement: Arrangement | null = null
+/** The person's own layer: what `setArrangement` was given last. */
+let own: Arrangement | null = null
 const resets = new Set<() => void>()
+
+/** The person's own layer, exactly what `setArrangement` was given last. Not what the registries show, which other
+ *  layers (a theme's layout) or the default interface can change. */
+export const currentArrangement = () => own
 
 /** Changes what the arranged registries show, at once and without a reload. `null`: the default interface, which a window opened with it keeps. */
 export function setArrangement(next: Arrangement | null) {
+  own = next
   arrangement = defaultInterface ? null : next
   for (const reset of resets) reset()
 }

@@ -12,7 +12,7 @@ on:
     types: [checks_requested]
   push:
     branches: [main]
-    paths: ["apps/desktop/packaging/**", "crates/**", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/desktop.yml", ".github/scripts/ci_changed.py", ".github/scripts/queue_proof.py"]
+    paths: ["apps/desktop/packaging/**", "apps/desktop-next/packaging/**", "crates/**", "Cargo.toml", "apps/*/Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "deny.toml", ".cargo/**", "build/**", ".github/workflows/desktop.yml", ".github/scripts/ci_changed.py", ".github/scripts/queue_proof.py"]
 
 permissions:
   contents: read
@@ -26,7 +26,7 @@ concurrency:
 env:
   # The paths whose change runs this workflow, the same as push's `paths:` above. Read by the changes job.
   CI_PATHS: >-
-    apps/desktop/packaging/** crates/** Cargo.toml apps/*/Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml deny.toml .cargo/** build/** .github/workflows/desktop.yml .github/scripts/ci_changed.py
+    apps/desktop/packaging/** apps/desktop-next/packaging/** crates/** Cargo.toml apps/*/Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml deny.toml .cargo/** build/** .github/workflows/desktop.yml .github/scripts/ci_changed.py
     .github/scripts/queue_proof.py
   # A push skips when a green merge queue run of this workflow on the same commit passed these (`job` or
   # `job :: step`), and the push changes neither the Rust cache key's inputs nor this file (.github/scripts/queue_proof.py).
@@ -164,13 +164,13 @@ jobs:
       # The one-line installers, against a local fake feed. Each runner tests the script for its own system.
       - name: installer tests
         if: ${{ needs.changes.outputs.draft != 'true' }}
-        run: node --test apps/desktop/packaging/install/install.test.mjs
-      # The release's feed script (packaging/feed.py), the notice script (packaging/notice.py) and the Homebrew cask
+        run: node --test apps/desktop-next/packaging/install/install.test.mjs
+      # The release's feed script (packaging/feed.py), the notice script (apps/desktop-next/packaging/notice) and the Homebrew cask
       # (packaging/homebrew/render.py). The updater crate's tests read the same sample manifest and the same notice cases.
       # The Linux package recipes (packaging/linux/test_packages.py): each one depends on bubblewrap.
       - name: Feed and notice script tests
         if: ${{ runner.os == 'Linux' && needs.changes.outputs.draft != 'true' }}
-        run: python3 -m unittest apps/desktop/packaging/test_feed.py apps/desktop/packaging/test_notice.py apps/desktop/packaging/homebrew/test_render.py apps/desktop/packaging/linux/test_packages.py
+        run: python3 -m unittest apps/desktop/packaging/test_feed.py apps/desktop-next/packaging/notice/test_notice.py apps/desktop/packaging/homebrew/test_render.py apps/desktop/packaging/linux/test_packages.py
 
   # The one desktop check the main ruleset requires. A matrix job that `if:` skips reports one check under its
   # unexpanded name, so the three desktop (<os>) checks would never report on a change outside CI_PATHS. This job

@@ -2,7 +2,7 @@ import type { Row } from '@/models/sessions'
 import { writtenPage } from '@/lib/writtenPage'
 import { changedLines, fileOf } from './toolFile'
 
-// What one turn made: the files its calls wrote, and the pages its commands published (GPUI answer_links.rs). It is read from the
+// What one turn made: the files its calls wrote, and the pages its commands published. It is read from the
 // calls, so it is there with the answer, on every computer and after a restart. What a command wrote is not in it:
 // Changes has the whole turn.
 

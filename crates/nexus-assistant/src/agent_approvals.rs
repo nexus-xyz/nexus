@@ -1,6 +1,5 @@
 //! Approvals for a native shell: `GET /agent/approvals/settings`'s body read strictly, as the kit's
-//! `approvalsViewOf`, and the words of the view, as Nexus UI's `lib/agent-approvals.ts`. Nexus GPUI draws it
-//! (`desktop-gpui/src/pages/agent/approvals.rs`).
+//! `approvalsViewOf`, and the words of the view, as Nexus UI's `lib/agent-approvals.ts`.
 
 use serde_json::{Value, json};
 

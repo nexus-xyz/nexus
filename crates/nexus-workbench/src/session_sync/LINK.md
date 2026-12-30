@@ -552,9 +552,8 @@ other processes read `off` while no host holds the folder's lock. `control::Sett
 Remote control panel, `nexus devices serve` prints each change, and a `nexus claude` or `nexus codex` run prints it in
 its footer (and as `link` in its JSON summary).
 
-The desktop app's keep-awake worker (`apps/desktop/src/keep_awake.rs`) holds idle sleep while Remote control is on and
-an agent turn runs here, and the whole time Remote control is on when Settings › Keep awake says so (on a laptop, only
-on power). On macOS the app sends the will-sleep notice to the link host through its socket
-(`crates/nexus-desktop-services/src/will_sleep.rs`, `local::will_sleep`). Linux and Windows have no will-sleep hook yet, and
-`nexus devices serve` neither holds the computer awake nor watches for sleep: its phones learn of a sleep from the
-link's silence.
+The Electron app holds idle sleep in `apps/desktop-next/src/main/awake.ts`: while Remote control is on and an agent
+turn runs here, it holds the computer, and it holds it the whole time Remote control is on when Settings says so (on a
+laptop, only on power). The link host accepts a will-sleep notice through its socket (`local::will_sleep`, and
+`nexus_workbench::device_link::will_sleep`). The Electron app does not send it yet, and `nexus devices serve` neither
+holds the computer awake nor watches for sleep: its phones learn of a sleep from the link's silence.
