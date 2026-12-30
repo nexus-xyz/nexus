@@ -83,7 +83,7 @@ export function Card({ title, agent, logo, place, note, error, more = 0, childre
           {error}
         </p>
       )}
-      <footer className="flex flex-wrap items-center justify-end gap-2">
+      <footer className="@container/footer flex flex-wrap items-center justify-end gap-2">
         {note && <span className="mr-auto min-w-0 truncate text-xs text-muted-foreground">{note}</span>}
         {footer}
       </footer>
