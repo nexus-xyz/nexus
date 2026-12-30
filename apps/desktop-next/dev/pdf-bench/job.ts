@@ -1,5 +1,11 @@
 export interface Job {
-  kind: 'baseline' | 'micro' | 'transport' | 'open' | 'render' | 'compute' | 'parallel' | 'text' | 'quick' | 'viewer' | 'book' | 'vector'
+  kind: 'theme' | 'baseline' | 'micro' | 'transport' | 'open' | 'render' | 'compute' | 'parallel' | 'indexEqual' | 'text' | 'quick' | 'viewer' | 'book' | 'reader' | 'blank' | 'vector' | 'park'
+  process?: boolean
+  resume?: { page: number; down: number }
+  /** `park`: read the whole book first, and come back. */
+  fling?: boolean
+  /** `park`: rest in the page itself: the book closes and its picture stays. Without it, the reader is a process of its own. */
+  inPlace?: boolean
   canvasControl?: boolean
   timeout?: number
   path: string
@@ -17,8 +23,17 @@ export interface Job {
   disableFontFace?: boolean
   hwa?: boolean
   rw?: boolean
+  /** Read the text in the reader's own workers. */
+  pool?: boolean
   text?: boolean
   viewW?: number
   buffer?: number
   footprint?: boolean
+  /** `reader`: rest the pointer on the row first, for `hoverMs`. */
+  hover?: boolean
+  hoverMs?: number
+  /** `reader`: go on looking at the memory for a minute and a half after the close. */
+  settle?: boolean
+  /** `reader`: how long the made-up engine takes for one answer. */
+  engineMs?: number
 }

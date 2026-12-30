@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { Book } from './book'
+import { Painter } from './read/painter'
 import { FRESH } from './reading'
 
 const call = vi.hoisted(() => vi.fn())
@@ -44,7 +45,7 @@ afterEach(() => {
   call.mockReset()
 })
 
-async function open() {
+async function open(theme: 'light' | 'dark' = 'light') {
   const idle = vi.fn()
   const transferFromImageBitmap = vi.fn()
   const preview = { dataset: {}, getContext: () => ({ transferFromImageBitmap }), remove: vi.fn() }
@@ -57,7 +58,7 @@ async function open() {
   vi.stubGlobal('document', { createElement: (tag: string) => tag === 'canvas' ? preview : { remove() {} }, addEventListener() {} })
   vi.stubGlobal('createImageBitmap', async () => ({ width: 2, height: 2, close() {} }))
   const host = { prepend() {}, addEventListener() {} } as unknown as HTMLDivElement
-  const book = new Book(host, Uint8Array.of(1), FRESH)
+  const book = new Book(host, Uint8Array.of(1), { ...FRESH, theme })
   await vi.waitFor(() => expect(events.has('pagerendered')).toBe(true))
   const now = vi.spyOn(performance, 'now').mockReturnValue(0)
   const start = (source = view) => events.get('pagerender')!({ source })
@@ -150,5 +151,22 @@ it('drops a draw when zoom changes within the same bucket', async () => {
   events.get('scalechanging')!({ scale: 1.01 })
   finish(60)
   expect(idle).not.toHaveBeenCalled()
+  book.close()
+})
+
+it('reveals and caches a dark page only after the shader finishes', async () => {
+  let done!: () => void
+  const drawn = new Promise<void>((resolve) => { done = resolve })
+  vi.spyOn(Painter.prototype, 'draw').mockReturnValue(drawn)
+  const { book, start, finish, idle } = await open('dark')
+  call.mockResolvedValueOnce(null)
+  start()
+  finish(60)
+  expect(view.canvas.dataset).not.toHaveProperty('themed')
+  expect(idle).not.toHaveBeenCalled()
+  done()
+  await drawn
+  expect(view.canvas.dataset).toHaveProperty('themed')
+  expect(idle).toHaveBeenCalledOnce()
   book.close()
 })

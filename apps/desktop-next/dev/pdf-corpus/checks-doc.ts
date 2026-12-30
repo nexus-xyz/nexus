@@ -452,7 +452,7 @@ export async function zoom(ctx: Ctx): Promise<Outcome> {
   if (!tried.length) return skip('no paragraph of three lines on the sampled pages')
   const bad: string[] = []
   for (const trial of tried) {
-    const truth = ctx.truth(trial.page)
+    const truth = ctx.wordReference(trial.page)
     if (!truth) continue
     const { glyphs } = await ctx.text(trial.page)
     const middle = trial.block.lines[Math.floor(trial.block.lines.length / 2)]!
@@ -524,9 +524,9 @@ export async function theme(ctx: Ctx): Promise<Outcome> {
   for (const page of pages) {
     const light = await drawPage(ctx.pdf, page, 1.5)
     const dark = new Uint8ClampedArray(light.data)
-    recolour('dark', dark)
+    recolour('dark', dark, light.width)
     const sepia = new Uint8ClampedArray(light.data)
-    recolour('sepia', sepia)
+    recolour('sepia', sepia, light.width)
     const [lightMean, darkMean] = [luminance(light.data), luminance(dark)]
     if (lightMean > 0.6 && darkMean > 0.5) paper.push(`p.${page} is ${lightMean.toFixed(2)} light and ${darkMean.toFixed(2)} on Dark`)
     for (let at = 0; at < light.data.length; at += 4) {

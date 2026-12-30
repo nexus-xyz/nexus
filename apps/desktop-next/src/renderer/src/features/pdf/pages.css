@@ -46,6 +46,14 @@
   touch-action: none;
 }
 
+[data-paper] .ocrLayer {
+  font-family: sans-serif;
+  pointer-events: none;
+}
+[data-paper] .ocrLayer span {
+  pointer-events: auto;
+}
+
 /* pdf.js fits a two-page spread into the pane as if the pages met edge to edge, then adds 3.5 px at the
    spread and 5 px at each side of each page. Fit width left the right page 23 px past the edge. */
 [data-pdf] .pdfViewer.removePageBorders .spread {

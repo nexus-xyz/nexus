@@ -50,6 +50,17 @@ folder picker, theme           engine, sockets, Gateway's REST API       the cor
   each minute (15 s while it works), and nothing while the window is hidden. On the website there is no such stand-in.
   Both speak the core protocol ([CORE-PROTOCOL.md](CORE-PROTOCOL.md)). Files, git and terminals come from it too, so this app has no `node-pty`.
 
+### PDF frames
+
+The desktop page opens each PDF in a sandboxed frame at `app://pdf`.
+Only that frame can embed the sandboxed form at `app://xfa`.
+Neither frame has a preload or access to main.
+The reader port accepts ranges, notes, reading positions, cache entries, recognition requests and exports for the open file.
+The page handles shortcuts, notices, questions and requests to open the file or a web link.
+It asks before opening a link.
+After a quiet minute, the page keeps a picture and releases the frame.
+The browser runs the reader in the page.
+
 ## 2. How the page reaches the world
 
 There is one door: `services/platform`.

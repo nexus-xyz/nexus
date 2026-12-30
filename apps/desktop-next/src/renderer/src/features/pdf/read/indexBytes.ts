@@ -1,8 +1,8 @@
 import type { Lead, PageIndex } from './pageIndex'
 
 // Bump when pageText or indexPage changes. Notes count positions in this text.
-// Version 2 belongs to a different index layout.
-export const INDEX_FORMAT = 3
+// Version 2 added recognition for scans. Version 3 kept a separate order for Find.
+export const INDEX_FORMAT = 4
 const MAGIC = 0x58494450 // PDIX, little endian
 const PAIR = 3
 const encoder = new TextEncoder()

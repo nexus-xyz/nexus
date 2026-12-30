@@ -1,3 +1,5 @@
+import { ocrText } from '../../src/renderer/src/features/pdf/read/ocrText'
+import { scanPage } from './ocr'
 import { readFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { createCanvas } from '@napi-rs/canvas'
@@ -150,6 +152,7 @@ export class Ctx {
   private readonly texts = new Map<number, PageText>()
   private readonly blocked = new Map<number, Blocks>()
   private readonly indexes = new Map<number, PageIndex>()
+  private readonly scans = new Map<number, NonNullable<Awaited<ReturnType<typeof scanPage>>>>()
   private readonly truths = new Map<number, PageTruth | undefined>()
   private sampled?: number[]
   private readonly sizes = new Map<number, [number, number]>()
@@ -201,9 +204,34 @@ export class Ctx {
   /** Page `page` (from 1)'s letters, as the reader reads them; cached. */
   async text(page: number): Promise<PageText> {
     let text = this.texts.get(page)
-    if (!text) this.texts.set(page, (text = await readText(this.pdf, page)))
+    if (!text) {
+      text = await readText(this.pdf, page)
+      if (process.env.PDF_OCR && !text.glyphs.some(glyph => glyph.text.trim())) {
+        const source = await this.pdf.getPage(page)
+        try {
+          const scan = await scanPage(source, text)
+          if (scan) {
+            text = ocrText(scan.lines, text, measure)
+            this.scans.set(page, scan)
+          }
+        } finally {
+          source.cleanup()
+        }
+      }
+      this.texts.set(page, text)
+    }
     return text
   }
+  async reopenedText(pdf: PDFDocumentProxy, page: number) {
+    const native = await readText(pdf, page)
+    const scan = this.scans.get(page)
+    return scan ? ocrText(scan.lines, native, measure) : native
+  }
+
+  wordReference(page: number) {
+    return this.scans.get(page)?.reference ?? this.truth(page)
+  }
+
   async blocks(page: number): Promise<Blocks> {
     let blocks = this.blocked.get(page)
     if (!blocks) this.blocked.set(page, (blocks = Blocks.of((await this.text(page)).glyphs)))
@@ -227,7 +255,8 @@ export class Ctx {
     const n = this.pages
     const spread = (count: number) => [...new Set(Array.from({ length: count }, (_, i) => 1 + Math.floor((i * n) / count)))]
     const enough = async (page: number, words: number) => {
-      const truth = this.truth(page)
+      if (process.env.PDF_OCR) await this.text(page)
+      const truth = this.wordReference(page)
       return truth ? wordCount(truth) >= words : (await this.text(page)).glyphs.length >= words * 5
     }
     for (const words of [120, 30]) {

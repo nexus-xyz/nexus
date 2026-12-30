@@ -18,6 +18,8 @@ export const fold = (text: string) =>
 export type Lead = { kind: 'word'; word: string; first: boolean } | { kind: 'new' } | { kind: 'nothing' }
 
 export interface PageIndex {
+  /** A picture still waiting for recognition. Never serialized. */
+  scan?: { width: number; height: number }
   /** Only Find reads this order. Saved passages still count from the original folded text. */
   forFind?: PageIndex
   /** As a selection of the whole page copies it. */
@@ -121,6 +123,12 @@ function upTo(starts: Uint32Array, at: number): number {
     else high = middle
   }
   return low
+}
+
+/** A word was joined there: its hyphen is drawn, and has no letter of its own in the text. */
+export function brokenAt({ starts }: PageIndex, at: number): boolean {
+  const next = upTo(starts, at)
+  return next > 1 && starts[next - 1] === at && starts[next - 2] === at
 }
 
 /** The places in the reading order that cover `from` to `to` of the folded text. */

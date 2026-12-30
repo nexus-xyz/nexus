@@ -97,3 +97,17 @@ it('accepts only bounded page numbers, scale buckets and paper names', async () 
   }
   expect(await readdir(folder)).toEqual([key])
 })
+
+it('stores only positive scan page numbers up to six digits and honors disabled saving', async () => {
+  const cache = pdfCache(folder)
+  for (const n of [0, -1, 1.5, 1_000_000]) {
+    await cache.put(key, `ocr-${n}`, 1, bytes)
+    expect(await cache.get(key, `ocr-${n}`, 1)).toBeNull()
+  }
+  await cache.put(key, 'ocr-999999', 1, bytes)
+  expect(await cache.get(key, 'ocr-999999', 1)).toEqual(bytes)
+  const disabled = pdfCache(folder, undefined, false)
+  expect(await disabled.get(key, 'ocr-999999', 1)).toBeNull()
+  await disabled.put(key, 'ocr-1', 1, bytes)
+  expect(await cache.get(key, 'ocr-1', 1)).toBeNull()
+})

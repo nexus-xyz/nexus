@@ -7,8 +7,9 @@ import { DocText, type Leaf } from './read/anchor'
 import { type Info, oneLine } from './read/citation'
 import { countWords, findOn, type Matches, MOST, noMatches, query, stepped, withPages } from './read/find'
 import { Blocks } from './read/blocks'
+import { type PageText } from './read/glyphs'
+import { IndexPool } from './read/indexPool'
 import { layerGlyph } from './read/layer'
-import { type PageText, pageText } from './read/glyphs'
 import { jumped, NO_TRAIL, type Trail, travelled } from './read/history'
 import { type Labels, printedLabels } from './read/labels'
 import { inferLabels } from './read/labelsInfer'
@@ -17,12 +18,19 @@ import { fold, glyphsIn, indexForReader, type PageIndex } from './read/pageIndex
 import { afterFirstPaint, marksByWindow, marksIdle } from './read/marks'
 import { AROUND, inOrder, type Mark, NO_PAGE, ordered, type Page, runningLines, runsOn, type Span, textAcross } from './read/text'
 import { between, fitted, type Pose, textBlock } from './read/textBlock'
-import { paint, type PageTheme } from './read/theme'
+import { Painter } from './read/painter'
+import type { PageTheme } from './read/theme'
+import { paint } from './read/themeGl'
 import { SlowPages } from './read/slowPages'
 import { pageWindow } from './read/window'
-import { cachedIndex, saveIndex } from './cache'
-import { keyOf } from './read/key'
-import { measure, openPdf } from './file'
+import type { OcrLine } from '@shared/pdfOcr'
+import { ocrText, scanLayer } from './read/ocrText'
+import { recognize } from './read/recognize'
+import { cachedIndex, cachedScan, saveIndex } from './cache'
+import { keyOf, sourceIdentity } from './read/key'
+import { cachedIdentity, saveIdentity } from './read/alias'
+import type { PdfSource } from './source'
+import { measure, openFailure, openPdf } from './file'
 import { type Layout, type Reading, SCALES, within, type Zoom } from './reading'
 
 // One open PDF: pdf.js's own viewer draws the pages, and this knows the rest: where the person is, what they
@@ -61,6 +69,8 @@ export interface Selection {
 export interface BookState {
   pages: number
   failed: boolean
+  xfaDrawn?: boolean
+  failure?: ReturnType<typeof openFailure> | 'xfa'
   /** The page in view, and how far down its first line is. */
   spot: Spot
   page: number
@@ -81,6 +91,7 @@ export interface BookState {
   matches?: Matches
   /** Every page was read, and none has words: a scan. */
   noText: boolean
+  scanning?: { done: number; total: number }
   /** Counts the pages whose letters came, so that what lies on them draws. */
   read: number
   /** What a followed quote shows on its page for a moment. `sure`: the words are there. */
@@ -124,6 +135,7 @@ export class Book {
   private readonly texts = new Map<number, PageText>()
   private readonly asked = new Map<number, Promise<PageText>>()
   readonly index: (PageIndex | undefined)[] = []
+  private readonly painter = new Painter()
   private file?: ReturnType<typeof openPdf>
   private readonly watch: ResizeObserver
   private readonly off = new AbortController()
@@ -132,19 +144,47 @@ export class Book {
   /** Where to be once every page's size is known, unless the person scrolled. */
   private aim?: Spot
 
+  /** What opened a locked file, while it is open: its text workers ask for it again. */
+  private password?: string
+  passwordForVisit() { return this.password }
+  /** Of a file that a password opened, nothing goes to the disk: its words and pictures are not locked there. */
+  get locked() {
+    return this.password !== undefined
+  }
+
   private keyed?: Promise<string>
+  id?: string
   get key() {
     if (this.keyed) return this.keyed
-    const key = this.keyed = keyOf(this.bytes)
+    const key = this.keyed = this.bytes instanceof Uint8Array ? keyOf(this.bytes) : this.identify(this.bytes)
     void key.catch(() => { if (this.keyed === key) this.keyed = undefined })
     return key
   }
 
-  constructor(host: HTMLDivElement, private bytes: Uint8Array, reading: Reading) {
+  private async identify(source: PdfSource) {
+    const known = await cachedIdentity(source.sha256)
+    if (known) {
+      this.id = known.id
+      return known.key
+    }
+    await this.marksReady
+    await marksIdle()
+    const identity = await sourceIdentity(source)
+    this.id = identity.id
+    if (!this.gone && !this.locked) void saveIdentity(source.sha256, identity).catch(() => {})
+    return identity.key
+  }
+
+  constructor(host: HTMLDivElement, private bytes: Uint8Array | PdfSource, reading: Reading, password?: string) {
     this.host = host
     this.store = createStore<BookState>(() => ({ ...BLANK, spot: reading.spot, page: reading.spot.page, zoom: reading.zoom, layout: reading.mode, theme: reading.theme }))
     this.watch = new ResizeObserver(() => this.fit())
-    void this.open(bytes, reading)
+    if (!(bytes instanceof Uint8Array)) bytes.onError(() => {
+      if (this.gone) return
+      this.pool?.close()
+      this.set({ failed: true, failure: 'unavailable' })
+    })
+    void this.open(reading, password)
   }
 
   get state() {
@@ -154,7 +194,7 @@ export class Book {
     if (!this.gone) this.store.setState(change)
   }
 
-  private async open(bytes: Uint8Array, reading: Reading) {
+  private async open(reading: Reading, password?: string) {
     const { EventBus, PDFLinkService, PDFViewer, RenderingStates } = await parts
     if (this.gone) return
     // Under what the reader puts on the pages.
@@ -224,16 +264,25 @@ export class Book {
     bus.on('pagerender', ({ source }: { source: PageView }) => {
       const { canvas } = source
       if (this.state.theme !== 'light') canvas?.getContext('2d', { alpha: true })
-      if (canvas && this.view(source.id) === source) slow.start(source)
+      if (canvas && !this.locked && this.view(source.id) === source) slow.start(source)
     })
     // `source`: a page, or the part of one that is drawn sharp at a high zoom.
-    bus.on('pagerendered', ({ source, cssTransform, isDetailView, error }: { source: PageView; cssTransform?: boolean; isDetailView?: boolean; error?: unknown }) => {
+    bus.on('pagerendered', async ({ source, cssTransform, isDetailView, error }: { source: PageView; cssTransform?: boolean; isDetailView?: boolean; error?: unknown }) => {
       const { canvas } = source
-      if (canvas && !isDetailView) slow.finish(source, canvas, !!cssTransform || !!error)
-      if (cssTransform || !canvas) return
+      if (!canvas) return
+      if (cssTransform) {
+        if (!isDetailView) slow.finish(source, canvas, true)
+        return
+      }
+      const { theme } = this.state
+      if (theme !== 'light') {
+        const current = () => !this.gone && source.canvas === canvas && this.state.theme === theme && !!canvas.width && !!canvas.height
+        await this.painter.draw(canvas, theme, current)
+        if (!current()) return
+      }
+      if (!isDetailView) slow.finish(source, canvas, !!error)
       this.allowMarks?.(afterFirstPaint(this.openedAt))
       this.allowMarks = undefined
-      paint(canvas, this.state.theme)
       canvas.dataset.themed = ''
       this.look()
     })
@@ -250,26 +299,65 @@ export class Book {
       if (buttons) this.pointer = { x: clientX, y: clientY }
     }, { passive: true, signal: this.off.signal })
 
-    this.file = openPdf(bytes)
+    await this.load(password)
+  }
+
+  unlock(password: string) {
+    if (this.gone || (this.state.failure !== 'password' && this.state.failure !== 'wrong-password')) return
+    this.set({ failed: false, failure: undefined })
+    void this.load(password)
+  }
+
+  sendForm(port: MessagePort) {
+    if (this.gone || this.state.failure !== 'xfa') return
+    const bytes = this.bytes
+    const send = (data: Uint8Array) => {
+      if (!this.gone) port.postMessage({ data, password: this.password }, [data.buffer])
+    }
+    if (bytes instanceof Uint8Array) send(new Uint8Array(bytes))
+    else void bytes.whole().then(send, () => {})
+  }
+
+  formResult(xfaDrawn: boolean) {
+    if (!this.gone) this.set({ xfaDrawn })
+  }
+
+  private async load(password?: string) {
     let pdf: PDFDocumentProxy
     try {
+      this.file = openPdf(this.bytes, { password })
       pdf = await this.file.pdf
-    } catch {
-      return this.set({ failed: true })
+    } catch (error) {
+      if (this.gone) return
+      this.file?.close()
+      this.file = undefined
+      if (this.state.failure === 'unavailable') return
+      return this.set({ failed: true, failure: openFailure(error, this.bytes instanceof Uint8Array ? this.bytes : this.bytes.head) })
     }
-    if (this.gone) return
+    if (this.gone || this.state.failure === 'unavailable') return
+    this.password = password
     this.pdf = pdf
     this.index.length = pdf.numPages
-    viewer.setDocument(pdf)
-    links.setDocument(pdf)
-    this.set({ pages: pdf.numPages })
+    this.viewer!.setDocument(pdf)
+    this.links!.setDocument(pdf)
+    this.set({ pages: pdf.numPages, failed: pdf.isPureXfa, failure: pdf.isPureXfa ? 'xfa' : undefined })
     this.tellOpen()
     // None of these may hold up reading, or stop it.
     void pdf
       .getPageLabels()
-      .then((labels) => printedLabels(labels, pdf.numPages) ?? inferLabels(pdf.numPages, (page) => this.letters(page)))
+      .then(async (labels) => {
+        const printed = printedLabels(labels, pdf.numPages)
+        if (printed) return printed
+        if (!(this.bytes instanceof Uint8Array)) await this.marksReady
+        if (!this.gone) return inferLabels(pdf.numPages, (page) => this.letters(page))
+      })
       .then((labels) => this.set({ labels }), () => {})
-    void pdf.getMetadata().then(({ info }) => this.set({ info: { title: oneLine((info as Record<string, unknown>).Title), author: oneLine((info as Record<string, unknown>).Author) } }), () => {})
+    void pdf.getMetadata().then(({ info }) => {
+      const fields = info as Record<string, unknown>
+      // With XFA rendering disabled, pdf.js only reports the form in metadata.
+      if (!this.gone && !pdf.isPureXfa && fields.IsXFAPresent && !fields.IsAcroFormPresent) this.set({ failed: true, failure: 'xfa' })
+      this.set({ info: { title: oneLine(fields.Title), author: oneLine(fields.Author) } })
+    }, () => {})
     void pdf
       .getOutline()
       .then((items) => readOutline(items as Item[] | null, (dest) => this.goesTo(dest)))
@@ -280,12 +368,16 @@ export class Book {
     if (this.gone) return
     this.gone = true
     this.off.abort()
+    this.allowMarks?.(Promise.resolve())
+    this.painter.close()
     this.watch.disconnect()
     if (this.looking) cancelAnimationFrame(this.looking)
     clearTimeout(this.flashing)
     this.viewer?.setDocument(null)
     this.links?.setDocument(null)
     this.viewer?.cleanup()
+    this.pool?.close()
+    this.pool = undefined
     this.file?.close()
     this.pages?.remove()
     this.trim = undefined
@@ -295,9 +387,12 @@ export class Book {
     this.file = undefined
     this.pages = undefined
     this.keyed = undefined
+    if (!(this.bytes instanceof Uint8Array)) this.bytes.close()
     this.bytes = new Uint8Array()
+    this.password = undefined
     this.waiting.clear()
     this.asked.clear()
+    this.scans.clear()
     this.texts.clear()
     this.index.length = 0
   }
@@ -328,7 +423,11 @@ export class Book {
       const same = frames.length === this.state.frames.length && frames.every((frame, n) => (Object.keys(frame) as (keyof Frame)[]).every((key) => frame[key] === this.state.frames[n]![key]))
       this.trim?.(frames)
       this.set({ ...(!same && { frames }), ...((spot.page !== this.state.spot.page || spot.down !== this.state.spot.down) && { spot }) })
-      for (const frame of frames) if (!this.texts.has(frame.page)) void this.text(frame.page).catch(() => {})
+      for (const { page } of frames) {
+        if (!this.texts.has(page)) void this.text(page).catch(() => {})
+        else this.drawScan(page)
+      }
+      void this.scanPages()
     })
   }
 
@@ -392,6 +491,12 @@ export class Book {
     const { zoom } = this.state
     if (this.viewer?.pagesCount && typeof zoom === 'string') this.zoomTo(zoom)
     this.look()
+  }
+  /** The person's choice. Fit page shows a page from its top; the others keep the line. */
+  chooseZoom(zoom: Zoom) {
+    const { page } = this.state
+    this.zoomTo(zoom)
+    if (zoom === 'fit_page') this.place({ page, down: 0 })
   }
   zoomTo(zoom: Zoom) {
     this.set({ zoom })
@@ -483,7 +588,8 @@ export class Book {
     if (typeof zoom === 'string') this.zoomTo(zoom)
   }
   layOutAs(layout: Layout) {
-    const at = this.state.spot
+    const { spot, page, zoom } = this.state
+    const at = zoom === 'fit_page' ? { page, down: 0 } : spot
     this.set({ layout })
     this.layOut()
     if (typeof this.state.zoom === 'string') this.zoomTo(this.state.zoom)
@@ -551,21 +657,33 @@ export class Book {
     }
     return asked
   }
+  private pool?: IndexPool
+  private get reader() {
+    if (!this.pdf || this.gone) throw new Error('The PDF is not open.')
+    return (this.pool ??= new IndexPool(this.bytes, this.pdf.numPages, undefined, this.password))
+  }
+
   /** Read a sample without evicting pages in view or changing the read count. */
   private async letters(number: number): Promise<PageText> {
-    if (!this.pdf || this.gone) throw new Error('The PDF is not open.')
-    const page = await this.pdf.getPage(number)
-    return pageText(await page.getTextContent({ includeMarkedContent: true, disableNormalization: true }), page.getViewport({ scale: 1 }), measure)
+    return (await this.reader.page(number)).text
   }
 
   private async readPage(number: number): Promise<PageText> {
-    if (!this.pdf) throw new Error('The PDF is not open.')
-    const page = await this.pdf.getPage(number)
-    const text = pageText(await page.getTextContent({ includeMarkedContent: true, disableNormalization: true }), page.getViewport({ scale: 1 }), measure)
+    const { text: native, index: fresh } = await this.reader.page(number)
+    let text = native
+    if (fresh.scan && !this.gone) {
+      // A complete disk index can arrive before the page's selection geometry.
+      if (!this.scans.has(number) && this.index[number - 1]?.folded && !this.locked) {
+        const lines = await cachedScan(await this.key, number)
+        if (lines && !this.gone) this.scans.set(number, lines)
+      }
+      const lines = this.scans.get(number)
+      if (lines) text = ocrText(lines, native, measure)
+    }
     if (this.gone) return text
     this.texts.set(number, text)
     const index = this.index[number - 1]
-    if (!index || index.textStarts === NO_SNIPPET) this.index[number - 1] = indexForReader(text)
+    if (!index || index.textStarts === NO_SNIPPET || fresh.scan) this.index[number - 1] = text === native ? fresh : indexForReader(text)
     for (const old of this.texts.keys()) {
       if (this.texts.size <= HELD) break
       if (this.state.frames.some((frame) => frame.page === old)) continue
@@ -573,9 +691,98 @@ export class Book {
       this.trimIndex(old - 1)
     }
     this.set({ read: this.state.read + 1 })
+    if (fresh.scan) {
+      this.drawScan(number)
+      void this.scanPages()
+    }
     return text
   }
   held = (page: number) => this.texts.get(page)
+
+  private readonly scans = new Map<number, OcrLine[]>()
+  visibleScans() {
+    return [...this.scans].filter(([page]) => this.state.frames.some(frame => frame.page === page))
+  }
+  restoreScans(lines: [number, OcrLine[]][]) {
+    for (const [page, words] of lines) this.scans.set(page, words)
+  }
+  /** The letters of the pages in view: what is marked on them draws at once with them. */
+  visibleTexts() {
+    return this.state.frames.flatMap(({ page }): [number, PageText][] => {
+      const text = this.texts.get(page)
+      return text && !this.index[page - 1]?.scan ? [[page, text]] : []
+    })
+  }
+  restoreTexts(texts: [number, PageText][]) {
+    for (const [page, text] of texts) {
+      this.texts.set(page, text)
+      this.index[page - 1] = indexForReader(text)
+    }
+  }
+  get recognizing() { return !!this.scanning }
+  private scanning?: Promise<void>
+  private unavailable = false
+  private readonly failedScans = new Set<number>()
+
+  private drawScan(page: number) {
+    if (!this.scans.has(page) || !this.state.frames.some(frame => frame.page === page)) return
+    const view = this.view(page)
+    const text = this.texts.get(page)
+    if (view?.canvas?.dataset.themed !== undefined && text) scanLayer(view.div, text, measure)
+  }
+
+  private lookingForWords() {
+    return this.state.finding || !!this.wanted || this.waiting.size > 0
+  }
+
+  private nextScan() {
+    if (this.gone || this.unavailable || this.state.failure) return
+    const ready = (page: number) => this.index[page - 1]?.scan && !this.failedScans.has(page)
+    for (const { page } of this.state.frames) {
+      if (ready(page) && this.view(page)?.canvas?.dataset.themed !== undefined) return page
+    }
+    if (!this.state.scanning || !this.lookingForWords()) return
+    for (let i = 0; i < this.state.pages; i++) {
+      const page = (this.state.page - 1 + i) % this.state.pages + 1
+      if (ready(page) && !this.state.frames.some(frame => frame.page === page)) return page
+    }
+  }
+
+  private scanPages() {
+    if (!this.scanning && this.nextScan()) this.scanning = this.scanNext().finally(() => { this.scanning = undefined })
+    return this.scanning
+  }
+
+  private async scanNext() {
+    while (this.pdf && this.nextScan()) {
+      await marksIdle()
+      const page = this.nextScan()
+      if (!page) return
+      const size = this.index[page - 1]!.scan!
+      try {
+        const key = await this.key
+        if (this.gone) return
+        const lines = await recognize(this.pdf, key, page, this.locked, () => this.nextScan() === page)
+        if (this.gone) return
+        if (lines === undefined) continue
+        if (lines === null) {
+          this.unavailable = true
+          return
+        }
+        this.scans.set(page, lines)
+        const text = ocrText(lines, size, measure)
+        this.index[page - 1] = indexForReader(text)
+        if (this.texts.has(page)) this.texts.set(page, text)
+        this.drawScan(page)
+        const progress = this.state.scanning
+        this.set({ read: this.state.read + 1, scanning: progress && { ...progress, done: progress.done + 1 } })
+        this.searchOn([page - 1])
+        this.notifyReaders()
+      } catch {
+        this.failedScans.add(page)
+      }
+    }
+  }
 
   private indexing = false
   private trimIndex(at: number) {
@@ -586,15 +793,15 @@ export class Book {
     this.reading = undefined
   }
 
-  /** Reads every page's words, from the one in view round to it, one at a time: a page to draw never waits for more. */
-  readAll(each?: () => void): Promise<void> {
+  /** Read the pages nearest the current page first. */
+  readAll(each?: () => boolean | void): Promise<void> {
     if (each) this.waiting.add(each)
     return (this.reading ??= this.opened.then(async () => {
       this.indexing = true
       try {
         await this.readEach()
       } catch (error) {
-        if (!this.gone) throw error
+        if (!this.gone && this.state.failure !== 'unavailable') throw error
       } finally {
         this.indexing = false
         this.index.forEach((_, at) => this.trimIndex(at))
@@ -604,55 +811,77 @@ export class Book {
   /** Once the file's pages can be asked for. Never, for one that does not open. */
   private tellOpen!: () => void
   readonly opened = new Promise<void>((done) => (this.tellOpen = done))
-  private readonly waiting = new Set<() => void>()
+  private readonly waiting = new Set<() => boolean | void>()
+  private notifyReaders() {
+    for (const each of this.waiting) if (each() === false) this.waiting.delete(each)
+  }
   private reading?: Promise<void>
   private async readEach() {
     if (!this.pdf) return
     const pages = this.pdf.numPages
+    if (!(this.bytes instanceof Uint8Array)) {
+      await this.marksReady
+      await marksIdle()
+      if (this.gone) return
+    }
     const key = await this.key
     if (this.gone) return
-    const cached = await cachedIndex(key)
+    const cached = this.locked ? null : await cachedIndex(key)
     if (this.gone) return
-    if (cached?.length === pages && cached.every(Boolean)) {
-      for (let at = 0; at < pages; at++) this.index[at] = cached[at]
+    const complete = cached?.length === pages && cached.every(Boolean)
+    if (complete) {
+      for (let at = 0; at < pages; at++) {
+        // A page can already be waiting for its selection layer when the saved index arrives.
+        if (!this.index[at]?.scan) this.index[at] = cached[at]
+      }
       this.searchOn(cached.map((_, at) => at))
-      for (const each of this.waiting) each()
+      this.notifyReaders()
     } else {
       await this.readMissing(pages)
-      if (!this.gone) void saveIndex(key, this.index)
+    }
+    const total = this.index.filter(index => index?.scan).length
+    if (total && this.lookingForWords() && !this.unavailable) {
+      if (this.state.frames.length && this.allowMarks) await this.marksReady
+      if (this.gone) return
+      this.set({ scanning: { done: 0, total } })
+      await this.scanPages()
+      this.set({ scanning: undefined })
     }
     this.waiting.clear()
-    if (!this.gone) this.set({ noText: this.index.every((page) => !page?.folded.trim()) })
+    if (this.gone) return
+    const pending = this.index.flatMap((page, at) => page?.scan ? [at] : [])
+    if (!pending.length && !this.locked && !complete) void saveIndex(key, this.index)
+    if (pending.length) {
+      this.searchOn(pending)
+      this.reading = undefined
+    }
+    this.set({ noText: (!pending.length || this.unavailable) && this.index.every(page => !page?.folded.trim()) })
   }
 
   private async readMissing(pages: number) {
-    if (!this.pdf) return
-    const from = this.state.page - 1
     let since = performance.now()
     let found: number[] = []
-    for (let n = 0; n < pages && !this.gone; n++) {
-      const at = (from + n) % pages
-      if (!this.index[at] || this.index[at].textStarts === NO_SNIPPET) {
-        const page = await this.pdf.getPage(at + 1)
-        const text = pageText(await page.getTextContent({ includeMarkedContent: true, disableNormalization: true }), page.getViewport({ scale: 1 }), measure)
-        if (this.gone) return
-        this.index[at] = indexForReader(text)
-      }
-      found.push(at)
-      if (performance.now() - since < 60 && n < pages - 1) continue
+    let remaining = pages
+    await this.reader.all(this.state.page, (n, index) => {
+      if (this.gone) return
+      const lines = index.scan && this.scans.get(n)
+      this.index[n - 1] = lines && index.scan ? indexForReader(ocrText(lines, index.scan, measure)) : index
+      found.push(n - 1)
+      if (--remaining && performance.now() - since < 60) return
       this.searchOn(found)
-      for (const each of this.waiting) each()
+      this.notifyReaders()
       found = []
       since = performance.now()
-      // Let the window draw and hear.
-      await new Promise((done) => setTimeout(done))
-    }
+    }, (n) => {
+      const held = this.index[n - 1]
+      return held?.textStarts === NO_SNIPPET ? undefined : held
+    })
   }
 
   /** A page's words as passages are found in them, once it was read. */
   leaf(page: number): Leaf | undefined {
     const index = this.index[page - 1]
-    return index && { text: index.folded, lead: index.lead }
+    return index && !index.scan ? { text: index.folded, lead: index.lead } : undefined
   }
   whole = () => new DocText(Array.from({ length: this.state.pages }, (_, n) => this.leaf(n + 1)))
 
@@ -673,7 +902,7 @@ export class Book {
     let room = MOST + 1
     const found = [...pages].sort((a, b) => a - b).flatMap((page) => {
       const index = this.index[page]
-      if (!index || index.textStarts === NO_SNIPPET || matches.searched[page]) return []
+      if (!index || (index.scan && !this.unavailable && !this.failedScans.has(page + 1)) || index.textStarts === NO_SNIPPET || matches.searched[page]) return []
       const hits = findOn(page, index.forFind ?? index, this.wanted!, room)
       room -= hits.length
       return [{ page, hits }]
@@ -847,8 +1076,10 @@ export class Book {
     const page = Number(layer?.closest<HTMLElement>('.page')?.dataset.pageNumber)
     const text = this.texts.get(page)
     const drawn = this.view(page)?.textLayer
-    if (!text || !drawn || drawn.div !== layer || !drawn.highlighter.textDivs) return
-    return { page: page - 1, glyph: layerGlyph(text, drawn.highlighter.textDivs, node, offset) }
+    // Recognised words on a scan are in their own layer, which pdf.js knows nothing about.
+    const divs = layer?.classList.contains('ocrLayer') ? Array.from(layer.children) : drawn && drawn.div === layer ? drawn.highlighter.textDivs : undefined
+    if (!text || !divs) return
+    return { page: page - 1, glyph: layerGlyph(text, divs, node, offset) }
   }
   clearSelection() {
     if (this.state.selection) this.set({ selection: undefined })

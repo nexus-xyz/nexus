@@ -4,6 +4,7 @@ import react from '@vitejs/plugin-react'
 import type { UserConfig } from 'vite'
 import { version } from './package.json'
 import { noticesOfWorker } from './vite.notices'
+import { pdfWorker } from './vite.pdfWorker'
 
 export const shared = resolve(import.meta.dirname, 'src/shared')
 
@@ -16,8 +17,8 @@ export const renderer: UserConfig = {
   root: resolve(import.meta.dirname, 'src/renderer'),
   resolve: { alias: { ...UNUSED, '@shared': shared, '@': resolve(import.meta.dirname, 'src/renderer/src') } },
   define: { __APP_VERSION__: JSON.stringify(version) },
-  plugins: [react(), tailwindcss()],
-  worker: { format: 'es', plugins: () => [noticesOfWorker()] },
+  plugins: [react(), tailwindcss(), pdfWorker()],
+  worker: { format: 'es', plugins: () => [noticesOfWorker(), pdfWorker()] },
   build: {
     target: 'chrome140',
     minify: true,

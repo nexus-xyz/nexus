@@ -1,3 +1,4 @@
+import { type OcrLine, validLines } from '@shared/pdfOcr'
 import { HUES } from '@shared/pdfNotes'
 import type { PdfCacheEntry } from '@shared/contract/app'
 import { call } from '@/services/platform'
@@ -64,3 +65,11 @@ export function cachedMarks(key: string) {
 
 export const saveMarks = (key: string, marks: readonly OtherMark[]) =>
   save({ key, part: 'marks', version: MARKS_FORMAT }, () => encoder.encode(JSON.stringify(marks)))
+
+const scan = (key: string, page: number) => ({ key, part: `ocr-${page}` as const, version: 1 })
+export const cachedScan = (key: string, page: number) => read(scan(key, page), bytes => {
+  const lines: unknown = JSON.parse(decoder.decode(bytes))
+  return validLines(lines) ? lines : null
+})
+export const saveScan = (key: string, page: number, lines: OcrLine[]) =>
+  save(scan(key, page), () => encoder.encode(JSON.stringify(lines)))

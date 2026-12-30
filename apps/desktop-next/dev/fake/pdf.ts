@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
 /** A PDF of `pages` pages, each with a line of its own, as base64. `words` are on the page they are keyed by. */
 export function pdfOf(pages: number, words: Record<number, string> = {}, rotation = 0): string {
   const objects = ['<< /Type /Catalog /Pages 2 0 R >>', `<< /Type /Pages /Count ${pages} /Kids [${Array.from({ length: pages }, (_, i) => `${4 + i * 2} 0 R`).join(' ')}] >>`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>']
@@ -96,4 +99,16 @@ export function bookOf(pages: number, marked = false): string {
     add(`<< /Title (${chapter + 1}.2  When to stop) /Parent ${own} 0 R /Prev ${own + 1} 0 R /Dest [${to(4)} 0 R /Fit] >>`)
   }
   return whole(objects, '/Info 5 0 R')
+}
+
+/** `pdfOf(1)`, locked once with `qpdf --encrypt user owner 256`: the password is "user". */
+export const LOCKED = 'JVBERi0xLjcKJb/3ov4KMSAwIG9iago8PCAvRXh0ZW5zaW9ucyA8PCAvQURCRSA8PCAvQmFzZVZlcnNpb24gLzEuNyAvRXh0ZW5zaW9uTGV2ZWwgOCA+PiA+PiAvUGFnZXMgMiAwIFIgL1R5cGUgL0NhdGFsb2cgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL0NvdW50IDEgL0tpZHMgWyAzIDAgUiBdIC9UeXBlIC9QYWdlcyA+PgplbmRvYmoKMyAwIG9iago8PCAvQ29udGVudHMgNCAwIFIgL01lZGlhQm94IFsgMCAwIDQyMCAyMDAgXSAvUGFyZW50IDIgMCBSIC9SZXNvdXJjZXMgPDwgL0ZvbnQgPDwgL0YxIDUgMCBSID4+ID4+IC9UeXBlIC9QYWdlID4+CmVuZG9iago0IDAgb2JqCjw8IC9MZW5ndGggODAgL0ZpbHRlciAvRmxhdGVEZWNvZGUgPj4Kc3RyZWFtCj+HDotDQYWgkFqYIheud/Tf13SIogQPFedW2FGwqP3/oQRrv2vMBQA81ptP6mnlPToQ9NVV9Csq6emgWYKJ4fXNpAOaAXT2zFxLj1tqVwJbZW5kc3RyZWFtCmVuZG9iago1IDAgb2JqCjw8IC9CYXNlRm9udCAvSGVsdmV0aWNhIC9TdWJ0eXBlIC9UeXBlMSAvVHlwZSAvRm9udCA+PgplbmRvYmoKNiAwIG9iago8PCAvQ0YgPDwgL1N0ZENGIDw8IC9BdXRoRXZlbnQgL0RvY09wZW4gL0NGTSAvQUVTVjMgL0xlbmd0aCAzMiA+PiA+PiAvRmlsdGVyIC9TdGFuZGFyZCAvTGVuZ3RoIDI1NiAvTyA8NzUwZTdkMGM0YjYzMjUxZTdkYjc5OWUwNmUwZGQzNjdkNDAyNDBhMTgwNDM1M2ZjYWE5NGM3M2JlZTFhZDQ0M2NmODNkMDJkMzNiZWUxMTBlZDRlYTE5ZjlhZDA3ZGZmPiAvT0UgPDNiNGU1YzQwYTE5YTE5YWViZjYyNjJmOTVjZTQxYWE4N2Q4MjUyYTEyMzRlOTRmNTNmYjYwNDJjZTgzMWEwODI+IC9QIC00IC9QZXJtcyA8ZmRiMTY5ZWQ0ZGMwMmU4MjcwNmExNDE5ODRjZjkzNzk+IC9SIDYgL1N0bUYgL1N0ZENGIC9TdHJGIC9TdGRDRiAvVSA8ZWNjZjNlMTFlNjUwM2EyYzRjNzRjOWM0MGEyY2E4NzQ5OWU3ZjgxNzViZTdjYjYwMThiNDE3YjRhMWZlM2IxOTYwMDEyZmY1MTlkODhiNjU4OWRkYjg2NzczNDE3MjU3PiAvVUUgPDM5OGZmMWMyYzJkZmUwYjMzZjZkYjE4ZTRkZjg2N2ZlMmEzNWQyOTg5MTQyOWY1ZDhkMzYxYmVlY2FiMmIyNWQ+IC9WIDUgPj4KZW5kb2JqCnhyZWYKMCA3CjAwMDAwMDAwMDAgNjU1MzUgZiAKMDAwMDAwMDAxNSAwMDAwMCBuIAowMDAwMDAwMTMwIDAwMDAwIG4gCjAwMDAwMDAxODkgMDAwMDAgbiAKMDAwMDAwMDMxNyAwMDAwMCBuIAowMDAwMDAwNDY3IDAwMDAwIG4gCjAwMDAwMDA1MzcgMDAwMDAgbiAKdHJhaWxlciA8PCAvUm9vdCAxIDAgUiAvU2l6ZSA3IC9JRCBbPDYwZmZhMmUwZGU4ZDc4NmQ5Y2UxYjJiOWFlZDlmNjUxPjw2MGZmYTJlMGRlOGQ3ODZkOWNlMWIyYjlhZWQ5ZjY1MT5dIC9FbmNyeXB0IDYgMCBSID4+CnN0YXJ0eHJlZgoxMDg0CiUlRU9GCg=='
+/** The first half of a book, as a download that stopped leaves it. */
+export const halfOf = (base64: string) => Buffer.from(base64, 'base64').subarray(0, Buffer.from(base64, 'base64').length / 2).toString('base64')
+
+/** The PDFs of a folder of this computer (`FAKE_PDFS`), to look at real ones: forms, scans, long books. */
+export function ownPdfs(folder = process.env.FAKE_PDFS): Record<string, { base64: string }> {
+  if (!folder) return {}
+  const names = readdirSync(folder).filter((name) => name.endsWith('.pdf'))
+  return Object.fromEntries(names.map((name) => [`docs/${name}`, { base64: readFileSync(join(folder, name)).toString('base64') }]))
 }

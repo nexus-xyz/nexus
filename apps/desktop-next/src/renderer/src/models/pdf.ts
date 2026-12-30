@@ -25,3 +25,7 @@ export function followQuote(session: string, path: string, { page, words, sure }
   useFollowed.setState({ [place]: { path, page, words, sure } })
   openTool(place, 'files')
 }
+/** Its file is closed: opened again, it is where it was left, not at the quote. */
+export function leaveQuote(session: string, quote: PdfQuote | undefined) {
+  if (quote && useFollowed.getState()[session] === quote) useFollowed.setState({ [session]: undefined })
+}

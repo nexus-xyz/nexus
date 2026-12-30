@@ -1,24 +1,22 @@
-import { isNotesKey } from '@shared/pdfNotes'
-import { call } from '@/services/platform'
+import { drawsImage } from './scan'
+import { cachedIdentity, saveIdentity } from './alias'
 import { cachedIndex, cachedMarks, saveIndex, saveMarks } from '../cache'
 import { pageText } from './glyphs'
-import { keyOf } from './key'
+import { idOf, keyOf } from './key'
 import { marksIn, type OtherMark } from './marks'
 import { INDEX_FORMAT, indexForReader, type PageIndex } from './pageIndex'
 
-const alias = (sha256: string) => ({ key: 'sha-' + sha256, part: 'alias' as const, version: INDEX_FORMAT })
-
 export async function hasIndex(sha256: string) {
-  const bytes = await call('app.pdf.cacheGet', alias(sha256))
-  return !!bytes && isNotesKey(new TextDecoder().decode(bytes))
+  return (await cachedIdentity(sha256))?.indexed === INDEX_FORMAT
 }
 
 export async function indexPdf(bytes: Uint8Array, sha256: string, signal: AbortSignal, idle: () => Promise<void>) {
   await idle()
   const key = await keyOf(bytes)
   await idle()
-  // The reader may have finished first, without writing an alias.
+  // The reader may have filled either cache already.
   const cached = await cachedIndex(key)
+  let complete = true
   const needText = !cached?.length || !cached.every(Boolean)
   await idle()
   const needMarks = !(await cachedMarks(key))
@@ -39,11 +37,16 @@ export async function indexPdf(bytes: Uint8Array, sha256: string, signal: AbortS
           await idle()
           const text = pageText(content, page.getViewport({ scale: 1 }), measure)
           await idle()
+          if (!text.glyphs.some(glyph => glyph.text.trim()) && await drawsImage(page)) {
+            page.cleanup()
+            break
+          }
           pages.push(indexForReader(text))
           page.cleanup()
         }
         await idle()
-        await saveIndex(key, pages)
+        if (pages.length === pdf.numPages) await saveIndex(key, pages)
+        else complete = false
       }
       if (needMarks) {
         const marks: OtherMark[] = []
@@ -60,5 +63,5 @@ export async function indexPdf(bytes: Uint8Array, sha256: string, signal: AbortS
     }
   }
   await idle()
-  await call('app.pdf.cachePut', { ...alias(sha256), bytes: new TextEncoder().encode(key) })
+  await saveIdentity(sha256, { key, id: idOf(bytes), indexed: complete ? INDEX_FORMAT : undefined })
 }

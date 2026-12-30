@@ -1,3 +1,4 @@
+import { identityStream, trailer, type Identity } from './identity'
 import type { Ask, Answer } from './key.worker'
 import { hashing, xxh64 } from './xxh64'
 
@@ -65,16 +66,57 @@ export async function keyOf(bytes: Uint8Array): Promise<string> {
 
 /** The file's own name for itself, the first part of `/ID` in its last trailer, which a copy keeps. None for one too plain to tell files apart. */
 export function idOf(bytes: Uint8Array): string | undefined {
-  for (let at = bytes.length - 3; at >= 0; at--) {
-    if (bytes[at] !== 0x2f || bytes[at + 1] !== 0x49 || bytes[at + 2] !== 0x44) continue
-    const [, hex] = /^\s*\[\s*<([0-9A-Fa-f\s]*)>/.exec(new TextDecoder('latin1').decode(bytes.subarray(at + 3, at + 1100))) ?? []
-    const id = hex?.replace(/\s/g, '').toLowerCase()
-    if (id === undefined) continue
-    return id.length < 16 || id.length % 2 || /^(..)\1*$/.test(id) ? undefined : id
-  }
+  return trailer(bytes)?.id
 }
 
 /** At once, for something small. */
 export function shortHash(text: string): string {
   return xxh64(new TextEncoder().encode(text), 0)
+}
+
+// Parts end on stripe boundaries. The worker acknowledges each transfer before the next one.
+const PART = 512 * 1024
+interface KeySource {
+  size: number
+  read(begin: number, end: number, urgent: boolean): Promise<Uint8Array>
+}
+
+export async function sourceIdentity(source: KeySource): Promise<Identity> {
+  let port: Worker | undefined
+  if (typeof Worker !== 'undefined') {
+    try {
+      port = new Worker(new URL('./key.worker.ts', import.meta.url), { type: 'module' })
+    } catch { /* The page can also hash in parts. */ }
+  }
+  try {
+    const feed = identityStream(source.size)
+    let at = 0
+    for (;;) {
+      const bytes = await source.read(at, Math.min(at + PART, source.size), false)
+      if (!port) {
+        const result = feed(bytes)
+        if (result) return result
+        at += PART
+        await new Promise((done) => setTimeout(done))
+        continue
+      }
+      const worker = port
+      try {
+        const result = await new Promise<Identity | undefined>((resolve, reject) => {
+          worker.onmessage = ({ data }) => resolve(data)
+          worker.onerror = worker.onmessageerror = () => reject(new Error('PDF key worker failed'))
+          worker.postMessage({ size: source.size, bytes }, [bytes.buffer])
+        })
+        if (result) return result
+        at += PART
+      } catch {
+        // The worker lost its sums. Restart from the cached blocks on the page.
+        worker.terminate()
+        port = undefined
+        at = 0
+      }
+    }
+  } finally {
+    port?.terminate()
+  }
 }

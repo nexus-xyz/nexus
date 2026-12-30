@@ -195,6 +195,46 @@ test('reuses a prefetched PDF and drops it after five seconds without an observe
   }
 })
 
+test('keeps the reader input on a matching refetch and replaces it on a changed hash', async () => {
+  const { prefetchPdfSource } = await import('./files')
+  const key = ['workbench', 's', 'files', 'file', 'open.pdf']
+  const bytes = new Uint8Array(512 * 1024 + 1)
+  let hash = 'a'
+  read.mockClear().mockImplementation(({ offset, length }) => range(bytes, offset, length!, hash))
+  const first = await prefetchPdfSource('s', 'open.pdf')
+  expect(read).toHaveBeenCalledOnce()
+  expect(first.bytes.length).toBe(512 * 1024)
+  const refetch = async () => {
+    await queryClient.invalidateQueries({ queryKey: key })
+    await prefetchPdfSource('s', 'open.pdf')
+    return queryClient.getQueryData([...key, 'pdf'])
+  }
+  expect(await refetch()).toBe(first)
+  hash = 'b'
+  expect(await refetch()).not.toBe(first)
+  queryClient.removeQueries({ queryKey: key })
+})
+
+test('rejects a later PDF block with a changed hash or size', async () => {
+  const { pdfHead } = await import('./files')
+  const bytes = new Uint8Array(512 * 1024 + 1)
+  for (const change of [{ sha256: 'b' }, { size: bytes.length + 1 }]) {
+    read.mockImplementation(({ offset, length }) => ({ ...range(bytes, offset, length!), ...(offset && change) }))
+    const head = await pdfHead('s', 'open.pdf')
+    await expect(head.block(head.width)).rejects.toMatchObject({ kind: 'changed' })
+  }
+})
+
+test('finishes a short UTF-8 head and rejects an empty answer', async () => {
+  const { pdfHead } = await import('./files')
+  const bytes = new TextEncoder().encode('€X')
+  read.mockImplementation(({ offset }) => offset ? range(bytes, offset, 1) :
+    { encoding: 'utf8', content: '€', size: 4, sha256: 'a', nextOffset: 3 })
+  expect((await pdfHead('s', 'open.pdf')).bytes).toEqual(bytes)
+  read.mockReturnValue(range(bytes, 0, 0))
+  await expect(pdfHead('s', 'open.pdf')).rejects.toThrow('no data')
+})
+
 test('reads beyond the text limit only when opening a notebook, never on hover', async () => {
   const head = ' '.repeat(TEXT_LIMIT)
   read.mockImplementation(({ offset }) => ({

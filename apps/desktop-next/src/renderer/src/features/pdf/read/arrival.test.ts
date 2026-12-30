@@ -6,13 +6,14 @@ import { Book, NO_BOOK } from '../book'
 import { cachedMarks } from '../cache'
 import { ArrivalQueue, watchArrival } from './arrival'
 import { hasIndex, indexPdf } from './arrivalIndex'
+import { fakeIndexWorker } from './fakeIndexWorker'
 import { keyOf } from './key'
 
 vi.mock('@/models/change', () => ({}))
 vi.mock('@/models/kept', () => ({}))
 vi.mock('@/models/workbench/files', () => ({ isPdfPath: (path: string) => /\.pdf$/i.test(path) }))
 vi.mock('@/models/workbench/server', () => ({}))
-vi.mock('pdfjs-dist', () => ({}))
+vi.mock('pdfjs-dist', async () => ({ OPS: (await import('pdfjs-dist/legacy/build/pdf.mjs')).OPS }))
 vi.mock('pdfjs-dist/web/pdf_viewer.mjs', () => ({}))
 vi.mock('../file', () => ({
   measure: () => 1,
@@ -157,6 +158,7 @@ it.each([0, 90])('gives Book the same matches and index bytes as a cold read wit
   const task = getDocument({ data: bytes.slice(), verbosity: 0 })
   const pdf = await task.promise
   const getPage = vi.spyOn(pdf, 'getPage')
+  fakeIndexWorker(async () => pdf)
   async function search() {
     // Supply an already open document and omit scrolling to the first hit.
     const book: Book = Object.assign(Object.create(Book.prototype), {
@@ -165,6 +167,7 @@ it.each([0, 90])('gives Book the same matches and index bytes as a cold read wit
     })
     book.find('neural')
     await book.readAll()
+    book['pool']?.close()
     return book.state.matches
   }
   try {
@@ -192,4 +195,30 @@ it('warms highlights, cards and ink from a marked PDF', async () => {
   await indexPdf(bytes, 'b'.repeat(64), new AbortController().signal, async () => {})
   const marks = await cachedMarks(await keyOf(bytes))
   expect(marks?.map((mark) => mark.kind)).toEqual(['highlight', 'card', 'card', 'ink'])
+})
+
+it('checks alias keys and ids and distinguishes notes from a complete index', async () => {
+  const { cachedIdentity, saveIdentity } = await import('./alias')
+  const sha = 'a'.repeat(64)
+  const key = await keyOf(Uint8Array.of(1))
+  const identity = { key, id: '0123456789abcdef' }
+  await saveIdentity(sha, identity)
+  expect(await cachedIdentity(sha)).toEqual(identity)
+  expect(await hasIndex(sha)).toBe(false)
+  for (const bad of ['bad json', JSON.stringify({ key: 'x' }), JSON.stringify({ key, id: 'abcd' }), JSON.stringify({ key, id: 1 })]) {
+    disk.set([...disk.keys()][0]!, new TextEncoder().encode(bad))
+    expect(await cachedIdentity(sha)).toBeUndefined()
+  }
+})
+
+it('leaves the index incomplete when a page draws only a picture', async () => {
+  const { pdfOf } = await vi.importActual<{ pdfOf(n: number): string }>('../../../../../../dev/fake/pdf')
+  const original = atob(pdfOf(1))
+  // Keep the stream length and all cross-reference positions.
+  const image = 'BI /W 1 /H 1 /CS /G /BPC 8 ID X EI'
+  const bytes = Uint8Array.from(original.replace(/BT .* ET/, stream => image.padEnd(stream.length)), c => c.charCodeAt(0))
+  const sha = 'e'.repeat(64)
+  await indexPdf(bytes, sha, new AbortController().signal, async () => {})
+  expect(await hasIndex(sha)).toBe(false)
+  expect([...disk.keys()].some(key => key.includes('/index/'))).toBe(false)
 })

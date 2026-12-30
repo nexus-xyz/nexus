@@ -1,8 +1,10 @@
 // npm run pdf:bench dev/pdf-bench/jobs/udl.json [out.jsonl]
+import { build } from 'esbuild'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { plainStreams } from '../../vite.pdfWorker'
 import { bundleBench } from './bundle'
 import type { Job } from './job'
 
@@ -13,12 +15,12 @@ const manifest = PDF_CORPUS && join(PDF_CORPUS, 'manifest.json')
 const jobs: Job[] = []
 
 function add(job: Job, file?: string) {
-  if (job.kind !== 'baseline' && (!file || !statSync(file, { throwIfNoEntry: false })?.isFile())) {
+  if (job.kind !== 'theme' && job.kind !== 'baseline' && job.kind !== 'blank' && (!file || !statSync(file, { throwIfNoEntry: false })?.isFile())) {
     console.log('skip', job.kind, job.label ?? job.path, 'missing file')
     return
   }
   const path = file ? resolve(file) : ''
-  if (job.kind === 'book' && job.reopen) {
+  if ((job.kind === 'book' || job.kind === 'reader') && job.reopen) {
     jobs.push({ ...job, path, pass: 'cold' }, { ...job, path, pass: 'warm' })
   } else jobs.push({ ...job, path })
 }
@@ -47,6 +49,15 @@ const bundle = join(dir, 'bench.js')
 const list = join(dir, 'jobs.json')
 const out = output ? resolve(output) : join(dir, 'out.jsonl')
 await bundleBench(dir)
+// The app's build makes the same change (vite.pdfWorker.ts).
+writeFileSync(join(dir, 'pdf.worker.js'), plainStreams(readFileSync('node_modules/pdfjs-dist/build/pdf.worker.min.mjs', 'utf8')))
+if (jobs.some(job => job.kind === 'reader' && job.process)) {
+  const { buildFrame } = await import('./buildFrame')
+  await buildFrame(join(dir, 'frame'))
+}
+if (jobs.some(job => job.kind === 'park')) {
+  await build({ entryPoints: ['dev/pdf-bench/park.ts'], bundle: true, platform: 'node', external: ['electron'], outfile: join(dir, 'park.cjs') })
+}
 writeFileSync(list, JSON.stringify(jobs))
 console.log('Results', out)
 const child = spawnSync('node_modules/.bin/electron', ['dev/pdf-bench/main.cjs', list, out], {

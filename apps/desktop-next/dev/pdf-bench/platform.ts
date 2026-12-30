@@ -24,9 +24,10 @@ export async function release(save: boolean) {
 }
 
 export async function call(method: string, params?: PdfCacheEntry & { bytes?: Uint8Array }) {
+  if (method === 'app.pdf.picture') return new Uint8Array(await (await fetch('pane.png')).arrayBuffer())
   if (method === 'app.pdf.notes') return { notes: [], carried: false }
   if (method === 'app.pdf.imports') return { imported: [], notNow: false }
-  if (method === 'app.pdf.reading') return null
+  if (method === 'app.pdf.reading') return reading
   if (method === 'app.pdf.keepNotes') return true
   if (!params) return
   const key = JSON.stringify([params.key, params.part, params.version])
@@ -34,4 +35,6 @@ export async function call(method: string, params?: PdfCacheEntry & { bytes?: Ui
   if (method === 'app.pdf.cachePut' && params.bytes) cache.set(key, params.bytes.slice())
 }
 
-export const platform = () => ({ call })
+let reading: object | null = null
+export function setReading(value: object) { reading = value }
+export const platform = () => ({ call, os: 'mac' })

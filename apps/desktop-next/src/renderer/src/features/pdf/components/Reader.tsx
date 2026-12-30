@@ -5,15 +5,21 @@ import { keyCaps, keysLabel } from '@/models/keys'
 import { failed, notify } from '@/models/notices'
 import type { PdfQuote } from '@/models/pdf'
 import { call, platform } from '@/services/platform'
-import { Button, ContextMenu, ContextMenuItem, Dialog, EmptyState, Skeleton, Splitter, Tabs, TabsContent, TabsList, TabsTrigger } from '@/ui'
+import { Button, ContextMenu, ContextMenuItem, Dialog, EmptyState, Input, Skeleton, Splitter, Tabs, TabsContent, TabsList, TabsTrigger } from '@/ui'
 import { HUES } from '@shared/pdfNotes'
+import type { PdfHead } from '@/models/workbench/files'
+import { restore, type Live } from '../process/visit'
+import type { Visit } from '../process/protocol'
+import { PdfSource } from '../source'
 import { Book, type Frame, NO_BOOK } from '../book'
 import { Notebook, type NotebookState } from '../notebook'
 import { question } from '../read/ask'
 import { citation, cited } from '../read/citation'
 import { pageName } from '../read/labels'
 import { zoomOfWheel } from '../read/textBlock'
+import { placeIn, resumeSearch } from '../resume'
 import { readingOf, SIDEBAR } from '../reading'
+import { XfaFrame } from '../xfa/XfaFrame'
 import '../pages.css'
 import { Contents } from './Contents'
 import { DrawBar } from './Draw'
@@ -35,9 +41,16 @@ const NO_NOTES = createStore<Pick<NotebookState, 'tool' | 'selected' | 'notes'>>
 const FLOATS = 560
 const NARROW = 400
 
+export interface FrameSession {
+  visit?: Visit
+  password?: string
+  onLive(live?: Live): void
+  link(url: string): void
+}
+
 export interface ReaderProps {
-  sha256?: string
-  bytes: Uint8Array
+  openOutside?(): void
+  source: PdfHead
   /** The file's name, for a citation. */
   path: string
   /** What its place is kept under: its whole path on this computer, or the session's name for it. */
@@ -50,19 +63,21 @@ export interface ReaderProps {
   quote?: PdfQuote
 }
 
-export function Reader({ sha256, bytes, path, file, forAgent, onAsk, quote }: ReaderProps) {
+export function Reader({ openOutside, source, path, file, forAgent, onAsk, quote, session }: ReaderProps & { session?: FrameSession }) {
+  const { sha256 } = source
   const root = useRef<HTMLDivElement>(null)
   const host = useRef<HTMLDivElement>(null)
   const [notebook, setNotebook] = useState<Notebook>()
   const book = notebook?.book
-  const [tab, setTab] = useState<'contents' | 'notes'>()
+  const [tab, setTab] = useState<'contents' | 'notes' | undefined>(session?.visit?.tab)
   const [unpinned, setUnpinned] = useState(false)
   const [height, setHeight] = useState(600)
   const [contents, setContents] = useState({ open: false, width: SIDEBAR.usual })
   const [width, setWidth] = useState(1000)
   const panel = useRef(contents)
-  /** The search that was open when this file was read again. */
-  const sought = useRef<{ file: string; typed: string; there: boolean; cursor: boolean }>(undefined)
+  /** Counts the times that a file that could not be read on was opened again. */
+  const [tries, setTries] = useState(0)
+  const last = useRef<{ file: string; place: ReturnType<typeof placeIn> }>(undefined)
 
   // What was read last is there again: after a restart, and when the file changed on disk.
   useEffect(() => {
@@ -76,32 +91,26 @@ export function Reader({ sha256, bytes, path, file, forAgent, onAsk, quote }: Re
       timer = undefined
       notes?.write()
       if (!made?.state.pages) return
-      const { spot, zoom, layout, theme } = made.state
-      void call('app.pdf.keepReading', { file, reading: { spot, zoom, mode: layout, contents: panel.current, theme } }).catch(() => {})
+      const place = placeIn(made, panel.current, !!document.activeElement?.closest('[data-pdf-find]'))
+      last.current = { file, place }
+      void call('app.pdf.keepReading', { file, reading: place.reading }).catch(() => {})
     }
     void call('app.pdf.reading', { file })
       .catch(() => null)
       .then((kept) => {
         if (gone) return
-        const reading = readingOf(kept)
+        const place = last.current?.file === file ? last.current.place : undefined
+        const reading = place?.reading ?? session?.visit?.reading ?? readingOf(kept)
         panel.current = reading.contents
         setContents(reading.contents)
-        made = new Book(host.current!, bytes, reading)
+        const bytes = new PdfSource(source)
+        made = new Book(host.current!, bytes, reading, session?.password)
         unsubscribe = made.store.subscribe((now, was) => {
           if (now.spot !== was.spot || now.zoom !== was.zoom || now.layout !== was.layout || now.theme !== was.theme) timer ??= setTimeout(keep, 1000)
         })
-        const search = sought.current?.file === file ? sought.current : undefined
-        if (search) {
-          const next = made
-          next.asksCursor = search.cursor
-          next.type(search.typed)
-          const stop = next.store.subscribe(({ pages }) => {
-            if (!pages) return
-            stop()
-            next.findAgain(search.typed, search.there)
-          })
-        }
-        notes = new Notebook(made, bytes, file)
+        resumeSearch(made, place?.search)
+        notes = new Notebook(made, bytes, file, !!session?.visit)
+        if (session?.visit) restore(notes, session.visit)
         setNotebook(notes)
       })
     window.addEventListener('pagehide', keep)
@@ -109,14 +118,12 @@ export function Reader({ sha256, bytes, path, file, forAgent, onAsk, quote }: Re
       gone = true
       window.removeEventListener('pagehide', keep)
       keep()
-      // One that was still opening leaves the search as it was.
-      if (made?.state.pages) sought.current = made.state.finding ? { file, typed: made.typing ?? made.state.typed, there: (made.typing ?? made.state.typed) === made.state.typed && !!made.state.matches?.hits.length, cursor: !!document.activeElement?.closest('[data-pdf-find]') } : undefined
       unsubscribe?.()
       notes?.close()
       made?.close()
       setNotebook(undefined)
     }
-  }, [bytes, file])
+  }, [source, file, tries, session])
   const show = (next: typeof contents) => {
     panel.current = next
     setContents(next)
@@ -160,10 +167,17 @@ export function Reader({ sha256, bytes, path, file, forAgent, onAsk, quote }: Re
   }
 
   const state = useStore(book?.store ?? NO_BOOK)
+  const form = state.xfaDrawn
   const { pages, page, labels, info, outline, selection, finding, trail, theme, frames } = state
   const { tool, selected } = useStore(notebook?.store ?? NO_NOTES)
   const preview = useLinkPreview(book)
   const [link, setLink] = useState<string>()
+  useEffect(() => {
+    if (!session || !notebook) return
+    session.onLive({ notebook, contents, tab, overlay: !!(unpinned || preview.shown || link) })
+    return () => session.onLive()
+  }, [session, notebook, contents, tab, unpinned, preview.shown, link])
+  const showLink = session?.link ?? setLink
   const floats = width < FLOATS
   const shown = outline.length ? (tab ?? 'contents') : 'notes'
   const open = contents.open && (outline.length > 0 || tab === 'notes')
@@ -236,7 +250,7 @@ export function Reader({ sha256, bytes, path, file, forAgent, onAsk, quote }: Re
   }, [])
 
   const keys = (event: KeyboardEvent) => {
-    if (!book?.state.pages || !notebook) return
+    if (form || !book?.state.pages || !notebook) return
     const mod = platform().os === 'mac' ? event.metaKey : event.ctrlKey
     const key = event.key.toLowerCase()
     const typing = (event.target as Element).matches('input, textarea')
@@ -334,10 +348,15 @@ export function Reader({ sha256, bytes, path, file, forAgent, onAsk, quote }: Re
     }
     if (!href || href.startsWith('#')) return
     event.preventDefault()
-    if (/^https?:\/\//.test(href)) setLink(href)
+    if (/^https?:\/\//.test(href)) showLink(href)
   }
 
-  const leave = () => floats && show({ ...contents, open: false })
+  // The row that was pressed is gone with the sidebar: the pages take the keyboard.
+  const leave = () => {
+    if (!floats) return
+    show({ ...contents, open: false })
+    focus()
+  }
   const list = open && notebook && book && (
     <div className={floats ? 'absolute inset-y-0 left-0 z-30 flex max-w-full bg-menu floats shadow-pop ring-1 ring-ring-menu' : 'flex shrink-0 border-r border-border'} style={{ width: contents.width }}>
       <div className="min-w-0 flex-1">
@@ -366,12 +385,21 @@ export function Reader({ sha256, bytes, path, file, forAgent, onAsk, quote }: Re
 
   return (
     <div ref={root} data-pdf data-paper={theme} className="flex h-full min-h-0 flex-col" onKeyDown={keys} onKeyUp={(event) => event.key === 'Shift' && book?.state.choosing && setTimeout(() => book.select(false))}>
-      {notebook && pages > 0 ? <Toolbar notebook={notebook} narrow={width < NARROW} sidebar={open} onSidebar={() => toggle()} /> : <div className="h-9 shrink-0 border-b border-border" />}
+      {!form && (notebook && pages > 0 ? <Toolbar notebook={notebook} narrow={width < NARROW} sidebar={open} onSidebar={() => toggle()} /> : <div className="h-9 shrink-0 border-b border-border" />)}
+      {state.failure === 'xfa' && <div role="status" className="shrink-0 border-b border-border px-3 py-2 text-sm">{form ? "This form is shown as it is filled in here. Notes and highlights don't work on it." : 'This is a form made for Adobe Reader. Its pages may be empty here.'}</div>}
+      {state.failure === 'unavailable' && pages > 0 && (
+        <div role="status" className="flex shrink-0 items-center gap-3 border-b border-border px-3 py-2 text-sm">
+          The rest of this file couldn't be read.
+          <Button size="sm" onClick={() => setTries(tries + 1)}>
+            Try again
+          </Button>
+        </div>
+      )}
       <div className="relative flex min-h-0 flex-1">
-        {list}
+        {!form && list}
         <div className="relative min-w-0 flex-1 overflow-hidden bg-well">
-          {book && finding && <FindBar book={book} onClose={closeFind} />}
-          {state.failed ? <EmptyState className="h-full" title="Couldn't open this PDF" description="Open the file on the computer that has it." /> : !frames.length && <Skeleton className="m-4 h-64" />}
+          {!form && book && finding && <FindBar book={book} onClose={closeFind} />}
+          {state.failed && !pages && book ? <OpenError book={book} openOutside={openOutside} onAgain={() => setTries(tries + 1)} /> : !frames.length && <Skeleton className="m-4 h-64" />}
           <ContextMenu
             content={
               <>
@@ -414,18 +442,19 @@ export function Reader({ sha256, bytes, path, file, forAgent, onAsk, quote }: Re
               onPointerLeave={preview.onPointerLeave}
               onScroll={preview.shown && preview.close}
               className="selectable absolute inset-0 overflow-auto outline-none focus-visible:ring-1 focus-visible:ring-focus focus-visible:ring-inset"
-              hidden={state.failed}
+              hidden={form || (state.failed && !pages)}
             >
-              {notebook && <Marks notebook={notebook} onCopy={() => copy(true)} onAsk={onAsk && ask} />}
+              {!form && notebook && <Marks notebook={notebook} onCopy={() => copy(true)} onAsk={onAsk && ask} />}
             </div>
           </ContextMenu>
-          {sha256 && !quote && !state.failed && <FirstPage key={sha256} path={path} sha256={sha256} file={file} host={host} />}
-          {notebook && pages > 0 && <Flags notebook={notebook} height={height} />}
-          {notebook && <Unpinned notebook={notebook} open={unpinned} onOpenChange={setUnpinned} />}
-          {notebook && <DrawBar notebook={notebook} />}
-          {notebook && <ImportBar notebook={notebook} />}
-          {preview.card}
-          {book && back && (
+          {book && <XfaFrame book={book} onLink={showLink} />}
+          {!session && sha256 && !quote && !state.failed && <FirstPage key={sha256} path={path} sha256={sha256} file={file} host={host} />}
+          {!form && notebook && pages > 0 && <Flags notebook={notebook} height={height} />}
+          {!form && notebook && <Unpinned notebook={notebook} open={unpinned} onOpenChange={setUnpinned} />}
+          {!form && notebook && <DrawBar notebook={notebook} />}
+          {!form && notebook && <ImportBar notebook={notebook} />}
+          {!form && preview.card}
+          {!form && book && back && (
             <Button size="sm" icon={Undo2} title={keysLabel('Mod+[')} className="absolute bottom-3 left-3 z-10 animate-arrive bg-menu shadow-pop" onClick={() => (book.travel('back'), focus())}>
               Back to page {pageName(labels, back.page)}
             </Button>
@@ -448,5 +477,40 @@ export function Reader({ sha256, bytes, path, file, forAgent, onAsk, quote }: Re
         />
       )}
     </div>
+  )
+}
+
+function OpenError({ book, openOutside, onAgain }: { book: Book; openOutside?: () => void; onAgain(): void }) {
+  const input = useRef<HTMLInputElement>(null)
+  const { failure } = book.state
+  if (failure === 'password' || failure === 'wrong-password') {
+    const unlock = () => {
+      const field = input.current!
+      if (!field.value) return field.focus()
+      book.unlock(field.value)
+      field.value = ''
+    }
+    return (
+      <EmptyState
+        className="h-full"
+        title={failure === 'password' ? 'This PDF is password protected' : "That password didn't work"}
+        action={
+          // Not a form: the frame that the reader may be in is not allowed to send one.
+          <div className="flex items-center gap-2">
+            <Input ref={input} type="password" aria-label="Password" placeholder="Password" autoComplete="off" autoFocus onKeyDown={(event) => event.key === 'Enter' && !event.nativeEvent.isComposing && unlock()} />
+            <Button onClick={unlock}>Open</Button>
+          </div>
+        }
+      />
+    )
+  }
+  const invalid = failure === 'damaged' || failure === 'not-pdf'
+  return (
+    <EmptyState
+      className="h-full"
+      title={invalid ? "This file isn't a PDF that can be opened" : failure === 'unavailable' ? "This file isn't available" : "Couldn't open this PDF"}
+      description={openOutside ? undefined : 'Open the file on the computer that has it.'}
+      action={failure === 'unavailable' ? <Button onClick={onAgain}>Try again</Button> : openOutside && <Button onClick={openOutside}>Open in default app</Button>}
+    />
   )
 }

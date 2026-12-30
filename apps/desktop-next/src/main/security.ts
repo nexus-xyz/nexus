@@ -26,8 +26,8 @@ const CSP = [
   "connect-src 'self'",
   "font-src 'self' data:",
   "object-src 'none'",
-  // Artifacts only, each in a sandboxed frame without this app's origin (features/library).
-  "frame-src https:",
+  // Artifacts and PDF readers, each in a sandboxed frame without this app's origin (features/library).
+  "frame-src https: app://pdf",
   "form-action 'none'",
   "base-uri 'none'",
   "frame-ancestors 'none'",
@@ -48,7 +48,7 @@ export async function openOutside(text: unknown) {
 }
 
 /** Before `ready`. */
-export const claimScheme = () => protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true } }])
+export const claimScheme = () => protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true, corsEnabled: true } }])
 
 const root = join(__dirname, '../renderer')
 const TYPES = { html: 'text/html', js: 'text/javascript', css: 'text/css' }
@@ -69,7 +69,39 @@ export function readPageEarly() {
   )
 }
 
+const frames = new Map([
+  ['pdf', {
+    page: 'pdf-reader.html', parent: ORIGIN,
+    policy: "default-src 'none'; script-src app://pdf 'wasm-unsafe-eval'; worker-src app://pdf; style-src app://pdf 'unsafe-inline'; img-src app://pdf data: blob:; font-src app://pdf data:; connect-src app://pdf; frame-src app://xfa; form-action 'none'; base-uri 'none'; frame-ancestors app://nexus",
+  }],
+  ['xfa', {
+    page: 'pdf-xfa.html', parent: 'app://pdf',
+    policy: "default-src 'none'; script-src app://xfa 'wasm-unsafe-eval'; style-src app://xfa 'unsafe-inline'; img-src blob: data:; font-src blob: data:; form-action 'none'; base-uri 'none'; frame-ancestors app://pdf app://nexus",
+  }],
+])
+function frameHost(url?: string) {
+  if (!url || !URL.canParse(url)) return
+  const { protocol, host } = new URL(url)
+  if (protocol === 'app:' && frames.has(host)) return host
+}
+
+// Follow only the frame entry's imports. Other renderer chunks must stay on the app's origin.
+async function frameFiles(page: string) {
+  const manifest: Record<string, { file: string; imports?: string[]; dynamicImports?: string[]; css?: string[]; assets?: string[] }> = JSON.parse(await readFile(join(root, 'renderer-manifest.json'), 'utf8'))
+  const files = new Set(['/' + page])
+  const visit = (key: string) => {
+    const chunk = manifest[key]
+    if (!chunk || files.has('/' + chunk.file)) return
+    files.add('/' + chunk.file)
+    for (const css of [...(chunk.css ?? []), ...(chunk.assets ?? [])]) files.add('/' + css)
+    for (const child of [...(chunk.imports ?? []), ...(chunk.dynamicImports ?? [])]) visit(child)
+  }
+  visit(page)
+  return files
+}
+
 export function serveRenderer() {
+  const allowed = new Map<string, Promise<Set<string>>>()
   protocol.handle('app', async (request) => {
     let file: string
     const { host, pathname } = new URL(request.url)
@@ -78,7 +110,21 @@ export function serveRenderer() {
     } catch {
       return new Response('not found', { status: 404 })
     }
-    if (host !== 'nexus' || !file.startsWith(root + sep)) return new Response('not found', { status: 404 })
+    const frame = frames.get(host)
+    if (frame && file.startsWith(root + sep)) {
+      const files = allowed.get(host) ?? frameFiles(frame.page).catch(() => new Set<string>())
+      allowed.set(host, files)
+      if ((await files).has(pathname)) {
+        const body = await readFile(file).catch(() => null)
+        if (body) return new Response(new Uint8Array(body), { headers: {
+          'Content-Type': TYPES[pathname.split('.').pop() as keyof typeof TYPES] ?? 'application/octet-stream',
+          'Content-Security-Policy': frame.policy,
+          'Access-Control-Allow-Origin': '*',
+          'X-Content-Type-Options': 'nosniff',
+        } })
+      }
+    }
+    if (host !== 'nexus' || !file.startsWith(root + sep) || [...frames.values()].some(({ page }) => file === join(root, page))) return new Response('not found', { status: 404 })
     const ahead = early.get(file)
     early.delete(file)
     const res = (await ahead) ?? (await net.fetch(pathToFileURL(file).toString()).catch(() => null))
@@ -111,7 +157,7 @@ export function surfaceOf({ sender, senderFrame }: IpcMainEvent | IpcMainInvokeE
   if (!surface || !senderFrame || senderFrame.parent !== null) return null
   return isOwn(senderFrame.url) ? surface : null
 }
-const isOwn = (url: string) => (URL.canParse(url) ? `${new URL(url).protocol}//${new URL(url).host}` : '') === ORIGIN
+export const isOwn = (url: string) => (URL.canParse(url) ? `${new URL(url).protocol}//${new URL(url).host}` : '') === ORIGIN
 
 /** The one window that a page of the app may open: an empty one for who presents a deck (features/library/Presenter.tsx). */
 export const mayOpen = ({ id }: Pick<WebContents, 'id'>, url: string, name: string) => trusted.has(id) && name === 'nexus-presenter' && (url === '' || url === 'about:blank')
@@ -123,7 +169,8 @@ export function guardContents() {
       log('warn', 'refused an embedded browser')
       event.preventDefault()
     })
-    contents.setWindowOpenHandler(({ url, frameName }) => {
+    contents.setWindowOpenHandler(({ url, frameName, referrer }) => {
+      if (frameHost(referrer?.url)) return { action: 'deny' }
       if (mayOpen(contents, url, frameName)) return { action: 'allow', overrideBrowserWindowOptions: { title: 'Presenter', autoHideMenuBar: true, webPreferences: { preload: undefined, sandbox: true, contextIsolation: true, nodeIntegration: false } } }
       if (trusted.has(contents.id)) void openOutside(url)
       return { action: 'deny' }
@@ -136,7 +183,16 @@ export function guardContents() {
       contents.once('destroyed', () => win.isDestroyed() || win.close())
     })
     const stay = (event: Electron.Event<Electron.WebContentsWillNavigateEventParams>) => {
-      if (!trusted.has(contents.id) || isOwn(event.url)) return
+      if (!trusted.has(contents.id)) return
+      const host = frameHost(event.url)
+      const frame = host && frames.get(host)
+      const parent = event.frame?.parent?.url
+      if (!event.isMainFrame && frame && event.url === `app://${host}/${frame.page}` &&
+        !frameHost(event.frame?.url) && (frame.parent === ORIGIN ? isOwn(parent ?? '') : frame.parent === 'app://' + frameHost(parent)) &&
+        (!event.initiator || event.initiator === event.frame?.parent)) return
+      if (host || frameHost(event.frame?.url) || frameHost(event.initiator?.url) ||
+          frameHost(event.frame?.origin) || frameHost(event.initiator?.origin)) return event.preventDefault()
+      if (isOwn(event.url)) return
       // A sandboxed artifact frame: another origin, no preload, and it cannot move the window.
       if (!event.isMainFrame && event.url.startsWith('https://')) return
       event.preventDefault()
@@ -159,6 +215,7 @@ export interface Asked {
 
 /** The app's own pages may copy text, show an artifact on the whole screen, and hear the person while they dictate or call (./microphone.ts). Nothing else. */
 export function permits(contents: Pick<WebContents, 'id'> | null, permission: string, asked: Asked): boolean {
+  if (frameHost(asked.requestingUrl) === 'xfa') return false
   if (permission === 'clipboard-sanitized-write') return true
   // Presenting a deck. A frame cannot ask for it itself: it has no `allow`.
   if (permission === 'fullscreen') return contents !== null && trusted.has(contents.id) && asked.isMainFrame && isOwn(asked.requestingUrl ?? '')

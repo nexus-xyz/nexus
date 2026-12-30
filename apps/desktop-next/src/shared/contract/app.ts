@@ -1,3 +1,4 @@
+import type { OcrImage, OcrLine } from '../pdfOcr'
 import type { Cue } from '../cue'
 import type { ErrorSeen } from '../errorReport'
 import type { SetupFound } from './setup'
@@ -16,7 +17,7 @@ export type Theme = 'system' | 'light' | 'dark'
 
 export interface PdfCacheEntry {
   key: string
-  part: 'index' | 'marks' | 'words' | 'alias' | `page-${number}-${number}-${'light' | 'dark' | 'sepia'}`
+  part: 'index' | 'marks' | 'words' | 'alias' | `ocr-${number}` | `page-${number}-${number}-${'light' | 'dark' | 'sepia'}`
   version: number
 }
 
@@ -120,6 +121,8 @@ export interface AppApi extends DesktopApi, ContactsApi, MicrophoneApi, WebApi, 
     result: 'ready' | 'printed' | 'canceled' | 'failed'
   }
   /** Recomputable data for one PDF, keyed by its bytes and the reader's format version. */
+  'app.pdf.picture': { params: { x: number; y: number; width: number; height: number }; result: Uint8Array | null }
+  'app.pdf.ocr': { params: OcrImage; result: OcrLine[] | null }
   'app.pdf.cacheGet': { params: PdfCacheEntry; result: Uint8Array | null }
   'app.pdf.cachePut': { params: PdfCacheEntry & { bytes: Uint8Array }; result: void }
   /** Where a PDF was read, as today's app keeps it too (`pdf-reading.json`). `file`: its path on this computer. Unchecked: the file can hold anything. */

@@ -50,13 +50,13 @@ export function Toolbar({ notebook, narrow, sidebar, onSidebar }: ToolbarProps) 
           ))}
           <MenuSeparator />
           <MenuLabel>Zoom</MenuLabel>
-          <MenuCheckItem checked={zoom === 'fit_width'} onSelect={() => book.zoomTo('fit_width')}>
+          <MenuCheckItem checked={zoom === 'fit_width'} onSelect={() => book.chooseZoom('fit_width')}>
             Fit width
           </MenuCheckItem>
-          <MenuCheckItem checked={zoom === 'fit_page'} onSelect={() => book.zoomTo('fit_page')}>
+          <MenuCheckItem checked={zoom === 'fit_page'} onSelect={() => book.chooseZoom('fit_page')}>
             Fit page
           </MenuCheckItem>
-          <MenuCheckItem checked={typeof zoom === 'object' && Math.abs(scale - 1) < 0.005} hint={keysLabel('Mod+0')} onSelect={() => book.zoomTo({ scale: 1 / 0.75 })}>
+          <MenuCheckItem checked={typeof zoom === 'object' && Math.abs(scale - 1) < 0.005} hint={keysLabel('Mod+0')} onSelect={() => book.chooseZoom({ scale: 1 / 0.75 })}>
             Actual size
           </MenuCheckItem>
           {narrow && (

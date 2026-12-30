@@ -37,5 +37,5 @@ export default defineConfig({
     },
   },
   // The pill over other apps is a page of its own: it needs none of the app.
-  renderer: { ...renderer, define: { ...renderer.define, ...video }, plugins: [...renderer.plugins!, legal()], build: { ...renderer.build, rollupOptions: { input: { index: resolve(import.meta.dirname, 'src/renderer/index.html'), pill: resolve(import.meta.dirname, 'src/renderer/pill.html') } } } },
+  renderer: { ...renderer, define: { ...renderer.define, ...video }, plugins: [...renderer.plugins!, legal()], build: { ...renderer.build, manifest: 'renderer-manifest.json', rollupOptions: { input: { pdf: resolve(import.meta.dirname, 'src/renderer/pdf-reader.html'), xfa: resolve(import.meta.dirname, 'src/renderer/pdf-xfa.html'), index: resolve(import.meta.dirname, 'src/renderer/index.html'), pill: resolve(import.meta.dirname, 'src/renderer/pill.html') } } } },
 })

@@ -1,9 +1,11 @@
 // Serve one isolated renderer per job. Reusing a renderer can hang after large files.
-const { app, BrowserWindow } = require('electron')
+const { app, BrowserWindow, protocol } = require('electron')
 const http = require('node:http')
 const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
+const os = require('node:os')
+const { execFileSync } = require('node:child_process')
 
 app.commandLine.appendSwitch('js-flags', '--expose-gc')
 // A hidden, unfocused window's renderer is otherwise put on background priority (efficiency cores): measured 4.5x
@@ -11,17 +13,22 @@ app.commandLine.appendSwitch('js-flags', '--expose-gc')
 app.commandLine.appendSwitch('disable-renderer-backgrounding')
 app.commandLine.appendSwitch('disable-background-timer-throttling')
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows')
-if (process.env.VISIBLE !== '1') app.dock?.hide()
 // The page is local and runs only the bench. Its renderer otherwise warns about the missing policy on every job.
 process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = 'true'
 const assets = path.resolve(__dirname, '../../node_modules/pdfjs-dist')
 const [jobsFile, outFile] = process.argv.slice(-2)
 const jobs = JSON.parse(fs.readFileSync(jobsFile, 'utf8'))
+const processes = jobs.some(job => job.kind === 'reader' && job.process)
+if (processes) protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }])
+const parking = processes || jobs.some(job => job.kind === 'park')
+if (parking || process.env.VISIBLE !== '1') app.dock?.hide()
+if (parking) app.commandLine.appendSwitch('site-per-process')
 const DEFAULT_TIMEOUT_MS = 300_000
 const BETWEEN_JOBS_MS = 1500
 const OVERRIDE_WAIT_MS = 1000
 const W = 728
 const H = 900
+const ENGINE_PAGE = 512 * 1024
 const MAX_CAPTURE_HEIGHT = 8192
 const TYPES = { '.mjs': 'text/javascript', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.svg': 'image/svg+xml' }
 let win
@@ -38,6 +45,41 @@ function send(res, file) {
   })
 }
 const mb = (kb) => Math.round(kb / 102.4) / 10
+const READERS = ['book', 'reader', 'blank']
+const BLANK_REST_MS = 5000
+const UNITS = { B: 1 / 1024 ** 2, KB: 1 / 1024, MB: 1, GB: 1024 }
+
+function footprintOf(pid) {
+  const text = execFileSync('/usr/bin/footprint', ['-p', String(pid)], { encoding: 'utf8', timeout: 60_000 })
+  const of = (match) => (match ? Number(match[1]) * UNITS[match[2]] : 0)
+  return { total: of(/Footprint:\s*([\d.]+)\s*(B|KB|MB|GB)/.exec(text)), surfaces: of(/^\s*([\d.]+)\s*(B|KB|MB|GB)\s.*\sIOSurface$/m.exec(text)) }
+}
+// Every page process counts: a reader in a process of its own is still the reader.
+function memory() {
+  const out = { renderers: 0, gpu: 0, surfaces: 0, total: 0, pages: 0 }
+  for (const { pid, type } of app.getAppMetrics()) {
+    if (type !== 'Tab' && type !== 'GPU') continue
+    const { total, surfaces } = footprintOf(pid)
+    out[type === 'GPU' ? 'gpu' : 'renderers'] += total
+    if (type === 'GPU') out.surfaces += surfaces
+    else out.pages++
+    out.total += total
+  }
+  return out
+}
+
+// One answer of the engine for `readSessionFile`.
+const files = new Map()
+function range(file, offset, length) {
+  let known = files.get(file)
+  if (!known) {
+    const bytes = fs.readFileSync(file)
+    files.set(file, (known = { bytes, sha256: crypto.createHash('sha256').update(bytes).digest('hex') }))
+  }
+  const { bytes, sha256 } = known
+  const end = Math.min(offset + Math.min(length || ENGINE_PAGE, ENGINE_PAGE), bytes.length)
+  return JSON.stringify({ content: bytes.subarray(offset, end).toString('base64'), encoding: 'base64', size: bytes.length, sha256, nextOffset: end < bytes.length ? end : null, mediaType: 'application/pdf' })
+}
 
 // Keep the snapshot beside the job list in the run's private temporary directory.
 async function snapshot(client, index) {
@@ -105,17 +147,47 @@ function frames(file) {
   return { shaMs: t1 - t0, buildMs: t2 - t1, frames: list }
 }
 
+// Attach only while measuring frame work. A debugger left on the frame prevents process exit.
+async function measureFling(frame, client) {
+  const attach = autoAttach => client.sendCommand('Target.setAutoAttach', { autoAttach, waitForDebuggerOnStart: false, flatten: true })
+  await attach(true)
+  try {
+    const id = [...sessions].find(([, info]) => info.type === 'iframe' && info.url === frame.url)?.[0]
+    if (!id) throw new Error('No reader frame metrics')
+    const work = async () => {
+      const { metrics } = await client.sendCommand('Performance.getMetrics', {}, id)
+      return Object.fromEntries(metrics.map(({ name, value }) => [name, value]))
+    }
+    await client.sendCommand('Performance.enable', {}, id)
+    const from = await work()
+    const result = await frame.executeJavaScript('fling()')
+    const to = await work()
+    return { ...result, flingTaskMs: (to.TaskDuration - from.TaskDuration) * 1000, flingScriptMs: (to.ScriptDuration - from.ScriptDuration) * 1000 }
+  } finally {
+    await attach(false)
+  }
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1')
   if (!prefix || !url.pathname.startsWith(prefix)) return res.writeHead(404).end()
   url.pathname = url.pathname.slice(prefix.length - 1)
   const p = url.searchParams.get('p')
+  if (url.pathname === '/shell' && jobs[at - 1].kind === 'park') {
+    res.writeHead(200, { 'content-type': 'text/html' })
+    return res.end(`<!doctype html><style>body{margin:0;background:#888}canvas,iframe{position:absolute;inset:0;border:0;width:${W}px;height:${H}px}</style><canvas></canvas>`)
+  }
   if (url.pathname === '/') {
     res.writeHead(200, { 'content-type': 'text/html' })
-    return res.end(`<!doctype html><meta charset=utf-8><link rel=stylesheet href="${jobs[at - 1].kind === 'book' ? 'bench.css' : 'pdfjs/web/pdf_viewer.css'}"><style>html,body{margin:0;background:#888}#pane{position:absolute;left:0;top:0;width:${W}px;height:${H}px;overflow:auto}</style><div id=pane><div class=pdfViewer></div></div><script type=module src="bench.js"></script>`)
+    // An empty pane, drawn for some frames: what a window costs before there is a reader in it.
+    if (jobs[at - 1].kind === 'blank') return res.end(`<!doctype html><style>html{background:#888}#pane{position:absolute;inset:0 auto auto 0;width:${W}px;height:${H}px;background:#fff}</style><div id=pane></div><script>let n=0;(function draw(){document.getElementById('pane').style.background=n%2?'#fff':'#fefefe';if(++n<60)requestAnimationFrame(draw)})()</script>`)
+    return res.end(`<!doctype html><meta charset=utf-8><link rel=stylesheet href="${[...READERS, 'park'].includes(jobs[at - 1].kind) ? 'bench.css' : 'pdfjs/web/pdf_viewer.css'}"><style>html,body{margin:0;background:#888}#pane{position:absolute;left:0;top:0;width:${W}px;height:${H}px;overflow:auto}</style><div id=pane><div class=pdfViewer></div></div><script type=module src="bench.js"></script>`)
   }
   if (url.pathname === '/bench.js') return send(res, process.env.PDF_BENCH_JS)
+  if (url.pathname === '/pdf.worker.js') return send(res, path.join(path.dirname(process.env.PDF_BENCH_JS), 'pdf.worker.js'))
   if (url.pathname === '/bench.css') return send(res, path.join(path.dirname(process.env.PDF_BENCH_JS), 'bench.css'))
+  if (url.pathname === '/paintWorker.ts') return send(res, path.join(path.dirname(process.env.PDF_BENCH_JS), 'paintWorker.js'))
+  if (url.pathname === '/index.worker.ts') return send(res, path.join(path.dirname(process.env.PDF_BENCH_JS), 'index.worker.js'))
   if (url.pathname === '/key.worker.ts') return send(res, path.join(path.dirname(process.env.PDF_BENCH_JS), 'key.worker.js'))
   if (url.pathname === '/cache') {
     const key = url.searchParams.get('k')
@@ -158,6 +230,41 @@ const server = http.createServer((req, res) => {
     }
     res.writeHead(200, { 'content-type': 'application/json' })
     return res.end(JSON.stringify(built))
+  }
+  if (url.pathname === '/range') {
+    if (!p || p !== jobs[at - 1].path) return res.writeHead(404).end()
+    const answer = range(p, Number(url.searchParams.get('offset')), Number(url.searchParams.get('length')))
+    setTimeout(() => res.writeHead(200, { 'content-type': 'application/json' }).end(answer), jobs[at - 1].engineMs ?? 0)
+    return
+  }
+  if (jobs[at - 1].process && url.pathname === '/pane.png') {
+    win.webContents.capturePage({ x: 0, y: 0, width: W, height: H }, { stayHidden: true }).then(
+      image => res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' }).end(image.toPNG()),
+      () => res.writeHead(500).end(),
+    )
+    return
+  }
+  if (jobs[at - 1].process && url.pathname === '/reader') {
+    const frame = win.webContents.mainFrame.frames[0]
+    const action = url.searchParams.get('action')
+    if (!frame || frame.osProcessId === win.webContents.getOSProcessId() || !['pages', 'index', 'fling', 'scrollTopOfBook', 'wheel', 'key'].includes(action)) return res.writeHead(409).end()
+    const result = action === 'fling' ? measureFling(frame, d) : frame.executeJavaScript(action + '()')
+    result.then(value => res.end(JSON.stringify(value ?? null)), () => res.writeHead(500).end())
+    return
+  }
+  if (url.pathname === '/memory') {
+    try {
+      return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(memory()))
+    } catch (error) {
+      return res.writeHead(500).end(String(error))
+    }
+  }
+  if (url.pathname === '/work') {
+    d.sendCommand('Performance.enable').then(() => d.sendCommand('Performance.getMetrics')).then(
+      ({ metrics: all }) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(Object.fromEntries(all.map((one) => [one.name, one.value])))),
+      (error) => res.writeHead(500).end(String(error)),
+    )
+    return
   }
   if (url.pathname === '/snapshot' && jobs[at - 1].snapshot) {
     snapshot(d, at).then((file) => res.writeHead(200).end(file), (e) => res.writeHead(500).end(String(e)))
@@ -230,7 +337,7 @@ function finish(current, row) {
   prefix = undefined
   clearTimeout(watchdog)
   const job = jobs[at - 1]
-  fs.appendFileSync(outFile, JSON.stringify({ ...row, job }) + '\n')
+  fs.appendFileSync(outFile, JSON.stringify({ ...row, job, load: os.loadavg()[0] }) + '\n')
   const result = row.result ?? {}
   const values = {
     ...result,
@@ -244,6 +351,7 @@ function finish(current, row) {
     .filter(([key, value]) => typeof value === 'number' || key === 'failed' && typeof value === 'string')
     .map(([key, value]) => key + '=' + value).join(' ')
   console.log(job.kind, job.pass ?? job.label ?? job.theme ?? '', row.error ?? summary)
+  if (job.kind === 'theme' && row.error) return app.exit(1)
   if (win && !win.isDestroyed()) win.destroy()
   win = undefined
   setTimeout(next, BETWEEN_JOBS_MS)
@@ -266,7 +374,14 @@ async function next() {
   try {
     await makeWindow(current)
     if (current !== prefix) return
-    if (job.kind === 'book') {
+    if (job.kind === 'park') {
+      const { runPark } = require(path.join(path.dirname(process.env.PDF_BENCH_JS), 'park.cjs'))
+      const base = `http://127.0.0.1:${server.address().port}${current}`
+      const result = await runPark(win, base, job)
+      finish(current, { result })
+      return
+    }
+    if (READERS.includes(job.kind)) {
       // The override answers only once the page's widget takes the new size, and a hidden widget may never take it, or
       // not before a page loads. The browser keeps the override and applies it to the page; the job reports the ratio.
       await win.loadURL('about:blank')
@@ -276,6 +391,7 @@ async function next() {
     }
     if (current !== prefix) return
     await win.loadURL(`http://127.0.0.1:${server.address().port}${current}?job=${encodeURIComponent(JSON.stringify(job))}`)
+    if (job.kind === 'blank') setTimeout(() => finish(current, { result: memory() }), BLANK_REST_MS)
   } catch (error) {
     finish(current, { error: String(error) })
   }
@@ -283,12 +399,22 @@ async function next() {
 
 app.on('window-all-closed', () => {})
 app.whenReady().then(async () => {
+  if (processes) {
+    const root = path.join(path.dirname(process.env.PDF_BENCH_JS), 'frame')
+    protocol.handle('app', async request => {
+      const { host, pathname } = new URL(request.url)
+      const file = path.resolve(root, '.' + decodeURIComponent(pathname))
+      if (host !== 'pdf' || !file.startsWith(root + path.sep)) return new Response(null, { status: 404 })
+      const bytes = await fs.promises.readFile(file).catch(() => null)
+      return new Response(bytes, { status: bytes ? 200 : 404, headers: { 'Content-Type': path.extname(file) === '.html' ? 'text/html' : TYPES[path.extname(file)] ?? 'application/octet-stream' } })
+    })
+  }
   await new Promise((done) => server.listen(0, '127.0.0.1', done))
   next()
 })
 
 async function makeWindow(current) {
-  win = new BrowserWindow({ width: W + 40, height: H + 40, x: 40, y: 40, show: jobs[at - 1].kind !== 'book' && process.env.VISIBLE === '1', focusable: false, webPreferences: { backgroundThrottling: false, paintWhenInitiallyHidden: true, sandbox: true, contextIsolation: true } })
+  win = new BrowserWindow({ width: W + 40, height: H + 40, x: 40, y: 40, show: !parking && !READERS.includes(jobs[at - 1].kind) && process.env.VISIBLE === '1', focusable: false, paintWhenInitiallyHidden: true, webPreferences: { backgroundThrottling: false, sandbox: true, contextIsolation: true } })
   win.webContents.on('console-message', (event) => {
     const message = event.message ?? event
     if (typeof message === 'string' && /error|Error|warn/i.test(message)) console.log('PAGE', message.slice(0, 300))
@@ -303,6 +429,8 @@ async function makeWindow(current) {
     if (method === 'Target.attachedToTarget') sessions.set(params.sessionId, params.targetInfo)
     if (method === 'Target.detachedFromTarget') sessions.delete(params.sessionId)
   })
+  // Attached to a frame, the debugger keeps its process: a parked reader would never seem to end.
+  if (parking) return
   await d.sendCommand('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true })
   win.webContents.on('did-finish-load', () => d.sendCommand('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => {}))
 }

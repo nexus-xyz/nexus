@@ -3,7 +3,8 @@ import { Notebook } from '@/features/pdf/notebook'
 import { readingOf } from '@/features/pdf/reading'
 import { PAPER } from '@/features/pdf/read/theme'
 import '@/features/pdf/pages.css'
-import { assemble } from '@/models/workbench/files'
+import { PdfSource } from '@/features/pdf/source'
+import { assemble, prefetchPdfSource } from '@/models/workbench/files'
 import type { Job } from './job'
 import { footprintMB, overlap } from './measure'
 import { call, prime, release } from './platform'
@@ -13,9 +14,9 @@ const FRAMES_PER_STEP = 2
 const STARTUP_MS = 3000
 const EARLY_SCAN_MS = 2000
 const CLOSE_SETTLE_MS = 2000
-const now = () => performance.now()
-const frame = () => new Promise<number>((done) => requestAnimationFrame(done))
-const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms))
+export const now = () => performance.now()
+export const frame = () => new Promise<number>((done) => requestAnimationFrame(done))
+export const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms))
 
 async function fileBytes(path: string) {
   const response = await fetch('frames?p=' + encodeURIComponent(path))
@@ -33,7 +34,7 @@ async function footprint() {
   return { renderer, gpu, total: renderer === null || gpu === null ? null : renderer + gpu }
 }
 
-function firstPixels(book: Book, start: number) {
+export function firstPixels(book: Book, start: number) {
   return new Promise<{ firstPixelsMs: number; framesToFirstPixels: number }>((resolve, reject) => {
     let framesToFirstPixels = 0
     let tick = requestAnimationFrame(count)
@@ -74,7 +75,7 @@ function canvasMB(host: HTMLElement) {
   return bytes / 1e6
 }
 
-async function fling(book: Book) {
+export async function fling(book: Book) {
   const { host } = book
   const atRest = canvasMB(host)
   let max = 0
@@ -198,4 +199,96 @@ export async function runBook(job: Job, metrics: () => Promise<{ mainHeap: numbe
     // Workers still alive after the close, and their heaps: the notes key worker stops on its own after a while.
     workersAfterClose: workers,
   }
+}
+
+// The reader that the parking job parks, in a frame or in the page itself.
+export async function openHost(path: string, resume: Job['resume']) {
+  const pane = document.querySelector<HTMLDivElement>('#pane')!
+  const target = resume ?? { page: 30, down: 0 }
+  let book: Book
+  async function painted(page: number) {
+    for (;;) {
+      await frame()
+      if (book.state.failed || (book.state.pages && book.state.pages < target.page)) throw new Error('Cannot open target page')
+      const canvas = pane.querySelector(`.page[data-page-number="${page}"] canvas[data-themed]`)
+      const box = canvas?.getBoundingClientRect()
+      if (box && box.bottom > 0 && box.top < pane.clientHeight && book.state.spot.page === page) return
+    }
+  }
+  async function open(spot: Job['resume']) {
+    const source = new PdfSource(await prefetchPdfSource('bench', path))
+    performance.mark('host-bytes')
+    pane.replaceChildren()
+    pane.dataset.paper = 'light'
+    pane.style.setProperty('--color-page', 'white')
+    book = new Book(pane, source, readingOf({ spot }))
+    void book.opened.then(() => performance.mark('host-opened'))
+    void firstPixels(book, 0).then(() => performance.mark('host-pixels'))
+  }
+  function picture() {
+    const image = new OffscreenCanvas(pane.clientWidth * devicePixelRatio, pane.clientHeight * devicePixelRatio)
+    const ctx = image.getContext('2d')!
+    ctx.scale(devicePixelRatio, devicePixelRatio)
+    ctx.fillStyle = getComputedStyle(document.body).backgroundColor
+    ctx.fillRect(0, 0, pane.clientWidth, pane.clientHeight)
+    for (const canvas of pane.querySelectorAll<HTMLCanvasElement>('.page canvas[data-themed]')) {
+      const box = canvas.getBoundingClientRect()
+      if (box.bottom > 0 && box.top < pane.clientHeight) ctx.drawImage(canvas, box.left, box.top, box.width, box.height)
+    }
+    return image.transferToImageBitmap()
+  }
+  await open(resume)
+  if (!resume) {
+    await painted(1)
+    book!.jump(target)
+  }
+  await painted(target.page)
+  performance.mark('host-target')
+  let still: HTMLCanvasElement | undefined
+  let spot = book!.state.spot
+  Object.assign(window, {
+    steps: () => Object.fromEntries(performance.getEntriesByType('mark').filter(({ name }) => name.startsWith('host-')).map(({ name, startTime }) => [name.slice(5), Math.round(startTime)])),
+    currentSpot: () => book.state.spot,
+    snapshot() {
+      const bitmap = picture()
+      parent.postMessage(bitmap, new URL(document.referrer).origin, [bitmap])
+    },
+    async readThrough() {
+      await fling(book)
+      book.jump(target)
+      await painted(target.page)
+      return true
+    },
+    // The same in the page itself.
+    async rest() {
+      const bitmap = picture()
+      still = document.createElement('canvas')
+      still.width = bitmap.width
+      still.height = bitmap.height
+      still.style.cssText = `position:absolute;left:0;top:0;width:${pane.clientWidth}px;height:${pane.clientHeight}px`
+      still.getContext('bitmaprenderer')!.transferFromImageBitmap(bitmap)
+      document.body.append(still)
+      spot = book.state.spot
+      book.close()
+      pane.replaceChildren()
+      await frame()
+      return true
+    },
+    async wake() {
+      const start = now()
+      await open(spot)
+      await painted(spot.page)
+      still!.style.visibility = 'hidden'
+      await frame()
+      await frame()
+      return now() - start
+    },
+    end() {
+      still?.remove()
+      still = undefined
+      book.close()
+      pane.replaceChildren()
+    },
+  })
+  return spot
 }

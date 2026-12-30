@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { newCard, type Note } from '@shared/pdfNotes'
 import type { Book } from './book'
+import { PdfSource } from './source'
 import { keyOf } from './read/key'
 import { Notebook } from './notebook'
 import { DocText } from './read/anchor'
@@ -97,6 +98,39 @@ it.each(['close', 'write'] as const)('retries unsaved words on %s after the auto
   disk.save.mockReturnValue(true)
   await notebook[action]()
   expect(disk.save).toHaveBeenCalledTimes(5)
+})
+
+it('saves under the whole file key when the reader closes mid-block', async () => {
+  const source = new PdfSource({
+    bytes: Uint8Array.of(1, 2), width: 2, size: 4, sha256: '', cut: false, block: async () => Uint8Array.of(3, 4),
+  })
+  const book = bookOf(LINES)
+  const key = Promise.withResolvers<string>()
+  Object.defineProperty(book, 'key', { get: () => key.promise })
+  const notebook = new Notebook(book, source, '/large.pdf')
+  writeCard(notebook)
+  await vi.advanceTimersByTimeAsync(300)
+  notebook.close()
+  source.close()
+  key.reject(new Error('Reader closed'))
+  await vi.advanceTimersByTimeAsync(3000)
+  expect(disk.save).toHaveBeenCalledWith(expect.objectContaining({ key: await keyOf(Uint8Array.of(1, 2, 3, 4)) }))
+})
+
+it.each([true, false])('waits for a retry before warning about a rewritten file (recovered %s)', async recovered => {
+  const book = bookOf(LINES)
+  const changed = Object.assign(new Error(), { kind: 'changed' })
+  const key = vi.fn().mockRejectedValueOnce(changed)
+  if (recovered) key.mockResolvedValue('file')
+  else key.mockRejectedValue(changed)
+  Object.defineProperty(book, 'key', { get: key })
+  const notebook = new Notebook(book, new Uint8Array(), '/rewritten-' + recovered)
+  made.push(notebook)
+  await vi.advanceTimersByTimeAsync(300)
+  expect(disk.warn).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1100)
+  expect(disk.warn).toHaveBeenCalledTimes(recovered ? 0 : 1)
+  expect(notebook.state.ready).toBe(recovered)
 })
 
 it('shows the unsaved warning only when there is a local edit', async () => {
