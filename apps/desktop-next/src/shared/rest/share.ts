@@ -59,9 +59,41 @@ export interface Reader {
   message: string
 }
 export interface Readers {
+  /** Whether the link still works. */
+  active: boolean
   opens: number
   reports: number
   people: Reader[]
+}
+
+/** A share that goes outside the organization, for its owners and admins. */
+export interface OutsideShare {
+  id: string
+  title: string
+  by: string
+  /** The team of its session, by its short name. */
+  team: string
+  /** For anyone with the link. Otherwise for `people`. */
+  public: boolean
+  people: string[]
+  active: boolean
+  opens: number
+  requests: number
+  reports: number
+  /** With source references. */
+  code: boolean
+  at: string
+  /** Empty: never. */
+  expiresAt: string
+}
+export interface OutsideFilters {
+  audience?: 'external' | 'public'
+  status?: 'active' | 'revoked' | 'all'
+  /** An email. */
+  author?: string
+  team?: string
+  /** Words of the title. */
+  q?: string
 }
 
 declare module './api' {
@@ -75,10 +107,14 @@ declare module './api' {
     /** Who opened a share outside the organization, and who asks to. */
     'share.readers': { params: { id: string }; result: Readers }
     'share.answer': { params: { id: string; email: string; answer: 'grant' | 'deny' | 'remove' }; result: void }
+    /** Everything the organization shares outside it, newest first. `named` and `public` count all that work. Needs `artifacts.manage_external`. */
+    'share.outside': { params: OutsideFilters & { cursor?: string }; result: { shares: OutsideShare[]; named: number; public: number; next: string } }
+    /** Turns off several. One that was off already is not counted. */
+    'share.endAll': { params: { ids: string[] }; result: { ended: number } }
   }
 }
 
 export default defineLater<'share'>(
-  { 'share.read': true, 'share.set': true, 'share.stop': true, 'share.end': true, 'share.readers': true, 'share.answer': true },
+  { 'share.read': true, 'share.set': true, 'share.stop': true, 'share.end': true, 'share.readers': true, 'share.answer': true, 'share.outside': true, 'share.endAll': true },
   async () => (await import('./share/calls')).default,
 )

@@ -376,6 +376,7 @@ impl NexusWeb {
         let nothing = empty && self.drafts.images(&self.open().id).is_empty();
         let ready = !nothing && !self.composer_waits();
         let body = ComposerBody {
+            overlay: None,
             textarea: Textarea::new(&self.composer).appearance(false),
             empty,
             stacked: self.composer_stacked.clone(),

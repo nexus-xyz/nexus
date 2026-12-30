@@ -1,10 +1,7 @@
 import { CallError } from '@shared/nexus-kit/protocol/client'
-import { uiUrlFor, webSite } from '@shared/webUrl'
-import { call } from '@/services/platform'
 import { queryClient } from '@/services/query'
 import type { CloudMachine } from '@shared/rest/cloud'
-import { useAccount } from './account'
-import { dropNotices, failed, notify } from './notices'
+import { dropNotices, notify } from './notices'
 import { scopedStore } from './scope'
 import { knownSession } from './sessions/lists'
 
@@ -41,23 +38,9 @@ queryClient.getQueryCache().subscribe((event) => {
   if (kept.length < Object.keys(all).length) useOlder.setState(Object.fromEntries(kept), true)
 })
 
-/** The session's page on the website, which still has what an older machine lacks here. */
-async function websiteOf(session: string): Promise<string | undefined> {
-  // Loaded here: it reads the document as it loads, and many tests of the models have none.
-  const { orgPath, site } = await import('@/services/site')
-  const page = `/sessions/${encodeURIComponent(session)}?view=website`
-  if (site) return `${location.origin}${orgPath(site.org)}${page}`
-  const { auth } = useAccount.getState()
-  if (auth.status !== 'signed-in') return undefined
-  const { ui, gateway, orgSlug, org } = auth.account
-  return `${webSite(ui ?? uiUrlFor(gateway))}/app/${encodeURIComponent(orgSlug ?? org ?? '')}${page}`
-}
-
-/** No side chat on this machine: the website can still open one. */
-export async function sayNoSideChat(session: string) {
-  const url = await websiteOf(session)
+/** No side chat on this machine. */
+export function sayNoSideChat() {
   const title = "Couldn't open a side chat"
   dropNotices(title)
-  // The words go under a title: beside the action, a title of two lines would cut them.
-  notify(title, { tone: 'error', description: OLDER, stays: true, action: url ? { label: 'Open on the website', run: () => void call('app.openExternal', { url }).catch(failed("Couldn't open the browser")) } : undefined })
+  notify(title, { tone: 'error', description: OLDER, stays: true })
 }

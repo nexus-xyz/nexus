@@ -9,7 +9,7 @@ const side = async (page: Page) => {
   const box = page.getByRole('textbox', { name: /Reply to the agent/ })
   await box.fill('/side why this way?')
   await box.press('Enter')
-  await page.getByRole('button', { name: 'Open on the website' }).waitFor()
+  await page.getByText("This cloud machine can't do that yet.", { exact: true }).waitFor()
   await page.waitForFunction(() => Array.from(document.querySelectorAll('textarea')).some((one) => one.value === '/side why this way?'))
 }
 

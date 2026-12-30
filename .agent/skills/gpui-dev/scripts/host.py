@@ -25,10 +25,8 @@ ZIG_TOOLS = ["ziglang==0.15.2", "cargo-zigbuild==0.24.0"]
 TOOLS = os.path.join(STATE, "host-tools")
 CACHE = os.path.join(STATE, "host")
 KEEP = 2
-# Inputs of the host's build outside its local crates. nexus-host's build.rs reads the app's version from
-# apps/desktop/Cargo.toml.
-EXTRA_HOST_PATHS = ["Cargo.toml", "Cargo.lock", "VERSION", "build", ".cargo", "rust-toolchain.toml",
-                    "apps/desktop/Cargo.toml"]
+# Inputs of the host's build outside its local crates. The host's own version is in its crate (crates/nexus-host/VERSION).
+EXTRA_HOST_PATHS = ["Cargo.toml", "Cargo.lock", "VERSION", "build", ".cargo", "rust-toolchain.toml"]
 
 
 def supported(platform=sys.platform):

@@ -1,7 +1,8 @@
 import { spawnSync } from 'node:child_process'
 import { _electron, type ElectronApplication, type Page } from 'playwright-core'
 import electron from 'electron'
-import { fakeEnv } from './env'
+import type { Fake } from './fake/server'
+import { fakeEnv, newcomer } from './env'
 
 /** Runs this script again inside a virtual screen where there is no screen. `-noreset`: without it, that screen starts
  *  over each time its last window closes, and refuses an app that connects just then ("Missing X server"). */
@@ -49,4 +50,15 @@ export async function launch(base: string, address = '/', more?: Parameters<type
       await remove()
     },
   }
+}
+
+/** The first launch, with approvals from the fake instead of the person's browser. */
+export async function launchOnboarding(fake: Fake, world = 'onboarding') {
+  const base = fake.at(world)
+  const account = await fake.world(base)
+  account.signedIn = false
+  delete account.rest?.planLogins
+  const desktop = await launch(base, '/', (home) => newcomer(home, base))
+  await desktop.app.evaluate(({ shell }) => void (shell.openExternal = async () => {}))
+  return desktop
 }

@@ -3,6 +3,7 @@ import { KeyRound } from 'lucide-react'
 import { showHidden } from '@shared/links'
 import { useServerOf, useSessionRow } from '@/models/sessions'
 import { plainError } from '@/lib/errorWords'
+import { useMachine } from '@/features/cloud-machines'
 import { useTick } from '@/lib/useTick'
 import { now } from '@/services/core'
 import { call, platform } from '@/services/platform'
@@ -20,7 +21,8 @@ export function ActiveSecretsButton({ session }: { session: string }) {
 }
 
 function Holding({ session, cloud }: { session: string; cloud: boolean }) {
-  const { held, gone } = useActiveSecrets(session, cloud)
+  const machine = useMachine(session)
+  const { held, gone } = useActiveSecrets(session, cloud, !cloud || (machine?.state === 'ready' && machine.online !== false))
   const [open, setOpen] = useState(false)
   const [asked, setAsked] = useState<string[]>([])
   const [error, setError] = useState<string>()

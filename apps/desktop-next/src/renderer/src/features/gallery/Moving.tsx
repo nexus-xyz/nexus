@@ -1,6 +1,6 @@
 import { type ReactNode, useState } from 'react'
 import { Bot, Check, Copy, Pin, Sparkles, SquareTerminal } from 'lucide-react'
-import { AgentMark, AnimatedList, Badge, Button, Chevron, Collapse, HoverCard, Icon, IconButton, ListRow, Loaded, PickerLabel, PickerList, PickerRow, Popover, PopoverContent, PopoverTrigger, ProjectIcon, ROW_TEXT, RunDown, SearchRow, Segmented, Skeleton, StatusMark, Swap, Switch } from '@/ui'
+import { AgentMark, AnimatedList, Badge, Button, Chevron, Collapse, HoverCard, HoverCardFrame, HoverCardTitle, Icon, IconButton, ListRow, Loaded, PickerLabel, PickerList, PickerRow, Popover, PopoverContent, PopoverTrigger, ProjectIcon, ROW_TEXT, RunDown, SearchRow, Segmented, Skeleton, StatusMark, Swap, Switch } from '@/ui'
 import { agentName } from '@/lib/format'
 
 // What moves, driven by the play control: each beat changes every part once.
@@ -129,9 +129,32 @@ export function Pickers() {
             <Segmented size="sm" label="Model" value={picked} onValueChange={setPicked} options={MODELS.map(({ id, name }) => ({ value: id, label: name }))} />
           </div>
         </div>
-        <HoverCard card={() => 'What a row says when the pointer rests on it.'}>
-          <span className="text-sm text-muted-foreground">Rest here</span>
-        </HoverCard>
+        <div className="flex flex-col gap-2">
+          <HoverCard card={() => 'What a row says when the pointer rests on it.'}>
+            <span className="text-sm text-muted-foreground">Rest here</span>
+          </HoverCard>
+          {/* The next one opens at once, in the first one's place. */}
+          <HoverCard
+            className=""
+            card={() => (
+              <HoverCardFrame
+                head={<HoverCardTitle age="2h">Refactor the settings page</HoverCardTitle>}
+                foot={
+                  <>
+                    <span className="text-faint">Checked just now</span>
+                    <Button size="sm">Open pull request</Button>
+                  </>
+                }
+              >
+                {Array.from({ length: 24 }, (_, i) => (
+                  <p key={i}>A line of the body, which scrolls between the head and the foot.</p>
+                ))}
+              </HoverCardFrame>
+            )}
+          >
+            <span className="text-sm text-muted-foreground">And here, for a card with a head and a foot</span>
+          </HoverCard>
+        </div>
       </div>
     </section>
   )

@@ -198,12 +198,6 @@ export async function oldSignIn(gateway: string, read: OldSecret, { own } = oldF
   return token || null
 }
 
-/** When that app last finished a sign-in to `gateway`, in Unix ms (its paths.rs `signed_in_at`). Its sign-in came over with it. */
-export function oldSignedInAt(gateway: string, { own } = oldFolders()): number | null {
-  const last = obj(json(join(own, 'settings.json')).lastSignIn)
-  return last.url === gateway && typeof last.at === 'number' ? last.at : null
-}
-
 // ── Connectors ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** A server as that app's settings have it, for the engine here. Undefined: it came with a plugin, or is not whole. */

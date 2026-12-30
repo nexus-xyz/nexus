@@ -33,7 +33,7 @@ export const MEMORY = [
   { anchor: 'export', label: 'Export memory', words: 'download save copy backup zip markdown' },
 ] as const
 
-/** One read of the agent service. `null`: it is not there or does not offer this, so the website's page is the way. */
+/** One read of the agent service. `null`: it is not there or does not offer this. */
 function useNexus<T>(name: string, read: () => Promise<T>) {
   const epoch = useScopeEpoch()
   return useQuery({ queryKey: ['nexus', name, epoch], queryFn: read, retry: false })

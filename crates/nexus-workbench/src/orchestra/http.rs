@@ -616,6 +616,10 @@ async fn answer(checked: Checked) -> Response<Body> {
                 let gateway = workbench.inner.host.bots_gateway();
                 let gateway =
                     super::bot_turn::client(&workbench, Some(caller.as_str()), name, arguments, gateway).await;
+                // A local run's session: the run's id and lease token let it through on the owner's sign-in.
+                let local = workbench.local_bot_run(&caller);
+                let gateway = gateway
+                    .map(|gateway| gateway.map(|gateway| super::bot_setup::with_local_run(gateway, local.as_ref())));
                 let result = match gateway {
                     Ok(gateway) => super::bot_setup::call_with(gateway, name, arguments)
                         .await

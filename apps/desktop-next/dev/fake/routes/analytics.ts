@@ -7,7 +7,7 @@ const isMember = (world: World) => (world.rest?.org as { id?: string } | undefin
 const served = (world: World) => {
   if (world.rest?.counts === false) throw new Refused(404, 'not_found', 'No such address.')
 }
-const ownersOnly = (world: World, permission: string) => {
+export const ownersOnly = (world: World, permission: string) => {
   served(world)
   if (isMember(world)) throw new Refused(403, 'role_required', `only owners and admins can read this (${permission})`)
 }
