@@ -1,4 +1,4 @@
-import { Building2, Globe, Mail, User, Users } from 'lucide-react'
+import { Building2, Check, Globe, Mail, User, Users } from 'lucide-react'
 import { useState } from 'react'
 import { cn } from '@/lib/cn'
 import { call } from '@/services/platform'
@@ -14,6 +14,7 @@ export function Form({ session, sharing, ends, busy, answers, run }: { session: 
   const people = sharing.people.filter(({ id }) => id.toLowerCase() !== me.toLowerCase())
   const [choice, setChoice] = useState(() => startsWith(now, ends[0]!.value))
   const { audience } = choice
+  const [typing, setTyping] = useState(false)
   const set = (part: Partial<typeof choice>) => setChoice({ ...choice, ...part })
   const ask = askOf(choice, sharing)
   const outside = isOutside(audience)
@@ -29,22 +30,37 @@ export function Form({ session, sharing, ends, busy, answers, run }: { session: 
     { kind: 'public', icon: Globe, title: 'Anyone with the link', detail: "No sign-in needed. Search engines don't list it.", off: blocked.public },
   ]
   const sends = typeof ask === 'string' ? undefined : ask
+  const first = kinds.find(({ kind, off }) => !off && kind === audience) ?? kinds.find(({ off }) => !off)
+  // Only describe complete addresses while typing. The full input still decides whether Share is available.
+  const complete = choice.typed.replace(/[^\s,;]+$/, '').trim()
+  const status = typing && audience === 'external' && !sends ? (complete ? askOf({ ...choice, typed: complete }, sharing) : '') : ask
+  const say = sends
+    ? `${whoOf({ audience: sends.audience, teams: sends.teams ?? [], people: sends.people ?? [] }, sharing)} will be able to open it.`
+    : audience && typeof status === 'string' ? status : ''
 
   return (
-    <form
-      className="flex flex-col gap-4"
-      onSubmit={(e) => {
-        e.preventDefault()
-        if (sends && !answers) void run('share', () => call('share.set', { session, ask: sends }), "Couldn't share the session.")
-      }}
-    >
-      <div role="radiogroup" aria-label="Who can open it" className="-mx-2 flex flex-col gap-px">
+    <div className="flex flex-col gap-4">
+      <div
+        role="radiogroup"
+        aria-label="Who can open it"
+        className="-mx-2 flex flex-col gap-px"
+        onKeyDown={(event) => {
+          const by = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key]
+          if (!by || event.defaultPrevented) return
+          event.preventDefault()
+          const rows = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled'))
+          const next = rows[(rows.indexOf(event.target as HTMLButtonElement) + by + rows.length) % rows.length]
+          next?.focus()
+          next?.click()
+        }}
+      >
         {kinds.map(({ kind, icon, title, detail, off }) => (
           <button
             key={kind}
             type="button"
             role="radio"
             aria-checked={audience === kind}
+            tabIndex={first?.kind === kind ? 0 : -1}
             disabled={!!off || !!busy}
             className={cn('transition-state flex min-h-12 items-center gap-3 rounded-control px-2 py-1.5 text-left hover:bg-hover active:bg-pressed disabled:pointer-events-none', audience === kind && 'bg-selected', !!off && 'text-muted-foreground [&>svg]:opacity-50')}
             onClick={() => set({ audience: kind })}
@@ -54,6 +70,7 @@ export function Form({ session, sharing, ends, busy, answers, run }: { session: 
               <span className={cn('text-sm', !off && 'text-foreground')}>{title}</span>
               <span className="text-xs text-muted-foreground">{off ?? detail}</span>
             </span>
+            {audience === kind && <Icon icon={Check} className="text-foreground" />}
           </button>
         ))}
       </div>
@@ -62,7 +79,7 @@ export function Form({ session, sharing, ends, busy, answers, run }: { session: 
       {audience === 'people' && <Pick what="people" all={people} picked={choice.people} onPick={(people) => set({ people })} emails />}
       {audience === 'external' && (
         <div className="flex flex-col gap-1.5">
-          <Textarea aria-label="Email addresses" placeholder="name@company.com, other@company.com" rows={2} className="min-h-14" value={choice.typed} onChange={(e) => set({ typed: e.target.value })} />
+          <Textarea aria-label="Email addresses" placeholder="name@company.com, other@company.com" rows={2} className="min-h-14" value={choice.typed} onFocus={() => setTyping(true)} onBlur={() => setTyping(false)} onChange={(e) => set({ typed: e.target.value })} />
           {domains.length > 0 && <p className="text-xs text-muted-foreground">Allowed: {domains.join(', ')}</p>}
         </div>
       )}
@@ -88,14 +105,22 @@ export function Form({ session, sharing, ends, busy, answers, run }: { session: 
         </p>
         <div className="flex items-center gap-3">
           <span role="status" className="min-w-0 flex-1 text-xs break-words text-foreground">
-            {answers ? 'Wait for the answer to end.' : typeof ask === 'string' ? (audience ? ask : '') : `${whoOf({ audience: ask.audience, teams: ask.teams ?? [], people: ask.people ?? [] }, sharing)} will be able to open it.`}
+            {answers ? 'Wait for the answer to end.' : say}
           </span>
-          <Button type="submit" variant="primary" loading={busy === 'share'} disabled={!sends || !!busy || answers}>
+          <Button
+            type="button"
+            variant="primary"
+            loading={busy === 'share'}
+            disabled={!sends || !!busy || answers}
+            onClick={() => {
+              if (sends && !answers) void run('share', () => call('share.set', { session, ask: sends }), "Couldn't share the session.")
+            }}
+          >
             Share
           </Button>
         </div>
       </div>
-    </form>
+    </div>
   )
 }
 
