@@ -315,8 +315,9 @@ jobs:
           one mac-arm64 arm64 > "$RUNNER_TEMP/arm64.log" 2>&1 & arm64=$!
           one mac-x64 x86_64 > "$RUNNER_TEMP/x86_64.log" 2>&1 & x86_64=$!
           failed=0
+          wait "$arm64" || failed=1
+          wait "$x86_64" || failed=1
           for arch in arm64 x86_64; do
-            wait "${!arch}" || failed=1
             echo "::group::$arch"; cat "$RUNNER_TEMP/$arch.log"; echo '::endgroup::'
           done
           exit "$failed"
@@ -324,11 +325,23 @@ jobs:
         env:
           IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
         run: |
+          verify() {
+            local arch="$1" folder="$RUNNER_TEMP/look-$1"
+            date -u "+%FT%TZ $arch: Start verification"
+            mkdir "$folder"
+            cp "$OUT"/*-macos-"$arch".{dmg,zip} "$folder/"
+            apps/desktop-next/scripts/release/verify-mac.sh "$folder" "$IDENTITY"
+            date -u "+%FT%TZ $arch: Finished verification"
+          }
+          verify arm64 > "$RUNNER_TEMP/verify-arm64.log" 2>&1 & arm64=$!
+          verify x86_64 > "$RUNNER_TEMP/verify-x86_64.log" 2>&1 & x86_64=$!
+          failed=0
+          wait "$arm64" || failed=1
+          wait "$x86_64" || failed=1
           for arch in arm64 x86_64; do
-            mkdir "$RUNNER_TEMP/look-$arch"
-            cp "$OUT"/*-macos-"$arch".{dmg,zip} "$RUNNER_TEMP/look-$arch/"
-            apps/desktop-next/scripts/release/verify-mac.sh "$RUNNER_TEMP/look-$arch" "$IDENTITY"
+            echo "::group::Verify $arch"; cat "$RUNNER_TEMP/verify-$arch.log"; echo '::endgroup::'
           done
+          exit "$failed"
       - name: Remove the keychain and Apple credentials
         if: always()
         run: |

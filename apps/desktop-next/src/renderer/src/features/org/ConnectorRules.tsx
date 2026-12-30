@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, type UseQueryResult } from '@tanstack/react-query'
 import { useState } from 'react'
 import { ConnectorActions } from '@/features/connector-actions'
 import { CardTitle, confirm, Loaded, Note, Row, SaveButton, Section } from '@/features/settings'
@@ -7,7 +7,8 @@ import { call } from '@/services/platform'
 import { Button, Select, Sheet, Switch } from '@/ui'
 import { ServiceGlyph } from '@/ui/ServiceMark'
 import type { Availability, ChatPolicy, Connection, Connector } from '@shared/rest/connections'
-import { opensToAll, orderedTeams } from './connectorTeams'
+import type { Team } from '@shared/rest/teams'
+import { opensToAll, orderedTeams, teamSummary } from './connectorTeams'
 import { canConnect, groupOf, GROUPS, inOrder, LEVELS, levelsFor } from './connectorWords'
 import { AccountsOf, DRAWER } from './ConnectorAccounts'
 import { useConnectorFilters } from './ConnectorFilters'
@@ -21,18 +22,26 @@ import { WriteChoice } from './WriteChoice'
 const TABS = ['all', 'on', 'off', 'preview'] as const
 
 /** What an answer means for the people here. */
-function consequence(rule: Availability, org: string): string {
+function consequence(rule: Availability, org: string, known?: Connector): string {
   const who = rule.teams.length > 0 ? 'Only these teams can use it' : ''
+  const personal = known?.connects.includes('user')
+  const shared = known?.connects.includes('org') && !personal
+  const own = known && personal && !canConnect(known) ? "People can't connect new accounts until sign-in is set up" : 'Each person connects their own account, and agents use only that'
   const what =
     rule.availability === 'available'
-      ? [who, 'Each person connects their own account, and agents use only that'].filter(Boolean).join('. ')
+      ? [who, own].filter(Boolean).join('. ')
       : rule.availability === 'enabled_for_all'
-        ? `${who || 'Everyone can use it'}. People without their own account use ${org}'s`
+        ? shared
+          ? `${who || 'Everyone can use it'} with ${org}'s account`
+          : `${who || 'Everyone can use it'}. People without their own account use ${org}'s`
         : "Nobody can use it. Accounts stay connected but aren't used"
   return `${what}.${rule.byDefault ? ' This is the default.' : ''}`
 }
-/** "Everyone, only core and platform" */
-const short = (availability: string, teams: string[]) => [LEVELS.find((l) => l.value === availability)?.label ?? availability, availability !== 'disabled' && teams.length > 0 && `only ${teams.join(', ')}`].filter(Boolean).join(', ')
+
+function short(availability: string, teams: string[], list: Team[]) {
+  const label = LEVELS.find((l) => l.value === availability)?.label ?? availability
+  return availability !== 'disabled' && teams.length ? `${label} (teams: ${teamSummary(teams, list)})` : label
+}
 
 /** What the organization allows. */
 export function ConnectorRulesPage() {
@@ -44,6 +53,12 @@ export function ConnectorRulesPage() {
   const requests = useConnectorRequests()
   const above = showsOpenRequests(requests)
   const [open, setOpen] = useState<string>()
+  const allTeams = useQuery({
+    queryKey: ['teams', 'tree'],
+    queryFn: () => call('teams.tree'),
+    retry: false,
+    enabled: !!open || !!rules.data?.connectors.some((rule) => rule.availability !== 'disabled' && rule.teams.length > 0),
+  })
   return (
     <>
       <ConnectorRequestsOpen read={requests} />
@@ -70,13 +85,13 @@ export function ConnectorRulesPage() {
                 {groups.map((group) => (
                   <ConnectorShelf key={group.id} title={group.title} hint={group.note}>
                     {group.list.map((line) => (
-                      <Line key={line.rule.name} {...line} policy={data.chat} open={() => setOpen(line.rule.name)} />
+                      <Line key={line.rule.name} {...line} list={allTeams.data ?? []} policy={data.chat} open={() => setOpen(line.rule.name)} />
                     ))}
                   </ConnectorShelf>
                 ))}
               </section>
               <Changes policy={data.chat} />
-              {shown && <Rule key={`${shown.rule.name}:${shown.rule.teams.join()}`} {...shown} policy={data.chat} close={() => (setOpen(undefined), backToTile(shown.rule.name))} />}
+              {shown && <Rule key={`${shown.rule.name}:${shown.rule.teams.join()}`} {...shown} allTeams={allTeams} policy={data.chat} close={() => (setOpen(undefined), backToTile(shown.rule.name))} />}
             </>
           )
         }}
@@ -110,21 +125,15 @@ function Changes({ policy }: { policy: ChatPolicy | null }) {
 }
 
 /** Asks with what is so now and what will be. The rule on the screen goes with it: another one by then is refused. */
-function useChange(rule: Availability, name: string) {
+function useChange(rule: Availability, name: string, list: Team[], known?: Connector) {
   const access = useAccess()
   return (availability: string, teams: string[]) =>
     confirm({
       title: `Change access to ${name}?`,
-      body: `Now: ${short(rule.availability, rule.teams)}. After: ${short(availability, teams)}. ${opensToAll(rule.teams, availability, teams) ? `This opens it to every team in ${access.orgName}. ` : ''}${consequence({ ...rule, availability, teams, byDefault: false }, access.orgName)}`,
+      body: `Now: ${short(rule.availability, rule.teams, list)}. After: ${short(availability, teams, list)}. ${opensToAll(rule.teams, availability, teams) ? `This opens it to every team in ${access.orgName}. ` : ''}${consequence({ ...rule, availability, teams, byDefault: false }, access.orgName, known)}`,
       action: 'Change',
       run: () => call('connections.setRule', { base: rule, availability, teams }),
     })
-}
-
-function Level({ rule, name }: { rule: Availability; name: string }) {
-  const change = useChange(rule, name)
-  // Off keeps the teams: turned on again, it is not suddenly for everyone.
-  return <Select label={`Access to ${name}`} value={rule.availability} options={levelsFor(rule)} onValueChange={(availability) => change(availability, rule.teams)} />
 }
 
 interface Facts {
@@ -146,14 +155,14 @@ const troubleOf = ({ rule, accounts }: Facts) =>
   rule.availability === 'disabled' ? '' : accounts.some((a) => a.status === 'needs_reconnect') ? 'Reconnect needed' : accounts.some((a) => a.status === 'suspended') ? 'Suspended' : ''
 
 /** One connector in the list. The rest about it opens from here. */
-function Line({ open, ...facts }: Facts & { open(): void }) {
+function Line({ open, list, ...facts }: Facts & { open(): void; list: Team[] }) {
   const { rule, connector } = facts
   const count = allowed(facts)
   const trouble = troubleOf(facts)
   const level = LEVELS.find((l) => l.value === rule.availability)?.label ?? rule.availability
   const on = rule.availability !== 'disabled'
   // Off is what its group says already. The write permissions are kept there, so the tile still counts them.
-  const says = [on && trouble && level, on && rule.teams.length > 0 && `Only ${rule.teams.join(', ')}`, count > 0 && `${count} write ${count === 1 ? 'permission' : 'permissions'}`]
+  const says = [on && trouble && level, on && rule.teams.length > 0 && `Only ${teamSummary(rule.teams, list)}`, count > 0 && `${count} write ${count === 1 ? 'permission' : 'permissions'}`]
   return (
     <div data-anchor={`rule-${rule.name}`} className="min-w-0 rounded-md">
       <ConnectorTile
@@ -170,10 +179,9 @@ function Line({ open, ...facts }: Facts & { open(): void }) {
 }
 
 /** One connector's rules, beside the list, which stays where it was. */
-function Rule({ close, ...facts }: Facts & { close(): void }) {
+function Rule({ close, allTeams, ...facts }: Facts & { close(): void; allTeams: UseQueryResult<Team[]> }) {
   const { rule, known, connector, accounts, mine, policy } = facts
   const access = useAccess()
-  const allTeams = useQuery({ queryKey: ['teams', 'tree'], queryFn: () => call('teams.tree'), retry: false })
   const [picked, setPicked] = useState(() => orderedTeams(rule.teams))
   const [choosing, setChoosing] = useState(false)
   const { name } = connector
@@ -182,20 +190,22 @@ function Rule({ close, ...facts }: Facts & { close(): void }) {
   // A team that was deleted is there by its id. It stays until someone removes it.
   const changed = picked.join() !== saved.join()
   const count = allowed(facts)
-  const change = useChange(rule, name)
+  const change = useChange(rule, name, teams ?? [], known)
   const on = rule.availability !== 'disabled'
   // The server refuses a save that names a deleted team.
   const gone = teams && changed ? picked.filter((slug) => !teams.some((team) => team.slug === slug)) : []
-  const teamsHint = allTeams.isError && !teams ? <span role="alert">Couldn&apos;t load the teams. Refresh to try again.</span> : !teams ? 'Loading teams…' : gone.length ? `No longer in the list: ${gone.join(', ')}. Remove ${gone.length === 1 ? 'it' : 'them'} to save.` : undefined
+  const teamsHint = allTeams.isError && !teams ? <span role="alert">Couldn&apos;t load the teams.</span> : !teams ? 'Loading teams…' : gone.length ? `No longer in the list: ${gone.join(', ')}. Remove ${gone.length === 1 ? 'it' : 'them'} to save.` : undefined
   return (
     <Sheet open onOpenChange={(open) => !open && close()} title={name} mark={<ServiceGlyph id={rule.name} name={name} drawn={connector.drawn} />} description={connector.purpose || undefined} className={DRAWER}>
       {rule.offered ? (
-        <Section foot={consequence(rule, access.orgName)}>
+        <Section foot={consequence(rule, access.orgName, known)}>
           <Row label="Access">
-            <Level rule={rule} name={name} />
+            {/* Off keeps the teams so turning it on again keeps the same audience. */}
+            <Select label={`Access to ${name}`} value={rule.availability} options={levelsFor(rule)} onValueChange={(availability) => change(availability, rule.teams)} />
           </Row>
           {on && (
             <Row label="Teams" hint={teamsHint}>
+              {allTeams.isError && !teams && <Button size="sm" loading={allTeams.isFetching} onClick={() => void allTeams.refetch()}>Try again</Button>}
               <SaveButton aria-label={`Save the teams of ${name}`} disabled={!teams || gone.length > 0} changed={changed} onClick={() => change(rule.availability, picked)} />
               <TeamPick name={name} teams={teams ?? []} saved={rule.teams} picked={picked} onChange={setPicked} disabled={!teams} />
             </Row>
@@ -204,7 +214,7 @@ function Rule({ close, ...facts }: Facts & { close(): void }) {
       ) : (
         // One this Gateway does not offer may only be turned off.
         <Section>
-          <Row label="In preview, not available here yet" hint={`Current setting: ${short(rule.availability, rule.teams)}`}>
+          <Row label="In preview, not available here yet" hint={`Current setting: ${short(rule.availability, rule.teams, teams ?? [])}`}>
             <Button size="sm" disabled={!on} onClick={() => change('disabled', rule.teams)}>
               Turn off
             </Button>
@@ -216,7 +226,7 @@ function Rule({ close, ...facts }: Facts & { close(): void }) {
         <AccountsOf scope="user" title={mine.length > 1 ? 'Your accounts' : 'Your account'} whose="your" connector={known} accounts={mine} shares={accounts.length > 0} open foot={`Only you use it.${rule.availability === 'available' ? ' Everyone else connects their own in Settings, under You.' : ''}`} />
       )}
       {known && ((rule.offered && known.connects.includes('org')) || accounts.length > 0) && (
-        <AccountsOf scope="org" title={`${access.orgName}'s account`} whose={`${access.orgName}'s`} connector={known} accounts={accounts} open={rule.offered} foot={rule.offered ? 'Used by people without their own account, when access is set to Everyone.' : undefined} />
+        <AccountsOf scope="org" title={`${access.orgName}'s account`} whose={`${access.orgName}'s`} connector={known} accounts={accounts} open={rule.offered} foot={rule.offered && rule.availability === 'enabled_for_all' && known.connects.includes('user') ? 'Used by people without their own account.' : undefined} />
       )}
       {/* What was allowed can be taken away from one that is off, too. */}
       {policy && ((on && rule.offered && known) || count > 0) && (

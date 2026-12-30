@@ -43,6 +43,7 @@ import type { begin as Begin } from './begin'
 import { readBegin } from './index'
 import { OWN } from '@/models/ownAgents'
 import { planTakesFiles } from './planFiles'
+import { useReadyMachine } from './readyMachine'
 import { NO_BRANCH, NO_FILES, SEE_FILES } from './words'
 import { startWords, useRefused } from '@/models/sessions/starting'
 
@@ -212,6 +213,9 @@ export function Home({ project: asked }: { project?: string }) {
   const cannot = own && attached ? OWN_NO_FILES : plans && (chosen.base || chosen.review) ? NO_BRANCH : attached && plans && !planTakesFiles() ? `${NO_FILES} ${takesFiles() && keyed ? 'Remove them, or pick Nexus next to the model.' : 'Remove them to send.'}` : attached && byPlan && ownMachine(start.data) && !takesFiles() ? "A new cloud session can't take files yet. Remove them to send." : undefined
   /** Its first message goes to the cloud, wherever the project is. */
   const toCloud = !askCopy && !own && (inCloud || !!repo || (start.data ? start.data.start.where.value.kind !== 'local' : project?.server === 'cloud'))
+  // The server starts the machine while they type. Not for a choice that is still to be read or answered.
+  const settled = toCloud && byPlan && !cut && !repo && !unsure && !!start.data && !start.isPlaceholderData && !chosen.base && !chosen.review && project?.server === 'cloud'
+  useReadyMachine(settled && (!pay || pay.kind === 'plan' || pay.kind === 'nexus') ? { project: none ? undefined : project!.id, onPlan: pay?.kind === 'plan' } : undefined)
   /** The project's folder on this computer, whose files "@" finds before the session: a cloud project's is its copy here. */
   const copyHere = group?.server === 'cloud' ? (target.folder ?? folders.find(({ id }) => id === copy) ?? folders[0]) : group?.server === 'local' ? group : undefined
   // Only clones of the repositories count: a cloud session has those alone.

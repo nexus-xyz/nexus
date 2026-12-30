@@ -1,5 +1,4 @@
-//! [`DeviceSetup`] for the Gateway backend: what the Devices page of the GPUI app does with its own key store
-//! (`nexus-desktop-pages/src/devices`), for an app whose engine holds the key store.
+//! [`DeviceSetup`] for the Gateway backend when the engine holds the key store.
 
 use std::path::Path;
 

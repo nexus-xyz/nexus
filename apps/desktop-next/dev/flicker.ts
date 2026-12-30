@@ -3,7 +3,6 @@ import { join } from 'node:path'
 import type { ElementHandle, Page } from 'playwright-core'
 import { openBrowser } from './browser'
 import { startFake } from './fake/server'
-import { launch, needScreen } from './launch'
 import { buildPage } from './page'
 
 // `npm run flicker [names]`: presses one of each kind of thing that opens, and looks at every picture the page draws
@@ -13,17 +12,19 @@ import { buildPage } from './page'
 // Then each once more in the light look with nothing got ready ahead and all code that the press asks for held back, as
 // right after a start on a slow computer (`late`: only that).
 // `light`, `light-glass`, `dark`, `dark-glass`: only in that look; glass is the see-through window.
-// `1/2`, `2/2`: only every second thing, so two computers can share them.
+// `1/2`, `2/2`: share the scenes by running time between two computers.
 // `film`: at a tenth of the speed also a strip of real pictures, to out/flicker/<name>.<theme>.png.
 
 const words = process.argv.slice(2)
-const inApp = words.includes('app')
+// Importing the launcher downloads Electron. The browser checks do not need it.
+const inApp = words.includes('app') ? await import('./launch') : undefined
 const film = words.includes('film')
 const onlyLate = words.includes('late')
 const looks = ['light', 'light-glass', 'dark', 'dark-glass'].filter((one) => words.includes(one))
 const [part = 1, parts = 1] = words.find((word) => /^\d+\/\d+$/.test(word))?.split('/').map(Number) ?? []
 const asked = words.filter((word) => !['app', 'film', 'late', ...looks].includes(word) && !/^\d+\/\d+$/.test(word))
-if (inApp) needScreen()
+if (part < 1 || part > parts) throw new Error(`Invalid flicker part: ${part}/${parts}`)
+inApp?.needScreen()
 
 interface Scene {
   path?: string
@@ -197,7 +198,23 @@ function faults(frames: Frame[], phase: string, menu: boolean): string[] {
 const out = join(import.meta.dirname, '..', 'out', 'flicker')
 await rm(out, { recursive: true, force: true })
 await mkdir(out, { recursive: true })
-const scenes = Object.entries(SCENES).filter(([, { slow, page }]) => !((slow || page) && inApp)).filter(([name]) => !asked.length || asked.some((one) => name.includes(one))).filter((_, index) => index % parts === part - 1)
+const runsLate = (scene: Scene) => !scene.slow && !scene.slowCall && !scene.only
+
+/** Give the longest scenes to the lightest part first. Play them in their original order. */
+function share(all: [string, Scene][]) {
+  if (parts === 1) return all
+  // Seconds in 20 CI runs of the light look. A scene with no box skips closing. A late pass adds about 3.5 s.
+  const seconds = (scene: Scene) => scene.only ? 4.5 : runsLate(scene) ? 10 : 6.5
+  const loads = Array<number>(parts).fill(0)
+  const chosen = new Set<string>()
+  for (const [name, scene] of all.toSorted(([, a], [, b]) => seconds(b) - seconds(a))) {
+    const lightest = loads.indexOf(Math.min(...loads))
+    loads[lightest]! += seconds(scene)
+    if (lightest === part - 1) chosen.add(name)
+  }
+  return all.filter(([name]) => chosen.has(name))
+}
+const scenes = share(Object.entries(SCENES).filter(([, { slow, page }]) => !((slow || page) && inApp)).filter(([name]) => !asked.length || asked.some((one) => name.includes(one))))
 const built = inApp ? undefined : await buildPage()
 const fake = await startFake(built && { page: built.folder })
 const browser = await openBrowser()
@@ -211,11 +228,11 @@ const still = async (page: Page) => {
   for (let tries = 0; tries < 40 && (await page.evaluate<boolean>(MOVES)); tries++) await page.waitForTimeout(100)
 }
 /** From one act to when all is still: every picture. */
-async function watch(page: Page, target: ElementHandle, act: () => Promise<unknown>, opens = false) {
+async function watch(page: Page, target: ElementHandle, act: () => Promise<unknown>, opens?: string) {
   await target.evaluate((node) => (window as unknown as { watchFrames(node: Node): void }).watchFrames(node))
   await act()
   // A slow computer takes longer until it is there. One that never comes is told of by who asked.
-  if (opens) await page.waitForFunction(OPEN, undefined, { timeout: 5_000 }).catch(() => {})
+  if (opens) await page.waitForFunction(opens, undefined, { timeout: 5_000 }).catch(() => {})
   await page.waitForTimeout(700)
   return page.evaluate<Frame[]>('window.framesSeen()')
 }
@@ -270,7 +287,7 @@ async function play(page: Page, name: string, scene: Scene, theme: string, glass
       // As a finger does: down, a moment, up.
       await target.click({ delay: 70 })
       if (scene.slow) setTimeout(answers.resolve, 250)
-    }, !scene.only)
+    }, scene.only ? undefined : name === 'tooltip' ? `!!document.querySelector('[role=tooltip]:not([data-ghost])')` : OPEN)
     const menu = (await target.getAttribute('aria-haspopup').catch(() => null)) !== null
     const closes = scene.only ? [] : await watch(page, target, () => (scene.hover ? page.mouse.move(640, 5) : page.keyboard.press('Escape')))
     frames[`${time} open`] = opens
@@ -335,7 +352,7 @@ async function look(theme: 'light' | 'dark', glass: boolean, late = false) {
     if (glass) await page.evaluate(`document.documentElement.toggleAttribute('data-glass', true)`)
   }
   if (inApp) {
-    const app = await launch(fake.at('default', `flicker-${theme}-${glass}`), '/', undefined, ['--force-device-scale-factor=2'])
+    const app = await inApp.launch(fake.at('default', `flicker-${theme}-${glass}`), '/', undefined, ['--force-device-scale-factor=2'])
     try {
       await prepare(app.page)
       for (const [name, scene] of scenes) await play(app.page, name, scene, theme, glass).catch((error: Error) => fail(name, theme, glass, error))
@@ -345,7 +362,7 @@ async function look(theme: 'light' | 'dark', glass: boolean, late = false) {
     return
   }
   for (const [name, scene] of scenes) {
-    if (late && (scene.slow || scene.slowCall || scene.only)) continue
+    if (late && !runsLate(scene)) continue
     answers = held()
     holds = false
     const page = await browser.newPage({ viewport: scene.size ?? { width: 1280, height: 800 }, deviceScaleFactor: 2 })

@@ -269,8 +269,7 @@ fn answer(mut stream: std::net::TcpStream) {
             ) + &chunk(json!({}), Some("tool_calls"))
         }
         1 => {
-            chunk(call("run_command", json!({ "command": PRINT_HELLO })), None)
-                + &chunk(json!({}), Some("tool_calls"))
+            chunk(call("run_command", json!({ "command": PRINT_HELLO })), None) + &chunk(json!({}), Some("tool_calls"))
         }
         _ => chunk(json!({ "content": "Done." }), None) + &chunk(json!({}), Some("stop")),
     };

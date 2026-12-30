@@ -143,7 +143,12 @@ export default {
   refused: {
     world: 'cloud-refused',
     path: '/settings?section=agents',
-    run: async (page) => void (await page.getByRole('listitem', { name: 'ChatGPT', exact: true }).getByRole('button', { name: 'Connect again ChatGPT' }).waitFor()),
+    run: async (page) => {
+      await page.getByRole('listitem', { name: 'ChatGPT', exact: true }).getByRole('button', { name: 'Connect again ChatGPT' }).waitFor()
+      const local = page.getByRole('listitem', { name: 'Claude', exact: true })
+      await local.getByRole('button', { name: 'Connect Claude' }).waitFor()
+      assert.match(await local.innerText(), /Not connected for the cloud/)
+    },
   },
   // Claude's sign-in is in another app of the person's: the session waits, and nothing else pays.
   waits: {
@@ -190,7 +195,17 @@ export default {
     },
   },
   // The organization has machines of its own: the plan is not offered there, and the person reads why.
-  ownCloud: { world: 'cloud-own', path: '/settings?section=agents', run: async (page) => void (await page.getByText("your Claude and ChatGPT plans can't be used there").waitFor()) },
+  ownCloud: {
+    world: 'cloud-own',
+    path: '/settings?section=agents',
+    run: async (page) => {
+      await page.getByText("your Claude and ChatGPT plans can't be used there").waitFor()
+      const plans = page.getByRole('list', { name: 'Your plans' })
+      await plans.getByText('ana@personal.dev', { exact: true }).waitFor()
+      assert.doesNotMatch(await plans.innerText(), /Cloud only/)
+      assert.equal(await plans.getByText('Connected', { exact: true }).count(), 1)
+    },
+  },
   ownCloudStart: {
     world: 'cloud-own',
     path: '/?project=pr_docs',
@@ -433,6 +448,9 @@ export default {
     run: async (page) => {
       await given(page, { offers: { claude: undefined, codex: undefined }, signInAgain: true })
       await page.getByText('Sign in to Nexus again').waitFor()
+      await page.getByRole('button', { name: 'Connect ChatGPT', exact: true }).waitFor()
+      assert.equal(await page.getByRole('button', { name: 'Connect Claude', exact: true }).count(), 0)
+      assert.equal(await page.getByText(/in the cloud too/).count(), 0)
     },
   },
   signingInAgain: {

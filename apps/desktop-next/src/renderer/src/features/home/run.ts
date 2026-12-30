@@ -15,6 +15,7 @@ import { byWindow } from '@/models/sessions/leavingStarts'
 import { makeWorkspace } from '@/models/sessions/noProject'
 import { autoOf, CLOUD_ALONE } from '@/models/sessions/place'
 import { type Again, keepAgain, repeats, startOnceMore } from '@/models/sessions/startAgain'
+import { startReady } from '@/models/sessions/readyMachine'
 import { startOwnAgent } from '@/models/sessions/startOwn'
 import { startWords } from '@/models/sessions/starting'
 import { arriveAs } from '@/models/sessions/arrive'
@@ -230,7 +231,9 @@ async function inProject(id: string, one: Begun, spec: Extract<Spec, { way: 'pro
     : { by: 'core', args: { project: at.id, text, ...autoOf(shown), ...shows, ...shown.usual, ...wish, ...(provider && { provider }), attachments, account: shown.account }, ...(spec.notes && at.server === 'cloud' && { notes: spec.notes }) }
   // A failed session that was started again, and nobody answered: the same words are that one.
   const again: Again | undefined = at.server === 'cloud' ? repeats(text, own) : undefined
-  const session = again ? await startOnceMore(again, tell, made) : own.by === 'plan' ? await createOnPlan(own.args, undefined, tell, made) : await createSession(at.server, own.args, undefined, tell, made, own.notes)
+  const starts = (key?: string) => (own.by === 'plan' ? createOnPlan(own.args, key, tell, made) : createSession(at.server, own.args, key, tell, made, own.notes))
+  // Its machine may be there already: it was started while they typed.
+  const session = again ? await startOnceMore(again, tell, made) : at.server === 'cloud' ? await startReady({ project: none ? undefined : at.id, onPlan: !!plan }, starts) : await starts()
   keepAgain(undefined)
   keepUsual(shown, wish)
   countStart()

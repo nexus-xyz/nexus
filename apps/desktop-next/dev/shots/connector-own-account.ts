@@ -28,6 +28,7 @@ export default {
       const drawer = await opened(page, 'GitHub')
       await drawer.getByRole('region', { name: 'Your account' }).getByText('Only you, in Acme').waitFor()
       await drawer.getByRole('region', { name: "Acme's account" }).getByText('Shared by Acme').waitFor()
+      assert.doesNotMatch(await drawer.innerText(), /Used by people without their own account/)
     },
   },
   // A key is saved for the person, not for the organization.
@@ -53,6 +54,7 @@ export default {
       const drawer = await opened(page, 'Slack')
       await drawer.getByRole('region', { name: "Acme's account" }).waitFor()
       assert.equal(await drawer.getByRole('region', { name: 'Your account' }).count(), 0)
+      assert.doesNotMatch(await drawer.innerText(), /without their own account/)
     },
   },
 } satisfies Shots

@@ -1,6 +1,6 @@
 //! One DevTools Protocol connection to the machine's headless Chromium, with each call matched to its answer by id and
 //! every other message passed on as an event. It runs over a pair of pipes that only the host and its browser hold
-//! ([`Devtools::over_pipes`]); on Windows, over a WebSocket on loopback. Page sessions are flat
+//! ([`Devtools::over_pipes`]). Tests also reach a fake browser over a WebSocket. Page sessions are flat
 //! (`Target.attachToTarget` with `flatten`): a call names its page by `sessionId` on the same connection.
 
 use std::collections::HashMap;
@@ -8,13 +8,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-#[cfg(any(windows, test))]
+#[cfg(test)]
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-#[cfg(unix)]
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 use tokio::sync::{broadcast, mpsc, oneshot};
-#[cfg(any(windows, test))]
+#[cfg(test)]
 use tokio_tungstenite::tungstenite::Message;
 
 /// How long a call waits for the browser's answer.
@@ -62,7 +61,7 @@ impl Incoming {
 }
 
 /// The loopback `host:port` of a DevTools WebSocket address. Nothing else is reached.
-#[cfg(any(windows, test))]
+#[cfg(test)]
 pub(crate) fn loopback(url: &str) -> Result<String, String> {
     let parsed = url::Url::parse(url).map_err(|_| "The browser's DevTools address is not valid.".to_string())?;
     let host = parsed.host_str().unwrap_or_default();
@@ -76,14 +75,17 @@ pub(crate) fn loopback(url: &str) -> Result<String, String> {
 impl Devtools {
     /// Talks to a browser started with `--remote-debugging-pipe`: it reads calls from `to` and writes to `from`, each
     /// message ended by a zero byte.
-    #[cfg(unix)]
-    pub(crate) fn over_pipes(mut to: tokio::process::ChildStdin, from: tokio::process::ChildStdout) -> Devtools {
+    pub(crate) fn over_pipes(
+        mut to: impl tokio::io::AsyncWrite + Unpin + Send + 'static,
+        from: impl tokio::io::AsyncRead + Unpin + Send + 'static,
+    ) -> Devtools {
         Devtools::over(
             |mut outgoing| async move {
                 while let Some(text) = outgoing.recv().await {
                     let mut message = text.into_bytes();
                     message.push(0);
-                    if to.write_all(&message).await.is_err() {
+                    // A file on Windows writes in the background until it is flushed.
+                    if to.write_all(&message).await.is_err() || to.flush().await.is_err() {
                         break;
                     }
                 }
@@ -101,7 +103,7 @@ impl Devtools {
     }
 
     /// Connects to the browser at `url` (`ws://127.0.0.1:<port>/devtools/browser/<id>`).
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub(crate) async fn connect(url: &str) -> Result<Devtools, String> {
         let address = loopback(url)?;
         let stream = tokio::net::TcpStream::connect(&address)

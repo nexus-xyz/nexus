@@ -19,7 +19,7 @@ export interface PageNow {
   sha: string
 }
 /** What the page's stream tells: an update, the cursors, a new version, or that readers see newer text. */
-export type DraftEvent = { type: 'doc'; seed: number; update: string } | { type: 'awareness'; update: string } | { type: 'version'; version: number; sha: string } | { type: 'preview'; sha: string }
+export type DraftEvent = { type: 'doc'; seed: number; update: string } | { type: 'awareness'; update: string } | { type: 'version'; version: number; sha: string } | { type: 'preview'; version: number; sha: string }
 
 declare module './api' {
   interface RestApi {
