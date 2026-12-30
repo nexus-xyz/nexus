@@ -9,6 +9,7 @@ import { builder } from './build'
 import { cached } from './cache'
 import { hash } from './files'
 import { timeline } from './timeline'
+import { watching } from './watch'
 import { Missing } from './packages'
 
 let folder: string
@@ -174,6 +175,21 @@ it('lists before building the chosen film and does not run metadata on other fil
   const result = await build.compile('Other')
   expect(events).toEqual(['Title', 'Other', 'Wrap'])
   expect(result?.built.composition.id).toBe('Other')
+})
+
+it('notices nested edits before the first build has supplied its inputs', () => {
+  const path = 'src/deep/sub/Clip.tsx'
+  file(path, source)
+  const changes: string[] = []
+  const watch = watching(folder, (name) => changes.push(name), (error) => { throw error })
+  try {
+    watch.update([], 'public', true)
+    file(path, source + ' ')
+    watch.update([path], 'public')
+    expect(changes).toEqual([path])
+  } finally {
+    watch.close()
+  }
 })
 
 it('reopens from checked parts until a nested source or part changes', async () => {
