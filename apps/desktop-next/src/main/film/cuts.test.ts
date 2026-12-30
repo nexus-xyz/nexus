@@ -58,6 +58,15 @@ it('keeps one version of the film before the first edit, and none for later pict
   expect(store.keepVersion).toHaveBeenCalledOnce()
 })
 
+it('lists the versions again when the session emptied the list', async () => {
+  const { cuts, film, store, state } = setup()
+  await cuts.drawn(film.built!)
+  film.change({ versions: [] })
+  await cuts.drawn(film.built!)
+  expect(state().versions.map((one) => one.id)).toEqual(['v1'])
+  expect(store.keepVersion).toHaveBeenCalledOnce()
+})
+
 it('waits for the build when a turn ends, and keeps no broken film', async () => {
   const { cuts, film, store, edit } = setup()
   film.change({ building: true })
