@@ -22,9 +22,10 @@ nexus agents setup claude          # how to set the Gateway route up, step by st
 - On the Gateway route, a call uses the organization's own provider key, or Nexus's provider accounts.
 - `nexus agents` shows who pays on each route, and what is left to set up, with the command for each step.
 - Owners and admins can turn the plan route off for the organization. Then every run goes through Gateway.
-- In the desktop app, Settings › Agents and plans shows each agent: who pays, what is left to set up, and its plan accounts.
-- The desktop app can hold several Claude and ChatGPT accounts. New sessions start on the active account.
-- With "Switch accounts near a limit" on, a session at 90% of a limit takes the account with the most usage left. A running Codex session keeps its account. Only a new one switches.
+- In Nexus Desktop, open Settings › Agents and plans to connect accounts and check their limits.
+- Choose who pays when you pick a model. You can set a default account for each plan.
+- **Switch accounts near a limit** lets Claude Code switch accounts at 90% of a limit.
+  Codex switches only for new sessions. Choose **Skip when switching** to exclude an account.
 
 ## Run
 
@@ -66,26 +67,18 @@ codex mcp add nexus -- nexus mcp
 
 ## Agents in Nexus for desktop
 
-With multiplayer sessions enabled, GPUI's Team and Following open a native read-only session viewer.
-It shows recent sessions, text, thinking, tools, notices, errors, and active watchers.
-Following changes here and reconnects catch up automatically. Earlier pages load up to 1,000 events in memory.
-Teammate content requires trusted devices, session sync, and shared team-key support. Missing keys show a locked state.
-Rich attachments and full source-app transcript rendering remain separate parity work.
+Run agents in separate Code sessions. See `desktop` for projects, tools and permissions.
 
-The desktop app runs Claude Code, Codex and you in Code sessions, side by side. See `desktop`.
-
-For a dirty session worktree, choose **Force delete**, then **Confirm delete**. This removes the worktree and its submodules and keeps the session branch.
-
-Private GPUI Workbench shells survive closing the primary window while Nexus runs.
-Closing a terminal or extra window, signing out, switching account or Gateway, or quitting ends them.
-CEF browser tabs, with live pages and history, survive primary close/reopen.
-Browser tools wait for the primary window to reopen. Identity changes or quit close those pages.
-Side chats retain selection, ordinary drafts, attachments and pending command outcomes across primary close/reopen.
-Fresh controls reconnect to the original store or machine; unavailable sources keep drafts read-only.
-Completed responses and status refresh there; Stop requires validation.
-Updated owners and machines resume live partial text. Older hosts show completed responses; reconnecting retries live support.
-Secret-entry text and secret approval answers are cleared.
-A large side-chat file shows upload progress on its chip; ✕ cancels the send and keeps text and files.
-Side-chat text-only pastes of at least 32 KiB become text files.
-Cmd+Shift+V on macOS, or Ctrl+Shift+V elsewhere, inserts literal text.
-Identity changes or quit discard side chats. Servo pages and sign-in popups still end with the primary window.
+- If your organization allows session following, turn on **Show team in sidebar** in Settings › Appearance.
+  Open **Team sessions** and choose **Follow**. The session appears under **Following** in the sidebar.
+  You can see the teammate, agent and running status. Desktop cannot show the encrypted title or conversation.
+- To remove a worktree but keep the session, open the session menu and choose **More** › **Remove worktree**.
+  Nexus keeps the worktree if removal would lose work.
+- The session engine runs your shells. Close a terminal to end its shell.
+  In **Commands**, choose **Hide from the agent** to make a command private.
+- Each session has its own Browser tabs. If Nexus keeps running when you close the window, the tabs stay open.
+  Switching accounts closes the pages.
+- In **Agents**, choose **New side chat** to ask a question outside the main conversation.
+  Choose **Send to session** to pass the latest answer to the main session after its current work.
+  With local saving on, Desktop keeps drafts and their attachments across reloads.
+  In a Code session, Desktop attaches text pastes longer than 8,000 characters as `pasted-text.txt`.
