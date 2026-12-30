@@ -1,3 +1,4 @@
+import { Cloud } from 'lucide-react'
 import { now } from '@/services/core'
 import { BeginLine } from '@/ui/BeginLine'
 import { Button, Details } from '@/ui'
@@ -29,6 +30,7 @@ export function StartOf({ session }: { session: string }) {
   return (
     <BeginLine
       tone={line.tone === 'coming' ? 'coming' : 'failed'}
+      icon={Cloud}
       text={line.text}
       detail={line.detail}
       after={line.since !== undefined && <Elapsed since={line.since} />}
@@ -74,7 +76,7 @@ function StartButtons({ session, failed, again, kept }: { session: string; faile
 
 /** While its machine is being deleted, and when that is not certain. */
 function Leaves({ session, to, problem }: { session: string; to: 'stop' | 'again'; problem?: { words: string } }) {
-  if (!problem) return <BeginLine tone="coming" text={to === 'stop' ? 'Stopping the start' : 'Starting again'} detail={`Deleting the ${to === 'stop' ? '' : 'old '}machine first`} />
+  if (!problem) return <BeginLine tone="coming" icon={Cloud} text={to === 'stop' ? 'Stopping the start' : 'Starting again'} detail={`Deleting the ${to === 'stop' ? '' : 'old '}machine first`} />
   return (
     <BeginLine tone="failed" text={problem.words}>
       <Button size="sm" onClick={() => leave((m) => (to === 'stop' ? m.stopStart(session) : m.startAgain(session)))}>

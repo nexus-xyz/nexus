@@ -3,9 +3,11 @@ import { useCalm } from '@/lib/useCalm'
 import { cn } from '@/lib/cn'
 import { AnimatedList, Chevron, Collapse, Grows, MarkStack, Swap } from '@/ui'
 import type { Steps } from '../folds'
+import { useAhead } from '../thinks'
 import { setFold, showEarlier } from '../foldState'
 import { isBad, tookOf, tookTogether } from '../steps'
 import { CallPicture } from './CallLogo'
+import { NowRow } from './NowRow'
 import { RowView } from './RowView'
 
 /** A header stays this long at least, in ms, so that each one is seen while many quick steps come in. */
@@ -17,17 +19,25 @@ export const SURFACE = 'rounded-lg bg-well shadow-panel'
 /**
  * What the agent did between two answers: a line that says it, and a row for each step. While the agent is at it the
  * rows show, the last ones of many. Then it folds to its line, unless the person said otherwise (../foldState.ts). One
- * step alone needs no line over it once it is over, and a thought alone no card. `inner`: it is in the row of a sub-agent.
+ * step alone needs no line over it once it is over, and a thought never. `inner`: it is in the row of a sub-agent.
+ * `follows`: it takes the place of `Ahead`.
  */
-export function StepsCard({ item, session, inner }: { item: Steps; session: string; inner?: boolean }) {
+export function StepsCard({ item, session, inner, follows }: { item: Steps; session: string; inner?: boolean; follows?: boolean }) {
   const { key, rows, open, from, live } = item
-  const bare = rows.length === 1 && rows[0]!.kind === 'thinking'
-  const alone = rows.length === 1 && (bare || !live)
+  const ahead = useAhead(session, live && open)
+  const thought = rows.length === 1 && rows[0]!.kind === 'thinking'
+  const alone = rows.length === 1 && (thought || !live)
+  // What the agent thought of takes the very place of "Thinking".
+  const [places] = useState(() => new Map<string, string>())
+  const [waited, setWaited] = useState<number>()
+  const next = waited === undefined ? undefined : rows[waited]
+  if (next) places.set(next.key, `now:${waited}`)
+  if (ahead && waited !== rows.length) setWaited(rows.length)
   const shown = rows.slice(from)
   return (
-    <Grows of={`${from > 0} ${shown.length} ${shown.filter(isTall).length}`} className={cn('transition-state', !inner && !bare && SURFACE, bare && !inner && '-mx-3.5')}>
+    <Grows of={`${from > 0} ${shown.length + (ahead ? 1 : 0)} ${shown.filter(isTall).length}`} from={follows ? ONE : undefined} className={cn(!inner && SURFACE)}>
       {/* It goes when the only step is over, and comes in over a thought when a call follows it. */}
-      <Collapse open={!alone} fades>
+      <Collapse open={!alone} fades className={follows ? 'animate-fade' : undefined}>
         <Header item={item} onPress={() => setFold(session, key, !open)} />
       </Collapse>
       <Collapse open={alone || open} fades className={cn('p-1', !alone && 'border-t border-ring-panel')}>
@@ -40,15 +50,30 @@ export function StepsCard({ item, session, inner }: { item: Steps; session: stri
         )}
         <AnimatedList>
           {shown.map((row) => (
-            <div key={row.key} data-step={row.key} className={cn(asks(row) && 'not-first:mt-1', shown.length > MANY && '[contain-intrinsic-size:auto_36px] [content-visibility:auto]')}>
-              <RowView row={row} session={session} live={live} />
+            <div key={places.get(row.key) ?? row.key} data-step={row.key} className={cn((places.has(row.key) || follows) && row.kind === 'tool' && 'animate-fade', asks(row) && 'not-first:mt-1', shown.length > MANY && '[contain-intrinsic-size:auto_36px] [content-visibility:auto]')}>
+              <RowView row={row} session={session} live={live && row === rows.at(-1)} />
             </div>
           ))}
+          {ahead && (
+            <div key={`now:${rows.length}`}>
+              <NowRow session={session} />
+            </div>
+          )}
         </AnimatedList>
       </Collapse>
     </Grows>
   )
 }
+/** A card with one row and no line over it, in px. */
+const ONE = 44
+/** That the agent thinks, before its first step: the card that the step comes in. */
+export const Ahead = ({ session, still }: { session: string; /** Its card stood here, and only its words are new. */ still?: boolean }) => (
+  <div className={cn('p-1', SURFACE, !still && 'animate-fade')}>
+    <div className={still ? 'animate-fade' : undefined}>
+      <NowRow session={session} />
+    </div>
+  </div>
+)
 /** It has a ground of its own, and as much room around it on each side. */
 const asks = (row: Steps['rows'][number]) => row.kind === 'tool' && row.state === 'waiting'
 /** Such a row has more than one line: why it failed, or what it asks. */

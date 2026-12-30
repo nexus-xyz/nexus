@@ -8,6 +8,8 @@ import { growFrom } from './motion'
 
 interface Props {
   of: string | number
+  /** It takes the place of something this high, in px, and goes on from there. */
+  from?: number
   className?: string
   children: ReactNode
 }
@@ -18,6 +20,9 @@ export class Grows extends Component<Props> {
   override getSnapshotBeforeUpdate(before: Props): number | null {
     // On its way it goes on from the height that it has.
     return before.of !== this.props.of && this.box.current && !document.hidden ? this.box.current.offsetHeight : null
+  }
+  override componentDidMount() {
+    if (this.props.from !== undefined && this.box.current && !document.hidden) growFrom(this.box.current, this.props.from, 'flow')
   }
   override componentDidUpdate(_: Props, __: unknown, height: number | null) {
     const box = this.box.current

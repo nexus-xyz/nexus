@@ -538,7 +538,7 @@ export function Transcript({ session }: { session: string }) {
             const item = items[index]
             return (
               <div key={key} data-index={index} ref={list.measureElement} className={cn('transition-state absolute inset-x-6 top-0', editedAt >= 0 && index > editedAt && 'opacity-40')} style={{ paddingTop: gapBefore(items[index - 1], item) }}>
-                <Line id={String(key)} item={item} session={session} seen={seen} begins={!busy && begins} latest={!busy && index === items.length - 1} showsLast={!item && showsLast} saysWaits={!item && saysWaits} />
+                <Line id={String(key)} item={item} session={session} seen={seen} begins={!busy && begins} latest={!busy && index === items.length - 1} showsLast={!item && showsLast} saysWaits={!item && saysWaits} carded={item || last?.kind !== 'steps' || !last.live ? undefined : last.open ? 'open' : 'shut'} />
               </div>
             )
           })}
@@ -575,18 +575,23 @@ export function Transcript({ session }: { session: string }) {
 
 /** One line. The list draws on every scroll and every token, and a line only when what it shows changed. */
 const Line = memo(
-  function Line({ id, item, session, seen, begins, latest, showsLast, saysWaits }: { id: string; item?: Item; session: string; seen: Set<string>; begins: boolean; latest: boolean; showsLast: boolean; saysWaits: boolean }) {
+  function Line({ id, item, session, seen, begins, latest, showsLast, saysWaits, carded }: { id: string; item?: Item; session: string; seen: Set<string>; begins: boolean; latest: boolean; showsLast: boolean; saysWaits: boolean; carded?: 'open' | 'shut' }) {
+    // The first step of a card comes where "Thinking" stood, and nothing fades in again.
+    const [follows] = useState(() => item?.kind === 'steps' && item.live && !seen.has(id) && seen.has(THINKS))
+    // The card of the start goes on as that of the first step.
+    const [began] = useState(begins)
+    const holds = useCallback((on: boolean) => void (on ? seen.add(THINKS) : seen.delete(THINKS)), [seen])
     return (
-      <Arrive id={id} seen={seen}>
+      <Arrive id={id} seen={seen} still={follows} sent={item?.kind === 'row' && item.row.kind === 'user' && !!item.row.sending}>
         {!item ? (
-          begins ? <Suspense fallback={<div className="h-7" />}><StartLine session={session} /></Suspense> : <NowLine session={session} showsLast={showsLast} saysWaits={saysWaits} />
+          begins ? <Suspense fallback={<div className="h-11" />}><StartLine session={session} /></Suspense> : <NowLine session={session} showsLast={showsLast} saysWaits={saysWaits} carded={carded} holds={holds} began={began} />
         ) : (
-          item.kind === 'row' ? <RowView row={item.row} session={session} latest={latest} /> : item.kind === 'agents' ? <Suspense><AgentGroup rows={item.rows} session={session} /></Suspense> : <StepsCard session={session} item={item} />
+          item.kind === 'row' ? <RowView row={item.row} session={session} latest={latest} /> : item.kind === 'agents' ? <Suspense><AgentGroup rows={item.rows} session={session} /></Suspense> : <StepsCard session={session} item={item} follows={follows} />
         )}
       </Arrive>
     )
   },
-  (was, now) => was.id === now.id && was.session === now.session && was.latest === now.latest && was.seen === now.seen && was.begins === now.begins && was.showsLast === now.showsLast && was.saysWaits === now.saysWaits && sameItem(was.item, now.item),
+  (was, now) => was.id === now.id && was.session === now.session && was.latest === now.latest && was.seen === now.seen && was.begins === now.begins && was.showsLast === now.showsLast && was.saysWaits === now.saysWaits && was.carded === now.carded && sameItem(was.item, now.item),
 )
 
 /** A scroll this long after what the person did is still theirs, in ms: a wheel and a key glide. */
@@ -618,13 +623,16 @@ export function gapBefore(before: Item | undefined, item: Item | undefined): num
 }
 
 /** How tall a line will be, before it was on the screen. */
-const guessOf = (item: Item | undefined, width: number) => (item?.kind === 'row' ? heightOf(item.row, width) : item?.kind === 'agents' ? 10 + 40 * Math.min(item.rows.length, 5) : item?.kind === 'steps' ? (item.rows.length === 1 && !item.live ? 44 : 44 + (item.open ? 9 + 36 * (item.rows.length - item.from) + (item.from ? 28 : 0) : 0)) : 28)
+const guessOf = (item: Item | undefined, width: number) => (item?.kind === 'row' ? heightOf(item.row, width) : item?.kind === 'agents' ? 10 + 40 * Math.min(item.rows.length, 5) : item?.kind === 'steps' ? (item.rows.length === 1 && (!item.live || item.rows[0]!.kind === 'thinking') ? 44 : 44 + (item.open ? 9 + 36 * (item.rows.length - item.from) + (item.from ? 28 : 0) : 0)) : 28)
+
+/** In `seen` while the card of a step that has not come is at the end. */
+const THINKS = 'thinks'
 
 /** A new row comes in once. A row that scrolls back into the page does not. */
-function Arrive({ id, seen, children }: { id: string; seen: Set<string>; children: ReactNode }) {
-  const [isNew] = useState(() => !seen.has(id))
+function Arrive({ id, seen, still, sent, children }: { id: string; seen: Set<string>; still: boolean; sent: boolean; children: ReactNode }) {
+  const [comes] = useState(() => (still || seen.has(id) ? undefined : sent ? 'animate-sent' : 'animate-arrive'))
   useEffect(() => void seen.add(id), [seen, id])
-  return <div className={isNew ? 'animate-arrive' : undefined}>{children}</div>
+  return <div className={comes}>{children}</div>
 }
 
 export function TranscriptSkeleton() {

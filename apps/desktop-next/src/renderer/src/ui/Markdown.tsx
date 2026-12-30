@@ -17,8 +17,8 @@ import { Diagram, Formula } from './RichBlock'
 // Agent answers. Streamdown reads half-written Markdown while an answer streams. `streamdown/core` shows raw HTML as
 // text, which is what an agent's words need.
 //
-// New words do not fade in. Streamdown can do that, with an element and an animation for each word: in a long answer a
-// key then took 170 ms to show instead of 25 (`npm run perf`).
+// Streamdown can fade new words in, with an element and an animation for each: in a long answer a key then took 170 ms to
+// show instead of 25 (`npm run perf`). So a new block fades in as one, and a veil lies on the last words (prose.css).
 
 const controls: StreamdownProps['controls'] = { code: { copy: true, download: false }, table: { copy: true, download: false, fullscreen: false } }
 
@@ -241,7 +241,7 @@ export const Markdown = memo(function Markdown({ text, streaming = false, whole 
   const components = files ? COMPONENTS : PLAIN
   const content = files && !code ? asPaths(source) : source
   return (
-    <div className="prose selectable">
+    <div className="prose selectable" data-streaming={streaming || undefined}>
       <Streamdown plugins={plugins} controls={controls} lineNumbers={false} isAnimating={streaming} parseIncompleteMarkdown={!whole} remend={repair(content, streaming)} animated={false} components={code ? { ...components, code } : components} remarkPlugins={files && code ? notebookLinks : undefined}>
         {/* Until the math library is here, a formula reads as its words, not as dollar signs. */}
         {withoutMarks(content, !!plugins.math)}

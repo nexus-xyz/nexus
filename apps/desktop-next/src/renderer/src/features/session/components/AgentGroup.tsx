@@ -2,12 +2,14 @@ import { useContext, useState } from 'react'
 import { openTool } from '@/models/pane'
 import type { ToolRow } from '@/models/registry'
 import { modelName } from '@/lib/format'
-import { Button, type Run } from '@/ui'
+import { useCalm } from '@/lib/useCalm'
+import { Button, Collapse, Grows, type Run, Swap } from '@/ui'
 import { type AgentNode, stepLine, taskNode } from '../crewTree'
 import { Stored } from '../stored'
 import { AgentStatus } from './AgentStatus'
 import { CallPicture } from './CallLogo'
 import { CardRow } from './StepRow'
+import { SURFACE } from './StepsCard'
 import { ToolCall } from './ToolCall'
 
 const SHOWN = 4
@@ -18,31 +20,43 @@ export function AgentGroup({ rows, session }: { rows: readonly ToolRow[]; sessio
   const [open, setOpen] = useState<string>()
   const stored = useContext(Stored)
   return (
-    <section aria-label={`${rows.length} sub-agents`} className="rounded-lg bg-well p-1 shadow-panel">
-      {(stored ? rows : rows.slice(0, SHOWN)).map((row) => {
-        const node = taskNode(row, session)
-        const now = row.children.findLast((child) => child.kind === 'tool')
-        return (
-          <div key={row.key}>
-            <CardRow picture={<CallPicture of="agent" />} open={open === row.key} onPress={() => setOpen(open === row.key ? undefined : row.key)} run={RUNS[node.state]} waits={node.state === 'needs'}>
-              <span className="min-w-0 max-w-[45%] shrink-0 truncate text-foreground">{node.name}</span>
-              <AgentStatus node={node} />
-              <span className="shrink-0 text-xs text-faint @max-[560px]:hidden">{node.model ? modelName(node.model) : node.role}</span>
-              <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{now?.kind === 'tool' && stepLine(now)}</span>
-            </CardRow>
-            {open === row.key && (
-              <div className="pb-1 pl-[26px]">
+    <Grows of={Math.min(rows.length, SHOWN + 1)} className={SURFACE}>
+      <section aria-label={`${rows.length} sub-agents`} className="p-1">
+        {(stored ? rows : rows.slice(0, SHOWN)).map((row) => {
+          const node = taskNode(row, session)
+          const now = row.children.findLast((child) => child.kind === 'tool')
+          return (
+            <div key={row.key} className="animate-fade">
+              <CardRow picture={<CallPicture of="agent" />} open={open === row.key} onPress={() => setOpen(open === row.key ? undefined : row.key)} run={RUNS[node.state]} waits={node.state === 'needs'}>
+                <span className="min-w-0 max-w-[45%] shrink-0 truncate text-foreground">{node.name}</span>
+                <AgentStatus node={node} />
+                <span className="shrink-0 text-xs text-faint @max-[560px]:hidden">{node.model ? modelName(node.model) : node.role}</span>
+                <Doing line={now?.kind === 'tool' ? stepLine(now) : ''} />
+              </CardRow>
+              <Collapse open={open === row.key} className="pb-1 pl-7">
                 <ToolCall row={row} session={session} />
-              </div>
-            )}
-          </div>
-        )
-      })}
-      {rows.length > SHOWN && !stored && (
-        <Button size="sm" variant="ghost" className="ml-1 text-muted-foreground" onClick={() => openTool(session, 'agents')}>
-          +{rows.length - SHOWN} more · Open the Agents tab
-        </Button>
-      )}
-    </section>
+              </Collapse>
+            </div>
+          )
+        })}
+        {rows.length > SHOWN && !stored && (
+          <Button size="sm" variant="ghost" className="ml-1 text-muted-foreground" onClick={() => openTool(session, 'agents')}>
+            +{rows.length - SHOWN} more · Open the Agents tab
+          </Button>
+        )}
+      </section>
+    </Grows>
+  )
+}
+
+/** A step stays this long at least, in ms, so that each can be read. */
+const LEAST = 400
+/** What a sub-agent does now. The next step takes its place. */
+function Doing({ line }: { line: string }) {
+  const said = useCalm(line, LEAST)
+  return (
+    <Swap of={said} line className="flex-1 text-xs text-muted-foreground">
+      <span className="truncate">{said}</span>
+    </Swap>
   )
 }

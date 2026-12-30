@@ -655,6 +655,15 @@
     translate: 0 var(--rise);
   }
 }
+/* What the person sent: it goes up from the message box into its place, and can be followed there. */
+@utility animate-sent {
+  transition:
+    opacity var(--swap), translate var(--flow);
+  @starting-style {
+    opacity: 0;
+    translate: 0 calc(var(--rise) * 4);
+  }
+}
 /* A sheet from the right edge. */
 @utility animate-sheet {
   transition:
