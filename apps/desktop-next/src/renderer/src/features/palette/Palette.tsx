@@ -96,7 +96,7 @@ export function Palette({ close, query: start = '' }: { close(): void; query?: s
       head: 'Go to',
       items: [
         { ...page('new', 'New session', SquarePen, () => commands.get('session.new')?.run(), 'ask start conversation'), keys: commands.get('session.new')?.keys },
-        ...(signedIn ? [page('library', 'Artifacts', FileText, () => navigate('library', {}), 'library shared pages links'), page('inbox', 'Inbox', Inbox, () => navigate('inbox', {}), 'notifications needs you approvals')] : []),
+        ...(signedIn ? [page('library', 'Artifacts', FileText, () => navigate('library', {}), 'library shared pages links'), page('inbox', 'Inbox', Inbox, () => navigate('inbox', {}), 'notifications needs you needs input approvals')] : []),
         page('settings', 'Settings', Settings, () => navigate('settings'), 'preferences theme appearance'),
         ...(orgs && orgs.length > 1 ? [{ ...page('orgs', 'Switch organization', Building2, to('@'), 'company workspace account'), stays: true }] : []),
       ],
