@@ -27,18 +27,24 @@ struct LocalHost {
     root: PathBuf,
     launches: AtomicUsize,
     ended: Mutex<Vec<String>>,
+    /// Whether a run still held its tool grant when the host heard that its local run ended.
+    granted_at_end: Mutex<Vec<bool>>,
     revoked: Notify,
 }
 
 impl LocalHost {
-    fn cancel(&self, id: &str) {
+    fn workbench(&self) -> Workbench {
         let inner = self
             .workbench
             .get()
             .expect("workbench")
             .upgrade()
             .expect("workbench still alive");
-        let workbench = Workbench { inner };
+        Workbench { inner }
+    }
+
+    fn cancel(&self, id: &str) {
+        let workbench = self.workbench();
         let live = workbench.live(id).expect("registered start");
         assert_eq!(workbench.stop_live(&live, StopReason::Stop, None), Some(false));
     }
@@ -89,6 +95,19 @@ impl Host for LocalHost {
     }
 
     fn end_local_run(&self, id: &str) {
+        if matches!(self.path, PathTaken::PayerReadFailed | PathTaken::PayerRejected) {
+            let lives: Vec<_> = self
+                .workbench()
+                .inner
+                .live
+                .lock()
+                .expect("lives")
+                .values()
+                .cloned()
+                .collect();
+            let granted = lives.iter().any(|live| live.state().grant.is_some());
+            self.granted_at_end.lock().expect("grants").push(granted);
+        }
         self.ended.lock().expect("revocations").push(id.into());
         self.revoked.notify_one();
     }
@@ -196,6 +215,7 @@ if [ "$1" = login ]; then echo 'Logged in using ChatGPT'; exit 0; fi
         root: root.clone(),
         launches: AtomicUsize::new(0),
         ended: Mutex::new(Vec::new()),
+        granted_at_end: Mutex::new(Vec::new()),
         revoked: Notify::new(),
     });
     let config = Config {
@@ -271,12 +291,29 @@ if [ "$1" = login ]; then echo 'Logged in using ChatGPT'; exit 0; fi
             .expect("local run revoked");
         assert_eq!(*host.ended.lock().expect("revocations"), ["local_test"]);
     }
+    if matches!(path, PathTaken::PayerReadFailed | PathTaken::PayerRejected) {
+        // The tools go before the host hears that the run ended, as on every launch that never spawns.
+        assert_eq!(*host.granted_at_end.lock().expect("grants"), [false]);
+    }
     if path == PathTaken::PayerReadFailed {
-        let error = result.expect_err("payer read error propagates");
-        assert!(error.contains("computer_required_payers"), "{error}");
+        // The session says why once, in its log: the send does not also fail with the same error.
+        let thread = result.expect("the send succeeds; its turn failed");
+        let events = workbench.events(&thread.id, 0).expect("events");
+        let errors: Vec<_> = events
+            .iter()
+            .filter_map(|event| match &event.event {
+                WbEvent::Error { text, detail, .. } => Some((text.as_str(), detail.as_deref().unwrap_or_default())),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            matches!(&errors[..], [(UNSAVED, detail)] if detail.contains("computer_required_payers")),
+            "{errors:?}"
+        );
         // The run ends: a later send or stop must not find a launch that never spawned.
         let registered = workbench.inner.live.lock().expect("lives").len();
         assert_eq!(registered, 0, "the failed launch stayed registered");
+        workbench.shutdown().await;
     } else {
         let thread = result.expect("created session");
         let events = workbench.events(&thread.id, 0).expect("events");

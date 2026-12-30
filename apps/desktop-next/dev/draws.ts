@@ -332,7 +332,7 @@ async function longList(page: Page) {
   if (loose[0] > loose[1]) problems.push(`While the lists came in, ${loose[0]} sessions stood under "No project", and ${loose[1]} belong there. See isListed in models/sessions/lists.ts.`)
   const top = await rows.count()
   const first = rows.first().getByRole('button').first()
-  await first.click({ modifiers: ['Control'] })
+  await first.click({ modifiers: ['ControlOrMeta'] })
   // To the middle of the long project, where other rows are in the page.
   const scroller = list.locator('.scroll-y').first()
   await page.waitForFunction(() => document.querySelector('nav[aria-label="Sessions"] .scroll-y')!.scrollHeight > 8000)

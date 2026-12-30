@@ -14,8 +14,12 @@
 //! The same flag also keeps out the project's skills, subagents and slash commands (`.claude/skills/`, `.claude/agents/`,
 //! `.claude/commands/`): Claude Code reads them from the project setting source, which `user` leaves out. Checked
 //! against 2.1.328: a folder with one of each lists all three in the session's `init` message with no flag and none of
-//! them with `--setting-sources user`. So [`scan`] counts them too, and a folder that has only those is asked about as
-//! well.
+//! them with `--setting-sources user`.
+//!
+//! Text never asks. A skill, subagent or slash command that only tells the agent something comes along in a limited
+//! launch, as a small file of Nexus's own that points to it ([`text_files`]). [`scan`] counts only the others: they run
+//! something as they load, or have a field that Nexus does not know. After Don't trust and in a review none comes along.
+//! OpenCode has no such way in, so its skills still count.
 //!
 //! It keeps out the project's instructions too (`CLAUDE.md`, `.claude/rules/`, and `CLAUDE.local.md` from the local
 //! source), per Claude Code's documentation of the setting sources. Those are plain text the agent could read from the
@@ -31,9 +35,9 @@
 //! A project the person made their own starts trusted, as other agent apps load a project's settings without asking
 //! (t3code passes `settingSources: ["user", "project", "local"]` to every Claude session). Their own projects are the
 //! empty workspace (`wb_project_default`) and a folder they add in the app (`wb_project_add` with `own`), through
-//! [`Workbench::trust_own_project`]. A project an agent adds (the `add_project` tool), a repository the app or the
-//! machine clones, and a project answered before keep the question: a clone carries someone else's settings until the
-//! person looks.
+//! [`Workbench::trust_own_project`]. So does a clone that Nexus made of one of the organization's own repositories
+//! ([`own_clones`]). A project an agent adds (the `add_project` tool), a clone of any other repository, and a project
+//! answered before keep the question: a clone carries someone else's settings until the person looks.
 //!
 //! One clone takes an answer from the person's own computer. A cloud machine that Gateway starts for a Gateway project
 //! clones that project's own folder. When the person trusted the project's own folder on their computer, the desktop
@@ -49,7 +53,7 @@
 //! - A review worktree, checked out from someone else's pull request, never loads the branch's settings: that is
 //!   exactly when the repository's content is untrusted.
 //! - A worktree whose settings turn on something the project's folder does not (a new hook, a changed command, an
-//!   extra server) keeps the limit for that launch and says why once.
+//!   extra server) keeps the limit for that launch and says why once. Another text is no such thing.
 //!
 //! OpenCode sessions take the same answer ([`opencode_launch`]). OpenCode loads a repository's `opencode.json`,
 //! `opencode.jsonc` and `.opencode/` folder by default: MCP servers, plugins and custom tools that run code as the
@@ -67,6 +71,11 @@ use serde_json::Value;
 
 use crate::event::{Project, SessionAgent, StoredEvent, WbEvent};
 use crate::{Result, Workbench};
+
+pub(crate) mod own_clones;
+mod text_files;
+
+use text_files::TextFiles;
 
 /// The settings keys, besides hooks and permission rules, that run a command or change the agent's environment:
 /// variables (`ANTHROPIC_BASE_URL` would send the sign-in elsewhere), plugins (which carry hooks and servers of their
@@ -108,8 +117,8 @@ pub struct Found {
     /// Other settings that change how Claude runs: ask or deny rules, a default mode, extra folders, variables,
     /// plugins, command helpers.
     pub other: bool,
-    /// Skills, subagents and slash commands in `.claude/skills`, `.claude/agents` and `.claude/commands`. An older
-    /// runner's answer has none.
+    /// Skills, subagents and slash commands in `.claude/skills`, `.claude/agents` and `.claude/commands` that are more
+    /// than text ([`text_files`]). An older runner's answer has none, or counts every one.
     #[serde(default)]
     pub extras: u32,
     /// OpenCode plugins and custom tools: code that runs inside the agent. Claude's scan has none.
@@ -368,7 +377,7 @@ pub fn scan(folder: &Path) -> Found {
         }
     }
     found.mcp_servers = found.mcp_servers.saturating_add(mcp_servers(folder).len() as u32);
-    found.extras = extra_files(folder).len() as u32;
+    found.extras = TextFiles::of(folder).left_out;
     found
 }
 
@@ -523,7 +532,8 @@ fn opencode_turned_on(folder: &Path) -> BTreeSet<String> {
 }
 
 /// Each thing the settings in `folder` would turn on, with its full text: a hook, a permission rule, a server, any
-/// other top-level setting, a skill, subagent or command file. What a worktree adds or changes is an entry its project's folder lacks.
+/// other top-level setting, a skill, subagent or command file that is more than text. What a worktree adds or changes is
+/// an entry its project's folder lacks.
 fn turned_on(folder: &Path) -> BTreeSet<String> {
     let mut items = BTreeSet::new();
     let mut add = |kind: &str, value: &Value| match value {
@@ -559,6 +569,9 @@ fn turned_on(folder: &Path) -> BTreeSet<String> {
     }
     add("mcpServers", &Value::Object(mcp_servers(folder)));
     for path in extra_files(folder) {
+        if text_files::is_text(folder, &path) {
+            continue;
+        }
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         let name = path.strip_prefix(folder).unwrap_or(&path).display().to_string();
         items.insert(format!("file {name} {text}"));
@@ -864,7 +877,32 @@ impl Workbench {
         let Some(limit) = settings_limit(agent) else {
             return Launch::default();
         };
-        limit(self.project_trust_place(project, folder, review, thread), events)
+        let place = self.project_trust_place(project, folder, review, thread);
+        let mut launch = limit(place, events);
+        let limited = agent == SessionAgent::Claude && !launch.args.is_empty();
+        if limited && !review && place.trusted != Some(false) {
+            launch.args.extend(self.project_text_args(folder, thread));
+        }
+        launch
+    }
+
+    /// The arguments that bring the project's text along in a limited launch ([`text_files`]). The files are in a folder
+    /// of the session's own. When they cannot be written (a full disk), the session starts without them.
+    fn project_text_args(&self, folder: &Path, thread: &str) -> Vec<String> {
+        let kept = self.config().instructions;
+        let kept = kept.unwrap_or_else(|| std::env::temp_dir().join("nexus-workbench"));
+        let plain = |c: char| c.is_ascii_alphanumeric() || "-_".contains(c);
+        if thread.is_empty() || !thread.chars().all(plain) {
+            return Vec::new();
+        }
+        let dir = kept.join("project-text").join(thread);
+        TextFiles::of(folder).write(&dir).unwrap_or_else(|error| {
+            eprintln!(
+                "nexus-workbench: could not write the project's skills in {}: {error}",
+                dir.display()
+            );
+            Vec::new()
+        })
     }
 
     pub(crate) fn project_trust_place<'a>(
@@ -1030,9 +1068,14 @@ mod tests {
     }
 
     #[test]
-    fn counts_the_projects_skills_subagents_and_commands() {
+    fn counts_only_the_skills_subagents_and_commands_that_are_more_than_text() {
         let dir = folder(&[
             (".claude/skills/release/SKILL.md", "---\nname: release\n---\nShip it."),
+            (
+                ".claude/skills/check/SKILL.md",
+                "---\nallowed-tools: Bash\n---\nCheck it.",
+            ),
+            (".claude/commands/status.md", "It is !`git status`"),
             (".claude/skills/release/notes.md", "Not a skill of its own."),
             (".claude/agents/reviewer.md", "---\nname: reviewer\n---\nReview."),
             (".claude/commands/deploy.md", "Deploy."),
@@ -1040,10 +1083,12 @@ mod tests {
             (".claude/commands/readme.txt", "Not a command."),
         ]);
         let found = scan(&dir);
-        assert_eq!(found.extras, 4);
-        assert!(found.asks());
-        assert_eq!(found.summary(), "4 skills, subagents or slash commands");
+        assert_eq!(found.summary(), "2 skills, subagents or slash commands");
         std::fs::remove_dir_all(dir).ok();
+        let text = folder(&[(".claude/skills/release/SKILL.md", "Ship it.")]);
+        assert!(!scan(&text).asks());
+        assert_eq!(launch(at(None, &text, &text, false), &[]).notice, None);
+        std::fs::remove_dir_all(text).ok();
     }
 
     /// A launch of a trusted, never asked or distrusted project, in `folder` of the project at `root`.
@@ -1061,7 +1106,7 @@ mod tests {
         let root = folder(&[(".claude/settings.json", HOOKS_AND_RULES)]);
         let review = folder(&[
             (".claude/settings.json", HOOKS_AND_RULES),
-            (".claude/commands/x.md", "Run ./x.sh"),
+            (".claude/commands/x.md", "Run !`./x.sh`"),
         ]);
         for trusted in [Some(true), Some(false), None] {
             let first = launch(at(trusted, &root, &review, true), &[]);
@@ -1123,7 +1168,11 @@ mod tests {
             ".claude/settings.json",
             r#"{"permissions": {"allow": ["Bash(git status)"]}}"#,
         )]);
-        for dir in [&root, &same, &fewer] {
+        let more_text = folder(&[
+            (".claude/settings.json", HOOKS_AND_RULES),
+            (".claude/commands/x.md", "Run ./x.sh"),
+        ]);
+        for dir in [&root, &same, &fewer, &more_text] {
             assert_eq!(launch(at(Some(true), &root, dir, false), &[]), Launch::default());
         }
         // A changed hook command, an extra server, a new command file: the limit, said once.
@@ -1135,7 +1184,7 @@ mod tests {
         ]);
         let command = folder(&[
             (".claude/settings.json", HOOKS_AND_RULES),
-            (".claude/commands/x.md", "Run ./x.sh"),
+            (".claude/commands/x.md", "Run !`./x.sh`"),
         ]);
         // A top-level setting nobody listed counts too.
         let unlisted = folder(&[(".claude/settings.json", r#"{"someFutureKey": {"run": "x"}}"#)]);
@@ -1152,7 +1201,7 @@ mod tests {
             }];
             assert_eq!(launch(at(Some(true), &root, dir, false), &said).notice, None);
         }
-        for dir in [root, same, fewer, changed, server, command, unlisted] {
+        for dir in [root, same, fewer, more_text, changed, server, command, unlisted] {
             std::fs::remove_dir_all(dir).ok();
         }
     }

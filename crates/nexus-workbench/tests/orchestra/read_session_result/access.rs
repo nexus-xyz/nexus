@@ -7,7 +7,10 @@ fn result_args(child: &str, seq: i64) -> Value {
 }
 
 async fn wait_batch(at: &Endpoint, child: &str) -> String {
-    let wait = tool_call("wait_sessions", json!({"session_ids":[child], "timeout_s":10}));
+    let wait = tool_call(
+        "wait_sessions",
+        json!({"session_ids":[child], "timeout_s":WAIT.as_secs()}),
+    );
     let response = stream_result(&post(at, &wait).await);
     assert_eq!(response["result"]["isError"], false, "{response}");
     response["result"]["content"][0]["text"]
@@ -29,7 +32,7 @@ async fn a_kept_legacy_preview_can_still_be_paged() {
             &lead.id,
             Wait {
                 session_ids: Some(vec![child.id.clone()]),
-                timeout: Duration::from_secs(10),
+                timeout: WAIT,
                 mode: WaitMode::All,
             },
         )
@@ -109,7 +112,7 @@ async fn a_preview_logged_before_resume_only_offers_the_tool_conditionally() {
                     &lead.id,
                     Wait {
                         session_ids: Some(vec![next.id]),
-                        timeout: Duration::from_secs(10),
+                        timeout: WAIT,
                         mode: WaitMode::All,
                     },
                 )

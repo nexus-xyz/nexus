@@ -44,6 +44,8 @@ struct TestHost {
     launch_delay: Mutex<Option<Duration>>,
     /// What `launch` fails with, after its delay, when set.
     launch_error: Mutex<Option<String>>,
+    /// When set, each `launch` waits for a permit before its delay: the test says when Gateway answers.
+    launch_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     /// The model `launch` reports back (as Auto routing does), when set.
     launch_model: Mutex<Option<String>>,
     /// Holds up the next emit of a failed turn's end this long, as a slow screen update would: the workbench is
@@ -90,7 +92,11 @@ impl Host for TestHost {
         let delay = *self.launch_delay.lock().unwrap_or_else(|p| p.into_inner());
         let error = self.launch_error.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let model = self.launch_model.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let gate = self.launch_gate.lock().unwrap_or_else(|p| p.into_inner()).clone();
         Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.acquire().await.expect("launch gate").forget();
+            }
             if let Some(delay) = delay {
                 tokio::time::sleep(delay).await;
             }
@@ -312,16 +318,9 @@ fn thread(workbench: &Workbench, id: &str) -> ThreadSummary {
         .unwrap_or_else(|| panic!("no thread {id}"))
 }
 
-/// Waits (up to ten seconds) until the session's stored events satisfy `done`.
+/// Waits (up to [`crate::support::WAIT`]) until the session's stored events satisfy `done`.
 async fn wait_for(workbench: &Workbench, id: &str, done: impl Fn(&[StoredEvent]) -> bool) -> Vec<StoredEvent> {
-    for _ in 0..400 {
-        let events = workbench.events(id, 0).unwrap_or_default();
-        if done(&events) {
-            return events;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    panic!("timed out; events: {:#?}", workbench.events(id, 0).unwrap_or_default());
+    crate::support::wait_for(workbench, id, done).await
 }
 
 /// The title comes from a call beside the turn, so it may come after the turn's end.
@@ -2459,13 +2458,7 @@ async fn an_agent_at_work_is_not_replaced() {
 }
 
 async fn until_stopped(workbench: &Workbench, id: &str) {
-    for _ in 0..400 {
-        if !workbench.is_live(id) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    panic!("the agent of {id} is still running");
+    crate::support::until_stopped(workbench, id).await;
 }
 
 #[tokio::test]
@@ -2868,13 +2861,10 @@ async fn deleting_a_session_drops_nexuss_copy() {
 
 /// Waits until the session's agent is idle between turns, or gone.
 async fn until_idle(workbench: &Workbench, id: &str) {
-    for _ in 0..400 {
-        if !workbench.is_live(id) || thread(workbench, id).status == ThreadStatus::Idle {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    panic!("the agent of {id} is still busy");
+    crate::support::until("the agent is idle or gone", || {
+        !workbench.is_live(id) || thread(workbench, id).status == ThreadStatus::Idle
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -3422,6 +3412,12 @@ async fn ordinary_followups_reach_claude_at_the_next_tool_boundary() {
 #[tokio::test]
 async fn claude_burst_followups_keep_order_duplicates_images_and_receipts() {
     let s = setup("auto-burst");
+    // The probe works on until the interrupt below: 20 sends can take longer than its usual 10 s on a busy machine.
+    s.host
+        .extra
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert("FAKE_CLAUDE_PROBE_MS".into(), "600000".into());
     let id = s
         .workbench
         .create_thread(new_thread(&s.project, "queue-probe"))
@@ -6896,10 +6892,15 @@ async fn an_interrupt_while_the_agent_starts_cancels_it() {
 async fn a_failed_start_keeps_the_messages_queued_behind_it() {
     let s = setup("launch-fail");
     *s.host.launch_error.lock().unwrap_or_else(|p| p.into_inner()) = Some("Gateway is down.".into());
+    // The launch fails only after both messages below are queued, however slow the machine is.
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    *s.host.launch_gate.lock().unwrap_or_else(|p| p.into_inner()) = Some(gate.clone());
     let (id, create) = launching(&s, "hello").await;
     // Two more messages queue behind the first while the agent starts.
     s.workbench.send(&id, "second").await.unwrap_or_else(|e| panic!("{e}"));
     s.workbench.send(&id, "third").await.unwrap_or_else(|e| panic!("{e}"));
+    // Permits for any launch after the first too, so a relaunch fails the turn count below instead of hanging.
+    gate.add_permits(3);
     create
         .await
         .unwrap_or_else(|e| panic!("{e}"))
