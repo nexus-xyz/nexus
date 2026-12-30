@@ -27,6 +27,8 @@ interface Entry {
   kept: boolean
   /** The person said to close it all the same. */
   leaving: boolean
+  /** The page has a note that is not on disk yet. */
+  unwritten: boolean
 }
 /** The one in front last comes first. The Ask Nexus panel and a Browser window are not here. */
 let order: Entry[] = []
@@ -146,7 +148,7 @@ export function newWindow({ address, hidden = false, plain = false }: { address?
     if (mac) win.setWindowButtonPosition(lightsAt(zoom))
     else win.setTitleBarOverlay({ color: '#00000000', symbolColor: symbols(), height: barHeight(zoom) })
   })
-  const entry: Entry = { win, ready: false, waiting: [], session: null, unsaved: 0, kept: true, leaving: false }
+  const entry: Entry = { win, ready: false, waiting: [], session: null, unsaved: 0, kept: true, leaving: false, unwritten: false }
   order = [entry, ...order]
   if (maximized && !front && !hidden) win.maximize()
   windowState.track(win)
@@ -154,7 +156,7 @@ export function newWindow({ address, hidden = false, plain = false }: { address?
   // Show only once the first frame with real content is painted: no white flash, no layout jump.
   if (!hidden) win.once('ready-to-show', () => win.show())
   win.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
-    if (isMainFrame && !isSameDocument) Object.assign(entry, { ready: false, unsaved: 0, leaving: false })
+    if (isMainFrame && !isSameDocument) Object.assign(entry, { ready: false, unsaved: 0, leaving: false, unwritten: false })
   })
   win.on('focus', () => (order = [entry, ...order.filter((one) => one !== entry)]))
   win.on('close', (event) => {
@@ -196,6 +198,42 @@ export function unsavedQuestion(count: number, kept: boolean, verb: 'Close' | 'Q
 async function mayDiscard(win: BrowserWindow, count: number, kept: boolean): Promise<boolean> {
   return (await dialog.showMessageBox(win, unsavedQuestion(count, kept))).response === 0
 }
+
+/** How long a page gets to save: with a note that waits, and with none that main knows of. */
+const SAVE_IN = 5_000
+const LOOK_IN = 1_000
+let asks = 0
+const saving = new Map<number, { contents: WebContents; done: (failed: number) => void }>()
+export function waits(contents: WebContents, yes: boolean) {
+  const entry = entryOf(contents)
+  if (entry) entry.unwritten = yes
+}
+export function saved(contents: WebContents, id: number, failed: number) {
+  const asked = saving.get(id)
+  if (asked?.contents === contents && Number.isSafeInteger(failed) && failed >= 0) asked.done(failed)
+}
+/** Asks one page to save what waits. Answers how many files are not saved. */
+function savePage(entry: Entry): Promise<number> {
+  const { win } = entry
+  if (!entry.ready || win.isDestroyed()) return Promise.resolve(0)
+  const id = ++asks
+  return new Promise((resolve) => {
+    const done = (failed: number) => {
+      clearTimeout(timer)
+      saving.delete(id)
+      resolve(failed)
+    }
+    const timer = setTimeout(() => {
+      // A page that hangs with nothing waiting has nothing to ask the person about.
+      if (!entry.unwritten) log('warn', 'a page did not answer the request to save; nothing of it was waiting')
+      done(entry.unwritten ? 1 : 0)
+    }, entry.unwritten ? SAVE_IN : LOOK_IN)
+    saving.set(id, { contents: win.webContents, done })
+    send(win, 'app.desktop.saving', { id })
+  })
+}
+/** Every window's page, before the app goes. */
+export const savePages = async () => (await Promise.all(order.map(savePage))).reduce((sum, failed) => sum + failed, 0)
 
 export function unsaved(contents: WebContents, count: number, kept: boolean) {
   const entry = entryOf(contents)

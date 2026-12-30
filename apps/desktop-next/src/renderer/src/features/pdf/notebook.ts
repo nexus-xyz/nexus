@@ -9,7 +9,7 @@ import { LEAST_STEP, REACH, Stroke, touches } from './read/ink'
 import type { Box } from './read/glyphs'
 import { cachedMarks, saveMarks } from './cache'
 import { idOf, keyOf } from './read/key'
-import { finishNotes, mergeNotes, readFailed, readNotes, retryAfter, takeNotes } from './noteSaving'
+import { finishNotes, holders, keepNotes, mergeNotes, readFailed, readNotes, retryAfter, takeNotes, tellWaiting, type Holder } from './noteSaving'
 import { inPageOrder, pointOf } from './read/notesList'
 import { glyphsUnder, type OtherMark, sameNote } from './read/marks'
 import { foldedRange, foldedStart, glyphsIn } from './read/pageIndex'
@@ -66,7 +66,7 @@ const withStrokes = (note: Note, change: (strokes: readonly (readonly Pair[])[])
       ? { ...note, edited: now(), card: { ...note.card, ink: { ...note.card.ink, strokes: change(note.card.ink.strokes) } } }
       : note
 
-export class Notebook {
+export class Notebook implements Holder {
   readonly store = createStore<NotebookState>(() => ({ ready: false, notes: [], places: new Map(), lost: new Set(), hue: 'apricot', saved: true, undo: 0, redo: 0 }))
   private of?: { key: string; id?: string; file: string }
   private timer?: ReturnType<typeof setTimeout>
@@ -84,6 +84,7 @@ export class Notebook {
   ) {
     // The pages come first.
     this.opening = setTimeout(() => void this.open(), 200)
+    holders.add(this)
   }
   get state() {
     return this.store.getState()
@@ -138,6 +139,21 @@ export class Notebook {
       finishNotes(file, this.state.notes, async () => ({ file, key: await keyOf(bytes), id: idOf(bytes) }), this.loading)
     }
     this.gone = true
+    holders.delete(this)
+    tellWaiting()
+  }
+
+  get waiting() {
+    return this.dirty ? this.file : undefined
+  }
+
+  /** Saves what waits, now. Answers the file when it is not on disk. */
+  async leave() {
+    await this.writing
+    // Again while the person goes on typing, not after a refusal: that would not end.
+    do await this.write()
+    while (this.dirty && this.state.saved && !this.gone)
+    return this.dirty ? this.file : undefined
   }
 
   // Finding passages again.
@@ -259,10 +275,18 @@ export class Notebook {
     if (!this.of && this.failures) this.set({ saved: false })
     clearTimeout(this.timer)
     this.timer = setTimeout(() => void this.write(), SAVE_AFTER)
+    tellWaiting()
   }
 
+  private writing?: Promise<unknown>
+
   /** An explicit save can also retry a failed read, but cannot pass a pending one. */
-  async write() {
+  write(): Promise<void> {
+    const one = this.put()
+    this.writing = Promise.all([this.writing, one])
+    return one
+  }
+  private async put() {
     if (this.gone || !this.dirty) return
     clearTimeout(this.timer)
     if (!this.of) await this.open()
@@ -270,7 +294,7 @@ export class Notebook {
     clearTimeout(this.timer)
     this.dirty = false
     const notes = this.state.notes
-    const result = await call('app.pdf.keepNotes', { ...this.of, notes }).catch(() => false)
+    const result = await keepNotes({ ...this.of, notes }).catch(() => false)
     if (this.gone || this.state.notes !== notes) return
     this.dirty = result === false
     this.set({ saved: result !== false })

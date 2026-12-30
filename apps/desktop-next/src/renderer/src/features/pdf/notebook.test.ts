@@ -17,6 +17,7 @@ const disk = vi.hoisted(() => ({ read: vi.fn(), save: vi.fn(), warn: vi.fn(), ma
 vi.mock('@/models/notices', () => ({ notify: disk.warn }))
 vi.mock('@/services/platform', () => ({
   call: async (method: string, params: { notes: unknown; bytes: Uint8Array }) => {
+    if (method === 'app.desktop.waiting') return
     if (method === 'app.pdf.cacheGet') return disk.marks
     if (method === 'app.pdf.cachePut') return void (disk.marks = params.bytes)
     if (method === 'app.pdf.notes') return disk.read() ?? disk.answer
