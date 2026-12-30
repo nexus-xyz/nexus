@@ -3,6 +3,9 @@ import type { Page } from 'playwright-core'
 import type { Shots } from './shots'
 import { pickOnGithub } from './first-run'
 
+/** For the Cloud machines page on a server that has neither plan sign-ins nor own clouds: it answers 404, and the page shows neither. */
+const OLDER = '404'
+
 const row = (page: Page, name: RegExp) => page.getByRole('button', { name }).first()
 
 /** A new session in the cloud: its page opens at once, and its machine comes up after that. */
@@ -484,6 +487,7 @@ export default {
     },
   },
   'pushed-held': {
+    refused: OLDER,
     world: 'machines-pushed',
     path: '/settings?section=cloud-machines',
     run: async (page) => {
@@ -517,6 +521,7 @@ export default {
   },
   /** GitHub and the person's plans, where they look for them, and the way to a session. */
   setup: {
+    refused: OLDER,
     world: 'cloud-needs',
     path: '/settings?section=cloud-machines',
     run: async (page) => {
@@ -552,6 +557,7 @@ export default {
     },
   },
   now: {
+    refused: OLDER,
     path: '/settings?section=cloud-machines',
     run: async (page) => {
       await page.getByText(/Sleeps in \d+ min/).waitFor()
@@ -559,10 +565,23 @@ export default {
       await page.getByRole('button', { name: 'Wake: Check the release notes' }).waitFor()
     },
   },
+  size: {
+    refused: OLDER,
+    path: '/settings?section=cloud-machines',
+    run: async (page) => {
+      await page.getByRole('radio', { name: /^Auto/, checked: true }).waitFor()
+      await page.getByRole('radio', { name: /^Large/ }).click()
+      await page.getByText('twice as much').waitFor()
+      await page.getByRole('radio', { name: /^Large/, checked: true }).waitFor()
+    },
+  },
+  'size-locked': { refused: OLDER, world: 'large-locked', path: '/settings?section=cloud-machines', run: (page) => page.getByRole('button', { name: 'Upgrade for Large' }).waitFor() },
   awake: {
+    refused: OLDER,
     path: '/settings?section=keep-awake',
     size: [900, 760],
     run: async (page) => {
+      await page.getByRole('button', { name: 'More options' }).click()
       await page.getByRole('switch', { name: 'Browser work' }).click()
       await page.getByRole('switch', { name: 'Browser work', checked: false }).waitFor()
       await page.getByRole('switch', { name: 'Browser work' }).scrollIntoViewIfNeeded()

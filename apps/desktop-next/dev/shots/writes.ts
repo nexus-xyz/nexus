@@ -152,10 +152,10 @@ export default {
       await page.getByText(/column 342 px/).waitFor()
     }
   }),
-  devices: write('cloud-machines', async (page) => {
+  devices: { refused: '404', ...write('cloud-machines', async (page) => {
     await choose(page, 'Your computer for cloud sessions', 'Build box')
     await see(page, 'Saved')
-  }),
+  }) },
   // The last publish is refused on purpose.
   skills: { refused: '400', ...write('skills', async (page) => {
     // A new skill, its next version, a promotion request, publishing, and deleting.
@@ -568,10 +568,10 @@ export default {
     await page.locator('[data-anchor=claude]').getByText('Nexus', { exact: true }).waitFor()
     await page.locator('[data-anchor=claude] button:focus').waitFor()
   }),
-  cloud: write('keep-awake', async (page) => {
+  cloud: { refused: '404', ...write('keep-awake', async (page) => {
     await choose(page, 'Sleep after', '2 hours')
     await see(page, 'Saved')
-  }),
+  }) },
   'local-history': write('local-sessions', async (page) => {
     const toggle = page.getByRole('switch', { name: 'Show Claude Code and Codex conversations' })
     const conversation = page.getByText('Why is the build slow?')

@@ -56,7 +56,7 @@ export function Told({ session }: { session: string }) {
       <span className="flex items-center gap-2 empty:hidden">
         {line.since !== undefined && <Elapsed since={line.since} />}
         {line.settings && (
-          <Button size="sm" variant="ghost" onClick={() => navigate('settings', { section: 'cloud-sleep' })}>
+          <Button size="sm" variant="ghost" onClick={() => navigate('settings', { section: 'cloud-machines', row: 'sleep' })}>
             Settings
           </Button>
         )}

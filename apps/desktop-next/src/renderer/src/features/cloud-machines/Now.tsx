@@ -1,5 +1,5 @@
 import { cn } from '@/lib/cn'
-import { timeOfDay } from '@/lib/format'
+import { duration, timeOfDay } from '@/lib/format'
 import { useTick } from '@/lib/useTick'
 import { navigate } from '@/models/navigation'
 import { startInCloud } from '@/features/home'
@@ -11,6 +11,8 @@ import { Ellipsis } from 'lucide-react'
 import type { CloudMachine } from '@shared/rest/cloud'
 import { keepAwake, useMachineAction } from './actions'
 import { useMachines } from './machines'
+import { useMachineSettings } from './sizes'
+import { SizeMark } from './SizeMark'
 import { nowRow } from './words'
 
 const clock = (at: number) => timeOfDay(new Date(at).toISOString())
@@ -19,6 +21,7 @@ const DOT = { awake: 'bg-success', soon: 'bg-waiting', other: 'bg-icon' }
 /** Each of the person's machines now. A list that cannot be had shows nothing: machines are off, or not for them. */
 export function Now() {
   const machines = useMachines()
+  const { data: known } = useMachineSettings()
   const { act, busy, error } = useMachineAction()
   const failure = useFailure(machines.isError && !machines.data ? machines.error.message : undefined, () => machines.refetch())
   const notYet = useCloudNotYet()
@@ -28,6 +31,7 @@ export function Now() {
     <Section title="Your machines" foot="A sleeping machine costs nothing. Deleting a session deletes its machine." anchor="now" action={
         <>
           {error && <span role="alert" className="text-sm text-destructive">{error}</span>}
+          {!error && !!known?.ranMs && <span className="text-sm text-muted-foreground tabular-nums">{duration(known.ranMs)} this month</span>}
           {!notYet && (
             <Button size="sm" onClick={() => (startInCloud(), navigate('home', {}))}>
               Start a session
@@ -44,10 +48,12 @@ export function Now() {
       ) : machines.data?.length ? (
         machines.data.map((machine) => {
           const { id, name, state, tone, line, action } = nowRow(machine, now(), clock)
+          const use = known?.machines.find((one) => one.id === id)
           return (
             <Row
               key={id}
               label={name}
+              lead={use && <SizeMark size={use.size} sizes={known!.sizes} />}
               hint={
                 <>
                   <span aria-hidden className={cn('mr-1.5 inline-block size-2 rounded-full', DOT[tone])} />
@@ -55,17 +61,25 @@ export function Now() {
                 </>
               }
             >
-              {machine.session && (
-                <Button size="sm" variant="ghost" aria-label={`Open ${name}`} onClick={() => navigate('session', { session: machine.session! })}>
-                  Open
-                </Button>
+              {!!use?.ranMs && (
+                <span className="mr-1 text-sm text-muted-foreground tabular-nums" title="Time it ran this month">
+                  {duration(use.ranMs)}
+                </span>
               )}
-              {action && (
-                <Button size="sm" aria-label={`${action === 'wake' ? 'Wake' : 'Put to sleep'}: ${name}`} disabled={!!busy} onClick={() => void act(action, id)}>
-                  {action === 'wake' ? 'Wake' : 'Put to sleep'}
-                </Button>
-              )}
-              {machine.state === 'ready' && machine.hold !== undefined && <AwakeMenu name={name} machine={machine} />}
+              {/* One width, so that the times line up. */}
+              <span className="flex min-w-40 items-center justify-end gap-2">
+                {machine.session && (
+                  <Button size="sm" variant="ghost" aria-label={`Open ${name}`} onClick={() => navigate('session', { session: machine.session! })}>
+                    Open
+                  </Button>
+                )}
+                {action && (
+                  <Button size="sm" aria-label={`${action === 'wake' ? 'Wake' : 'Put to sleep'}: ${name}`} disabled={!!busy} onClick={() => void act(action, id)}>
+                    {action === 'wake' ? 'Wake' : 'Put to sleep'}
+                  </Button>
+                )}
+                {machine.state === 'ready' && machine.hold !== undefined && <AwakeMenu name={name} machine={machine} />}
+              </span>
             </Row>
           )
         })
