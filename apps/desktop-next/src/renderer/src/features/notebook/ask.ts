@@ -9,8 +9,9 @@ function quote(text: string, limit: number) {
 
 /** Prefill the question. Only a person's next press sends it. */
 export function askAbout(cell: Cell, path: string): string {
-  const run = cell.kind === 'code' && cell.count != null ? ', run [' + cell.count + '],' : ''
-  const where = 'Cell ' + cell.at + run + ' in ' + path.replace(/[\r\n]/g, ' ')
+  // One number, the one on screen: the run number. A cell that never ran shows none, so its position names it.
+  const name = cell.kind === 'code' && cell.count != null ? '[' + cell.count + ']' : cell.at
+  const where = 'Cell ' + name + ' in ' + path.replace(/[\r\n]/g, ' ')
   const error = cell.kind === 'code' && cell.outputs.find((output) => output.kind === 'error')
   const detail = error && ([error.name, error.message].filter(Boolean).join(': ') || error.trace)
   const message = detail ? quote(plain(detail.slice(0, 2048)), 1200) : ''

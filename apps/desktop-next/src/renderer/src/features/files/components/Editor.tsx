@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { linesLabel } from '@/lib/excerpt'
-import { useCursor } from '@/models/workbench/files'
+import { takeFocus } from '@/models/workbench/files'
 import { addSelection, offerSelection } from '@/models/workbench/selection'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { bracketMatching, indentOnInput } from '@codemirror/language'
@@ -138,16 +138,7 @@ export function Editor({ place, path, value, readOnly = false, line, top, extra 
     now.dispatch({ changes: { from, to: had.length - end, insert: value.slice(from, value.length - end) }, userEvent: 'outside' })
   }, [value])
 
-  const asked = useCursor((s) => (s.path === path ? s.asked : -Infinity))
-  useEffect(() => {
-    if (performance.now() - asked > 5_000) return
-    // After the dialog that asked has given the focus back.
-    const later = setTimeout(() => {
-      view.current?.focus()
-      useCursor.setState({ asked: -Infinity })
-    }, 80)
-    return () => clearTimeout(later)
-  }, [asked])
+  useEffect(() => takeFocus(path, view), [path])
 
   useEffect(() => {
     const now = view.current

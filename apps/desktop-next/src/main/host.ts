@@ -39,7 +39,8 @@ export function startHost(options: { hear: typeof hear; windows: typeof windows 
 }
 
 function open() {
-  const made = utilityProcess.fork(join(__dirname, 'host.js'), [], { serviceName: 'Nexus Host', stdio: 'inherit', env: { ...process.env, NEXUS_ELECTRON_USER_DATA: app.getPath('userData') } })
+  const latex = app.isPackaged ? join(process.resourcesPath, 'latex') : process.env.NEXUS_ELECTRON_LATEX || join(app.getAppPath(), 'resources', 'latex')
+  const made = utilityProcess.fork(join(__dirname, 'host.js'), [], { serviceName: 'Nexus Host', stdio: 'inherit', env: { ...process.env, NEXUS_ELECTRON_LATEX: latex, NEXUS_ELECTRON_USER_DATA: app.getPath('userData') } })
   host = made
   tell({ kind: 'config', appVersion: app.getVersion(), packaged: app.isPackaged, hostBinary: binary(), replaces: replaces() })
   // On a Mac and on Windows a program is asked for it. The host starts nothing on this computer before it knows.

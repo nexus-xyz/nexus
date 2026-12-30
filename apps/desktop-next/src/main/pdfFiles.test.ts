@@ -308,3 +308,66 @@ it('reports damage found by an early save on the next read only', async () => {
   expect(await files.notes(book)).toEqual({ notes: kinds, carried: false, damaged: true })
   expect(await files.notes(book)).toEqual({ notes: kinds, carried: false })
 })
+
+// The file changed: its notes are under the key it had, which only the path list still knows.
+async function changed(where: 'own' | 'todays', name: string, text: string, saving = true) {
+  const at = await start(saving)
+  const folder = join(at[where], 'pdf-notes')
+  await mkdir(folder, { recursive: true })
+  await writeFile(fileOf(at[where], 'paths'), JSON.stringify({ [book.file]: { key, at: 1 } }))
+  await writeFile(fileOf(at[where], name), text)
+  const kept = async () => (await Promise.all((await readdir(folder)).map(file => readFile(join(folder, file), 'utf8')))).includes(text)
+  return { files: at.open(), folder, kept, now: { ...book, key: other } }
+}
+const partial = () => JSON.stringify({ version: 1, key, notes: [kinds[0], null] })
+
+it.each([
+  ['own', key, '{', []], ['own', key, partial(), [kinds[0]]], ['own', 'paths', '{', []],
+  ['todays', key, '{', []],
+] as const)('says once that a changed file lost notes to damage in %s, %s (%#)', async (where, name, text, notes) => {
+  const { files, folder, kept, now } = await changed(where, name, text)
+  expect(await files.notes(now)).toEqual({ notes, carried: notes.length > 0, damaged: true })
+  expect(await files.notes(now)).not.toHaveProperty('damaged')
+  expect(await kept()).toBe(true)
+  // Today's app owns its folder.
+  if (where === 'todays') expect(await readdir(folder)).toEqual(expect.not.arrayContaining([expect.stringContaining('aside')]))
+})
+
+it.each([key, 'paths'])('says once that %s is damaged where nothing may be written, and leaves it', async name => {
+  const { files, folder, kept, now } = await changed('own', name, '{', false)
+  expect(await files.notes(now)).toEqual({ notes: [], carried: false, damaged: true })
+  expect(await files.notes(now)).not.toHaveProperty('damaged')
+  expect(await kept()).toBe(true)
+  expect((await readdir(folder)).filter(file => file.includes('aside'))).toEqual([])
+})
+
+const one = { key: `7-${'ef'.repeat(16)}`, file: '/one.pdf' }
+async function damagedList(where: 'own' | 'todays') {
+  const at = await start()
+  const folder = join(at[where], 'pdf-notes')
+  await mkdir(folder, { recursive: true })
+  await writeFile(fileOf(at[where], 'paths'), '{')
+  return at
+}
+
+it('tells the changed PDF that the damaged path list cost it notes, not the one that has all of its own', async () => {
+  const { own, open } = await damagedList('own')
+  await writeFile(fileOf(own, one.key), JSON.stringify({ version: 1, key: one.key, notes: kinds.slice(0, 1) }))
+  const files = open()
+  expect(await files.notes(one)).toEqual({ notes: kinds.slice(0, 1), carried: false })
+  expect(await files.notes({ ...book, key: other })).toEqual({ notes: [], carried: false, damaged: true })
+  expect(await files.notes({ ...book, key: other })).not.toHaveProperty('damaged')
+})
+
+it('says nothing to the PDF whose save went over a damaged path list', async () => {
+  const { open } = await damagedList('own')
+  const files = open()
+  expect(await files.keepNotes(one, kinds)).toBe(true)
+  expect(await files.notes(one)).toEqual({ notes: kinds, carried: false })
+})
+
+it("says nothing of the older app's damaged path list, on this launch or the next", async () => {
+  const { todays, open } = await damagedList('todays')
+  for (let launch = 0; launch < 3; launch++) expect(await open().notes(book)).toEqual({ notes: [], carried: false })
+  expect(await readFile(fileOf(todays, 'paths'), 'utf8')).toBe('{')
+})

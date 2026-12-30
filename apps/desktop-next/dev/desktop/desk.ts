@@ -308,7 +308,9 @@ export const desktop: Checks = {
     async run({ page, home }) {
       await go(page, '/settings?section=about')
       await page.getByRole('button', { name: 'Check for updates' }).click()
-      await page.getByText('so it was deleted').waitFor()
+      const reason = page.getByRole('status').filter({ hasText: 'so it was deleted' })
+      await reason.waitFor()
+      assert.equal(await reason.innerText(), 'The download was damaged or not signed by Nexus, so it was deleted.')
       assert.match(await readFile(join(home, APPIMAGE), 'utf8'), /exit 0/)
       // Beta takes the newer release of both channels, so neither may have one.
       await writeFile(join(home, 'no-release'), '')
@@ -467,7 +469,7 @@ export const desktop: Checks = {
       await page.getByRole('button', { name: 'Theme' }).click()
       await page.getByRole('menuitemcheckbox', { name: 'Dark' }).click()
       assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
-      await page.getByRole('button', { name: 'Skip' }).click()
+      await page.getByRole('button', { name: 'Continue', exact: true }).click()
       await title('Connect GitHub')
       await page.getByRole('button', { name: 'Skip' }).click()
       await title('Connect your work')

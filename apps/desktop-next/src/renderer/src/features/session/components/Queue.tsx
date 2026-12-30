@@ -222,7 +222,7 @@ function Item({ session, one: { turn, text, held, error }, place, paused, theirs
   )
   return (
     <>
-      {waits ? <Tooltip label="Paused">{mark}</Tooltip> : behind ? <Tooltip label="Waits for the paused message above">{mark}</Tooltip> : mark}
+      {waits ? <Tooltip label="Paused">{mark}</Tooltip> : mark}
       <Words
         onEdit={start}
         end={
@@ -230,8 +230,10 @@ function Item({ session, one: { turn, text, held, error }, place, paused, theirs
             <span className="shrink-0 text-xs text-destructive [@media(hover:none)]:wrap-anywhere" title={error.message}>
               {error.message}
             </span>
+          ) : mustWait ? (
+            <span className="shrink-0 text-xs text-muted-foreground">Read after this turn</span>
           ) : (
-            mustWait && <span className="shrink-0 text-xs text-muted-foreground">Read after this turn</span>
+            behind && <span className="max-w-1/2 text-xs text-muted-foreground [@media(hover:none)]:max-w-full">Waits for the paused message above</span>
           )
         }
       >

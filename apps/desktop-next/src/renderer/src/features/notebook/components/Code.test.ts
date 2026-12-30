@@ -1,7 +1,9 @@
 import { DOMParser } from '@xmldom/xmldom'
+import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
-import { codeLines, codePreview, indent } from './Code'
+import { Code, codeLines, codePreview, indent } from './Code'
+import { Current } from './FindBar'
 
 const parser = new DOMParser()
 
@@ -39,7 +41,28 @@ it('caps break elements even when every character in an expanded MiB could wrap'
   expect(rendered.documentElement?.textContent).toBe(text)
 })
 
+it('reveals a hidden source hit only in its own cell', () => {
+  const source = 'a'.repeat(30000) + 'needle'
+  const value = { cell: 1, output: -1, length: source.length, start: 30000, end: 30006 }
+  const render = (at?: number) => renderToStaticMarkup(createElement(Current.Provider, { value }, createElement(Code, { at, source, language: 'python' })))
+  expect(render()).not.toContain('data-source')
+  expect(render()).not.toContain('needle')
+  expect(render(1)).toContain('data-source')
+  expect(render(1)).not.toContain('needle')
+  expect(render(2)).toContain('needle')
+  expect(render(2)).toContain('Show all')
+})
+
 it('keeps snake case names whole when they fit on the next line', () => {
   const html = renderToStaticMarkup(codeLines('is_id_in_test_set(id_column, test_ratio)'))
   expect(html).toContain('is_id_in_test_set(<wbr/>id_column,<wbr/> test_ratio)')
+})
+
+it('breaks after an assignment before it breaks inside its value, keeping operators whole', () => {
+  const source = 'Dense(100,activation="relu",penalty="he_normal",use=a==b,f=x=>x)'
+  const html = renderToStaticMarkup(codeLines(source))
+  expect(html).toContain('penalty=<wbr/>&quot;he_normal&quot;')
+  expect(html).toContain('a==<wbr/>b')
+  expect(html).toContain('x=&gt;x')
+  expect(parser.parseFromString(html, 'text/html').documentElement?.textContent).toBe(source)
 })

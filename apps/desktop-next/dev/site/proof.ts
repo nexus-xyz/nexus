@@ -116,8 +116,11 @@ async function walk() {
   await step('old addresses open what they were for, and say the address of now', async () => {
     await page.goto('/app/acme/sessions/cloud/cs_docs')
     await at(page, '/app/acme/sessions/cs_docs')
+    await page.getByText('It is now four steps.').waitFor()
     await page.goto('/app/acme/sessions/cloud')
     await at(page, '/app/acme')
+    // The next step leaves this page. Safari's engine refuses that while the page still comes up.
+    await page.locator('main textarea').waitFor()
   })
   await step('a new session starts in the cloud, with an address of its own', async () => {
     await page.goto('/app/acme')

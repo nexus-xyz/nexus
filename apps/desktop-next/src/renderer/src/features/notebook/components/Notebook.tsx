@@ -1,12 +1,14 @@
-import { type KeyboardEvent, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { MessageSquarePlus } from 'lucide-react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { keepFilePlace, placeOf } from '@/models/places'
+import { takeFocus } from '@/models/workbench/files'
 import { Button, EmptyState, IconButton } from '@/ui'
 import { askAbout } from '../ask'
 import { openNotebook } from '../read'
 import type { Notebook as Book } from '../notebook'
 import { Cell } from './Cell'
+import { FindBar } from './FindBar'
 import '../prose.css'
 
 export interface Props {
@@ -46,6 +48,7 @@ function Cells({ book: { cells, language }, session, path, image, forAgent, onAs
       scroller.current?.focus({ preventScroll: true })
     }
   }, [])
+  useEffect(() => takeFocus(path, scroller), [path])
   // Source and preview have different scroll positions. Store the cell and offset separately because heights vary.
   const row = path + '\0cell'
   const offset = path + '\0offset'
@@ -77,6 +80,7 @@ function Cells({ book: { cells, language }, session, path, image, forAgent, onAs
     })
     return () => cancelAnimationFrame(frame)
   }, [cells, list])
+  const jump = useCallback((index: number) => list.scrollToIndex(index, { align: 'center' }), [list])
   // Native scrolling stops at the estimated edge. The virtualizer follows the last rows as they are measured.
   function move(event: KeyboardEvent<HTMLDivElement>) {
     if (event.target !== event.currentTarget || event.shiftKey || event.altKey || event.defaultPrevented) return
@@ -94,23 +98,25 @@ function Cells({ book: { cells, language }, session, path, image, forAgent, onAs
     keepFilePlace(session, offset, top - item.start)
   }
   return (
-    <div tabIndex={0} data-notebook-code className="scroll-y h-full overflow-y-auto outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-focus" ref={scroller} onScroll={remember} onKeyDown={move} role="list" aria-label="Notebook cells">
-      <div className="relative mx-auto max-w-4xl" style={{ height: list.getTotalSize() }}>
-        {list.getVirtualItems().map((item) => (
-          <div key={item.key} ref={list.measureElement} data-index={item.index} role="listitem" aria-posinset={item.index + 1} aria-setsize={cells.length}
-            className="group/cell absolute inset-x-0 top-0 py-3 pr-9 pl-12"
-            style={{ transform: 'translateY(' + item.start + 'px)' }}>
-            <IconButton
-              icon={MessageSquarePlus}
-              size="sm"
-              label="Ask about this cell"
-              className="absolute right-2 opacity-0 group-hover/cell:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
-              onClick={() => onAsk(askAbout(cells[item.index]!, forAgent))}
-            />
-            <Cell cell={cells[item.index]!} language={language} session={session} image={image} />
-          </div>
-        ))}
+    <FindBar cells={cells} scroll={scroller} jump={jump}>
+      <div tabIndex={0} data-notebook-code className="scroll-y h-full overflow-y-auto outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-focus" ref={scroller} onScroll={remember} onKeyDown={move} role="list" aria-label="Notebook cells">
+        <div className="relative mx-auto max-w-4xl" style={{ height: list.getTotalSize() }}>
+          {list.getVirtualItems().map((item) => (
+            <div key={item.key} ref={list.measureElement} data-index={item.index} role="listitem" aria-posinset={item.index + 1} aria-setsize={cells.length}
+              className="group/cell absolute inset-x-0 top-0 py-3 pr-9 pl-12"
+              style={{ transform: 'translateY(' + item.start + 'px)' }}>
+              <IconButton
+                icon={MessageSquarePlus}
+                size="sm"
+                label="Ask about this cell"
+                className="absolute right-2 opacity-0 group-hover/cell:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+                onClick={() => onAsk(askAbout(cells[item.index]!, forAgent))}
+              />
+              <Cell cell={cells[item.index]!} language={language} session={session} image={image} />
+            </div>
+          ))}
+        </div>
       </div>
-    </div>
+    </FindBar>
   )
 }

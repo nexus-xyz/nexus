@@ -55,7 +55,7 @@ export const Minimap = memo(function Minimap({ marks, current, go, scroller }: {
       >
         {shown.map((mark, at) => (
           <button key={mark.key} type="button" tabIndex={-1} aria-label={`Go to: ${mark.you}`} aria-current={from + at === current || undefined} style={{ height: PITCH }} className="flex w-full items-center justify-center">
-            <span className={cn('transition-state size-1.5 rounded-full', from + at === current ? 'bg-foreground' : over === from + at ? 'bg-muted-foreground' : 'bg-border')} />
+            <span className={cn('transition-state size-1.5 rounded-full', from + at === current ? 'bg-foreground' : over === from + at ? 'bg-muted-foreground' : 'bg-track')} />
           </button>
         ))}
       </div>

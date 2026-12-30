@@ -7,7 +7,11 @@ import type { Shots } from './shots'
 
 /** Nexus has a page of its own with its message box. It is no place that a session runs in. */
 const openNexus = async (page: Page) => {
-  await page.getByRole('region', { name: 'Bots' }).getByRole('button', { name: /^Nexus/ }).first().click()
+  const show = page.getByRole('button', { name: 'Show sidebar', exact: true })
+  const nexus = page.getByRole('region', { name: 'Bots' }).getByRole('button', { name: /^Nexus/ }).first()
+  await show.or(nexus).first().waitFor()
+  if (await show.isVisible()) await show.click()
+  await nexus.click()
   await page.locator('[placeholder="Message Nexus"]:visible').waitFor()
 }
 const bots = (page: Page) => page.getByRole('region', { name: 'Bots' })

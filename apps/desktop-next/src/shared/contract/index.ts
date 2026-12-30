@@ -3,6 +3,7 @@ import type { AppApi, AppEvents } from './app'
 import type { AuthApi, AuthEvents } from './auth'
 import type { CodeApi, CodeEvents } from './code'
 import type { HostStateApi, HostStateEvents } from './host'
+import type { LatexApi, LatexEvents } from './latex'
 import type { LocalApi, LocalEvents } from './local'
 import type { PlansApi, PlansEvents } from './plans'
 import type { ProjectApi } from './project'
@@ -15,11 +16,11 @@ import type { SecretsApi } from './secrets'
 // A new Gateway REST call does not go here: add it to its domain file in src/shared/rest.
 
 /** Everything the host utility process answers. */
-export interface HostApi extends HostStateApi, AuthApi, LocalApi, CodeApi, PlansApi, ProjectApi, RemoteApi, SecretsApi, RestApi {}
+export interface HostApi extends HostStateApi, AuthApi, LatexApi, LocalApi, CodeApi, PlansApi, ProjectApi, RemoteApi, SecretsApi, RestApi {}
 /** What the host answers by itself, without Gateway's REST API. */
-export type OwnMethod = keyof HostStateApi | keyof AuthApi | keyof LocalApi | keyof CodeApi | keyof PlansApi | keyof ProjectApi | keyof RemoteApi | keyof SecretsApi
+export type OwnMethod = keyof HostStateApi | keyof AuthApi | keyof LatexApi | keyof LocalApi | keyof CodeApi | keyof PlansApi | keyof ProjectApi | keyof RemoteApi | keyof SecretsApi
 /** Everything the host pushes to windows. */
-export interface HostEvents extends AuthEvents, LocalEvents, CodeEvents, PlansEvents, HostStateEvents {}
+export interface HostEvents extends AuthEvents, LatexEvents, LocalEvents, CodeEvents, PlansEvents, HostStateEvents {}
 
 export interface Api extends HostApi, AppApi {}
 export interface Events extends HostEvents, AppEvents {}
@@ -44,6 +45,7 @@ export type * from './code'
 export type * from './desktop'
 export type * from './film'
 export type * from './host'
+export type * from './latex'
 export type * from './local'
 export type * from './plans'
 export type * from './project'

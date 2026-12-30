@@ -163,7 +163,7 @@ const inElectron = async () => {
   try {
     await first.page.getByRole('heading', { name: 'Welcome to Nexus' }).waitFor()
     await first.page.locator('[type=submit]').first().click()
-    await button(first.page, 'Skip').click()
+    await button(first.page, 'Continue').click()
     await button(first.page, 'Connect GitHub').click()
     await first.page.getByRole('heading', { name: 'GitHub is connected' }).waitFor()
     await button(first.page, 'Continue').click()

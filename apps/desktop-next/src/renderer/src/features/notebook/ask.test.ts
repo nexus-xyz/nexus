@@ -10,19 +10,19 @@ const cell: Cell = {
   ],
 }
 
-it('quotes the source and the error with both the file position and run number', () => {
-  expect(askAbout(cell, 'work/a.ipynb')).toBe('> n = 0\n> 1 / n\n\n> ZeroDivisionError: division by zero\n\nCell 3, run [42], in work/a.ipynb\n\n')
+it('quotes the source and the error with the one number shown beside the cell', () => {
+  expect(askAbout(cell, 'work/a.ipynb')).toBe('> n = 0\n> 1 / n\n\n> ZeroDivisionError: division by zero\n\nCell [42] in work/a.ipynb\n\n')
 })
 
-it('distinguishes a missing run count from run zero', () => {
+it('names a cell that never ran by its position, and run zero by its number', () => {
   expect(askAbout({ ...cell, count: undefined }, 'a.ipynb')).toContain('Cell 3 in a.ipynb')
-  expect(askAbout({ ...cell, count: 0 }, 'a.ipynb')).toContain('Cell 3, run [0], in a.ipynb')
+  expect(askAbout({ ...cell, count: 0 }, 'a.ipynb')).toContain('Cell [0] in a.ipynb')
 })
 
 it('keeps the error and path even after cutting a long quote', () => {
   const draft = askAbout({ ...cell, source: 'x\n'.repeat(10000) }, 'a.ipynb')
   expect(draft.length).toBeLessThan(8100)
-  expect(draft).toContain('…\n\n> ZeroDivisionError: division by zero\n\nCell 3, run [42], in a.ipynb')
+  expect(draft).toContain('…\n\n> ZeroDivisionError: division by zero\n\nCell [42] in a.ipynb')
 })
 
 it('identifies a damaged cell that has no source to quote', () => {

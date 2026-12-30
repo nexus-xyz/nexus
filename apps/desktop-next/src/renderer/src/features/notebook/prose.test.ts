@@ -22,7 +22,7 @@ it('separates pictures, drops inline styling and keeps HTML blocks separate', ()
 it('uses attached and embedded images without sending their contents to Markdown', () => {
   const data = 'data:image/png;base64,YQ=='
   expect(splitProse('![a](attachment:one%20two) ![b](' + data + ')', new Map([['one two', { type: 'image/png', data: 'YQ==' }]]))).toEqual([
-    { kind: 'picture', alt: 'a', src: data },
+    { kind: 'picture', alt: 'a', name: 'one two', src: data },
     { kind: 'picture', alt: 'b', src: data },
   ])
 })
@@ -111,7 +111,7 @@ it('extracts images inside wrappers and keeps remote loads behind consent', () =
   const html = '<center>\n<img src="fig.png" width=50><img src="attachment:b">\n<img src="' + src + '">\n<img alt="map" src="https://example.org/m.png">\n</center>'
   expect(splitProse(html, new Map([['b', { type: 'image/png', data: 'Yg==' }]]))).toEqual([
     { kind: 'picture', alt: '', path: 'fig.png' },
-    { kind: 'picture', alt: '', src },
+    { kind: 'picture', alt: '', name: 'b', src },
     { kind: 'picture', alt: '', src },
     md('![map](<https://example.org/m.png>)'),
   ])

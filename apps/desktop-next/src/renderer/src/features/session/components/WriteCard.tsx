@@ -3,6 +3,7 @@ import { ExternalLink } from 'lucide-react'
 import type { Decision } from '@shared/nexus-kit/protocol/types'
 import type { Write } from '@shared/nexus-agent/cards'
 import { showHidden } from '@shared/links'
+import { cn } from '@/lib/cn'
 import { connectorName } from '@/lib/names'
 import { useTick } from '@/lib/useTick'
 import { failed } from '@/models/notices'
@@ -40,7 +41,7 @@ export function WriteCard({ session, prompt, more, write }: CardProps & { write:
       more={more}
       footer={
         <>
-          <div className="mr-auto -ml-2.5 flex flex-wrap empty:hidden">
+          <div className={cn('flex flex-wrap empty:hidden', !sent && !expires && 'mr-auto -ml-2.5')}>
             {write.edit.length > 0 && (
               <Button size="sm" variant="ghost" disabled={sent} className="text-muted-foreground" onClick={() => setEditing(true)}>
                 Edit
@@ -151,6 +152,13 @@ function Edit({ element, write, sent, error, more, onCancel, onSave }: { element
     <Card
       element={element}
       title="Edit before it goes"
+      onKeyDown={(event) => {
+        if (event.key !== 'Enter' || event.defaultPrevented || event.nativeEvent.isComposing || event.repeat || sent) return
+        if (!(event.target instanceof HTMLInputElement || (event.target instanceof HTMLTextAreaElement && (event.metaKey || event.ctrlKey)))) return
+        event.preventDefault()
+        event.stopPropagation()
+        save()
+      }}
       agent="nexus"
       logo={write.connector && <ServiceLogo connector={write.connector} />}
       note="Nothing is sent yet. Nexus asks for your approval again."
