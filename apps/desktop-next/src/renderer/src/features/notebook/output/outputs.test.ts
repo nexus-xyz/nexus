@@ -116,7 +116,8 @@ it('stays quiet for empty wrappers, styles, scripts and comments', () => {
 it.each(['img', 'iframe', 'video', 'audio'])('explains an unavailable %s', (tag) => {
   const html = '<' + tag + ' src="https://example.org/asset"></' + tag + '>'
   const output = render({ kind: 'html', html, scripts: false })
-  expect(output).toContain('This output can')
+  const kind = tag === 'img' ? 'image' : tag === 'iframe' ? 'embedded page' : tag
+  expect(output).toContain('Couldn&#x27;t show the ' + kind + ' “asset”.')
   expect(output).not.toContain('example.org')
 })
 
@@ -152,9 +153,10 @@ it('bounds the total rows, padded text and input before parsing', () => {
 
 it('explains missing content and uses plain alternatives for unsupported formats', () => {
   const html = render({ kind: 'html', html: '<video>secret</video>', scripts: false }, { kind: 'unsupported', type: 'video/mp4', plain: 'Demo' })
-  expect(html).toContain('This output can')
+  expect(html).toContain('Couldn&#x27;t show this video.')
   expect(html).not.toContain('secret')
   expect(html).toContain('Demo')
+  expect(render({ kind: 'unsupported', type: 'audio/wav' })).toContain('Couldn&#x27;t show this audio.')
 })
 
 it.each([['x'.repeat(20 * 1024 * 1024), 'Show more'], ['row\n'.repeat(500), 'Show all']])('bounds the initial text before expansion', (text, label) => {
@@ -187,4 +189,19 @@ it('reveals long lines in bounded steps and leaves the last part for a final pre
   expect(next.more).toBe('Show more')
   expect(preview(text, 2).more).toBe('Show all')
   expect(preview(text, 3)).toEqual({ shown: text, more: undefined })
+})
+
+it('names missing media without exposing its address, query or inline data', () => {
+  const show = (html: string) => render({ kind: 'html', html, scripts: false })
+  expect(show('<video controls=""><source src="../images/movie%201.mp4?key=secret#p"/></video>')).toContain('Couldn&#x27;t show the video “movie 1.mp4”.')
+  expect(show('<img src="data:image/png;base64,secret"/>')).toContain('Couldn&#x27;t show this image.')
+  expect(show('<audio src="https://name:secret@example.org/"/>')).not.toContain('secret')
+})
+
+it('renders a bounded name as text and strips controls and direction changes after decoding', () => {
+  const show = (src: string) => render({ kind: 'html', html: '<img src="' + src + '"/>', scripts: false })
+  expect(show('folder/%E2%80%AE%09%00%3Cem%3E.png')).toContain('“&lt;em&gt;.png”')
+  const output = show('folder/' + 'x'.repeat(4000) + '.svg')
+  expect(output).toContain('.svg”')
+  expect(output).not.toContain('x'.repeat(81))
 })
