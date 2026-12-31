@@ -13,6 +13,7 @@ import { navigate } from '@/models/navigation'
 import { openTool } from '@/models/pane'
 import { failureOf } from '../failure'
 import { askAgain } from '../again'
+import { startFresh } from '../fresh'
 import { questionOf } from '../conversation'
 import { useCanGoBack } from './States'
 import { plainError } from '@/lib/errorWords'
@@ -353,9 +354,9 @@ function TurnEnd({ row: { key, seq, status, at, durationMs, costUsd, used, error
   const failed = wrong && !help?.waits
   const plain = error && !stop && !help ? plainError(error) : undefined
   const back = useCanGoBack(session)
+  const question = async () => questionOf((await readBack(session, (live) => !!questionOf(live.rows, key)))?.rows ?? [], key)
   const retry = async () => {
-    const rows = (await readBack(session, (live) => !!questionOf(live.rows, key)))?.rows ?? []
-    const asked = questionOf(rows, key)
+    const asked = await question()
     if (!asked) return
     if (back && asked.seq !== undefined) void askAgain(session, { seq: asked.seq, text: asked.text, images: asked.images })
     else void sendMessage(session, asked.text)
@@ -370,7 +371,7 @@ function TurnEnd({ row: { key, seq, status, at, durationMs, costUsd, used, error
   const facts = [at && exactTime(at), well && words, ...took].filter(Boolean).join(' · ')
   return (
     <div className="flex flex-col gap-1">
-      {stop && <StopLine stop={stop} onRetry={latest && failed ? () => void retry() : undefined} onPickModel={latest ? () => openPicker(true) : undefined} />}
+      {stop && <StopLine stop={stop} onRetry={latest && failed && !stop.fresh ? () => void retry() : undefined} onPickModel={latest ? () => openPicker(true) : undefined} onStartNew={latest ? () => void question().then((asked) => startFresh(session, asked?.text)) : undefined} />}
       <Made session={session} turn={key} seq={seq} />
       <div className={cn('group/turn flex min-h-7 flex-wrap items-center gap-x-2 text-xs', failed && !stop ? 'text-destructive' : 'text-faint')}>
         {sources.length > 0 && (

@@ -9,6 +9,10 @@ export interface Stop {
   ask?: string
   /** A model that costs less would fit in what is left. */
   smaller?: true
+  /** The model to go on with is another one, whatever it costs. */
+  another?: true
+  /** A new session is what goes on: the same message is refused here again. */
+  fresh?: true
 }
 
 const KEEPS = 'Your own keys keep working.'
@@ -134,12 +138,33 @@ function otherStop(text: string, org: string): Stop | undefined {
   if (text.startsWith('this organization has an unpaid Nexus invoice')) return billing(org, `A payment for ${org} is past due.`, 'Pay invoice')
 }
 
+const OPEN_MODELS: Record<string, string> = { 'deepseek-v4.1-flash': 'DeepSeek V4.1 Flash', 'glm-5.3': 'GLM-5.3' }
+const openModel = (id: string) => OPEN_MODELS[id] ?? id
+const dayOf = (text: string) => {
+  const day = /until (\d{4}-\d\d-\d\d)/.exec(text)?.[1]
+  return day && new Date(day).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
+}
+
+/** What the Free plan does not cover, or not now. */
+function freeStop(text: string, org: string): Stop | undefined {
+  const plans: Partial<Stop> = { fix: { label: 'See plans', section: 'billing', needs: 'org.billing' }, ask: `Could you look at Nexus plans for ${org}?` }
+  const open = /^the Free plan pays for open models: pick (.+?), or get a plan/.exec(text)?.[1]
+  if (open) return { what: 'The Free plan covers open models.', why: `Pick ${open.split(' or ').map(openModel).join(' or ')}.`, another: true, ...plans }
+  const slow = /pick (\S+), which goes on slower/.exec(text)?.[1]
+  const goesOn = slow && `${openModel(slow)} still works, slower.`
+  if (text.startsWith("this month's free amount is used")) return { what: "This month's free use is used up.", why: goesOn, another: true, ...plans }
+  if (text.startsWith('full speed on the Free plan is paused for everybody')) return { what: `Free use at full speed is paused for everyone${dayOf(text) ? ` until ${dayOf(text)}` : ''}.`, why: goesOn, another: true, ...plans }
+  if (text.startsWith('the Free plan now runs one session at a time')) return { what: 'Free use now runs one session at a time, and another one is running.', why: 'Try again when it finishes.' }
+  if (text.startsWith("today's free amount is used")) return { what: "Today's free use is used up.", why: 'Continue tomorrow.', ...plans }
+  if (text.startsWith("this conversation is too long for what is left of today's free amount")) return { what: "This conversation is too long for what's left of today's free use.", why: 'Start a new one, or continue tomorrow.', fresh: true }
+}
+
 /** What a failed turn's words say about money, limits or a missing key. Undefined: it failed for another reason. */
 export function stopOf(refusal: string, name: string): Stop | undefined {
   const org = name.trim() || 'Your organization'
   const said = refusalOf(refusal)
   if (said !== refusal) return stopOf(said, name)
-  const known = costStop(refusal, org) ?? otherStop(refusal, org)
+  const known = costStop(refusal, org) ?? freeStop(refusal, org) ?? otherStop(refusal, org)
   if (known) return known
   const level = LEVELS.findIndex(([start]) => refusal.startsWith(start))
   if (level >= 0) return budgetStop(org, refusal.startsWith(`${LEVELS[level]![0]} is used up.`), level, / Calls resume (.+?)\.?$/.exec(refusal)?.[1])

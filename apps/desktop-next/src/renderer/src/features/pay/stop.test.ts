@@ -9,6 +9,16 @@ test('reads the refusals that money explains', () => {
   expect(stopOf("The model didn't answer. Try again in a moment.", 'Acme')).toBeUndefined()
 })
 
+test('says what the Free plan does not cover now', () => {
+  const stop = (text: string) => stopOf(`API Error: 402 ${text}`, 'Acme')
+  expect(stop('the Free plan pays for open models: pick deepseek-v4.1-flash or glm-5.3, or get a plan')).toMatchObject({ what: 'The Free plan covers open models.', why: 'Pick DeepSeek V4.1 Flash or GLM-5.3.', another: true, fix: { section: 'billing' } })
+  expect(stop("this month's free amount is used: pick deepseek-v4.1-flash, which goes on slower, or wait until 2027-02-01")).toMatchObject({ what: "This month's free use is used up.", why: 'DeepSeek V4.1 Flash still works, slower.', another: true })
+  expect(stop('full speed on the Free plan is paused for everybody until 2027-02-01: pick deepseek-v4.1-flash, which goes on slower')?.what).toBe('Free use at full speed is paused for everyone until Feb 1.')
+  expect(stop('the Free plan now runs one session at a time, and another one is running: try again when it finishes')?.what).toBe('Free use now runs one session at a time, and another one is running.')
+  expect(stop("today's free amount is used: it is back at 2027-01-02T00:00:00.000Z")?.what).toBe("Today's free use is used up.")
+  expect(stop("this conversation is too long for what is left of today's free amount: start a new one, or wait until 2027-01-02T00:00:00.000Z")).toMatchObject({ what: "This conversation is too long for what's left of today's free use.", why: 'Start a new one, or continue tomorrow.', fresh: true })
+})
+
 /** Gateway's words as they are. */
 test('reads what an agent passes on as it is', () => {
   const seen = 'API Error: 402 person limit: this call may cost up to $3.104000, and $1.250000 of your $5.00 monthly limit is left (set for you); it resets on 2027-01-01 (UTC)'

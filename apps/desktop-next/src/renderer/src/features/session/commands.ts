@@ -1,4 +1,3 @@
-import { startInCloud, useChosen } from '@/features/home'
 import { ownCommand } from '@/features/composer'
 import { openModes, openPicker } from '@/features/model-picker'
 import { showConnection } from '@/features/side-pane'
@@ -13,6 +12,7 @@ import { worksInFolder } from '@/models/sessions/lists'
 import { compact } from '@/lib/format'
 import { panelOf, togglePanel } from '@/models/workbench/panel'
 import { openTool } from '@/models/pane'
+import { startFresh } from './fresh'
 import { useRenaming } from './renaming'
 
 /** Opens what a command toggles, where the session has it. */
@@ -40,12 +40,8 @@ export function runOwn(session: string, text: string, beside: boolean): boolean 
   if (beside) return false
   // Refused, the question is back in the box, as it was typed.
   if (name === 'side') void openSideChat(session, words || undefined).then((opened) => opened || addToDraft(session, text))
-  else if (name === 'clear') {
-    const { agent, model, effort, mode } = row
-    useChosen.setState({ ...(agent && { agent }), ...(model && { model }), ...(effort && { effort }), ...(mode && { mode }), of: row.project ?? undefined }, true)
-    if (!row.project && row.where.kind === 'cloud') startInCloud()
-    navigate('home', { project: row.project ?? undefined })
-  } else if (name === 'model' || name === 'effort') openPicker(true)
+  else if (name === 'clear') startFresh(session)
+  else if (name === 'model' || name === 'effort') openPicker(true)
   else if (name === 'permissions') openModes()
   else if (name === 'rename') words ? void updateSession(session, { title: words }) : useRenaming.setState(session, true)
   else if (name === 'terminal') show(session, 'terminal.toggle')

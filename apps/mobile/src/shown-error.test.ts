@@ -10,6 +10,21 @@ describe("an error as the phone shows it", () => {
     expect(shownError({ code: "budget_exceeded", message: "Raise it in Billing" })).toBe(LIMIT_REACHED);
   });
 
+  it("says what the free use does not cover, or not now, with no way to pay", () => {
+    for (const [message, words] of [
+      ["the Free plan pays for open models: pick deepseek-v4.1-flash or glm-5.3, or get a plan", "Free use covers open models."],
+      ["this month's free amount is used: pick deepseek-v4.1-flash, which goes on slower, or wait until 2027-02-01", "This month's free use is used up."],
+      ["full speed on the Free plan is paused for everybody until 2027-02-01: pick deepseek-v4.1-flash, which goes on slower", "Free use at full speed is paused for everyone."],
+      ["the Free plan now runs one session at a time, and another one is running: try again when it finishes", "Free use now runs one session at a time"],
+      ["today's free amount is used: it is back at 2027-01-02T00:00:00.000Z", "Today's free use is used up."],
+      ["this conversation is too long for what is left of today's free amount: start a new one, or wait until 2027-01-02T00:00:00.000Z", "This conversation is too long for what's left of today's free use."],
+    ] as const) {
+      const shown = shownError(new CoreError(402, message, "subsidy_exhausted"));
+      expect(shown).toContain(words);
+      expect(shown).not.toMatch(/billing|credit|buy|top up|upgrade|\bplan|pricing|checkout|card/i);
+    }
+  });
+
   it("never shows words that send the person to pay", () => {
     for (const message of [
       "This organization is out of credits. An owner can add credit in billing.",
