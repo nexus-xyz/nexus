@@ -5,6 +5,7 @@ import { focusAddress } from '@/models/web'
 import { defineCommand, defineSlot, defineTool, part } from '@/models/registry'
 import { sessionOf } from '@/models/sessions'
 import { platform } from '@/services/platform'
+import { Listens } from './Listens'
 import { OpenServers } from './OpenServers'
 
 const open = () => sessionOf(useNavigation.getState().route)
@@ -14,4 +15,5 @@ defineCommand({ id: 'browser.toggle', label: 'Show the Browser', icon: Globe, ke
   toggleTool(open()!, 'browser')
   if (toolShown(open()!) === 'browser') focusAddress()
 } })
+defineSlot({ slot: 'session.tray', id: 'browser.listens', order: 10, component: Listens })
 defineSlot({ slot: 'session.tray', id: 'browser.servers', order: 99, component: OpenServers })
