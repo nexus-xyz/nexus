@@ -1113,6 +1113,24 @@
       }
     },
     {
+      "name": "listSessionDirectory",
+      "summary": "The person's sessions on their other computers, on cloud machines and in bot runs, from Gateway's directory.",
+      "level": "internal",
+      "scope": null,
+      "servers": [
+        "engine"
+      ],
+      "feature": "sessionDirectory",
+      "idempotencyKey": false,
+      "pushes": [],
+      "args": {
+        "$ref": "#/$defs/Empty"
+      },
+      "answer": {
+        "$ref": "#/$defs/SessionDirectory"
+      }
+    },
+    {
       "name": "watchSessions",
       "summary": "The same rows, then each change.",
       "level": "stable",
@@ -5636,6 +5654,81 @@
       ],
       "description": "Files changed, with the lines added and removed in them. It counts only what the caller may read."
     },
+    "DirectoryReach": {
+      "type": "string",
+      "enum": [
+        "direct",
+        "held"
+      ],
+      "x-nexus-open": true
+    },
+    "DirectorySession": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The session's id. An agent messages the session by this id."
+        },
+        "kind": {
+          "$ref": "#/$defs/DirectorySessionKind"
+        },
+        "title": {
+          "type": "string"
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The session's status, as its own server says it, such as `idle` or `running`."
+        },
+        "projectName": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The name of the session's project on its own computer."
+        },
+        "computerId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The id of the computer the session runs on."
+        },
+        "online": {
+          "type": "boolean",
+          "description": "Its computer is online now."
+        },
+        "reach": {
+          "$ref": "#/$defs/DirectoryReach"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "title",
+        "reach"
+      ],
+      "description": "One session elsewhere."
+    },
+    "DirectorySessionKind": {
+      "type": "string",
+      "enum": [
+        "local",
+        "cloud",
+        "botRun"
+      ],
+      "x-nexus-open": true
+    },
+    "DirectoryUnavailable": {
+      "type": "string",
+      "enum": [
+        "signedOut",
+        "meshOff"
+      ],
+      "x-nexus-open": true
+    },
     "DraftKind": {
       "type": "string",
       "enum": [
@@ -5898,7 +5991,8 @@
         "signOutStopsAgents",
         "engineUpdate",
         "sessionsByPerson",
-        "schedulesByPerson"
+        "schedulesByPerson",
+        "sessionDirectory"
       ],
       "x-nexus-open": true
     },
@@ -12458,6 +12552,32 @@
         "costUsd"
       ],
       "description": "More facts about a session. A field that is absent, false or 0 does not apply."
+    },
+    "SessionDirectory": {
+      "type": "object",
+      "properties": {
+        "sessions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DirectorySession"
+          },
+          "description": "The sessions, as the directory orders them. Empty with `unavailable`."
+        },
+        "unavailable": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DirectoryUnavailable"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the engine has no directory to read. Absent when it has one, even an empty one."
+        }
+      },
+      "required": [
+        "sessions"
+      ]
     },
     "SessionEvents": {
       "type": "object",

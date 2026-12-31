@@ -864,6 +864,29 @@ export type DiffTotal = {
   removed: number;
 };
 
+export type DirectoryReach = "direct" | "held" | (string & {});
+
+/** One session elsewhere. */
+export type DirectorySession = {
+  /** The session's id. An agent messages the session by this id. */
+  id: string;
+  kind: DirectorySessionKind;
+  title: string;
+  /** The session's status, as its own server says it, such as `idle` or `running`. */
+  status?: string | null;
+  /** The name of the session's project on its own computer. */
+  projectName?: string | null;
+  /** The id of the computer the session runs on. */
+  computerId?: string | null;
+  /** Its computer is online now. */
+  online?: boolean;
+  reach: DirectoryReach;
+};
+
+export type DirectorySessionKind = "local" | "cloud" | "botRun" | (string & {});
+
+export type DirectoryUnavailable = "signedOut" | "meshOff" | (string & {});
+
 export type DraftKind = "commit" | "pullRequest" | (string & {});
 
 /** Words for the person to read and change. Nothing is committed or opened. */
@@ -943,7 +966,7 @@ export type ExportNotesArgs = {
   idempotencyKey: string;
 };
 
-export type Feature = "sessions" | "account" | "actions" | "browser" | "video" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "projectFiles" | "cloudProjects" | "cloudClones" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "commitFiles" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "agentInstalls" | "planAccount" | "planAttachments" | "ownKey" | "nexusGoesOn" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "keepSignIn" | "freshStore" | "fixedGateway" | "ownWorktrees" | "queueHeldBy" | "signOutStopsAgents" | "engineUpdate" | "sessionsByPerson" | "schedulesByPerson" | (string & {});
+export type Feature = "sessions" | "account" | "actions" | "browser" | "video" | "secret" | "window" | "consent" | "workspace" | "terminals" | "chatSettings" | "fullWorkspace" | "sharedCommands" | "commandHistory" | "sessionLifecycle" | "relatedSessions" | "sessionCards" | "workspaceExtras" | "sessionRequests" | "agentWork" | "sessionDetails" | "projectSettings" | "projectFiles" | "cloudProjects" | "cloudClones" | "folders" | "schedules" | "nestedSessions" | "projects" | "noProject" | "pullRequests" | "pullRequestWatch" | "deleteFile" | "machines" | "gitSetup" | "terminalList" | "commitFiles" | "engineSettings" | "mcpServers" | "mergeBack" | "cancelStart" | "agents" | "agentAccounts" | "customAgents" | "agentInstalls" | "planAccount" | "planAttachments" | "ownKey" | "nexusGoesOn" | "rewindFiles" | "messageDelivery" | "sharedMemory" | "startNotes" | "keepSignIn" | "freshStore" | "fixedGateway" | "ownWorktrees" | "queueHeldBy" | "signOutStopsAgents" | "engineUpdate" | "sessionsByPerson" | "schedulesByPerson" | "sessionDirectory" | (string & {});
 
 /** One changed file with its hunks. */
 export type FileDiff = {
@@ -3021,6 +3044,13 @@ export type SessionDetails = {
   sideChats?: SideChat[];
 };
 
+export type SessionDirectory = {
+  /** The sessions, as the directory orders them. Empty with `unavailable`. */
+  sessions: DirectorySession[];
+  /** Why the engine has no directory to read. Absent when it has one, even an empty one. */
+  unavailable?: DirectoryUnavailable | null;
+};
+
 /** `sessionEvents`: a page of stored events, in `seq` order with no gaps. */
 export type SessionEvents = {
   session: string;
@@ -4317,6 +4347,8 @@ export interface Operations {
 
   listSessions: { args: ListSessionsArgs; answer: ListSessionsAnswer };
 
+  listSessionDirectory: { args: Empty; answer: SessionDirectory };
+
   watchSessions: { args: WatchSessionsArgs; answer: WatchAnswer };
 
   getSession: { args: SessionArgs; answer: GetSessionAnswer };
@@ -5157,6 +5189,17 @@ export const OPERATIONS = [
       "engine"
     ],
     "feature": "sessions",
+    "idempotencyKey": false,
+    "pushes": []
+  },
+  {
+    "name": "listSessionDirectory",
+    "level": "internal",
+    "scope": null,
+    "servers": [
+      "engine"
+    ],
+    "feature": "sessionDirectory",
     "idempotencyKey": false,
     "pushes": []
   },

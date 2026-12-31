@@ -534,6 +534,8 @@ async fn inbox_loop(inner: std::sync::Weak<Inner>) {
     }
 }
 
+pub mod session_directory;
+
 #[cfg(test)]
 #[path = "mesh_tests.rs"]
 mod tests;
