@@ -927,6 +927,107 @@ async fn a_wait_after_a_message_waits_for_the_answer_to_it() {
     }
 }
 
+fn limit_idle_waits(s: &Setup) {
+    s.workbench.set_orchestration_limits(crate::Limits {
+        max_idle_waits: Some(2),
+        ..crate::Limits::loop_guard()
+    });
+}
+
+/// Waits on cloud children alone were never counted, so a parent could repeat them for ever.
+#[tokio::test]
+async fn empty_waits_on_an_idle_cloud_child_pause_the_tree() {
+    let s = setup("idle-waits", true, &["ns_1"], "acceptEdits");
+    limit_idle_waits(&s);
+    running_child(&s).await;
+    finish_turn(&s, "Built.");
+    let wait = async || {
+        let wait = wait_for(&["cs_1"], WaitMode::All, 1);
+        let answer = s.workbench.wait_with_cloud("t_parent", wait).await.expect("wait");
+        s.workbench.tool_result_logged("t_parent", &answer.text());
+        answer.results.len()
+    };
+    assert_eq!(wait().await, 1);
+    assert_eq!(wait().await, 0);
+    assert!(!s.workbench.tree_paused("t_parent"), "one empty wait");
+    assert_eq!(wait().await, 0);
+    assert!(s.workbench.tree_paused("t_parent"), "two in a row");
+}
+
+struct Silent;
+
+impl crate::driver::Protocol for Silent {
+    fn open(&mut self) -> Vec<crate::driver::Out> {
+        vec![]
+    }
+    fn say_with_seq(&mut self, _: crate::driver::Say, _: Option<i64>) -> Vec<crate::driver::Out> {
+        vec![]
+    }
+    fn read(&mut self, _: &str) -> Vec<crate::driver::Out> {
+        vec![]
+    }
+}
+
+/// A local child that is done was counted alone, so the tree paused while a cloud child worked. An `any` wait also
+/// answered at once and left the cloud child out.
+#[tokio::test(start_paused = true)]
+async fn a_working_cloud_child_beside_a_finished_local_one_is_no_loop() {
+    for mode in [WaitMode::All, WaitMode::Any] {
+        let s = setup(&format!("mixed-waits-{mode:?}"), true, &["ns_1"], "acceptEdits");
+        limit_idle_waits(&s);
+        running_child(&s).await;
+        let mut local = s.workbench.reader().thread("t_parent").expect("read").expect("parent");
+        local.summary.id = "t_local".into();
+        local.summary.parent_thread_id = Some("t_parent".into());
+        local.native_id = "native_local".into();
+        local.summary.nexus_sessions.clear();
+        s.workbench.store().insert_thread(&local).expect("local child");
+        // The parent is in a turn: only then can it wait.
+        let (live, _input) = crate::test_live::test_live(Silent);
+        live.state().spawned = true;
+        s.workbench
+            .inner
+            .live
+            .lock()
+            .expect("live registry")
+            .insert("t_parent".into(), live.clone());
+        let cause = crate::steered_notices::TurnCause::Ordinary;
+        let began = s.workbench.begin_turn("t_parent", &live, false, None, true, cause);
+        assert!(began.expect("a turn"));
+
+        let wait = async || {
+            let wait = wait_for(&["cs_1", "t_local"], mode, 1);
+            let answer = s.workbench.wait_with_cloud("t_parent", wait).await.expect("wait");
+            s.workbench.tool_result_logged("t_parent", &answer.text());
+            answer
+        };
+        let history = |events: Vec<Value>| {
+            let page = json!({"enabled": true, "events": events});
+            s.gateway
+                .history
+                .lock()
+                .expect("history")
+                .insert("t_cloud".into(), page);
+        };
+        for seq in 1..=4 {
+            let body = json!({"kind": "text", "id": "x", "text": "At work", "parent": null}).to_string();
+            history(vec![json!({"seq": seq, "at": 0, "body": body})]);
+            let answer = wait().await;
+            assert!(answer.timed_out, "{mode:?}: {answer:?}");
+            assert_eq!(answer.running[0].session_id, "cs_1", "{mode:?}");
+            assert!(!s.workbench.tree_paused("t_parent"), "{mode:?}: it works");
+        }
+
+        history(turn_end(9, "Built."));
+        assert_eq!(wait().await.results.len(), 1, "{mode:?}");
+        for _ in 0..2 {
+            let answer = wait().await;
+            assert!(answer.running.is_empty() && !answer.timed_out, "{mode:?}: {answer:?}");
+        }
+        assert!(s.workbench.tree_paused("t_parent"), "{mode:?}: nothing is at work");
+    }
+}
+
 /// A newer wait replaces the one before it: of two waits at once, only the newer answers with the result.
 #[tokio::test]
 async fn of_two_concurrent_cloud_waits_only_the_newer_answers_with_the_result() {
