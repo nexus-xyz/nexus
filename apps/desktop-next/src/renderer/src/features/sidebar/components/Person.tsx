@@ -1,9 +1,11 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { KeyRound, Monitor, Moon, Palette, Plus, Sun } from 'lucide-react'
+import { Suspense } from 'react'
 import { PersonAvatar } from '@/features/faces'
 import { EntryItems } from '@/features/menus'
 import { NeedsAccount } from '@/features/needs-account'
 import { useSignedIn, useStanding } from '@/models/account'
+import { loadPart } from '@/models/registry'
 import { Slot } from '@/models/registry/Slot'
 import { OrgChecks, PublicPage, publicPage } from '@/features/org-menu'
 import { ONE_ORG, useMarkedOrg, useOrgs, useStayPinned } from '@/models/orgs'
@@ -56,7 +58,11 @@ function Menued() {
   const logo = useOwnPicture(org?.logo)
   const label = org && !org.personal ? `${name}, ${org.name}` : name
   // Read on the way to the menu, so that it opens with its content.
-  const ready = () => org && !org.personal && void client.prefetchQuery(publicPage)
+  const ready = () => {
+    void loadPart(OrgChecks)
+    void loadPart(PublicPage)
+    if (org && !org.personal) void client.prefetchQuery(publicPage)
+  }
   return (
     <Menu open={open} onOpenChange={(open) => useAccountMenu.setState({ open })}>
       <Tooltip label={label} side="right" delay={300}>
@@ -82,8 +88,10 @@ function Menued() {
             {account.email && <p className="truncate px-2 pt-1.5 pb-1 text-xs text-faint">{account.email}</p>}
             {isPending && <p className="flex h-8 items-center pr-2 pl-8.5 text-sm text-faint">Loading organizations…</p>}
             {error && <p className="max-w-64 px-2 py-1 text-xs text-destructive">Couldn't load your organizations: {error.message}</p>}
-            <OrgChecks />
-            <PublicPage />
+            <Suspense fallback={null}>
+              <OrgChecks />
+              <PublicPage />
+            </Suspense>
             {switching ? (
               <MenuItem icon={Plus} onSelect={() => openWeb('/app/select-org')}>
                 Add an organization

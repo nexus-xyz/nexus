@@ -1,5 +1,5 @@
 import { ChevronDown, UserRound } from 'lucide-react'
-import { type ReactElement, useState } from 'react'
+import { type ReactElement, Suspense, useState } from 'react'
 import { OrgMenuContent } from '@/features/org-menu'
 import { useSignedIn } from '@/models/account'
 import { useMovingTo, useOrgs } from '@/models/orgs'
@@ -32,7 +32,9 @@ export function ScopePill({ scope, onChange, name, personal, has }: Props) {
   const menu = (trigger: ReactElement) => (
     <Menu open={open} onOpenChange={(next) => setOpen(next && !moving)}>
       <MenuTrigger asChild>{trigger}</MenuTrigger>
-      <OrgMenuContent />
+      <Suspense fallback={null}>
+        <OrgMenuContent />
+      </Suspense>
     </Menu>
   )
   const org: SegmentedOption<Scope> = !several

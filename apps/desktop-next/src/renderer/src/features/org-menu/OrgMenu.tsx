@@ -1,10 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
 import { ArrowUpRight, UserRound } from 'lucide-react'
 import { useSignedIn } from '@/models/account'
-import { type OrgChoice, orgName, pickOrg, runningIn, useLiveRuns, useMarkedOrg, useOrgs } from '@/models/orgs'
+import { type OrgChoice, orgName, pickOrg, useMarkedOrg, useOrgs } from '@/models/orgs'
 import { call } from '@/services/platform'
 import { Avatar, Icon, MenuCheckItem, MenuContent, MenuItem, Spinner } from '@/ui'
 import { uiUrlFor, webSite } from '@shared/webUrl'
+import { runningIn, useLiveRuns } from './liveRuns'
+import { publicPage } from './publicPage'
 
 /** 20 px in the place of an icon, so that the names begin where the other rows' do. The name beside it is what a screen reader says.
  *  `moving`: the app is on its way there. */
@@ -53,9 +55,6 @@ export function OrgMenuContent() {
     </MenuContent>
   )
 }
-
-/** Asked when the menu shows it, or the pointer is on the way there: the app's start asks nothing. */
-export const publicPage = { queryKey: ['company-page'], queryFn: () => call('company.page'), retry: false }
 
 /** The organization's page on the website, once it is there for everyone to see. */
 export function PublicPage() {
