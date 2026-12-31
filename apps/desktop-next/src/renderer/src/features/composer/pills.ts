@@ -5,6 +5,9 @@
 
 import { baseName, type Mention, mentionTokens } from '@/lib/mentionTokens'
 
+// The sessions that "@" offers load with the pills (sources.ts).
+export { sessionSuggestions, watchDirectory } from './sessionMatch'
+
 export interface Pill {
   /** Where its words start in the box. */
   at: number
@@ -110,25 +113,32 @@ export const byPlace = (pills: Pill[]) => pills.sort((a, b) => a.at - b.at)
 // What the box does with its pills, at its keys and its clipboard. This file loads with the first mention: most
 // messages have none (`import()` in Composer.tsx).
 
-/** The box's words, its pills, and what the last edit and paste took and brought. */
+/** The box's words and its pills. */
 export interface Pills {
   shown: string
   pills: readonly Pill[]
-  /** The pills that the last edit took: undo brings them back. */
-  gone: Pill[]
-  /** The pills of words that are being pasted. */
-  pasted?: { at: number; pills: Pill[] }
 }
 
-/** The pills after an edit made the box say `shown`. Sets what it took and lets go of the paste. */
-export function edited(state: Pills, shown: string): Pill[] {
-  const spared = kept(state.shown, shown, state.pills)
+/** By box: the pills that its last edit took, which undo brings back, and those of words that are being pasted. */
+const held = new WeakMap<HTMLTextAreaElement, { gone: Pill[]; pasted?: { at: number; pills: Pill[] } }>()
+const heldBy = (box: HTMLTextAreaElement) => held.get(box) ?? held.set(box, { gone: [] }).get(box)!
+
+/** The pills after an edit made the box say `shown`. Keeps what it took and lets go of the paste. */
+export function edited(box: HTMLTextAreaElement, now: Pills, shown: string): Pill[] {
+  const state = heldBy(box)
+  const spared = kept(now.shown, shown, now.pills)
   const back = restored(shown, state.gone).filter((pill) => !spared.some((one) => one.at < endOf(pill) && endOf(one) > pill.at))
   const paste = state.pasted
   state.pasted = undefined
   const added = paste ? paste.pills.map((pill) => ({ ...pill, at: pill.at + paste.at })).filter((pill) => shown.slice(pill.at, endOf(pill)) === pill.shown) : []
-  state.gone = state.pills.filter((pill) => !spared.includes(pill))
+  state.gone = now.pills.filter((pill) => !spared.includes(pill))
   return byPlace([...spared, ...back, ...added])
+}
+
+/** The pills after a pick made the box say `shown`: those it spared, and `pill`, the one picked. */
+export function picked(box: HTMLTextAreaElement, now: Pills, shown: string, pill?: Pill): Pill[] {
+  heldBy(box).gone = []
+  return byPlace([...kept(now.shown, shown, now.pills), ...(pill ? [pill] : [])])
 }
 
 /** A pill is one thing: the caret steps over it, and one Backspace or Delete takes it whole, as the browser's own edit,
@@ -152,16 +162,17 @@ export function pressed(e: KeyboardEvent, input: HTMLTextAreaElement, pills: rea
 }
 
 /** Mentions copied from a box or a message come in as pills: their names go in as typing does, and the pills after. */
-export function pasteMentions(e: ClipboardEvent, input: HTMLTextAreaElement, state: Pills) {
+export function pasteMentions(e: ClipboardEvent, input: HTMLTextAreaElement) {
   const { shown, pills } = pillsOf(e.clipboardData?.getData('text/plain') ?? '')
   if (!pills.length) return
   e.preventDefault()
+  const state = heldBy(input)
   state.pasted = { at: Math.min(input.selectionStart, input.selectionEnd), pills }
   if (!document.execCommand('insertText', false, shown)) state.pasted = undefined
 }
 
 /** A copy gives the message's own words for its pills, so that pasted elsewhere they still name what they named. */
-export function copied(e: ClipboardEvent, input: HTMLTextAreaElement, { shown, pills }: Pick<Pills, 'shown' | 'pills'>, cut: boolean) {
+export function copied(e: ClipboardEvent, input: HTMLTextAreaElement, { shown, pills }: Pills, cut: boolean) {
   const { selectionStart: start, selectionEnd: end } = input
   if (start === end || !pills.some((pill) => pill.at < end && endOf(pill) > start)) return
   e.preventDefault()

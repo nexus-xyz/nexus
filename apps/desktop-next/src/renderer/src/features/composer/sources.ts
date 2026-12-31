@@ -53,16 +53,14 @@ const NONE: ReturnType<typeof useLists.getState>['sessions'] = new Map()
 const PROJECT_MATCHES = 60
 const SHOWN = 20
 
-type SessionMatch = typeof SessionMatchModule
-/** Sessions to name load with the first "@": most messages name none. */
-let sessionMatch: SessionMatch | undefined
-const loadSessionMatch = () => import('./sessionMatch').then((m) => (sessionMatch = m))
+type SessionMatch = Pick<typeof SessionMatchModule, 'sessionSuggestions' | 'watchDirectory'>
 
 /** An engine from before `searchProjectFiles` finds no project's files. */
 const findsProjectFiles = () => core('local').hello()?.features?.includes('projectFiles') ?? false
 
-/** What "/" or "@" offers now. `before`: the project of a session that is not there yet. */
-export function useSuggestions(word: Word | undefined, session: string | undefined, nexus = false, before?: ProjectFiles): { items: Suggestion[]; loading: boolean; error?: string; note?: Note } {
+/** What "/" or "@" offers now. `before`: the project of a session that is not there yet. `matcher`: the sessions to
+ *  name, once their code is here (it loads with the first "@"). */
+export function useSuggestions(word: Word | undefined, session: string | undefined, nexus = false, before?: ProjectFiles, matcher?: SessionMatch): { items: Suggestion[]; loading: boolean; error?: string; note?: Note } {
   const slash = word?.kind === '/'
   const query = useDeferredValue(word?.query.toLowerCase() ?? '')
   const commands = useLive(session ?? '', (s) => s.commands)
@@ -97,12 +95,11 @@ export function useSuggestions(word: Word | undefined, session: string | undefin
   })
   const own = useQuery({ queryKey: ['nexus', 'context'], enabled: nexus && !!word, staleTime: 60_000, retry: false, queryFn: () => call('nexus.context') })
   // Only while a name is being picked: with every push of the list, the box would draw again.
-  const sessions = useLists((s) => (word?.kind === '@' && !nexus ? s.sessions : NONE))
   const picking = word?.kind === '@' && !nexus
-  const [matcher, setMatcher] = useState(sessionMatch)
-  useEffect(() => {
-    if (picking && !matcher) void loadSessionMatch().then(setMatcher, () => {})
-  }, [picking, matcher])
+  const sessions = useLists((s) => (picking ? s.sessions : NONE))
+  // Sessions on the person's other computers too: read again as the menu opens, and drawn when they come.
+  const [, setCame] = useState(0)
+  useEffect(() => (picking ? matcher?.watchDirectory(() => setCame((n) => n + 1)) : undefined), [picking, matcher])
 
   if (!word) return { items: [], loading: false }
   if (nexus && !slash) {

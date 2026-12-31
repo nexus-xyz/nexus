@@ -25,7 +25,7 @@ import type { SuggestionsProps } from './Suggestions'
 import { type Suggestion, useSuggestions } from './sources'
 import type { ProjectFiles } from './projectFiles'
 import { complete, needsWords, recall, type Recall, wordAt, type Word } from './words'
-import type { Pill, Pills } from './pills'
+import type { Pill } from './pills'
 import type * as PillsModule from './pills'
 import type { PillLayer as PillLayerType } from './PillLayer'
 
@@ -36,13 +36,11 @@ interface Marked {
   pills: Pill[]
 }
 
-/** Words that may name a session, file or folder. */
-const MAY_MENTION = /@|\]\(session:/
+/** Words that may name a session, file or folder: an "@" being typed too. */
+const MAY_MENTION = /@|\(session:/
 /** What the box does with pills loads with the first mention: most messages have none. */
 let pillsModule: typeof PillsModule | undefined
 const loadPills = () => import('./pills').then((m) => (pillsModule = m))
-/** What the box shows of a message. */
-const boxWords = (body: string) => pillsModule?.pillsOf(body).shown ?? body
 
 /** A key pressed in the box does not draw it. */
 const Microphone = memo(Dictate)
@@ -161,7 +159,6 @@ export function Composer({ draft, session, placeholder, brief, busy, blocked, wh
   const stop = cloud ? cloudStop(files) : undefined
   const why = stop ?? given
   const invite = useInvite(draft)
-  const found = useSuggestions(word, session, nexus, projectFiles)
   // Comments on diff lines (the Changes tool) go with the message, also with nothing typed.
   const comments = useCommentCount(draft)
   // Passages of answers that the person replied to go with it too.
@@ -177,15 +174,14 @@ export function Composer({ draft, session, placeholder, brief, busy, blocked, wh
   // Sessions, files and folders named in the words are pills. What the box typed keeps its pills; words that came from
   // elsewhere (a draft, a queued message, the history) are read again.
   const [marked, setMarked] = useState<Marked>(() => ({ body: '', shown: '', pills: [] }))
-  const [edit, setEdit] = useState(() => pillsModule)
-  const mentions = word?.kind === '@' || MAY_MENTION.test(split.body)
+  const [edit, setEdit] = useState(pillsModule)
+  const mentions = MAY_MENTION.test(split.body)
   useEffect(() => {
     if (mentions && !edit) void loadPills().then(setEdit, () => {})
   }, [mentions, edit])
+  // Sessions to name come with the pills' code.
+  const found = useSuggestions(word, session, nexus, projectFiles, edit)
   const view = useMemo<Marked>(() => (marked.body === split.body ? marked : { body: split.body, ...(edit?.pillsOf(split.body) ?? { shown: split.body, pills: [] }) }), [marked, split.body, edit])
-  const edits = useRef<Pills>({ shown: '', pills: [], gone: [] })
-  /** The box's pills now, with what its last edit took. */
-  const pillState = () => Object.assign(edits.current, { shown: view.shown, pills: view.pills })
   const unrefer = (gone: Ref) => {
     change(joinRefs({ ...split, refs: split.refs.filter((one) => one !== gone) }))
     // Its source file goes with it.
@@ -217,11 +213,6 @@ export function Composer({ draft, session, placeholder, brief, busy, blocked, wh
     change(joinRefs({ ...split, body }), caret === undefined ? undefined : { shown, caret, pills })
   }
 
-  /** What the person typed, pasted, cut or undid in the box. */
-  const typed = (shown: string, caret: number) => {
-    mark(shown, edit ? edit.edited(pillState(), shown) : [], caret)
-  }
-
   // Before the next key can come: a box that goes over to another draft still holds the text of the one before, and a
   // letter typed then would write that text over the other draft.
   useLayoutEffect(() => {
@@ -236,7 +227,8 @@ export function Composer({ draft, session, placeholder, brief, busy, blocked, wh
   useEffect(() => {
     const input = field.current!
     // A session that started has another id now, and this is still its box: the cursor stays among the words.
-    if (input === document.activeElement && input.value === boxWords(splitRefs(readDraft(draft)).body)) return
+    const body = splitRefs(readDraft(draft)).body
+    if (input === document.activeElement && input.value === (pillsModule?.pillsOf(body).shown ?? body)) return
     // A field the person is already in keeps the focus: a rename from the sidebar opens the session under it.
     // Unless this box was asked for, as a side chat that just opened asks.
     // The field of a view that just went into hiding is left too, though the browser takes the cursor out of it later.
@@ -322,8 +314,7 @@ export function Composer({ draft, session, placeholder, brief, busy, blocked, wh
     // A session, file or folder picked is a pill. A folder gone into is words still: its path is being typed.
     const pill = inside ? undefined : edit?.pillFor(item.insert, word.from)
     const done = complete(view.shown, word, pill?.shown ?? item.insert, !inside)
-    edits.current.gone = []
-    mark(done.text, edit ? edit.byPlace([...edit.kept(view.shown, done.text, view.pills), ...(pill ? [pill] : [])]) : [], inside ? done.caret : undefined)
+    mark(done.text, edit ? edit.picked(field.current!, view, done.text, pill) : [], inside ? done.caret : undefined)
     // Letters typed since then stay where they went.
     requestAnimationFrame(() => field.current?.value === done.text && field.current.setSelectionRange(done.caret, done.caret))
   }
@@ -387,7 +378,7 @@ export function Composer({ draft, session, placeholder, brief, busy, blocked, wh
       return add(given)
     }
     const words = e.clipboardData.getData('text/plain')
-    if (words.length <= LONG_PASTE || nexus) return void edit?.pasteMentions(e.nativeEvent, field.current!, pillState())
+    if (words.length <= LONG_PASTE || nexus) return void edit?.pasteMentions(e.nativeEvent, field.current!)
     e.preventDefault()
     void addFiles(draft, [new File([words], 'pasted-text.txt', { type: 'text/plain' })])
   }
@@ -415,7 +406,7 @@ export function Composer({ draft, session, placeholder, brief, busy, blocked, wh
           {/* While it is drawn, the box's own letters are clear and its pills show through. */}
           {view.pills.length > 0 && (
             <Suspense fallback={null}>
-              <PillLayer field={field} shown={view.shown} pills={view.pills} className={cn('py-2 text-box', PHONE_FIELD, stacked ? 'px-2.5' : 'px-1.5')} />
+              <PillLayer field={field} shown={view.shown} pills={view.pills} />
             </Suspense>
           )}
           <TextBox
@@ -431,12 +422,14 @@ export function Composer({ draft, session, placeholder, brief, busy, blocked, wh
             aria-activedescendant={word && found.items.length ? `${listId}-${active}` : undefined}
             onChange={(e) => {
               recalled.current = { at: -1, own: '' }
-              typed(e.target.value, e.target.selectionStart)
+              // What the person typed, pasted, cut or undid in the box.
+              const shown = e.target.value
+              mark(shown, edit ? edit.edited(e.target, view, shown) : [], e.target.selectionStart)
             }}
             onBlur={() => setWord(undefined)}
             onKeyDown={press}
             onPaste={paste}
-            className={cn('selectable block field-sizing-content max-h-[clamp(38px,25vh,240px)] phone:max-h-[calc(var(--seen-height,100dvh)*0.3)] w-full resize-none bg-transparent py-2 text-box text-foreground outline-none placeholder:text-faint focus-visible:shadow-none focus-visible:outline-none', PHONE_FIELD, stacked ? 'px-2.5' : 'px-1.5', tall && 'min-h-[calc(2lh+16px)]', invite === 'Speak now' && 'placeholder:text-foreground', '[[data-pills]~&]:text-transparent [[data-pills]~&]:caret-foreground [[data-pills]~&]:selection:text-foreground')}
+            className={cn('selectable block field-sizing-content max-h-[clamp(38px,25vh,240px)] phone:max-h-[calc(var(--seen-height,100dvh)*0.3)] w-full resize-none bg-transparent py-2 text-box text-foreground outline-none placeholder:text-faint focus-visible:shadow-none focus-visible:outline-none', PHONE_FIELD, stacked ? 'px-2.5' : 'px-1.5', tall && 'min-h-[calc(2lh+16px)]', invite === 'Speak now' && 'placeholder:text-foreground')}
           />
           </div>
           <div className={cn('col-start-1 flex pb-2 pl-0.5 phone:-ml-1.5 phone:pb-1.5', stacked ? 'row-start-2' : 'row-start-1')}>

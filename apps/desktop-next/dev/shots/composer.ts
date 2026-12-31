@@ -150,6 +150,30 @@ export default {
       if (await page.getByRole('option', { name: /^Fix the login redirect/ }).count()) throw new Error('It offers the session the message goes to')
     },
   },
+  /** A session on the person's other computer is offered too, and names it where it runs. */
+  mentionElsewhere: {
+    world: 'directory',
+    path: '/session/cs_login',
+    run: async (page) => {
+      await ready(page)
+      await composer(page).pressSequentially('Like @dark')
+      await page.getByRole('option', { name: /^Add a dark mode to the docs.*Another computer/ }).waitFor()
+    },
+  },
+  /** Picked, it is a pill with its dot in the box, and in the message that went. */
+  mentionElsewhereSent: {
+    world: 'directory',
+    path: '/session/cs_login',
+    run: async (page) => {
+      await ready(page)
+      const box = composer(page)
+      await box.pressSequentially('Do it as in @dark')
+      await page.getByRole('option', { name: /^Add a dark mode to the docs/ }).click()
+      await holds(page, 'Do it as in @Add a dark mode to the docs ')
+      await box.press('Enter')
+      await page.getByRole('log').getByText('Add a dark mode to the docs', { exact: true }).waitFor()
+    },
+  },
   /** A picked session and file are pills in the box. One Backspace takes a pill whole, and what is sent names the session. */
   mentionPills: {
     path: '/session/cs_login',

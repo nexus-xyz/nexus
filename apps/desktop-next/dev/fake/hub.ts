@@ -85,6 +85,8 @@ export class Hub {
   olderMachines = new Set<string>()
   /** Features that this server has beyond the engine's fake. */
   adds: string[] = []
+  /** What `listSessionDirectory` answers: the engine's fake has no directory. */
+  directory?: unknown[]
 
   constructor(
     private readonly url: string,
@@ -143,6 +145,7 @@ export class Hub {
       return void client.socket.send(JSON.stringify({ id: frame.id, error }))
     }
     if (frame.id === undefined || !frame.call) return void this.#server?.send(text)
+    if (frame.call === 'listSessionDirectory' && this.directory) return void client.socket.send(JSON.stringify({ id: frame.id, ok: { sessions: this.directory } }))
     if (frame.call === 'watchSession' && this.unread.delete(String(frame.args?.session))) return void client.socket.send(JSON.stringify({ id: frame.id, error: { type: 'invalid_request_error', code: 'history_unreadable', message: 'The machine sent no history.' } }))
     if (this.olderMachines.has(String(frame.args?.session)) && NOT_ON_OLDER.includes(frame.call)) {
       const error = { type: 'invalid_request_error', code: 'unknown_call', message: `This session's machine is older, and does not do ${frame.call} yet.` }

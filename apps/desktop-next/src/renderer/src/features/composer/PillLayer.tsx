@@ -1,8 +1,8 @@
 import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from 'react'
-import { cn } from '@/lib/cn'
 import { useArrangement, useSessionRow } from '@/models/sessions'
+import { useDirectorySession } from '@/models/sessions/directory'
 import { MentionDot, MentionFileIcon } from '@/ui'
-import { standing } from '@/features/mentions'
+import { directoryTone, standing } from '@/features/mentions'
 import { copied, endOf, type Pill, pressed, snapped } from './pills'
 
 // The words of the message box drawn again under it, with its pills. The box itself stays a textarea, so the caret,
@@ -10,35 +10,43 @@ import { copied, endOf, type Pill, pressed, snapped } from './pills'
 // show through. A pill only adds a ground: every letter keeps its width, and its mark stands where its "@" is. While
 // the layer is there it also makes each pill one thing for the caret, Backspace and copy (pills.ts).
 
-/** A session's dot says how it stands now. One this app does not know is grey. */
+/** A session's dot says how it stands now, also on another computer. One this app does not know is grey. */
 function SessionDot({ id }: { id: string }) {
   const row = useSessionRow(id)
   const seenAt = useArrangement((s) => s.seen[id])
-  return <MentionDot tone={row ? standing(row, seenAt).tone : 'idle'} />
+  const elsewhere = useDirectorySession(id)
+  return <MentionDot tone={row ? standing(row, seenAt).tone : directoryTone(elsewhere?.status)} />
 }
+
+/** The box's own letters while the layer is drawn: clear, but for its caret and what is selected. After the layer
+ *  (`data-pills`), so that they win over the box's own colour. */
+const CLEAR = ['[[data-pills]~&]:text-transparent', '[[data-pills]~&]:caret-foreground', '[[data-pills]~&]:selection:text-foreground']
 
 const markOf = ({ mention }: Pill): ReactNode => (mention.kind === 'session' ? <SessionDot id={mention.id} /> : <MentionFileIcon folder={mention.kind === 'folder'} />)
 
-/** `field`: the box. The layer has its inner size, without a scroll bar, so that its lines break where the box's do, and
- *  it scrolls with it. While the layer is there (`data-pills`), the box's letters are clear (Composer.tsx). */
-export function PillLayer({ shown, pills, className, field }: { shown: string; pills: readonly Pill[]; className?: string; field: RefObject<HTMLTextAreaElement | null> }) {
+/** `field`: the box. The layer has its inner size, without a scroll bar, and its padding and font, so that its lines
+ *  break where the box's do, and it scrolls with it. While the layer is there (`data-pills`), the box's letters are clear
+ *  (Composer.tsx). */
+export function PillLayer({ shown, pills, field }: { shown: string; pills: readonly Pill[]; field: RefObject<HTMLTextAreaElement | null> }) {
   const layer = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const box = field.current
     const over = layer.current
     if (!box || !over) return
     const fit = () => {
-      over.style.width = `${box.clientWidth}px`
-      over.style.height = `${box.clientHeight}px`
+      const { padding, font, letterSpacing } = getComputedStyle(box)
+      Object.assign(over.style, { width: `${box.clientWidth}px`, height: `${box.clientHeight}px`, padding, font, letterSpacing })
       over.scrollTop = box.scrollTop
     }
     fit()
     const watch = new ResizeObserver(fit)
     watch.observe(box)
     box.addEventListener('scroll', fit)
+    box.classList.add(...CLEAR)
     return () => {
       watch.disconnect()
       box.removeEventListener('scroll', fit)
+      box.classList.remove(...CLEAR)
     }
   }, [field, shown])
   // The box's keys, selection and clipboard know its pills while they are there.
@@ -90,7 +98,7 @@ export function PillLayer({ shown, pills, className, field }: { shown: string; p
     last = endOf(pill)
   }
   return (
-    <div ref={layer} data-pills aria-hidden className={cn('pointer-events-none absolute top-0 left-0 overflow-hidden break-words whitespace-pre-wrap text-foreground select-none', className)}>
+    <div ref={layer} data-pills aria-hidden className="pointer-events-none absolute top-0 left-0 overflow-hidden break-words whitespace-pre-wrap text-foreground select-none">
       {parts}
       {shown.slice(last)}
       {/* A last empty line has a height too, as in the box. */}
