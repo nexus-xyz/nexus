@@ -3,6 +3,7 @@ import { resume } from '@shared/nexus-kit/protocol/waiting'
 import { CONTINUE } from '@shared/view-models'
 import { askToGoOn, changeQueued, editingNow, hasEnded, isTheirs, knownSession, liveNow, lostNow, pausedHere, sendHeld, useLive, useLost, usePausedHere, useServerOf, useSessionRow, useTheirs } from '@/models/sessions'
 import { cutByClosing } from './conversation'
+import { jump } from './find'
 import { sendLost } from './lost'
 
 // Messages that wait for the person go when the person says: Resume, Enter in an empty box, a new message, or Send now.
@@ -29,6 +30,7 @@ export function toSend(queue: Waiting, working: boolean, limited: boolean, now: 
 
 /** What goes on with a turn that Nexus closing cut. The messages that wait follow it, so none of them is sent beside it. */
 export const resumeTurn = (session: string) => {
+  jump(session, 'end')
   const waited = lostNow(session)
   void askToGoOn(session, CONTINUE).then((how) => (how === 'sent' && waited.length ? sendLost(session, waited) : undefined))
 }
@@ -54,11 +56,16 @@ export function useResume(session: string): (() => void) | undefined {
   // The cut turn goes first, and its own line says so (./components/ContinueBar.tsx).
   const cut = useCut(session)
   if (over || cut) return undefined
+  // Who goes on reads what comes of it, wherever they were.
+  const atEnd = (go: () => unknown) => () => {
+    jump(session, 'end')
+    void go()
+  }
   // These waited longest. The queue's own follow the first of them, as they follow every message after a stop.
-  if (lost) return () => void sendLost(session)
-  if (turn !== undefined) return () => void changeQueued(session, turn, { kind: 'sendNow' })
+  if (lost) return atEnd(() => sendLost(session))
+  if (turn !== undefined) return atEnd(() => changeQueued(session, turn, { kind: 'sendNow' }))
   // The session has none that waits, and this device does.
-  return here === undefined || working || limited ? undefined : () => sendHeld(here)
+  return here === undefined || working || limited ? undefined : atEnd(() => sendHeld(here))
 }
 
 /** Enter in an empty message box. True when the press was taken. */
@@ -67,13 +74,14 @@ export function emptyEnter(session: string, now: boolean, limited: boolean): boo
   const known = knownSession(session)
   if (!live || hasEnded(known?.server, known?.row.state)) return false
   if (!live.kept && live.turn === undefined && !limited && cutByClosing(live.rows)) return resumeTurn(session), true
-  if (lostNow(session).length > 0) return void sendLost(session), true
+  if (lostNow(session).length > 0) return jump(session, 'end'), void sendLost(session), true
   const turn = toSend(live.queue, live.turn !== undefined, limited, now, (one) => isTheirs(session, one))
   if (turn === undefined) {
     const { first } = pausedHere(session)
     if (first === undefined || live.turn !== undefined || limited) return false
-    return sendHeld(first), true
+    return jump(session, 'end'), sendHeld(first), true
   }
+  jump(session, 'end')
   void changeQueued(session, turn, { kind: 'sendNow' })
   return true
 }

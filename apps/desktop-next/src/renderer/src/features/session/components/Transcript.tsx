@@ -167,7 +167,7 @@ export function Transcript({ session }: { session: string }) {
   /** How far they went up from there, in px, until the browser tells the list of it. */
   const untold = useRef(0)
   /** The person scrolled up, and the browser has not told of it yet. Rows that turn out shorter leave the view at its end. */
-  const wentUp = (view: Element) => (held.current || performance.now() - acted.current < SCROLLS) && view.scrollTop < put.current - 1 && view.scrollHeight - view.scrollTop - view.clientHeight > 48
+  const wentUp = (view: Element, heard: Height) => (held.current || performance.now() - acted.current < SCROLLS) && view.scrollTop < put.current - 1 - grew(view, heard) && view.scrollHeight - view.scrollTop - view.clientHeight > 48
 
   // eslint-disable-next-line react-hooks/incompatible-library
   const list = useVirtualizer({
@@ -191,7 +191,7 @@ export function Transcript({ session }: { session: string }) {
     scrollToFn: (to, options, list) => {
       const view = list.scrollElement
       // It makes up for rows that changed their height, from where it last heard that the view stood.
-      if (view && options.adjustments !== undefined && wentUp(view)) {
+      if (view && options.adjustments !== undefined && wentUp(view, list.scrollRect)) {
         stuck.current = false
         untold.current += view.scrollTop - put.current
       }
@@ -305,7 +305,7 @@ export function Transcript({ session }: { session: string }) {
       else if (stuck.current) {
         // Up is the person. So is a move while nothing changed: a screen reader brought a row into view.
         const theirs = held.current || performance.now() - acted.current < SCROLLS || list.getTotalSize() === total
-        if (now < was - 1 && theirs) stuck.current = false
+        if (now < was - 1 - grew(view, list.scrollRect) && theirs) stuck.current = false
         else toEnd()
       }
       total = list.getTotalSize()
@@ -327,7 +327,7 @@ export function Transcript({ session }: { session: string }) {
         }
       }
       for (const { target, contentRect } of all) if (target === content.current && contentRect.width > 0) column.current = contentRect.width - 48
-      if (stuck.current && wentUp(view)) stuck.current = false
+      if (stuck.current && wentUp(view, list.scrollRect)) stuck.current = false
       if (stuck.current) toEnd()
       glide()
     })
@@ -467,8 +467,8 @@ export function Transcript({ session }: { session: string }) {
   useEffect(
     () =>
       onJump(session, (to) => {
-        acted.current = performance.now()
         if (to === 'end') return list.scrollToEnd()
+        acted.current = performance.now()
         if (to === 'top') {
           if (from > 0) {
             const go = later(session, 'top')
@@ -592,6 +592,10 @@ const Line = memo(
 /** A scroll this long after what the person did is still theirs, in ms: a wheel and a key glide. */
 const SCROLLS = 1_500
 const LETS_GO = ['pointerup', 'pointercancel', 'pointermove'] as const
+/** The height of the view that the list heard of last. */
+type Height = { height: number } | null
+/** A view that grows is moved up by the browser, by no more than it grew. It tells of that before the list hears of the height. */
+const grew = (view: Element, heard: Height) => (heard ? Math.max(0, view.clientHeight - heard.height) : 0)
 /** More rows than this do not stay for a selection. */
 const SELECTED = 200
 /** Older rows are asked for this far from the top, in px: some seconds of the fastest scroll, on a slow line too. */
