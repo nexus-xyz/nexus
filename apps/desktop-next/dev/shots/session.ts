@@ -23,6 +23,35 @@ export default {
     },
   },
   open: { path: '/session/cs_login', run: (page) => page.getByText('All 48 tests pass.').waitFor() },
+  /** What the person named: a session with its dot, a file and a folder. A session that is not known is its words. */
+  mentions: {
+    path: '/session/cs_login',
+    run: async (page) => {
+      await page.getByText('All 48 tests pass.').waitFor()
+      await say(page, 'Do it as in [Add a dark theme](session:cs_dark) and [Pick a date library](session:cs_dates), not [Old work](session:cs_gone). See @src/auth/login.ts and @src/auth/.')
+      const log = page.getByRole('log')
+      await log.getByRole('button', { name: /^Add a dark theme/ }).waitFor()
+      await log.getByRole('button', { name: 'src/auth/login.ts' }).waitFor()
+      if (await log.getByRole('button', { name: /Old work/ }).count()) throw new Error('A session that is not known is a pill')
+    },
+  },
+  /** The pointer on a session's pill shows its card. */
+  'mention-card': {
+    path: '/session/cs_login',
+    run: async (page) => {
+      await page.getByText('All 48 tests pass.').waitFor()
+      await say(page, 'Do it as in [Add a dark theme](session:cs_dark).')
+      // The transcript moves while the answer comes, and the pointer does not: point once the pill stands still.
+      const pill = page.getByRole('log').getByRole('button', { name: /^Add a dark theme/ })
+      for (let last = '', same = 0; same < 4; await page.waitForTimeout(100)) {
+        const now = JSON.stringify(await pill.boundingBox())
+        same = now === last ? same + 1 : 0
+        last = now
+      }
+      await pill.hover()
+      await page.getByRole('dialog').getByText('Add a dark theme').waitFor()
+    },
+  },
   folded: { path: '/session/cs_login', run: (page) => page.getByRole('button', { name: /^Explored/ }).waitFor() },
   tools: {
     path: '/session/cs_login',

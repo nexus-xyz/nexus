@@ -32,22 +32,6 @@ export function fileReference(raw: string): FileLink | undefined {
   return { path, line: line || undefined }
 }
 
-/** The person's words with the files that they name with "@" on their own: `@src/app.ts`, `@"my notes.md"`. */
-export function mentions(text: string): (string | { text: string; file: FileLink })[] {
-  const parts: (string | { text: string; file: FileLink })[] = []
-  let last = 0
-  for (const match of text.matchAll(/(?<=^|[\s(])@(?:"([^"\n]+)"|([\p{L}\p{N}_./+-]*[\p{L}\p{N}_]))/gu)) {
-    const path = match[1] ?? match[2]!
-    // A session's name or a person has no ending and no folder. A folder has no page in Files.
-    if (!/\.\w+$/.test(path) || path.includes('//')) continue
-    if (match.index > last) parts.push(text.slice(last, match.index))
-    parts.push({ text: match[0], file: { path: path.replace(/^(?:\.\/)+/, '') } })
-    last = match.index + match[0].length
-  }
-  if (last < text.length) parts.push(text.slice(last))
-  return parts
-}
-
 const CODE = /^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[`~]*[ \t]*$|$(?![\s\S]))|(`+)(?:(?!\2)[\s\S])+?\2/gm
 const LINK = /\[(?:[^\][]|\[[^\][]*\])*\]\(\s*(?:<([^<>\n]*)>|((?:[^\s()]|\([^\s()]*\))+))(?:\s+["'(][^\n)]*)?\s*\)/g
 

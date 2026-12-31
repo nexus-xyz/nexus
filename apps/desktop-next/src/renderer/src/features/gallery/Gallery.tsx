@@ -26,6 +26,9 @@ import {
   MenuPick,
   MenuSeparator,
   MenuTrigger,
+  Mention,
+  MentionDot,
+  MentionFileIcon,
   Passes,
   PassTile,
   Popover,
@@ -312,6 +315,13 @@ function Sections() {
           <Avatar name="Acme Labs" square size={20} />
           <Spinner />
         </Row>
+      </Section>
+      <Section title="Mention · MentionDot">
+        <p className="text-base text-foreground">
+          Compare <Mention lead={<MentionDot tone="working" />} onClick={() => {}}>Add a dark theme</Mention> with <Mention lead={<MentionDot tone="waiting" />}>Pick a date library</Mention>,{' '}
+          <Mention lead={<MentionDot tone="failed" />}>Move the docs build</Mention>, <Mention lead={<MentionDot tone="idle" />}>Write descriptions</Mention>, <Mention lead={<MentionFileIcon />}>login.ts</Mention> and{' '}
+          <Mention lead={<MentionFileIcon folder />}>auth/</Mention>.
+        </p>
       </Section>
       <Section title="ConnectorTile · ConnectorGrid">
         <ConnectorGrid>

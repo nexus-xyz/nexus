@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { codeReference, fileLinks, fileReference, mentions } from './fileLinks'
+import { codeReference, fileLinks, fileReference } from './fileLinks'
 
 test('a link names a file on the computer, with its line, or nothing', () => {
   expect(fileReference('src/a.ts')).toEqual({ path: 'src/a.ts', line: undefined })
@@ -18,12 +18,4 @@ test('a code span is a file only when it reads as a path', () => {
   expect(codeReference('src/a.ts:12')).toEqual({ path: 'src/a.ts', line: 12 })
   expect(codeReference('README.md')).toBeDefined()
   for (const no of ['self.files', 'foo.bar()', 'cargo test.rs', 'const a = b.ts', 'npm', 'v1.2']) expect(codeReference(no), no).toBeUndefined()
-})
-
-test('a file named with "@" is found in the person\'s words, and nothing else is', () => {
-  const named = (text: string) => mentions(text).flatMap((part) => (typeof part === 'string' ? [] : [part.file.path]))
-  expect(named('Look at @src/app.ts, then @"my notes.md".')).toEqual(['src/app.ts', 'my notes.md'])
-  expect(named('(@./README.md)')).toEqual(['README.md'])
-  for (const none of ['ask @ana about it', 'mail ana@acme.com', 'all of @src/auth/', 'npm i @scope/pack']) expect(named(none)).toEqual([])
-  expect(mentions('See @a.ts now').map((part) => (typeof part === 'string' ? part : part.text)).join('')).toBe('See @a.ts now')
 })
