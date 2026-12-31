@@ -107,10 +107,16 @@ export function sidebarOf(input: SidebarInput): Sidebar {
   }
 
   /** An open snoozed session stays in its place. A settled one stays settled. */
-  const asideOf = (row: SessionRow): 'snoozed' | 'settled' | undefined => {
+  const ownAside = (row: SessionRow): 'snoozed' | 'settled' | undefined => {
     const { snoozedUntil, settled } = putAside(arrangement, row)
     if (snoozedUntil !== undefined && snoozedUntil > now) return isOpen(row) ? undefined : 'snoozed'
     return settled ? 'settled' : undefined
+  }
+  /** Where its top session put aside is, so a parent takes its subsessions along and brings them back, or else its own. */
+  const asideOf = (row: SessionRow): 'snoozed' | 'settled' | undefined => {
+    const line = [row]
+    for (let up = byId.get(parentOf(row) ?? ''); up && !line.includes(up); up = byId.get(parentOf(up) ?? '')) line.push(up)
+    return line.reverse().map(ownAside).find((aside) => aside !== undefined)
   }
 
   const folds = (row: SessionRow) => !searching && arrangement.foldedSessions.includes(row.id)
@@ -141,6 +147,7 @@ export function sidebarOf(input: SidebarInput): Sidebar {
     sessions.filter((row) => !row.archived),
     (row) => [!isPinned(arrangement, row), -(millis(row.actedAt ?? row.createdAt)), row.id],
   )
+  const byId = new Map(listed.map((row) => [row.id, row]))
 
   const group = (key: string, kind: SidebarGroup['kind'], id: string, name: string, members: SessionRow[], per?: number): SidebarGroup => {
     const order = searching ? undefined : arrangement.sessionOrder[key]
@@ -238,7 +245,16 @@ export function sidebarOf(input: SidebarInput): Sidebar {
     }
   }
 
-  const aside = (kind: 'snoozed' | 'settled') => (searching ? [] : listed.filter((row) => asideOf(row) === kind).map((row) => drawRow(row)))
+  /** Each subsession under its parent. */
+  const aside = (kind: 'snoozed' | 'settled') => {
+    if (searching) return []
+    const tree = sessionTree(
+      listed.filter((row) => asideOf(row) === kind),
+      (row) => ({ id: row.id, parent: parentOf(row), project: row.project ?? '' }),
+    )
+    const drawn = drawnFamilies(tree.map(({ row, depth }) => ({ depth, waits: asksOf(row) > 0, folded: folds(row) })))
+    return tree.flatMap(({ row, depth }, at) => (drawn[at]!.shows ? [drawRow(row, depth, drawn[at]!.family)] : []))
+  }
   const archived = searching ? [] : sortedBy(sessions.filter((row) => row.archived), (row) => [-millis(row.attentionAt ?? row.updatedAt), row.id])
   return {
     ...grouped(),
