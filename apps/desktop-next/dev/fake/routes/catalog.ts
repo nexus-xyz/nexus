@@ -282,8 +282,9 @@ export default {
     only(body, ['title', 'summary', 'visibility', 'manifest'])
     const item = published(world).find((one) => one.slug === params.slug)
     if (!item) throw new Refused(404, 'not_found', 'Nothing of yours is there.')
-    const { title, visibility } = body as Partial<Item>
-    return Object.assign(item, title && { title }, visibility && { visibility }, { version: item.version + 1 })
+    const { title, visibility, manifest } = body as Partial<Item>
+    if (manifest !== undefined && item.kind === 'theme') themeManifest(world, manifest as never)
+    return Object.assign(item, title && { title }, visibility && { visibility }, manifest !== undefined && { manifest }, { version: item.version + 1 })
   },
   'GET /v1/showcase': () => ({ week: '2026-52', items: [PICK] }),
   // What the person installed from the catalog: nothing, in the worlds here.

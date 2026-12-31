@@ -142,7 +142,7 @@ const COMMANDS: Record<string, (args: Args) => Reply | Promise<Reply>> = {
   link_folder: () => unsupported('project.link_folder'),
   unlink_folder: () => unsupported('project.unlink_folder'),
   // A preview the person keeps or discards (./preview.ts). The answer never waits for them.
-  propose_interface: ({ change, why }) => ({ ok: interfaces.propose(change, typeof why === 'string' ? why : '') }),
+  propose_interface: async ({ change, why }) => ({ ok: await interfaces.proposeWithBackground(change, typeof why === 'string' ? why : '') }),
   read_interface: () => ({ ok: interfaces.read() }),
   undo_interface: ({ change_id: id }) => {
     if (typeof id !== 'string' || !id) return refuse('bad_input', 'change_id is the change propose_interface showed.')

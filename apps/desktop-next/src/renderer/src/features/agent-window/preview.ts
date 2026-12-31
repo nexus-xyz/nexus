@@ -1,6 +1,9 @@
 import { check as checkTheme } from '@shared/nexus-kit/theme-rules'
-import { catalogColours, chosenPalette, manifest } from '@/features/appearance'
+import { type Background, backgroundJson } from '@shared/nexus-kit/theme-rules/background'
+import { catalogColours, chosenPalette, manifest, sceneOfProposal, wearProposal } from '@/features/appearance'
+import { wearThemeBackground } from '@/features/backgrounds'
 import { defaultInterface, onRestore } from '@/models/interface'
+import { failed, notify } from '@/models/notices'
 import { type KeptColours, putKept, useKeptColours } from './keptColours'
 import { useShown } from './shown'
 
@@ -28,14 +31,15 @@ export interface Refusal {
 /** Words for the agent; the codes are the theme rules' (nexus-kit/theme-rules/refusal.ts). */
 const WORDS: Record<string, string> = {
   not_object: 'Give an object.',
-  unknown_field: 'A change holds light, dark and layout, and nothing else.',
+  unknown_field: 'A change holds light, dark, layout and background, and nothing else.',
   no_mode: 'The change sets no colours: give light, dark or both.',
   empty_mode: 'A mode sets no token.',
   unknown_token: 'That is no token of a catalog theme.',
   bad_colour: 'Write a colour #rrggbb (or #rrggbbaa where no text sits).',
   translucent_text: 'Text, and what lies under text, is written #rrggbb, with no alpha.',
   low_contrast: 'Text would be too hard to read on its background.',
-  unsupported: 'The preview in the Nexus app for Electron shows colours only: propose colours alone.',
+  unsupported: 'The preview in the Nexus app for Electron shows colours and a background: propose them without a layout.',
+  no_theme: 'The person wears Nexus\'s own colours, which are no theme a background can go with: propose colours with it.',
   default_interface: 'This window wears the default interface, which the person chose to get out of a theme that went wrong. It shows no proposals.',
 }
 
@@ -68,8 +72,16 @@ function kept(): KeptColours | null {
   return one && one.over === overNow() ? one : null
 }
 
-/** The change on show in this window, with all it shows: what was kept, and the change over it. */
-let preview: { id: string; change: Colours; timer: ReturnType<typeof setTimeout> } | null = null
+/**
+ * The change on show in this window, with all it shows: what was kept, and the change over it, and the pixel scene it
+ * draws behind the app when it brings one.
+ */
+let preview: { id: string; change: Colours; scene?: Background; timer: ReturnType<typeof setTimeout> } | null = null
+
+/** Behind the app: the scene on show, or the worn theme's own background again. */
+function drawBehind(scene: Background | undefined) {
+  wearThemeBackground(scene ? backgroundJson(scene) : chosenPalette.getState().current?.background)
+}
 
 function merge(under: Colours | undefined, over: Colours): Colours {
   const out: Colours = {}
@@ -108,36 +120,85 @@ export const showing = (): Colours | undefined => preview?.change ?? kept()?.cha
 
 function settle() {
   if (preview) clearTimeout(preview.timer)
+  if (preview?.scene) drawBehind(undefined)
   preview = null
   useShown.setState({ shown: null })
   paint(kept()?.change)
 }
 
-/** Shows `change` as a preview, in place of one that waits (that one goes back). Answers what `propose_interface` does. */
-export function propose(change: unknown, why: string): { shown: boolean; refusals: Refusal[]; change_id?: string } {
-  if (defaultInterface) return { shown: false, refusals: [{ code: 'default_interface', at: '', message: WORDS.default_interface! }] }
+type Proposed = { shown: boolean; refusals: Refusal[]; change_id?: string }
+const refused = (code: string, at = ''): Proposed => ({ shown: false, refusals: [{ code, at, message: WORDS[code]! }] })
+
+/** The colours of `change` as the rules check them, over what the window wears; or why not. */
+function checkColours(change: unknown): { colours: Colours } | { refusals: Refusal[] } {
   const checked = check(change)
-  if ('refusals' in checked) return { shown: false, refusals: checked.refusals }
+  if ('refusals' in checked) return checked
   // The rules again on what the window would wear: the person's colours, what they kept, and the change over them.
   // Each may pass alone and not together, such as kept grey text and a proposed darker background.
   const whole = check(merge(worn(), checked.colours))
-  if ('refusals' in whole) return { shown: false, refusals: whole.refusals }
+  return 'refusals' in whole ? whole : checked
+}
+
+function show(colours: Colours, why: string, scene?: Background): Proposed {
   if (preview) settle()
   const id = `ic_${crypto.randomUUID().slice(0, 8)}`
   const timer = setTimeout(() => discard(id), WAIT_MS)
-  preview = { id, change: merge(kept()?.change, checked.colours), timer }
+  preview = { id, change: merge(kept()?.change, colours), ...(scene && { scene }), timer }
   useShown.setState({ shown: { id, why, until: Date.now() + WAIT_MS } })
   paint(preview.change)
+  if (scene) drawBehind(scene)
   return { shown: true, refusals: [], change_id: id }
+}
+
+/** Shows `change` as a preview, in place of one that waits (that one goes back). Answers what `propose_interface` does. */
+export function propose(change: unknown, why: string): Proposed {
+  if (defaultInterface) return refused('default_interface')
+  const checked = checkColours(change)
+  return 'refusals' in checked ? { shown: false, refusals: checked.refusals } : show(checked.colours, why)
+}
+
+/**
+ * `propose`, for a change that may bring a `background` too: a pixel scene drawn behind the app (appearance's
+ * publish/agentScene.ts reads it: a picture made into a scene, or a scene with its mask). Its colours, if any, are
+ * checked as any change's. A background alone needs a theme under it: Nexus's own colours are none.
+ */
+export async function proposeWithBackground(change: unknown, why: string): Promise<Proposed> {
+  const background = change && typeof change === 'object' && !Array.isArray(change) ? (change as { background?: unknown }).background : undefined
+  if (background === undefined) return propose(change, why)
+  if (defaultInterface) return refused('default_interface')
+  const rest = Object.fromEntries(Object.entries(change as object).filter(([key]) => key !== 'background'))
+  let colours: Colours = {}
+  if (Object.keys(rest).length) {
+    const checked = checkColours(rest)
+    if ('refusals' in checked) return { shown: false, refusals: checked.refusals }
+    colours = checked.colours
+  } else if (!Object.keys(worn()).length) return refused('no_theme', 'background')
+  const made = await sceneOfProposal(background)
+  if ('refused' in made) return { shown: false, refusals: [made.refused] }
+  return show(colours, why, made.scene)
 }
 
 /** The person keeps preview `id`, in every window. False: it is no longer on show. */
 export function keep(id: string): boolean {
   if (preview?.id !== id) return false
-  const change = preview.change
+  const { change, scene } = preview
   clearTimeout(preview.timer)
   preview = null
   useShown.setState({ shown: null })
+  if (scene) {
+    // A scene becomes the person's theme, with the colours on screen in it: what they made with the agent is then
+    // their current theme. Until it is saved the scene stays drawn.
+    const colours = merge(own(), change)
+    void wearProposal(scene, colours).then(
+      () => notify('Theme kept', { tone: 'success' }),
+      (error: unknown) => {
+        drawBehind(undefined)
+        paint(kept()?.change)
+        failed("Couldn't keep this background")(error)
+      },
+    )
+    return true
+  }
   // Every window paints it when the store changes, this one too (below).
   putKept({ id, change, before: kept(), over: overNow() })
   return true

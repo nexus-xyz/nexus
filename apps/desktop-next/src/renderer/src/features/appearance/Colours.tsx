@@ -89,7 +89,7 @@ function AccountColours() {
     }
   }
   return (
-    <Section title="Color themes" anchor="colours" action={save.status} foot={error || (refused && `Couldn't use this theme, so Nexus colors are shown. ${refused}`) || (data.imported.length >= 8 ? 'Remove a theme before importing another.' : undefined)}>
+    <Section title="Color themes" anchor="colours" action={<>{save.status}<Button size="sm" variant="primary" disabled={save.busy} onClick={() => openOverlay('publish-theme')}>Publish current theme</Button></>} foot={error || (refused && `Couldn't use this theme, so Nexus colors are shown. ${refused}`) || (data.imported.length >= 8 ? 'Remove a theme before importing another.' : undefined)}>
       <Row label="Colors">
         <Select label="Colors" value={(!nexusHere && themes.find(({ id }) => id === data.selected)?.id) || 'nexus'} disabled={save.busy} onValueChange={(id) => change(id)}
           options={[{ value: 'nexus', label: 'Nexus' }, ...themes.map(({ id, theme }) => ({ value: id, label: theme.name }))]} />
@@ -111,7 +111,6 @@ function AccountColours() {
         }}>Apply</Button>
       </Row>}
       {current && <Row label={current.theme.name}>
-        <Button size="sm" disabled={save.busy || !!refused} onClick={() => openOverlay('publish-theme', { id: current.id, theme: current.theme })}>Publish…</Button>
         <Button size="sm" disabled={save.busy} onClick={() => confirm({
           title: 'Remove this theme?', body: 'Nexus colors will return on your account.', action: 'Remove', danger: true,
           run: async () => {

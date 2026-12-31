@@ -41,10 +41,28 @@ export default defineRest<'colours'>({
   'colours.read': (_, rest) => rest.get(path).then(choices).catch(() => null),
   'colours.save': async ({ selected, imported, version }, rest) =>
     choices(await rest.put(path, { selected, imported }, { 'if-match': `"${version}"` })),
-  'colours.publish': async (item, rest) => {
+  'colours.publish': async (asked, rest) => {
+    const publish = async (item: typeof asked) => {
+      try {
+        return obj(await rest.post('/v1/profile/items', { ...item, visibility: 'public', kind: 'theme' }))
+      } catch (error) {
+        // Published before under this name: this is its next version.
+        if (status(error) !== 409) throw error
+        const { title, summary, manifest } = item
+        return obj(await rest.patch(`/v1/profile/items/${encodeURIComponent(item.slug)}`, { title, summary, manifest }))
+      }
+    }
+    let item = asked
     let saved
     try {
-      saved = obj(await rest.post('/v1/profile/items', { ...item, visibility: 'public', kind: 'theme' }))
+      try {
+        saved = await publish(item)
+      } catch (error) {
+        // A name Gateway keeps for its own pages.
+        if (code(error) !== 'catalog_slug_reserved') throw error
+        item = { ...item, slug: `${item.slug.slice(0, 42)}-theme` }
+        saved = await publish(item)
+      }
     } catch (error) {
       if (code(error) === 'catalog_asset_unknown') throw new Error("Nexus doesn't have this theme's background pictures. Add the background again, then publish.", { cause: error })
       throw error

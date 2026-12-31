@@ -1,11 +1,12 @@
-import { artOf, type Picture } from './grid'
+import { artOf, fits, type Picture } from './grid'
 import { makeMask } from './mask'
 
 // The heavy part of a theme's background, away from the page: the chosen PNG decoded, rebuilt on its pixel grid and
 // its mask made, both written as PNG again. Pictures go back as base64, which is how they are kept, shown and uploaded,
 // each with the SHA-256 of its bytes.
 
-export type Ask = { bytes: ArrayBuffer }
+/** A picture, made into a scene and its mask; or a scene with the `mask` that comes with it. */
+export type Ask = { bytes: ArrayBuffer; mask?: ArrayBuffer }
 export interface Png {
   png: string
   hash: string
@@ -50,10 +51,17 @@ async function encode({ width, height, data }: Picture): Promise<Png> {
   return { png: btoa(text), hash }
 }
 
-async function answer({ bytes }: Ask): Promise<Said> {
-  const { art } = artOf(await decode(bytes))
-  const { mask, horizon, sky } = makeMask(art)
-  return { ok: true, scene: await encode(art), mask: await encode(mask), size: [art.width, art.height], horizon, sky }
+async function answer({ bytes, mask: given }: Ask): Promise<Said> {
+  // A scene that comes with its own mask is art already: both the same size, within a background's bounds.
+  const art = given ? await decode(bytes) : artOf(await decode(bytes)).art
+  const made = makeMask(art)
+  let mask = made.mask
+  if (given) {
+    mask = await decode(given)
+    if (mask.width !== art.width || mask.height !== art.height) throw new Error(`A mask is the size of its scene: ${art.width}×${art.height} pixels. This one is ${mask.width}×${mask.height}.`)
+    if (!fits(art.width, art.height)) throw new Error(`A scene is 64×64 to 512×288 pixels. This one is ${art.width}×${art.height}.`)
+  }
+  return { ok: true, scene: await encode(art), mask: await encode(mask), size: [art.width, art.height], horizon: made.horizon, sky: made.sky }
 }
 
 self.onmessage = ({ data }: MessageEvent<Ask>) => {

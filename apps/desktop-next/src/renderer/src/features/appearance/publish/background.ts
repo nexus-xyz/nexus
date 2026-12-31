@@ -1,6 +1,6 @@
-import { backgroundJson } from '@shared/nexus-kit/theme-rules/background'
+import { type Background, backgroundJson } from '@shared/nexus-kit/theme-rules/background'
 import type { Choices, Palette } from '@shared/rest/colours'
-import { type Call, type Held, upload } from './publish'
+import { type Call, type Held, sendPictures, upload } from './publish'
 import type { Ask, Png, Said } from './scene.worker'
 
 // A picture becomes a theme's background once, when the theme is made: the app finds its pixel grid (or rebuilds it
@@ -16,7 +16,7 @@ function work(ask: Ask): Promise<Said> {
   return new Promise<Said>((done) => {
     worker.onmessage = ({ data }: MessageEvent<Said>) => done(data)
     worker.onerror = () => done({ ok: false, problem: "Couldn't read this picture." })
-    worker.postMessage(ask, [ask.bytes])
+    worker.postMessage(ask, ask.mask ? [ask.bytes, ask.mask] : [ask.bytes])
   }).finally(() => worker.terminate())
 }
 
@@ -41,8 +41,12 @@ const withBackground = (theme: Palette, background: unknown): Palette => {
  * doesn't keep `background` in account themes yet refuses it or drops it: then the account keeps the theme without it,
  * and `local` is the background for this device to keep.
  */
-export async function saveBackground(call: Call, choices: Choices, id: string, background: unknown): Promise<{ choices: Choices; local: unknown }> {
-  const imported = (theme: (one: Palette) => Palette) => choices.imported.map((one) => (one.id === id ? { id, theme: theme(one.theme) } : one))
+export async function saveBackground(call: Call, choices: Choices, id: string, background: unknown, made?: Palette): Promise<{ choices: Choices; local: unknown }> {
+  // `made`: the whole theme, in place of the one under `id`, or added as a new one.
+  const there = choices.imported.some((one) => one.id === id)
+  if (!there && choices.imported.length >= 8) throw new Error('Your account keeps 8 color themes. Remove one, then try again.')
+  const imported = (theme: (one: Palette) => Palette) =>
+    there ? choices.imported.map((one) => (one.id === id ? { id, theme: theme(made ?? one.theme) } : one)) : [...choices.imported, { id, theme: theme(made!) }]
   const save = (list: Choices['imported']) => call('colours.save', { selected: id, imported: list, version: choices.version })
   let saved: Choices
   try {
@@ -54,6 +58,36 @@ export async function saveBackground(call: Call, choices: Choices, id: string, b
   }
   const kept = saved.imported.find((one) => one.id === id)?.theme.background
   return { choices: saved, local: background !== undefined && JSON.stringify(kept) !== JSON.stringify(background) ? background : undefined }
+}
+
+/** Numbers an agent may give with its scene; what it leaves out comes from the picture, or is the gentle motion. */
+export interface Given {
+  horizon?: number
+  sky?: string[]
+  clouds?: number
+  wind?: number
+}
+
+/**
+ * A scene made from `picture` (the same automatic way as "Use a picture as background"), or `scene` with the `mask`
+ * that comes with it. Its pictures are held on this device under their own hash, so it draws at once; nothing is
+ * uploaded yet. Throws in words.
+ */
+export async function sceneFrom(input: { picture: ArrayBuffer } | { scene: ArrayBuffer; mask: ArrayBuffer }, given: Given, held: Held): Promise<Background> {
+  const said = await work('picture' in input ? { bytes: input.picture } : { bytes: input.scene, mask: input.mask })
+  if (!said.ok) throw new Error(said.problem)
+  for (const { png, hash } of [said.scene, said.mask]) held.put(hash, { png, sent: held.getState()[hash]?.sent })
+  return { scene: `sha256:${said.scene.hash}`, mask: `sha256:${said.mask.hash}`, size: said.size, horizon: given.horizon ?? said.horizon, sky: given.sky ?? said.sky, clouds: given.clouds ?? MOTION.clouds, wind: given.wind ?? MOTION.wind }
+}
+
+/**
+ * Wears `made` (a theme as the account keeps it) with `scene` as its background: the person's own theme `id`, or a new
+ * one. The scene's pictures go to Gateway first where it keeps them. As `saveBackground`, `local` is the background for
+ * this device to keep when the account can't.
+ */
+export async function wearMade(io: { call: Call; held: Held; choices: Choices; id: string; made: Palette }, scene: Background): Promise<{ choices: Choices; local: unknown; id: string }> {
+  const sent = await sendPictures(io.call, io.held, scene, false)
+  return { ...(await saveBackground(io.call, io.choices, io.id, backgroundJson(sent), io.made)), id: io.id }
 }
 
 /** `file` as the background of the person's theme `id`: its scene and mask kept, the theme saved and to be worn. */
