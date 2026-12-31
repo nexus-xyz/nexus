@@ -45,6 +45,13 @@ export interface Referrals {
   invitesLeft?: number
   invitesAllowed?: number
   program?: Program
+  /** The free month a friend's link gave this person, until they start it. It starts in Billing of their own space. */
+  ownMonth?: OwnMonth
+}
+export interface OwnMonth {
+  planName: string
+  /** When it can start. Undefined: now. */
+  from?: string
 }
 export interface Missions {
   /** By the server's name for each, in its order. */

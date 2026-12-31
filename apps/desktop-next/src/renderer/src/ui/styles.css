@@ -395,6 +395,19 @@ html[data-phone="keyboard"] main:has(textarea[data-composer]:not(:placeholder-sh
 .pass:only-child {
   --pass-at: 0em, 0em, 0em;
 }
+/* In a row of a list. */
+.passes-small {
+  width: 15em;
+  height: 20.5em;
+  font-size: 2.1px;
+}
+.passes-small > .pass {
+  top: 0;
+  border-radius: 2.2em;
+}
+.passes-small .pass-mark {
+  top: 2.3em;
+}
 /* The mark is cut into the face: an edge that catches light, the line, and the light that runs along it. */
 .pass-mark {
   position: absolute;

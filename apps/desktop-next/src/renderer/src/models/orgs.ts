@@ -3,6 +3,7 @@ import { useEffect } from 'react'
 import type { OrgChoice } from '@shared/rest/orgs'
 import { call } from '@/services/platform'
 import { switchOrg, useSignedIn } from './account'
+import { navigate } from './navigation'
 import { failed } from './notices'
 import { deviceStore } from './scope'
 
@@ -57,10 +58,12 @@ export const orgMeta = (org: OrgChoice) => (org.personal ? 'Just you' : [org.slu
 
 /** Where the app is moving to now. Meanwhile another pick does nothing. */
 export const useMovingTo = deviceStore<{ org?: string }>(() => ({}))
-export function pickOrg(org: string) {
+/** `to`: the page of Settings to open there. */
+export function pickOrg(org: string, to?: 'billing') {
   if (useMovingTo.getState().org) return
   useMovingTo.setState({ org })
-  void switchOrg(org)
+  void switchOrg(org, to)
+    .then(() => to && navigate('settings', { section: to }))
     .catch(failed("Couldn't switch organization"))
     .finally(() => useMovingTo.setState({ org: undefined }))
 }

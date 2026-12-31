@@ -209,12 +209,16 @@ export function browserPlatform(): Platform {
       emit('auth.state', auth)
       return auth
     },
-    'auth.switchOrg': async ({ org }) => {
+    'auth.switchOrg': async ({ org, to }) => {
+      if (FAKE) {
+        await gateway.post('/v1/orgs/switch', { org })
+        return emit('auth.state', await loadAuth())
+      }
       if (!site) return signedInElsewhere()
       // Its address has its name, and the switcher knows its id.
       const all = (await firstHandlers['orgs.list']!(undefined, gateway)) as OrgChoice[]
       // Settings stay open, at the same page. Nothing else is the same in another organization.
-      const settings = onSite.bar?.read()?.startsWith('/settings') ? location.pathname.slice(orgPath(site.org).length) + location.hash : ''
+      const settings = to ? `/settings/${to}` : onSite.bar?.read()?.startsWith('/settings') ? location.pathname.slice(orgPath(site.org).length) + location.hash : ''
       return leave(orgPath(all.find(({ id }) => id === org)?.slug ?? org) + settings)
     },
     'app.info': async () => ({ version: __APP_VERSION__, packaged: !import.meta.env.DEV, system: `web ${(await import('@shared/device')).browserOf(agent)}`, localSaving: true }),

@@ -10,6 +10,7 @@ import { Button, EmptyState, Icon, Input, Swap } from '@/ui'
 import type { Joined, Referrals } from '@shared/rest/referrals'
 import { GiveMonth } from './GiveMonth'
 import { figureEdges } from './layout'
+import { OwnMonth } from './OwnMonth'
 import { closed, type Count, countsOf, dollars, linkOf, missionsOf, nameOf, noneLeft, onX, progressOf, rewardOf, termsOf } from './words'
 
 const day = (at: string) => new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
@@ -28,6 +29,7 @@ export function ReferralsPage() {
       {({ first, people }) =>
         first ? (
           <>
+            {first.ownMonth && <OwnMonth month={first.ownMonth} day={day} />}
             <Offer data={first} joined={people.length} more={list.hasNextPage} />
             {first.program && <Redeem />}
             <Section title="People who joined" foot={list.isFetchNextPageError ? `Couldn't load more people. ${list.error?.message}` : undefined}>

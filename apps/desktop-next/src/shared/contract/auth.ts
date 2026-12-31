@@ -55,7 +55,8 @@ export interface AuthApi {
   'auth.signOut': { params: void; result: void }
   /** Opens the app with no account, for the work on this computer. It stays so until the person signs in. */
   'auth.continueWithout': { params: void; result: AuthState }
-  'auth.switchOrg': { params: { org: string }; result: void }
+  /** `to`: the page of Settings that the website opens there. The installed app goes to it itself. */
+  'auth.switchOrg': { params: { org: string; to?: 'billing' }; result: void }
 }
 
 export interface AuthEvents {

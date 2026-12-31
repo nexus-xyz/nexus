@@ -49,7 +49,7 @@ export const cancelSignIn = () => call('auth.cancel')
 export const signOut = () => call('auth.signOut')
 /** Opens the app with no account, for the work on this computer. Only where `platform().has.withoutAccount`. */
 export const continueWithoutAccount = () => call('auth.continueWithout')
-export const switchOrg = (org: string) => call('auth.switchOrg', { org })
+export const switchOrg = (org: string, to?: 'billing') => call('auth.switchOrg', { org, to })
 
 /**
  * How it stands with the person's account.
