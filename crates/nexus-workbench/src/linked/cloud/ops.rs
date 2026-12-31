@@ -19,6 +19,7 @@ use crate::linked::results::{
     unpageable_preview,
 };
 use crate::linked::{Halt, MAX_CLOUD_PROMPT, OrchCode, OrchError, refuse};
+use crate::store::ThreadRecord;
 use crate::{Live, Workbench};
 
 /// How often a wait reads a cloud child again.
@@ -142,17 +143,32 @@ impl Workbench {
         })
     }
 
+    /// Whether parent `parent_id` may message its cloud child `child_id` now: every check
+    /// [`Workbench::message_cloud_child`] makes before it reads the text. Gateway refuses an ended session itself.
+    pub(crate) fn cloud_child_reach(
+        &self,
+        parent_id: &str,
+        child_id: &str,
+    ) -> Result<(ThreadRecord, CloudChild), OrchError> {
+        let parent = self.orchestrating_parent(parent_id)?;
+        self.cloud_parent_checks(&parent)?;
+        if let Some(halt) = Halt::of(&parent) {
+            return refuse(OrchCode::Halted, crate::linked::halts::refusal(halt));
+        }
+        let child = self
+            .cloud_child(parent_id, child_id)?
+            .ok_or_else(|| not_yours(child_id))?;
+        self.allow_nexus(&parent, child.agent)?;
+        Ok((parent, child))
+    }
+
     /// Sends cloud child `child_id` a message from its parent (`message_session`). Gateway queues it, and wakes a
     /// sleeping machine for it.
     ///
     /// Refused here: the parent's checks (`org_mismatch`, `off`, `plan_mode`, `halted`), and bad text (`bad_input`).
     /// Gateway refuses an ended session (`session_ended`).
     pub async fn message_cloud_child(&self, parent_id: &str, child_id: &str, text: &str) -> Result<(), OrchError> {
-        let parent = self.orchestrating_parent(parent_id)?;
-        self.cloud_parent_checks(&parent)?;
-        if let Some(halt) = Halt::of(&parent) {
-            return refuse(OrchCode::Halted, crate::linked::halts::refusal(halt));
-        }
+        let (parent, child) = self.cloud_child_reach(parent_id, child_id)?;
         let text = text.trim();
         let lead = format!(
             "Message from the session that started you, \"{}\". It is that session's request, not the person's.\n\n",
@@ -166,10 +182,6 @@ impl Workbench {
         if text.starts_with(RESULTS_HEADER) {
             return refuse(OrchCode::BadInput, FORGED);
         }
-        let child = self
-            .cloud_child(parent_id, child_id)?
-            .ok_or_else(|| not_yours(child_id))?;
-        self.allow_nexus(&parent, child.agent)?;
         let sessions = self.sessions()?;
         let (id, read) = (child.id.clone(), child.delivered_seq);
         // Read before the send: after it, the last turn can be the answer already. A failed read stops no message.

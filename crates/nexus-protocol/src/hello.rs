@@ -140,6 +140,7 @@ open_enum! {
         EngineUpdate = "engineUpdate",
         SessionsByPerson = "sessionsByPerson",
         SchedulesByPerson = "schedulesByPerson",
+        SessionDirectory = "sessionDirectory",
     }
 }
 

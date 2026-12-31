@@ -165,6 +165,11 @@ impl Client {
                 });
                 ok::<ops::GetSession>(&now.await?)
             }
+            name if name == ops::ListSessionDirectory::INFO.name => {
+                let Empty {} = args::<ops::ListSessionDirectory>(call.args)?;
+                let directory = nexus_workbench::linked::mesh::session_directory::session_directory(self.workbench());
+                ok::<ops::ListSessionDirectory>(&directory.await)
+            }
             name if name == ops::ListSessionEvents::INFO.name => {
                 self.events(args::<ops::ListSessionEvents>(call.args)?).await
             }

@@ -1,8 +1,28 @@
+# Start the long waits first. The setup test still needs every thread to itself.
+[profile.crates]
+test-threads = 12
+
+[[profile.crates.overrides]]
+filter = '''
+  (binary_id(=nexus-host::remote) & test(=the_bootstrap_installs_starts_reaches_and_updates_the_host))
+  | (binary_id(=nexus-host::desktop_closed) & test(=a_schedule_runs_with_the_desktop_closed))
+  | (binary_id(=nexus-cloud::image) & test(/^(builds_the_image|nothing_is_built_when|a_snapshot_an_environment|a_failed_build_deletes|a_second_build_of|a_check_can_put)/))
+'''
+priority = 100
+
 # This test runs scripts as the machine's one setup user. Other tests end every process of that user, as a host does
 # when it starts, so it runs with no other test beside it.
 [[profile.default.overrides]]
 filter = 'package(nexus-workbench) & test(/^setup_user::tests::the_setup_script_runs_as_its_own_user/)'
 threads-required = "num-test-threads"
+
+# On macOS a busy runner can starve the settings lock waiter while the writer immediately takes the lock again.
+# Give the two threads the runner to themselves. Keep the real lock and the two-second deadline.
+[[profile.desktop.overrides]]
+platform = 'cfg(target_os = "macos")'
+filter = 'package(nexus-desktop-core) & test(=settings_file::tests::a_wait_gets_the_lock_from_a_writer_that_takes_it_again_and_again)'
+threads-required = "num-test-threads"
+priority = -100
 
 # The schedule needs a real minute. The scenarios can take longer than all the other Windows tests.
 # Start both first so shorter tests can run while they wait.

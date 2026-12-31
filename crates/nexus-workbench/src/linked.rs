@@ -16,6 +16,7 @@ pub mod inbox;
 mod list_projects;
 pub mod local_child;
 mod loop_guard;
+pub(crate) mod mentioned;
 pub mod merge;
 pub(crate) mod merge_back;
 pub mod merged;

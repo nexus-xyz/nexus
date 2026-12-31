@@ -619,7 +619,9 @@ async fn mentioned_sessions_reach_the_agent_but_not_the_log() {
     let said = heard(&events);
     assert!(said.contains(&format!("{typed}\n\n<mentions>\n")), "{said}");
     assert!(
-        said.contains(&format!("<session id=\"{first_id}\">\nTitle: Fix the login\n")),
+        said.contains(&format!(
+            "<session id=\"{first_id}\" where=\"local\">\nTitle: Fix the login\n"
+        )),
         "{said}"
     );
     assert!(said.contains("Person: Fix the login\nAgent: "), "{said}");
@@ -635,10 +637,12 @@ async fn mentioned_sessions_reach_the_agent_but_not_the_log() {
     .await;
     let events = wait_for(&s.api, &id, |events| turn_ends(events).len() == 2).await;
     assert_eq!(users(&events), [typed, again]);
+    // A message to a session that exists says whether its agent can message the mentioned one.
+    let reach = format!("<session id=\"{first_id}\" where=\"local\" reach=\"");
     assert!(
         events.iter().any(|e| e["event"]["text"]
             .as_str()
-            .is_some_and(|t| t.contains("Heard: recall And") && t.contains("Title: Fix the login"))),
+            .is_some_and(|t| t.contains("Heard: recall And") && t.contains(&reach))),
         "{events:?}"
     );
     s.api.workbench().shutdown().await;

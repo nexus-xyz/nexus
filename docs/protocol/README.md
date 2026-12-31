@@ -145,6 +145,7 @@ The server answers:
   that does not list it refuses the call.
 - An engine lists `cloudClones` when it offers `cloneCloudProject`.
 - An engine lists `folders` when it offers `listFolders`.
+- An engine lists `sessionDirectory` when it offers `listSessionDirectory`. See [Sessions elsewhere](#sessions-elsewhere).
 - A server lists `startNotes` when `createSession` takes `notes`. Another server ignores them.
 - A server lists `planAttachments` when a cloud start on the person's own plan takes files.
   That start is Gateway's `POST /v1/sessions` with `payer: plan`. Its `attachments` are the ids that
@@ -398,6 +399,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `installAgent` | Installs a missing agent, or updates one, on the engine's computer. It answers when the installer starts. | engine | none | internal |
 | `cancelAgentInstall` | Stops an install or an update that runs. | engine | none | internal |
 | `listSessions` | A page of session rows. | both | `sessions.read` | stable |
+| `listSessionDirectory` | The person's sessions on their other computers, on cloud machines and in bot runs, from Gateway's directory. | engine | none | internal |
 | `watchSessions` | The same rows, then each change. | both | `sessions.read` | stable |
 | `getSession` | One row, its open prompts and its current turn. | both | `sessions.read` | stable |
 | `listSessionEvents` | A page of stored events after a `seq`. | both | `sessions.read` | stable |
@@ -1609,6 +1611,18 @@ It is an internal operation of the engine: only the owner's app calls it, and an
   Two repositories with the same name get `owner-name`. This holds for a project with a single repository too.
   The query matches `path` or `cloudPath`.
 - For a cloud session, offer only the matches with `tracked` and use their `cloudPath`.
+
+### Sessions elsewhere
+
+An app lists the person's sessions on their other computers, on cloud machines and in bot runs with
+`listSessionDirectory`, under `sessionDirectory`.
+It is an internal operation of the engine: only the owner's app calls it.
+
+- The engine answers Gateway's session directory as it last read it. It reads the directory every few seconds.
+- The answer holds only the directory's metadata: no message and no transcript.
+- It leaves out the sessions of the engine's own computer, and the sessions that ended.
+- `reach` says how a message gets to the session: `direct` at once, or `held` until its computer is online.
+- With no directory, `sessions` is empty and `unavailable` says why: `signedOut` or `meshOff`.
 
 ## Shared memory
 
