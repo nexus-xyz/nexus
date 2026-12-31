@@ -94,8 +94,8 @@ export function Card({ title, fullTitle, about, agent, logo, place, note, error,
             {error}
           </p>
         )}
-        <footer className="mt-auto flex flex-row-reverse flex-wrap-reverse items-center justify-end gap-2 pl-11 [[data-hide-agent-logos]_&]:pl-0">
-          {note && <Swap of={typeof note === 'string' ? note : undefined} line className="mr-auto w-auto! text-xs text-muted-foreground"><span className="truncate">{note}</span></Swap>}
+        <footer data-answers className="mt-auto flex flex-row-reverse flex-wrap-reverse items-center justify-end gap-2 pl-11 [[data-hide-agent-logos]_&]:pl-0">
+          {note && <Swap of={typeof note === 'string' ? note : undefined} line className="mr-auto w-auto! text-xs phone:basis-full text-muted-foreground"><span className="truncate">{note}</span></Swap>}
           {footer}
         </footer>
       </section>
@@ -116,7 +116,7 @@ export function Card({ title, fullTitle, about, agent, logo, place, note, error,
         </p>
       )}
       <footer className="@container/footer flex flex-wrap items-center justify-end gap-2">
-        {note && <Swap of={typeof note === 'string' ? note : undefined} line className="mr-auto w-auto! text-xs text-muted-foreground"><span className="truncate">{note}</span></Swap>}
+        {note && <Swap of={typeof note === 'string' ? note : undefined} line className="mr-auto w-auto! text-xs phone:basis-full text-muted-foreground"><span className="truncate">{note}</span></Swap>}
         {footer}
       </footer>
     </section>

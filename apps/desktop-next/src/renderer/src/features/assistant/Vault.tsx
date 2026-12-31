@@ -89,7 +89,7 @@ function Request({ ask, place }: { ask: LoginAsk; place: number }) {
         <span key={line} className="block whitespace-pre-wrap">{line}</span>
       ))}
     >
-      {may && ask.until && <Select label={`How long Nexus may use ${ask.name}`} disabled={busy} value={length} onValueChange={(next: 'once' | 'until') => setLength(next)} options={[{ value: 'once', label: 'Once' }, { value: 'until', label: allowedText({ kind: 'until', until: ask.until }) }]} />}
+      {may && ask.until && <span className="flex phone:basis-full phone:*:flex-1"><Select label={`How long Nexus may use ${ask.name}`} disabled={busy} value={length} onValueChange={(next: 'once' | 'until') => setLength(next)} options={[{ value: 'once', label: 'Once' }, { value: 'until', label: allowedText({ kind: 'until', until: ask.until }) }]} /></span>}
       <Button size="sm" disabled={busy} aria-label={`Decline ${ask.name} on ${ask.site}`} onClick={decline}>
         Decline
       </Button>

@@ -30,7 +30,7 @@ export function Select<V extends string>({ value, onValueChange, options, placeh
       <S.Trigger
         aria-label={label}
         className={cn(
-          'transition-state inline-flex h-8 min-w-40 items-center justify-between gap-2 rounded-control bg-control px-2.5 text-sm text-foreground shadow-raised hover:bg-control-hover data-[placeholder]:text-faint disabled:opacity-50 [&>span:first-child]:truncate',
+          'transition-state inline-flex h-8 phone:h-11 min-w-40 items-center justify-between gap-2 rounded-control bg-control px-2.5 text-sm text-foreground shadow-raised hover:bg-control-hover data-[placeholder]:text-faint disabled:opacity-50 [&>span:first-child]:truncate',
           className,
         )}
       >

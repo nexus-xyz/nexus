@@ -6,7 +6,7 @@ const make = () => ({
   canManageBilling: true,
   mode: 'test',
   planCancelable: true as boolean,
-  plan: { plan: 'teams_pro_v4', status: 'active', interval: 'month', seats: 3, cancelAtPeriodEnd: false, pendingChange: null as object | null } as { plan: string; status: string; interval: string; seats: number; cancelAtPeriodEnd: boolean; pendingChange: object | null } | null,
+  plan: { plan: 'teams_pro_v4', status: 'active', interval: 'month', seats: 3, currentPeriodEnd: '2027-01-01T00:00:00Z', cancelAtPeriodEnd: false, pendingChange: null as object | null } as { plan: string; status: string; interval: string; seats: number; currentPeriodEnd: string; cancelAtPeriodEnd: boolean; pendingChange: object | null } | null,
   pricing: { markupBps: 500, thresholdUsd: '50.00', minPurchaseUsd: '10.00', defaultLimitUsd: '200.00', maxLimitUsd: '100000' },
   credits: { purchasedUsd: '50.000000', remainingUsd: '18.400000' },
   promotionalCreditUsd: '5.000000',

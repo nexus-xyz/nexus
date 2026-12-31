@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Row, ToolState } from '@/models/sessions'
-import { fold, type Item, type StepRow, withThoughts } from './folds'
+import { toolWords } from '@/lib/toolWords'
+import { fold, type Item, type StepRow, stepsOf, withThoughts } from './folds'
 
 let next = 0
 const tool = (name: string, state: ToolState = 'done', input: Record<string, unknown> = {}): Extract<Row, { kind: 'tool' }> => ({ kind: 'tool', key: `tool:${++next}`, id: String(next), name, input, state, children: [] })
@@ -66,6 +67,12 @@ describe('the header', () => {
     expect(head(linear, slack)).toBe('Used Linear and Slack')
     expect(head(linear, slack, github, 'Bash')).toBe('Used 4 tools')
     expect(cardOf([tool(linear), tool(slack), tool(github), tool('Bash', 'running')], true).label).toBe('Using 4 tools')
+  })
+
+  it('has words for a plan at work', () => {
+    expect(cardOf([tool('ExitPlanMode', 'running')], true).label).toBe(toolWords('ExitPlanMode').now)
+    // Written twice, and both are over.
+    expect(stepsOf([tool('ExitPlanMode'), tool('ExitPlanMode')], none, false).label).toBe(toolWords('ExitPlanMode').done)
   })
 
   it('does not count what Nexus does for itself, unless there is nothing else', () => {

@@ -4,6 +4,7 @@ import { ChevronDown, Columns2, FileDiff as FileDiffIcon, ListTree, RotateCw, Ro
 import type { Against, FileDiff as Diff, SessionGit } from '@shared/nexus-kit/protocol/types'
 import { reload, runGit, setChangesView, useChangesView, useDiffs, useGit, useTurns, useReadAfterTurns, readGitAgain, useWantedFile } from '@/models/workbench/changes'
 import { useFollow, useIsManual } from '@/models/workbench/follow'
+import { usePhone } from '@/models/settings'
 import { runInTerminal } from '@/models/workbench/run'
 import { offers, sayError } from '@/models/workbench/server'
 import { selectField } from '@/lib/selectField'
@@ -17,6 +18,7 @@ import { Counts, StatusLetter } from './marks'
 /** What changed in the session's folder, and what to do with it. */
 export function Changes({ session }: { session: string }) {
   const view = useChangesView(session)
+  const phone = usePhone()
   const git = useGit(session, view.repo)
   useReadAfterTurns(session)
   const repository = git.data?.repository
@@ -88,7 +90,7 @@ export function Changes({ session }: { session: string }) {
         }
       }}
     >
-      <div className="flex h-10 shrink-0 items-center gap-1 px-2">
+      <div className="flex h-10 phone:h-12 shrink-0 items-center gap-1 px-2">
         <Source session={session} git={git.data} against={view.against} />
         <span role="status" className="shrink-0 text-xs whitespace-nowrap text-muted-foreground">
           {diffs.isFetching && !diffs.data ? 'Loading…' : `${files.length === all.length ? '' : `${files.length} of `}${all.length} ${all.length === 1 ? 'file' : 'files'}`}
@@ -99,7 +101,8 @@ export function Changes({ session }: { session: string }) {
         </span>
         <span className="flex-1" />
         <IconButton icon={Search} label="Find in changes" onClick={() => setFinding((f) => !f)} active={finding} />
-        <IconButton icon={view.split ? Rows2 : Columns2} label={view.split ? 'Unified view' : 'Split view'} onClick={() => setChangesView(session, { split: !view.split })} />
+        {/* A phone is too narrow for two columns of code. */}
+        {!phone && <IconButton icon={view.split ? Rows2 : Columns2} label={view.split ? 'Unified view' : 'Split view'} onClick={() => setChangesView(session, { split: !view.split })} />}
         <IconButton icon={ListTree} label="File list" active={listed || !!wanted} onClick={() => setListed((l) => !l)} className="@[620px]:hidden" />
         <IconButton icon={RotateCw} label="Refresh" onClick={() => void reload(session)} busy={diffs.isFetching} />
       </div>
@@ -123,7 +126,7 @@ export function Changes({ session }: { session: string }) {
             {files.length === 0 ? <EmptyState className="flex-1" title="No file matches" description={`No changed file has “${view.filter.trim()}” in its path.`} /> : <DiffList
               session={session}
               files={files}
-              split={view.split}
+              split={view.split && !phone}
               folded={view.folded}
               onFold={(path, folded) => setChangesView(session, { folded: { ...view.folded, [path]: folded } })}
               place={commit && `of commit ${commit.slice(0, 7)}`}

@@ -1,24 +1,27 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowUpRight, CreditCard } from 'lucide-react'
 import { type CSSProperties, type ReactNode, useState } from 'react'
-import { confirm, Loaded, Row, SaveButton, Section, Status, useSave, useWeb } from '@/features/settings'
+import { confirm, Loaded, More, Row, SaveButton, Section, Status, useSave, useWeb } from '@/features/settings'
 import { cn } from '@/lib/cn'
 import { useAccess } from '@/models/access'
 import { notify } from '@/models/notices'
 import { call } from '@/services/platform'
-import { Button, Collapse, EmptyState, Icon, Input, Switch } from '@/ui'
-import { Meter } from '@/ui/Meter'
-import type { Billing as Summary, CardOnFile, Receipt } from '@shared/rest/billing'
+import { Button, Collapse, EmptyState, Icon, Input, Segmented, Switch } from '@/ui'
+import type { Billing as Summary, Receipt } from '@shared/rest/billing'
 import { limitProblem, purchaseProblem, topupProblem } from '@shared/rest/billingRules'
 import { billingNotices, brand, cardName } from './billingNotices'
 import { ACTIONS, chargeNotice, isOff, noReceipts, payAsYouGo, payAsYouGoAsk } from './charge'
 import { FreePeriod } from './FreePeriod'
 import { day, usd, utcDay } from './format'
-import { metersOf } from './freeUsage'
-import { Meters } from './Meters'
-import { Plans, SeatsSection } from './Plans'
+import { runs } from './freeUsage'
+import { CardLine, CreditsTile, PlanTile } from './BillingTop'
+import { Spent } from './BillingSpend'
+import { PlanSection, SeatsSection } from './Plans'
 import { rereadMs, useStripe } from './stripeReturn'
 import { buyCredits, canRepeat, checkedReceipts, useUnanswered } from './purchase'
+
+/** The amounts to buy with one press. */
+const PRESETS = ['10', '25', '100']
 
 export function Billing() {
   const summary = useQuery({ queryKey: ['billing'], queryFn: () => call('billing.summary'), refetchOnWindowFocus: 'always', refetchInterval: (query) => rereadMs(query.state.data) || (query.state.data?.planHold === 'settling' && 10_000) })
@@ -36,7 +39,11 @@ function Sections({ data }: { data: Summary }) {
   const stripe = useStripe()
   const client = useQueryClient()
   const receipts = useQuery({ queryKey: ['billing', 'receipts'], queryFn: () => call('billing.receipts') })
-  const save = useSave(['billing'])
+  // Each block says beside itself what came of a press in it.
+  const paper = useSave(['billing'])
+  const card = useSave(['billing'])
+  const backup = useSave(['billing'])
+  const promo = useSave(['billing'])
   const again = useSave(['billing'])
   const unanswered = useUnanswered()
   /** The first send is under way: the dialog says so, and the page under it stays as it was. */
@@ -46,7 +53,7 @@ function Sections({ data }: { data: Summary }) {
   const [other, setOther] = useState(false)
   const [code, setCode] = useState('')
   const portal = () =>
-    void save.save(async () => {
+    void paper.save(async () => {
       const { url } = await call('billing.portal')
       if (url) stripe(url)
     })
@@ -54,8 +61,8 @@ function Sections({ data }: { data: Summary }) {
   const { orgName } = useAccess()
   const [now] = useState(() => new Date())
   const notices = billingNotices(data, orgName || 'Your organization', now)
-  const meters = data.trial ? [] : metersOf(data.allowance)
-  const saveCard = (another?: boolean) => void save.save(async () => stripe((await call('billing.cardPage', { another })).url))
+  const saveCard = () => void card.save(async () => stripe((await call('billing.cardPage', {})).url))
+  const anotherCard = (by = backup) => void by.save(async () => stripe((await call('billing.cardPage', { another: true })).url))
   /** Stripe takes the card. The person turns it on when they are back: they see what it costs first. */
   const cardFirst = (what: string) =>
     confirm({
@@ -71,6 +78,17 @@ function Sections({ data }: { data: Summary }) {
       action: 'Make main card',
       run: () => call('billing.promoteBackup'),
     })
+  const keep = () =>
+    confirm({
+      title: 'Keep your plan as it is?',
+      body: `The ${data.live?.ends || data.live?.pending?.plan === 'free' ? 'cancellation' : 'scheduled change'} is removed, and your plan renews as before. Nothing is charged today.`,
+      action: 'Keep my plan',
+      cancel: 'Not now',
+      run: async () => {
+        await call('billing.keepPlan')
+        notify('Your plan stays as it is.', { tone: 'success' })
+      },
+    })
   const removeBackup = () =>
     confirm({
       title: 'Remove the backup card?',
@@ -83,14 +101,14 @@ function Sections({ data }: { data: Summary }) {
   const charge = data.after && chargeNotice(data.after, data.pricing.minFinalUsd)
   /** The bank's page or Stripe's: nothing is charged here. */
   const settle = (action: keyof typeof ACTIONS) =>
-    void save.save(async () => {
+    void card.save(async () => {
       const { url } = action === 'confirm' ? await call('billing.confirmPayment') : await call('billing.cardPage', { another: action === 'another' })
       if (url) stripe(url)
       else notify("The payment is on its way. It shows here once it's confirmed.")
     })
 
   const openReceipt = (r: Receipt) =>
-    save.save(async () => {
+    paper.save(async () => {
       const url = r.url || (await call('billing.receipt', { id: r.id })).url
       if (!url) throw new Error("Couldn't open the receipt. Try again.")
       // An invoice can be paid on its page. A receipt changes nothing.
@@ -131,7 +149,8 @@ function Sections({ data }: { data: Summary }) {
     })
   const pending = sending ? undefined : unanswered
 
-  const pricing = `${data.pricing.markupPercent === undefined ? '' : `AI that Nexus runs costs the provider's price${data.pricing.markupPercent ? ` plus ${data.pricing.markupPercent}%` : ''}. `}Your own plans and keys are free and never use this balance.`
+  const { markupPercent } = data.pricing
+  const pricing = `${markupPercent === undefined ? '' : `AI that Nexus runs costs the provider's price${markupPercent ? ` plus ${markupPercent}%` : ''}. `}Your own plans and keys never use credits.`
   const buying = pending ? (
     <>
       <span role="status" className="basis-full text-sm text-warning">
@@ -149,21 +168,21 @@ function Sections({ data }: { data: Summary }) {
     </>
   ) : (
     <>
-      {['10', '25', '100'].map((preset) => (
-        <Button key={preset} size="sm" variant={!other && amount === preset ? 'secondary' : 'ghost'} aria-pressed={!other && amount === preset} onClick={() => (setOther(false), setAmount(preset))}>
-          ${preset}
-        </Button>
-      ))}
-      {other ? (
-        <div className="w-20 animate-fade">
+      <Segmented
+        label="Amount"
+        value={other ? 'other' : amount}
+        onValueChange={(of) => {
+          setOther(of === 'other')
+          if (of !== 'other') setAmount(of)
+        }}
+        options={[...PRESETS.map((of) => ({ value: of, label: `$${of}` })), { value: 'other', label: 'Other' }]}
+      />
+      {other && (
+        <div className="w-20 animate-fade [&_input]:h-8">
           <Input autoFocus unit="$" aria-label="Amount in US dollars" inputMode="decimal" value={amount} onFocus={(e) => e.target.select()} onChange={(e) => setAmount(e.target.value)} aria-invalid={!!problem} />
         </div>
-      ) : (
-        <Button size="sm" variant="ghost" onClick={() => setOther(true)}>
-          Other
-        </Button>
       )}
-      <Button size="sm" variant="primary" disabled={!!problem} onClick={buy}>
+      <Button variant="primary" className="@max-[440px]/billing:grow" disabled={!!problem} onClick={buy}>
         {problem ? 'Buy' : `Buy $${amount.trim()}…`}
       </Button>
       {problem && (
@@ -172,6 +191,35 @@ function Sections({ data }: { data: Summary }) {
         </span>
       )}
     </>
+  )
+
+  /** Beside pay as you go while that is on. Before, it is one of the rare settings. */
+  const limit = data.after && (
+    <Amounts
+      nested={data.after.enabled}
+      label="Monthly limit"
+      anchor="limit"
+      fields={[['', String(data.after.limitUsd)]]}
+      problem={([limit]) => limitProblem(limit!, data.pricing.maxLimitUsd)}
+      title="Change the monthly limit?"
+      body={([limit]) => `Calls charged to your card stop at $${limit} a month.`}
+      // The limit alone changes: the setting stays as it is.
+      run={([limitUsd]) => call('billing.setAfterTheFact', { enabled: data.after!.enabled, limitUsd })}
+    />
+  )
+  const free = !!data.trial && runs(data.trial, now.getTime())
+  const plans = (
+    <PlanSection
+      data={data}
+      foot={
+        <>
+          {pricing}{' '}
+          <button type="button" className="text-foreground underline decoration-border underline-offset-3" onClick={() => web.openSite('/pricing')}>
+            See pricing
+          </button>
+        </>
+      }
+    />
   )
 
   return (
@@ -210,7 +258,7 @@ function Sections({ data }: { data: Summary }) {
               tone={charge.stops ? 'danger' : charge.action ? 'warning' : undefined}
               action={
                 charge.action && (
-                  <Button size="sm" disabled={save.busy} onClick={() => settle(charge.action!)}>
+                  <Button size="sm" disabled={card.busy} onClick={() => settle(charge.action!)}>
                     {ACTIONS[charge.action]}
                   </Button>
                 )
@@ -225,7 +273,7 @@ function Sections({ data }: { data: Summary }) {
               tone="warning"
               action={
                 (one.action === 'card' || one.action === 'another') && (
-                  <Button size="sm" disabled={save.busy} onClick={() => saveCard(one.action === 'another')}>
+                  <Button size="sm" disabled={card.busy} onClick={() => (one.action === 'another' ? anotherCard(card) : saveCard())}>
                     {one.action === 'another' ? 'Add another card' : 'Update card'}
                   </Button>
                 )
@@ -236,54 +284,29 @@ function Sections({ data }: { data: Summary }) {
           ))}
         </div>
       )}
-      <FreePeriod data={data} />
-      <section aria-label="Balance" data-anchor="balance" className="mb-5 grid overflow-hidden rounded-md bg-card shadow-sm ring-1 ring-ring-panel @min-[600px]/billing:has-[>dl]:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
-        <div data-anchor="buy" className="flex flex-col gap-1.5 px-7 pt-6 pb-6">
-          <span className="text-sm text-muted-foreground">Nexus credits</span>
-          <span className="font-mono text-figure tracking-[-0.02em] break-all text-foreground tabular-nums">
-            {usd(data.credits?.remainingUsd ?? 0)}
-            <span className="ml-1.5 text-[0.5em] tracking-normal text-faint">USD</span>
-          </span>
-          <span className="text-sm text-muted-foreground">{data.credits ? `of ${usd(data.credits.purchasedUsd)} bought${data.promotionalUsd ? ` · ${usd(data.promotionalUsd)} promotional` : ''}` : 'No credits bought yet'}</span>
-          {data.testMode && <span className="mt-1 self-start rounded-full px-2 py-1 font-mono text-xs tracking-[0.06em] text-faint uppercase ring-1 ring-border ring-inset">Stripe test mode</span>}
-          <div aria-label="Buy credits" role="group" className="mt-4 flex flex-wrap items-center gap-2">
+      {free ? (
+        <>
+          {card.status}
+          <FreePeriod data={data} />
+          <CreditsTile data={data} wide>
             {buying}
-          </div>
-          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
-            <Button size="sm" onClick={portal}>
-              Manage in Stripe
-              <Icon icon={ArrowUpRight} size={13} className="text-faint" />
-            </Button>
-            <span className="text-hint text-muted-foreground">Credits are one payment. You confirm it first.</span>
-          </div>
+          </CreditsTile>
+        </>
+      ) : (
+        <div className="grid gap-3 @min-[640px]/billing:grid-cols-2">
+          <PlanTile data={data} pay={{ busy: card.busy, status: card.status, keep, saveCard }} />
+          <CreditsTile data={data}>{buying}</CreditsTile>
         </div>
-        {(data.after?.enabled || data.card) && (
-          <dl className="m-0 flex flex-col border-t border-border @min-[600px]/billing:border-t-0 @min-[600px]/billing:border-l">
-            {data.after?.enabled && (
-              <Fact label="Pay as you go" value={`${usd(data.after.monthSpentUsd)}`} of={`/ ${usd(data.after.limitUsd)}`} note={`${usd(data.after.leftUsd)} left this month`}>
-                <Meter big used={data.after.limitUsd ? Math.round((data.after.monthSpentUsd / data.after.limitUsd) * 100) : 0} low={data.after.limitUsd > 0 && data.after.monthSpentUsd / data.after.limitUsd >= 0.8} className="col-span-full my-1.5" />
-              </Fact>
-            )}
-            {data.card && <Fact label="Main card" value={`${brand(data.card.brand)} •• ${data.card.last4}`} note={data.card.expYear ? `Expires ${String(data.card.expMonth).padStart(2, '0')}/${String(data.card.expYear).slice(-2)}` : undefined} />}
-          </dl>
-        )}
-      </section>
-      <div className="grid items-start gap-x-4 @min-[800px]/billing:grid-cols-2 @min-[800px]/billing:*:mt-0!">
-        <Section
-          title="Pay as you go"
-          anchor="pricing"
-          foot={pricing}
-          action={
-            <Button size="sm" variant="ghost" className="-my-1" onClick={() => web.openSite('/pricing')}>
-              Pricing
-              <Icon icon={ArrowUpRight} size={13} className="text-faint" />
-            </Button>
-          }
-        >
-          {!data.topup && !data.after && <Row label="Credits pay first" hint="Buy credits above. Nothing is charged after them." />}
-          {data.topup && (
+      )}
+      <div className="mt-3">
+        <Spent />
+      </div>
+      {!free && plans}
+      <Section title="Automatic payments" anchor="pricing">
+        {!data.topup && !data.after && <Row label="Credits pay first" hint="Buy credits above. Nothing is charged after them." />}
+        {data.topup && (
           <div>
-            <Row label="Auto top-up" anchor="auto-top-up" hint={data.topup.enabled ? `Adds ${usd(data.topup.addUsd)} when credits fall below ${usd(data.topup.belowUsd)}.` : 'Buys credits automatically before you run out.'}>
+            <Row label="Auto top-up" anchor="auto-top-up" hint={data.topup.enabled ? `Adds ${usd(data.topup.addUsd)} when credits fall below ${usd(data.topup.belowUsd)}.` : 'Buys credits before you run out.'}>
               <Switch
                 label="Auto top-up"
                 checked={data.topup.enabled}
@@ -302,6 +325,7 @@ function Sections({ data }: { data: Summary }) {
             {/* Saving the amounts of a top-up that is off would turn it on, so they show only while it is on. */}
             <Collapse open={data.topup.enabled} className="border-t border-border">
               <Amounts
+                nested
                 label="Top-up amounts"
                 anchor="topup-amounts"
                 fields={[['When below', String(data.topup.belowUsd)], ['Add', String(data.topup.addUsd)]]}
@@ -314,131 +338,100 @@ function Sections({ data }: { data: Summary }) {
           </div>
         )}
         {data.after && (
-          <Row label="Pay as you go" anchor="after" hint={payAsYouGo(data.after)}>
-            <Switch
-              label="Pay as you go"
-              checked={data.after.enabled}
-              onCheckedChange={(enabled) => {
-                if (enabled && !data.card) return cardFirst('Pay as you go')
-                confirm({
-                  title: enabled ? 'Turn on pay as you go?' : 'Turn off pay as you go?',
-                  body: enabled ? payAsYouGoAsk(data.after!, `your ${cardName(data.card!)}`) : 'Your card is charged now for any unpaid usage.',
-                  action: enabled ? 'Turn on' : 'Turn off',
-                  run: () => call('billing.setAfterTheFact', { enabled }),
-                })
-              }}
-            />
-          </Row>
-        )}
-        {data.after && (
-          <Amounts
-            nested
-            label="Monthly limit"
-            anchor="limit"
-            fields={[['', String(data.after.limitUsd)]]}
-            problem={([limit]) => limitProblem(limit!, data.pricing.maxLimitUsd)}
-            title="Change the monthly limit?"
-            body={([limit]) => `Calls charged to your card stop at $${limit} a month.`}
-            // The limit alone changes: the setting stays as it is.
-            run={([limitUsd]) => call('billing.setAfterTheFact', { enabled: data.after!.enabled, limitUsd })}
-          />
-        )}
-        </Section>
-        <Section title="Payment method" anchor="payment" action={save.status} foot={data.card && data.backup !== undefined ? 'Auto top-ups and usage charges the main card declines are tried once on the backup card.' : undefined}>
-          <Row
-            icon={CreditCard}
-            label={data.card ? <CardLabel card={data.card} tag="Main" /> : 'No card yet'}
-            hint={data.card ? expiry(data.card) : 'You enter it on Stripe in your browser. Nexus never sees the number.'}
-          >
-            <Button size="sm" disabled={save.busy} onClick={() => saveCard()}>
-              {data.card ? 'Update' : 'Add card'}
-            </Button>
-          </Row>
-          {data.card && data.backup !== undefined && (
-            <Row
-              icon={CreditCard}
-              anchor="backup-card"
-              label={data.backup ? <CardLabel card={data.backup} tag="Backup" /> : 'Backup card'}
-              hint={data.backup ? expiry(data.backup) : 'Charged when the main card is declined, so calls keep running.'}
-            >
-              {data.backup && (
-                <>
-                  <Button size="sm" variant="ghost" onClick={swap}>
-                    Make main card
-                  </Button>
-                  <Button size="sm" variant="ghost" onClick={removeBackup}>
-                    Remove
-                  </Button>
-                </>
-              )}
-              {!data.backup && (
-                <Button size="sm" disabled={save.busy} onClick={() => saveCard(true)}>
-                  Add backup card
-                </Button>
-              )}
+          <div>
+            <Row label="Pay as you go" anchor="after" hint={payAsYouGo(data.after)}>
+              <Switch
+                label="Pay as you go"
+                checked={data.after.enabled}
+                onCheckedChange={(enabled) => {
+                  if (enabled && !data.card) return cardFirst('Pay as you go')
+                  confirm({
+                    title: enabled ? 'Turn on pay as you go?' : 'Turn off pay as you go?',
+                    body: enabled ? payAsYouGoAsk(data.after!, `your ${cardName(data.card!)}`) : 'Your card is charged now for any unpaid usage.',
+                    action: enabled ? 'Turn on' : 'Turn off',
+                    run: () => call('billing.setAfterTheFact', { enabled }),
+                  })
+                }}
+              />
             </Row>
-          )}
-          {/* An older server tells nothing of a backup card. */}
-          {data.backup === undefined && <Row label="Backup card" open={() => web.open('/settings/billing')} away />}
-        </Section>
-      </div>
-      {meters.length > 0 && (
-        <Section title="Included this month" anchor="included" foot={data.allowance?.resetsAt && `Resets ${day(data.allowance.resetsAt)}.`}>
-          <Meters meters={meters} stops={!data.credits?.remainingUsd && !data.after?.enabled} />
-        </Section>
-      )}
-      <Plans data={data} />
+            <Collapse open={data.after.enabled} className="border-t border-border">
+              {limit}
+            </Collapse>
+          </div>
+        )}
+        {data.backup && (
+          <div data-anchor="backup-card" className="py-3">
+            <CardLine card={data.backup} none="" tag="Backup">
+              <Button size="sm" variant="ghost" onClick={swap}>
+                Make main card
+              </Button>
+              <Button size="sm" variant="ghost" onClick={removeBackup}>
+                Remove
+              </Button>
+            </CardLine>
+          </div>
+        )}
+      </Section>
       <SeatsSection data={data} />
       <Section
-        title={receipts.data?.length ? `Receipts · ${receipts.data.length} ${receipts.data.length === 1 ? 'payment' : 'payments'}` : 'Receipts'}
+        title="Receipts"
         anchor="receipts"
         action={
-          receipts.data?.length ? (
-            <Button size="sm" variant="ghost" className="-my-1" onClick={() => void navigator.clipboard.writeText(csv(receipts.data)).then(() => notify('Copied the receipts as CSV'))}>
-              Copy as CSV
-            </Button>
-          ) : null
+          <div className="-my-1 flex items-center gap-2">
+            {paper.status}
+            {!!receipts.data?.length && (
+              <Button size="sm" variant="ghost" onClick={() => void navigator.clipboard.writeText(csv(receipts.data)).then(() => notify('Copied the receipts as CSV'))}>
+                Copy as CSV
+              </Button>
+            )}
+          </div>
         }
       >
         <Loaded query={receipts} what="receipts">
           {(all) => <Receipts rows={all} empty={noReceipts(data.after)} open={(r) => void openReceipt(r)} />}
         </Loaded>
-      </Section>
-      <Section anchor="company">
-        <Row label="Billing details" hint="Company, address and tax ID, printed on every receipt. Stripe keeps them, with the billing email.">
-          <Button size="sm" disabled={save.busy} onClick={portal}>
-            Edit in Stripe
+        <Row label="Billing details" anchor="company" hint="Company, address, tax ID and email on your receipts.">
+          <Button size="sm" disabled={paper.busy} onClick={portal}>
+            Manage in Stripe
             <Icon icon={ArrowUpRight} size={13} className="text-faint" />
           </Button>
         </Row>
       </Section>
-      <Section title="Promo code" anchor="code">
-        <form
-          className="flex flex-wrap gap-2 py-3"
-          onSubmit={(e) => {
-            e.preventDefault()
-            void save.save(async () => notify((await call('billing.redeem', { code: code.trim() })).message, { tone: 'success' })).then((ok) => ok && setCode(''))
-          }}
-        >
-          <Input aria-label="Promo or partner code" placeholder="Promo or partner code" value={code} onChange={(e) => setCode(e.target.value)} className="min-w-52 flex-1" />
-          <Button type="submit" disabled={!code.trim()} loading={save.busy}>
-            Redeem
-          </Button>
-        </form>
-      </Section>
+      {/* A free period asks for its plan at the top: the whole list, with yearly prices, comes last. */}
+      {free && plans}
+      <More holds={['code', ...(data.backup ? [] : ['backup-card']), ...(data.after?.enabled ? [] : ['limit'])]}>
+        {data.after && !data.after.enabled && limit}
+        {data.card && data.backup === null && (
+          <Row label="Backup card" anchor="backup-card" hint="Charged when the main card is declined.">
+            {backup.status}
+            <Button size="sm" disabled={backup.busy} onClick={() => anotherCard()}>
+              Add backup card
+            </Button>
+          </Row>
+        )}
+        {/* An older server tells nothing of a backup card. */}
+        {data.backup === undefined && <Row label="Backup card" anchor="backup-card" open={() => web.open('/settings/billing')} away />}
+        <Row label="Promo code" anchor="code">
+          <form
+            className="flex flex-wrap items-center justify-end gap-2"
+            onSubmit={(e) => {
+              e.preventDefault()
+              void promo.save(async () => notify((await call('billing.redeem', { code: code.trim() })).message, { tone: 'success' })).then((ok) => ok && setCode(''))
+            }}
+          >
+            {promo.status}
+            <div className="w-52">
+              <Input aria-label="Promo or partner code" placeholder="Promo or partner code" value={code} onChange={(e) => setCode(e.target.value)} />
+            </div>
+            <Button size="sm" type="submit" disabled={!code.trim()} loading={promo.busy}>
+              Redeem
+            </Button>
+          </form>
+        </Row>
+      </More>
     </div>
   )
 }
-
-const expiry = (card: CardOnFile) => (card.expYear ? `Expires ${String(card.expMonth).padStart(2, '0')}/${String(card.expYear).slice(-2)}` : '')
-
-/** A card's name, and which of the two it is. */
-const CardLabel = ({ card, tag }: { card: CardOnFile; tag: string }) => (
-  <>
-    {cardName(card)}
-    <span className="ml-2 font-mono text-xs tracking-[0.06em] text-faint uppercase">{tag}</span>
-  </>
-)
 
 /**
  * What needs the person, over the page: a dot and a sentence, with its one way out at the end. Amber when someone must
@@ -459,19 +452,6 @@ function Banner({ tone, action, children }: { tone?: 'warning' | 'danger'; actio
   )
 }
 
-/** One fact beside the credits: a name, its value in figures, and one short line. */
-const Fact = ({ label, value, of, note, children }: { label: string; value: string; of?: string; note?: string; children?: ReactNode }) => (
-  <div className="grid flex-1 grid-cols-[minmax(0,1fr)_auto] content-center items-center gap-x-4 gap-y-0.5 px-6 py-4 not-first:border-t not-first:border-border">
-    <dt className="text-sm text-muted-foreground">{label}</dt>
-    <dd className="m-0 text-right font-mono text-title text-foreground tabular-nums">
-      {value}
-      {of && <span className="text-faint"> {of}</span>}
-    </dd>
-    {children}
-    {note && <dd className="col-span-full m-0 text-sm text-faint">{note}</dd>}
-  </div>
-)
-
 const STATUS: Record<string, 'good' | 'waiting' | 'bad' | 'quiet'> = { paid: 'good', succeeded: 'good', open: 'waiting', pending: 'waiting', processing: 'waiting', failed: 'bad', uncollectible: 'bad' }
 
 /** One row a payment: when, what for, how it stands, how much, and its paper. In a narrow place the status goes. */
@@ -482,9 +462,9 @@ function Receipts({ rows, empty, open }: { rows: readonly Receipt[]; empty: stri
     <div className="@container/receipts -mx-4 overflow-x-auto">
       <table aria-label="Receipts" className="selectable w-full text-left text-base">
         <thead>
-          <tr className="border-b border-border font-mono text-xs tracking-[0.06em] text-faint uppercase">
-            <th className="py-3 pr-3 pl-4 font-normal">Date</th>
-            <th className="py-3 pr-3 font-normal">For</th>
+          <tr className="sr-only">
+            <th className={cn('py-3 pr-3 pl-4 font-normal', narrow)}>Date</th>
+            <th className="py-3 pr-3 font-normal @max-md/receipts:pl-4">For</th>
             <th className={cn('py-3 pr-3 font-normal', narrow)}>Status</th>
             <th className="py-3 pr-3 text-right font-normal">Amount</th>
             <th className="py-3 pr-4">
@@ -495,14 +475,17 @@ function Receipts({ rows, empty, open }: { rows: readonly Receipt[]; empty: stri
         <tbody className="divide-y divide-border">
           {rows.map((r) => (
             <tr key={r.id} className="transition-state hover:bg-hover">
-              <td className="h-12 pr-3 pl-4 font-mono text-sm whitespace-nowrap text-muted-foreground">{day(r.at)}</td>
-              <td className="w-full max-w-0 min-w-32 pr-3 text-foreground [overflow-wrap:anywhere]">{r.what}</td>
+              <td className={cn('h-12 pr-3 pl-4 whitespace-nowrap text-muted-foreground tabular-nums', narrow)}>{day(r.at)}</td>
+              <td className="h-12 w-full max-w-0 min-w-24 pr-3 text-foreground [overflow-wrap:anywhere] @max-md/receipts:py-2 @max-md/receipts:pl-4">
+                {r.what}
+                <div className="hidden text-sm text-muted-foreground tabular-nums @max-md/receipts:block">{day(r.at)}</div>
+              </td>
               <td className={cn('pr-3', narrow)}>
                 <Status tone={STATUS[r.status] ?? 'quiet'}>
                   <span className="text-sm capitalize">{r.status}</span>
                 </Status>
               </td>
-              <td className="pr-3 text-right font-mono whitespace-nowrap text-foreground tabular-nums">{usd(r.amountUsd)}</td>
+              <td className="pr-3 text-right whitespace-nowrap text-foreground tabular-nums">{usd(r.amountUsd)}</td>
               <td className="pr-4 text-right whitespace-nowrap">
                 {(r.url || r.receipt) && (
                   <Button size="sm" variant="ghost" onClick={() => open(r)}>

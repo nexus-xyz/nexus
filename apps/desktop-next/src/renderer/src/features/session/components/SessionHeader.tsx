@@ -5,9 +5,11 @@ import { cn } from '@/lib/cn'
 import { splitRefs } from '@/lib/artifactRefs'
 import { EntryItems } from '@/features/menus'
 import { navigate } from '@/models/navigation'
+import { commands } from '@/models/registry'
 import { Slot } from '@/models/registry/Slot'
+import { usePhone } from '@/models/settings'
 import { isStart, liveNow, updateSession, useLive, useProject, useSessionRow, useWhole } from '@/models/sessions'
-import { IconButton, Input, Menu, MenuContent, MenuItem, MenuTrigger, ViewBar } from '@/ui'
+import { IconButton, Input, Menu, MenuContent, MenuItem, MenuSeparator, MenuSub, MenuTrigger, ViewBar } from '@/ui'
 import { splitSent } from '../sent'
 import { goTo } from '../find'
 import { useRenaming } from '../renaming'
@@ -20,12 +22,14 @@ export function SessionHeader({ session }: { session: string }) {
   const renaming = useRenaming((s) => s === session)
   // No server knows it yet: there is nothing to do with it.
   const begins = isStart(session)
+  const phone = usePhone()
   if (!row) return <ViewBar />
   const tag = row.archived ? 'Archived' : row.listing?.snoozedUntil ? 'Snoozed' : row.listing?.settled ? 'Done' : undefined
   return (
-    // In a narrow bar, keep the tools beside the window buttons and give the title the row below.
+    // On a phone it is one row, and what the bar has no room for is in the menu.
+    // In another narrow bar, keep the tools beside the window buttons and give the title the row below.
     <ViewBar className="@container h-auto flex-wrap gap-y-0">
-      <div className={cn('flex h-bar min-w-0 flex-1 items-center gap-2 text-sm', !begins && '@max-[400px]:order-last @max-[400px]:-ml-(--bar-lead,0px) @max-[400px]:basis-[calc(100%+var(--bar-lead,0px))]')}>
+      <div className={cn('flex h-bar min-w-0 flex-1 items-center gap-2 text-sm', !begins && '@max-[400px]:order-last @max-[400px]:-ml-(--bar-lead,0px) @max-[400px]:basis-[calc(100%+var(--bar-lead,0px))] phone:order-none! phone:ml-0! phone:min-w-24 phone:basis-24! phone:gap-0')}>
         {project && (
           <>
             <span className="max-w-[30%] shrink-0 truncate text-muted-foreground @max-[480px]:hidden">{project.name}</span>
@@ -52,6 +56,7 @@ export function SessionHeader({ session }: { session: string }) {
             <IconButton icon={MoreHorizontal} label="Session options" tooltip={false} />
           </MenuTrigger>
           <MenuContent>
+            {phone && <Tools session={session} />}
             <EntryItems menu="session" about={{ session }} />
           </MenuContent>
         </Menu>}
@@ -62,11 +67,27 @@ export function SessionHeader({ session }: { session: string }) {
           </span>
         )}
       </div>
-      <div className="ml-auto flex min-h-bar shrink-0 items-center gap-1 empty:hidden @max-[400px]:w-full @max-[400px]:flex-wrap @max-[400px]:justify-end">
+      <div className="ml-auto flex min-h-bar shrink-0 items-center gap-1 empty:hidden @max-[400px]:w-full @max-[400px]:flex-wrap @max-[400px]:justify-end phone:w-auto!">
         {!begins && <Jump session={session} />}
         {!begins && <Slot name="session.header" session={session} />}
       </div>
     </ViewBar>
+  )
+}
+
+/** What a wider bar has as buttons. */
+function Tools({ session }: { session: string }) {
+  return (
+    <>
+      {['ide.toggle', 'terminal.toggle'].map((id) => {
+        const command = commands.get(id)
+        return command && command.when?.() !== false && <MenuItem key={id} icon={command.icon} movesFocus onSelect={command.run}>{command.label}</MenuItem>
+      })}
+      <MenuSub icon={ListTree} label="Jump to a message">
+        <Messages session={session} />
+      </MenuSub>
+      <MenuSeparator />
+    </>
   )
 }
 

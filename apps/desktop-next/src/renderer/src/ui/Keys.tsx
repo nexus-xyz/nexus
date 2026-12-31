@@ -34,10 +34,10 @@ const SIGNS: Record<string, [IconType, string]> = {
   ArrowRight: [ArrowRight, 'Right'],
 }
 
-/** `quiet`: no caps around them, for a hint beside a name. `small`: in a line of small words. */
+/** `quiet`: no caps around them, for a hint beside a name. A phone has no keys to press, so none is there. `small`: in a line of small words. */
 export function Keys({ caps, quiet, small, className }: { caps: Caps; quiet?: boolean; small?: boolean; className?: string }) {
   return (
-    <span className={cn('inline-flex shrink-0 items-center', quiet ? 'gap-0.5 text-faint' : 'gap-1 text-foreground', className)}>
+    <span className={cn('inline-flex shrink-0 items-center', quiet ? 'gap-0.5 text-faint phone:hidden' : 'gap-1 text-foreground', className)}>
       {caps.map((cap, at) => {
         const sign = SIGNS[cap]
         return (

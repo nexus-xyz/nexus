@@ -125,7 +125,7 @@ export function Attachments({ files }: { files: Attachment[] }) {
             <button type="button" aria-label={`${video ? 'Play' : 'View'} ${file.name}`} onClick={() => select(index)} className="group/preview relative flex w-full items-center justify-center focus-visible:outline-offset-[-2px]">
               {video ? <span className="flex h-28 w-full items-center justify-center bg-hover"><span className="rounded-full bg-lid p-3 shadow-pop group-hover/preview:bg-control-hover"><Icon icon={Play} size={22} /></span></span> : <>
                 <Thumbnail file={file} />
-                <span className="absolute right-2 bottom-2 rounded-sm bg-lid p-1.5 opacity-0 shadow-pop group-focus-visible/preview:opacity-100 group-hover/preview:opacity-100"><Icon icon={Maximize2} size={14} /></span>
+                <span className="absolute right-2 bottom-2 rounded-sm bg-lid p-1.5 opacity-0 shadow-pop finger:opacity-100 group-focus-visible/preview:opacity-100 group-hover/preview:opacity-100"><Icon icon={Maximize2} size={14} /></span>
               </>}
             </button>
             <div className="flex items-center gap-2 px-3 py-2">

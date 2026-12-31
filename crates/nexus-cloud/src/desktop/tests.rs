@@ -165,6 +165,14 @@ fn the_agent_is_told_where_it_runs_in_a_few_plain_lines() {
         !AGENT_INSTRUCTIONS.contains("<!--"),
         "it would end the app's block early"
     );
+    // nexus-host's `push_note` finds this line by its start, and replaces it on a machine that cannot push. A change
+    // to the line's start must change `PUSH_LINE_START` there too.
+    assert!(
+        AGENT_INSTRUCTIONS
+            .lines()
+            .any(|line| line.starts_with("- When the work is done, push the branch")),
+        "nexus-host's push line"
+    );
 }
 
 /// Gateway's machine names its size as `size` or, as boat does, `type`; its specs are `vcpu` and `memoryGB` when

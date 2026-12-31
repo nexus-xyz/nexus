@@ -17,7 +17,7 @@ const people = async (page: Page) => {
 
 /** A purchase that got no answer: the page holds it, and offers only that one again. */
 async function unanswered(page: Page) {
-  await page.getByRole('button', { name: 'Other', exact: true }).click()
+  await page.getByRole('radio', { name: 'Other', exact: true }).click()
   await page.getByRole('textbox', { name: 'Amount in US dollars' }).fill('999')
   await page.getByRole('button', { name: 'Buy $999…' }).click()
   await page.getByRole('button', { name: 'Buy $999', exact: true }).click()
@@ -970,9 +970,19 @@ export default {
       await page.getByText("We don't know if your $999 purchase").waitFor()
     },
   },
-  /** The whole page at once: the balance panel, pay as you go beside the cards, the receipts. */
+  /** The whole page at once: the plan beside the credits, what was spent, the plans, the payments. */
   'billing-overview': at('billing', 'Receipts', { size: [1280, 1700] }),
   'billing-overview-narrow': at('billing', 'Receipts', { size: [760, 2100] }),
+  'billing-phone': at('billing', 'Receipts', { size: [320, 700] }),
+  /** What few need is behind one row, and a link to it opens that. */
+  'billing-more': {
+    path: '/settings?section=billing&row=code',
+    run: async (page) => {
+      await page.getByRole('textbox', { name: 'Promo or partner code' }).scrollIntoViewIfNeeded()
+      await page.getByLabel('Monthly limit, in US dollars').waitFor()
+      await page.getByRole('button', { name: 'Add backup card' }).waitFor()
+    },
+  },
   /** Who may not change billing: whose it is, the seats, and nothing that fails. */
   'billing-member': { ...at('billing', "You have a seat"), world: 'member', refused: '403', run: asksOwner },
   'billing-member-phone': { ...at('billing', "You have a seat"), world: 'member', refused: '403', size: [390, 780] },
@@ -1169,7 +1179,7 @@ export default {
   'plan-discount': {
     world: 'plan-discount',
     path: '/settings?section=billing',
-    run: async (page) => page.getByText('Your plan: 20% off until', { exact: false }).scrollIntoViewIfNeeded(),
+    run: async (page) => page.getByText('20% off until', { exact: false }).scrollIntoViewIfNeeded(),
   },
   /** While a change settles, no plan can be bought, switched or cancelled. */
   'plan-settling': {

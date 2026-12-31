@@ -21,10 +21,11 @@ export const WaitingLines = ({ what, rows = 6 }: { what: string; rows?: number }
 )
 
 /** A page of its own route (Inbox, Library, Models…): a bar with its name, then a centred column that scrolls. */
-export function Page({ title, actions, wide, fill, children }: { title: string; actions?: ReactNode; wide?: boolean; fill?: boolean; children: ReactNode }) {
+export function Page({ title, lead, actions, wide, fill, children }: { title: string; /** Before the name: the way back on a phone. */ lead?: ReactNode; actions?: ReactNode; wide?: boolean; fill?: boolean; children: ReactNode }) {
   return (
     <>
       <ViewBar border>
+        {lead}
         <h1 className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{title}</h1>
         <div className="no-drag flex items-center gap-2">{actions}</div>
       </ViewBar>

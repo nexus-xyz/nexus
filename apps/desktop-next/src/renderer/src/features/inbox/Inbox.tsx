@@ -146,9 +146,9 @@ function News({ unread }: { unread: readonly Entry[] }) {
   const [first, second, ...more] = groups
   const words = !second ? first!.title : more.length === 0 ? `${first!.title}, and ${second.title}` : `${first!.title}, ${second.title}, and ${more.length} more`
   return (
-    <button type="button" onClick={() => navigate('inbox', { view: 'updates' })} className="transition-state focus-ring animate-fade mt-10 flex h-12 w-full items-center gap-3 rounded-lg bg-well px-4 text-left text-sm text-secondary hover:bg-hover hover:text-foreground">
+    <button type="button" onClick={() => navigate('inbox', { view: 'updates' })} className="transition-state focus-ring animate-fade mt-10 flex min-h-12 w-full phone:py-3 items-center gap-3 rounded-lg bg-well px-4 text-left text-sm text-secondary hover:bg-hover hover:text-foreground">
       <EntryMark entry={first!.items[0]!} />
-      <span className="min-w-0 flex-1 truncate">{words}</span>
+      <span className="min-w-0 flex-1 truncate phone:whitespace-normal">{words}</span>
       <Icon icon={ChevronRight} size={16} className="text-faint" />
     </button>
   )

@@ -35,7 +35,7 @@ export function Identity() {
     <>
       <Row label="Organization name">
         {!forLogo && status}
-        <Input className="w-56!" aria-label="Organization name" maxLength={80} disabled={busy} value={draft ?? name} onChange={(e) => setDraft(e.target.value)} />
+        <Input data-long className="w-56!" aria-label="Organization name" maxLength={80} disabled={busy} value={draft ?? name} onChange={(e) => setDraft(e.target.value)} />
         <SaveButton aria-label="Save organization name" changed={!!typed && typed !== name} disabled={busy} onClick={() => void update({ name: typed })} />
       </Row>
       <Row label="Logo" lead={<Avatar name={name} src={logo} size={28} square />} hint="PNG, JPEG or WebP up to 1 MB">

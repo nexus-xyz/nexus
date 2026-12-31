@@ -59,7 +59,7 @@ function Open({ web, session, apart }: { web: WebState; session: string; apart: 
   return (
     <div className="flex h-full min-h-0 flex-col">
       {web.tabs.length > 0 && <TabStrip web={web} session={session} />}
-      <div className="@container flex h-10 shrink-0 items-center gap-0.5 border-b border-border px-2">
+      <div className="@container flex h-10 phone:h-12 shrink-0 items-center gap-0.5 border-b border-border px-2">
         <IconButton {...button('Back')} icon={ArrowLeft} disabled={!tab?.back} onClick={() => act(call('app.web.act', { session, act: 'back' }))} />
         <IconButton {...button('Forward')} icon={ArrowRight} disabled={!tab?.forward} onClick={() => act(call('app.web.act', { session, act: 'forward' }))} />
         <IconButton {...button(tab?.loading ? 'Stop loading' : 'Reload')} icon={tab?.loading ? X : RotateCw} disabled={!tab?.url} onClick={() => act(call('app.web.act', { session, act: tab?.loading ? 'stop' : 'reload' }))} />
@@ -140,7 +140,7 @@ function TabStrip({ web, session }: { web: WebState; session: string }) {
     ;(event.currentTarget.parentElement?.parentElement?.children[web.tabs.indexOf(next)]?.querySelector('[role=tab]') as HTMLElement | null)?.focus()
   }
   return (
-    <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border px-2">
+    <div className="flex h-9 phone:h-12 shrink-0 items-center gap-1 border-b border-border px-2">
       <div role="tablist" aria-label="Pages" className="scroll-x flex min-w-0 flex-1 items-center gap-0.5">
         {web.tabs.map((tab, at) => {
           const active = tab.id === web.active
@@ -151,7 +151,7 @@ function TabStrip({ web, session }: { web: WebState; session: string }) {
                 <span className="truncate">{nameOf(tab)}</span>
               </button>
               {tab.agent && <span role="img" title="The agent may use this tab" aria-label="The agent may use this tab" className="size-1.5 shrink-0 rounded-full bg-info" />}
-              <IconButton icon={X} size="sm" label={`Close ${nameOf(tab)}`} tooltip={false} className={cn('size-6! -m-[3px] rounded-control border-[3px]', !active && 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100')} onClick={() => act(call('app.web.close', { session, tab: tab.id }))} />
+              <IconButton icon={X} size="sm" label={`Close ${nameOf(tab)}`} tooltip={false} className={cn('size-6! -m-[3px] rounded-control border-[3px]', !active && 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 finger:opacity-100')} onClick={() => act(call('app.web.close', { session, tab: tab.id }))} />
             </div>
           )
         })}

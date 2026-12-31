@@ -43,6 +43,7 @@ export function Browse() {
       <form onSubmit={(e) => (e.preventDefault(), setQ(typed.trim()))}>
         <PageSearch
           label="Search the catalog"
+          wrap="phone"
           maxLength={100}
           value={typed}
           onChange={(e) => setTyped(e.target.value)}
@@ -205,7 +206,7 @@ export function Offer({ handle, slug, title, summary = '', referrer }: { handle:
       {(item) => (
         <>
           <div className="mb-6 flex flex-wrap items-start gap-3">
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 phone:basis-full">
               <h2 className="text-md font-semibold break-words [[data-one]_&]:text-lg">{item.title || title || slug}</h2>
               <p className="text-sm break-words text-muted-foreground">{[`${KIND_NAME[item.kind]} · By ${item.handle} · version ${item.version}`, visible(summary)].filter(Boolean).join('. ')}</p>
             </div>

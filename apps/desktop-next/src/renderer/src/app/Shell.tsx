@@ -5,7 +5,7 @@ import { SidePane } from '@/features/side-pane'
 import { Sidebar, SidebarRail } from '@/features/sidebar'
 import { TerminalPanel } from '@/features/terminal'
 import { sessionWidth, useIdeRoom, useIdeSizes, useIsIde, usePlace } from '@/models/ide'
-import { useNavigation, useRoute } from '@/models/navigation'
+import { hasOwnBack, useNavigation, useRoute } from '@/models/navigation'
 import { LAID_OVER, closePane, useMaximized, useOpenTool, usePane } from '@/models/pane'
 import { idle } from '@/models/registry'
 import { useHasMachine, useOpenSession, useSessionRow, useSidebar } from '@/models/sessions'
@@ -61,17 +61,20 @@ export function Shell() {
   // The terminals under the page: at their largest they are all there is of it.
   const machine = useHasMachine(at)
   const large = usePanel(at).show === 'maximized' && machine
-  const sidebar = useSidebarShown() && !ide
+  // A phone shows one of them at a time: the editor has the page, and the session comes back when it is closed.
+  const phone = usePhone()
+  const ideWide = ide && !phone
+  const sidebar = useSidebarShown() && !ideWide
   // Over the page in a tiny window, so that the title keeps its room: a press beside it puts it away.
   const tiny = useSidebarOver()
-  const over = tiny && !ide
+  const over = tiny && !ideWide
   const docked = sidebar && !over
   const drawn = useSidebarDrawn(sidebar)
   const width = useSettings((s) => s.sidebarWidth)
   const session = useOpenSession()
   const tool = useOpenTool(session)
   // The pane can take the main view's place too.
-  const max = useMaximized(session) && !!tool
+  const max = useMaximized(session) && !!tool && !phone
   const { has, os } = platform()
   // In a narrow window the pane lies over the conversation instead of squeezing it, and a press beside it puts it away.
   const drawer = usePane((s) => s.narrow) && !!tool && !max
@@ -114,7 +117,6 @@ export function Shell() {
   const [had, setHad] = useState(now)
   const forward = useNavigation((s) => s.forward.length > 0)
   const back = useNavigation((s) => s.back.length > 0)
-  const phone = usePhone()
   /** The pane that was closed, while it still leaves. */
   const [leaving, setLeaving] = useState<typeof now>()
   if (had.session !== session || had.tool !== tool || had.max !== max || had.drawer !== drawer) {
@@ -161,7 +163,7 @@ export function Shell() {
     )
 
   // Only in a tiny window do the views' bars hold the window's buttons.
-  const lead = tiny && phone ? `${lights + PHONE_BUTTON * (1 + Number(route.name !== 'home') + Number(back) + Number(forward))}px` : tiny ? `${lights + BUTTONS + (forward ? FORWARD : 0)}px` : '0px'
+  const lead = tiny && phone ? `${lights + PHONE_BUTTON * (1 + Number(route.name !== 'home') + Number(back && !hasOwnBack(route)) + Number(forward))}px` : tiny ? `${lights + BUTTONS + (forward ? FORWARD : 0)}px` : '0px'
   const trail = tiny ? controls : '0px'
   const beside = shown?.session && shown.tool && (
     <div
@@ -171,7 +173,7 @@ export function Shell() {
       className={cn(shown.drawer ? 'absolute inset-y-0 right-0 z-20 flex bg-cover shadow-pop' : cn('z-1 flex min-w-70 shrink', tool ? 'relative' : 'absolute inset-y-0 right-0'), shown.max && 'min-w-0 flex-1', !tool && shown.max && 'w-full bg-sheet')}
       style={{
         // The desktop app's drawer sizes: a page takes more than the other tools.
-        width: shown.drawer ? `min(${shown.tool === 'artifacts' ? '600px' : '380px'}, calc(100% * ${shown.tool === 'artifacts' ? 1 : 0.92}))` : undefined,
+        width: shown.drawer && phone ? '100%' : shown.drawer ? `min(${shown.tool === 'artifacts' ? '600px' : '380px'}, calc(100% * ${shown.tool === 'artifacts' ? 1 : 0.92}))` : undefined,
         '--bar-lead': shown.max && !docked && !ide ? lead : '0px',
         '--bar-trail': ide ? '0px' : trail,
       } as CSSProperties}
@@ -189,8 +191,8 @@ export function Shell() {
       style={{ ...(tiny ? (has.ownTitleBar ? { '--spacing-bar': '36px' } : { '--spacing-bar': '44px', '--bar-air': '8px' }) : { '--page-foot': '10px' }) } as CSSProperties}
     >
       {!tiny && has.ownTitleBar && <div aria-hidden className="drag absolute inset-x-0 top-0 h-9" />}
-      {(tiny || has.ownTitleBar) && <WindowButtons lead={lights} width={shownWidth} sidebar={sidebar} files={ide ? sizes.files : undefined} tiny={tiny} own={has.ownTitleBar} />}
-      {!tiny && <SidebarRail head={has.ownTitleBar ? undefined : <RailButtons sidebar={sidebar} files={ide ? sizes.files : undefined} />} />}
+      {(tiny || has.ownTitleBar) && <WindowButtons lead={lights} width={shownWidth} sidebar={sidebar} files={ideWide ? sizes.files : undefined} tiny={tiny} own={has.ownTitleBar} />}
+      {!tiny && <SidebarRail head={has.ownTitleBar ? undefined : <RailButtons sidebar={sidebar} files={ideWide ? sizes.files : undefined} />} />}
       <div className={cn('relative flex min-w-0 flex-1 overflow-clip bg-sheet', !tiny && 'rounded-md shadow-panel')}>
         {/* The room changes at once and the parts slide there: a width that changes lays the transcript out on each frame. */}
         <div className={cn('relative flex shrink-0', over ? 'z-21' : 'z-1')} style={{ width: docked ? `calc(${shownWidth} - ${RAIL}px)` : 0 }} inert={!sidebar}>
@@ -226,11 +228,11 @@ export function Shell() {
                 {terminals}
               </div>
             )}
-            {ide && sizes.session && <IdeEdge />}
+            {ideWide && sizes.session && <IdeEdge />}
             {/* Always the same element, so the session keeps its place, its scroll and the words in its box. */}
             <main
               ref={page}
-              className={cn('flex min-w-0 flex-col [anchor-name:--page]', ide ? cn('shrink-0 border-l border-border', !sizes.session && 'hidden!') : cn('flex-1', session && tool && !drawer && 'min-w-100!', max && 'hidden!'))}
+              className={cn('flex min-w-0 flex-col [anchor-name:--page]', ide ? cn('shrink-0 border-l border-border', (phone || !sizes.session) && 'hidden!') : cn('flex-1', session && tool && !drawer && 'min-w-100!', max && 'hidden!'))}
               style={{ width: ide ? sessionWidth(room, sizes.width, sizes.files) : undefined, '--bar-slide': docked ? undefined : 'var(--panel-out)', '--bar-lead': docked || ide ? '0px' : lead, '--bar-trail': ide || (session && tool && !drawer) ? '0px' : trail } as CSSProperties}
             >
               {!session && <OfflineStrip />}

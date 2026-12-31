@@ -8,7 +8,7 @@ import type { Shots } from './shots'
 
 const HOME = 'main textarea[data-composer]:not([inert] *)'
 
-async function touch(page: Page) {
+export async function touch(page: Page) {
   const screen = await page.context().newCDPSession(page)
   await screen.send('Emulation.setTouchEmulationEnabled', { enabled: true })
   await page.waitForFunction(() => matchMedia('(pointer: coarse)').matches)

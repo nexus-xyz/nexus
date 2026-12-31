@@ -205,7 +205,7 @@ function Whole({ session, prompt, more, agent }: CardProps) {
       {several && (
         <div role="tablist" aria-label="Questions" className="scroll-y -ml-1 flex max-h-24 shrink-0 flex-wrap gap-1">
           {[...questions.map(({ header }, at) => header ?? `Question ${at + 1}`), 'Review'].map((name, at) => (
-            <button key={at} type="button" role="tab" aria-selected={at === step} onClick={() => setStep(at)} className={cn('transition-state min-h-7 max-w-full shrink-0 rounded-sm px-2.5 text-sm wrap-anywhere hover:bg-hover', at === step ? 'bg-selected text-foreground' : 'text-muted-foreground')}>
+            <button key={at} type="button" role="tab" aria-selected={at === step} onClick={() => setStep(at)} className={cn('touch transition-state min-h-7 max-w-full shrink-0 rounded-sm px-2.5 text-sm wrap-anywhere hover:bg-hover', at === step ? 'bg-selected text-foreground' : 'text-muted-foreground')}>
               {name}
             </button>
           ))}

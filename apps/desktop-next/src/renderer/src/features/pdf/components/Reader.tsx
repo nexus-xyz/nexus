@@ -366,7 +366,7 @@ export function Reader({ sha256, bytes, path, file, forAgent, onAsk, quote }: Re
 
   return (
     <div ref={root} data-pdf data-paper={theme} className="flex h-full min-h-0 flex-col" onKeyDown={keys} onKeyUp={(event) => event.key === 'Shift' && book?.state.choosing && setTimeout(() => book.select(false))}>
-      {notebook && pages > 0 ? <Toolbar notebook={notebook} narrow={width < NARROW} sidebar={open} onSidebar={() => toggle()} /> : <div className="h-9 shrink-0 border-b border-border" />}
+      {notebook && pages > 0 ? <Toolbar notebook={notebook} narrow={width < NARROW} sidebar={open} onSidebar={() => toggle()} /> : <div className="h-9 phone:h-12 shrink-0 border-b border-border" />}
       <div className="relative flex min-h-0 flex-1">
         {list}
         <div className="relative min-w-0 flex-1 overflow-hidden bg-well">

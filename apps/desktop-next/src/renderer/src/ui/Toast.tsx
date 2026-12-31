@@ -127,7 +127,7 @@ function Toast({ item: t, paused, onDismiss }: { item: ToastItem; paused: boolea
                 t.other!.run()
                 onDismiss(t.id)
               }}
-              className="transition-state h-6 shrink-0 rounded-sm px-2 text-xs font-medium text-muted-foreground hover:bg-hover hover:text-foreground"
+              className="transition-state touch h-6 phone:h-8 shrink-0 rounded-sm px-2 text-xs font-medium text-muted-foreground hover:bg-hover hover:text-foreground"
             >
               {t.other.label}
             </button>
@@ -139,7 +139,7 @@ function Toast({ item: t, paused, onDismiss }: { item: ToastItem; paused: boolea
                 t.action!.run()
                 onDismiss(t.id)
               }}
-              className="transition-state h-6 shrink-0 rounded-sm bg-primary px-2 text-xs font-medium text-primary-foreground hover:opacity-85"
+              className="transition-state touch h-6 phone:h-8 shrink-0 rounded-sm bg-primary px-2 text-xs font-medium text-primary-foreground hover:opacity-85"
             >
               {t.action.label}
             </button>
@@ -151,7 +151,7 @@ function Toast({ item: t, paused, onDismiss }: { item: ToastItem; paused: boolea
         aria-label="Dismiss"
         onClick={() => onDismiss(t.id)}
         // 24 to press, 20 to see.
-        className="toast-close transition-state absolute -top-2 -left-2 flex size-6 items-center justify-center rounded-full text-icon opacity-0 group-hover/toast:opacity-100 hover:text-foreground focus-visible:opacity-100 pointer-coarse:opacity-100"
+        className="toast-close touch transition-state absolute -top-2 -left-2 flex size-6 items-center justify-center rounded-full text-icon opacity-0 group-hover/toast:opacity-100 hover:text-foreground focus-visible:opacity-100 pointer-coarse:opacity-100"
       >
         <span className="flex size-5 items-center justify-center rounded-full bg-lid ring-1 ring-ring-menu">
           <Icon icon={X} size={12} />

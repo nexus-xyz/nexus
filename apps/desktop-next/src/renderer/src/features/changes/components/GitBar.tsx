@@ -55,7 +55,7 @@ export function GitBar({ session, repo, git }: { session: string; repo?: string;
 
   return (
     <>
-    <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border px-2">
+    <div className="flex h-9 phone:h-12 shrink-0 items-center gap-1 border-b border-border px-2">
       <Menu>
         <MenuTrigger asChild>
           <Button size="sm" variant="ghost" icon={GitBranch} className="min-w-0 shrink" aria-label={`Branch ${git.branch ?? 'detached'}`}>
