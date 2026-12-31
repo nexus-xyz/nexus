@@ -3225,7 +3225,8 @@ impl Api {
 
     /// What the agent gets after a message from the folder `dir`, about the sessions and pull requests it mentions
     /// ([`mentions`]). A session that can't be read says so; a number the GitHub CLI doesn't know as a pull request
-    /// (an issue, or `gh` signed out), or doesn't describe within [`mentions::LOOKUP_FOR`], is left as typed.
+    /// (an issue, or `gh` signed out), or doesn't describe within [`mentions::LOOKUP_FOR`], is left as typed. A cloud
+    /// session this computer doesn't know is read from Gateway within the same time, alongside the pull requests.
     /// `caller`: the session that gets the message, whose agent each session entry tells whether it can message that
     /// session. None for a new session's first message: it does not exist yet, so its reach is unknown.
     async fn mention_context(&self, dir: PathBuf, text: &str, caller: Option<&str>) -> String {
@@ -3233,25 +3234,15 @@ impl Api {
         if found.is_empty() {
             return String::new();
         }
-        let wb = self.wb.clone();
-        let sessions = found.sessions;
         let caller = caller.map(str::to_string);
-        let mut entries = blocking(move || {
-            let threads = wb.threads().unwrap_or_default();
-            Ok(sessions
-                .iter()
-                .map(|id| crate::linked::mentioned::entry(&wb, id, caller.as_deref(), &threads))
-                .collect::<Vec<_>>())
-        })
-        .await
-        .unwrap_or_default();
         let path = self.machine.tool_path();
-        entries.extend(
+        let (mut entries, pull_requests) = futures::join!(
+            crate::linked::mentioned::entries(self.wb.clone(), found.sessions, caller, mentions::LOOKUP_FOR),
             mentions::pull_request_entries(&found.pull_requests, mentions::LOOKUP_FOR, move |number| {
                 mentions::pull_request(&dir, number, &path)
             })
-            .await,
         );
+        entries.extend(pull_requests);
         mentions::block(&entries)
     }
 

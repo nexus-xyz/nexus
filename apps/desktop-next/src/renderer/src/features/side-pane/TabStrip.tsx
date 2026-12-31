@@ -60,16 +60,28 @@ export function TabStrip({ session, tool, onPick }: { session: string; tool: str
         <TabsList bar>
           {shown.map(({ id, label, icon }, at) => {
             const { count, busy, waiting } = mark(id)
+            // A tab that closes has its close button inside it, over the end that the tab keeps clear: the fill of the open tab is under both.
+            const closes = CLOSABLE.has(id) && (!compact || id === tool)
             return (
               // The first tab, Changes, stays in reach while the strip is scrolled to the others.
-              <span key={id} className={cn('flex shrink-0 items-center', at === 0 && compact && 'sticky left-0 z-10 rounded-control bg-cover')}>
-                <TabsTrigger value={id} className={cn('focus-visible:-outline-offset-2', compact ? 'px-2!' : 'px-2.5!', at === 0 && compact && 'rounded-control data-[state=active]:bg-selected')} aria-label={compact ? label : undefined} title={compact ? label : undefined} onKeyDown={(e) => e.key === 'Delete' && CLOSABLE.has(id) && close(id)}>
+              <span key={id} className={cn('group grid shrink-0 items-center *:[grid-area:1/1]', at === 0 && compact && 'sticky left-0 z-10 rounded-control bg-cover')}>
+                <TabsTrigger value={id} className={cn('focus-visible:-outline-offset-2', compact ? 'px-2!' : 'px-2.5!', closes && 'pr-7!', at === 0 && compact && 'rounded-control data-[state=active]:bg-selected')} aria-label={compact ? label : undefined} title={compact ? label : undefined} onKeyDown={(e) => e.key === 'Delete' && CLOSABLE.has(id) && close(id)}>
                   {compact && <Icon icon={icon} />}
                   {(!compact || id === tool) && label}
                   {count !== undefined && <span className="text-xs text-muted-foreground">{count}</span>}
                   {((id !== tool && dots?.[id]) || busy || waiting) && <Dot busy={busy} waiting={waiting} />}
                 </TabsTrigger>
-                {CLOSABLE.has(id) && (!compact || id === tool) && <IconButton size="sm" icon={X} className="focus-visible:-outline-offset-2" label={`Close ${label}`} tooltip={false} onClick={() => close(id)} />}
+                {closes && (
+                  <IconButton
+                    size="sm"
+                    icon={X}
+                    label={`Close ${label}`}
+                    tooltip={false}
+                    // A tab in the back shows it for the pointer or the keys, as a browser's tabs do; a finger has no hover.
+                    className={cn('mr-1 justify-self-end focus-visible:-outline-offset-2', id !== tool && 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 finger:opacity-100')}
+                    onClick={() => close(id)}
+                  />
+                )}
               </span>
             )
           })}
