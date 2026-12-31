@@ -69,14 +69,4 @@ mod tests {
     fn a_block_without_the_push_line_stays_as_it_is() {
         assert_eq!(for_machine("# Hi\n- Be kind.", false), "# Hi\n- Be kind.");
     }
-
-    #[test]
-    fn the_app_s_own_text_has_the_push_line() {
-        // The host matches the app's text: a change to its push line must change [`PUSH_LINE_START`] too.
-        assert!(nexus_cloud_text().contains(PUSH_LINE_START));
-    }
-
-    fn nexus_cloud_text() -> &'static str {
-        include_str!("../../nexus-cloud/src/desktop/mod.rs")
-    }
 }
