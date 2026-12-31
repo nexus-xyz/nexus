@@ -8,9 +8,6 @@ import type { CardState } from './subsessions'
 
 type ToolRow = Extract<Row, { kind: 'tool' }>
 
-/** A call that started a sub-agent in this session: Claude Code's Task, which newer versions call Agent. */
-export const isAgentCall = (row: Row): boolean => row.kind === 'tool' && (row.name === 'Task' || row.name === 'Agent')
-
 /** Its steps and theirs, in order, each before its own. */
 function stepsOf(rows: readonly Row[]): ToolRow[] {
   return rows.flatMap((row) => (row.kind === 'tool' ? [row, ...stepsOf(row.children)] : []))
