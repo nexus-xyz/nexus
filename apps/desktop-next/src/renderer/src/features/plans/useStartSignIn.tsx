@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useState } from 'react'
 import { useMachine, useMachines } from '@/features/cloud-machines'
+import { lookAtAgents } from '@/models/agents'
 import { useAllowDevice } from '@/models/allowDevice'
 import { useKept } from '@/models/cloudPlans'
 import { navigate } from '@/models/navigation'
@@ -54,6 +55,10 @@ function useChatGpt(session: string): Partial<StartSignIn> {
 }
 
 function useClaude(session: string, on: boolean): Partial<StartSignIn> {
+  // The desktop app asks this computer for its agents only while something shows them.
+  useEffect(() => {
+    if (on) lookAtAgents()
+  }, [on])
   const makers = usePlans()
   const maker = makers?.find((one) => one.agent === 'claude')
   const connects = useConnecting(makers)
@@ -73,7 +78,7 @@ function useClaude(session: string, on: boolean): Partial<StartSignIn> {
     return { title: 'This session waits for your Claude plan', body: <Line words={words} alert={now.state === 'failed'} />, button: press('Try again', () => givePlan(session)) }
   }
   const account = maker?.accounts.find(({ starts }) => starts) ?? maker?.accounts[0]
-  // Claude Code is not on this computer, or its sign-in is a command: the settings say how.
-  const elsewhere = maker && (maker.missing || !maker.signsIn || maker.forbidden || maker.onlyHere)
-  return { button: maker ? press('Sign in', () => (elsewhere ? navigate('settings', { section: 'agents' }) : connects.connect(maker, account?.id))) : undefined }
+  // Claude Code is not on this computer, its sign-in is a command, or nobody told about it yet: the settings say how.
+  const here = maker && !maker.missing && maker.signsIn && !maker.forbidden && !maker.onlyHere ? maker : undefined
+  return { button: press('Sign in', () => (here ? connects.connect(here, account?.id) : navigate('settings', { section: 'agents' }))) }
 }
