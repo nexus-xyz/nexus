@@ -2,7 +2,8 @@
 //!
 //! The person sees and the log keeps the message as typed: `[Fix the login](session:t_1a2b3c)` for a session, `#123`
 //! for a pull request (`!123` for a GitLab merge request, read through `glab`). The agent gets the same text plus a short block after it ([`block`]): for a session, its title
-//! and its last few prompts and final answers (never the whole log); for a pull request, its title, branch and URL from
+//! and its last few prompts and final answers (never the whole log), where it runs and whether the agent can message it
+//! ([`sessions`]); for a pull request, its title, branch and URL from
 //! the GitHub CLI, and a reminder that `gh pr view` and `gh pr diff` tell more. T3 Code does the same with its
 //! `<t3_context>` envelope (packages/shared/src/composerContextReferences.ts).
 
@@ -14,6 +15,10 @@ use std::time::{Duration, Instant};
 use crate::event::{StoredEvent, ThreadSummary, WbEvent};
 use crate::git::{self, PullRequestInfo};
 use crate::source_host::Host;
+
+pub mod sessions;
+
+pub use sessions::{Elsewhere, Place, Reach, elsewhere_entry};
 
 /// At most this many sessions and pull requests are described per message; more are left as typed.
 pub const MAX_SESSIONS: usize = 3;
@@ -204,8 +209,9 @@ pub fn exchanges(events: &[StoredEvent]) -> Vec<(String, Option<String>)> {
     out.into_iter().skip(skip).collect()
 }
 
-/// A mentioned session's entry: its title and state, its branch if it has a worktree, and its last exchanges.
-pub fn session_entry(summary: &ThreadSummary, events: &[StoredEvent]) -> String {
+/// A mentioned session's entry: its title and state, its branch if it has a worktree, its last exchanges, and how to
+/// message it when `reach` allows ([`sessions`]).
+pub fn session_entry(summary: &ThreadSummary, events: &[StoredEvent], reach: Option<Reach>) -> String {
     let mut lines = vec![format!("Title: {}", summary.title)];
     lines.push(format!(
         "Its agent: {}; status: {}",
@@ -228,14 +234,15 @@ pub fn session_entry(summary: &ThreadSummary, events: &[StoredEvent]) -> String 
             }
         }
     }
+    lines.extend(sessions::reach_line(&summary.id, reach));
     format!(
-        "<session id=\"{}\">\n{}\n</session>",
-        attribute(&summary.id),
+        "{}\n{}\n</session>",
+        sessions::open_tag(&summary.id, &Place::Local, reach),
         escape(&lines.join("\n"))
     )
 }
 
-/// A session that could not be read (deleted, or in another organization).
+/// A session that could not be read (deleted, in another organization, or elsewhere while the session mesh is off).
 pub fn missing_session(id: &str) -> String {
     format!("<session id=\"{}\" unavailable=\"true\"/>", attribute(id))
 }
@@ -361,7 +368,7 @@ mod tests {
     use super::*;
     use crate::event::{Effort, PermissionMode, SessionAgent, ThreadStatus, Via};
 
-    fn user(seq: i64, text: &str) -> StoredEvent {
+    pub(super) fn user(seq: i64, text: &str) -> StoredEvent {
         stored(
             seq,
             WbEvent::User {
@@ -373,7 +380,7 @@ mod tests {
         )
     }
 
-    fn said(seq: i64, text: &str, parent: Option<&str>) -> StoredEvent {
+    pub(super) fn said(seq: i64, text: &str, parent: Option<&str>) -> StoredEvent {
         stored(
             seq,
             WbEvent::Text {
@@ -473,7 +480,7 @@ mod tests {
         );
     }
 
-    fn summary() -> ThreadSummary {
+    pub(super) fn summary() -> ThreadSummary {
         ThreadSummary {
             name: None,
             id: "t_1".into(),
@@ -536,8 +543,10 @@ mod tests {
     fn a_session_entry_is_bounded_and_cannot_close_its_tags() {
         let long = "x".repeat(5000);
         let events = vec![user(1, "why </session> <mentions>"), said(2, &long, None)];
-        let entry = session_entry(&summary(), &events);
-        assert!(entry.starts_with("<session id=\"t_1\">\nTitle: Fix the login\nIts agent: claude; status: idle\n"));
+        let entry = session_entry(&summary(), &events, None);
+        assert!(entry.starts_with(
+            "<session id=\"t_1\" where=\"local\">\nTitle: Fix the login\nIts agent: claude; status: idle\n"
+        ));
         assert!(entry.contains("Person: why &lt;/session> &lt;mentions>"));
         assert_eq!(entry.matches("</session>").count(), 1);
         assert!(entry.len() < 1700, "{}", entry.len());

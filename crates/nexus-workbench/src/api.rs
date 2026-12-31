@@ -2949,7 +2949,8 @@ impl Api {
         let context = if local_provider {
             String::new()
         } else {
-            self.mention_context(PathBuf::from(project.path), &args.text).await
+            self.mention_context(PathBuf::from(project.path), &args.text, None)
+                .await
         };
         // What the machine's setup changed and the folder did not get: its first session says it.
         let own = self.setup.ready_project().as_deref() == Some(args.project_id.as_str());
@@ -3225,24 +3226,21 @@ impl Api {
     /// What the agent gets after a message from the folder `dir`, about the sessions and pull requests it mentions
     /// ([`mentions`]). A session that can't be read says so; a number the GitHub CLI doesn't know as a pull request
     /// (an issue, or `gh` signed out), or doesn't describe within [`mentions::LOOKUP_FOR`], is left as typed.
-    async fn mention_context(&self, dir: PathBuf, text: &str) -> String {
+    /// `caller`: the session that gets the message, whose agent each session entry tells whether it can message that
+    /// session. None for a new session's first message: it does not exist yet, so its reach is unknown.
+    async fn mention_context(&self, dir: PathBuf, text: &str, caller: Option<&str>) -> String {
         let found = mentions::parse(text);
         if found.is_empty() {
             return String::new();
         }
         let wb = self.wb.clone();
         let sessions = found.sessions;
+        let caller = caller.map(str::to_string);
         let mut entries = blocking(move || {
             let threads = wb.threads().unwrap_or_default();
             Ok(sessions
                 .iter()
-                .map(|id| {
-                    threads
-                        .iter()
-                        .find(|thread| &thread.id == id)
-                        .and_then(|thread| Some(mentions::session_entry(thread, &wb.events(id, 0).ok()?)))
-                        .unwrap_or_else(|| mentions::missing_session(id))
-                })
+                .map(|id| crate::linked::mentioned::entry(&wb, id, caller.as_deref(), &threads))
                 .collect::<Vec<_>>())
         })
         .await
@@ -3628,7 +3626,7 @@ impl Api {
         }
         crate::gone_folder::refuse_message(&self.wb, &self.wb.record(thread_id)?)?;
         let dir = self.wb.folder(thread_id)?;
-        let context = self.mention_context(dir, text).await;
+        let context = self.mention_context(dir, text, Some(thread_id)).await;
         let (text, _) = self.prepare_files(thread_id, text, files).await?;
         self.wb
             .send_message_once(thread_id, &text, images, &context, queued, message_id)
