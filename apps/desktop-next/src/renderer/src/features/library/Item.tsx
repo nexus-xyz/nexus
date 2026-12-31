@@ -127,7 +127,7 @@ function Words({ row, canvas, onOpen, says, when, narrow }: { row: LibraryRow; c
         </span>
       </button>
       {row.revoked && <Badge>Link turned off</Badge>}
-      <time dateTime={row.updatedAt || undefined} className={cn('shrink-0 text-right text-xs tabular-nums text-faint', narrow ? 'w-10' : 'w-28')}>
+      <time dateTime={row.updatedAt || undefined} className={cn('shrink-0 text-right text-xs tabular-nums text-faint', narrow ? 'w-10' : 'w-28 phone:w-auto')}>
         {when}
       </time>
     </>

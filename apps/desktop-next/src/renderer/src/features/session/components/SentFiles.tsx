@@ -75,7 +75,7 @@ function Card({ session, name, line, path }: { session?: string; name: string; l
       {path && (
         <Menu>
           <MenuTrigger asChild>
-            <IconButton icon={Ellipsis} label={`More for ${name}`} tooltip={false} className="opacity-0 group-hover/file:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100" />
+            <IconButton icon={Ellipsis} label={`More for ${name}`} tooltip={false} className="opacity-0 finger:opacity-100 group-hover/file:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100" />
           </MenuTrigger>
           <MenuContent align="end">
             {at && (

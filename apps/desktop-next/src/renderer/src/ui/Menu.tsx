@@ -149,7 +149,7 @@ export function MenuPick<Value extends string>({ icon, label, value, options, on
               event.preventDefault()
               onPick(one.value)
             }}
-            className="transition-state flex h-6 w-7 cursor-default items-center justify-center rounded-sm text-icon outline-none data-[highlighted]:bg-hover data-[highlighted]:text-foreground data-[state=checked]:bg-raised data-[state=checked]:shadow-raised data-[state=checked]:text-foreground"
+            className="transition-state flex h-6 w-7 phone:size-11 cursor-default items-center justify-center rounded-sm text-icon outline-none data-[highlighted]:bg-hover data-[highlighted]:text-foreground data-[state=checked]:bg-raised data-[state=checked]:shadow-raised data-[state=checked]:text-foreground"
           >
             <Icon icon={one.icon} size={14} />
           </M.RadioItem>

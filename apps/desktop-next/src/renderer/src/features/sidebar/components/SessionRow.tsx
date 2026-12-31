@@ -111,7 +111,7 @@ export const SessionRow = memo(function SessionRow({ row, indent, plain, letter,
         <ListRow
           quiet
           // One that asks, or has something new, stands out as an unread letter does.
-          className={mark === 'you' ? 'text-foreground!' : undefined}
+          className={cn(mark === 'you' && 'text-foreground!', !selecting && !begins && (aside ? 'finger:pr-20' : 'finger:pr-11'))}
           lead={
             selecting ? (
               <Checkbox checked={picked} onCheckedChange={() => toggle(id)} label={`Select ${name ?? title}`} className="pointer-events-none mr-0.5" />
@@ -138,11 +138,11 @@ export const SessionRow = memo(function SessionRow({ row, indent, plain, letter,
               {pinned && !pinRests && <Icon icon={Pin} size={12} className="text-faint" />}
               {letter && <span aria-hidden className="flex size-4 shrink-0 items-center justify-center rounded-xs bg-selected text-[10px] leading-none font-semibold text-secondary">{letter}</span>}
               {family.children > 0 && folded && <span aria-hidden className="shrink-0 text-xs text-faint tabular-nums">{family.children}</span>}
-              {family.children > 0 && <span className="w-4 shrink-0" />}
+              {family.children > 0 && <span className="w-4 shrink-0 finger:w-6" />}
               {/* The lane of its mark. It pays back the gap before it: with nothing to show it takes no room, and the icons reach the
                   row's end. While the pointer or the focus is on the row it widens to the menu's buttons, and the icons move aside. */}
               <span title={news ? state : undefined} className={cn('-ml-1.5 flex h-4 shrink-0 items-center justify-end make-room', quiet ? 'w-0' : 'w-4', !selecting && !begins && (aside ? ROOM_TWO : ROOM))}>
-                <span className={cn('flex', !selecting && !begins && 'transition-state group-focus-within/session:opacity-0 group-hover/session:opacity-0 group-has-data-[state=open]/session:opacity-0')}>
+                <span className={cn('flex', !selecting && !begins && 'transition-state group-focus-within/session:opacity-0 group-hover/session:opacity-0 group-has-data-[state=open]/session:opacity-0 finger:opacity-100!')}>
                   {pinRests ? <Icon icon={Pin} size={12} className="-mr-px -ml-px text-faint" /> : onCloud ? <CloudMark session={id} /> : <StatusMark mark={news && state !== 'Limited' ? 'unread' : mark} />}
                 </span>
               </span>
@@ -151,7 +151,7 @@ export const SessionRow = memo(function SessionRow({ row, indent, plain, letter,
         />
         </HoverCard>
         {!selecting && !begins && (
-          <div className="pointer-events-none absolute top-[5px] right-1 flex gap-0.5 opacity-0 group-hover/session:pointer-events-auto group-hover/session:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 has-data-[state=open]:pointer-events-auto has-data-[state=open]:opacity-100">
+          <div className="pointer-events-none absolute top-[5px] right-1 flex gap-0.5 opacity-0 finger:pointer-events-auto finger:inset-y-0 finger:right-1.5 finger:flex finger:items-center finger:opacity-100 group-hover/session:pointer-events-auto group-hover/session:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 has-data-[state=open]:pointer-events-auto has-data-[state=open]:opacity-100">
             {aside && (
               <IconButton
                 icon={aside === 'snoozed' ? BellOff : ArchiveRestore}
@@ -176,7 +176,7 @@ export const SessionRow = memo(function SessionRow({ row, indent, plain, letter,
             aria-label={folded ? `Show ${family.children} subsessions` : 'Hide subsessions'}
             aria-expanded={!folded}
             onClick={() => toggleFamily(id)}
-            className={cn('transition-state absolute top-[5px] flex items-center justify-center hover:bg-hover', smallHit, aside ? 'right-12.5' : 'right-6.5', family.needsYouBelow && folded ? 'text-waiting' : 'text-icon')}
+            className={cn('transition-state absolute top-[5px] flex items-center justify-center hover:bg-hover', 'touch finger:inset-y-0 finger:my-auto', smallHit, aside ? 'right-12.5 finger:right-20' : 'right-6.5 finger:right-11', family.needsYouBelow && folded ? 'text-waiting' : 'text-icon')}
           >
             <Chevron open={!folded} />
           </button>

@@ -46,7 +46,7 @@ export const Made = memo(function Made({ session, turn, seq }: { session: string
 
 const Chip = ({ icon, title, onPress, children }: { icon?: LucideIcon; title: string; onPress(): void; children: ReactNode }) => (
   <li className="flex max-w-full min-w-0">
-    <button type="button" title={title} onClick={onPress} className="transition-state focus-ring flex h-7 max-w-72 min-w-0 items-center gap-1.5 rounded-control border border-border px-2 text-sm text-foreground hover:bg-hover active:bg-pressed">
+    <button type="button" title={title} onClick={onPress} className="touch transition-state focus-ring flex h-7 max-w-72 min-w-0 items-center gap-1.5 rounded-control border border-border px-2 text-sm text-foreground hover:bg-hover active:bg-pressed">
       {icon && <Icon icon={icon} size={14} className="shrink-0 text-icon" />}
       {children}
     </button>

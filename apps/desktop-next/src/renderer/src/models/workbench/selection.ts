@@ -1,7 +1,8 @@
 import { type Excerpt, withExcerpt } from '@/lib/excerpt'
 import { readDraft, writeDraft } from '../drafts'
-import { focusComposer, ideSizes, isIde, setIdeSizes } from '../ide'
+import { focusComposer, ideSizes, isIde, leaveIde, setIdeSizes } from '../ide'
 import { notify } from '../notices'
+import { isPhone } from '../settings'
 import { isProjectPlace } from './place'
 
 // What is selected in the editor and the terminals, for "Add to the session".
@@ -34,7 +35,8 @@ export function selected(place: string): Excerpt | undefined {
 export function addSelection(place: string) {
   const found = selected(place)
   if (!found) return void notify('Select text to add to the session.')
-  if (isIde(place) && !ideSizes().session) setIdeSizes({ session: true })
+  if (isIde(place) && isPhone()) leaveIde(place)
+  else if (isIde(place) && !ideSizes().session) setIdeSizes({ session: true })
   const draft = isProjectPlace(place) ? 'home' : place
   writeDraft(draft, withExcerpt(readDraft(draft), found))
   focusComposer()

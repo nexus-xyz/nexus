@@ -104,20 +104,27 @@ pub fn apply(places: &Places, provision: &HostProvision) -> Result<Value, String
     };
     said("mcp", file(&places.root.join("mcp.json"), mcp)?);
 
+    let use_helper = provision.git_credential && has_push_grant(places);
+    let given_token = provision
+        .github
+        .as_ref()
+        .and_then(|github| github.token.as_deref())
+        .is_some_and(|token| !token.trim().is_empty());
+    // The block says that `gh` and git are signed in only where they are ([`crate::push_note`]).
     let block = provision
         .instructions
         .as_deref()
         .map(|text| text.trim_end_matches('\n'))
-        .filter(|text| !text.trim().is_empty());
+        .filter(|text| !text.trim().is_empty())
+        .map(|text| crate::push_note::for_machine(text, use_helper || given_token));
     for (file, folder) in &places.instructions {
-        said(file.report, agent_md_in(folder, file.name, block));
+        said(file.report, agent_md_in(folder, file.name, block.as_deref()));
     }
     let personal = provision
         .personal
         .as_ref()
         .map(|personal| crate::personal_files::apply(&places.instructions, personal));
 
-    let use_helper = provision.git_credential && has_push_grant(places);
     if !use_helper {
         for name in [crate::git_push::GH_MARKER, crate::git_push::GH_PENDING] {
             let path = places.root.join(name);
@@ -779,6 +786,53 @@ mod tests {
             assert!(git.contains("git-credential") && git.contains("useHttpPath"), "{git}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The instructions say that `gh` and git are signed in only on a machine that can push: one with a push grant and
+    /// its helper, or one the app gave a token. Any other machine's agents read what to do instead.
+    #[test]
+    fn the_instructions_say_gh_is_signed_in_only_where_it_is() {
+        let app = "# Nexus\n- When the work is done, push the branch and open a pull request. `gh` and git are signed in as\n  the person.\n- Be kind.";
+        let claude_md = |dir: &Path| read(&dir.join(".claude/CLAUDE.md"));
+        let with = |github: Option<Github>, git_credential: bool| HostProvision {
+            instructions: Some(app.into()),
+            github,
+            git_credential,
+            ..HostProvision::default()
+        };
+
+        let bare = temp("note-bare");
+        apply(&places(&bare), &with(None, true)).expect("provision");
+        let text = claude_md(&bare);
+        assert!(!text.contains("signed in as"), "{text}");
+        assert!(text.contains(crate::push_note::NO_PUSH_LINE), "{text}");
+        assert!(text.contains("- Be kind."), "{text}");
+        let _ = std::fs::remove_dir_all(&bare);
+
+        let granted = temp("note-grant");
+        let places_granted = places(&granted);
+        std::fs::create_dir_all(&places_granted.root).expect("host folder");
+        std::fs::write(
+            places_granted.root.join("cloud.json"),
+            r#"{"machineId":"m1","push":{"grant":"sealed"}}"#,
+        )
+        .expect("push grant");
+        apply(&places_granted, &with(None, true)).expect("provision");
+        assert!(claude_md(&granted).contains("signed in as\n  the person."));
+        // The grant without the app's `gitCredential` installs no helper: nothing pushes.
+        apply(&places_granted, &with(None, false)).expect("provision");
+        assert!(claude_md(&granted).contains(crate::push_note::NO_PUSH_LINE));
+        let _ = std::fs::remove_dir_all(&granted);
+
+        let token = temp("note-token");
+        let github = Github {
+            name: None,
+            email: None,
+            token: Some("gho_note".into()),
+        };
+        apply(&places(&token), &with(Some(github), false)).expect("provision");
+        assert!(claude_md(&token).contains("signed in as\n  the person."));
+        let _ = std::fs::remove_dir_all(&token);
     }
 
     /// With `gitCredential` on a machine Gateway gave a push grant, `gh` is not signed in: git's helper for github.com

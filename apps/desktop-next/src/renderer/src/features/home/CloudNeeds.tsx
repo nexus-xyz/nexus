@@ -49,9 +49,9 @@ function NeedsGithub({ then, here }: { then: ReactNode; here: ReactNode }) {
 
 function Need({ words, waits, children }: { words: string; waits?: boolean; children?: ReactNode }) {
   return (
-    <div role="status" className="animate-arrive mt-2 flex items-center gap-2 rounded-lg bg-card py-1.5 pr-1.5 pl-3 text-sm ring-1 ring-ring-panel">
+    <div role="status" className="animate-arrive mt-2 flex flex-wrap items-center justify-end gap-2 rounded-lg bg-card py-1.5 pr-1.5 pl-3 text-sm ring-1 ring-ring-panel">
       <span className="flex size-4 shrink-0 items-center justify-center text-muted-foreground">{waits ? <Spinner size={14} /> : <Icon icon={Info} size={14} />}</span>
-      <span className="min-w-0 flex-1 py-1 text-pretty text-foreground">{words}</span>
+      <span className="min-w-48 flex-1 py-1 text-pretty text-foreground">{words}</span>
       {children}
     </div>
   )

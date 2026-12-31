@@ -32,7 +32,7 @@ export const PageEdit = ({ row, session, ...props }: EditProps & Omit<BoardEditP
 
 /** The strip over a design or a deck that is edited where it is. */
 export const CanvasStrip = (props: CanvasEditProps) => (
-  <Suspense fallback={<div className="h-10 shrink-0 border-b border-border" />}>
+  <Suspense fallback={<div className="h-10 phone:h-12 shrink-0 border-b border-border" />}>
     <Canvas key={props.page} {...props} />
   </Suspense>
 )

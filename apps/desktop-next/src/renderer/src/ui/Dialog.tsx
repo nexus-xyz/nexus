@@ -101,7 +101,7 @@ export function Dialog({ open, onOpenChange, title, mark, description, children,
           onCloseAutoFocus={returnFocusOnCancel ? afterClose : stayWhereTheyAre}
           onEscapeKeyDown={onEscape}
           data-rises
-          className={cn('animate-pop no-drag fixed inset-0 z-50 m-auto flex h-fit max-h-[calc(100vh-32px)] w-[min(440px,calc(100vw-32px))] flex-col rounded-lg bg-menu floats shadow-pop ring-1 ring-ring-menu outline-none', className, full && 'max-sm:h-dvh max-sm:max-h-none max-sm:w-full max-sm:rounded-none')}
+          className={cn('animate-pop no-drag fixed inset-0 z-50 m-auto flex h-fit max-h-[calc(100vh-32px)] w-[min(440px,calc(100vw-32px))] flex-col rounded-lg bg-menu floats shadow-pop ring-1 ring-ring-menu outline-none phone:top-(--seen-top) phone:bottom-(--seen-below) phone:max-h-[calc(var(--seen-height)-24px)]', className, full && 'max-sm:h-dvh max-sm:max-h-none max-sm:w-full max-sm:rounded-none phone:h-(--seen-height) phone:pt-[env(safe-area-inset-top)] phone:pb-[env(safe-area-inset-bottom)]')}
         >
           <div className="flex shrink-0 items-start gap-3 px-5 pt-4.5 pb-5">
             {mark && <span className="flex h-6 shrink-0 items-center">{mark}</span>}
@@ -173,7 +173,7 @@ export function Sheet({ open, onOpenChange, title, mark, description, children, 
           onCloseAutoFocus={stayWhereTheyAre}
           onEscapeKeyDown={guard}
           onInteractOutside={guard}
-          className={cn('animate-sheet no-drag fixed top-2 right-2 bottom-2 z-50 flex w-[min(420px,calc(100vw-32px))] flex-col rounded-lg bg-menu floats shadow-pop ring-1 ring-ring-menu outline-none', className)}
+          className={cn('animate-sheet no-drag fixed top-2 right-2 bottom-2 z-50 flex w-[min(420px,calc(100vw-32px))] phone:top-[calc(var(--seen-top)+max(8px,env(safe-area-inset-top)))] phone:bottom-[calc(var(--seen-below)+var(--page-foot))] phone:left-2 phone:w-auto flex-col rounded-lg bg-menu floats shadow-pop ring-1 ring-ring-menu outline-none', className)}
         >
           <div className="flex h-head shrink-0 items-center gap-2 border-b border-border pr-2 pl-4">
             {mark}

@@ -19,8 +19,8 @@ const variants: Record<ButtonVariant, string> = {
   danger: 'bg-destructive-fill text-white shadow-solid hover:opacity-88 active:opacity-80',
 }
 const sizes: Record<ButtonSize, string> = {
-  sm: 'h-7 gap-1.5 rounded-sm px-2.5 text-sm',
-  md: 'h-8 gap-1.5 rounded-control px-3 text-sm',
+  sm: 'touch h-7 phone:h-9 gap-1.5 rounded-sm px-2.5 text-sm',
+  md: 'h-8 phone:h-11 phone:px-4 gap-1.5 rounded-control px-3 text-sm',
 }
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
@@ -94,7 +94,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
       className={cn(
         'transition-state press inline-flex shrink-0 items-center justify-center text-icon hover:text-foreground active:bg-pressed data-[state=open]:bg-selected data-[state=open]:text-foreground disabled:pointer-events-none disabled:opacity-40',
         round ? 'rounded-full bg-hover hover:bg-selected' : 'rounded-sm hover:bg-hover',
-        size === 'sm' ? smallHit : 'size-7',
+        size === 'sm' ? cn('touch phone:size-8', smallHit) : 'touch size-7 phone:size-10',
         active && 'bg-selected text-foreground',
         className,
       )}

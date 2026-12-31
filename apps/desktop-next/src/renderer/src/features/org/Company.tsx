@@ -116,11 +116,11 @@ function Editor({ page }: { page: CompanyPage }) {
     <Section title="Public page" anchor="public-page" action={save.status}>
       {toggle('Public page', page.public, { public: !page.public }, 'Anyone can see a public page.')}
       <Row label="Page address" hint="This is also your organization’s address.">
-        <Input className="w-56!" aria-label="Page address" onKeyDown={enter(canChange, () => changeAddress(next))} value={address ?? orgSlug} disabled={busy} onChange={(e) => setAddress(e.target.value)} />
+        <Input data-long className="w-56!" aria-label="Page address" onKeyDown={enter(canChange, () => changeAddress(next))} value={address ?? orgSlug} disabled={busy} onChange={(e) => setAddress(e.target.value)} />
         {changing && <Button size="sm" className="order-first animate-fade" disabled={!canChange} onClick={() => changeAddress(next)}>Change</Button>}
       </Row>
       <Row label="Description">
-        <Input className="w-56!" aria-label="Description" onKeyDown={enter(retitled, saveTitle)} disabled={busy} maxLength={160} value={title ?? page.title} onChange={(e) => setTitle(e.target.value)} />
+        <Input data-long className="w-56!" aria-label="Description" onKeyDown={enter(retitled, saveTitle)} disabled={busy} maxLength={160} value={title ?? page.title} onChange={(e) => setTitle(e.target.value)} />
         <SaveButton aria-label="Save description" changed={retitled} disabled={busy} onClick={() => void saveTitle()} />
       </Row>
       <Row label="Links">

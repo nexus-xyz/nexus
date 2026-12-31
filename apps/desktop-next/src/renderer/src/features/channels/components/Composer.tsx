@@ -182,7 +182,7 @@ export function Composer({ channel, re, placeholder, people }: { channel: string
           }}
           className="selectable max-h-40 min-h-7 flex-1 resize-none bg-transparent px-1 py-0.5 text-base outline-none field-sizing-content placeholder:text-faint phone:text-[16px] phone:placeholder:truncate"
         />
-        <button type="button" aria-label="Send" disabled={!ready} onClick={submit} className="transition-state press flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground hover:opacity-88 active:opacity-72 disabled:opacity-40">
+        <button type="button" aria-label="Send" disabled={!ready} onClick={submit} className="touch transition-state press flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground hover:opacity-88 active:opacity-72 disabled:opacity-40">
           <Icon icon={ArrowUp} />
         </button>
         </div>

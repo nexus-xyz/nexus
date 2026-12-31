@@ -103,8 +103,8 @@ export function NewBotDialog({ close, company = false }: { close(): void; compan
         )
       }
       footer={
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          <div className="-ml-2 flex min-w-0 flex-1">
+        <div className="flex min-w-0 flex-1 items-center gap-2 phone:flex-wrap phone:justify-end">
+          <div className="-ml-2 flex min-w-0 flex-1 phone:basis-full">
             <BotModel bot={bot} unpaid={!!missing} onPick={({ model, effort, ...rest }) => (setCantPay(undefined), setRuns((was) => ({ ...was, ...rest, ...(model !== undefined && { model: model ?? undefined }), ...(effort !== undefined && { effort: effort ?? undefined }) })))} />
           </div>
           <Button disabled={creating} onClick={close}>
@@ -131,8 +131,8 @@ export function NewBotDialog({ close, company = false }: { close(): void; compan
             </p>
           )}
           {unpaid && !fix && (
-            <div role="alert" className="flex items-center gap-3 text-sm">
-              <p className="min-w-0 flex-1 text-pretty">{unpaid}</p>
+            <div role="alert" className="flex flex-wrap items-center justify-end gap-3 text-sm">
+              <p className="min-w-52 flex-1 text-pretty">{unpaid}</p>
               <Button size="sm" onClick={() => (setRuns((was) => ({ ...was, pays: 'credits' })), void create('credits'))}>
                 Use {budget}
               </Button>

@@ -1,5 +1,6 @@
 import { Loaded, Options, Row, Section, useSave } from '@/features/settings'
 import { navigate } from '@/models/navigation'
+import { isPhone } from '@/models/settings'
 import { call } from '@/services/platform'
 import { Select } from '@/ui'
 import { AUTO_JOIN, type Meetings as Set, type Place, PLACES } from '@shared/rest/nexus'
@@ -46,7 +47,7 @@ export function Meetings() {
   return (
     <Section title="Meetings" anchor="meetings" action={save.status}>
       <Row label="Calendar and notes" open={() => navigate('meetings')} />
-      <Row label="Join my meetings" hint="Nexus joins your Google Meet calls without a click.">
+      <Row label="Join my meetings" hint={`Nexus joins your Google Meet calls without a ${isPhone() ? 'tap' : 'click'}.`}>
         <Select label="Join my meetings" value={now.autoJoin} disabled={save.busy} options={AUTO_JOIN.map((value) => ({ value, label: JOIN[value] }))} onValueChange={(autoJoin) => set({ autoJoin: autoJoin as Set['autoJoin'] })} />
       </Row>
       <Row label="Meetings with outside guests" hint={!now.stricter && 'Internal only keeps it out of calls with outside people.'} lock={now.stricter && 'Your organization allows internal meetings only.'}>

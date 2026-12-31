@@ -1,10 +1,11 @@
-import { ChevronLeft } from 'lucide-react'
+import { ArrowLeft, ChevronLeft } from 'lucide-react'
 import { useState } from 'react'
 import { Page } from '@/features/settings'
 import { navigate } from '@/models/navigation'
 import { openTool } from '@/models/pane'
+import { usePhone } from '@/models/settings'
 import { showArtifact, useMakerOf } from '@/models/workbench/artifacts'
-import { Button, Select } from '@/ui'
+import { Button, IconButton, Select } from '@/ui'
 import type { LibraryRow } from '@shared/rest/library'
 import { Actions, exported, type Open } from './Actions'
 import { usePage, useThreads } from './api'
@@ -19,11 +20,14 @@ import { ShareDialog } from './Share'
 import { SharedSession } from './SharedSession'
 import { usePointing } from './usePointing'
 
-const Back = ({ back }: { back(): void }) => (
-  <Button size="sm" variant="ghost" icon={ChevronLeft} onClick={back}>
-    Artifacts
-  </Button>
-)
+const Back = ({ back }: { back(): void }) =>
+  usePhone() ? null : (
+    <Button size="sm" variant="ghost" icon={ChevronLeft} onClick={back}>
+      Artifacts
+    </Button>
+  )
+/** On a phone the way back is where it is on every page, before the name. */
+const PhoneBack = ({ back }: { back(): void }) => (usePhone() ? <IconButton icon={ArrowLeft} label="Back to Artifacts" onClick={back} /> : null)
 
 /** One thing of the Library, in its place. */
 export function Viewer({ row, version: asked, editing, onVersion, onEditing, back }: { row: LibraryRow; version: number; editing: boolean; onVersion(version: number): void; onEditing(on: boolean): void; back(): void }) {
@@ -43,7 +47,7 @@ export function Viewer({ row, version: asked, editing, onVersion, onEditing, bac
   const shown: Open = { version: version || row.version, units, close: back, onVersion }
   if (editing && may && !canvas)
     return (
-      <Page title={row.title} fill actions={<Back back={back} />}>
+      <Page title={row.title} fill lead={<PhoneBack back={back} />} actions={<Back back={back} />}>
         <PageEdit page={page} title={row.title} format={row.format} row={row.own ? row : undefined} onCanvas={(kind) => noteCanvas(page, kind)} onDone={() => onEditing(false)} />
       </Page>
     )
@@ -51,6 +55,7 @@ export function Viewer({ row, version: asked, editing, onVersion, onEditing, bac
     <Page
       title={row.title}
       fill
+      lead={<PhoneBack back={back} />}
       actions={
         <>
           <Back back={back} />
@@ -99,6 +104,7 @@ export function Fresh({ id, version, back }: { id: string; version: number; back
     <Page
       title={title}
       fill
+      lead={<PhoneBack back={back} />}
       actions={
         <>
           <Back back={back} />

@@ -20,6 +20,7 @@ import { leftOf, modelSpent } from './goesOn'
 import { Connect } from './Connect'
 import { effortsOf } from './efforts'
 import { useOffers } from './offers'
+import { isPhone } from '@/models/settings'
 import { notify } from '@/models/notices'
 import { MOST, togglePin, usePins } from './pins'
 import { PINS, Rail } from './Rail'
@@ -275,7 +276,7 @@ function Head({ account, budget, now, says }: { account: Account | undefined; bu
         <span className="flex size-4 shrink-0 items-center justify-center text-icon">{account && !account.ownKey ? <AgentMark of={account.agent ?? 'nexus'} /> : <Icon icon={account ? KeyRound : Star} />}</span>
         <CutName className="text-sm font-medium text-foreground">{account?.name ?? 'Pinned'}</CutName>
         <span className="ml-auto text-right text-pretty">
-          {about ?? 'Press a number to pick one'}
+          {about ?? (isPhone() ? '' : 'Press a number to pick one')}
           {spent && <span className="text-destructive"> · {spent}</span>}
         </span>
       </p>
