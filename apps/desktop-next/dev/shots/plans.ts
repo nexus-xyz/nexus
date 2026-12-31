@@ -162,7 +162,13 @@ const underFinger = async (page: Page, step: (page: Page) => Promise<unknown> = 
   await step(page)
   for (const button of await signIn(page).getByRole('button').all()) {
     const box = (await button.boundingBox())!
-    assert.ok(box.height >= 44 && box.x >= 0 && box.x + box.width <= 390, `${await button.innerText()}: ${JSON.stringify(box)}`)
+    assert.ok(box.x >= 0 && box.x + box.width <= 390, `${await button.innerText()}: ${JSON.stringify(box)}`)
+    // It is drawn smaller than the 44 px that a finger presses.
+    const pressed = await button.evaluate((own) => {
+      const { left, top, width, height } = own.getBoundingClientRect()
+      return [-21, 21].every((off) => own.contains(document.elementFromPoint(left + width / 2, top + height / 2 + off)))
+    })
+    assert.ok(pressed, `${await button.innerText()}: a finger misses it`)
   }
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the page scrolls sideways')
 }
