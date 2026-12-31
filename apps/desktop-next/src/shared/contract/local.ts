@@ -12,7 +12,7 @@ export type LocalState =
   /** There is no engine here, or only one that is too old. */
   | 'no-engine'
   | 'starting'
-  /** The GPUI app runs these sessions in its own process. */
+  /** The older app runs these sessions in its own process. */
   | 'held-by-gpui'
   | 'ready'
   /** The connection dropped, and the host connects again. */
@@ -127,6 +127,8 @@ export interface LocalApi {
   /** The project's folder when it is not on the disk anymore. Null: it is there, or nothing says where it is. */
   'local.folderGone': { params: { project: string }; result: string | null }
   'local.trustFolder': { params: { project: string; trusted: boolean }; result: void }
+  /** Forgets every site that the agents' browser may use without asking, in each session and project of this computer. */
+  'local.forgetSites': { params: void; result: void }
   'local.shareMemory': { params: { project: string; sharing: MemorySharing }; result: void }
   /** The person opened this session of this computer: what waited for that comes now (src/host/carry/points.ts). */
   'local.opened': { params: { session: string }; result: void }

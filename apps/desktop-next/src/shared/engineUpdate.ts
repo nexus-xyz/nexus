@@ -36,7 +36,13 @@ export function waitsWords({ waitsFor }: LocalUpdate): string | undefined {
     if (waitsFor.some(({ kind }) => kind === 'unknown')) return 'Nexus has an update. A terminal may still be open in another organization.'
     return waitsFor.every(({ kind }) => kind === 'terminal') ? 'Nexus updates when your terminals in another organization are closed.' : 'Nexus updates when your work in another organization is done.'
   }
-  if (titles.size > 1) return `Nexus updates when ${titles.size} sessions are done.`
+  const many = titles.size > 1 ? `Nexus updates when ${titles.size} sessions are done.` : undefined
+  const question = waitsFor.find(({ kind, elsewhere }) => kind === 'question' && !elsewhere)
+  if (question) {
+    const who = question.title ? `“${question.title}”` : 'A session'
+    return `${many ?? 'Nexus is waiting to update.'} ${who} needs your answer.`
+  }
+  if (many) return many
   if (titles.size === 1) return `Nexus updates when “${[...titles.values()][0]}” is done.`
   return waitsFor.every(({ kind }) => kind === 'terminal') ? 'Nexus updates when your terminals are closed.' : 'Nexus updates when the running work is done.'
 }

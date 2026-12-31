@@ -94,12 +94,24 @@ pub fn args(mode: PermissionMode, sandbox: bool, auto: Option<bool>) -> Vec<Stri
     if launch.sandbox {
         args.push(SANDBOX_FLAG.to_string());
     }
+    let mut settings = json!({ "permissions": { "allow": allow_rules() } });
     if let Some(permission) = launch.permission {
-        args.push("--settings".to_string());
-        args.push(json!({ "toolPermission": permission }).to_string());
+        settings["toolPermission"] = json!(permission);
     }
+    args.push("--settings".to_string());
+    args.push(settings.to_string());
     args.push("acp".to_string());
     args
+}
+
+/// agy's allow rules for every tool of Nexus's own servers, one rule for each server (agy's `mcp(<server>/*)`). Nexus
+/// decides each call of these tools by the session's mode ([`crate::nexus_tools`]), so agy does not ask about them as
+/// well. A rule covers new tools of these servers without a change here.
+pub(crate) fn allow_rules() -> Vec<String> {
+    crate::nexus_tools::SERVERS
+        .iter()
+        .map(|server| format!("mcp({server}/*)"))
+        .collect()
 }
 
 /// Settings agy reads once, before ACP opens the conversation.
@@ -200,8 +212,7 @@ impl LaunchSettings {
 /// they print the link only when asked.
 const PAGE_CARD_LINE: &str = "The app shows a published page as a card, so you need not print its link when you publish it. When the person asks for a page's link, give the link from the tool answer's `View it:` line.";
 /// agy forwards no tool answer to the app (agy 1.5.15: an MCP tool's `tool_call_update` has no content), so the app
-/// finds a page only in the reply; the built-in server adds the link to the answer (nexus-desktop-mcp's
-/// `with_view_link`).
+/// finds a page only in the reply; the built-in server adds the link to the answer.
 const PAGE_LINK_LINE: &str = "After you create or update a page, print the viewer link from the tool answer's `View it:` line in your reply: the app shows the page as a card from that link.";
 
 /// The workbench's instructions as agy gets them, appended to its system prompt.
@@ -370,7 +381,10 @@ fn wrapped_mcp_tool<'a>(raw: &'a Value, servers: &[String]) -> Option<McpTool<'a
     // App cards and routing give these names special meaning. Keep unlaunched names in the raw wrapper.
     if matches!(
         server,
-        crate::mcp_servers::BUILTIN | crate::mcp_servers::BROWSER | crate::orchestra::SERVER
+        crate::mcp_servers::BUILTIN
+            | crate::mcp_servers::BROWSER
+            | crate::video_routing::NAME
+            | crate::orchestra::SERVER
     ) && !servers.iter().any(|passed| passed == server)
     {
         return None;
@@ -385,6 +399,10 @@ impl Harness for Antigravity {
     /// The Sandbox switch and whether agy offers `auto` decide its flags ([`args`]).
     fn args(&self, start: &Start, run: &RunFacts) -> Vec<String> {
         args(start.mode, run.sandbox, run.auto_offered)
+    }
+
+    fn titler(&self) -> crate::titler::Titler {
+        crate::titler::Titler::OwnAnswer
     }
 
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
@@ -550,6 +568,10 @@ impl Harness for Antigravity {
 
     fn allows_subscription_fork(&self) -> bool {
         true
+    }
+
+    fn passes_only_named_env(&self) -> bool {
+        false
     }
 
     /// agy takes local servers in ACP's `session/new` and `session/load`, and saves their environment in plain text in

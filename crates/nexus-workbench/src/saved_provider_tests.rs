@@ -478,6 +478,7 @@ fn prove_saved_server_model_updates(wb: &Workbench, source: &str) {
             tool_use_id: None,
             at: 0,
             ui: None,
+            nexus: None,
         },
     );
     wb.inner
@@ -711,6 +712,8 @@ async fn prove_credential_preparation(cwd: &Path) {
         native.include("native-db");
         let env = HashMap::from([
             ("HOME".into(), request.cwd.display().to_string()),
+            // Where Windows keeps Claude Code's managed MCP settings: none here. Unix reads them from a fixed folder.
+            ("ProgramFiles".into(), request.cwd.display().to_string()),
             ("ANTHROPIC_API_KEY".into(), "old-credential".into()),
             ("OPENAI_API_KEY".into(), "old-credential".into()),
             ("NEXUS_OPENCODE_API_KEY".into(), "old-credential".into()),

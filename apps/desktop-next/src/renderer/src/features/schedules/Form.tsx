@@ -1,9 +1,10 @@
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useId, useLayoutEffect, useState } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import type { Choice } from '@shared/nexus-kit/protocol/types'
 import { modeWords, NEVER_ASKS, payWords } from '@/lib/agentWords'
 import { cn } from '@/lib/cn'
 import { plainError } from '@/lib/errorWords'
+import { agentName, modelName } from '@/lib/format'
 import type { OverlayProps } from '@/models/registry'
 import { promptOf, updateSchedule, useSchedules } from '@/models/schedules'
 import { useLists } from '@/models/sessions'
@@ -33,8 +34,23 @@ const USUAL = '-'
 function Fields({ start, id, projects, close }: { start: Draft; id: string; projects: { value: string; label: string }[]; close(): void }) {
   const [draft, setDraft] = useState(start)
   const [more, setMore] = useState(false)
+  const form = useId()
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string>()
+  const [error, setError] = useState<{ field?: keyof Draft; message: string }>()
+  const warning = useId()
+  const invalid = (field: keyof Draft): Invalid => error?.field === field ? { 'aria-invalid': true, 'aria-describedby': warning } : {}
+  useLayoutEffect(() => {
+    if (!error?.field) return
+    const bad = document.getElementById(form)?.querySelector<HTMLElement>('[aria-invalid="true"]')
+    if (!bad) return
+    const control = bad.querySelector('button') ?? bad
+    control.focus()
+    // The limit can still be unfolding when the browser first scrolls to it.
+    const fold = control.closest('.collapse-box')
+    if (fold) void Promise.allSettled(fold.getAnimations().map((motion) => motion.finished)).then(() => {
+      if (document.activeElement === control) control.scrollIntoView({ block: 'nearest' })
+    })
+  }, [error, form])
   const set = (change: Partial<Draft>) => {
     setDraft((was) => ({ ...was, ...change }))
     setError(undefined)
@@ -55,13 +71,16 @@ function Fields({ start, id, projects, close }: { start: Draft; id: string; proj
   const modeNow = draft.mode ?? usual ?? ''
   const submit = async () => {
     const request = requestOf({ ...draft, agent: agentNow || undefined, provider: providerNow || undefined, mode: modeNow || undefined })
-    if (typeof request === 'string') return setError(request)
+    if ('field' in request) {
+      if (request.field === 'runsPerDay' || request.field === 'timeout') setMore(true)
+      return setError(request)
+    }
     setSaving(true)
     try {
       await updateSchedule(id, request)
       close()
     } catch (failure) {
-      setError(unanswered(failure) ? 'No reply from Nexus yet, so it may have been saved. Check the list before you save it again.' : plainError(failure instanceof Error ? failure.message : String(failure)).words)
+      setError({ message: unanswered(failure) ? 'No reply from Nexus yet, so it may have been saved. Check the list before you save it again.' : plainError(failure instanceof Error ? failure.message : String(failure)).words })
       setSaving(false)
     }
   }
@@ -73,37 +92,48 @@ function Fields({ start, id, projects, close }: { start: Draft; id: string; proj
       footer={
         <>
           {error && (
-            <p role="alert" className="mr-auto min-w-0 self-center text-sm text-destructive">
-              {error}
+            <p id={warning} role="alert" className="mr-auto min-w-0 self-center text-sm text-destructive">
+              {error.message}
             </p>
           )}
           <Button disabled={saving} onClick={close}>
             Cancel
           </Button>
-          <Button variant="primary" loading={saving} onClick={() => void submit()}>
+          <Button type="submit" form={form} variant="primary" loading={saving}>
             Save
           </Button>
         </>
       }
     >
-      <div className="flex flex-col gap-5">
+      <form id={form} className="flex flex-col gap-5" onSubmit={(event) => {
+        event.preventDefault()
+        if (!saving) void submit()
+      }}>
         <FieldLabel label="Message" hint="Each run starts a new session with this message. The agent sees only this message and the project.">
-          <Textarea data-autofocus value={draft.prompt} placeholder="Review yesterday's changes and list what looks risky" onChange={(e) => set({ prompt: e.target.value })} className="min-h-28" />
+          <Textarea {...invalid('prompt')} data-autofocus value={draft.prompt} placeholder="Review yesterday's changes and list what looks risky" onChange={(e) => set({ prompt: e.target.value })} className="min-h-28" />
         </FieldLabel>
         <FieldLabel label="Name">
           <Input value={draft.title} placeholder="The first line of the message" onChange={(e) => set({ title: e.target.value })} />
         </FieldLabel>
-        <Field label="Project">
+        <Field label="Project" {...invalid('project')}>
           {/* Another project has its own models and its own usual choices. */}
           <Select className="w-full" label="Project" value={project} onValueChange={(next) => set({ project: next, model: undefined, effort: undefined, repo: '' })} options={projects.some(({ value }) => value === project) || !project ? projects : [{ value: project, label: 'Closed project' }, ...projects]} />
         </Field>
-        <Times draft={draft} set={set} />
+        <Times draft={draft} set={set} invalid={invalid} />
+        {offer.isError && (
+          <div role="alert" className="flex items-center gap-2">
+            <p className="flex-1 text-sm text-destructive">Couldn&apos;t load the agent choices. {plainError(offer.error.message).words}</p>
+            <Button size="sm" loading={offer.isFetching} onClick={() => void offer.refetch()}>
+              Try again
+            </Button>
+          </div>
+        )}
         <Field label="Agent">
-          <Select className="w-full" label="Agent" value={agentNow} onValueChange={(next) => set({ agent: next, model: undefined, effort: undefined, provider: undefined, mode: undefined })} options={named(choices?.agent, agentNow)} />
+          <Select className="w-full" label="Agent" value={agentNow} onValueChange={(next) => set({ agent: next, model: undefined, effort: undefined, provider: undefined, mode: undefined })} options={named(choices?.agent, agentNow, agentName)} />
         </Field>
         <div className="grid grid-cols-2 gap-3">
           <Field label="Model">
-            <Select className="w-full" label="Model" value={model ?? USUAL} onValueChange={(next) => set({ model: next === USUAL ? undefined : next, effort: undefined })} options={[{ value: USUAL, label: 'Default model' }, ...named(choices?.model, model)]} />
+            <Select className="w-full" label="Model" value={model ?? USUAL} onValueChange={(next) => set({ model: next === USUAL ? undefined : next, effort: undefined })} options={[{ value: USUAL, label: 'Default model' }, ...named(choices?.model, model, modelName)]} />
           </Field>
           {!!choices?.effort.length && (
             <Field label="Effort">
@@ -134,8 +164,8 @@ function Fields({ start, id, projects, close }: { start: Draft; id: string; proj
           </Button>
           <Collapse open={more} className="flex flex-col gap-5 p-px pt-3">
             <Check label="New worktree for each run" on={draft.worktree} onPick={(worktree) => set({ worktree })} />
-            {draft.worktree && draft.repo !== '' && (
-              <FieldLabel label="Repository" hint="The folder in this project that each worktree comes from.">
+            {draft.worktree && (
+              <FieldLabel label="Repository" hint="Only for a project that holds several repositories: the folder of the one to use.">
                 <Input value={draft.repo} onChange={(e) => set({ repo: e.target.value })} />
               </FieldLabel>
             )}
@@ -145,27 +175,29 @@ function Fields({ start, id, projects, close }: { start: Draft; id: string; proj
             </Field>
             <div className="grid grid-cols-2 gap-3">
               <FieldLabel label="Maximum runs per day">
-                <Input inputMode="numeric" value={draft.runsPerDay} onChange={(e) => set({ runsPerDay: e.target.value })} />
+                <Input {...invalid('runsPerDay')} inputMode="numeric" value={draft.runsPerDay} onChange={(e) => set({ runsPerDay: e.target.value })} />
               </FieldLabel>
               <FieldLabel label="Stop after (minutes)">
-                <Input inputMode="numeric" placeholder="No limit" value={draft.timeout} onChange={(e) => set({ timeout: e.target.value })} />
+                <Input {...invalid('timeout')} inputMode="numeric" placeholder="No limit" value={draft.timeout} onChange={(e) => set({ timeout: e.target.value })} />
               </FieldLabel>
             </div>
           </Collapse>
         </div>
-      </div>
+      </form>
     </Sheet>
   )
 }
 
 /** The choices, with the value of now when the server does not list it any more. */
-const named = (choices: readonly Choice[] | undefined, now?: string) => {
+const named = (choices: readonly Choice[] | undefined, now?: string, label = (value: string) => value) => {
   const all = (choices ?? []).map(({ value, name }) => ({ value, label: name }))
-  return now && !all.some(({ value }) => value === now) ? [{ value: now, label: now }, ...all] : all
+  return now && !all.some(({ value }) => value === now) ? [{ value: now, label: label(now) }, ...all] : all
 }
 
-const Field = ({ label, children }: { label: string; children: ReactNode }) => (
-  <div role="group" aria-label={label} className="flex min-w-0 flex-col gap-1.5">
+type Invalid = { 'aria-invalid'?: boolean; 'aria-describedby'?: string }
+
+const Field = ({ label, children, ...props }: { label: string; children: ReactNode } & Invalid) => (
+  <div {...props} role="group" aria-label={label} className="flex min-w-0 flex-col gap-1.5">
     <span className="text-sm font-medium text-foreground">{label}</span>
     {children}
   </div>
@@ -177,7 +209,7 @@ const Check = ({ label, on, onPick }: { label: string; on: boolean; onPick(on: b
   </label>
 )
 
-function Times({ draft, set }: { draft: Draft; set(change: Partial<Draft>): void }) {
+function Times({ draft, set, invalid }: { draft: Draft; set(change: Partial<Draft>): void; invalid(field: keyof Draft): Invalid }) {
   return (
     <Field label="When">
       <Segmented
@@ -193,7 +225,7 @@ function Times({ draft, set }: { draft: Draft; set(change: Partial<Draft>): void
       />
       {draft.kind === 'weekly' && (
         <>
-          <div className="flex items-center gap-1 pt-1">
+          <div role="group" aria-label="Days" {...invalid('days')} className="flex items-center gap-1 pt-1">
             {DAYS.map((name, day) => {
               const on = draft.days.includes(day)
               return (
@@ -212,14 +244,14 @@ function Times({ draft, set }: { draft: Draft; set(change: Partial<Draft>): void
           </div>
           <label className="flex items-center gap-2 pt-1 text-sm">
             At
-            <Input aria-label="Time" className="w-20!" value={draft.at} placeholder="09:00" onChange={(e) => set({ at: e.target.value })} />
+            <Input {...invalid('at')} aria-label="Time" className="w-20!" value={draft.at} placeholder="09:00" onChange={(e) => set({ at: e.target.value })} />
             <span className="text-xs text-muted-foreground">on this computer's clock</span>
           </label>
         </>
       )}
       {draft.kind === 'interval' && (
         <div className="flex items-center gap-2 pt-1">
-          <Input aria-label="How many" inputMode="numeric" className="w-20!" value={draft.every} onChange={(e) => set({ every: e.target.value })} />
+          <Input {...invalid('every')} aria-label="How many" inputMode="numeric" className="w-20!" value={draft.every} onChange={(e) => set({ every: e.target.value })} />
           <Select label="Unit" value={draft.unit} onValueChange={(unit: Unit) => set({ unit })} options={(['minutes', 'hours', 'days'] as const).map((value) => ({ value, label: value }))} />
         </div>
       )}

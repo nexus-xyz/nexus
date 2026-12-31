@@ -3,18 +3,22 @@ import { MAX_LIMIT_USD } from '../billingRules'
 import { bool, list, num, obj, seg, str } from '../read'
 import type { Allowance, CardOnFile, LivePlan, PlanChange, Trial } from '../billing'
 
+/** A subscription in these states is paid again at the end of its period. */
+const RENEWS = ['active', 'trialing', 'past_due']
 const HOLDS = ['active', 'trialing', 'past_due', 'unpaid', 'incomplete', 'paused']
 function livePlan(value: unknown): LivePlan | null {
   const p = obj(value)
   if (!HOLDS.includes(str(p.status))) return null
   const pending = p.pendingChange ? obj(p.pendingChange) : null
+  const ends = str(p.cancelAt) || (p.cancelAtPeriodEnd === true ? str(p.currentPeriodEnd) : '')
   const off = obj(p.discount)
   const [percentOff, amountOff] = [num(off.percentOff) ?? 0, str(off.amountOff)]
   return {
     plan: str(p.plan),
     interval: p.interval === 'year' ? 'year' : 'month',
     seats: num(p.seats) ?? 0,
-    ends: str(p.cancelAt) || (p.cancelAtPeriodEnd === true ? str(p.currentPeriodEnd) : ''),
+    ends,
+    renews: !ends && RENEWS.includes(str(p.status)) ? str(p.currentPeriodEnd) : '',
     pending: pending && str(pending.plan) ? { plan: str(pending.plan), at: str(pending.at), interval: str(pending.interval), seats: num(pending.seats) ?? 0 } : null,
     ...((percentOff > 0 || Number(amountOff) > 0) && { discount: { percentOff, amountOff, currency: str(off.currency), endsAt: str(off.endsAt) } }),
   }
@@ -41,7 +45,7 @@ const change = (value: unknown): PlanChange => {
 }
 
 const money = (value: unknown) => `$${(num(value) ?? 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}`
-/** What a redeemed code gave (GPUI billing/redeem.rs `gift`), in one line. */
+/** What a redeemed code gave, in one line. */
 export function gift(answer: unknown): string {
   const a = obj(answer)
   const p = a.promo ? obj(a.promo) : null
@@ -67,6 +71,8 @@ export default defineRest<'billing'>({
     const a = obj(await rest.get('/v1/billing'))
     const [credits, free, topup, after, due] = [a.credits, a.freeStart, a.autoTopup, a.afterTheFact, a.pastDue].map((v) => (v ? obj(v) : null))
     return {
+      // A server from before billing managers answers owners only, and says nothing.
+      manages: a.canManageBilling === undefined ? 'pricing' in a : bool(a.canManageBilling),
       testMode: a.mode === 'test',
       credits: credits ? { purchasedUsd: num(credits.purchasedUsd) ?? 0, remainingUsd: num(credits.remainingUsd) ?? 0 } : null,
       promotionalUsd: num(a.promotionalCreditUsd) ?? 0,

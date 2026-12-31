@@ -35,7 +35,7 @@ export function MediaViewer({ session, paths, at, move, close }: ShownMedia) {
   const found = useQuery({ queryKey: ['workbench', session, 'peek', path], queryFn: () => findFile(session, path), staleTime: 2_000, gcTime: 60_000 }).data
   const step = (by: number) => move((at + by + paths.length) % paths.length)
   return (
-    <Modal title={name} onClose={close} className="top-8 flex h-[min(640px,calc(100vh-64px))] w-[min(900px,calc(100vw-48px))] flex-col">
+    <Modal title={name} onClose={close} className="top-1/2 flex h-[min(720px,calc(100vh-64px))] w-[min(960px,calc(100vw-48px))] -translate-y-1/2 flex-col">
       <div
         data-autofocus
         tabIndex={-1}
@@ -57,18 +57,18 @@ export function MediaViewer({ session, paths, at, move, close }: ShownMedia) {
           <span className="flex-1" />
           {paths.length > 1 && <IconButton icon={ChevronLeft} label="Previous" onClick={() => step(-1)} />}
           {paths.length > 1 && <IconButton icon={ChevronRight} label="Next" onClick={() => step(1)} />}
-          {found && <Save session={session} path={found} name={name} />}
-          {found && (
-            <IconButton
-              icon={PanelRight}
-              label="Open in Files"
-              onClick={() => {
-                close()
-                openFile(session, found, { pin: true })
-                openTool(session, 'files')
-              }}
-            />
-          )}
+          {found ? <Save session={session} path={found} name={name} /> : <IconButton icon={Download} label="Download" disabled />}
+          <IconButton
+            icon={PanelRight}
+            label="Open in Files"
+            disabled={!found}
+            onClick={() => {
+              if (!found) return
+              close()
+              openFile(session, found, { pin: true })
+              openTool(session, 'files')
+            }}
+          />
           <IconButton icon={X} label="Close" onClick={close} />
         </div>
         <div className="min-h-0 flex-1">{found ? <Shown key={found} session={session} path={found} /> : <Words>Loading…</Words>}</div>
@@ -88,7 +88,7 @@ function Save({ session, path, name }: { session: string; path: string; name: st
   const { data } = useFile(session, path)
   const big = !!data && (data.cut || data.size > MOST)
   const save = async () => void (await call('app.saveFile', { name, data: await base64(data!.bytes) }))
-  return <IconButton icon={Download} label={big ? 'Too big to download here' : 'Download'} disabled={!data || big} onClick={() => void save().catch(failed("Couldn't save the file"))} />
+  return <IconButton icon={Download} label={big ? 'Too big to download here' : 'Download'} disabled={!data} aria-disabled={big || undefined} className="aria-disabled:opacity-40" onClick={big ? undefined : () => void save().catch(failed("Couldn't save the file"))} />
 }
 
 function Shown({ session, path }: { session: string; path: string }) {

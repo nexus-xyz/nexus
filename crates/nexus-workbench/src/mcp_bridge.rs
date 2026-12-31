@@ -1,7 +1,7 @@
 //! The stdio sides of the app's tools that need no UI toolkit, shared by the desktop app's binary and `nexus-host`
 //!: the app socket's address from a run's environment, the `nexus_browser` relay loop, and Gemini's form of
-//! a tool schema. `nexus-desktop-mcp` re-exports them for the apps; `nexus-host` serves them on a person's own server,
-//! which has no desktop binary. Each keeps the host a static binary: nothing here reads a keychain or a GUI.
+//! a tool schema. `nexus-host` serves them on a person's own server, which has no desktop binary. Each keeps the host
+//! a static binary: nothing here reads a keychain or a GUI.
 
 use std::io::{BufRead, BufReader, Read};
 use std::net::SocketAddr;
@@ -12,6 +12,7 @@ use base64::Engine as _;
 use serde_json::{Value, json};
 
 use crate::output_media::ARTIFACTS_DIR;
+use crate::tool_policy::ask::{ASK_WAIT, PERMISSION_METHOD, PERMISSION_TOOLS};
 
 use crate::app_tools::{
     PULL_WATCH_TOOL_NAMES, RELEASE_TOOL_NAME, SECRET_TOOL_NAME, pull_watch_tool_definitions, release_tool_definition,
@@ -45,27 +46,10 @@ pub fn serve_browser() -> Option<i32> {
     if !std::env::args().any(|arg| arg == BROWSER_ARG) {
         return None;
     }
-    let (Ok(address), Ok(token)) = (std::env::var(BROWSER_ADDRESS_VAR), std::env::var(BROWSER_TOKEN_VAR)) else {
+    let Some((address, token)) = socket_env(BROWSER_ADDRESS_VAR, BROWSER_TOKEN_VAR) else {
         return Some(1);
     };
-    let address: SocketAddr = match address.parse::<SocketAddr>() {
-        Ok(address) if address.ip().is_loopback() => address,
-        _ => return Some(1),
-    };
-    let mut input = BufReader::new(std::io::stdin());
-    loop {
-        let mut line = String::new();
-        let count = match (&mut input).take(crate::app_socket::LIMIT + 1).read_line(&mut line) {
-            Ok(0) => return Some(0),
-            Ok(count) => count,
-            Err(_) => return Some(1),
-        };
-        if count as u64 > crate::app_socket::LIMIT || !line.ends_with('\n') {
-            return Some(1);
-        }
-        let Ok(mut message) = serde_json::from_str::<Value>(&line) else {
-            return Some(1);
-        };
+    Some(screen_messages(|mut message| {
         let save = match screenshot_file(&mut message) {
             Ok(save) => save,
             Err(error) => {
@@ -73,16 +57,13 @@ pub fn serve_browser() -> Option<i32> {
                     "{}",
                     json!({"jsonrpc":"2.0","id":message["id"],"result":{"content":[{"type":"text","text":json!({"error":error}).to_string()}],"isError":true}})
                 );
-                continue;
+                return;
             }
         };
-        let reply = crate::app_socket::relay(
-            &address,
-            &json!({"token":token,"message":message}),
-            BROWSER_WAIT + Duration::from_secs(30),
-        );
+        let request = json!({"token":token,"message":message});
+        let reply = crate::app_socket::relay(&address, &request, BROWSER_WAIT + Duration::from_secs(30));
         if message.get("id").is_none() {
-            continue;
+            return;
         }
         match reply {
             Ok(reply) => match (&save, std::env::current_dir()) {
@@ -94,6 +75,88 @@ pub fn serve_browser() -> Option<i32> {
                 json!({"jsonrpc":"2.0","id":message["id"],"error":{"code":-32000,"message":"The session browser is unavailable."}})
             ),
         }
+    }))
+}
+
+/// Video keeps reading stdin while a build or a sheet is pending. Each call owns one connection.
+pub fn serve_video() -> i32 {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct Pending<'a> {
+        socket: Arc<std::net::TcpStream>,
+        cancelled: Arc<AtomicBool>,
+        reader: std::thread::ScopedJoinHandle<'a, ()>,
+    }
+
+    let Some((address, token)) = app_socket_env() else {
+        return 1;
+    };
+    let wait = crate::video_routing::WAIT + Duration::from_secs(10);
+    std::thread::scope(|scope| {
+        let mut pending = std::collections::HashMap::<String, Pending>::new();
+        screen_messages(|message| {
+            pending.retain(|_, call| !call.reader.is_finished());
+            if message["method"] == "notifications/cancelled" {
+                if let Some(call) = pending.get(&message["params"]["requestId"].to_string()) {
+                    call.cancelled.store(true, Ordering::Release);
+                    let _ = call.socket.shutdown(std::net::Shutdown::Both);
+                }
+                return;
+            }
+            let Some(id) = message.get("id") else { return };
+            let key = id.to_string();
+            let failure = json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"Open Nexus on this computer and retry the Video tool."}});
+            if pending.len() >= 32 || pending.contains_key(&key) {
+                println!("{failure}");
+                return;
+            }
+            let request = json!({"token":token, "tools":crate::video_routing::FEATURE, "message":message});
+            let Ok(socket) = crate::app_socket::send_request(&address, &request, wait) else {
+                println!("{failure}");
+                return;
+            };
+            let socket = Arc::new(socket);
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let stream = socket.clone();
+            let stop = cancelled.clone();
+            let reader = scope.spawn(move || {
+                let reply = crate::app_socket::read_reply(&stream);
+                if !stop.load(Ordering::Acquire) {
+                    match reply {
+                        Ok(line) => println!("{}", line.trim()),
+                        Err(_) => println!("{failure}"),
+                    }
+                }
+            });
+            pending.insert(
+                key,
+                Pending {
+                    socket,
+                    cancelled,
+                    reader,
+                },
+            );
+        })
+    })
+}
+
+fn screen_messages(mut receive: impl FnMut(Value)) -> i32 {
+    let mut input = BufReader::new(std::io::stdin());
+    loop {
+        let mut line = String::new();
+        let count = match (&mut input).take(crate::app_socket::LIMIT + 1).read_line(&mut line) {
+            Ok(0) => return 0,
+            Ok(count) => count,
+            Err(_) => return 1,
+        };
+        if count as u64 > crate::app_socket::LIMIT || !line.ends_with('\n') {
+            return 1;
+        }
+        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+            return 1;
+        };
+        receive(message);
     }
 }
 
@@ -160,6 +223,7 @@ fn save_screenshot(reply: &str, name: &str, root: &Path) -> String {
 }
 
 /// Route pull request and secret tools through the authenticated socket. Ask the file owner about release support.
+/// Before a call that Nexus's gate may hold, ask the app whether it runs ([`gated`]).
 /// Without `relay` (no app socket), the server is the Gateway's alone.
 pub fn route(
     message: &Value,
@@ -170,7 +234,14 @@ pub fn route(
         return gateway(message);
     };
     let tool = message["params"]["name"].as_str().unwrap_or_default();
-    match message["method"].as_str().unwrap_or_default() {
+    let method = message["method"].as_str().unwrap_or_default();
+    if method == "tools/call" && gated(tool) {
+        message.get("id")?;
+        if let Some(refused) = check_gate(message, relay) {
+            return Some(refused);
+        }
+    }
+    match method {
         "tools/call"
             if PULL_WATCH_TOOL_NAMES.contains(&tool) || tool == SECRET_TOOL_NAME || tool == RELEASE_TOOL_NAME =>
         {
@@ -201,10 +272,36 @@ pub fn route(
     }
 }
 
+/// Whether Nexus's gate may hold a call of the built-in server's `tool` in some mode: it is no read, and has no gate of
+/// its own ([`crate::tool_policy::dispatch_gate`]).
+fn gated(tool: &str) -> bool {
+    use crate::tool_policy::{Level, Server, levels, own_gate};
+    !own_gate(Server::Nexus, tool) && levels::level(Server::Nexus, tool).is_some_and(|level| level != Level::Look)
+}
+
+/// Asks the app whether the call `message` runs now ([`crate::Workbench::gate_tool`]). The app may ask the person
+/// first. None: it runs. Else the call's refusal, as a tool error.
+fn check_gate(message: &Value, relay: &dyn Fn(&Value) -> Value) -> Option<Value> {
+    let check =
+        json!({"jsonrpc": "2.0", "id": message["id"], "method": PERMISSION_METHOD, "params": message["params"]});
+    let reply = relay(&check);
+    if reply["result"]["allowed"] == true {
+        return None;
+    }
+    let text = reply["result"]["message"]
+        .as_str()
+        .or_else(|| reply["error"]["message"].as_str())
+        .unwrap_or("Nexus could not check this call.");
+    Some(json!({"jsonrpc": "2.0", "id": message["id"],
+                "result": {"content": [{"type": "text", "text": text}], "isError": true}}))
+}
+
 /// Relays one call of the pull request tools or `request_secret` to the app's socket ([`app_socket_env`]), and
 /// answers it. `request_secret` waits for the person: the app answers within its wait, so it reads a little longer.
 pub fn relay_to_app(address: &SocketAddr, token: &str, message: &Value) -> Value {
-    let (tools, wait) = if message["method"] == crate::secret_files::CAPABILITIES {
+    let (tools, wait) = if message["method"] == PERMISSION_METHOD {
+        (PERMISSION_TOOLS, ASK_WAIT + Duration::from_secs(30))
+    } else if message["method"] == crate::secret_files::CAPABILITIES {
         (crate::secret_files::OWNER_TOOLS, Duration::from_secs(2))
     } else if message["params"]["name"] == RELEASE_TOOL_NAME {
         (crate::secret_files::OWNER_TOOLS, REPLY_WAIT)

@@ -59,6 +59,8 @@ pub struct TestHost {
     pub extra: Mutex<HashMap<String, String>>,
     /// The host has no catalog: no model has a price, and there is no highest one.
     pub no_prices: AtomicBool,
+    /// The host is a cloud machine that Gateway started.
+    pub cloud_machine: AtomicBool,
     pub call_price: Mutex<Option<f64>>,
     /// The catalog loads when the workbench asks for it (`ensure_prices`), as the app's does at sign-in.
     pub prices_on_ensure: AtomicBool,
@@ -175,6 +177,9 @@ impl Host for TestHost {
     fn cloud_sessions(&self) -> Option<Arc<dyn nexus_workbench::linked::cloud::CloudSessions>> {
         self.cloud.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
+    fn on_cloud_machine(&self) -> bool {
+        self.cloud_machine.load(Ordering::SeqCst)
+    }
     fn opencode_allow_mcp_reads(&self) -> bool {
         self.opencode_allow_mcp_reads.load(Ordering::SeqCst)
     }
@@ -284,7 +289,8 @@ impl Host for TestHost {
             if nobody_signs_in {
                 let never = std::future::pending::<()>();
                 let limit = std::time::Duration::from_secs(900);
-                nexus_workbench::sign_in_wait::until_signed_in(request.agent, limit, never)
+                let quiet = std::time::Duration::ZERO;
+                nexus_workbench::sign_in_wait::until_person_signs_in(request.agent, quiet, limit, never)
                     .await
                     .ok_or("Fixture was not signed in.")?;
             }
@@ -389,7 +395,7 @@ pub struct Setup {
 impl Setup {
     /// Waits for the log or session summary to change until the predicate holds.
     pub async fn wait_for_event(&self, id: &str, done: impl Fn(&[StoredEvent]) -> bool) -> Vec<StoredEvent> {
-        tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::time::timeout(WAIT, async {
             loop {
                 let changed = self.host.events_changed.notified();
                 let events = self.workbench.events(id, 0).expect("events");
@@ -402,6 +408,11 @@ impl Setup {
         .await
         .unwrap_or_else(|_| panic!("timed out; events: {:#?}", self.workbench.events(id, 0)))
     }
+}
+
+/// A setup script in the shell that runs it: `sh` on Unix, `cmd` on Windows.
+pub fn script(sh: &'static str, cmd: &'static str) -> &'static str {
+    if cfg!(windows) { cmd } else { sh }
 }
 
 pub fn git(dir: &Path, args: &[&str]) {
@@ -505,12 +516,60 @@ fn build(
             .set_claude_trust(&project, true)
             .unwrap_or_else(|e| panic!("{e}"));
     }
+    allow_nexus_asks(&workbench, &host);
     Setup {
         host,
         workbench,
         project,
         root,
     }
+}
+
+/// The request ids of Nexus's own permission asks (`nexus_workbench::tool_policy::ask`).
+pub const NEXUS_ASK: &str = "nexus_";
+
+/// Nexus asks the person before some of its own tools, by the session's mode (`nexus_workbench::tool_policy`). These
+/// tests are about other things, so the person allows each of these asks at once. The unit tests of `tool_policy`
+/// check the asks themselves. Only in a test with a Tokio runtime.
+fn allow_nexus_asks(workbench: &Workbench, host: &Arc<TestHost>) {
+    if tokio::runtime::Handle::try_current().is_err() {
+        return;
+    }
+    let (workbench, host) = (workbench.clone(), host.clone());
+    nexus_task::spawn(async move {
+        loop {
+            let changed = host.events_changed.notified();
+            let Ok(threads) = workbench.threads() else {
+                return;
+            };
+            for thread in threads {
+                let events = workbench.events(&thread.id, 0).unwrap_or_default();
+                let resolved: std::collections::HashSet<&str> = events
+                    .iter()
+                    .filter_map(|stored| match &stored.event {
+                        WbEvent::ApprovalResolved { request_id, .. } => Some(request_id.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                for stored in &events {
+                    if let WbEvent::Approval { request_id, .. } = &stored.event
+                        && request_id.starts_with(NEXUS_ASK)
+                        && !resolved.contains(request_id.as_str())
+                    {
+                        let _ = workbench.approve(
+                            &thread.id,
+                            request_id,
+                            nexus_workbench::event::Decision::Allow,
+                            None,
+                            None,
+                            None,
+                        );
+                    }
+                }
+            }
+            changed.await;
+        }
+    });
 }
 
 /// [`setup`] over a project the person was never asked about.
@@ -600,15 +659,21 @@ pub fn thread(workbench: &Workbench, id: &str) -> ThreadSummary {
         .unwrap_or_else(|| panic!("no thread {id}"))
 }
 
+/// How long a helper waits for a condition before it fails the test. A wait returns as soon as its condition holds, so
+/// this only bounds a failure. A full parallel run on a busy machine starts agent processes many seconds late, and a
+/// shorter budget failed tests whose condition did come true (#3571).
+pub const WAIT: Duration = Duration::from_secs(60);
+
 pub async fn wait_for(workbench: &Workbench, id: &str, done: impl Fn(&[StoredEvent]) -> bool) -> Vec<StoredEvent> {
-    for _ in 0..400 {
+    let deadline = Instant::now() + WAIT;
+    loop {
         let events = workbench.events(id, 0).unwrap_or_default();
         if done(&events) {
             return events;
         }
+        assert!(Instant::now() < deadline, "timed out; events: {events:#?}");
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    panic!("timed out; events: {:#?}", workbench.events(id, 0).unwrap_or_default());
 }
 
 /// The worktrees in `dir`, sorted.
@@ -620,9 +685,9 @@ pub fn worktrees_in(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// Waits until `dir` holds exactly the worktrees `expected` (sorted), for up to 20 s.
+/// Waits until `dir` holds exactly the worktrees `expected` (sorted), for up to [`WAIT`].
 pub async fn until_worktrees(dir: &Path, expected: &[PathBuf]) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + WAIT;
     while worktrees_in(dir) != expected {
         assert!(
             Instant::now() < deadline,
@@ -634,13 +699,11 @@ pub async fn until_worktrees(dir: &Path, expected: &[PathBuf]) {
 }
 
 pub async fn until_stopped(workbench: &Workbench, id: &str) {
-    for _ in 0..400 {
-        if !workbench.is_live(id) {
-            return;
-        }
+    let deadline = Instant::now() + WAIT;
+    while workbench.is_live(id) {
+        assert!(Instant::now() < deadline, "the agent of {id} is still running");
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    panic!("the agent of {id} is still running");
 }
 
 pub fn turn_ends(events: &[StoredEvent]) -> Vec<TurnStatus> {
@@ -744,9 +807,9 @@ pub async fn start(s: &Setup, parent: &str, agent: SessionAgent, title: &str, pr
         .unwrap_or_else(|e| panic!("{e}"))
 }
 
-/// Polls `done` until it holds, for up to 20 s.
+/// Polls `done` until it holds, for up to [`WAIT`].
 pub async fn until(what: &str, done: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + WAIT;
     while !done() {
         assert!(Instant::now() < deadline, "timed out waiting until {what}");
         tokio::time::sleep(Duration::from_millis(25)).await;

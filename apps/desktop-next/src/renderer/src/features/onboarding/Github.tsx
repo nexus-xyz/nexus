@@ -11,7 +11,7 @@ const REASONS: { icon: LucideIcon; title: string; about: string }[] = [
 ]
 /** One button and one way through the browser: which repositories, and who the person is there. */
 export function Github() {
-  const { app, accounts, own, need, unread, waits, asked, done, error, start, open, again, stop } = useGithubTrip()
+  const { app, accounts, own, need, unread, waits, asked, done, error, start, open, again, canReopen, stop } = useGithubTrip()
   const next = () => {
     settled('github')
     on('github')
@@ -32,7 +32,9 @@ export function Github() {
           ? { label: 'Continue', run: next }
           : unread
             ? { label: 'Try again', run: () => void Promise.all([app.refetch(), accounts.refetch()]), busy: app.isFetching || accounts.isFetching }
-            : { label: waits ? 'Waiting for GitHub…' : 'Connect GitHub', run: start, busy: waits, disabled: !need }
+            : waits
+              ? { label: 'Open again', run: again, disabled: !canReopen }
+              : { label: 'Connect GitHub', run: start, disabled: !need }
       }
       body={
         off ? (
@@ -70,14 +72,11 @@ export function Github() {
             )}
             {need === 'admin' && <p className="px-1 text-sm text-pretty text-muted-foreground">An owner or admin of your organization picks its repositories. The repositories show here after that.</p>}
             {waits && (
-              <div className="animate-arrive flex items-center gap-1.5 px-1">
-                <p role="status" className="mr-auto flex items-center gap-2 text-sm text-muted-foreground">
+              <div className="animate-arrive flex flex-wrap items-center justify-end gap-1.5 px-1">
+                <p role="status" className="mr-auto flex min-w-48 flex-1 items-center gap-2 text-sm text-muted-foreground">
                   <Spinner size={14} />
                   {need === 'account' && asked ? 'Approve access in your browser' : 'Choose repositories in your browser'}
                 </p>
-                <Button size="sm" icon={ExternalLink} onClick={again}>
-                  Open again
-                </Button>
                 <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={stop}>
                   Cancel
                 </Button>
@@ -86,19 +85,17 @@ export function Github() {
           </>
         )
       }
-    >
-      {done ? 'Cloud sessions can work on your repositories.' : 'Start sessions on your repositories, here and in the cloud.'}
-    </StepFrame>
+    />
   )
 }
 
 function Row({ title, about, joins, children }: { title: string; about: string; joins?: boolean; children?: React.ReactNode }) {
   return (
-    <li className="flex min-h-14 items-center gap-3 py-2">
+    <li className="flex min-h-14 items-center gap-3 py-2 phone:flex-wrap phone:justify-end">
       <span data-joins={joins ? 'github' : undefined} className="flex size-8 shrink-0 items-center justify-center rounded-control bg-control shadow-raised">
         <AgentMark of="github" size={16} />
       </span>
-      <span className="flex min-w-0 flex-1 flex-col">
+      <span className="flex min-w-32 flex-1 flex-col">
         <span className="truncate text-sm font-medium text-foreground">{title}</span>
         <span className="truncate text-xs text-muted-foreground">{about}</span>
       </span>

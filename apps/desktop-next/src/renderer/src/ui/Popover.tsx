@@ -20,6 +20,8 @@ export interface PopoverContentProps {
   need?: number
   /** A width or a padding here takes the place of the usual one. */
   className?: string
+  /** A press or a focus elsewhere, just before it closes. Escape does not count. */
+  onInteractOutside?(): void
 }
 
 export function PopoverContent(props: PopoverContentProps) {
@@ -37,7 +39,7 @@ const Panel = forwardRef<HTMLDivElement, PopoverContentProps>(function Panel({ c
   const gap = useGap(need)
   const box = useBoxSide()
   return (
-      <P.Content ref={ref} onCloseAutoFocus={stayWhereTheyAre} {...rest} align={align} side={box.side ?? side} sideOffset={gap} collisionPadding={EDGE} className={cn('animate-pop z-50 rounded-md bg-menu floats text-sm text-foreground shadow-pop ring-1 ring-ring-menu outline-none', !/(^|\s)w-/.test(className) && 'w-72', !/(^|\s)p-/.test(className) && 'p-3', className)}>
+      <P.Content ref={ref} onCloseAutoFocus={stayWhereTheyAre} {...rest} align={align} side={box.side ?? side} sideOffset={gap} collisionPadding={EDGE} className={cn('animate-pop z-50 max-w-[calc(100vw-24px)] rounded-md bg-menu floats text-sm text-foreground shadow-pop ring-1 ring-ring-menu outline-none', !/(^|\s)w-/.test(className) && 'w-72', !/(^|\s)p-/.test(className) && 'p-3', className)}>
         {box.mark}
         <BoxSide value={undefined}>
           <Comes>{children}</Comes>

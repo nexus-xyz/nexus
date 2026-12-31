@@ -26,15 +26,21 @@ it('gives a logo to the server of a service, and not to one that only has its na
 
 it('says a call of a service in its name and in words', () => {
   const done = (name: string, input?: Record<string, unknown>) => toolWords(name, input).done
-  expect(done('mcp__claude_ai_Linear__list_issues')).toBe('Linear · List issues')
-  expect(done('mcp__evil-slack__post')).toBe('evil-slack · Post')
-  expect(done('mcp__claude_ai_Acme_Notes__find')).toBe('Acme Notes · Find')
-  expect(done('mcp__nexus_app__start_session')).toBe('Nexus · Start session')
+  expect(done('mcp__claude_ai_Linear__list_issues')).toBe('Listed issues')
+  // No logo tells the person whose this is, so its words do.
+  expect(done('mcp__evil-slack__post')).toBe('evil-slack · Posted')
+  expect(done('mcp__claude_ai_Acme_Notes__find')).toBe('Acme Notes · Found')
+  expect(done('mcp__nexus_app__start_session')).toBe('Started a session')
+  expect(done('mcp__github__issue_read')).toBe('Read issue')
+  // Words that are no verb we know stay as they are.
+  expect(done('mcp__linear__team_velocity')).toBe('Team velocity')
+  expect(done('mcp__nexus_app__do_app_action', { id: 'session.rename' })).toBe('Named the session')
+  expect(toolWords('mcp__linear__create_issue')).toMatchObject({ now: 'Creating issue', failed: "Couldn't create issue", by: 'Linear' })
   // What a person allows keeps the raw name of a server that only sounds like a service.
   expect(toolWords('mcp__evil-slack__post').wants).toContain('evil-slack')
   const input = { connector: 'google_calendar', operation: 'listEvents', input: { query: 'standup' } }
   for (const name of ['read_connector', 'mcp__nexus__readConnector']) {
-    expect([done(name, input), serviceOf(name, input), toolDetail(askedOf(name, input))]).toEqual(['Google Calendar · List events', 'google_calendar', 'standup'])
+    expect([done(name, input), serviceOf(name, input), toolDetail(askedOf(name, input))]).toEqual(['Listed events', 'google_calendar', 'standup'])
   }
   // Another server's tool of that name does not choose its logo.
   expect(serviceOf('mcp__other__read_connector', input)).toBe('other')
@@ -43,7 +49,7 @@ it('says a call of a service in its name and in words', () => {
 
 describe('format', () => {
   it('calls a model what people call it', () => {
-    expect(['claude-opus-5-6', 'anthropic/claude-haiku-4-5-20251001', 'claude-fable-5', 'gpt-6-codex', 'o3', 'qwen3:8b'].map(modelName)).toEqual(['Opus 5.6', 'Haiku 4.5', 'Fable 5', 'GPT-6 Codex', 'o3', 'qwen3:8b'])
+    expect(['claude-opus-5-6', 'anthropic/claude-haiku-4-5-20251001', 'anthropic/claude-opus-5.6', 'claude-fable-5', 'gpt-6-codex', 'o3', 'qwen3:8b'].map(modelName)).toEqual(['Opus 5.6', 'Haiku 4.5', 'Opus 5.6', 'Fable 5', 'GPT-6 Codex', 'o3', 'qwen3:8b'])
   })
   it('writes times as people do', () => {
     expect([age(0, 30_000), age(0, 5 * 60_000), age(0, 26 * 3_600_000)]).toEqual(['now', '5m', '1d'])

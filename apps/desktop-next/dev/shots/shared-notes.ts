@@ -46,8 +46,12 @@ export default {
   /** One place, some of its notes picked, moved to another. */
   picked: with_(async (page) => {
     await choose(page, 'Show notes for', 'acme/website')
-    await page.getByRole('checkbox', { name: `Select “${DEPLOYS}”` }).click()
+    const note = page.getByRole('checkbox', { name: `Select “${DEPLOYS}”` })
+    await note.scrollIntoViewIfNeeded()
+    const top = (await note.boundingBox())!.y
+    await note.click()
     await page.getByText('1 selected').waitFor()
+    if (Math.abs((await note.boundingBox())!.y - top) > 1) throw new Error('Selecting the note moved its checkbox')
     assert.equal(await main(page).getByText('Use pnpm in every project').count(), 0)
   }),
   moved: with_(async (page) => {
@@ -60,6 +64,16 @@ export default {
     await press(dialog(page), 'Move')
     await page.getByText('Moved 2 notes to ana/api-old').waitFor()
     await main(page).getByText('No notes for acme/website').waitFor()
+  }),
+  /** The "All projects" filter has none of its own, while notes for repositories stay. */
+  'all-projects-empty': with_(async (page) => {
+    await choose(page, 'Show notes for', 'All projects')
+    await page.getByRole('checkbox', { name: 'Select “Use pnpm in every project, not npm.”' }).click()
+    await page.getByRole('checkbox', { name: 'Select “Ana wants short commit messages, in English.”' }).click()
+    await press(main(page), 'Delete')
+    await press(dialog(page), 'Delete')
+    await closed(page)
+    await main(page).getByText('No notes for all projects').waitFor()
   }),
   add: with_(async (page) => {
     await press(main(page), 'Add note')

@@ -2,7 +2,7 @@
 //! event's own number, so the thread never stops at a large event and the phone sees that something was left out.
 //!
 //! It keeps the event's `kind`, `id`, `parent` and the few fields the timeline needs to place it: a tool result still
-//! closes its tool call, and a turn's end still ends the turn. `omittedBytes` is the original size, the name Gateway's
+//! closes its tool call, a request can still be denied, and a turn's end still ends the turn. `omittedBytes` is the original size, the name Gateway's
 //! cloud history gives an event it holds without its body. A kind the timeline cannot draw this way becomes a
 //! `notice`, which every viewer shows.
 
@@ -18,7 +18,9 @@ pub(crate) const EVENTS_SQL: &str = "select seq, at,
       'kind', json_extract(body, '$.kind'), 'id', json_extract(body, '$.id'),
       'parent', json_extract(body, '$.parent'), 'name', json_extract(body, '$.name'),
       'isError', json_extract(body, '$.isError'), 'status', json_extract(body, '$.status'),
-      'turnId', json_extract(body, '$.turnId')) end
+      'turnId', json_extract(body, '$.turnId'), 'requestId', json_extract(body, '$.requestId'),
+      'toolUseId', json_extract(body, '$.toolUseId'), 'tool', json_extract(body, '$.tool'),
+      'description', json_extract(body, '$.description'), 'feature', json_extract(body, '$.feature')) end
     from events where thread_id = ?1 and seq > ?2 order by seq limit ?4";
 
 /// One row of [`EVENTS_SQL`] as the body to send: its own, or the placeholder.
@@ -73,6 +75,14 @@ pub(crate) fn placeholder(head: Option<&Value>, bytes: usize) -> String {
             keep("name", &mut out);
             keep("parent", &mut out);
             out.insert("input".into(), json!({}));
+        }
+        // A request still waits for an answer: it keeps what answers it, without its input. A viewer then says the
+        // request is too large to show, and offers Deny only.
+        Some("approval") if field("requestId").is_some() && field("tool").is_some() => {
+            out.insert("kind".into(), json!("approval"));
+            for name in ["requestId", "toolUseId", "tool", "parent", "description", "feature"] {
+                keep(name, &mut out);
+            }
         }
         Some("turnEnd") => {
             out.insert("kind".into(), json!("turnEnd"));

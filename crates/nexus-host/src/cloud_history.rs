@@ -1,8 +1,9 @@
 //! A cloud machine's session history, sent to Gateway, so the apps read a session while the
 //! machine sleeps. The workbench's log stays the source: this task reads it and sends what Gateway does not have yet.
 //!
-//! - It starts from Gateway's list of the machine's threads and their last numbers, at boot and after a wake, and
-//!   after any answer that says the two disagree. It then sends each thread's events after that number, in order.
+//! - It starts from Gateway's list of the machine's threads and their last numbers, at boot and after a wake, after
+//!   any answer that says the two disagree, and every 10 minutes. It then sends each thread's events after that number,
+//!   in order.
 //! - Threads take turns, one batch each, so a long backlog does not hold the others back. A failure about one thread
 //!   makes only that thread wait ([`lanes`]). A failure that says Gateway is out of reach makes the whole task wait.
 //! - An append is idempotent, so a batch sent twice (a lost answer, a restart) stores nothing twice. A retry sends
@@ -48,7 +49,8 @@ pub const TICK: Duration = Duration::from_secs(3);
 /// The first wait after a failed call; it doubles up to [`MOST_BACKOFF`].
 const FIRST_BACKOFF: Duration = Duration::from_secs(2);
 const MOST_BACKOFF: Duration = Duration::from_secs(5 * 60);
-/// How long the task waits while the organization's `cloudHistory` is off, or Gateway refuses the machine.
+/// How long the task waits while the organization's `cloudHistory` is off, or Gateway refuses the machine. Also how old
+/// Gateway's list gets before the task reads it again.
 const RECHECK: Duration = Duration::from_secs(10 * 60);
 /// How long it waits once the person's stored history is at Gateway's cap.
 const FULL: Duration = Duration::from_secs(60 * 60);
@@ -297,6 +299,9 @@ pub struct Pusher<L, R> {
     secrets: HistorySecrets,
     agent_files: Option<Arc<AgentFiles>>,
     marks: Option<HashMap<String, i64>>,
+    /// When the marks were read. After [`RECHECK`] they are read again: Gateway erases what it has when the
+    /// organization turns its history off, and no answer says so while every thread is idle.
+    marks_read: Option<Instant>,
     /// Each thread's wait after a call about it failed.
     lanes: lanes::Lanes,
     /// The redaction of each event sent and not yet acknowledged.
@@ -340,6 +345,7 @@ impl<L: Log, R: Remote> Pusher<L, R> {
             secrets,
             agent_files: None,
             marks: None,
+            marks_read: None,
             lanes: lanes::Lanes::default(),
             pins: pins::Pins::default(),
             stale: false,
@@ -350,9 +356,15 @@ impl<L: Log, R: Remote> Pusher<L, R> {
     pub async fn round(&mut self) -> Outcome {
         // A wake's fresh token joins the redaction set before this round's events are written.
         self.remote.refresh();
+        if self.marks_read.is_some_and(|read| read.elapsed() >= RECHECK) {
+            self.marks = None;
+        }
         if self.marks.is_none() {
             match self.remote.marks().await {
-                Ok(Some(marks)) => self.marks = Some(marks),
+                Ok(Some(marks)) => {
+                    self.marks = Some(marks);
+                    self.marks_read = Some(Instant::now());
+                }
                 Ok(None) => return Outcome::Off,
                 Err(error) => return failed(&error),
             }
@@ -398,13 +410,19 @@ impl<L: Log, R: Remote> Pusher<L, R> {
 
     /// Deletes the history of each thread that the machine's log no longer holds. An archived thread, and one whose
     /// agent this build does not know, is still in the log, so its history stays. Some when the round must end.
+    ///
+    /// A thread with a batch that has no answer yet goes too: Gateway may have stored it, and no mark says so.
     async fn delete_gone(&mut self, threads: &[LoggedThread]) -> Option<Outcome> {
         let logged: HashSet<&str> = threads.iter().map(|thread| thread.id.as_str()).collect();
         let now = Instant::now();
-        let gone: Vec<String> = self
+        let kept: HashSet<&String> = self
             .marks
             .iter()
             .flat_map(|marks| marks.keys())
+            .chain(self.pins.threads())
+            .collect();
+        let gone: Vec<String> = kept
+            .into_iter()
             .filter(|id| !logged.contains(id.as_str()) && self.lanes.due(id, now))
             .cloned()
             .collect();

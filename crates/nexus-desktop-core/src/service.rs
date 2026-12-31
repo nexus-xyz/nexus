@@ -1,6 +1,6 @@
 //! "Keep agents running when Nexus quits": the rules for the background service that runs this computer's Code
-//! sessions. Nexus GPUI (its src/service.rs) decides with them whether a launch uses the service, and where it finds
-//! it. Starting, reaching and stopping it is nexus-remote's `local` module.
+//! sessions. The desktop app decides with them whether a launch uses the service, and where it finds it.
+//! Starting, reaching and stopping it is nexus-remote's `local` module.
 
 use std::path::{Path, PathBuf};
 

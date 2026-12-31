@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { cn } from '@/lib/cn'
 import { selectField } from '@/lib/selectField'
 import { ChevronDown, ChevronUp, ClipboardPaste, Copy, Eraser, MessageSquarePlus, X } from 'lucide-react'
 import { ADD_KEYS } from '@/models/ide'
@@ -21,6 +22,16 @@ export interface TerminalScreenProps {
   onRestart?(): void
 }
 
+/** Read the selection when the menu opens, not when the terminal last rendered. */
+function CopySelection({ screen }: { screen: Screen }) {
+  const text = screen.term.getSelection()
+  return (
+    <ContextMenuItem icon={Copy} disabled={!text} onSelect={() => void navigator.clipboard.writeText(text)}>
+      Copy
+    </ContextMenuItem>
+  )
+}
+
 /** One terminal's screen, with search and a menu. */
 export function TerminalScreen(props: TerminalScreenProps) {
   return <One key={`${props.session}/${props.terminal}`} {...props} />
@@ -28,6 +39,7 @@ export function TerminalScreen(props: TerminalScreenProps) {
 
 function One({ session, terminal, readOnly = false, autoFocus, onFocus, onRestart }: TerminalScreenProps) {
   const host = useRef<HTMLDivElement>(null)
+  const restart = useRef<HTMLButtonElement>(null)
   const [screen] = useState(() => screenOf(session, terminal, readOnly))
   const [finding, setFinding] = useState(false)
   const ended = useSyncExternalStore(screen.onEnded, screen.ended)
@@ -47,10 +59,15 @@ function One({ session, terminal, readOnly = false, autoFocus, onFocus, onRestar
   useEffect(() => {
     if (autoFocus)
       void fontReady().then(() => {
+        // A keyboard switch between tabs leaves the arrows on the tab strip.
+        if (!host.current || host.current.closest('[data-terminals]')?.querySelector('[role="tab"]:focus-visible')) return
         screen.fit()
         screen.term.focus()
       })
   }, [screen, autoFocus])
+  useEffect(() => {
+    if (ended !== undefined && screen.element.contains(document.activeElement)) restart.current?.focus()
+  }, [ended, screen])
 
   useEffect(
     () =>
@@ -68,7 +85,6 @@ function One({ session, terminal, readOnly = false, autoFocus, onFocus, onRestar
     [session, terminal, screen],
   )
 
-  const copy = () => void navigator.clipboard.writeText(screen.term.getSelection())
   const paste = () =>
     navigator.clipboard.readText().then(
       (text) => screen.term.paste(text),
@@ -77,7 +93,7 @@ function One({ session, terminal, readOnly = false, autoFocus, onFocus, onRestar
 
   return (
     <div
-      className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-well"
+      className="@container relative flex min-h-0 min-w-0 flex-1 flex-col bg-well"
       onFocus={onFocus}
       onKeyDown={(e) => {
         if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === 'KeyF') {
@@ -93,9 +109,7 @@ function One({ session, terminal, readOnly = false, autoFocus, onFocus, onRestar
       <ContextMenu
         content={
           <>
-            <ContextMenuItem icon={Copy} onSelect={copy}>
-              Copy
-            </ContextMenuItem>
+            <CopySelection screen={screen} />
             <ContextMenuItem
               icon={MessageSquarePlus}
               keys={keyCaps(ADD_KEYS)}
@@ -121,7 +135,7 @@ function One({ session, terminal, readOnly = false, autoFocus, onFocus, onRestar
         <div ref={host} className="min-h-0 flex-1 overflow-hidden py-2 pl-3" />
       </ContextMenu>
       {ended !== undefined && onRestart && (
-        <button type="button" autoFocus onClick={onRestart} className="transition-state shrink-0 border-t border-border px-3 py-1.5 text-left text-xs text-muted-foreground hover:bg-hover">
+        <button ref={restart} type="button" onClick={onRestart} className="transition-state shrink-0 border-t border-border px-3 py-1.5 text-left text-xs text-muted-foreground hover:bg-hover">
           {ended === null ? 'The terminal ended.' : ended === 0 ? 'It finished.' : `It exited with code ${ended}.`} Press Enter to start a new one.
         </button>
       )}
@@ -132,9 +146,19 @@ function One({ session, terminal, readOnly = false, autoFocus, onFocus, onRestar
 function Find({ screen, onClose }: { screen: Screen; onClose(): void }) {
   const [needle, setNeedle] = useState('')
   const [found, setFound] = useState(true)
-  const look = (text: string, back = false) => setFound(!text || (back ? screen.search.findPrevious(text) : screen.search.findNext(text)))
+  const [below, setBelow] = useState(false)
+  const look = (text: string, back = false) => {
+    const match = !!text && (back ? screen.search.findPrevious(text) : screen.search.findNext(text))
+    setFound(!text || match)
+    const start = match && screen.term.getSelectionPosition()?.start
+    // Keep the buttons still between matches unless the panel would cover the selected rows.
+    if (!start) return
+    const row = start.y - screen.term.buffer.active.viewportY
+    if (row < 2) setBelow(true)
+    else if (row >= screen.term.rows - 2) setBelow(false)
+  }
   return (
-    <div className="absolute top-1 right-3 z-20 flex items-center gap-1 rounded-md bg-lid p-1 shadow-pop ring-1 ring-ring-menu">
+    <div className={cn('absolute right-3 z-20 flex max-w-[calc(100%_-_--spacing(6))] items-center gap-1 @max-xs:flex-wrap rounded-md bg-lid p-1 shadow-pop ring-1 ring-ring-menu', below ? 'bottom-1' : 'top-1')}>
       <Input
         autoFocus
         aria-label="Find in terminal"
@@ -152,8 +176,9 @@ function Find({ screen, onClose }: { screen: Screen; onClose(): void }) {
           e.preventDefault()
         }}
         aria-invalid={!found}
-        className="h-7 w-44 text-sm"
+        className="h-7 w-44 min-w-0 text-sm @max-xs:w-full"
       />
+      <span role="status" className="shrink-0 text-xs text-muted-foreground empty:hidden">{!found && 'No matches'}</span>
       <IconButton size="sm" icon={ChevronUp} label="Previous match" onClick={() => look(needle, true)} />
       <IconButton size="sm" icon={ChevronDown} label="Next match" onClick={() => look(needle)} />
       <IconButton size="sm" icon={X} label="Close find" onClick={onClose} />

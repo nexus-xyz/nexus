@@ -2,6 +2,7 @@ import { app, net, protocol, session, shell, type IpcMainEvent, type IpcMainInvo
 import { readFile } from 'node:fs/promises'
 import { join, normalize, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { guardArtifactSession, guardWebRtc, isFramed } from './artifactNet'
 import { log } from './log'
 import { mayHear, onlySound } from './microphone'
 
@@ -93,7 +94,7 @@ export function serveRenderer() {
 // ---- Who may call main -----------------------------------------------------------------------------------------
 
 /** What a window is for. The app's own pages only. */
-export type Surface = 'app' | 'panel' | 'browser' | 'pill'
+export type Surface = 'app' | 'panel' | 'browser'
 const trusted = new Map<number, Surface>()
 
 /** From here on, `contents` may call main. Its page is one of the app's. */
@@ -113,21 +114,38 @@ export function surfaceOf({ sender, senderFrame }: IpcMainEvent | IpcMainInvokeE
 }
 const isOwn = (url: string) => (URL.canParse(url) ? `${new URL(url).protocol}//${new URL(url).host}` : '') === ORIGIN
 
+/** The one window that a page of the app may open: an empty one for who presents a deck (features/library/Presenter.tsx). */
+export const mayOpen = ({ id }: Pick<WebContents, 'id'>, url: string, name: string) => trusted.has(id) && name === 'nexus-presenter' && (url === '' || url === 'about:blank')
+
 /** Every page starts with no way out: no new window, no other address, no embedded browser. The Browser's tabs get their own rules after (src/main/web). */
 export function guardContents() {
   app.on('web-contents-created', (_event, contents) => {
+    guardWebRtc(contents)
     contents.on('will-attach-webview', (event) => {
       log('warn', 'refused an embedded browser')
       event.preventDefault()
     })
-    contents.setWindowOpenHandler(({ url }) => {
+    contents.setWindowOpenHandler(({ url, frameName }) => {
+      if (mayOpen(contents, url, frameName)) return { action: 'allow', overrideBrowserWindowOptions: { title: 'Presenter', autoHideMenuBar: true, webPreferences: { preload: undefined, sandbox: true, contextIsolation: true, nodeIntegration: false } } }
       if (trusted.has(contents.id)) void openOutside(url)
       return { action: 'deny' }
     })
+    // The window for a speaker is the app's page writing into an empty one. It goes nowhere, and it is not trusted: it cannot call main.
+    contents.on('did-create-window', (win, { url, frameName }) => {
+      // A website's own popup, such as a sign-in, has the rules of the Browser.
+      if (!mayOpen(contents, url, frameName)) return
+      win.webContents.on('will-navigate', (event) => event.preventDefault())
+      // Its slides are artifacts' frames, with the same rule as in the app's window.
+      const slide = (event: { isMainFrame: boolean; url: string; preventDefault(): void }) => event.isMainFrame || isFramed(event.url) || event.preventDefault()
+      win.webContents.on('will-frame-navigate', slide)
+      win.webContents.on('will-redirect', slide)
+      contents.once('destroyed', () => win.isDestroyed() || win.close())
+    })
     const stay = (event: Electron.Event<Electron.WebContentsWillNavigateEventParams>) => {
       if (!trusted.has(contents.id) || isOwn(event.url)) return
-      // A sandboxed artifact frame: another origin, no preload, and it cannot move the window.
-      if (!event.isMainFrame && event.url.startsWith('https://')) return
+      // A sandboxed artifact frame: another origin, no preload, and it cannot move the window. It may go only where
+      // the app framed an artifact: its script could put data in any other address.
+      if (!event.isMainFrame && isFramed(event.url)) return
       event.preventDefault()
       if (event.isMainFrame) void openOutside(event.url)
     }
@@ -162,4 +180,6 @@ export function hardenSession() {
   own.on('will-download', (event) => event.preventDefault())
   // The app's own answers only: a framed artifact keeps the policy its server gave it.
   own.webRequest.onHeadersReceived((details, answer) => answer(isOwn(details.url) ? { responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': [isDev ? DEV_CSP : CSP] } } : {}))
+  // The window's pages reach artifacts only (./artifactNet.ts). The dev server is on this computer.
+  return guardArtifactSession(own, isDev ? [new URL(ORIGIN).host] : [])
 }

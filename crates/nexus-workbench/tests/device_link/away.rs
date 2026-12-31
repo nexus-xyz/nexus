@@ -367,6 +367,25 @@ async fn a_granted_phone_starts_a_session_in_the_desktops_project() {
             .expect("the desktop's folder is a project here");
     let trust = a.s.workbench.claude_trust(&project.id).expect("trust");
     assert_eq!(trust.trusted, None, "the service keeps no answer of its own");
+    // Its agent may start subsessions there too: the desktop's answer is the one its start checks, as its launch.
+    let session =
+        a.s.workbench
+            .threads()
+            .expect("sessions")
+            .into_iter()
+            .find(|session| session.project_id == project.id)
+            .expect("the phone's session");
+    let listed =
+        a.s.workbench
+            .list_projects(&session.id, None, 50)
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+    let own = listed["projects"]
+        .as_array()
+        .and_then(|projects| projects.iter().find(|one| one["this_session"] == true))
+        .unwrap_or_else(|| panic!("{listed}"));
+    assert_eq!(own["trusted"], true, "{listed}");
+    assert_eq!(own["can_start"], true, "{listed}");
     a.end().await;
 }
 

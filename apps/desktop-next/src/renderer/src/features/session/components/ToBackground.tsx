@@ -1,10 +1,11 @@
 import { useState } from 'react'
+import { ArrowDownToLine } from 'lucide-react'
 import { inSession } from '@/models/change'
 import { failed, notify } from '@/models/notices'
 import { useIsOlder } from '@/models/older'
 import { type Row, useLive } from '@/models/sessions'
 import { offers } from '@/models/workbench/server'
-import { Button } from '@/ui'
+import { Button, Icon } from '@/ui'
 
 const NO = "The agent didn't move it to the background."
 
@@ -26,8 +27,12 @@ export function ToBackground({ session, call }: { session: string; call: string 
   }
   if (older || then) return null
   return (
-    <Button size="sm" variant="ghost" disabled={moving} title="Keep it running as a background task, without waiting for it." onClick={move}>
-      Move to background
+    <Button size="sm" variant="ghost" className="@max-[480px]:px-1.5!" aria-label="Move to background" disabled={moving} title="Keep it running as a background task, without waiting for it." onClick={move}>
+      {/* On a narrow page the command keeps the room. */}
+      <span className="@max-[480px]:hidden">Move to background</span>
+      <span className="hidden @max-[480px]:contents">
+        <Icon icon={ArrowDownToLine} size={14} />
+      </span>
     </Button>
   )
 }

@@ -196,7 +196,7 @@ const films: Record<string, Film> = {
       await page.getByRole('button', { name: 'Show the side pane' }).click()
       await page.waitForTimeout(800)
     },
-    go: (page) => page.getByRole('button', { name: 'Hide the side pane' }).click(),
+    go: (page) => page.getByRole('button', { name: 'Close the pane' }).click(),
     crop: full,
   },
 }

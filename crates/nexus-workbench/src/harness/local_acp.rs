@@ -25,6 +25,10 @@ impl Harness for Acp {
         Vec::new()
     }
 
+    fn titler(&self) -> crate::titler::Titler {
+        crate::titler::Titler::OwnAnswer
+    }
+
     fn protocol(&self, _start: &Start) -> Box<dyn Protocol> {
         Box::new(Unavailable)
     }
@@ -171,6 +175,10 @@ impl Harness for Acp {
     }
 
     fn allows_subscription_fork(&self) -> bool {
+        false
+    }
+
+    fn passes_only_named_env(&self) -> bool {
         false
     }
 

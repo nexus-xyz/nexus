@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { findFile, isPdfPath, useFile, VIDEO } from '@/models/workbench/files'
+import { isPhone } from '@/models/settings'
 import { sayError } from '@/models/workbench/server'
 import { CodeLines } from '@/ui/CodeBlock'
 import { peekLines } from '../peekLines'
@@ -17,7 +18,7 @@ const COMING = <i data-coming hidden />
 export function Peek({ session, path, line }: { session: string; path: string; line?: number }) {
   const found = useQuery({ queryKey: ['workbench', session, 'peek', path], queryFn: () => findFile(session, path), staleTime: 2_000, gcTime: 60_000 }).data
   if (!found) return COMING
-  if (VIDEO.test(found) || isPdfPath(found)) return <Card path={found} words={`Click to open this ${isPdfPath(found) ? 'PDF' : 'video'}.`} />
+  if (VIDEO.test(found) || isPdfPath(found)) return <Card path={found} words={`${isPhone() ? 'Tap' : 'Click'} to open this ${isPdfPath(found) ? 'PDF' : 'video'}.`} />
   return <Read session={session} path={found} line={line} />
 }
 
@@ -25,8 +26,8 @@ function Read({ session, path, line }: { session: string; path: string; line?: n
   const { data, error } = useFile(session, path)
   if (error) return <Card path={path} words={sayError(error)} />
   if (!data) return COMING
-  if (imageType(path)) return data.cut ? <Card path={path} words="This picture is too big to show here. Click to open it." /> : <Picture path={path} bytes={data.bytes} />
-  if (data.text === undefined) return <Card path={path} words="Nothing to show here for this kind of file. Click to open it." />
+  if (imageType(path)) return data.cut ? <Card path={path} words={`This picture is too big to show here. ${isPhone() ? 'Tap' : 'Click'} to open it.`} /> : <Picture path={path} bytes={data.bytes} />
+  if (data.text === undefined) return <Card path={path} words={`Nothing to show here for this kind of file. ${isPhone() ? 'Tap' : 'Click'} to open it.`} />
   if (!data.text.trim()) return <Card path={path} words="This file is empty." />
   return <Text path={path} text={data.text} line={line} />
 }

@@ -1,11 +1,12 @@
 import { type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Pencil, X } from 'lucide-react'
 import type { Bot, Run } from '@shared/rest/bots'
-import { Box, SendButton, Shell, Stash, StopButton, Tools, Tray } from '@/features/composer'
+import { Box, PHONE_FIELD, SendButton, Shell, Stash, StopButton, Tools, Tray } from '@/features/composer'
 import { Dictate, useInvite } from '@/features/dictation'
 import { LANE } from '@/features/session'
 import { useAccess } from '@/models/access'
-import { addToDraft, keepDraft, onDraft, readDraft, restoreStashed, stash, stashed, takeSent } from '@/models/drafts'
+import { addToDraft, keepDraft, onDraft, onFocusDraft, readDraft, restoreStashed, stash, stashed, takeSent } from '@/models/drafts'
+import { usePhone } from '@/models/settings'
 import { call } from '@/services/platform'
 import { plainError } from '@/lib/errorWords'
 import { cn } from '@/lib/cn'
@@ -19,7 +20,7 @@ import { BotModel, BotPays } from './BotChips'
 import { sendTo, type Steps, skipEvents, stopRun, takeBack, useSkipping, useStopping, useTakingBack } from './chatRuns'
 import { useModelMarks } from './marks'
 import { SourceIcon } from './Turns'
-import { changeBot, useGauge } from './pay'
+import { changeBot, useGauge, usePays } from './pay'
 
 /** The bot's message box. A message is words only: Gateway takes nothing else for a bot. */
 export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: string | undefined; runs: readonly Run[]; queued: readonly Run[]; steps: Steps }) {
@@ -35,6 +36,7 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
   const admin = useAdmin()
   const { features } = useAccess()
   const gauge = useGauge((s) => s.open)
+  const budget = usePays(bot)?.budget
   const mine = canChange(bot, admin)
   const no = refuses(bot)
   const working = runs.find(({ status }) => status === 'running')
@@ -42,6 +44,7 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
   const log = working && steps.get(working.id)?.log
   const stops = !!working && (working.turn ? canStop(working.turn) || working.turn.state === 'stopping' : log?.kind === 'read' && log.events.length > 0)
   const stopping = useStopping((s) => !!working && !!s[working.id]) || working?.turn?.state === 'stopping'
+  const stop = stops && mine ? () => void stopRun(bot.id, working) : undefined
   const waits = runs[0]?.status === 'needs_decision'
 
   // Before the next key can come, and with what was written since the first draw.
@@ -56,6 +59,7 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
     })
   }, [draft])
   useEffect(() => () => useGauge.setState({ open: false }), [])
+  useEffect(() => onFocusDraft(draft, () => field.current?.focus()), [draft])
 
   const change = (next: string) => {
     setText(next)
@@ -86,6 +90,13 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
   const press = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) return
     const box = event.currentTarget
+    if (event.key === 'Escape') {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+      if (box.value || !stop || stopping) return
+      event.preventDefault()
+      stop()
+      return
+    }
     // The saved drafts are those of the sessions too: one list, the same key.
     if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.code === 'KeyS') {
       event.preventDefault()
@@ -109,6 +120,8 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
     requestAnimationFrame(() => box.setSelectionRange(back ? 0 : words.length, back ? 0 : words.length))
   }
   const hold = holdLine(bot)
+  const phone = usePhone()
+  const saved = !no && <Stash draft={draft} open={drafts} onOpenChange={setDrafts} />
   return (
     <div data-bottom-bar className={`${LANE} @container flex shrink-0 flex-col pt-1 pb-(--page-foot,16px)`}>
       <Collapse open={queued.length > 0}>
@@ -123,7 +136,7 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
       </Collapse>
       <Shell>
       <Box onClick={() => field.current?.focus()}>
-        <div className="flex items-end gap-1 px-1.5 pt-1">
+        <div className="flex items-end gap-1 px-1.5 pt-1 phone:flex-wrap phone:gap-y-0">
           <TextBox
             ref={field}
             data-composer
@@ -138,12 +151,12 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
               change(event.target.value)
             }}
             onKeyDown={press}
-            className={cn('selectable mb-1 field-sizing-content max-h-[clamp(38px,25vh,240px)] min-w-0 flex-1 resize-none bg-transparent px-2.5 py-2 text-base leading-normal text-foreground outline-none placeholder:text-faint focus-visible:shadow-none focus-visible:outline-none', invite === 'Speak now' && 'placeholder:text-foreground')}
+            className={cn('selectable mb-1 field-sizing-content max-h-[clamp(38px,25vh,240px)] phone:max-h-[calc(var(--seen-height,100dvh)*0.3)] min-w-0 flex-1 resize-none bg-transparent px-2.5 py-2 text-base leading-normal text-foreground outline-none placeholder:text-faint focus-visible:shadow-none focus-visible:outline-none', PHONE_FIELD, 'phone:mb-0 phone:basis-full', invite === 'Speak now' && 'placeholder:text-foreground')}
           />
-          <Tools className="mb-1.5">
+          <Tools className="mb-1.5 phone:ml-auto">
             <Dictate field={draft} disabled={!!no} />
-            {stops && mine && <StopButton disabled={stopping} onClick={() => void stopRun(bot.id, working!)} />}
-            {(text.trim() || !(stops && mine)) && <SendButton label={runs.some(live) ? 'Queue' : 'Send'} disabled={sending || !chat || !!no || !text.trim()} onClick={() => void send()} />}
+            {stop && <StopButton disabled={stopping} onClick={stop} />}
+            {(text.trim() || !stop) && <SendButton label={runs.some(live) ? 'Queue' : 'Send'} disabled={sending || !chat || !!no || !text.trim()} onClick={() => void send()} />}
           </Tools>
         </div>
         {problem && (
@@ -153,6 +166,7 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
         )}
       </Box>
       <Tray
+        rest={phone && saved}
         where={
           waits && (
             <span className="flex items-center gap-1.5 px-1.5 text-sm text-foreground">
@@ -167,7 +181,7 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
                 bot={bot}
                 words="The bot's model. A change applies from the next run."
                 onPick={(picked, offered) =>
-                  void changeBot(bot, picked).then((ok) => {
+                  void changeBot(bot, picked, budget).then((ok) => {
                     const newest = runs.find(({ status }) => status !== 'cancelled')
                     if (!ok || !newest) return
                     const now = { model: bot.model, effort: bot.effort, ...picked }
@@ -177,10 +191,10 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
                   })
                 }
               />
-              <BotPays bot={bot} title="Billing" open={gauge} onOpenChange={(open) => useGauge.setState({ open })} onPick={(pays) => void changeBot(bot, { pays })} />
+              <BotPays bot={bot} title="Billing" open={gauge} onOpenChange={(open) => useGauge.setState({ open })} onPick={(pays) => void changeBot(bot, { pays }, budget)} />
             </>
           )}
-          {!no && <Stash draft={draft} open={drafts} onOpenChange={setDrafts} />}
+          {!phone && saved}
       </Tray>
       </Shell>
     </div>

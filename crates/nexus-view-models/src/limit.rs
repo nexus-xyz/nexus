@@ -52,7 +52,7 @@ impl AtReset {
     pub fn label(self) -> &'static str {
         match self {
             AtReset::Continue => "Continue at reset",
-            AtReset::TurnOff => "Turn off",
+            AtReset::TurnOff => "Don't continue at reset",
         }
     }
 

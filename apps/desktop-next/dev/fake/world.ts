@@ -16,6 +16,19 @@ export interface Setup {
   schedules?: { schedule: Schedule; prompt: string }[]
   /** The notes that Claude Code saved for the other agents. Without them, shared memory is off. */
   notes?: { text: string; place: NotePlace }[]
+  /** The folder of each project there, by project: what `searchProjectFiles` finds before any session. */
+  projectFolders?: Record<string, ProjectFolder>
+}
+
+/** A project's folder in the fake: `SetupWorkspace` of the conformance scenarios. */
+export interface ProjectFolder {
+  files: Record<string, { text: string; git?: 'tracked' | 'untracked' | 'ignored' }>
+  /** False: the folder holds clones, not one repository. */
+  repository?: boolean
+  /** Its top-level folders that are repositories of their own. */
+  repositories?: string[]
+  /** The origin of each of those, as `owner/name`. */
+  origins?: Record<string, string>
 }
 
 /** Everything a fake Nexus has. One file in worlds/ for each, and `?world=<file>` picks it. */
@@ -80,6 +93,12 @@ export interface World {
   filesBack?: RewindSessionWithFilesAnswer
   /** Features that this computer's engine is too old for. */
   lacks?: string[]
+  /** The engine lets the person put a session on the organization's own key (./plans.ts). */
+  ownKey?: true
+  /** The engine lets Nexus's own agent go on with a session that waits for the plan (./plans.ts). */
+  nexusGoesOn?: true
+  /** The cloud takes files on a start that the person's plan pays for. */
+  planAttachments?: true
   /** What the cloud can already do that an older one cannot. */
   cloudCan?: ('startNotes' | 'cancelStart' | 'terminalList')[]
   /** Cloud sessions whose machine is older than their server: it refuses some calls with `unknown_call`. */
@@ -122,6 +141,10 @@ export const NAMES: Record<string, string> = {
   cloud: 'Cloud',
   claude: 'Claude Code',
   codex: 'Codex',
+  nexus: 'Nexus',
+  'anthropic/claude-opus-5.6': 'Opus 5.6',
+  'anthropic/claude-sonnet-5.6': 'Sonnet 5.6',
+  'openai/gpt-5.4': 'GPT-5.4',
   'claude-opus-5-6': 'Opus 5.6',
   'claude-sonnet-5-6': 'Sonnet 5.6',
   'claude-haiku-5-5': 'Haiku 5.5',

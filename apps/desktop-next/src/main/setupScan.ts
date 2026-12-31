@@ -1,4 +1,4 @@
-// "Bring your setup": what Claude Code, Cursor and Codex keep on this computer, as GPUI's crates/nexus-importers reads
+// "Bring your setup": what Claude Code, Cursor and Codex keep on this computer, as `crates/nexus-importers` reads
 // it. Reading only. What an MCP server's file holds beside its command goes through setupServers.ts: no value leaves this process.
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { basename, join, sep } from 'node:path'

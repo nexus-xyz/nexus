@@ -81,6 +81,9 @@ export const dayOf = (at: string): string => format(at, 'day', { month: 'short',
 /** "3:40 PM", for the time beside a message. */
 export const timeOfDay = (at: string): string => format(at, 'time', { hour: 'numeric', minute: '2-digit' })
 
+/** "3:40:12 PM", for the steps of a run. */
+export const timeWithSeconds = (at: string): string => format(at, 'seconds', { hour: 'numeric', minute: '2-digit', second: '2-digit' })
+
 /** "0:12". */
 export function clock(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000))
@@ -99,7 +102,7 @@ export const agentOf = ({ agent, customAgent }: { agent?: string | null; customA
 /** A model as people call it: "Opus 5.6" for `claude-opus-5-6`. One whose name says nothing more stays as it is. */
 export function modelName(id: string): string {
   const bare = id.split('/').at(-1)!
-  const claude = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(bare)
+  const claude = /^claude-([a-z]+)-(\d+)(?:[-.](\d{1,2}))?(?:-\d{8})?$/.exec(bare)
   if (claude) return `${capital(claude[1]!)} ${claude[2]}${claude[3] ? `.${claude[3]}` : ''}`
   const gpt = /^gpt-([\d.]+)((?:-[a-z]+)*)$/.exec(bare)
   return gpt ? `GPT-${gpt[1]}${gpt[2]!.replace(/-([a-z]+)/g, (_, word: string) => ` ${capital(word)}`)}` : bare

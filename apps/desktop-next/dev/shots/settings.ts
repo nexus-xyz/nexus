@@ -1,24 +1,6 @@
 import type { Locator, Page } from 'playwright-core'
 import type { Shots } from './shots'
-
-/** Leaves for Stripe, comes back to an address with `marks`, and waits the minute out. */
-async function backFromStripe(page: Page, marks: string, said: string) {
-  await page.getByRole('switch', { name: 'Pay as you go' }).click()
-  await page.getByRole('button', { name: 'Continue to Stripe' }).click()
-  await page.getByRole('dialog').or(page.getByRole('alertdialog')).waitFor({ state: 'hidden' })
-  const back = new URL(page.url())
-  for (const [name, value] of new URLSearchParams(marks)) back.searchParams.set(name, value)
-  await page.evaluate(() => sessionStorage.setItem('keeps', '1'))
-  await page.goto(back.href)
-  if (/checkout|confirmed|session_id|secret/.test(page.url())) throw new Error(`The marks stayed in the address: ${page.url()}`)
-  await page.evaluate(() => {
-    const kept = JSON.parse(sessionStorage.getItem('nexus.stripe')!) as { at: number }
-    sessionStorage.setItem('nexus.stripe', JSON.stringify({ ...kept, at: kept.at - 61_000 }))
-    sessionStorage.setItem('keeps', '1')
-  })
-  await page.reload()
-  await page.getByText(said, { exact: false }).waitFor()
-}
+import { touch } from './phone-composer'
 
 const at = (section: string, text: string | RegExp, extra: object = {}) => ({
   path: `/settings?section=${section}`,
@@ -26,9 +8,17 @@ const at = (section: string, text: string | RegExp, extra: object = {}) => ({
   ...extra,
 })
 
+const people = async (page: Page) => {
+  const all = page.getByRole('region', { name: 'People', exact: true })
+  // The budgets over it are read apart, and move it down as they come.
+  await page.getByText('Code review').waitFor()
+  await all.getByRole('meter', { name: 'Budget used by Kim Park' }).scrollIntoViewIfNeeded()
+  await all.evaluate((one) => one.scrollIntoView({ block: 'center' }))
+}
+
 /** A purchase that got no answer: the page holds it, and offers only that one again. */
 async function unanswered(page: Page) {
-  await page.getByRole('button', { name: 'Other', exact: true }).click()
+  await page.getByRole('radio', { name: 'Other', exact: true }).click()
   await page.getByRole('textbox', { name: 'Amount in US dollars' }).fill('999')
   await page.getByRole('button', { name: 'Buy $999…' }).click()
   await page.getByRole('button', { name: 'Buy $999', exact: true }).click()
@@ -99,6 +89,18 @@ const tools = (name: string, then: (page: Page, panel: Locator) => Promise<unkno
   },
 })
 
+const asksOwner = async (page: Page) => {
+  await page.getByText('You have a seat').waitFor()
+  await page.getByRole('button', { name: 'Ask an owner' }).click()
+  await page.getByText("Sent to the owners' inboxes.").waitFor()
+}
+const backs = (said: string) => async (page: Page) => {
+  await page.getByText(said, { exact: false }).waitFor()
+  await page.getByRole('region', { name: 'Balance' }).waitFor()
+  const left = await page.evaluate(() => location.href)
+  if (/checkout|session_id|secret|confirmed/.test(left)) throw new Error(`The address keeps ${left}`)
+}
+
 export default {
   // Gateway fails every read: each page says it once.
   ...Object.fromEntries(
@@ -113,6 +115,10 @@ export default {
           await page.waitForFunction(() => !document.querySelector('[role="status"][aria-label^="Loading"]'))
           const said = await page.getByText('Nexus could not be reached.').count()
           if (said !== 1) throw new Error(`Said ${said} times`)
+          if (section === 'cloud-machines') {
+            await page.getByText("Couldn't load parts of this page").waitFor()
+            if (await page.getByText('Your own cloud', { exact: true }).isVisible()) throw new Error('A title stands over nothing')
+          }
         },
       },
     ]),
@@ -238,7 +244,7 @@ export default {
       const wide = await bars.evaluateAll((all) => all.filter((one) => one.parentElement!.scrollWidth > one.parentElement!.clientWidth).length)
       if (wide) throw new Error(`${wide} lines are wider than their place`)
       const says = await bars.nth(4).getAttribute('aria-valuetext')
-      if (!says?.startsWith('6% left, resets ')) throw new Error(`A screen reader hears "${says}"`)
+      if (!says?.startsWith('94% used, resets ')) throw new Error(`A screen reader hears "${says}"`)
     },
   },
   'agents-default': {
@@ -366,7 +372,7 @@ export default {
     },
   },
   voice: at('voice', 'Answer requests by voice'),
-  sleep: at('cloud-sleep', 'Keep awake for'),
+  sleep: at('cloud-sleep', 'Sleep after', { refused: '404' }),
   mcp: at('mcp', 'Needs a value'),
   'mcp-narrow': at('mcp', 'Needs a value', { size: [900, 640] }),
   'mcp-old': { ...at('mcp', 'sentry'), world: 'engine-old', run: async (page) => {
@@ -511,13 +517,25 @@ export default {
   nexus: at('assistant', 'Passwords and payment methods', { refused: '503' }),
   history: at('local-sessions', 'Why is the build slow?'),
   gateways: at('gateways', 'gateway.acme.example'),
-  cloud: at('cloud-machines', 'Your machines'),
+  cloud: at('cloud-machines', 'Your machines', { refused: '404', size: [1280, 1500] }),
+  'cloud-phone': { refused: '404', path: '/settings?section=cloud-machines', size: [390, 844], run: async (page) => (await touch(page), await page.getByText('This month', { exact: true }).waitFor()) },
+  'cloud-phone-size': { refused: '404', path: '/settings?section=cloud-machines', size: [390, 844], run: async (page) => (await touch(page), await page.getByRole('radio', { name: /^Large/ }).scrollIntoViewIfNeeded()) },
   instructions: at('instructions', /Cloud sessions read these/),
   narrow: at('api-keys', 'CI deploy bot', { size: [900, 640] }),
   'identity-phone': at('general', 'Organization name', { size: [390, 844] }),
   'managers-phone': { path: '/settings?section=members', size: [390, 844], run: async (page) => page.getByText('Who can manage billing').scrollIntoViewIfNeeded() },
   managers: { path: '/settings?section=members', run: async (page) => page.getByText('Who can manage billing').scrollIntoViewIfNeeded() },
   'company-phone': { path: '/settings?section=general', size: [390, 844], run: async (page) => page.getByText('Keep member profiles private').scrollIntoViewIfNeeded() },
+  'company-links-phone': {
+    path: '/settings?section=general',
+    size: [390, 844],
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Add link' }).click()
+      await page.getByRole('textbox', { name: 'Link 1 address' }).waitFor()
+      const wide = await page.locator('input[aria-label^="Link 1"], button').evaluateAll((all) => all.filter((one) => (one.getAttribute('aria-label')?.startsWith('Link 1') || one.textContent?.trim() === 'Remove') && one.getBoundingClientRect().right > innerWidth + 1).length)
+      if (wide) throw new Error(`${wide} link controls run off the side`)
+    },
+  },
   company: at('general', 'Keep member profiles private'),
   'company-address': { path: '/settings?section=general', run: async (page) => { await page.getByRole('textbox', { name: 'Page address' }).fill('acme-labs'); await page.getByRole('button', { name: 'Change', exact: true }).click(); await page.getByRole('dialog').waitFor() } },
   'company-address-phone': { path: '/settings?section=general', size: [390, 844], run: async (page) => { await page.getByRole('textbox', { name: 'Page address' }).fill('acme-labs'); await page.getByRole('button', { name: 'Change', exact: true }).click(); await page.getByRole('dialog').waitFor() } },
@@ -741,8 +759,8 @@ export default {
     world: 'member',
     path: '/settings?section=usage',
     run: async (page) => {
-      await page.getByText('$41.80').waitFor()
-      await page.getByText('You spent $58.20 of your $100.00 limit this month.').waitFor()
+      await page.getByText('$58.20').waitFor()
+      await page.getByText('$41.80 left for you this month', { exact: false }).waitFor()
       for (const name of ['Spend breakdown', 'Biggest changes', 'Active people']) if (await page.getByRole('region', { name }).count()) throw new Error(`A member sees ${name}`)
       // Only the page's own tabs: the bar at the left edge has one named Artifacts too.
       const tabs = page.getByRole('tablist').filter({ hasText: 'Usage' })
@@ -787,7 +805,7 @@ export default {
       await page.getByRole('option', { name: 'By team' }).click()
       await page.getByRole('button', { name: 'People of Platform' }).click()
       await page.getByRole('button', { name: 'Calls of Ana Lima' }).click()
-      await page.getByRole('button', { name: 'Clear the filter on Team: Platform' }).waitFor()
+      await page.getByRole('combobox', { name: 'Team' }).getByText('Platform').waitFor()
       const find = page.getByRole('textbox', { name: 'Find a call by ID' })
       await find.fill('call_nope')
       await find.press('Enter')
@@ -807,7 +825,11 @@ export default {
   },
   'usage-agents': at('usage-agents', 'Personal subscriptions', { size: [1280, 1500] }),
   'usage-cloud': at('usage-cloud', 'Former member', { size: [1280, 1500] }),
-  'usage-artifacts': at('usage-artifacts', 'Top authors'),
+  'usage-artifacts': at('usage-artifacts', 'Top authors', { size: [1280, 1500] }),
+  'usage-artifacts-phone': { ...at('usage-artifacts', 'Top authors'), size: [390, 1700] },
+  'usage-agents-phone': { ...at('usage-agents', 'Personal subscriptions'), size: [390, 1500] },
+  'usage-tall': at('usage', 'Spend breakdown', { size: [1280, 1500] }),
+  'usage-tall-phone': { ...at('usage', 'Spend breakdown'), size: [390, 1700] },
   'usage-cloud-phone': { ...at('usage-cloud', 'By person'), size: [390, 780] },
   'usage-uncounted': { ...at('usage-cloud', 'Not available'), world: 'uncounted', refused: '404' },
   /** An earlier month, with the figures of the website's overview. */
@@ -825,10 +847,62 @@ export default {
     run: async (page) => {
       await page.getByRole('combobox', { name: 'Group by' }).click()
       await page.getByRole('option', { name: 'By team' }).click()
-      await page.getByText('Platform itself').waitFor()
+      await page.getByRole('table', { name: 'Spend by team' }).getByText('Platform itself').waitFor()
+      await page.getByRole('navigation', { name: 'Teams' }).getByRole('button', { name: 'Engineering' }).waitFor()
+    },
+  },
+  /** An old link: chosen days, by team, the person's own calls. The bar of a day says each part. */
+  'usage-asked': {
+    path: '/settings?section=usage&from=2026-12-12&to=2026-12-20&by=team&person=me',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Clear the filter on Only you' }).waitFor()
+      await page.getByRole('table', { name: 'Spend by team' }).getByText('Deleted').waitFor()
+      if (page.url().includes('from=')) throw new Error('The address still asks')
+      await page.getByRole('button', { name: /Dec 15 .*See its calls/ }).hover()
+      await page.getByRole('tooltip').getByText('Platform').waitFor()
+    },
+  },
+  'usage-choose': {
+    path: '/settings?section=usage',
+    run: async (page) => {
+      await page.getByRole('combobox', { name: 'Time range' }).click()
+      await page.getByRole('option', { name: 'Choose days…' }).click()
+      await page.getByLabel('First day').fill('2026-12-23')
+      await page.getByLabel('Last day').fill('2026-12-20')
+      await page.getByText('The first day is after the last one.').waitFor()
+    },
+  },
+  /** One call, opened by its address, with the ways to the ones beside it. */
+  'usage-call': {
+    path: '/settings?section=usage-calls&call=call_3',
+    run: async (page) => {
+      await page.getByText('4 of 6').waitFor()
+      await page.keyboard.press('j')
+      await page.getByText('5 of 6').waitFor()
+      await page.getByText('The limit that stopped it').waitFor()
+    },
+  },
+  'usage-call-phone': { path: '/settings?section=usage-calls&call=call_3', size: [390, 844], run: (page) => page.getByText('4 of 6').waitFor() },
+  /** A file that stopped at the server's row limit offers its next part. */
+  'usage-export-part': {
+    path: '/settings?section=usage-calls',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Export' }).click()
+      await page.getByRole('menuitem', { name: 'JSON Lines' }).click()
+      await page.getByRole('button', { name: 'Export part 2' }).waitFor()
+    },
+  },
+  'usage-runs-asked': {
+    path: '/settings?section=usage-calls&view=sessions&agent=codex&via=subscription',
+    run: async (page) => {
+      await page.getByRole('table', { name: 'Agent sessions' }).getByText('Sam Example').waitFor()
+      if (await page.getByRole('table', { name: 'Agent sessions' }).getByText('Kim Park').count()) throw new Error('The filter is not used')
     },
   },
   'usage-limits': at('budgets', 'Default per person'),
+  /** What each person used of their limit: one with room, one near it and one at it. */
+  'usage-limits-people': { ...at('budgets', 'Default per person'), run: people },
+  'usage-limits-people-phone': { ...at('budgets', 'Default per person'), size: [390, 844], run: people },
   'usage-runs': {
     path: '/settings?section=usage-calls',
     run: async (page) => {
@@ -897,6 +971,52 @@ export default {
       })
       await page.reload()
       await page.getByText("We don't know if your $999 purchase").waitFor()
+    },
+  },
+  /** The whole page at once: the plan beside the credits, what was spent, the plans, the payments. */
+  'billing-overview': at('billing', 'Receipts', { size: [1280, 1700] }),
+  'billing-overview-narrow': at('billing', 'Receipts', { size: [760, 2100] }),
+  'billing-phone': at('billing', 'Receipts', { size: [320, 700] }),
+  /** What few need is behind one row, and a link to it opens that. */
+  'billing-more': {
+    path: '/settings?section=billing&row=code',
+    run: async (page) => {
+      await page.getByRole('textbox', { name: 'Promo or partner code' }).scrollIntoViewIfNeeded()
+      await page.getByLabel('Monthly limit, in US dollars').waitFor()
+      await page.getByRole('button', { name: 'Add backup card' }).waitFor()
+    },
+  },
+  /** Who may not change billing: whose it is, the seats, and nothing that fails. */
+  'billing-member': { ...at('billing', "You have a seat"), world: 'member', refused: '403', run: asksOwner },
+  'billing-member-phone': { ...at('billing', "You have a seat"), world: 'member', refused: '403', size: [390, 780] },
+  'billing-member-free': { ...at('billing', 'You have a seat'), world: 'free-period-member' },
+  /** An admin gives seats out. */
+  'billing-admin': {
+    world: 'billing-admin',
+    path: '/settings?section=billing',
+    refused: '403',
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Remove the seat of Ana Lima' }).click()
+      await page.getByRole('button', { name: 'Give a seat to Kim Park' }).click()
+      await page.getByRole('button', { name: 'Remove the seat of Kim Park' }).waitFor()
+      if (await page.getByRole('button', { name: /^Buy/ }).count()) throw new Error('An admin who may not pay sees Buy')
+    },
+  },
+  /** An admin whom an owner allowed has the whole page. */
+  'billing-manager': { ...at('billing', 'Receipts'), world: 'billing-manager', run: async (page) => page.getByRole('button', { name: 'Buy $25' }).waitFor() },
+  /** Back from Stripe: it says so, and nothing of it stays in the address. */
+  'billing-back': { path: '/settings?section=billing&checkout=credits&session_id=cs_1', run: backs('Back from Stripe. The credits show here') },
+  'billing-back-phone': { path: '/settings?section=billing&checkout=credits_cancelled', size: [390, 780], run: backs('You left without paying. Nothing was charged.') },
+  'billing-back-bank': { path: '/settings?section=billing&confirmed=1&redirect_status=failed&payment_intent_client_secret=x', run: backs("Your bank didn't confirm the payment.") },
+  /** The phone app of the App Store opened it: nothing to buy. */
+  'billing-phone-app': {
+    path: '/settings?section=usage',
+    run: async (page) => {
+      await page.evaluate(() => (document.cookie = 'nexus.app-client=ios'))
+      await page.getByRole('tab', { name: 'Billing', exact: true }).click()
+      await page.getByRole('region', { name: 'Receipts' }).waitFor()
+      if (await page.getByText('An owner changes').count()) throw new Error('An owner is sent to an owner')
+      for (const name of [/^Buy/, /Stripe/, /^Pay/]) if (await page.getByRole('button', { name }).count()) throw new Error(`Something to buy: ${name}`)
     },
   },
   /** The page of a server that takes no payments. */
@@ -1062,7 +1182,7 @@ export default {
   'plan-discount': {
     world: 'plan-discount',
     path: '/settings?section=billing',
-    run: async (page) => page.getByText('Your plan: 20% off until', { exact: false }).scrollIntoViewIfNeeded(),
+    run: async (page) => page.getByText('20% off until', { exact: false }).scrollIntoViewIfNeeded(),
   },
   /** While a change settles, no plan can be bought, switched or cancelled. */
   'plan-settling': {
@@ -1076,10 +1196,6 @@ export default {
     },
   },
   'plan-settling-phone': { world: 'plan-settling', path: '/settings?section=billing', size: [390, 844], run: async (page) => page.getByText('Your plan is still updating.', { exact: false }).scrollIntoViewIfNeeded() },
-  /** Back from Stripe's page with no change: the marks and the bank's secret leave the address, and Billing says so. */
-  'billing-back-left': { world: 'billing-no-card', path: '/settings?section=billing', run: (page) => backFromStripe(page, 'checkout=credits_cancelled&session_id=cs_1', 'You left Stripe before finishing.') },
-  'billing-back-unconfirmed': { world: 'billing-no-card', path: '/settings?section=billing', run: (page) => backFromStripe(page, 'confirmed=1&payment_intent_client_secret=pi_secret_1', 'Not confirmed yet.') },
-  'billing-back-unconfirmed-phone': { world: 'billing-no-card', path: '/settings?section=billing', size: [390, 844], run: (page) => backFromStripe(page, 'checkout=plan&session_id=cs_1', 'Not confirmed yet.') },
   plans: {
     path: '/settings?section=billing',
     run: async (page) => {
@@ -1131,6 +1247,10 @@ export default {
       await page.getByRole('heading', { name: 'Appearance' }).waitFor()
       await page.keyboard.type('claude')
       await page.getByRole('navigation', { name: 'Settings' }).getByRole('button').first().getByText('Claude account').waitFor()
+      const cut = await page.getByRole('navigation', { name: 'Settings' }).locator('button').evaluateAll((rows) =>
+        rows.flatMap((row) => Array.from(row.querySelectorAll('span.truncate'))).filter((one) => one.scrollWidth > one.clientWidth + 1 && !one.getAttribute('title')).length,
+      )
+      if (cut) throw new Error(`${cut} cut search results have no tooltip`)
     },
   },
   'search-lands': {

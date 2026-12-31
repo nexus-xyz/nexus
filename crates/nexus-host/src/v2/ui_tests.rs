@@ -225,6 +225,91 @@ async fn a_secret_from_an_app_goes_to_a_file() {
     assert!(log.contains("request_secret") && !log.contains("sk-fixture"), "{log}");
 }
 
+/// With no version 1 app, an agent's window command goes to a version 2 app that offers `window`: `command` is its
+/// name and `args` its fields. It waits for no running agent. Without such an app, it is refused at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_window_command_goes_to_an_app_that_offers_window() {
+    use nexus_workbench::app_actions::{WindowCall, WindowCommand};
+    use nexus_workbench::linked::OrchCode;
+    let mut host = made(&["a"], json!({})).await;
+    let current = || ("gw|org_1".to_owned(), "me".to_owned());
+    let relay = AppRelay::bind(host.server.hub.clone(), Arc::new(current)).expect("bound");
+    relay.serves(&host.server);
+    let send = |command: WindowCommand| {
+        let relay = relay.clone();
+        let call = WindowCall {
+            caller: "a".into(),
+            command,
+        };
+        nexus_task::spawn_blocking(move || relay.window(call, "gw|org_1"))
+    };
+    let refused = send(WindowCommand::ReadInterface).await.expect("ran");
+    assert_eq!(refused.map_err(|error| error.code), Err(OrchCode::UiUnavailable));
+
+    host.connect().await;
+    host.send(json!({"hello": {"protocol": 2, "token": "t", "features": ["window"]}}))
+        .await;
+    assert!(comes(&mut host).await["hello"].is_object());
+    let change = json!({"dark": {"main": "#000000"}});
+    let asked = send(WindowCommand::ProposeInterface {
+        change: change.clone(),
+        why: "Night.".into(),
+    });
+    let request = comes(&mut host).await;
+    assert_eq!(request["event"], "uiRequest", "{request}");
+    let payload = &request["payload"];
+    assert_eq!(
+        (&payload["feature"], &payload["command"], &payload["session"]),
+        (&json!("window"), &json!("propose_interface"), &json!("a"))
+    );
+    assert_eq!(payload["args"], json!({"change": change, "why": "Night."}));
+    let shown = json!({"shown": true, "refusals": []});
+    let answer = json!({"request": payload["id"], "answer": shown});
+    host.send(json!({"id": 1, "call": "answerUiRequest", "args": answer}))
+        .await;
+    assert_eq!(comes(&mut host).await["ok"], json!({}));
+    assert_eq!(asked.await.expect("ran"), Ok(shown));
+
+    // The app's refusal reaches the agent in its words.
+    let asked = send(WindowCommand::UndoInterface { change_id: "c1".into() });
+    let request = comes(&mut host).await;
+    assert_eq!(request["payload"]["command"], "undo_interface");
+    assert_eq!(request["payload"]["args"], json!({"change_id": "c1"}));
+    let answer = json!({"request": request["payload"]["id"], "error": "Nothing to take back."});
+    host.send(json!({"id": 2, "call": "answerUiRequest", "args": answer}))
+        .await;
+    assert_eq!(comes(&mut host).await["ok"], json!({}));
+    let failed = asked.await.expect("ran").expect_err("refused");
+    assert_eq!(
+        (failed.code, failed.message.as_str()),
+        (OrchCode::Failed, "Nothing to take back.")
+    );
+
+    // A refusal keeps its code: as `error` text that starts with it, or as `{"error": {code, message}}`.
+    for (id, closing) in [
+        (3, json!({"error": "unsupported: This window has no themes."})),
+        (
+            4,
+            json!({"answer": {"error": {"code": "unsupported", "message": "This window has no themes."}}}),
+        ),
+    ] {
+        let asked = send(WindowCommand::ReadInterface);
+        let request = comes(&mut host).await;
+        assert_eq!(request["payload"]["command"], "read_interface");
+        let mut answer = closing.clone();
+        answer["request"] = request["payload"]["id"].clone();
+        host.send(json!({"id": id, "call": "answerUiRequest", "args": answer}))
+            .await;
+        assert_eq!(comes(&mut host).await["ok"], json!({}));
+        let refused = asked.await.expect("ran").expect_err("refused");
+        assert_eq!(
+            (refused.code, refused.message.as_str()),
+            (OrchCode::Unsupported, "This window has no themes."),
+            "{closing}"
+        );
+    }
+}
+
 fn browser(id: &str) -> Value {
     json!({"id": id, "feature": "browser", "command": "browser_read", "args": {}, "summary": "browser_read",
         "waitMs": 600_000})
@@ -347,8 +432,10 @@ async fn an_app_does_an_agents_browser_calls() {
 
     let agent = calls("browser_open", json!({"url": "https://example.com/"}));
     let asked = comes(&mut host).await;
+    // The engine's gate adds its word: no host is allowed yet, so the app answers whether the page needs one.
+    let word = json!({"all": false, "hosts": [], "purchase": null});
     let expected = json!({"id": asked["payload"]["id"], "session": "a", "feature": "browser",
-        "command": "browser_open", "args": {"url": "https://example.com/"}});
+        "command": "browser_open", "args": {"url": "https://example.com/", "_nexus": word}});
     assert_eq!(asked["payload"], expected);
     let answer = json!({"request": asked["payload"]["id"], "answer": {"title": "Example"}});
     host.send(json!({"id": 1, "call": "answerUiRequest", "args": answer}))
@@ -373,4 +460,199 @@ async fn an_app_does_an_agents_browser_calls() {
 
     // A name that is no browser tool never reaches the app.
     assert_eq!(calls("browser_evil", json!({})).await.expect("joined")["isError"], true);
+}
+
+async fn local_video_host() -> (Host, Arc<AppRelay>) {
+    use crate::app_relay::AppTools;
+
+    let mut host = made(&["a"], json!({})).await;
+    host.signs_out();
+    Arc::get_mut(&mut host.server).expect("no client yet").provision = None;
+    let current = || ("org".into(), nexus_workbench::session_choice::sign_in_identity("test"));
+    let relay = AppRelay::bind(host.server.hub.clone(), Arc::new(current)).expect("bound");
+    relay.serves(&host.server);
+    host.sessions["a"].holds_tokens();
+    host.server
+        .tools_host
+        .as_ref()
+        .expect("tools host")
+        .set_app_tools(AppTools::new("nexus-host".into(), relay.clone()));
+    (host, relay)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn browser_only_app_neither_lists_nor_accepts_video_tools() {
+    use nexus_workbench::event::SessionAgent;
+    use nexus_workbench::video_routing::NAME;
+
+    let (mut host, relay) = local_video_host().await;
+    host.connect().await;
+    host.send(json!({"hello":{"protocol":2,"token":"t","features":["browser"]}}))
+        .await;
+    assert!(comes(&mut host).await["hello"].is_object());
+    let tools = host.server.app_tools().expect("session tools");
+    let start = tools.launch_without_key(SessionAgent::Claude, "a", "org", "run", "test", Default::default(), &[]);
+    assert!(!start.names.iter().any(|name| name == NAME));
+    host.send(json!({"id":1,"call":"listSessionTools","args":{"session":"a"}}))
+        .await;
+    let listed = comes(&mut host).await;
+    let tools = listed["ok"]["tools"].as_array().expect("tools");
+    assert!(tools.iter().any(|tool| tool["name"] == "browser_open"));
+    assert!(!tools.iter().any(|tool| tool["server"] == NAME));
+
+    let token = relay.grant(
+        "a",
+        "org",
+        "run",
+        &nexus_workbench::session_choice::sign_in_identity("test"),
+    );
+    let request = json!({"token":token,"tools":"video","message":{"jsonrpc":"2.0","id":7,
+        "method":"tools/call","params":{"name":"video_timeline","arguments":{}}}});
+    let reply = nexus_task::spawn_blocking(move || app_socket::relay(&relay.address(), &request, REPLY_WAIT))
+        .await
+        .expect("joined")
+        .expect("reply");
+    assert_eq!(
+        serde_json::from_str::<Value>(&reply).expect("JSON")["error"]["code"],
+        -32001
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn video_launch_is_local_and_only_its_own_grant_returns_a_sheet() {
+    use nexus_workbench::event::SessionAgent;
+    use nexus_workbench::mcp_servers::{APP_TOKEN_VAR, LAUNCH_TOKEN_VAR};
+    use nexus_workbench::video_routing::{ARG, NAME};
+
+    let (mut host, relay) = local_video_host().await;
+    let tools = host.server.app_tools().expect("session tools");
+    let launch = |agent| tools.launch_without_key(agent, "a", "org", "run", "test", Default::default(), &[]);
+    assert!(!launch(SessionAgent::Claude).names.iter().any(|name| name == NAME));
+    host.connect().await;
+    host.send(json!({"hello":{"protocol":2,"token":"t","features":["browser","video"]}}))
+        .await;
+    assert!(comes(&mut host).await["hello"].is_object());
+
+    let address = relay.address();
+    let send = move |request| {
+        nexus_task::spawn_blocking(move || {
+            let reply = app_socket::relay(&address, &request, REPLY_WAIT).expect("reply");
+            serde_json::from_str::<Value>(&reply).expect("JSON")
+        })
+    };
+    let message = json!({"jsonrpc":"2.0","id":7,"method":"tools/call",
+        "params":{"name":"video_frames","arguments":{"frames":[12,13]}}});
+    for (agent, var) in [
+        (SessionAgent::Claude, APP_TOKEN_VAR),
+        (SessionAgent::Codex, LAUNCH_TOKEN_VAR),
+    ] {
+        let start = launch(agent);
+        assert!(start.names.iter().any(|name| name == NAME));
+        host.send(json!({"id":1,"call":"listSessionTools","args":{"session":"a"}}))
+            .await;
+        let listed = comes(&mut host).await;
+        let video: Vec<_> = listed["ok"]["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .filter(|tool| tool["server"] == NAME)
+            .collect();
+        assert_eq!(video.len(), 6);
+        assert!(
+            video
+                .iter()
+                .all(|tool| tool["available"] == true && tool["requires"] == json!(["video"]))
+        );
+        let token = start.env.iter().find(|(k, _)| k == var).expect("launcher").1.clone();
+        let launched = send(nexus_workbench::mcp_launch::request(&token, NAME))
+            .await
+            .expect("joined");
+        assert_eq!(launched["result"]["args"], json!([ARG]));
+        let credential = &launched["result"]["env"][APP_TOKEN_VAR];
+        assert!(credential.is_string() && credential != &token);
+        let wrong = send(json!({"token":credential,"message":message}))
+            .await
+            .expect("joined");
+        assert_eq!(wrong["error"]["code"], -32001);
+        let request = json!({"token":credential,"tools":"video","message":message});
+        let action = send(request.clone());
+        let asked = comes(&mut host).await;
+        assert_eq!(asked["payload"]["feature"], "video");
+        assert_eq!(asked["payload"]["session"], "a");
+        assert_eq!(asked["payload"]["args"], json!({"frames":[12,13]}));
+        let image = json!({"data":"/9j/2Q==","mimeType":"image/jpeg"});
+        let answer =
+            json!({"request":asked["payload"]["id"],"answer":{"text":"Intro, revision aabbccdd","image":image}});
+        host.send(json!({"id":2,"call":"answerUiRequest","args":answer})).await;
+        assert_eq!(comes(&mut host).await["ok"], json!({}));
+        let reply = action.await.expect("joined");
+        assert_eq!(reply["result"]["content"][0]["text"], "Intro, revision aabbccdd");
+        assert_eq!(
+            reply["result"]["content"][1],
+            json!({"type":"image","mimeType":"image/jpeg","data":"/9j/2Q=="})
+        );
+        // The stdio relay closes just this connection on an MCP cancellation.
+        use std::io::Write as _;
+        let mut disconnected = std::net::TcpStream::connect(address).expect("agent connection");
+        writeln!(disconnected, "{request}").expect("call");
+        let waiting = comes(&mut host).await;
+        drop(disconnected);
+        let cancelled = comes(&mut host).await;
+        assert_eq!(cancelled["payload"]["id"], waiting["payload"]["id"]);
+        assert_eq!(cancelled["payload"]["command"], "video_cancel");
+
+        let late = send(request.clone());
+        let asked = comes(&mut host).await;
+        relay.end_run("run");
+        assert!(!relay.granted_video("a"));
+        let answer = json!({"request":asked["payload"]["id"],"answer":{"text":"Late sheet","image":image}});
+        host.send(json!({"id":3,"call":"answerUiRequest","args":answer})).await;
+        assert_eq!(comes(&mut host).await["ok"], json!({}));
+        assert_eq!(late.await.expect("joined")["error"]["code"], -32001);
+        assert_eq!(send(request).await.expect("joined")["error"]["code"], -32001);
+    }
+    let other = relay.grant(
+        "a",
+        "org",
+        "other",
+        &nexus_workbench::session_choice::sign_in_identity("test"),
+    );
+    let denied = send(json!({"token":other,"tools":"video","message":message}))
+        .await
+        .expect("joined");
+    assert_eq!(denied["error"]["code"], -32001);
+}
+
+#[tokio::test]
+async fn cloud_never_accepts_a_video_offer() {
+    let mut host = made(&["a"], json!({})).await;
+    host.connect().await;
+    host.send(json!({"hello":{"protocol":2,"token":"t","features":["browser","video"]}}))
+        .await;
+    assert!(comes(&mut host).await["hello"].is_object());
+    assert!(host.server.hub.v2.offers(&"browser".into()));
+    assert!(!host.server.hub.v2.offers(&"video".into()));
+}
+
+#[test]
+fn video_withdrawal_reaches_only_the_app_that_owns_the_request() {
+    on_a_still_clock(async {
+        let host = made(&["a"], json!({})).await;
+        let clients = &host.server.hub.v2;
+        let (_owner, mut requests) = clients.joins(vec!["video".into()]);
+        let ask = json!({"id":"rq_video","feature":"video","command":"video_export",
+            "args":{},"summary":"Export","waitMs":45000});
+        let waiting = asks(&host, "a", &ask);
+        host.settle().await;
+        assert_eq!(requests.try_recv().expect("request").command, "video_export");
+        let (_another, mut other) = clients.joins(vec!["video".into()]);
+        waiting.abort();
+        assert!(waiting.await.expect_err("withdrawn").is_cancelled());
+        let cancel = requests.try_recv().expect("cancellation");
+        assert_eq!(cancel.command, "video_cancel");
+        assert_eq!(cancel.id, "rq_video");
+        assert_eq!(cancel.session.as_deref(), Some("a"));
+        assert!(other.try_recv().is_err());
+        assert_eq!(clients.open(), 0);
+    });
 }

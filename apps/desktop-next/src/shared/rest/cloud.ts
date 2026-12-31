@@ -55,6 +55,26 @@ export interface CloudMachine {
   failure?: { code?: string; step?: string }
 }
 
+/** A size that machines come in. */
+export interface MachineSize {
+  id: string
+  cpus: number
+  memoryGb: number
+  /** How many of the plan's hours an hour of it takes. */
+  hours: number
+  /** Whether the organization's plan has it. */
+  allowed: boolean
+}
+export interface MachineSettings {
+  /** `auto`, or the id of one of `sizes`. */
+  size: string
+  /** Smallest first. */
+  sizes: MachineSize[]
+  machines: { id: string; size: string; ranMs: number }[]
+  /** How long all of the person's machines ran this month, the deleted ones too. */
+  ranMs: number
+}
+
 /** A file the agent saved in ~/outputs, which Nexus keeps. */
 export interface SavedFile {
   id: string
@@ -77,6 +97,9 @@ declare module './api' {
     /** Null: this Gateway keeps no settings. */
     'cloud.awake': { params: void; result: CloudAwake | null }
     'cloud.setAwake': { params: AwakeChange; result: CloudAwake }
+    /** Null: this Gateway knows no sizes. */
+    'cloud.machineSettings': { params: void; result: MachineSettings | null }
+    'cloud.setMachineSize': { params: { size: string }; result: MachineSettings }
     /** Null: cloud machines are off, or not for this person. */
     'cloud.machines': { params: void; result: CloudMachine[] | null }
     'cloud.wake': { params: { machine: string }; result: void }
@@ -86,6 +109,7 @@ declare module './api' {
 
 const AWAKE = '/v1/cloud/keep-awake'
 const MACHINES = '/v1/cloud/machines'
+const SETTINGS = '/v1/cloud/machine-settings'
 
 const keepsOf = (value: unknown) => Object.fromEntries(KEEPS.map((keep) => [keep, obj(value)[keep] !== false])) as Record<Keep, boolean>
 
@@ -105,6 +129,13 @@ export function readAwake(answer: unknown): CloudAwake {
     holdMaxMinutes: num(limits.machineHoldMaxMinutes) ?? 1440,
   }
 }
+
+export const readMachineSettings = (answer: unknown): MachineSettings => ({
+  size: str(obj(answer).size) || 'auto',
+  sizes: list(answer, 'sizes').flatMap((s) => (str(s.id) ? { id: str(s.id), cpus: num(s.cpus) ?? 0, memoryGb: num(s.memoryGb) ?? 0, hours: num(s.hours) ?? 1, allowed: s.allowed !== false } : [])),
+  machines: list(answer, 'machines').flatMap((m) => (str(m.id) ? { id: str(m.id), size: str(m.size), ranMs: num(m.ranMs) ?? 0 } : [])),
+  ranMs: num(obj(answer).ranMs) ?? 0,
+})
 
 const time = (value: unknown) => (typeof value === 'number' ? value : typeof value === 'string' ? optionalMillis(value) : undefined)
 
@@ -163,6 +194,8 @@ export default defineRest<'cloud'>({
       throw error
     }
   },
+  'cloud.machineSettings': (_p, rest) => unless([403, 404, 405], rest.get(SETTINGS).then(readMachineSettings)),
+  'cloud.setMachineSize': async (change, rest) => readMachineSettings(await rest.put(SETTINGS, change)),
   'cloud.machines': (_p, rest) => unless([403, 404, 405, 503], rest.get(MACHINES).then(readMachines)),
   'cloud.wake': ({ machine }, rest) => wake(() => rest.post(`${MACHINES}/${seg(machine)}/wake`, {})),
   'cloud.sleep': async ({ machine }, rest) => void (await rest.post(`${MACHINES}/${seg(machine)}/sleep`, {})),

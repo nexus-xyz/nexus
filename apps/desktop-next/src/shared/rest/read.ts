@@ -1,6 +1,13 @@
 // Lenient readers for Gateway's answers, as nexus-client reads them: a missing or odd field is empty, and a bad item of
 // a list is left out. Not a domain: it adds no call.
+import { GatewayError } from '../gateway'
 import type { RestHandlers } from './api'
+
+/** A missing endpoint means the feature is unavailable. Other failures must reach the view for retry. */
+export function nullIfMissing(error: unknown): null {
+  if (error instanceof GatewayError && error.status === 404) return null
+  throw error
+}
 
 export type Obj = Record<string, unknown>
 export const obj = (value: unknown): Obj => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Obj) : {})

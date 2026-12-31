@@ -312,13 +312,7 @@ pub fn command(bin: &Path) -> Command {
 fn agent_command(bin: &Path, args: &[&str], path: &str, env: &dyn Fn(&str) -> Option<String>, agent: Agent) -> Command {
     let mut command = crate::command(bin);
     command.args(args).env("PATH", path);
-    for name in agent
-        .entry()
-        .billing
-        .plan_overrides
-        .iter()
-        .chain(local(agent).check_env_removed())
-    {
+    for name in check_env_removed(agent) {
         command.env_remove(name);
     }
     // HOME decides where the agent keeps its login; pass the caller's.
@@ -326,6 +320,18 @@ fn agent_command(bin: &Path, args: &[&str], path: &str, env: &dyn Fn(&str) -> Op
         command.env("HOME", home);
     }
     command
+}
+
+/// What every version and sign-in check drops: the entry's plan overrides and the agent's own
+/// [`LocalAgentT::check_env_removed`].
+fn check_env_removed(agent: Agent) -> impl Iterator<Item = &'static str> {
+    agent
+        .entry()
+        .billing
+        .plan_overrides
+        .iter()
+        .chain(local(agent).check_env_removed())
+        .copied()
 }
 
 /// The version in `--version`'s output (`2.1.303 (Claude Code)`, `codex-cli 0.163.0`, `v1.2.3`).
@@ -372,19 +378,9 @@ fn settled_login(agent: Agent, home: Option<&str>) -> Option<Login> {
     local(agent).settled_login(home)
 }
 
-/// [`settled_login`] for a caller that knows the environment ([`LocalAgentT::settled_login_in`]). Grok reads its
-/// sign-in from `GROK_HOME` when that is set, so its folder comes from the environment, not from `home` alone.
+/// [`settled_login`] for a caller that knows the environment ([`LocalAgentT::settled_login_in`]).
 fn settled_login_in(agent: Agent, home: Option<&str>, env: &dyn Fn(&str) -> Option<String>) -> Option<Login> {
-    if agent != Agent::Grok {
-        return local(agent).settled_login_in(home, env);
-    }
-    let moved = agent.entry().profile.var.and_then(env).filter(|dir| !dir.is_empty());
-    let profile = match (moved, home.filter(|home| !home.is_empty())) {
-        (Some(dir), _) => PathBuf::from(dir),
-        (None, Some(home)) => shell::profile_under(agent, Path::new(home)),
-        (None, None) => return None,
-    };
-    agents::grok_login(&profile)
+    local(agent).settled_login_in(home, env)
 }
 
 /// Models that share a limit on the person's Google AI plan, as `agy`'s `/usage` lists them.
@@ -828,7 +824,7 @@ fn checked_login(agent: Agent, output: Option<&StatusOutput>) -> (Login, Option<
 
 type StatusOutput = (Option<i32>, String, String);
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn status_output(agent: Agent, bin: &Path, env: &HashMap<String, String>, cwd: &Path) -> Option<Option<StatusOutput>> {
     status_output_checked(agent, bin, env, cwd).ok().flatten()
 }
@@ -858,7 +854,7 @@ fn status_output_with_skip(
     let entry = agent.entry();
     entry.sign_in.status_args.ok_or(StatusSkip::NoCheck)?;
     let mut clean = env.clone();
-    for name in entry.billing.plan_overrides {
+    for name in check_env_removed(agent) {
         remove_env_var(&mut clean, name);
     }
     if browser == BrowserPolicy::NoLookup {
@@ -1343,7 +1339,12 @@ mod tests {
         };
         let dirs = search_path(&env);
         assert_eq!(dirs[0], empty);
-        assert!(dirs.contains(&bin), "{dirs:?}");
+        if cfg!(windows) {
+            // Windows looks only on `PATH` ([`common_dirs`] are Unix install folders).
+            assert_eq!(dirs, std::slice::from_ref(&empty));
+        } else {
+            assert!(dirs.contains(&bin), "{dirs:?}");
+        }
         // Only this test's folders: the common ones also include /usr/local/bin, which may hold a real agent.
         let dirs: Vec<PathBuf> = dirs.into_iter().filter(|d| d.starts_with(&dir)).collect();
         assert!(!detect_in(Agent::Claude, &dirs, &env).installed);
@@ -1688,20 +1689,24 @@ mod tests {
         let home = std::env::temp_dir().join(format!("nexus-agy-path-{}", uuid::Uuid::new_v4()));
         let home_text = home.to_string_lossy().into_owned();
         let mut command = Command::new("agy");
-        assert_eq!(
-            without_browser(&mut command, "", &|name: &str| (name == "HOME")
-                .then(|| home_text.clone())),
-            Some(())
-        );
+        let placed = without_browser(&mut command, "", &|name: &str| {
+            (name == "HOME").then(|| home_text.clone())
+        });
         let path = command
             .get_envs()
             .find(|(name, _)| *name == "PATH")
             .and_then(|(_, value)| value)
             .map(|value| value.to_string_lossy().into_owned());
-        assert_eq!(
-            path,
-            Some(home.join(".cache/nexus/no-browser").to_string_lossy().into_owned())
-        );
+        if cfg!(windows) {
+            // No `xdg-open` or `open` to stand in for ([`stand_ins`]): the command's `PATH` stays as it was.
+            assert_eq!((placed, path), (None, None));
+        } else {
+            assert_eq!(placed, Some(()));
+            assert_eq!(
+                path,
+                Some(home.join(".cache/nexus/no-browser").to_string_lossy().into_owned())
+            );
+        }
         let _ = std::fs::remove_dir_all(&home);
         // A later line that is not the answer does not hide it.
         assert_eq!(

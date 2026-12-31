@@ -96,12 +96,12 @@ export function MessageActions({ session, text, images, seq, at }: { session: st
     if (started) notify('Started in a subsession', { tone: 'success', action: { label: 'Open', run: () => navigate('session', { session: started }) } })
   }
   return (
-    <div className="transition-state flex gap-0.5 opacity-0 group-focus-within/message:opacity-100 group-hover/message:opacity-100">
+    <div className="transition-state flex gap-0.5 opacity-0 group-focus-within/message:opacity-100 group-hover/message:opacity-100 [@media(hover:none)]:opacity-100">
       {at && <span className="self-center px-1 text-xs text-faint" title={exactTime(at)}>{timeOfDay(at)}</span>}
       <CopyButton label="Copy message" text={() => text} />
       {may && text && <IconButton icon={GitBranch} label="Run in a subsession" size="sm" disabled={starting} onClick={() => void handOver()} />}
       {seq !== undefined && edits && <IconButton icon={Pencil} label="Edit this message" size="sm" onClick={() => void startEdit(session, { seq, text, images })} />}
-      {seq !== undefined && (back || (running && !closed && !onlyGoesOn(row))) && <IconButton icon={Undo2} label={running ? 'Rewind once the agent finishes' : 'Rewind to here'} size="sm" disabled={running} onClick={() => openOverlay('rewind', { session, seq, text, images })} />}
+      {seq !== undefined && (back || (running && !closed && !onlyGoesOn(row))) && <IconButton icon={Undo2} label={running ? 'Rewind once the agent finishes' : 'Rewind to here'} size="sm" aria-disabled={running || undefined} className="aria-disabled:opacity-40" onClick={running ? undefined : () => openOverlay('rewind', { session, seq, text, images })} />}
     </div>
   )
 }
@@ -121,9 +121,11 @@ export function Versions({ earlier }: { earlier: readonly Version[] }) {
         <IconButton icon={ChevronRight} label="Next version" size="sm" disabled={at === total - 1} onClick={() => setAt(at + 1)} />
       </div>
       {old && (
-        <div role="note" aria-label={`Version ${at + 1}, replaced`} className="w-full rounded-md bg-well px-3 py-2 opacity-70">
-          <div className="selectable text-right whitespace-pre-wrap text-foreground">{old.text}</div>
-          {old.answer && <Markdown text={old.answer} />}
+        <div role="note" aria-label={`Version ${at + 1}, replaced`} className="w-full rounded-md bg-well px-3 py-2">
+          <div className="opacity-70">
+            <div className="selectable mb-3 ml-auto w-fit max-w-[80%] rounded-md bg-bubble px-3.5 py-2 text-left break-words whitespace-pre-wrap text-foreground">{old.text}</div>
+            {old.answer && <Markdown text={old.answer} />}
+          </div>
           <div className="flex items-center justify-end gap-2 pt-1 text-xs text-faint">
             Replaced by version {total}. This version is read-only.
             <button type="button" className="focus-ring rounded-sm text-muted-foreground hover:text-foreground" onClick={() => setAt(total - 1)}>

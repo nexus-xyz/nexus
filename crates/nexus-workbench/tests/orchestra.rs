@@ -182,7 +182,7 @@ fn record_launches(s: &Setup) {
 
 /// The launch recorded last, once `ready` holds for it.
 async fn launched(s: &Setup, ready: impl Fn(&Launched) -> bool) -> Launched {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + WAIT;
     loop {
         let found = std::fs::read_to_string(record(s))
             .ok()
@@ -767,22 +767,23 @@ async fn assert_app_tools(s: &Setup, case: &str, crew: bool, report: bool) {
     for name in nexus_workbench::orchestra::tools::NAMES {
         assert_eq!(names.contains(&name), crew, "{case}: {name}");
     }
-    let mut expected: Vec<_> = names
-        .iter()
-        .filter(|name| !nexus_workbench::orchestra::tools::ASKS.contains(name))
-        .filter(|name| !matches!(**name, "terminal_run" | "terminal_open" | "terminal_input"))
-        .map(|name| format!("mcp__nexus_app__{name}"))
-        .collect();
-    let mut allowed: Vec<_> = launch
+    // Claude Code runs each listed tool unasked but the Terminal tools that run something.
+    let allowed: Vec<_> = launch
         .args
         .iter()
         .find_map(|arg| arg.strip_prefix("--allowedTools="))
         .expect("Claude Code tool allowance")
         .split(',')
         .collect();
-    expected.sort_unstable();
-    allowed.sort_unstable();
-    assert_eq!(allowed, expected, "{case}");
+    assert_eq!(allowed, allowed_tools(SessionAgent::Claude), "{case}");
+    for name in &names {
+        let runs = matches!(*name, "terminal_run" | "terminal_open" | "terminal_input");
+        assert_eq!(
+            allowed.contains(&format!("mcp__nexus_app__{name}").as_str()),
+            !runs,
+            "{case}: {name}"
+        );
+    }
     if report {
         let response = rpc(&post(
             &at,
@@ -981,10 +982,10 @@ async fn open_wait(at: &Endpoint, ids: &[&str], progress: Option<&str>) -> TcpSt
     stream
 }
 
-/// Reads until what was read holds `text`, for up to ten seconds.
+/// Reads until what was read holds `text`, for up to [`WAIT`].
 async fn read_until(stream: &mut TcpStream, text: &str) -> String {
     let mut got = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + WAIT;
     while !String::from_utf8_lossy(&got).contains(text) {
         let mut buffer = [0u8; 4096];
         let left = deadline.saturating_duration_since(Instant::now());
@@ -1040,6 +1041,12 @@ async fn a_long_wait_keeps_its_stream_alive() {
     let lead = lead_with("keep-alive", timing(), "relay Plan the release").await;
     let s = &lead.s;
     let b = start(s, &lead.id, SessionAgent::Claude, "Holder", "slow Hold on").await;
+    // The interrupt below must cut a turn under way: one that comes before the turn starts halts the child, and the
+    // wait answers that it is blocked instead of with its result.
+    wait_for(&s.workbench, &b.id, |e| {
+        e.iter().any(|e| matches!(e.event, WbEvent::TurnStart { .. }))
+    })
+    .await;
     // With the call's progress token, each keep-alive is a progress notification.
     let mut stream = open_wait(&lead.at, &[&b.id], Some("p-1")).await;
     let read = read_until(&mut stream, "notifications/progress").await;
@@ -1094,19 +1101,15 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
                     "--mcp-config={{\"mcpServers\":{{\"nexus_app\":{{\"type\":\"http\",\"url\":\"{url}\",\
                      \"headers\":{{\"Authorization\":\"Bearer ${{NEXUS_APP_MCP_TOKEN}}\"}}}}}}}}"
                 );
-                // A root session runs the app actions without a prompt too.
-                let allowed = format!(
-                    "--allowedTools={},mcp__nexus_app__find_app_action,mcp__nexus_app__do_app_action",
-                    allowed_tools().join(",")
-                );
+                // Every app tool runs without a prompt: Nexus decides each call by the session's mode.
+                let allowed = format!("--allowedTools={}", allowed_tools(agent).join(","));
                 assert_eq!(launch.args[launch.args.len() - 2..], [config, allowed]);
                 assert_eq!(launch.env("MCP_TOOL_TIMEOUT"), Some("660000"));
             }
             SessionAgent::Codex => {
                 let server = format!(
                     "mcp_servers.nexus_app={{url=\"{url}\",bearer_token_env_var=\"NEXUS_APP_MCP_TOKEN\",\
-                     tool_timeout_sec=660,startup_timeout_sec=10,default_tools_approval_mode=\"approve\",\
-                     tools={{cancel_schedule={{approval_mode=\"prompt\"}}}}}}"
+                     tool_timeout_sec=660,startup_timeout_sec=10,default_tools_approval_mode=\"approve\"}}"
                 );
                 let at_server = launch.args.iter().position(|arg| *arg == server).unwrap_or_else(|| {
                     panic!("{:?}", launch.args);
@@ -1127,31 +1130,6 @@ async fn each_agent_is_started_with_the_server_and_its_token_only_in_its_environ
             SessionAgent::Muse => unreachable!("not among the agents this test runs"),
             SessionAgent::Antigravity => unreachable!("not among the agents this test runs"),
         }
-        assert_eq!(
-            allowed_tools(),
-            [
-                "mcp__nexus_app__start_session",
-                "mcp__nexus_app__message_session",
-                "mcp__nexus_app__wait_sessions",
-                "mcp__nexus_app__read_session_result",
-                "mcp__nexus_app__list_sessions",
-                "mcp__nexus_app__list_projects",
-                "mcp__nexus_app__stop_session",
-                "mcp__nexus_app__handoff_session",
-                "mcp__nexus_app__archive_session",
-                "mcp__nexus_app__subscribe_session",
-                "mcp__nexus_app__edit_message",
-                "mcp__nexus_app__message_status",
-                "mcp__nexus_app__inbox_send",
-                "mcp__nexus_app__inbox_status",
-                "mcp__nexus_app__inbox_edit",
-                "mcp__nexus_app__inbox_read",
-                "mcp__nexus_app__schedule_session",
-                "mcp__nexus_app__list_schedules",
-                "mcp__nexus_app__request_schedule_enable",
-                "mcp__nexus_app__check_usage",
-            ]
-        );
         assert_eq!(at.token.len(), 64);
         assert!(launch.args.iter().all(|arg| !arg.contains(&at.token)), "{agent:?}");
         assert_eq!(launch.env("NO_PROXY"), Some("corp.test,127.0.0.1"));

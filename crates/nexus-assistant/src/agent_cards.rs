@@ -1,5 +1,5 @@
 //! The Assistant's cards and first open for a native shell, read strictly from the agent API's answers, with their
-//! words. Nexus GPUI draws them (`desktop-gpui/src/pages/agent.rs`). Each part names the kit
+//! words. Each part names the kit
 //! module it follows.
 //!
 //! - The Connect card (`kit/src/agent-chat.ts`'s `answerConnects`): a connector the answer needed.
@@ -123,7 +123,7 @@ pub struct ConnectorPresentation {
     pub icon: Option<(String, u32)>,
 }
 
-// Chat events identify services by id. Update this cache from GPUI entity callbacks.
+// Chat events identify services by id. Update this cache from the app's entity callbacks.
 thread_local! {
  static PRESENTATIONS: std::cell::RefCell<std::collections::BTreeMap<String,ConnectorPresentation>> =
  const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
@@ -261,12 +261,9 @@ fn built_in_connector(id: &str) -> Option<(&'static str, &'static str)> {
             "GitLab",
             "It reads your projects, issues and merge requests; each change asks first.",
         ),
-        "gmail" => ("Gmail", "It reads your mail; sending asks first."),
-        "google-calendar" => (
-            "Google Calendar",
-            "It reads your calendar and finds time; booking asks first.",
-        ),
-        "google-drive" => ("Google Drive", "It finds and reads your files; each change asks first."),
+        "gmail" => ("Gmail", "It searches and reads your mail."),
+        "google-calendar" => ("Google Calendar", "It reads your calendars and events."),
+        "google-drive" => ("Google Drive", "It finds and reads your files."),
         "hubspot" => ("HubSpot", "It reads your contacts and deals; each change asks first."),
         "intercom" => ("Intercom", "It reads your conversations; each reply asks first."),
         "jira" => ("Jira", "It reads your issues and projects; each change asks first."),

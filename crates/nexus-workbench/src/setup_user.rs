@@ -1481,9 +1481,22 @@ env -u NEXUS_SETUP_RUN sh -c 'sleep 33' >/dev/null 2>&1 &
         );
         let mut report = crate::clone::RunReport::default();
         let name = crate::clone::SAVED_SETUP_NAME;
-        crate::clone::setup_again(repo, &[], name, home, path, &Secrets::default(), &began, &mut report)
+        let secrets = Secrets::default();
+        // That it began cannot be saved: it does not begin.
+        let no = || false;
+        let none = crate::clone::setup_again(repo, &[], name, home, path, &secrets, &began, &no, &mut report);
+        assert!(none.is_none() && !repo.join("again.txt").exists());
+        // Asked once, with the repositories ready and before the script did anything.
+        let asked = std::cell::Cell::new(0);
+        let begins = || {
+            asked.set(asked.get() + 1);
+            !repo.join("again.txt").exists()
+        };
+        let mut report = crate::clone::RunReport::default();
+        crate::clone::setup_again(repo, &[], name, home, path, &secrets, &began, &begins, &mut report)
             .unwrap_or_else(|| panic!("this machine cannot keep the run apart"))
             .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(asked.get(), 1);
         let read = |file: &str| std::fs::read_to_string(repo.join(file)).unwrap_or_default();
         assert_eq!(read("again.txt"), format!("again.txt\nlock.txt\nv1\n1\n{USER}\n"));
         assert_eq!(

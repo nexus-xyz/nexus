@@ -8,7 +8,7 @@ import { notify } from '@/models/notices'
 import { reload } from '@/models/workbench/changes'
 import { offers, sayError } from '@/models/workbench/server'
 import { newKey } from '@/services/core'
-import { Button, Checkbox, Dialog } from '@/ui'
+import { Button, Checkbox, Dialog, Spinner } from '@/ui'
 import { giveBack, LOST, picturesOf } from '../again'
 import { turnBefore } from '../conversation'
 
@@ -58,6 +58,11 @@ export function Rewind({ session, seq, text, images, close }: OverlayProps<'rewi
         </>
       }
     >
+      {ahead.isLoading && (
+        <p role="status" className="flex min-h-7 items-center gap-2 text-sm text-muted-foreground">
+          <Spinner size={12} /> Checking your files…
+        </p>
+      )}
       {found ? (
         <Files back={found.back} wanted={wanted} busy={busy} onChange={setWanted} />
       ) : (

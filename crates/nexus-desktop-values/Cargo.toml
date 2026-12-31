@@ -1,6 +1,6 @@
 # Plain values the desktop app's UI reads (the chat's width, a panel's motion, the title bar's double click, a Nexus page's link), with no
-# I/O, so nexus-desktop-ui builds for WebAssembly too. nexus-desktop-core reads and saves them, and re-exports them at
-# their old paths. Every dependency at the app's versions.
+# I/O. nexus-desktop-core reads and saves them, and re-exports them at their old paths.
+# Every dependency at the app's versions.
 [package]
 name = "nexus-desktop-values"
 description = "Plain values shared by Nexus Desktop's core and UI: the chat's width, a panel's motion, the title bar's double click. No I/O; builds for every target."

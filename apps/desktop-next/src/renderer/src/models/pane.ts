@@ -4,7 +4,7 @@ import { scopedStore } from './scope'
 
 // The pane beside a session: which tool is open there, how wide it is, and whether it takes the whole window. Each
 // session keeps its own. In a narrow window the pane is a drawer over the conversation, with a choice of its own that
-// starts closed and never overwrites the docked one (GPUI nexus-desktop-core/src/pane_layout.rs).
+// starts closed and never overwrites the docked one.
 
 const NARROW = '(max-width: 1099px)'
 const media = typeof matchMedia === 'function' ? matchMedia(NARROW) : undefined
@@ -32,7 +32,9 @@ interface Kept {
 }
 
 /** Tools that are a tab only once opened, and can be closed. The others are always there. */
-export const CLOSABLE: ReadonlySet<string> = new Set(['browser'])
+export const CLOSABLE: ReadonlySet<string> = new Set(['browser', 'video'])
+/** Tools with a view of their own that main lays over the page. It cannot slide with the pane, so the pane does not slide. */
+export const LAID_OVER: ReadonlySet<string> = new Set(['browser', 'video'])
 
 /** Tools that another part of the window may show instead: it answers true when it did. */
 const elsewhere = new Map<string, (session: string) => boolean>()

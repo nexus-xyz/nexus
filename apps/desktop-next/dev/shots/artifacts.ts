@@ -3,6 +3,23 @@ import type { Shots } from './shots'
 
 // The Artifacts tab beside a session: the page the agent made, comments on spots of it, and what Nexus does with them.
 
+function cardAudience(keys: boolean) {
+  return {
+    ...at,
+    run: async (page: Page) => {
+      const log = page.getByRole('log')
+      await log.getByRole('button', { name: 'Actions for Spend dashboard' }).last().waitFor()
+      const share = log.getByRole('button', { name: 'Share', exact: true }).last()
+      if (keys) await share.press('Enter')
+      else await share.click()
+      await page.getByRole('dialog').getByRole('tab', { name: 'Export' }).waitFor()
+      await page.keyboard.press('Escape')
+      await page.getByRole('dialog').waitFor({ state: 'hidden' })
+      if ((await share.getAttribute('title')) !== 'Anyone with the link') throw new Error('Show the same audience as the Library')
+    },
+  }
+}
+
 const at = { world: 'artifacts', path: '/session/cs_pages', size: [1440, 900] as [number, number], settings: { paneWidth: 700 } }
 const pane = (page: Page) => page.getByRole('complementary', { name: 'Session tools' })
 const card = (page: Page, title: string) => page.getByRole('button', { name: `${title} Open` })
@@ -99,6 +116,8 @@ export default {
       await say(page, 'Why so much in the last week?')
       await comments(page).getByText('Two large jobs ran', { exact: false }).waitFor()
       if (await comments(page).getByText('Sent to the session').count()) throw new Error('A question changed the page.')
+      const sizes = await comments(page).locator('p.selectable, .prose').evaluateAll((items) => items.map((item) => getComputedStyle(item).fontSize))
+      if (new Set(sizes).size !== 1) throw new Error(`Use the same text size for answers and questions: ${sizes.join(', ')}`)
     },
   },
   /** A comment that asks for a change: the session makes it, and the page shows the new version by itself. */
@@ -119,7 +138,13 @@ export default {
     ...at,
     run: async (page) => {
       await dashboard(page)
-      await pane(page).getByRole('button', { name: '1 open comment' }).click()
+      const toggle = pane(page).getByRole('button', { name: '1 open comment' })
+      await toggle.click()
+      await page.mouse.move(0, 0)
+      await page.waitForFunction(() => {
+        const button = document.querySelector('button[aria-label="1 open comment"][aria-pressed=true]')
+        return button && getComputedStyle(button).backgroundColor !== 'rgba(0, 0, 0, 0)'
+      }, undefined, { timeout: 3000 })
       await comments(page).getByRole('checkbox', { name: 'Send to Nexus' }).click()
       await say(page, 'Ana, can you check the numbers?')
       await comments(page).getByText('Ana, can you check', { exact: false }).waitFor()
@@ -138,6 +163,8 @@ export default {
       await frame(page).getByRole('button', { name: '2' }).waitFor()
       await frame(page).getByRole('button', { name: '1' }).click()
       await comments(page).locator('article[aria-current=true]').filter({ hasText: 'Say what the three steps are?' }).waitFor()
+      const top = await comments(page).locator('article').first().evaluate((one) => one.getBoundingClientRect().top - one.closest('.scroll-y')!.getBoundingClientRect().top)
+      if (top < 1) throw new Error('Leave room for the first comment’s outline')
     },
   },
   /** Who can open it: add a person, change what they can do, and end it again. Each change is saved at once. */
@@ -258,6 +285,8 @@ export default {
       await page.getByRole('menuitem', { name: 'Version history…' }).waitFor()
     },
   },
+  'card-audience': cardAudience(false),
+  'card-keys': cardAudience(true),
   /** Share, from the card under the answer. */
   'card-share': {
     ...at,

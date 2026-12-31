@@ -5,14 +5,14 @@ import { useIsIde } from '@/models/ide'
 import { closePane, setMaximized, setSessionPaneWidth, useMaximized, useSessionPaneWidth } from '@/models/pane'
 import { part, tools } from '@/models/registry'
 import { Slot } from '@/models/registry/Slot'
-import { PANE, setPaneWidth, useSettings } from '@/models/settings'
+import { PANE, setPaneWidth, usePhone, useSettings } from '@/models/settings'
 import { bringBack, detach, DETACHABLE, isElsewhere, showElsewhere, useElsewhere } from '@/models/workbench/detach'
 import { pauseFollowing, seen } from '@/models/workbench/follow'
 import { failed } from '@/models/notices'
 import { platform } from '@/services/platform'
 import { cn } from '@/lib/cn'
 import { Button, EmptyState, IconButton, Splitter, ViewBar } from '@/ui'
-import { FollowBar } from './FollowBar'
+import { ResumeButton } from './FollowBar'
 import { TabStrip } from './TabStrip'
 import { hideConnection, useDetails } from './details'
 
@@ -25,6 +25,7 @@ export function SidePane({ session, tool, drawer }: { session: string; tool: str
   const max = useMaximized(session)
   const Tool = tools.get(tool)?.component
   const ide = useIsIde(session)
+  const phone = usePhone()
   useEffect(() => {
     seen(session, tool)
   }, [session, tool])
@@ -63,7 +64,7 @@ export function SidePane({ session, tool, drawer }: { session: string; tool: str
       )}
       <aside
         aria-label="Session tools"
-        className={cn('relative flex h-full min-w-0 flex-col', max || drawer ? 'flex-1' : 'border-l border-border', drawer && 'border-l border-border')}
+        className={cn('relative flex h-full min-w-0 flex-col', max || drawer ? 'flex-1' : 'border-l border-border', drawer && !phone && 'border-l border-border')}
         style={(max || drawer ? {} : { width, maxWidth: '60vw' }) as CSSProperties}
         onKeyDown={(e) => {
           if (e.key !== 'Escape' || !max || e.defaultPrevented) return
@@ -78,14 +79,15 @@ export function SidePane({ session, tool, drawer }: { session: string; tool: str
         ) : (
           <>
         {/* In the IDE the pane is under the session's bar, not beside it. */}
-        <ViewBar border className={cn('pl-2!', ide && !max && 'h-head! pt-0!')}>
+        <ViewBar border className={cn('[--bar-pad:8px]', ide && !max && 'h-head! pt-0!')}>
           <TabStrip session={session} tool={tool} onPick={takeOver} />
           {platform().has.newWindow && DETACHABLE.has(tool) && !away && <IconButton icon={ExternalLink} label="Move to window" onClick={() => void detach(session, tool).catch(failed("Couldn't open the window"))} />}
-          <IconButton icon={max ? Minimize2 : Maximize2} label={max ? 'Collapse' : 'Expand'} shortcut={max ? keyCaps('Escape') : undefined} onClick={() => setMaximized(session, !max)} />
+          {/* The IDE's files have the row (Ide.tsx); a maximized pane covers them. */}
+          {(!ide || max) && <ResumeButton session={session} />}
+          {/* On a phone it has the whole page already. */}
+          {!phone && <IconButton icon={max ? Minimize2 : Maximize2} label={max ? 'Collapse' : 'Expand'} shortcut={max ? keyCaps('Escape') : undefined} onClick={() => setMaximized(session, !max)} />}
           <IconButton icon={X} label="Close the pane" onClick={() => closePane(session)} />
         </ViewBar>
-        {/* A row of its own: over the tool it covered what is at its foot, such as Commit. */}
-        <FollowBar session={session} />
         <div className="flex min-h-0 flex-1 flex-col *:last:min-h-0 *:last:flex-1" onPointerDownCapture={takeOver} onKeyDownCapture={takeOver} onWheelCapture={takeOver}>
           {away ? (
             <EmptyState

@@ -59,18 +59,54 @@ export function themed(theme: PageTheme, rgb: Rgb): Rgb {
   return fromOklab(out).map(clamp) as unknown as Rgb
 }
 
+// A coloured stroke has already been blended with white at its edge. Look for paper and
+// a stronger sample of the same ink next to it. A flat pale fill has no such neighbour.
+const EDGE_TOLERANCE = 3
+const darkPaper = rgbOf(PAPER.dark).map((v) => v * 255)
+const depth = (data: Uint8ClampedArray, at: number) => 255 - Math.min(data[at]!, data[at + 1]!, data[at + 2]!)
+
 /** `rgba`, eight bits a channel, on the theme's paper. The slow way: 64 levels a channel, and greys as they are. */
-export function recolour(theme: PageTheme, rgba: Uint8ClampedArray): void {
+export function recolour(theme: PageTheme, rgba: Uint8ClampedArray, width = rgba.length / 4): void {
   const known = new Map<number, Rgb>()
+  const stride = width * 4
+  // Keep the source row and the row above it, not a second copy of the whole page.
+  let above = new Uint8ClampedArray(theme === 'dark' ? stride : 0)
+  let row = new Uint8ClampedArray(above.length)
   for (let at = 0; at < rgba.length; at += 4) {
-    const [r, g, b] = [rgba[at]!, rgba[at + 1]!, rgba[at + 2]!]
+    const x = at % stride
+    if (!x && theme === 'dark') {
+      const spare = above
+      above = row
+      row = spare
+      row.set(rgba.subarray(at, at + stride))
+    }
+    let [r, g, b] = [rgba[at]!, rgba[at + 1]!, rgba[at + 2]!]
+    let coverage = 1
+    if (theme === 'dark' && (r !== g || g !== b)) {
+      const here = depth(row, x)
+      const left = x ? depth(row, x - 4) : here
+      const right = x + 4 < stride ? depth(row, x + 4) : here
+      const up = at >= stride ? depth(above, x) : here
+      const down = at + stride < rgba.length ? depth(rgba, at + stride) : here
+      const ink = Math.max(left, right, up, down)
+      if (Math.min(left, right, up, down) === 0 && ink > here) {
+        const source = ink === left || ink === right ? row : ink === up ? above : rgba
+        const i = ink === left ? x - 4 : ink === right ? x + 4 : ink === up ? x : at + stride
+        const ratio = here / ink
+        const matches = (value: number, channel: number) => Math.abs(255 - value - ratio * (255 - source[i + channel]!)) <= EDGE_TOLERANCE
+        if (matches(r, 0) && matches(g, 1) && matches(b, 2)) {
+          coverage = ratio
+          r = source[i]!
+          g = source[i + 1]!
+          b = source[i + 2]!
+        }
+      }
+    }
     const grey = r === g && g === b
     const key = grey ? r : 256 + (((r >> 2) << 12) | ((g >> 2) << 6) | (b >> 2))
     let out = known.get(key)
     if (!out) known.set(key, (out = themed(theme, grey ? [r / 255, r / 255, r / 255] : [(r >> 2) / 63, (g >> 2) / 63, (b >> 2) / 63]).map((channel) => channel * 255) as unknown as Rgb))
-    rgba[at] = out[0]
-    rgba[at + 1] = out[1]
-    rgba[at + 2] = out[2]
+    for (let i = 0; i < 3; i++) rgba[at + i] = out[i]! * coverage + darkPaper[i]! * (1 - coverage)
   }
 }
 
@@ -84,7 +120,28 @@ out vec4 colour;
 vec3 linear(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c)); }
 vec3 gamma(vec3 c) { return mix(c * 12.92, 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c)); }
 void main() {
-  vec3 c = linear(texture(page, at).rgb);
+  vec3 sampleRgb = texture(page, at).rgb;
+  float coverage = 1.0;
+  ${theme === 'dark' ? `if (sampleRgb.r != sampleRgb.g || sampleRgb.g != sampleRgb.b) {
+    vec2 pixel = 1.0 / vec2(textureSize(page, 0));
+    vec3 ink = 1.0 - sampleRgb;
+    float depth = max(ink.r, max(ink.g, ink.b));
+    float strongest = depth;
+    bool paper = false;
+    const vec2 directions[4] = vec2[4](vec2(-1,0), vec2(1,0), vec2(0,-1), vec2(0,1));
+    for (int i = 0; i < 4; i++) {
+      vec3 next = 1.0 - textureLod(page, at + directions[i] * pixel, 0.0).rgb;
+      float amount = max(next.r, max(next.g, next.b));
+      paper = paper || amount == 0.0;
+      if (amount > strongest) { strongest = amount; ink = next; }
+    }
+    float ratio = depth / strongest;
+    if (paper && all(lessThanEqual(abs(1.0 - sampleRgb - ratio * ink), vec3(${EDGE_TOLERANCE}.0 / 255.0)))) {
+      sampleRgb = 1.0 - ink;
+      coverage = ratio;
+    }
+  }` : ''}
+  vec3 c = linear(sampleRgb);
   vec3 lms = pow(max(vec3(dot(c, vec3(0.41222146, 0.53633255, 0.051445995)), dot(c, vec3(0.2119035, 0.6806995, 0.10739696)), dot(c, vec3(0.08830246, 0.28171885, 0.6299787))), vec3(0.0)), vec3(1.0 / 3.0));
   float l = dot(lms, vec3(0.21045426, 0.7936178, -0.004072047));
   vec2 ab = vec2(dot(lms, vec3(1.9779985, -2.4285922, 0.4505937)), dot(lms, vec3(0.025904037, 0.78277177, -0.80867577)));
@@ -98,7 +155,8 @@ void main() {
   }
   vec3 back = vec3(o.x + 0.39633778 * o.y + 0.21580376 * o.z, o.x - 0.105561346 * o.y - 0.06385417 * o.z, o.x - 0.08948418 * o.y - 1.2914855 * o.z);
   back = back * back * back;
-  colour = vec4(clamp(gamma(vec3(dot(back, vec3(4.0767417, -3.3077116, 0.23096994)), dot(back, vec3(-1.268438, 2.6097574, -0.34131938)), dot(back, vec3(-0.0041960863, -0.7034186, 1.7076147)))), 0.0, 1.0), 1.0);
+  vec3 lifted = clamp(gamma(vec3(dot(back, vec3(4.0767417, -3.3077116, 0.23096994)), dot(back, vec3(-1.268438, 2.6097574, -0.34131938)), dot(back, vec3(-0.0041960863, -0.7034186, 1.7076147)))), 0.0, 1.0);
+  colour = vec4(mix(${three(rgbOf(PAPER.dark))}, lifted, coverage), 1.0);
 }`
 
 interface Card {
@@ -164,7 +222,7 @@ export function paint(canvas: HTMLCanvasElement, theme: PageTheme): void {
     on.canvas.width = on.canvas.height = 1
   } else {
     const image = context.getImageData(0, 0, width, height)
-    recolour(theme, image.data)
+    recolour(theme, image.data, width)
     context.putImageData(image, 0, 0)
   }
   context.restore()

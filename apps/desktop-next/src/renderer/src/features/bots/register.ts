@@ -16,6 +16,6 @@ declare module '@/models/registry' {
   }
 }
 defineRoute({ id: 'bot', path: '/bot/:bot', title: 'Bot', component: part(() => import('./page/BotPage').then((m) => m.BotPage)) })
-defineSlot({ slot: 'nexus.below', id: 'bots.nexus', component: part(() => import('./NexusRuns').then((m) => m.NexusRuns)) })
+defineSlot({ slot: 'nexus.below', id: 'bots.nexus', fixed: true, component: part(() => import('./NexusRuns').then((m) => m.NexusRuns)) })
 defineOverlay({ id: 'new-bot', component: part(() => import('./new/NewBot').then((m) => m.NewBotDialog)) })
 defineCommand({ id: 'bot.new', label: 'New bot', icon: Hexagon, group: 'Bots', when: botsOn, run: () => openOverlay('new-bot', {}) })

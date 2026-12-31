@@ -9,7 +9,7 @@ import { filesView, openFile } from './files'
 // stays where it is, and counts what it did not show.
 
 export interface Target {
-  tool: 'changes' | 'files' | 'agents' | 'commands' | 'browser' | 'artifacts'
+  tool: 'changes' | 'files' | 'agents' | 'commands' | 'browser' | 'video' | 'artifacts'
   /** The file, for changes and files. */
   path?: string
   line?: number
@@ -39,6 +39,9 @@ export const setCommenting = (session: string, open: boolean) =>
 export function pauseFollowing(session: string) {
   if (!isManual(session)) useManual.put(session, true)
 }
+
+/** The words of the way back: the tooltip and the name of the pane's icon, and the pill in the IDE. */
+export const resumeLabel = (missed: number) => `Resume following${missed > 0 ? ` · ${missed} new` : ''}`
 
 export function resumeFollowing(session: string) {
   const target = useFollow.getState().target[session]

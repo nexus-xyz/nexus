@@ -133,6 +133,8 @@
   --text-lg--line-height: 28px;
   --text-xl: 24px;
   --text-xl--line-height: 32px;
+  --text-figure: 34px; /* the one number a page of money is about: Billing's credits */
+  --text-figure--line-height: 1.1;
 
   /* Radius: marks and inline code / rows and small buttons / buttons, fields, menu rows / menus, cards, code / the
      composer, dialogs. What sits in a corner takes the corner less its padding. */
@@ -231,6 +233,13 @@
   --color-failed: light-dark(#d70015, #ff453a);
   --color-info: light-dark(#0a6fd6, #0a84ff);
 
+  /* The parts of a stacked chart, in this order. Told apart by people who see fewer colours too, beside each other. */
+  --color-chart-1: light-dark(#257de0, #338ced);
+  --color-chart-2: light-dark(#f47230, #e76624);
+  --color-chart-3: light-dark(#00b894, #00a888);
+  --color-chart-4: light-dark(#f2a600, #d28e05);
+  --color-chart-5: light-dark(#ee7fac, #e24d8b);
+
   /* Code in the editor */
   --color-code-keyword: light-dark(#d73a49, #f97583);
   --color-code-string: light-dark(#032f62, #9ecbff);
@@ -254,6 +263,12 @@
   --color-note-iris: #a9b8ff;
   --color-note-orchid: #dca7ec;
   --color-note-ink: #111113;
+  /* Meadow, coloured (features/backgrounds): dots of these lie on the page, or on a see-through window's wash, as the
+     ink's do. In light the clouds are a slate blue: white dots would not show on white. */
+  --color-meadow-sky: light-dark(#2f74cc, #7cb8ff);
+  --color-meadow-cloud: light-dark(#6b7f99, #e3eaf3);
+  --color-meadow-hills: light-dark(#3a7a74, #6fae9c);
+  --color-meadow-grass: light-dark(#3d8c3f, #72bf5e);
 
   /* Shadows */
   --shadow-sm: 0 1px 2px light-dark(rgb(0 0 0 / 0.06), transparent); /* lift: light buttons and cards */
@@ -266,7 +281,8 @@
   --shadow-key: inset 0 0 0 1px light-dark(#d5d5da, #3d3d42), 0 1px 0 light-dark(#d5d5da, #3d3d42); /* the edge of a drawn key */
   --shadow-panel: 0 0 0 1px var(--color-ring-panel), 0 1px 3px light-dark(rgb(0 0 0 / 0.05), rgb(0 0 0 / 0.15));
   --shadow-pop: 0 2px 6px -2px light-dark(rgb(0 0 0 / 0.06), rgb(0 0 0 / 0.4)), 0 12px 32px -12px light-dark(rgb(0 0 0 / 0.18), transparent), 0 16px 40px -12px light-dark(transparent, rgb(0 0 0 / 0.7));
-  --shadow-asks: 0 0 0 1px color-mix(in srgb, var(--color-waiting) 55%, transparent), 0 0 0 4px color-mix(in srgb, var(--color-waiting) 10%, transparent), 0 4px 16px -4px light-dark(rgb(0 0 0 / 0.1), rgb(0 0 0 / 0.4)); /* a card that waits for the person */
+  --shadow-asks: 0 0 0 1px light-dark(rgb(0 0 0 / 0.16), rgb(255 255 255 / 0.15)), 0 4px 16px -4px light-dark(rgb(0 0 0 / 0.1), rgb(0 0 0 / 0.4)); /* a card that waits for the person */
+  --shadow-waits: inset 0 0 0 1px light-dark(rgb(0 0 0 / 0.1), rgb(255 255 255 / 0.09)), inset 0 0 0 99vmax light-dark(rgb(0 0 0 / 0.02), rgb(255 255 255 / 0.035)); /* a row in a card that waits for the person */
   --shadow-field: 0 0 0 3px var(--color-halo); /* around a field with the cursor in it */
   --shadow-composer: 0 1px 2px light-dark(rgb(0 0 0 / 0.05), rgb(0 0 0 / 0.15)), 0 6px 16px light-dark(rgb(0 0 0 / 0.06), rgb(0 0 0 / 0.18));
 
@@ -295,6 +311,8 @@
   --reveal: 200ms cubic-bezier(0.3, 0, 0.2, 1); /* a fold: begins softly, so that the eye sees where the rows go */
   --reveal-out: 180ms cubic-bezier(0.3, 0, 0.3, 1);
   --revealed: 0ms linear 200ms; /* once the fold is open */
+  --flow: 500ms cubic-bezier(0.2, 0.65, 0.3, 1); /* a card of steps: one more row, one more mark, and its fold. Slow enough to follow while other things go on */
+  --blend: 260ms ease-out; /* words that become other words, through a blur */
   --panel: 320ms var(--spring); /* the sidebar, the side pane, a sheet */
   --panel-out: 220ms var(--spring);
   --turn: 170ms cubic-bezier(0.2, 0, 0, 1); /* the window's content into Settings and back (Turn.tsx) */
@@ -326,6 +344,8 @@
     --reveal: 0ms linear;
     --reveal-out: 0ms linear;
     --revealed: 0ms linear;
+    --flow: 0ms linear;
+    --blend: 80ms linear;
     --panel: 80ms linear;
     --panel-out: 60ms linear;
     --turn: 0ms linear;
@@ -345,6 +365,24 @@
     --animate-facet: none;
   }
 }
+/* A phone: a small window that is pressed with a finger. `isPhone` in models/settings.ts says the same. */
+@custom-variant phone (@media (max-width: 679px) and (pointer: coarse));
+/* A row is as tall there as a finger needs. */
+@media (max-width: 679px) and (pointer: coarse) {
+  :root {
+    --spacing-row: 44px;
+    --spacing-line: 44px;
+    /* Until app/phone.ts has measured it. */
+    --seen-top: 0px;
+    --seen-height: 100dvh;
+    --seen-below: 0px;
+    --page-foot: 8px;
+  }
+}
+/* Nothing hovers: what shows under a pointer is always there. */
+@custom-variant finger (@media (hover: none));
+/* The keyboard of a phone is open (app/phone.ts). */
+@custom-variant keyboard (&:where([data-phone='keyboard'] *));
 @custom-variant still {
   @media (prefers-reduced-motion: reduce) {
     & {
@@ -382,7 +420,7 @@
 }
 
 /*
- * A see-through window (models/glass.ts, after GPUI's frost.rs). The desktop, blurred by the system, shows through the
+ * A see-through window. The desktop, blurred by the system, shows through the
  * window's wash; the card with the list and the page lies on that, and is denser: it holds the words. The alphas and the
  * strength of `--glass-more` (0 at Frost, 1 at Glass) come from the page's root, light and dark. What floats lies on a
  * blur of its own, and stays more solid than the page: it covers text. Without `data-glass` nothing here counts, and nothing blurs.
@@ -477,6 +515,12 @@
   inherits: false;
   initial-value: 0px;
 }
+/* The same across, for a card that opens beside what it is about (HoverCard). */
+@property --pop-x {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
 /* Moves nothing. Radix keeps what closes in the page only while an animation of it runs, and transitions do the look:
    those turn round from where they are. */
 @keyframes leave {
@@ -523,11 +567,15 @@
 }
 @utility animate-pop {
   transition:
-    opacity var(--seen), --pop-y var(--pop);
+    opacity var(--seen), --pop-y var(--pop), --pop-x var(--pop);
   /* A menu or a popover also comes a little way, from its button's side, and a dialog from below. In whole pixels:
      between two of them text and icons are smeared, and sharp again at the end. */
   &:is([data-side], [data-rises]) {
     translate: 0 round(var(--pop-y), 1px);
+  }
+  /* A card beside a row comes from the row. */
+  &[data-beside]:is([data-side="right"], [data-side="left"]) {
+    translate: round(var(--pop-x), 1px) 0;
   }
   @starting-style {
     opacity: 0;
@@ -537,12 +585,24 @@
     &:is([data-side="top"], [data-rises]) {
       --pop-y: var(--rise);
     }
+    &[data-beside][data-side="right"] {
+      --pop-x: calc(var(--rise) * -1);
+    }
+    &[data-beside][data-side="left"] {
+      --pop-x: var(--rise);
+    }
   }
   &[data-state="closed"]:not([aria-haspopup]) {
     opacity: 0;
     pointer-events: none;
     transition: opacity var(--pop-out);
     animation: leave var(--pop-out) forwards;
+  }
+  /* It takes another's place, or gives its place to another: it is there, or gone, at once. */
+  &[data-instant],
+  &[data-instant][data-state="closed"]:not([aria-haspopup]) {
+    transition: none;
+    animation: none;
   }
   /* Its content still loads (Comes.tsx): it opens with that. */
   &:has([data-coming]) {
@@ -646,6 +706,11 @@
 @utility slide-mark {
   transition: translate var(--move);
 }
+/* Room that opens for what comes beside it, by its `width`: what stands before it moves aside, and words before that end
+   sooner. A session's mark lane making room for the row's menu. */
+@utility make-room {
+  transition: width var(--move);
+}
 
 @layer base {
   html {
@@ -681,6 +746,8 @@
     min-height: 40px;
     min-width: 40px;
   }
+  /* A cut equation can look complete. Keep its thumb visible before hover. */
+  :where([data-notebook-code] .prose .katex-display, [data-notebook-latex])::-webkit-scrollbar-thumb:horizontal,
   :is(:hover, :focus-visible)::-webkit-scrollbar-thumb {
     background: var(--scrollbar-thumb) padding-box;
   }

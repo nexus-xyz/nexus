@@ -41,11 +41,11 @@ export function BotsGroup({ on, nexus, chats, folded: [folded, fold], all: [all,
       <div className="group/head transition-state relative flex h-row items-center rounded-control hover:bg-hover">
         <button type="button" aria-expanded={!folded} aria-label={loud === 'idle' ? 'Bots' : `Bots, one ${STATUS_WORDS[loud]}`} onClick={fold} className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-control pr-8 pl-2 text-left text-row font-medium text-foreground active:bg-pressed">
           <span className="min-w-0">Bots</span>
-          <Chevron open={!folded} className="text-faint opacity-0 group-focus-within/head:opacity-100 group-hover/head:opacity-100" />
+          <Chevron open={!folded} className="text-faint opacity-0 group-focus-within/head:opacity-100 group-hover/head:opacity-100 finger:opacity-100" />
           <span className="flex-1" />
           {loud !== 'idle' && loud !== 'paused' && <StatusMark mark={loud} />}
         </button>
-        {on && <IconButton icon={Plus} label="New bot" side="right" size="sm" onClick={make} className="absolute right-1 text-faint" />}
+        {on && <IconButton icon={Plus} label="New bot" side="right" size="sm" onClick={make} className="absolute right-1 text-faint finger:right-1.5" />}
       </div>
       <Collapse open={!folded}>
         {nexus && <NexusRow status={own} />}
@@ -86,6 +86,7 @@ const BotRow = memo(function BotRow({ bot, status }: { bot: Bot; status: BotStat
     <ContextMenu content={<BotItems bot={bot} context />}>
       <div className={cn('group/bot relative', acting && 'opacity-60')} aria-busy={acting || undefined}>
         <ListRow
+          className="finger:pr-11"
           lead={mark}
           label={bot.name}
           selected={picked}
@@ -94,11 +95,11 @@ const BotRow = memo(function BotRow({ bot, status }: { bot: Bot; status: BotStat
           trailing={
             <>
               {company && status !== 'idle' && COMPANY}
-              <span className="flex min-w-2.5 shrink-0 justify-end group-focus-within/bot:invisible group-hover/bot:invisible group-has-data-[state=open]/bot:invisible">{status === 'paused' ? <Icon icon={Pause} size={12} className="text-faint" /> : company && status === 'idle' ? COMPANY : <StatusMark mark={status} />}</span>
+              <span className="flex min-w-2.5 shrink-0 justify-end group-focus-within/bot:invisible group-hover/bot:invisible group-has-data-[state=open]/bot:invisible finger:visible!">{status === 'paused' ? <Icon icon={Pause} size={12} className="text-faint" /> : company && status === 'idle' ? COMPANY : <StatusMark mark={status} />}</span>
             </>
           }
         />
-        <div className="pointer-events-none absolute top-[5px] right-1 opacity-0 group-hover/bot:pointer-events-auto group-hover/bot:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 has-data-[state=open]:pointer-events-auto has-data-[state=open]:opacity-100">
+        <div className="pointer-events-none absolute top-[5px] right-1 opacity-0 finger:pointer-events-auto finger:inset-y-0 finger:right-1.5 finger:flex finger:items-center finger:opacity-100 group-hover/bot:pointer-events-auto group-hover/bot:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 has-data-[state=open]:pointer-events-auto has-data-[state=open]:opacity-100">
           <Menu>
             <MenuTrigger asChild>
               <IconButton icon={Ellipsis} label={`More for ${bot.name}`} tooltip={false} size="sm" disabled={acting} />

@@ -4,8 +4,9 @@ import { X } from 'lucide-react'
 import { Lead, Section } from '@/features/settings'
 import { bind, defaultKeys, FIXED, resetBindings, useBindings } from '@/models/bindings'
 import { useDesktop } from '@/models/desktop'
-import { keyCaps, keysOf, modifierNames } from '@/models/keys'
+import { keyCaps, keysLabel, keysOf, modifierNames } from '@/models/keys'
 import { type Command, commands } from '@/models/registry'
+import { isPhone } from '@/models/settings'
 import { refusal } from './refusals'
 import { Shortcut } from './Shortcut'
 import { type Area, AREAS, areaOf, listedShortcut } from './shown'
@@ -44,7 +45,8 @@ function inUse(keys: string, id: string): string | undefined {
 export function Shortcuts() {
   const changed = useBindings()
   const desktop = useDesktop((s) => s.state)
-  const all = commands.use()
+  // Settings lists every shortcut, also those of what a layout hides.
+  const all = commands.useEvery()
   const [query, setQuery] = useState('')
   const [only, setOnly] = useState(false)
   const [recording, setRecording] = useState<string | null>(null)
@@ -57,7 +59,10 @@ export function Shortcuts() {
       event.preventDefault()
       event.stopPropagation()
       if (['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) return
-      if (event.key === 'Escape') return setRecording(null)
+      if (event.key === 'Escape') {
+        setProblem(null)
+        return setRecording(null)
+      }
       const keys = keysOf(event)
       if (!/^(Mod|Ctrl|Alt)\+/.test(keys) && !/^(Shift\+)?F\d+$/.test(keys)) return setProblem({ id: recording, text: `Add ${modifierNames()}, so the shortcut doesn't run while you type.` })
       const kept = refusal(keys)
@@ -76,24 +81,26 @@ export function Shortcuts() {
   const listed = all.filter(listedShortcut).filter((c) => defaultKeys(c) || c.palette !== false)
   const count = Object.keys(changed).length
   const found = listed.filter((c) => (!only || c.id in changed) && matches(query, [c.label, areaOf(c)]))
+  const global = desktop && !only && matches(query, ['Global shortcut', 'Ask Nexus'])
   const written = only ? [] : IN_TEXT.filter(([label]) => matches(query, [label, TEXT_AREA]))
   const cards = [
-    ...AREAS.map((area) => ({ title: area as string, rows: found.filter((c) => (c.keys || recording === c.id) && areaOf(c) === area), written: area === TEXT_AREA ? written : [] })),
-    { title: 'No shortcut', rows: found.filter((c) => !c.keys && recording !== c.id), written: [] },
+    ...AREAS.map((area) => ({ title: area as string, rows: found.filter((c) => c.keys && areaOf(c) === area), written: area === TEXT_AREA ? written : [] })),
+    { title: 'No shortcut', rows: found.filter((c) => !c.keys), written: [] },
   ].filter(({ rows, written }) => rows.length + written.length > 0)
 
   const row = (command: Command) => {
     const fixed = FIXED.has(command.id)
+    const listening = recording === command.id
     const mine = command.id in changed
     return (
       <Line
         key={command.id}
         anchor={command.id}
         label={command.label}
-        hint={problem?.id === command.id ? <span role="alert" className="text-destructive">{problem.text}</span> : recording === command.id ? 'Press the new shortcut, or Esc to cancel.' : undefined}
+        hint={problem?.id === command.id ? <span role="alert" className="text-destructive">{problem.text}</span> : listening ? 'Press the new shortcut, or Esc to cancel.' : undefined}
       >
-        <span className="flex shrink-0 items-center opacity-0 group-focus-within/setting:opacity-100 group-hover/setting:opacity-100">
-          {mine && (
+        <span className="flex shrink-0 items-center opacity-0 finger:opacity-100 group-focus-within/setting:opacity-100 group-hover/setting:opacity-100">
+          {mine && !listening && (
             <Button
               size="sm"
               variant="ghost"
@@ -110,28 +117,32 @@ export function Shortcuts() {
               Reset
             </Button>
           )}
-          {command.keys && !fixed && <IconButton size="sm" icon={X} label="Clear" onClick={() => bind(command.id, '')} />}
+          {command.keys && !fixed && !listening && <IconButton size="sm" icon={X} label="Clear" onClick={() => bind(command.id, '')} />}
         </span>
         {mine && <span role="img" aria-label="changed" className="size-1.5 shrink-0 rounded-full bg-waiting" />}
         {fixed ? (
           // No caps: these are not for changing.
           <Tooltip label="Can't be changed">
             <span>
-              <Keys quiet caps={keyCaps(command.keys!)} className="gap-1.5 px-1" />
+              <Keys quiet caps={keyCaps(command.keys!)} className="gap-1.5 px-1 phone:inline-flex" />
             </span>
           </Tooltip>
         ) : (
           <button
             type="button"
             className="press flex min-h-7 shrink-0 items-center rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-0"
-            aria-label={`Change the shortcut of ${command.label}`}
+            aria-label={`Change the shortcut of ${command.label}, ${listening ? 'press keys' : command.keys ? keysLabel(command.keys) : 'none'}`}
             onClick={() => {
               setProblem(null)
               setRecording(command.id)
             }}
-            onBlur={() => setRecording((now) => (now === command.id ? null : now))}
+            onBlur={() => {
+              if (!listening) return
+              setProblem(null)
+              setRecording(null)
+            }}
           >
-            {recording === command.id ? (
+            {listening ? (
               <span className="flex h-6 items-center rounded-sm bg-sunk px-2.5 text-xs text-muted-foreground shadow-field ring-1 ring-ring-field ring-inset">Press keys</span>
             ) : command.keys ? (
               <Keys caps={keyCaps(command.keys)} />
@@ -146,7 +157,7 @@ export function Shortcuts() {
 
   return (
     <>
-      <Lead>Click a shortcut to change it.</Lead>
+      <Lead>{isPhone() ? 'Tap' : 'Click'} a shortcut to change it.</Lead>
       <div className="mb-6 flex items-center gap-2">
         <SearchField aria-label="Search shortcuts" placeholder="Search" className="min-w-0 flex-1" value={query} onChange={(e) => setQuery(e.target.value)} />
         <Tabs value={only ? 'changed' : 'all'} onValueChange={(next) => setOnly(next === 'changed')}>
@@ -159,7 +170,7 @@ export function Shortcuts() {
         </Tabs>
         {count > 0 && <Button onClick={resetBindings}>Reset all</Button>}
       </div>
-      {desktop && !only && matches(query, ['Global shortcut', 'Ask Nexus']) && (
+      {global && (
         <Section title="From any app">
           <Shortcut value={desktop.prefs.shortcut} problem={desktop.shortcutError} />
         </Section>
@@ -169,12 +180,12 @@ export function Shortcuts() {
           {rows.map(row)}
           {written.map(([label, keys]) => (
             <Line key={label} label={label}>
-              <Keys quiet caps={keyCaps(keys)} className="gap-1.5 px-1" />
+              <Keys quiet caps={keyCaps(keys)} className="gap-1.5 px-1 phone:inline-flex" />
             </Line>
           ))}
         </Section>
       ))}
-      {cards.length === 0 && <EmptyState title={query ? `No shortcut matches “${query}”` : "You haven't changed a shortcut"} />}
+      {!global && cards.length === 0 && <EmptyState title={query ? `No shortcut matches “${query}”` : "You haven't changed a shortcut"} />}
     </>
   )
 }

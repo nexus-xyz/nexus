@@ -1,0 +1,138 @@
+{
+  "suite": "account",
+  "about": "The account's choice and the theme it puts on, checked as the server checks it. `worn` is the id worn, or null for Nexus's own look; `imported` the number of imported themes kept; `modes`, `light` and `dark` the worn theme's modes and each mode as stored.",
+  "cases": [
+    { "name": "a built-in", "input": { "selected": "harbor", "imported": [], "version": 2 }, "expect": { "ok": true, "worn": "harbor", "modes": ["dark"] } },
+    { "name": "a light built-in", "input": { "selected": "paper" }, "expect": { "ok": true, "worn": "paper", "modes": ["light"] } },
+    {
+      "name": "Graphite's colours, the same in every app",
+      "input": { "selected": "graphite" },
+      "expect": {
+        "ok": true, "worn": "graphite", "light": null,
+        "dark": {
+          "nx-bg": "#22211f", "nx-bg-subtle": "#252423", "nx-bg-raised": "#2c2b29", "popover": "#2c2b29", "nx-control-fill": "#2c2b29",
+          "nx-fg": "#dad7d2", "nx-fg-strong": "#dad7d2", "nx-fg-muted": "#a8a49e", "nx-icon": "#a8a49e", "nx-fg-faint": "#8c8882",
+          "nx-line": "#3a3835", "nx-ring": "#8c8882", "nx-primary": "#dad7d2", "nx-on-primary": "#1e1d1c", "nx-control-on": "#34322f",
+          "nx-fill-strong": "#34322f", "nx-hover": "#302e2c", "nx-frame": "#1e1d1c", "nx-bg-sunken": "#1e1d1c", "nx-code-well": "#1e1d1c"
+        }
+      }
+    },
+    {
+      "name": "Paper's colours, the same in every app",
+      "input": { "selected": "paper" },
+      "expect": {
+        "ok": true, "worn": "paper", "dark": null,
+        "light": {
+          "nx-bg": "#f7f4ee", "nx-bg-subtle": "#f4f1eb", "nx-bg-raised": "#fbf9f5", "popover": "#fbf9f5", "nx-control-fill": "#fbf9f5",
+          "nx-fg": "#26231f", "nx-fg-strong": "#26231f", "nx-fg-muted": "#5e5850", "nx-icon": "#5e5850", "nx-fg-faint": "#6f685e",
+          "nx-line": "#ddd7cc", "nx-ring": "#6f685e", "nx-primary": "#26231f", "nx-on-primary": "#fbf9f5", "nx-control-on": "#e9e4da",
+          "nx-fill-strong": "#e9e4da", "nx-hover": "#ece7df", "nx-frame": "#efebe4", "nx-bg-sunken": "#efebe4", "nx-code-well": "#f1ede5"
+        }
+      }
+    },
+    {
+      "name": "Harbor's colours, the same in every app",
+      "input": { "selected": "harbor" },
+      "expect": {
+        "ok": true, "worn": "harbor", "light": null,
+        "dark": {
+          "nx-bg": "#121b25", "nx-bg-subtle": "#141e29", "nx-bg-raised": "#1a2633", "popover": "#1a2633", "nx-control-fill": "#1a2633",
+          "nx-fg": "#d5dee8", "nx-fg-strong": "#d5dee8", "nx-fg-muted": "#9aabbd", "nx-icon": "#9aabbd", "nx-fg-faint": "#8597ab",
+          "nx-line": "#243243", "nx-ring": "#8db4da", "nx-primary": "#8db4da", "nx-on-primary": "#0f1720", "nx-control-on": "#213042",
+          "nx-fill-strong": "#213042", "nx-hover": "#1e2c3c", "nx-frame": "#0f1720", "nx-bg-sunken": "#0f1720", "nx-code-well": "#0f1720"
+        }
+      }
+    },
+    {
+      "name": "Nexus's own look, with an imported theme kept",
+      "input": { "selected": "nexus", "imported": [{ "id": "custom-mine", "theme": { "version": 1, "name": "Mine", "dark": { "nx-bg": "#101820" } } }] },
+      "expect": { "ok": true, "worn": null, "imported": 1 }
+    },
+    {
+      "name": "an imported theme",
+      "input": { "selected": "custom-mine", "imported": [{ "id": "custom-mine", "theme": { "version": 1, "name": "Mine", "dark": { "nx-bg": "#101820" } } }], "version": 3 },
+      "expect": { "ok": true, "worn": "custom-mine", "modes": ["dark"] }
+    },
+    {
+      "name": "a catalog theme's slug this app does not hold wears Nexus's own look",
+      "input": { "selected": "researcher" },
+      "expect": { "ok": true, "worn": null }
+    },
+    { "name": "not an object", "input": [], "expect": { "ok": false, "code": "bad_account" } },
+    { "name": "no selection", "input": { "imported": [] }, "expect": { "ok": false, "code": "bad_account" } },
+    { "name": "imported that is not a list", "input": { "selected": "nexus", "imported": {} }, "expect": { "ok": false, "code": "bad_account" } },
+    { "name": "a key the record may not hold", "input": { "selected": "nexus", "extra": 1 }, "expect": { "ok": false, "code": "unknown_field" } },
+    {
+      "name": "an imported theme the account does not hold",
+      "input": { "selected": "custom-other", "imported": [{ "id": "custom-mine", "theme": { "version": 1, "name": "Mine", "dark": { "nx-bg": "#101820" } } }] },
+      "expect": { "ok": false, "code": "unknown_choice" }
+    },
+    { "name": "a selection that is no theme's id", "input": { "selected": "Paper Dark" }, "expect": { "ok": false, "code": "unknown_choice" } },
+    {
+      "name": "an imported id that is not a custom id is refused",
+      "input": { "selected": "nexus", "imported": [{ "id": "Custom-Mine", "theme": { "version": 1, "name": "Mine", "dark": { "nx-bg": "#101820" } } }] },
+      "expect": { "ok": false, "code": "bad_import_id" }
+    },
+    {
+      "name": "the same imported id twice",
+      "input": {
+        "selected": "nexus",
+        "imported": [
+          { "id": "custom-a", "theme": { "version": 1, "name": "A", "dark": { "nx-bg": "#101820" } } },
+          { "id": "custom-a", "theme": { "version": 1, "name": "A", "dark": { "nx-bg": "#101820" } } }
+        ]
+      },
+      "expect": { "ok": false, "code": "duplicate_import" }
+    },
+    {
+      "name": "an imported entry with a key beside id and theme",
+      "input": { "selected": "nexus", "imported": [{ "id": "custom-a", "from": "someone", "theme": { "version": 1, "name": "A", "dark": { "nx-bg": "#101820" } } }] },
+      "expect": { "ok": false, "code": "unknown_field" }
+    },
+    {
+      "name": "more than eight imported themes are refused, not cut",
+      "input": {
+        "selected": "nexus",
+        "imported": [
+          { "id": "custom-t1", "theme": { "version": 1, "name": "T", "dark": { "nx-bg": "#101820" } } },
+          { "id": "custom-t2", "theme": { "version": 1, "name": "T", "dark": { "nx-bg": "#101820" } } },
+          { "id": "custom-t3", "theme": { "version": 1, "name": "T", "dark": { "nx-bg": "#101820" } } },
+          { "id": "custom-t4", "theme": { "version": 1, "name": "T", "dark": { "nx-bg": "#101820" } } },
+          { "id": "custom-t5", "theme": { "version": 1, "name": "T", "dark": { "nx-bg": "#101820" } } },
+          { "id": "custom-t6", "theme": { "version": 1, "name": "T", "dark": { "nx-bg": "#101820" } } },
+          { "id": "custom-t7", "theme": { "version": 1, "name": "T", "dark": { "nx-bg": "#101820" } } },
+          { "id": "custom-t8", "theme": { "version": 1, "name": "T", "dark": { "nx-bg": "#101820" } } },
+          { "id": "custom-t9", "theme": { "version": 1, "name": "T", "dark": { "nx-bg": "#101820" } } }
+        ]
+      },
+      "expect": { "ok": false, "code": "too_many_imported" }
+    },
+    {
+      "name": "eight imported themes are kept",
+      "input": {
+        "selected": "nexus",
+        "imported": [
+          { "id": "custom-t1", "theme": { "version": 1, "name": "T", "dark": { "nx-bg": "#101820" } } },
+          { "id": "custom-t2", "theme": { "version": 1, "name": "T", "dark": { "nx-bg": "#101820" } } },
+          { "id": "custom-t3", "theme": { "version": 1, "name": "T", "dark": { "nx-bg": "#101820" } } },
+          { "id": "custom-t4", "theme": { "version": 1, "name": "T", "dark": { "nx-bg": "#101820" } } },
+          { "id": "custom-t5", "theme": { "version": 1, "name": "T", "dark": { "nx-bg": "#101820" } } },
+          { "id": "custom-t6", "theme": { "version": 1, "name": "T", "dark": { "nx-bg": "#101820" } } },
+          { "id": "custom-t7", "theme": { "version": 1, "name": "T", "dark": { "nx-bg": "#101820" } } },
+          { "id": "custom-t8", "theme": { "version": 1, "name": "T", "dark": { "nx-bg": "#101820" } } }
+        ]
+      },
+      "expect": { "ok": true, "worn": null, "imported": 8 }
+    },
+    {
+      "name": "an imported theme that does not read well refuses the record",
+      "input": { "selected": "nexus", "imported": [{ "id": "custom-grey", "theme": { "version": 1, "name": "Grey", "light": { "nx-bg": "#777777", "nx-fg": "#888888" } } }] },
+      "expect": { "ok": false, "code": "low_contrast" }
+    },
+    {
+      "name": "an imported theme without a version refuses the record",
+      "input": { "selected": "nexus", "imported": [{ "id": "custom-old", "theme": { "name": "Old", "dark": { "nx-bg": "#101820" } } }] },
+      "expect": { "ok": false, "code": "bad_version" }
+    }
+  ]
+}

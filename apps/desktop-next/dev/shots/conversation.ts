@@ -69,7 +69,17 @@ export default {
     path: '/session/cs_talk',
     run: async (page) => {
       await page.getByRole('log').getByRole('button', { name: 'Open Picture 1' }).click()
-      await page.getByRole('dialog').getByRole('button', { name: 'Download' }).waitFor()
+      const dialog = page.getByRole('dialog')
+      await dialog.getByRole('button', { name: 'Download' }).waitFor()
+      await dialog.locator('img').evaluate((img: HTMLImageElement) => img.decode())
+      // The box is in the middle of the window, and the picture in the middle of the room under its bar.
+      const [box, picture, room, win] = await dialog.evaluate((d) => {
+        const img = d.querySelector('img')!
+        return [d.getBoundingClientRect(), img.getBoundingClientRect(), img.parentElement!.getBoundingClientRect(), { width: innerWidth, height: innerHeight }].map((r) => ({ x: 'x' in r ? r.x + r.width / 2 : r.width / 2, y: 'y' in r ? r.y + r.height / 2 : r.height / 2 }))
+      })
+      const near = (a: { x: number; y: number }, b: { x: number; y: number }, what: string) => assert.ok(Math.abs(a.x - b.x) <= 1 && Math.abs(a.y - b.y) <= 8, `${what}: ${JSON.stringify(a)} is not at ${JSON.stringify(b)}`)
+      near(box!, win!, 'the viewer in the window')
+      near(picture!, room!, 'the picture under the bar')
     },
   },
   // Nexus closed in the middle of a turn: one line, and Enter in the empty box does what its button does.
@@ -77,7 +87,7 @@ export default {
     world: 'conversation',
     path: '/session/cs_cut',
     run: async (page) => {
-      await page.getByText('Paused when Nexus closed · Your organization\'s key').waitFor()
+      await page.getByText('Paused when Nexus closed · Billed to your organization\'s key').waitFor()
       await page.getByRole('button', { name: 'Resume', exact: true }).waitFor()
       if (await page.getByRole('button', { name: 'Continue', exact: true }).count()) throw new Error('Continue shows beside Resume')
     },
@@ -101,6 +111,12 @@ export default {
       await page.route(/\/v1\/skill(s|-library)/, (route) => route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: { code: 'unavailable', message: 'Skills are being moved.' } }) }))
       await page.locator('main textarea:not([inert] *)').fill('/')
       await page.getByRole('button', { name: 'Try again' }).waitFor()
+      const inside = await page.getByRole('button', { name: 'Try again' }).evaluate((button) => {
+        const list = button.closest('[role="listbox"]')!.getBoundingClientRect()
+        const at = button.getBoundingClientRect()
+        return at.top >= list.top && at.bottom <= list.bottom && at.left >= list.left && at.right <= list.right
+      })
+      if (!inside) throw new Error('The skills error and Try again are below the visible list')
     },
   },
   // The same picker as in a project: Nexus and the person's own accounts.

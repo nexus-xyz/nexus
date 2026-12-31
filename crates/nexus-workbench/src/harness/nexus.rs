@@ -33,6 +33,10 @@ impl Harness for Nexus {
         crate::nexus::args(start)
     }
 
+    fn titler(&self) -> crate::titler::Titler {
+        crate::titler::Titler::GatewayChat
+    }
+
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
         Box::new(crate::nexus::Driver::new(start))
     }
@@ -182,6 +186,10 @@ impl Harness for Nexus {
     }
 
     fn allows_subscription_fork(&self) -> bool {
+        false
+    }
+
+    fn passes_only_named_env(&self) -> bool {
         false
     }
 

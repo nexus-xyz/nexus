@@ -23,9 +23,10 @@ export function noteOpened(page: string, at = Date.now()) {
     .slice(MOST - 1)
   useOpened.putAll({ ...Object.fromEntries(old.map(([id]) => [id, undefined])), [page]: { ...all[page], at } })
 }
-export function noteCanvas(page: string, { kind }: Units) {
+/** `kind`: none when it is a page like any other. */
+export function noteCanvas(page: string, kind: Units['kind'] | undefined) {
   const was = useOpened.getState()[page]
-  const canvas = kind === 'slides' ? 'slides' : 'design'
-  if (was && was.canvas !== canvas) useOpened.put(page, { ...was, canvas })
+  const canvas = kind && (kind === 'slides' ? 'slides' : 'design')
+  if (was?.canvas !== canvas) useOpened.put(page, { at: Date.now(), ...was, canvas })
 }
 export const dropOpened = (page: string) => useOpened.getState()[page] && useOpened.put(page, undefined)

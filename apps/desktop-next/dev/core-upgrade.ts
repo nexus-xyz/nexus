@@ -54,7 +54,8 @@ const { env, home, remove } = await fakeEnv(GATEWAY, async (home) => {
   // It also writes down the MCP servers that it gets. The values are made up.
   const agent = join(bin, 'agent.mjs')
   await writeFile(agent, `import { appendFileSync } from 'node:fs'
-process.stdin.on('data', (data) => appendFileSync(${JSON.stringify(join(home, 'got.txt'))}, data))
+// A run that keeps no session is no agent of one: the engine has a new session named that way, and gives it the words too.
+if (!process.argv.includes('--no-session-persistence')) process.stdin.on('data', (data) => appendFileSync(${JSON.stringify(join(home, 'got.txt'))}, data))
 if (process.argv.join(' ').includes('--mcp-config')) appendFileSync(${JSON.stringify(join(home, 'servers.txt'))}, JSON.stringify([process.argv, Object.values(process.env).filter((value) => value.includes(${JSON.stringify(SECRET)}))]) + '\\n')
 await import(${JSON.stringify(new URL('steps-agent.mjs', import.meta.url).href)})
 `)
@@ -328,7 +329,8 @@ const free = () =>
   })
 
 let count = 0
-const steps: Record<string, () => Promise<void>> = {
+type Steps = Record<string, () => Promise<void>>
+const upgrades: Steps = {
   'an older home opens: sessions, settings and MCP values are as they were': async () => {
     let engine = await Engine.start(before!)
     const project = await bakery(engine, 'older')
@@ -631,7 +633,8 @@ const steps: Record<string, () => Promise<void>> = {
     const old = Engine.pid()
     const ask = async (call: string, args: Record<string, unknown>) => v1Call(openService(serviceAddress(servicePaths())!), (await engine.local.core().token()) as string, call, args)
     await ask('host_reserve', { for: 'update' })
-    await ask('host_stop', {})
+    // It may be gone before its answer is here. The app takes that as a yes too (src/host/local.ts, `#askToStop`).
+    await ask('host_stop', {}).catch((error: Error) => assert.match(error.message, /closed the connection|ECONNRESET|EPIPE/))
     await until('its end', () => !alive(old))
     await engine.local.start()
     await until('the next engine', () => engine.local.view.state === 'ready')
@@ -844,10 +847,12 @@ const steps: Record<string, () => Promise<void>> = {
         for (const { event } of await engine.events(session)) if (event.kind === 'turnEnd') turns.delete(event.turnId as string)
         return [...turns.values()]
       }
-      await until('every turn', async () => !(await open()).length).catch(async (error: Error) => {
-        await tell([...turns.values()][0]!)
-        throw new Error(`${error.message} No end of the turn of ${[...turns.values()].join(' ')}`)
-      })
+      // Many turns wait here, one after the other, and a slow computer needs its time for each: the limit is for the next one.
+      for (let left = (await open()).length; left; left = turns.size)
+        await until('the next turn', async () => (await open()).length < left).catch(async (error: Error) => {
+          await tell([...turns.values()][0]!)
+          throw new Error(`${error.message} No end of the turn of ${[...turns.values()].join(' ')}`)
+        })
       // Back to the older one, for the next round.
       await engine.end()
       if (round < 12) engine = await Engine.start(before!)
@@ -870,6 +875,10 @@ const steps: Record<string, () => Promise<void>> = {
     console.log(`  ${all.length} messages, ${seen.again} sent again after the connection dropped, ${seen.refused} refused while the engine made way`)
     await engine.end()
   },
+}
+
+// These steps create their own sessions on the current engine. They need neither an old store nor its MCP values.
+const restarts: Steps = {
   'Stop, as the app does it: nothing goes by itself, and Resume leaves what the person paused': async () => {
     const engine = await Engine.start(after!)
     const project = await bakery(engine, `stop-${++count}`)
@@ -1040,6 +1049,9 @@ const steps: Record<string, () => Promise<void>> = {
       await engine.end()
     }
   },
+}
+
+const policy: Steps = {
   'the administrator allows no sessions here any more: an engine from before ends its work, and waits for nobody': async () => {
     for (const host of [before!, after!]) {
       const name = host === before ? 'policy-older' : 'policy-new'
@@ -1188,7 +1200,11 @@ const steps: Record<string, () => Promise<void>> = {
 
 // A step that fails closes the connection under what is still on its way. That is not the error to show.
 process.on('unhandledRejection', (error) => console.error(`  ${String(error)}`))
+// CI runs the two parts in separate processes. Each gets its own home, Gateway and engine lock.
 const chosen = process.argv.slice(2)
+const part = chosen[0]?.startsWith('--') ? chosen.shift() : undefined
+if (part && part !== '--upgrades' && part !== '--restarts') throw new Error(`Unknown part: ${part}`)
+const steps = part === '--upgrades' ? { ...upgrades, ...policy } : part === '--restarts' ? restarts : { ...upgrades, ...restarts, ...policy }
 let failed = 0
 for (const [name, step] of Object.entries(steps)) {
   if (chosen.length && !chosen.some((words) => name.includes(words))) continue

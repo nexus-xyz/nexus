@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { emptyArrangement } from '@shared/view-models'
-import { joinProjects, together, type ListedProject } from './join'
+import { joinProjects, localFolders, together, type ListedProject } from './join'
 
 const cloud: ListedProject = { id: 'docs', name: 'Docs', org: 'acme', server: 'cloud' }
 const folder: ListedProject = { id: 'here', name: 'Notes', server: 'local', repositories: ['github.com/Acme/docs'] }
@@ -43,4 +43,14 @@ test('a shared remote waits for a decision, then only that project owns the fold
   const picked = joinProjects(projects, both, { also: folder.id })
   expect(picked.aliases.get(folder.id)).toBe('also')
   expect(picked.candidates.has('docs')).toBe(false)
+})
+
+test('only folders grouped under a project share its trust menu', () => {
+  const other = { ...cloud, id: 'also' }
+  const linked = { ...folder, id: 'linked', cloud: cloud.id }
+  const projects = [cloud, other, linked, folder]
+  const lists = { projects, joined: joinProjects(projects, [remote, { ...remote, id: other.id }]) }
+  expect(localFolders(cloud.id, lists)).toEqual([linked])
+  expect(localFolders(other.id, lists)).toEqual([])
+  expect(localFolders(folder.id, lists)).toEqual([folder])
 })

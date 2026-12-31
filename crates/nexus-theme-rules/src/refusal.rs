@@ -1,4 +1,4 @@
-//! Why a theme, a layout or an account choice was refused.
+//! Why a theme, a layout, a background or an account choice was refused.
 
 use std::fmt;
 
@@ -7,7 +7,8 @@ use std::fmt;
 /// Codes: `not_object`, `unknown_field`, `no_mode`, `empty_mode`, `unknown_token`, `bad_colour`, `translucent_text`,
 /// `low_contrast`, `bad_version`, `bad_name`, `bad_description`, `bad_list`, `unknown_id`, `duplicate_id`,
 /// `essential_hidden`, `bad_focus_tool`, `bad_width`, `bad_open_on_start`, `bad_url`, `url_not_browser`,
-/// `focus_hidden`, `bad_account`, `too_many_imported`, `bad_import_id`, `duplicate_import`, `unknown_choice`.
+/// `focus_hidden`, `bad_account`, `too_many_imported`, `bad_import_id`, `duplicate_import`, `unknown_choice`,
+/// `bad_background`, `bad_asset`, `bad_size`, `bad_horizon`, `bad_sky`, `bad_motion`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal {
     pub code: &'static str,

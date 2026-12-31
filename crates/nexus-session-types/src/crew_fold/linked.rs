@@ -39,8 +39,9 @@ impl Crew {
                 node.model = child.model.clone();
                 node.started_at = child.created_at;
                 node.context_tokens = child.context_tokens;
-                // A child with no reported cost (an agent Nexus does not price) shows none, not "$0.00".
-                node.cost_usd = (child.cost_usd > 0.).then_some(child.cost_usd);
+                // A child whose agent Nexus does not price, or whose own plan pays, shows no cost, not "$0.00", as
+                // its session facts. Each child decides for itself: the lead's billing does not apply.
+                node.cost_usd = (child.agent.estimates_call_cost() && !child.plan_billed()).then_some(child.cost_usd);
                 node.project = (child.project_id != root.project_id).then(|| child.project_id.clone());
                 crew.attach(node);
                 pending.push((child.id.as_str(), child.project_id.as_str(), id, depth + 1));
@@ -548,17 +549,33 @@ mod tests {
         assert_eq!(crew.resolve("session:child").map(|n| n.project.clone()), Some(None));
     }
     #[test]
-    fn a_child_with_no_reported_cost_shows_none() {
+    fn a_child_shows_no_cost_when_nexus_does_not_price_it_or_its_plan_pays() {
         let root = summary("root", None, "p", "running");
-        let unpriced = ThreadSummary {
+        let not_yet = ThreadSummary {
             cost_usd: 0.,
-            ..summary("unpriced", Some("root"), "p", "idle")
+            ..summary("not-yet", Some("root"), "p", "idle")
         };
-        let crew = fold_crew(&[], SessionAgent::Claude)
-            .with_linked_sessions(Some(&root), &[unpriced, summary("priced", Some("root"), "p", "idle")]);
+        // On the person's own plan under a lead that pays by the call: its session facts say the plan pays.
+        let plan = ThreadSummary {
+            via: crate::event::Via::Subscription,
+            ..summary("plan", Some("root"), "p", "idle")
+        };
+        assert!(plan.plan_billed());
+        #[allow(unused_mut)]
+        let mut children = vec![not_yet, summary("priced", Some("root"), "p", "idle"), plan];
+        #[cfg(feature = "copilot")]
+        children.push(ThreadSummary {
+            agent: SessionAgent::Copilot,
+            ..summary("unpriced", Some("root"), "p", "idle")
+        });
+        let crew = fold_crew(&[], SessionAgent::Claude).with_linked_sessions(Some(&root), &children);
         let cost = |id: &str| crew.resolve(id).and_then(|node| node.cost_usd);
-        assert_eq!(cost("session:unpriced"), None);
+        // A priced child before its first call costs $0.00, as its session facts say.
+        assert_eq!(cost("session:not-yet"), Some(0.));
         assert_eq!(cost("session:priced"), Some(1.0));
+        assert_eq!(cost("session:plan"), None);
+        #[cfg(feature = "copilot")]
+        assert_eq!(cost("session:unpriced"), None);
     }
     #[test]
     fn an_idle_child_at_work_in_the_background_runs() {

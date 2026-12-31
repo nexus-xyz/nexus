@@ -6,12 +6,12 @@ import { useOffline } from '@/features/safety'
 import { signOut, useSignedIn } from '@/models/account'
 import { useConnection } from '@/models/connection'
 import { plain } from '@/models/desktop'
-import { useKept, useOwnCloud } from '@/models/cloudPlans'
+import { useKept } from '@/models/cloudPlans'
 import { type PlanMaker, usePlans } from '@/models/plans'
 import { call, platform } from '@/services/platform'
 import { keepsLogins } from '@shared/planLogins'
 import { toPlans, without } from './plansStep'
-import { on, settled, StepFrame } from './StepFrame'
+import { later, on, settled, StepFrame } from './StepFrame'
 
 const connectedOf = (makers: readonly PlanMaker[]) => makers.flatMap(({ agent, accounts }) => accounts.filter(({ connected }) => connected).map(({ id }) => `${agent}:${id}`))
 
@@ -26,7 +26,6 @@ export function Plans() {
   const engine = useConnection((s) => s.state)
   const access = useQuery({ queryKey: ['agents-access'], queryFn: () => call('agents.access'), retry: false, enabled: signedIn })
   const plans = usePlans()
-  const ownCloud = useOwnCloud()
   /** What was connected when the step opened. */
   const [had, setHad] = useState<readonly string[]>()
   const [saving, setSaving] = useState(false)
@@ -38,6 +37,7 @@ export function Plans() {
   const makers = known ? plans && inOrder(plans).filter(({ agent }) => computer || keepsLogins(kept?.offers[agent])) : undefined
   const connects = useConnecting(makers)
   const allowed = access.data?.plansAllowed !== false
+  const some = !!makers?.some(isConnected)
 
   if (plans && !had) setHad(connectedOf(plans))
   const next = async () => {
@@ -47,7 +47,8 @@ export function Plans() {
     setError(undefined)
     try {
       for (const change of changes) await call('agents.route', change)
-      settled('plan')
+      if (some || !allowed) settled('plan')
+      else later('plan')
       on('plan')
     } catch (refused) {
       setError(`Couldn't save it. ${plain(refused).message}`)
@@ -57,14 +58,13 @@ export function Plans() {
     }
   }
   const up = !computer || engine === 'ready' || engine === 'starting'
-  const some = !!makers?.some(isConnected)
   const under = some || (up && !makers && allowed) ? undefined : !signedIn ? 'No subscription? With an account you can add a provider key, or work with Nexus.' : offline ? "You're offline. You can do this later." : access.error ? "Couldn't check billing for your agents. You can set it later in Settings › Agents and plans." : without(access.data)
   return (
     <StepFrame
       step="plan"
       title="Connect your subscriptions"
       waits={!!connects.agent}
-      done={some}
+      done
       error={error}
       // Without an account this is the first step, and the way back is the door.
       back={signedIn ? undefined : { run: () => void signOut() }}
@@ -86,8 +86,6 @@ export function Plans() {
           {allowed && under && !connects.agent && <p className="-mt-2 text-sm text-pretty text-muted-foreground">{under}</p>}
         </>
       }
-    >
-      {!computer ? 'Use the plans you already pay for in your cloud sessions.' : signedIn && !ownCloud && makers?.every(({ onlyHere }) => !onlyHere) ? 'Use the plans you already pay for, here and in the cloud.' : 'Use the plans you already pay for, on this computer.'}
-    </StepFrame>
+    />
   )
 }

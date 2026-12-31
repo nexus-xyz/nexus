@@ -207,9 +207,9 @@ const steps: Record<string, () => Promise<unknown>> = {
     await newSession('start over')
     await say('hitlimit')
     await idle()
-    await page.getByRole('status').filter({ hasText: /limit/i }).waitFor()
+    await page.getByRole('status').filter({ hasText: /plan used up/i }).waitFor()
     await shot('limit')
-    console.log('  the bar says:', (await page.getByRole('status').filter({ hasText: /limit/i }).innerText()).replace(/\s+/g, ' '))
+    console.log('  the bar says:', (await page.getByRole('status').filter({ hasText: /plan used up/i }).innerText()).replace(/\s+/g, ' '))
   },
 }
 

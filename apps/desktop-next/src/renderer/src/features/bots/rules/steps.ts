@@ -1,7 +1,7 @@
 import type { Run, RunEvent } from '@shared/rest/bots'
 import { type Row, Timeline } from '@/models/sessions/timeline'
 
-// What a run did, as rows of a transcript. A port of crates/nexus-desktop-pages/src/bots/run_blocks.rs.
+// What a run did, as rows of a transcript.
 
 const OMITTED = "Some steps weren't saved."
 /** How Claude Code words a refused call to a model in its answer. */

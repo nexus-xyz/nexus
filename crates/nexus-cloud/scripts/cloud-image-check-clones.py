@@ -1,7 +1,7 @@
 """How long the repositories of a project take to clone, on a machine of cloud-image-check.sh, with nobody signed in:
 standin.py (cloud-image-check-standin.py) plays Nexus, and passes public repositories on to the real GitHub.
 
-    python3 cloud-image-check-clones.py FOLDER SECONDS [small|one|five|place|home]
+    python3 cloud-image-check-clones.py FOLDER SECONDS [small|one|five|place|start|home]
 
 With a last word, the host sets up a project at once, as on a person's new machine, where the change of the home folder
 comes in the middle or later: `small` is one small repository in a project with no script of its own, `one` the primary,
@@ -9,7 +9,9 @@ comes in the middle or later: `small` is one small repository in a project with 
 changed. Then the same setup once more, on the folder that came, says what the first one cost by coming early.
 
 `place` sets nothing up: how fast the agent's program is read and starts from the home folder and from outside it, as
-the machine starts and again once the folder changed. `home` runs cloud-image-check-home.sh in place of all this.
+the machine starts and again once the folder changed. `start` sets nothing up either: a session without a project, asked for
+as soon as the host answers, whose agent has to launch within COLD_LAUNCH seconds, and then the first look at each large
+program that nothing opened yet. `home` runs cloud-image-check-home.sh in place of all this.
 
 Without it, once boat changed what is mounted at the home folder (at most SECONDS), the host sets up a project ROUNDS times with the
 primary alone and ROUNDS times with all of REPOS, in turn, each time as on a new machine. The host's own log lines say
@@ -41,6 +43,9 @@ SCRIPT = f"#!/bin/sh\ncd nexus 2>/dev/null\nmkdir -p node_modules && echo made >
 FIRST = {"small": (SMALL, None), "one": (REPOS[:1], SCRIPT), "five": (REPOS, SCRIPT)}
 AT_ONCE = 4
 ROUNDS = 3
+# Seconds an agent may take to launch on a machine that just came, where nothing opened its program before.
+COLD_LAUNCH = 5
+LAUNCH = re.compile(r"\blaunch ([\d.]+) (ms|s)\b")
 # As the host clones on a cloud machine.
 CLONE = ["clone", "-q", "--filter=blob:none", "--depth=1", "--single-branch", "--no-tags"]
 LINE = re.compile(r"setup: clone (\d+) of (\d+): began at (\d+) ms(?:, token (\d+) ms)?, clone (\d+) ms(, not done)?")
@@ -115,8 +120,9 @@ def round_(name, repos, script=SCRIPT, all_steps=False):
     return clones
 
 
-def first_answer(ready):
-    """Starts an agent and waits for its first step. A start that the app would not wait for fails, and is timed on."""
+def first_answer(ready, limit=None):
+    """Starts an agent and waits for its first step. A start that the app would not wait for fails, and is timed on.
+    With a limit, so does an agent that took more seconds than that to launch."""
     thread = None
     with Waits("the start"):
         began, asked, busy = uptime(), time.time(), disk()
@@ -138,8 +144,12 @@ def first_answer(ready):
             at, _, said = line.partition(" ")
             if re.fullmatch(r"\d+\.\d+", at) and float(at) >= asked - 0.1:
                 meanwhile.append((float(at) - asked, re.sub(r"^\S+ (?=\S+\[\d+\]: )", "", said)))
+    launch = next((found for _, said in meanwhile if (found := LAUNCH.search(said))), None)
     for at, said in sorted(meanwhile)[:60]:
         say(f"{at:.1f} s after the session was asked for:", re.sub(r"([0-9]{1,3}\.){3}[0-9]{1,3}|[0-9a-f]{12,}", "*", said)[:300])
+    if limit and check(launch is not None, "the host said how long the agent took to launch"):
+        took = float(launch[1]) / (1000 if launch[2] == "ms" else 1)
+        check(took <= limit, f"the agent launched within {limit} s ({took:.2f} s)")
     open(RELEASE, "w").close()
     if thread:
         wait_for("the end of the turn", 60, lambda: ends(thread))
@@ -213,6 +223,89 @@ def place():
             say(f"the home folder changed at up {change.at:.1f} s")
 
 
+def received():
+    """MB that came over the network so far, but for what the machine says to itself."""
+    with open("/proc/net/dev") as file:
+        told = [line.partition(":") for line in file if ":" in line]
+    return sum(int(rest.split()[0]) for name, _, rest in told if name.strip() != "lo") / 1e6
+
+
+def looked(what, path):
+    """The first look at a file. While the home folder is the first one, its content comes over the network, and a look
+    waits until all of it is there."""
+    began, came = uptime(), received()
+    try:
+        path = os.path.realpath(path)
+        size = os.stat(path).st_size / 1e6
+    except OSError as error:
+        say(f"{what}: {type(error).__name__}")
+        return
+    say(f"the first look at {what}: {uptime() - began:.2f} s, {size:.0f} MB on {on(path)}, the machine received {received() - came:.0f} MB meanwhile")
+
+
+def first_files():
+    """What boat fetches first on a machine of this image: how long its list is, and where the start's programs are in it."""
+    try:
+        with open(HOME + "/.ascii/playbook.json") as file:
+            text = file.read()
+    except OSError as error:
+        say(f"the list of first files: {type(error).__name__}")
+        return
+    try:
+        told = json.loads(text)
+    except ValueError:
+        told = None
+    say(f"the list of first files: {len(text)} bytes, {type(told).__name__}")
+    # Only the image's own programs are named here, and everything else is counted.
+    paths = re.findall(r'"([^"]*/[^"]*)"', text)
+    ours = [place for place, path in enumerate(paths) if re.search(r"(^|/)(\.nexus|\.local|\.ascii|usr|opt|etc|lib)/", path)]
+    say(f"the list of first files has {len(paths)} paths, {len(ours)} of them in the image's own folders")
+    for name, own in (("nexus-host", r"\.nexus/host/[^/]+/nexus-host$"), ("claude", r"\.local/(bin|lib)/.*claude[^/]*$"), ("codex", r"\.local/(bin|lib)/.*codex[^/]*$")):
+        at = [place for place, path in enumerate(paths) if re.search(own, path)]
+        say(f"the list of first files: {name}", f"at {at[:5]}" if at else "is not in it")
+
+
+def as_sent():
+    """A first message without a project, on a machine that just came."""
+    change = Change()
+    change.start()
+    files = time.time() - os.stat(HOST + "/cloud.json").st_mtime
+    at = uptime() - files
+    began = shell("systemctl", "--user", "show", "nexus-host.service", "-p", "ExecMainStartTimestampMonotonic", "--value")[1]
+    say(f"the check began {files:.1f} s after the machine got its files, the host {int(began) / 1e6 - at:.1f} s after" if began.isdigit() else f"the host did not begin: {began}")
+    first_files()
+    if not check(wait_for("the host", GRACE, App), "the host answers"):
+        return
+    asked = uptime()
+    say(f"the session is asked for {asked - at:.1f} s after the machine got its files, which received {received():.0f} MB until then")
+    first_answer(asked, COLD_LAUNCH)
+    unit = shell("systemctl", "--user", "show", "nexus-agent-read.service", "-p", "LoadState,ActiveState,Result,ExecMainStartTimestampMonotonic,ExecMainExitTimestampMonotonic")[1]
+    say("the early read of the agent's program:", " ".join(unit.split()))
+    say(f"the first answer was there {uptime() - at:.1f} s after the machine got its files")
+    say("the home folder", "is still the first one" if change.at is None else f"changed at up {change.at:.1f} s")
+    for what in ("codex", "opencode", "uv"):
+        looked(what, f"{HOME}/.local/bin/{what}")
+    looked("the Nexus CLI", HOME + "/.nexus/lib/nexus")
+    looked("claude, again", HOME + "/.local/bin/claude")
+    packed()
+
+
+def packed():
+    """The same version of the agent's program from where its maker publishes it, to compare with the machine's own."""
+    good, said = shell(HOME + "/.local/bin/claude", "--version")
+    version = said.split(" ")[0]
+    if not good or not re.fullmatch(r"[0-9.]+", version):
+        say(f"claude does not say its version: {said[:100]}")
+        return
+    name, folder = "claude-code-linux-x64", "/var/tmp/nexus-image-check-packed"
+    os.makedirs(folder, exist_ok=True)
+    url = f"https://registry.npmjs.org/@anthropic-ai/{name}/-/{name}-{version}.tgz"
+    took = timed("curl", "-fsSL", "-o", folder + "/packed", url)
+    size = os.stat(folder + "/packed").st_size / 1e6 if os.path.exists(folder + "/packed") else 0
+    say(f"claude {version} as published: {size:.0f} MB came in {took}, unpacked in {timed('tar', '-xzf', folder + '/packed', '-C', folder)}")
+    shutil.rmtree(folder)
+
+
 def kept(name, repos):
     """Whether git finds every repository of the round whole, with nothing changed in it, and what the script made there."""
     folder = f"{HOME}/image-check-{name}"
@@ -272,7 +365,7 @@ def main():
     if not check(wait_for("the stand-in", GRACE, lambda: os.path.exists(FOLDER + "/ports")), "the stand-in is up"):
         return 1
     if len(sys.argv) > 3:
-        place() if sys.argv[3] == "place" else at_once(sys.argv[3])
+        {"place": place, "start": as_sent}.get(sys.argv[3], lambda: at_once(sys.argv[3]))()
         return verdict()
     # Before anything runs: this check is about the clones, not about the change.
     changed = wait_for("the home folder to change", SECONDS, lambda: home() != first)

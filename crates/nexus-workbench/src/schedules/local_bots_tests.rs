@@ -137,6 +137,7 @@ fn stopped(scheduled: bool) -> PlanLimit {
         stop: Some(LimitStop {
             resets_at: Some(1_792_605_600_000),
             scheduled,
+            credits: false,
         }),
     }
 }
@@ -369,6 +370,21 @@ fn held(began: bool, thread_id: Option<&str>) -> HeldRun {
         claim: claim(json!({ "projectId": "p_1" })),
         session_id: None,
     }
+}
+
+#[test]
+fn a_session_names_only_the_run_that_began_it() {
+    let runs = [
+        held(false, Some("t_waiting")),
+        held(true, Some("t_1")),
+        held(true, None),
+    ];
+    assert_eq!(run_of_session(&runs, "t_1").map(|run| run.began), Some(true));
+    assert!(run_of_session(&runs, "t_waiting").is_none(), "a run that never began");
+    assert!(run_of_session(&runs, "t_other").is_none(), "another session");
+    let mut tokenless = held(true, Some("t_1"));
+    tokenless.token.clear();
+    assert!(run_of_session(&[tokenless], "t_1").is_none(), "a run without its token");
 }
 
 #[test]

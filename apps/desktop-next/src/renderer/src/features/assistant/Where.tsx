@@ -1,4 +1,6 @@
-import { Options, Row, Section, useSave } from '@/features/settings'
+import { Loaded, Options, Row, Section, useSave } from '@/features/settings'
+import { navigate } from '@/models/navigation'
+import { isPhone } from '@/models/settings'
 import { call } from '@/services/platform'
 import { Select } from '@/ui'
 import { AUTO_JOIN, type Meetings as Set, type Place, PLACES } from '@shared/rest/nexus'
@@ -14,8 +16,10 @@ const PLACE: Record<Place, { label: string; hint: string }> = {
 }
 
 export function RunsOn() {
-  const now = useRunsOn().data
+  const query = useRunsOn()
   const save = useSave(['nexus', 'runs-on'])
+  if (query.isError && !query.data) return <Section title="Runs on"><Loaded query={query} what="where Nexus runs">{() => null}</Loaded></Section>
+  const now = query.data
   if (!now) return null
   const said = now.limited ? 'Your organization no longer allows the place you chose, so Nexus runs on another one.' : now.unread ? "Couldn't read your organization's limit, so only Nexus Cloud is open for now." : undefined
   return (
@@ -34,20 +38,23 @@ export function RunsOn() {
 const JOIN: Record<Set['autoJoin'], string> = { off: 'Off', all: 'All my meetings', all_except_one_on_one: 'All except one-on-ones' }
 
 export function Meetings() {
-  const now = useMeetings().data
+  const query = useMeetings()
   const save = useSave(['nexus', 'meetings'])
+  if (query.isError && !query.data) return <Section title="Meetings"><Loaded query={query} what="the meetings">{() => null}</Loaded></Section>
+  const now = query.data
   if (!now) return null
   const set = (change: Parameters<typeof call<'nexus.setMeetings'>>[1]) => void save.save(() => call('nexus.setMeetings', change))
   return (
     <Section title="Meetings" anchor="meetings" action={save.status}>
-      <Row label="Join my meetings" hint="Nexus joins your Google Meet calls without a click.">
+      <Row label="Calendar and notes" open={() => navigate('meetings')} />
+      <Row label="Join my meetings" hint={`Nexus joins your Google Meet calls without a ${isPhone() ? 'tap' : 'click'}.`}>
         <Select label="Join my meetings" value={now.autoJoin} disabled={save.busy} options={AUTO_JOIN.map((value) => ({ value, label: JOIN[value] }))} onValueChange={(autoJoin) => set({ autoJoin: autoJoin as Set['autoJoin'] })} />
       </Row>
-      <Row label="Meetings with outside guests" hint={now.stricter ? "Your organization's policy keeps Nexus to internal meetings." : 'Internal only keeps it out of calls with outside people.'}>
+      <Row label="Meetings with outside guests" hint={!now.stricter && 'Internal only keeps it out of calls with outside people.'} lock={now.stricter && 'Your organization allows internal meetings only.'}>
         <Select
           label="Meetings with outside guests"
-          value={now.externalGuests}
-          disabled={save.busy}
+          value={now.stricter ? 'internal_only' : now.externalGuests}
+          disabled={save.busy || now.stricter}
           options={[{ value: 'allowed', label: 'Allowed' }, { value: 'internal_only', label: 'Internal only' }]}
           onValueChange={(externalGuests) => set({ externalGuests: externalGuests as Set['externalGuests'] })}
         />

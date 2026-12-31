@@ -109,7 +109,12 @@ fn record_carried_steer(message: Value, thread: &str, turn: &str) {
 fn queue_probe(rx: &mpsc::Receiver<Value>, thread: &str, turn: &str, carried: &mut Option<Value>) -> bool {
     let mut waiting = Vec::new();
     let mut step = 0;
-    let deadline = Instant::now() + Duration::from_secs(10);
+    // `FAKE_CODEX_PROBE_MS`: how long the probe works on when nothing interrupts it (10 s unless set).
+    let probe_ms = std::env::var("FAKE_CODEX_PROBE_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .unwrap_or(10_000);
+    let deadline = Instant::now() + Duration::from_millis(probe_ms);
     let mut boundary = Instant::now();
     while Instant::now() < deadline {
         if Instant::now() >= boundary {
@@ -213,8 +218,41 @@ fn record_launch(args: &[String]) {
     }
 }
 
+/// The call that names a session: an ephemeral thread on a cheap model. `FAKE_CODEX_TITLE` is its answer; without it
+/// the call fails. It fails too when an MCP server of the person's config stays on.
+fn name_session() {
+    let Ok(title) = std::env::var("FAKE_CODEX_TITLE") else {
+        std::process::exit(1);
+    };
+    let rx = input::lines();
+    while let Ok(message) = rx.recv() {
+        let params = &message["params"];
+        let result = match message["method"].as_str() {
+            Some("initialize") => json!({}),
+            Some("model/list") => json!({"data": [{"id": "gpt-fake-1"}, {"id": "gpt-6-luna"}]}),
+            Some("config/read") => json!({"config": {"mcp_servers": {"notes": {"command": "notes"}}}}),
+            Some("thread/start") => {
+                assert_eq!(params["ephemeral"], true);
+                assert_eq!(params["model"], "gpt-6-luna");
+                assert_eq!(params["config"]["mcp_servers.notes.enabled"], false);
+                json!({"thread": {"id": "title"}})
+            }
+            Some("turn/start") => json!({"turn": {"id": "turn"}}),
+            _ => continue,
+        };
+        out(json!({"id": message["id"], "result": result}));
+        if message["method"] == "turn/start" {
+            out(json!({"method": "item/completed", "params": {"item": {"type": "agentMessage", "text": title}}}));
+            out(json!({"method": "turn/completed", "params": {"turn": {"id": "turn", "status": "completed"}}}));
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|arg| arg == "include_environment_context=false") {
+        return name_session();
+    }
     record_launch(&args);
     let mut model = args
         .iter()
@@ -683,7 +721,8 @@ fn main() {
                 }
                 if text.contains("relay") && !interrupted {
                     let relay = memory.as_ref().map(|dir| dir.join("relay"));
-                    let deadline = Instant::now() + Duration::from_secs(30);
+                    // Only a safety net for a test that never ends its lead (see fake-claude's `relay`, #3571).
+                    let deadline = Instant::now() + Duration::from_secs(600);
                     let mut calls = 0;
                     while Instant::now() < deadline {
                         match rx.recv_timeout(Duration::from_millis(20)) {
@@ -815,12 +854,6 @@ fn main() {
                     None
                 };
                 if !interrupted {
-                    if let Ok(title) = std::env::var("FAKE_CODEX_TITLE")
-                        && let Some(prefix) = text.lines().find(|line| line.starts_with("[nexus-title:"))
-                        && let Some((prefix, _)) = prefix.split_once("] ")
-                    {
-                        reply = format!("{prefix}] {title}\n\n{reply}");
-                    }
                     let message_id = format!("msg_{count}");
                     out(
                         json!({"method": "item/started", "params": {"item": {"type": "agentMessage", "id": message_id, "text": ""}, "threadId": thread, "turnId": turn}}),

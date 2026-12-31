@@ -7,6 +7,7 @@
 //! - A turn the agent begins on its own at or after its time is the wake-up: that clears it.
 //! - It is lost when the run ends first, or when its time passed by its grace ([`Timing::grace`]) with no such turn.
 //!   The log then says so once, as a notice for the person ([`lost_notice`]), and the session shows it no more.
+//! - A host that died wrote none of that: the next Nexus finds the call in the log, and says it then ([`crashed`]).
 //! - An update of Nexus does not lose it: the next Nexus starts the agent at its time ([`kept`]).
 //!
 //! While one is set, the idle reaper leaves the agent running until that grace after its time
@@ -22,6 +23,7 @@ use serde_json::Value;
 use crate::event::{Wake, WbEvent};
 use crate::{Live, StopReason, Workbench, now_ms};
 
+pub(crate) mod crashed;
 pub(crate) mod kept;
 
 #[cfg(test)]
@@ -116,6 +118,8 @@ pub(crate) enum Lost {
     Missed,
     /// The run ended first, for this reason; None: its process exited by itself.
     Ended(Option<StopReason>),
+    /// The machine shut down under the host ([`Workbench::shutdown_machine`]).
+    MachineStop,
     /// Kept over an update, and Nexus came back too long after its time ([`Timing::late`]).
     Late,
     /// Kept over an update, and a message came before its time.
@@ -125,6 +129,9 @@ pub(crate) enum Lost {
     /// Kept over an update, and its agent could not start.
     Refused,
 }
+
+/// How each notice for a lost wake-up starts ([`lost_notice`]). [`crashed`] finds the notice in the log by it.
+const LOST: &str = "The wake-up the agent set for ";
 
 /// The log's notice for a lost wake-up due `at`, written for the person. `clock` writes a time of day.
 pub(crate) fn lost_notice(at: i64, lost: Lost, clock: impl Fn(i64) -> String) -> String {
@@ -147,6 +154,7 @@ pub(crate) fn lost_notice(at: i64, lost: Lost, clock: impl Fn(i64) -> String) ->
         Lost::Refused => "its agent could not start",
         Lost::Ended(Some(StopReason::Stop | StopReason::Restart)) => "the agent was stopped",
         Lost::Ended(Some(StopReason::Quit)) => "Nexus quit",
+        Lost::MachineStop => "this machine shut down",
         Lost::Ended(Some(StopReason::SignOut)) => "Nexus signed out",
         Lost::Ended(Some(StopReason::Idle)) => "Nexus stopped the idle agent",
         Lost::Ended(Some(StopReason::Move)) => "the session moved to a new agent process",
@@ -241,6 +249,15 @@ impl Workbench {
         set.or_else(|| kept::wake_of(self, thread_id))
     }
 
+    /// Why a wake-up is lost when Nexus stops now: Nexus quit, or the machine shuts down under it.
+    fn lost_at_quit(&self) -> Lost {
+        if self.inner.shutdown.load(Ordering::SeqCst) == crate::Shutdown::MachineStop as u8 {
+            Lost::MachineStop
+        } else {
+            Lost::Ended(Some(StopReason::Quit))
+        }
+    }
+
     /// The run ended with a wake-up set: the log says it will not come, or an update keeps it ([`kept`]). `finish`
     /// calls it with the run's last events. `cut`: the run ended in the middle of a turn, which goes on by itself.
     pub(crate) fn wake_ended(
@@ -255,7 +272,11 @@ impl Workbench {
             kept::keep(self, thread_id, live, pending);
             return;
         }
-        let text = lost_notice(pending.wake.at, Lost::Ended(stop), local_clock);
+        let lost = match stop {
+            Some(StopReason::Quit) => self.lost_at_quit(),
+            stop => Lost::Ended(stop),
+        };
+        let text = lost_notice(pending.wake.at, lost, local_clock);
         if let Err(error) = self.append_from(thread_id, live, WbEvent::notice(text)) {
             eprintln!("nexus-workbench: {thread_id}: {error}");
         }

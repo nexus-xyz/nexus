@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use super::*;
 
 #[test]
@@ -39,6 +37,7 @@ async fn a_signed_release_names_its_own_version_and_a_keyless_one_none() {
 #[tokio::test]
 async fn a_local_host_names_the_version_it_reports() {
     use std::os::unix::fs::PermissionsExt as _;
+    use std::path::PathBuf;
     let dir = std::env::temp_dir().join(format!("nr-host-version-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
     let host = dir.join("nexus-host");

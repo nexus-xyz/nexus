@@ -4,13 +4,13 @@
 //! when `NEXUS_BOTS` forces them on or off ([`crate::Config::bots`]).
 //!
 //! A bot is an agent that sticks around: a name, a job, its memory and what wakes it. Bots are flat. A new bot belongs
-//! to the person or the company, never to the bot that asked for it, and the person approves every `create_bot` call
-//! ([`ASKS`]): only agents that ask the person per call get these tools. A bot gets work done by messaging another bot
+//! to the person or the company, never to the bot that asked for it. Nexus's gate asks the person before each
+//! `create_bot` call, unless the session runs in Full access (`tool_policy`, Reach). A bot gets work done by messaging another bot
 //! or by starting a worker: a normal session in one project. `start_worker` refuses at the bot's cap on open workers
 //! and when a worker calls it; Gateway checks both again.
 //!
 //! The organization's Bots policy (bots on or off, the trust cap, messaging across owners) is the owners' and admins'
-//! to change: the person approves every `set_bots_policy` call too, Gateway refuses anyone else (`admin_only` here),
+//! to change: Nexus's gate asks before each `set_bots_policy` call too, Gateway refuses anyone else (`admin_only` here),
 //! and Gateway writes each change to the audit log as the person's, on the `mcp` surface ([`mcp_client`]).
 
 use serde_json::{Map, Value, json};
@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 use super::tools::{bad, result};
 use crate::Workbench;
 use crate::agent_sandbox::{Policy, allow_nexus};
-use crate::event::{PermissionMode, SessionAgent};
+use crate::event::SessionAgent;
 use crate::linked::{OrchCode, OrchError};
 
 pub const LIST_BOTS: &str = "list_bots";
@@ -38,12 +38,22 @@ pub const NAMES: [&str; 6] = [
     SET_BOTS_POLICY,
 ];
 
-/// The tools the person approves at every call: a bot is permanent and costs cloud time, and the Bots policy is the
-/// organization's.
+/// The tools that reach past the session: a bot is permanent and costs cloud time, and the Bots policy is the
+/// organization's. Nexus's gate asks the person before each call ([`crate::tool_policy`]), so a harness that keeps them
+/// out of its pre-allowed tools asks once more before that.
 pub const ASKS: [&str; 2] = [CREATE_BOT, SET_BOTS_POLICY];
 
 /// The trust levels a policy may cap bots at, as Gateway's ladder names them, lowest first.
 const TRUST_LEVELS: [&str; 4] = ["never", "ask_first", "replies", "trusted"];
+
+/// Who can pay for a bot's runs, by Gateway's names.
+const PAYS: [&str; 3] = ["plan", "credits", "api_key"];
+
+/// What follows Gateway's words when the person's plan can't pay for the bot (422 `plan_agent_unsupported`): the choice
+/// is the person's, never the agent's.
+const ASK_WHO_PAYS: &str = "No bot was made. Ask the person who pays: Nexus credits (credits) or their organization's \
+                            API key (api_key). Both cost money, so never pick one yourself. Once they chose, call \
+                            create_bot again with pays.";
 
 /// A bot's open workers unless its owner set another limit, as Gateway's default.
 const DEFAULT_MAX_WORKERS: u64 = 2;
@@ -82,7 +92,8 @@ pub(crate) fn definitions() -> Vec<Value> {
             "name": CREATE_BOT,
             "title": "Create a bot",
             "description": "Creates a bot: an agent that sticks around with a name, a job and its own memory. Nexus \
-                            asks the person first, every time; when they decline, no bot exists. The bot belongs to \
+                            asks the person first, unless this session runs in Full access; when they decline, no \
+                            bot exists. The bot belongs to \
                             the person (owner person) or their company (owner company, owners and admins only), never \
                             to you. Bots are flat: there is no parent bot. Offer one only for a job that keeps \
                             coming back; one task is a session, not a bot.",
@@ -94,6 +105,10 @@ pub(crate) fn definitions() -> Vec<Value> {
                     "agent": {"type": "string", "description": "The agent its sessions run, such as claude-code or codex."},
                     "owner": {"type": "string", "enum": ["person", "company"], "default": "person"},
                     "model": {"type": "string"},
+                    "pays": {"type": "string", "enum": PAYS, "description": "Who pays for its runs: plan (the \
+                             person's own plan), credits (Nexus credits) or api_key (their organization's API key). \
+                             credits and api_key cost money: ask the person first, and name one only when they \
+                             chose it. Never pick one yourself. Leave it out otherwise."},
                     "projects": {"type": "array", "items": {"type": "string"}, "description": "The projects it works in."},
                     "private": {"type": "boolean", "default": false, "description": "Seen by its owner only."}
                 },
@@ -156,8 +171,8 @@ pub(crate) fn definitions() -> Vec<Value> {
             "name": SET_BOTS_POLICY,
             "title": "Change the Bots policy",
             "description": "Changes the organization's Bots policy, or one team's. Only the organization's owners and \
-                            admins can; anyone else is refused. Nexus asks the person first, every time; when they \
-                            decline, nothing changes. A field left out keeps its value. The change is in the \
+                            admins can; anyone else is refused. Nexus asks the person first, unless this session runs \
+                            in Full access; when they decline, nothing changes. A field left out keeps its value. The change is in the \
                             organization's audit log, as the person's.",
             "inputSchema": {
                 "type": "object",
@@ -180,11 +195,6 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, argume
     if !NAMES.contains(&name) {
         return None;
     }
-    if ASKS.contains(&name)
-        && let Err(error) = ask_gate(workbench, caller, name)
-    {
-        return Some(result(Err(error)));
-    }
     let policy = match workbench.record(caller) {
         Ok(record) => workbench.sandbox_policy(caller, record.summary.agent),
         Err(error) => return Some(result(Err(error.into()))),
@@ -195,41 +205,6 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, argume
         Ok(gateway) => call_with(gateway, host.cloud_session(caller), name, arguments, policy).await,
         Err(error) => Some(result(Err(error))),
     }
-}
-
-/// One of [`ASKS`] runs only where the agent asks the person per tool call: not in Plan only, and not in a mode that
-/// approves tools without the person (Auto, Allow everything).
-fn ask_gate(workbench: &Workbench, caller: &str, name: &str) -> Result<(), OrchError> {
-    let record = workbench.record(caller)?;
-    let mode = workbench.check_plan_mutation(&record, what(name))?;
-    ask_refusal(name, mode).map_or(Ok(()), Err)
-}
-
-/// What one of [`ASKS`] does, for a refusal.
-fn what(name: &str) -> &'static str {
-    if name == SET_BOTS_POLICY {
-        "change the Bots policy"
-    } else {
-        "create a bot"
-    }
-}
-
-/// Why `name`, one of [`ASKS`], can't run in `mode`: there the agent would not ask the person first. Its code is
-/// `<name>_needs_ask`.
-pub(crate) fn ask_refusal(name: &str, mode: PermissionMode) -> Option<OrchError> {
-    matches!(mode, PermissionMode::Auto | PermissionMode::BypassPermissions).then(|| {
-        let mut error = OrchError::new(
-            OrchCode::Failed,
-            format!(
-                "{name} asks the person first, and this session's mode ({}) runs tools without asking. Ask the \
-                 person to {} themselves, or to switch this session to Default.",
-                mode.as_str(),
-                what(name)
-            ),
-        );
-        error.gateway_code = Some(format!("{name}_needs_ask"));
-        error
-    })
 }
 
 /// [`call`] with the Gateway client and the caller's Gateway session (`cs_…`), when Gateway started it.
@@ -389,7 +364,7 @@ fn string(args: &Map<String, Value>, name: &str) -> Result<String, OrchError> {
 
 /// `create_bot`'s arguments as Gateway's `CreateBotRequest`.
 pub(crate) fn create_body(args: &Map<String, Value>) -> Result<Value, OrchError> {
-    const KNOWN: [&str; 7] = ["name", "job", "agent", "owner", "model", "projects", "private"];
+    const KNOWN: [&str; 8] = ["name", "job", "agent", "owner", "model", "pays", "projects", "private"];
     if let Some(key) = args.keys().find(|key| !KNOWN.contains(&key.as_str())) {
         return Err(bad(format!("create_bot does not take {key}.")));
     }
@@ -420,6 +395,12 @@ pub(crate) fn create_body(args: &Map<String, Value>) -> Result<Value, OrchError>
     });
     if args.contains_key("model") {
         body["model"] = json!(string(args, "model")?);
+    }
+    if let Some(pays) = args.get("pays") {
+        match pays.as_str() {
+            Some(payer) if PAYS.contains(&payer) => body["pays"] = json!(payer),
+            _ => return Err(bad(format!("pays is one of {}.", PAYS.join(", ")))),
+        }
     }
     if let Some(projects) = args.get("projects") {
         let projects: Option<Vec<&str>> = projects
@@ -585,6 +566,8 @@ fn gateway(answer: Result<Value, nexus_client::Error>, what: &str) -> Result<Val
                     error.status
                 );
                 refusal.gateway_code = Some("bots_unavailable".into());
+            } else if error.code.as_deref() == Some("plan_agent_unsupported") {
+                refusal.message = format!("{}. {ASK_WHO_PAYS}", error.message.trim_end_matches('.'));
             }
             Err(refusal)
         }
@@ -637,21 +620,6 @@ mod tests {
                 .contains("asks the person first")
         );
         assert_eq!(definitions()[4]["annotations"]["readOnlyHint"], true);
-    }
-
-    #[test]
-    fn the_asking_tools_refuse_in_a_mode_that_runs_tools_without_asking() {
-        for name in ASKS {
-            for mode in [PermissionMode::Auto, PermissionMode::BypassPermissions] {
-                let error = ask_refusal(name, mode).expect("a refusal");
-                assert_eq!(error.gateway_code, Some(format!("{name}_needs_ask")));
-            }
-            for mode in [PermissionMode::Default, PermissionMode::AcceptEdits] {
-                assert!(ask_refusal(name, mode).is_none(), "{name} {}", mode.as_str());
-            }
-        }
-        let policy = ask_refusal(SET_BOTS_POLICY, PermissionMode::Auto).expect("a refusal");
-        assert!(policy.message.contains("change the Bots policy"), "{}", policy.message);
     }
 
     #[test]
@@ -715,6 +683,64 @@ mod tests {
         ] {
             assert!(create_body(&args(refused.clone())).is_err(), "{refused}");
         }
+    }
+
+    #[test]
+    fn create_bot_names_a_payer_only_when_told() {
+        let bot = |pays: Value| create_body(&args(json!({"name": "x", "job": "y", "agent": "codex", "pays": pays})));
+        for payer in PAYS {
+            assert_eq!(bot(json!(payer)).expect("body")["pays"], payer);
+        }
+        for refused in [json!("card"), json!(null), json!(true)] {
+            assert!(bot(refused.clone()).is_err(), "{refused}");
+        }
+        let unnamed = create_body(&args(json!({"name": "x", "job": "y", "agent": "codex"}))).expect("body");
+        assert!(unnamed.get("pays").is_none(), "{unnamed}");
+        let field = &definitions()[1]["inputSchema"]["properties"]["pays"];
+        assert!(
+            field["description"]
+                .as_str()
+                .expect("text")
+                .contains("ask the person first"),
+            "{field}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_bot_the_plan_cannot_pay_for_sends_the_agent_to_the_person() {
+        let (url, server) = crate::agent_launch::test_gateway::fake_gateway(|_, body| {
+            let sent: Value = serde_json::from_str(body).unwrap_or_default();
+            if sent["pays"] == "credits" {
+                return (201, json!({"id": "bot_codex", "pays": "credits"}));
+            }
+            (
+                422,
+                json!({"error": {"code": "plan_agent_unsupported", "message": "Your plan can't pay for this bot."}}),
+            )
+        })
+        .await;
+        let client = nexus_client::Client::new(nexus_client::ClientOptions::new(&url));
+        let mut bot = json!({"name": "x", "job": "y", "agent": "codex"});
+        let refused = call_with(Some(client.clone()), None, CREATE_BOT, Some(&bot), Policy::Exempt)
+            .await
+            .expect("bot tool");
+        let refused = text(&refused);
+        assert_eq!(refused["code"], "plan_agent_unsupported", "{refused}");
+        let words = refused["message"].as_str().unwrap_or_default();
+        assert!(
+            words.starts_with("Your plan can't pay for this bot. No bot was made."),
+            "{refused}"
+        );
+        assert!(words.contains("Ask the person who pays"), "{refused}");
+        assert!(words.contains("never pick one yourself"), "{refused}");
+
+        bot["pays"] = json!("credits");
+        let made = call_with(Some(client), None, CREATE_BOT, Some(&bot), Policy::Exempt)
+            .await
+            .expect("bot tool");
+        assert_eq!(text(&made)["id"], "bot_codex", "{made}");
+        server.abort();
     }
 
     #[cfg(feature = "muse")]

@@ -70,6 +70,8 @@ pub struct Usage {
 /// A prompt that waits on a person. It opened with an `approval` event that carries the same `requestId`.
 /// A `ui` prompt waits for an app that offers its `feature`. That app answers with `answerUiRequest`, or says no here
 /// with `deny`, the one option.
+/// A `signIn` prompt opened with a `notice` event whose `noticeKind` is `signInWait`. It takes no answer and has no
+/// options: it closes when the `agent` is signed in, or when the person stops the session.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenPrompt {
@@ -86,6 +88,9 @@ pub struct OpenPrompt {
     /// What a `question` prompt asks, in order. Any other prompt has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<PromptQuestion>,
+    /// The agent that a `signIn` prompt waits for, such as `codex`. Any other prompt has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 open_enum! {
@@ -95,6 +100,8 @@ open_enum! {
         Question = "question",
         /// A tool that waits for an app with a `feature`.
         Ui = "ui",
+        /// The session's start waits until the person signs its `agent` in.
+        SignIn = "signIn",
     }
 }
 

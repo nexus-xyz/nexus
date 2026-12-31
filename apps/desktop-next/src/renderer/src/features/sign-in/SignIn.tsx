@@ -107,7 +107,7 @@ export function SignIn() {
         )
       }
     >
-      {expired ? 'Nothing was lost.' : first && 'Sign in or create your account.'}
+      {expired && 'Nothing was lost.'}
     </Door>
   )
 }
@@ -126,13 +126,13 @@ function OnSite({ expired }: { expired: boolean }) {
   const noAccess = useAccount((s) => s.auth.status === 'signed-out' && !!s.auth.noAccess)
   if (noAccess)
     return (
-      <Door key="no-access" title={`You no longer have access to ${site?.org ?? 'this organization'}`} skip={{ label: 'Sign out', run: () => void signOut() }} next={{ label: 'Choose an organization', run: () => leaveFor(CHOOSE) }}>
+      <Door key="no-access" title={`You no longer have access to ${site?.org ?? 'this organization'}`} skip={{ label: 'Use another account', run: () => void signOut() }} next={{ label: 'Choose an organization', run: () => leaveFor(CHOOSE) }}>
         Go to one of your own organizations, or ask an admin there to invite you.
       </Door>
     )
   return (
     <Door key="site" title={expired ? 'Your sign-in expired' : 'Sign in to Nexus'} next={{ label: 'Sign in', run: () => void signIn() }}>
-      {expired ? 'Sign in again to get back to where you were. What you wrote is kept.' : 'Sign in to see your sessions and projects.'}
+      {expired && 'Sign in again to get back to where you were. What you wrote is kept.'}
     </Door>
   )
 }
@@ -146,7 +146,7 @@ export function NoOrganization() {
   return (
     <Door
       title="You're not in an organization yet"
-      skip={platform().has.signIn ? { label: 'Sign in again', run: () => void signOut() } : undefined}
+      skip={{ label: platform().has.signIn ? 'Sign in again' : 'Use another account', run: () => void signOut() }}
       next={{ label: 'Create or join one', run: () => (site ? leaveFor(CHOOSE) : void call('app.openExternal', { url: `${account?.ui}/app/select-org` })) }}
     >
       {account?.email ? `${account.email} has none. ` : ''}

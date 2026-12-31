@@ -3,7 +3,7 @@ import { writtenPage } from '@/lib/writtenPage'
 import type { Row } from '@/models/sessions'
 import type { Target } from '@/models/workbench/follow'
 
-// What the pane can show of the agent's work (GPUI side_pane/navigation/state.rs `collect`).
+// What the pane can show of the agent's work.
 
 const EDITS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
 const PATCHED = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/gm

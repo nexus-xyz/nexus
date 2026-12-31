@@ -1,10 +1,11 @@
 use super::*;
+use crate::test_paths::abs;
 
 fn project(id: &str, name: &str, path: &str, remotes: &[&str]) -> Project {
     Project {
         id: id.into(),
         name: name.into(),
-        path: path.into(),
+        path: abs(path),
         branch: Some("main".into()),
         remotes: remotes.iter().map(ToString::to_string).collect(),
         added_at: 0,
@@ -23,12 +24,12 @@ fn selectors_resolve_collisions_and_keep_the_original_name() {
         project("3", "Café-Ü", "/three", &[]),
     ];
     assert_eq!(start_with(&all, &all[0], Some("acme/shared")), "acme/shared");
-    assert_eq!(start_with(&all, &all[1], None), "/two");
+    assert_eq!(start_with(&all, &all[1], None), abs("/two"));
     assert_eq!(start_with(&all, &all[2], None), "Café-Ü");
 
     all[1].remotes = all[0].remotes.clone();
-    assert_eq!(start_with(&all, &all[0], Some("acme/shared")), "/one");
-    assert_eq!(start_with(&all, &all[1], Some("acme/shared")), "/two");
+    assert_eq!(start_with(&all, &all[0], Some("acme/shared")), abs("/one"));
+    assert_eq!(start_with(&all, &all[1], Some("acme/shared")), abs("/two"));
 }
 
 #[test]
@@ -46,7 +47,7 @@ fn the_id_names_a_project_whose_name_repo_and_folder_are_shared() {
             .id,
         all[0].id
     );
-    assert_eq!(start_with(&all, &all[1], Some("acme/shared")), "/shared");
+    assert_eq!(start_with(&all, &all[1], Some("acme/shared")), abs("/shared"));
 }
 
 #[test]

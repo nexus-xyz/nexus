@@ -53,6 +53,12 @@ export function sessionSteps({ page, home, project, say, until, worktree }: Cont
     const named = { name: new RegExp(`^${name}`) }
     await page.getByRole('menuitemcheckbox', named).or(page.getByRole('menuitem', named)).or(page.getByRole('option', named)).first().click()
   }
+  /** In Auto, the default, an agent starts a session without a card (nexus-workbench `session_choice.rs`). */
+  async function askFirst() {
+    await main.getByRole('button', { name: /^Permissions: / }).first().click()
+    await page.getByRole('menuitemcheckbox', { name: /^Ask first/ }).click()
+    await main.getByRole('button', { name: /^Permissions: Ask first/ }).first().waitFor()
+  }
   /** A new session in `name` whose one message is answered. */
   async function start(name: string, text: string) {
     await newSession(name)
@@ -77,6 +83,7 @@ export function sessionSteps({ page, home, project, say, until, worktree }: Cont
     'loads a folder’s own settings once the person trusts it': async () => {
       const mark = await hooked('mill')
       await newSession('mill')
+      await main.getByRole('button', { name: 'Review' }).click()
       await trust.waitFor()
       assert.ok(!existsSync(mark), 'the hook ran before the person answered')
       await page.waitForTimeout(1000)
@@ -99,7 +106,7 @@ export function sessionSteps({ page, home, project, say, until, worktree }: Cont
       await start('bakery', 'hello crumbs')
       await say('ask to save a rule')
       const card = page.getByRole('group', { name: 'Claude Code wants to run a command' })
-      await card.getByRole('button', { name: 'Allow always…' }).click()
+      await card.getByRole('button', { name: 'More ways to allow' }).click()
       await page.waitForTimeout(1000)
       await page.getByRole('menuitem', { name: /Always allow in this project.*Bash\(echo:\*\)/ }).click()
       await log.getByText('Accepted: saved in localSettings').waitFor()
@@ -113,7 +120,7 @@ export function sessionSteps({ page, home, project, say, until, worktree }: Cont
       await say('make a plan')
       await card.waitFor()
       await page.waitForTimeout(1000)
-      await card.getByRole('button', { name: 'Yes, auto-accept edits' }).click()
+      await card.getByRole('button', { name: 'Edit files' }).click()
       await card.waitFor({ state: 'detached' })
       await log.getByText('Accepted: the plan').last().waitFor()
       await main.getByRole('button', { name: /Edit files/ }).waitFor()
@@ -276,6 +283,7 @@ export function sessionSteps({ page, home, project, say, until, worktree }: Cont
     'asks before the agent starts a session, and starts it on a yes': async () => {
       const card = page.getByRole('group', { name: 'Start this in its own session?' })
       await newSession('bakery')
+      await askFirst()
       await say('orchestrate codex')
       await card.waitFor({ timeout: 45_000 })
       // The card takes no click that was on its way when it came up (ui/aim.ts).
@@ -287,6 +295,7 @@ export function sessionSteps({ page, home, project, say, until, worktree }: Cont
     },
     'merges a subsession’s branch into the session’s': async () => {
       await newSession('bakery')
+      await askFirst()
       await say('orchestrate')
       // "Don't ask again": the ones after start by themselves.
       const asked = page.getByRole('group', { name: 'Start this in its own session?' })

@@ -1,6 +1,7 @@
 import type { AgentMessage } from "@nexus/kit";
 import { Fragment, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
+import { SpokenLabel } from "@/spoken-label";
 import Reanimated, { useReducedMotion, withSpring, type EntryAnimationsValues } from "react-native-reanimated";
 import { AgentReply } from "@/agent-reply";
 import type { AnswerMenuTarget } from "@/answer-sheet";
@@ -13,6 +14,7 @@ import { NexusMark } from "@/nexus-mark";
 import { font, mono, text, type Theme } from "@/theme";
 import { QuickReplies, StepLine } from "@/thread-cards";
 import { useAssistantName } from "@/use-assistant-name";
+import { SpokenWords } from "@/voice-words";
 
 /**
  * The Assistant's thread as the Session canon's transcript (ASSISTANT.md, "How the thread looks"; the Assistant
@@ -92,6 +94,7 @@ export function PersonBubble({
   theme,
   last = true,
   fresh = false,
+  spoken = false,
 }: {
   text: string;
   line?: string;
@@ -99,6 +102,8 @@ export function PersonBubble({
   theme: Theme;
   last?: boolean;
   fresh?: boolean;
+  /** Said in a voice call: "Spoken" shows under it. */
+  spoken?: boolean;
 }) {
   const reduce = useReducedMotion();
   return (
@@ -108,6 +113,7 @@ export function PersonBubble({
           {words}
         </Text>
       </View>
+      {spoken ? <SpokenLabel theme={theme} /> : null}
       {line && onRetry ? (
         <Pressable onPress={onRetry} accessibilityRole="button" accessibilityLabel="Retry" accessibilityHint="Sends the message again" hitSlop={12}>
           <Text style={[styles.line, { color: theme.danger }]}>{line}</Text>
@@ -193,14 +199,14 @@ export function NexusTurn({
 
 /**
  * The answer being written: the live step line while a tool runs ("Searching Linear"), or "Thinking" until the words
- * start. Then the words, as prose.
+ * start. Then the words, as prose. `spoken`: the words the voice has said so far, each fading in as it begins.
  */
-export function NexusDraft({ draft, name, theme }: { draft: { text: string; model?: string; step?: string }; name: (model: string) => string; theme: Theme }) {
+export function NexusDraft({ draft, name, theme, fresh = true, spoken = false }: { draft: { text: string; model?: string; step?: string }; name: (model: string) => string; theme: Theme; fresh?: boolean; spoken?: boolean }) {
   return (
-    <NexusSide fresh>
+    <NexusSide fresh={fresh}>
       {draft.text ? (
         <View style={styles.answer} accessibilityLabel="The answer, as it is written">
-          <Markdown source={draft.text} linkHosts />
+          {spoken ? <SpokenWords text={draft.text} style={[styles.words, { color: theme.foreground }]} /> : <Markdown source={draft.text} linkHosts />}
           {draft.model ? <Text style={[styles.meta, { color: theme.tertiary }]}>{name(draft.model)}</Text> : null}
         </View>
       ) : (

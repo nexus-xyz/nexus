@@ -15,7 +15,7 @@ use nexus_protocol::ops::{self, Operation};
 use nexus_protocol::session::UiRequest;
 use nexus_workbench::Workbench;
 use nexus_workbench::ui_prompts::{UiAnswer, UiAsk};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use super::calls::{Answer, Client, args, failed, ok, read};
 use super::commands::Runs;
@@ -30,6 +30,8 @@ struct Apps {
     last: u64,
     connected: Vec<App>,
     open: Vec<Open>,
+    /// The requests that wait for no running agent ([`Clients::ask_app`]), and where each one's answer goes.
+    apart: std::collections::HashMap<String, oneshot::Sender<UiAnswer>>,
     /// The tools a test gives a session.
     #[cfg(test)]
     played: std::collections::BTreeMap<String, Vec<super::tools::Listed>>,
@@ -82,13 +84,30 @@ impl Drop for Joined {
 
 /// A request that waits until this is dropped.
 struct Waits {
+    video: Option<Workbench>,
     clients: Clients,
     id: String,
 }
 
 impl Drop for Waits {
     fn drop(&mut self) {
-        self.clients.lock().open.retain(|open| open.request.id != self.id);
+        let mut apps = self.clients.lock();
+        let Some(at) = apps.open.iter().position(|open| open.request.id == self.id) else {
+            return;
+        };
+        let Open { mut request, with } = apps.open.remove(at);
+        if let Some(workbench) = self.video.take() {
+            // Video has no prompt whose disappearance tells the app to stop. Only its current owner needs this.
+            if let Some(app) = apps.connected.iter().find(|app| Some(app.id) == with) {
+                request.command = "video_cancel".into();
+                request.args = serde_json::json!({});
+                let _ = app.requests.send(request.clone());
+            }
+            drop(apps);
+            if let Some(session) = request.session {
+                workbench.close_app_work(&session, &self.id, UiAnswer::Unavailable);
+            }
+        }
     }
 }
 
@@ -164,7 +183,11 @@ impl Clients {
         apps.open.push(Open { request, with: None });
         apps.hand_out();
         let clients = self.clone();
-        Waits { clients, id }
+        Waits {
+            clients,
+            id,
+            video: None,
+        }
     }
 
     /// The session and the feature of a request that waits.
@@ -196,7 +219,10 @@ impl Clients {
         };
         let mut answers = opened.map_err(Unanswered::Refused)?;
         let feature = request.feature.clone();
-        let waits = self.waits(request);
+        let mut waits = self.waits(request);
+        if feature == Feature::Video {
+            waits.video = Some(workbench.clone());
+        }
         let too_long = async {
             tokio::select! {
                 () = tokio::time::sleep(wait) => {}
@@ -216,12 +242,46 @@ impl Clients {
                 answers.await
             }
         };
+        if matches!(answer, Ok(UiAnswer::Done(_) | UiAnswer::Failed(_))) {
+            waits.video = None;
+        }
         match answer {
             Ok(UiAnswer::Done(answer)) => Ok(answer),
             Ok(UiAnswer::Failed(why)) => Err(Unanswered::Failed(why)),
             Ok(UiAnswer::Denied) => Err(Unanswered::Denied),
             Ok(UiAnswer::Unavailable) => Err(Unanswered::Unavailable),
             Err(_) => Err(Unanswered::Ended),
+        }
+    }
+
+    /// Asks an app for `request`, work that waits for no running agent, and waits `wait` at most for its answer. A
+    /// window command is such work: the person's Approve or Undo may send it after the agent's turn ended. It opens no
+    /// prompt. With no app that offers its feature now, it is `Unavailable` at once.
+    pub(crate) async fn ask_app(&self, request: UiRequest, wait: Duration) -> Result<serde_json::Value, Unanswered> {
+        if !self.offers(&request.feature) {
+            return Err(Unanswered::Unavailable);
+        }
+        let id = request.id.clone();
+        let (answer, answers) = oneshot::channel();
+        self.lock().apart.insert(id.clone(), answer);
+        let waits = self.waits(request);
+        let answered = tokio::time::timeout(wait, answers).await;
+        self.lock().apart.remove(&id);
+        drop(waits);
+        match answered {
+            Ok(Ok(UiAnswer::Done(answer))) => Ok(answer),
+            Ok(Ok(UiAnswer::Failed(why))) => Err(Unanswered::Failed(why)),
+            Ok(Ok(UiAnswer::Denied)) => Err(Unanswered::Denied),
+            Ok(Ok(UiAnswer::Unavailable) | Err(_)) | Err(_) => Err(Unanswered::Unavailable),
+        }
+    }
+
+    /// Gives `answer` to request `id` when [`Clients::ask_app`] waits on it: whether it took it. Hands `answer` back
+    /// when no such request waits.
+    fn answer_apart(&self, id: &str, answer: UiAnswer) -> Result<bool, UiAnswer> {
+        match self.lock().apart.remove(id) {
+            Some(waits) => Ok(waits.send(answer).is_ok()),
+            None => Err(answer),
         }
     }
 }
@@ -289,8 +349,13 @@ impl Client {
         self.offers(&feature)?;
         // The person is at work here: an idle machine stays up.
         self.server.hub.interacted(chrono::Utc::now().timestamp_millis());
+        let answer = error.map_or(UiAnswer::Done(answer), UiAnswer::Failed);
+        let answer = match self.server.hub.v2.answer_apart(&request, answer) {
+            Ok(true) => return ok::<ops::AnswerUiRequest>(&Empty {}),
+            Ok(false) => return Err(not_open()),
+            Err(answer) => answer,
+        };
         let closed = read(self.workbench(), move |workbench| {
-            let answer = error.map_or(UiAnswer::Done(answer), UiAnswer::Failed);
             close(workbench, &session, &request, feature.opens_prompt(), answer).map_err(failed)
         });
         match closed.await? {

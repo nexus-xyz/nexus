@@ -633,8 +633,21 @@ impl Workbench {
         self.not_told(exit, epoch, &error.to_string());
     }
 
+    /// Whether a notice for `thread_id` would start a turn in a paused tree. Then it waits for the session's next
+    /// message ([`Workbench::hold_notice`]). A turn at work still takes it.
+    pub(crate) fn watch_waits_out_pause(&self, thread_id: &str) -> bool {
+        if self.live(thread_id).is_some_and(|live| !live.state().turns.is_empty()) {
+            return false;
+        }
+        let Ok(Some(record)) = self.reader().thread(thread_id) else {
+            return false;
+        };
+        self.root_of(&record).is_ok_and(|root| self.tree_paused(&root))
+    }
+
     /// The agent stopped while its watched command ran: the notice starts it again, as the watch promised. A halted,
-    /// dormant (archived or settled) or closing session is not woken. False when it was not woken.
+    /// dormant (archived or settled) or closing session is not woken, nor one in a paused tree. False when it was not
+    /// woken.
     fn wake_for_watch(&self, exit: &WatchExit, epoch: u64) -> bool {
         let Ok(Some(record)) = self.reader().thread(&exit.thread) else {
             return false;
@@ -642,7 +655,8 @@ impl Workbench {
         let wakes = !self.shutting_down()
             && !record.summary.dormant()
             && crate::linked::Halt::of(&record).is_none()
-            && self.in_scope(&record.scope);
+            && self.in_scope(&record.scope)
+            && !self.watch_waits_out_pause(&exit.thread);
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return false;
         };

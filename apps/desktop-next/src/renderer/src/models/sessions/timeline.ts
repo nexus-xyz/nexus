@@ -2,6 +2,7 @@ import type { StoredEvent } from '@shared/nexus-kit/protocol/types'
 import { eventNote } from '@shared/view-models'
 import type { NexusCard } from '@shared/nexus-agent/cards'
 import { findOf } from '@shared/nexus-agent/words'
+import { type Silent, silentOf } from './silent'
 
 // A session's stored events as the rows of its transcript. It reads each event once, and a row that did not change
 // stays the same object, so a long session costs nothing to keep open.
@@ -27,6 +28,10 @@ export type Row =
       answer?: string
       /** The pictures it answered with. */
       images?: readonly Picture[]
+      /** When it began, in ms. What it waited for the person moves this on, so it does not count as its time. */
+      began?: number
+      /** How long it took, once it answered. */
+      ms?: number
       /** What its sub-agent did. */
       children: readonly Row[]
     }
@@ -37,8 +42,8 @@ export type Row =
   | { kind: 'call'; key: string; length: string; startedAt?: number; acted: boolean; done: readonly string[]; turns: readonly { who: 'you' | 'nexus'; text: string }[] }
   /** What Nexus, the person's own agent, adds to an answer: a write that waits, something it remembered (src/shared/nexus-agent). */
   | { kind: 'nexus'; key: string; card: NexusCard }
-  /** `cut`: Nexus closed, or its computer shut down, in the middle of a turn. */
-  | { kind: 'note'; key: string; tone: 'quiet' | 'error'; text: string; detail?: string; cut?: Cut }
+  /** `cut`: Nexus closed, or its computer shut down, in the middle of a turn. `silent`: a watched command printed nothing for a while. */
+  | { kind: 'note'; key: string; tone: 'quiet' | 'error'; text: string; detail?: string; cut?: Cut; silent?: Silent }
 
 /** What cut a turn: Nexus died, the app was quit, or the computer shut down. */
 export type Cut = 'closed' | 'quit' | 'machineStop'
@@ -173,6 +178,8 @@ export class Timeline {
   #stale = new Set<string>()
   /** What each prompt asks about, by its request. */
   #asks = new Map<string, Ask>()
+  /** When each call asked the person, in ms. */
+  #asked = new Map<string, number>()
   #open = new Set<string>()
   /** What a rewind took away, until the message that replaces it comes. */
   #replaced: Version[] = []
@@ -435,7 +442,7 @@ export class Timeline {
       case 'tool': {
         // It can come twice for one call. The later one counts.
         const had = this.#nodes.get(`tool:${id}`) as ToolRow | undefined
-        this.#put({ kind: 'tool', key: `tool:${id}`, id, name: text(event.name), input: fields(event.input), state: had?.state ?? 'running', children: had?.children ?? [] }, seq, parent)
+        this.#put({ kind: 'tool', key: `tool:${id}`, id, name: text(event.name), input: fields(event.input), state: had?.state ?? 'running', began: had?.began ?? Date.parse(at), children: had?.children ?? [] }, seq, parent)
         if (!had) this.#open.add(id)
         return true
       }
@@ -446,10 +453,11 @@ export class Timeline {
           const known = new Set(this.#used.sources.map(({ url }) => url))
           this.#used.sources.push(...sourcesOf(text(event.output)).filter(({ url }) => !known.has(url)))
         }
-        return this.#tool(id, { state: denied ? 'denied' : event.isError ? 'failed' : 'done', output: text(event.output), truncated: event.truncated === true, ...(pictures(event.images).length && { images: pictures(event.images) }) }, seq)
+        return this.#tool(id, { state: denied ? 'denied' : event.isError ? 'failed' : 'done', ...(call?.began && !denied && { ms: Math.max(0, Date.parse(at) - call.began) }), output: text(event.output), truncated: event.truncated === true, ...(pictures(event.images).length && { images: pictures(event.images) }) }, seq)
       }
       case 'approval': {
         const tool = text(event.toolUseId)
+        this.#asked.set(tool, Date.parse(at))
         this.#asks.set(text(event.requestId), { id: tool, tool: text(event.tool), input: fields(event.input), description: optional(event.description), feature: optional(event.feature), ...(savesRule(event.suggestions) && { saves: true }) })
         return this.#tool(tool, { state: 'waiting' }, seq)
       }
@@ -458,13 +466,16 @@ export class Timeline {
         const denied = event.decision === 'deny'
         // What the person said stays: the answers to a question, and what to change in a plan.
         const said = (ask?.tool === 'AskUserQuestion' && !denied) || (ask?.tool === 'ExitPlanMode' && denied) ? optional(event.message) : undefined
-        return this.#tool(ask?.id ?? '', { state: denied ? 'denied' : 'running', ...(said && { answer: said }) }, seq)
+        const call = this.#nodes.get(`tool:${ask?.id ?? ''}`) as ToolRow | undefined
+        const waited = Date.parse(at) - (this.#asked.get(ask?.id ?? '') ?? Date.parse(at))
+        return this.#tool(ask?.id ?? '', { state: denied ? 'denied' : 'running', ...(call?.began && { began: call.began + waited }), ...(said && { answer: said }) }, seq)
       }
       case 'setup': {
         const key = `tool:${id}`
         const had = this.#nodes.get(key) as ToolRow | undefined
         const state = event.status === 'running' ? 'running' : event.status === 'failed' ? 'failed' : 'done'
-        this.#put({ kind: 'tool', key, id, name: 'Setup', input: { command: event.command }, state, output: (had?.output ?? '') + text(event.output), children: [] }, seq)
+        const began = had?.began ?? Date.parse(at)
+        this.#put({ kind: 'tool', key, id, name: 'Setup', input: { command: event.command }, state, output: (had?.output ?? '') + text(event.output), began, ...(state !== 'running' && had && { ms: Date.parse(at) - began }), children: [] }, seq)
         return true
       }
       case 'turnStart':
@@ -490,6 +501,8 @@ export class Timeline {
         return true
       }
       case 'agentSwitched':
+        // Nexus's own agent takes over only until the plan resets, and the engine says until when and who pays.
+        if ([event.from, event.to].includes('nexus') && text(event.text)) return note(text(event.text))
         return note(`Switched to ${text(event.to) || text(event.agent) || 'another agent'}`)
       case 'notice': {
         const { forMakers, resumed, cut } = noticeOf(event)
@@ -504,7 +517,8 @@ export class Timeline {
         if (this.#resumed && /couldn't reopen its saved copy/.test(text(event.text))) return false
         // Messages that waited are over the box (lost.ts): nothing has to be typed or sent again.
         if (this.lost.length > 0 && /before it read your last .*Send (it|them) again/.test(text(event.text))) return false
-        this.#put({ kind: 'note', key: `note:${seq}`, tone: 'quiet', text: text(event.text), cut }, seq)
+        const silent = silentOf(fields(event.noticeKind), text(event.text))
+        this.#put({ kind: 'note', key: `note:${seq}`, tone: 'quiet', text: text(event.text), cut, ...(silent && { silent }) }, seq)
         return true
       }
       case 'error':

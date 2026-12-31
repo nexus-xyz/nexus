@@ -1,12 +1,12 @@
 import type { SpeechProblem } from '@shared/speech'
+import { isPhone } from '@/models/settings'
 import { ANSWERED, APPROVED, ASK_AGAIN, type Card, type CardAnswer, CONFIRM, DENIED, LEFT, readBack, type Tier, tierOf, verbOf } from './cards'
 import { currentWord, saidThrough, wordCount } from './reveal'
 import { isEcho, repeats } from './spoken'
 
 // The hands-free call, as rules only: the microphone stays open, each turn the person speaks goes to the session as a
-// message, and Nexus says the answer as it streams. The person can talk over Nexus, mute, type, or end the call. A port
-// of crates/nexus-desktop-voice/src/call.rs and call_notes.rs, rule for rule; every place is a session here, so only its
-// relayed turns are.
+// message, and Nexus says the answer as it streams. The person can talk over Nexus, mute, type, or end the call. Every
+// place is a session here, so only its relayed turns are.
 //
 // It says what to do as `Command`s, and ./run.ts does it and reports back. Each answer, word and timer carries the turn
 // or the timer it belongs to, so a late one changes nothing.
@@ -47,13 +47,14 @@ export const ECHO_TURN = 8_000
 /** What Nexus says when it took words spoken while the agent works. It stays out of the record. */
 export const STEERED = 'Got it.'
 export const WEAK = 'Connection is weak.'
-export const SILENT = "I can't hear you. Check your microphone, or click Type."
+const TYPE = isPhone() ? 'Tap Type' : 'Click Type'
+export const SILENT = `I can't hear you. Check your microphone, or ${isPhone() ? 'tap' : 'click'} Type.`
 export const REFUSED = "Nexus can't use the microphone."
 const deaf: Record<SpeechProblem, string> = {
   denied: REFUSED,
-  'no-microphone': 'No microphone found. Click Type to continue.',
-  unavailable: "Voice isn't available here. Click Type to continue.",
-  busy: 'Voice needs a short break. Click Type to continue.',
+  'no-microphone': `No microphone found. ${TYPE} to continue.`,
+  unavailable: `Voice isn't available here. ${TYPE} to continue.`,
+  busy: `Voice needs a short break. ${TYPE} to continue.`,
   failed: WEAK,
 }
 
@@ -188,6 +189,10 @@ export class Call {
   }
 
   // ---- The ears
+
+  get micOpen() {
+    return this.#earsOpen
+  }
 
   #closeEars() {
     this.#opening++

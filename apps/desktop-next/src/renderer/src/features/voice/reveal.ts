@@ -1,5 +1,5 @@
 // When each spoken word shows, so the caption reveals the answer with the voice. A word is a run of text between
-// spaces. A port of crates/nexus-desktop-voice/src/reveal.rs.
+// spaces.
 
 /** One word's time in a sentence's audio, in seconds, as Gateway sends it. */
 export interface WordTime {

@@ -3,7 +3,8 @@ import { Block } from '@/features/settings'
 import { type Preset, PRESETS, setGlass, useGlass } from '@/models/glass'
 import { Button, Chevron, Collapse } from '@/ui'
 import { Range } from './Range'
-import { MiniWindow, Tiles } from './Tiles'
+import { Tiles } from '@/ui/Tiles'
+import { MiniWindow } from './Tiles'
 
 const NAMES: Record<Preset, string> = { opaque: 'Opaque', frost: 'Frost', glass: 'Glass' }
 /** 100 is 32 px. */

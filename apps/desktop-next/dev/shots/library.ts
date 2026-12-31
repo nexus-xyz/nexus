@@ -43,7 +43,17 @@ export default {
     },
   },
   yours: at('yours'),
-  shared: at('shared'),
+  shared: {
+    ...at('shared'),
+    run: async (page) => {
+      await drawn(page)
+      const item = page.locator('li[data-index]').filter({ has: page.locator('p span.truncate') }).first()
+      const by = item.locator('p span.truncate')
+      const author = (await by.innerText()).replace(/^\s*·\s*/, '')
+      const title = await item.locator('button[data-open]').getAttribute('title')
+      if (!author || !title?.includes(author)) throw new Error('Include the full author in the card title')
+    },
+  },
   org: at('org'),
   list: at('yours', { settings: list }),
   wide: at('yours', { size: [1680, 1000] }),

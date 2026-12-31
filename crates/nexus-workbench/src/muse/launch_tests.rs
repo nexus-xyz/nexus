@@ -443,7 +443,7 @@ async fn only_a_subscription_spawns_muse_on_start_and_resume() {
 }
 
 #[tokio::test]
-async fn muse_does_not_probe_or_spawn_for_nexus_or_ask_mode() {
+async fn muse_does_not_probe_or_spawn_for_nexus() {
     let f = Fixture::new();
     let nexus =
         f.wb.create_thread(NewThread {
@@ -454,17 +454,6 @@ async fn muse_does_not_probe_or_spawn_for_nexus_or_ask_mode() {
     match nexus {
         Ok(thread) => f.refused(&thread.id, 0, "runs only on"),
         Err(refusal) => assert!(refusal.contains("runs only on"), "{refusal}"),
-    }
-
-    let ask =
-        f.wb.create_thread(NewThread {
-            permission_mode: PermissionMode::Default,
-            ..f.new_thread()
-        })
-        .await
-        .expect_err("Ask mode must be refused");
-    for mode in ["Manual", "Plan", "Accept edits", "Auto", "Bypass permissions"] {
-        assert!(ask.contains(mode), "{ask}");
     }
     assert!(f.log("checks").is_empty());
     assert!(f.log("runs").is_empty());
@@ -770,7 +759,6 @@ async fn persisted_muse_refusals_end_the_turn_before_host_launch() {
         ("fork", "cannot fork"),
         ("rewind", "cannot fork"),
         ("side chat", "cannot fork"),
-        ("manual", "does not offer Manual"),
         ("route", "runs only on"),
     ] {
         let f = Fixture::new();
@@ -804,11 +792,6 @@ async fn persisted_muse_refusals_end_the_turn_before_host_launch() {
                 let side = f.wb.side_chat(&id).await.expect("create side chat").id;
                 assert!(f.wb.record(&side).expect("side chat").fork_from.is_some());
                 side
-            }
-            "manual" => {
-                f.wb.change(&id, |record| record.summary.permission_mode = PermissionMode::Default)
-                    .expect("set saved mode");
-                id
             }
             "route" => {
                 f.wb.change(&id, |record| record.summary.via = Via::Nexus)

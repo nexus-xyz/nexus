@@ -8,13 +8,14 @@ import { fileSessions, orderGroups, renameSection, toggleGroup, useArrangement, 
 import { askStart } from '@/models/sessions/place'
 import { useSchedules } from '@/models/schedules'
 import { cn } from '@/lib/cn'
+import { travels } from '@/ui/motion'
 import { Checkbox, Chevron, Collapse, Icon, IconButton, type IconType, Input, Menu, MenuContent, MenuTrigger, ProjectIcon, StatusMark } from '@/ui'
-import { dropTarget, endDrag, startDrag, useDrag, useDropMark } from '../drag'
+import { draggedSessions, dropTarget, endDrag, startDrag, takesSession, useDrag, useDropMark } from '../drag'
 import { toggle, useSelect } from '../select'
 import { renameProject } from '../projects'
 import { useRenamingProject, useRenamingSection } from '../sections'
 import { DropMark } from './DropMark'
-import { Away, FEW, idsOf, Rows, ShowMore, useNear } from './Rows'
+import { Away, FEW, idsOf, Rows, ShowMore, showsMore, useNear } from './Rows'
 import { SessionRow } from './SessionRow'
 
 /** Where a new session in a project would run. A shared project can start in a folder of this computer or in the cloud, so its "+" says which. */
@@ -43,7 +44,7 @@ interface Props {
  * of its height: it draws nothing and asks its server nothing. `long`: the list is. `first`: it is in the first picture.
  */
 export const Group = memo(function Group({ long, first, ...props }: Props & { long: boolean; first: boolean }) {
-  const { kind, id, name, folded, rows, hidden, key } = props.group
+  const { kind, id, name, folded, rows, key } = props.group
   const box = useRef<HTMLElement>(null)
   const near = useNear(box, first, rows) || !long
   // A project the person just added can be out of sight in a long list. (A new section's name field scrolls by itself.)
@@ -52,7 +53,7 @@ export const Group = memo(function Group({ long, first, ...props }: Props & { lo
     if (!added) return
     useJustAdded.setState({ project: undefined })
     // Behind the rows that make room for it.
-    setTimeout(() => box.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 250)
+    setTimeout(() => box.current?.scrollIntoView({ block: 'nearest', behavior: travels() ? 'smooth' : 'auto' }), 250)
   }, [added])
   // A new section asks for its name at once, wherever it is.
   const naming = useRenamingSection((s) => kind === 'section' && s.section === id)
@@ -66,7 +67,7 @@ export const Group = memo(function Group({ long, first, ...props }: Props & { lo
       </section>
     )
   // The head, then each row, one line for a list with none, and "Show more".
-  const lines = folded ? 0 : (rows.length || 1) + Number(hidden > 0 || all)
+  const lines = folded ? 0 : (rows.length || 1) + Number(showsMore(props.group, all))
   return (
     <section ref={box} aria-label={name} className="relative mt-2" style={{ height: `calc(var(--spacing-row) + ${lines} * var(--spacing-line))` }} data-away={folded || rows.length === 0 ? undefined : idsOf(rows)}>
       {!folded && <Away rows={rows} top="var(--spacing-row)" />}
@@ -101,9 +102,7 @@ function Whole({ group, letters }: Props) {
       if (drag.kind === 'group') return drag.id !== key ? (after ? 'after' : 'before') : undefined
       // A session is filed in a section, or goes back to its own project.
       if (drag.kind !== 'session' || drag.from === key) return
-      const { sessions, joined } = useLists.getState()
-      const project = sessions.get(drag.id!)?.row.project
-      return kind === 'section' || (project && (joined.aliases.get(project) ?? project) === id) ? 'into' : undefined
+      return takesSession({ kind, id }, drag.id!) ? 'into' : undefined
     },
     (drag, after) => {
       if (drag.kind === 'group') {
@@ -111,8 +110,7 @@ function Whole({ group, letters }: Props) {
         const order = movedAll(listed, [drag.id!], key, after)
         return order && orderGroups(order)
       }
-      const { ids } = useSelect.getState()
-      fileSessions(ids.has(drag.id!) ? [...ids] : [drag.id!], kind === 'section' ? id : undefined)
+      fileSessions(draggedSessions(drag), kind === 'section' ? id : undefined)
     },
   )
 
@@ -137,9 +135,9 @@ function Whole({ group, letters }: Props) {
       ) : (
         <button type="button" aria-expanded={!folded} onClick={() => toggleGroup(key)} className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-control px-2 text-left text-row font-medium text-foreground active:bg-pressed">
           {!selecting && <Icon icon={icon} size={18} className="-mx-px text-icon" />}
-          <span className="fade-end min-w-0 flex-1">{name}</span>
+          <span title={name} className="fade-end min-w-0 flex-1">{name}</span>
           {/* Its buttons take the place of its marks while the pointer or the focus is on it. */}
-          <span className={cn('flex shrink-0 items-center justify-end gap-1.5', !selecting && 'group-focus-within/head:invisible group-hover/head:invisible group-has-data-[state=open]/head:invisible', !selecting && (kind === 'project' ? 'group-focus-within/head:min-w-11 group-hover/head:min-w-11 group-has-data-[state=open]/head:min-w-11' : 'group-focus-within/head:min-w-5 group-hover/head:min-w-5'))}>
+          <span className={cn('flex shrink-0 items-center justify-end gap-1.5', !selecting && 'group-focus-within/head:invisible group-hover/head:invisible group-has-data-[state=open]/head:invisible finger:visible!', !selecting && (kind === 'project' ? 'group-focus-within/head:min-w-11 group-hover/head:min-w-11 group-has-data-[state=open]/head:min-w-11' : 'group-focus-within/head:min-w-5 group-hover/head:min-w-5'))}>
             {planned && (
               <>
                 <Icon icon={CalendarClock} size={12} className={waits ? 'text-waiting' : 'text-faint'} />
@@ -153,7 +151,7 @@ function Whole({ group, letters }: Props) {
         </button>
       )}
       {!selecting && !renaming && (
-        <span className="transition-state absolute right-[25px] flex opacity-0 group-focus-within/head:opacity-100 group-hover/head:opacity-100 has-data-[state=open]:opacity-100">
+        <span className="transition-state absolute right-[25px] flex opacity-0 finger:static finger:gap-1.5 finger:pr-1.5 finger:pl-1 finger:opacity-100 group-focus-within/head:opacity-100 group-hover/head:opacity-100 has-data-[state=open]:opacity-100">
           <Menu>
             <MenuTrigger asChild>
               <IconButton icon={MoreHorizontal} label={`More for ${name}`} size="sm" tooltip={false} />
@@ -182,13 +180,13 @@ function Whole({ group, letters }: Props) {
       {/* The height of a long list would be laid out on each frame. */}
       <Collapse open={!folded} room={rows.length > FEW ? 'at-once' : 'moves'}>
           {waits && (
-            <button type="button" onClick={() => navigate('settings', { section: 'schedules', row: waits })} className="transition-state flex h-line w-full items-center rounded-control pl-8 text-sm text-waiting hover:bg-hover">
-              Schedule needs your approval
+            <button type="button" onClick={() => navigate('settings', { section: 'schedules', row: waits })} className="transition-state flex h-line w-full items-center rounded-control pl-8 text-left text-sm text-waiting hover:bg-hover">
+              <span className="fade-end min-w-0 flex-1">Schedule approval</span>
             </button>
           )}
           <Rows rows={rows} still={searching}>{(row) => <SessionRow key={viewOf(row.id)} row={row} indent letter={letters[row.id]} group={searching ? undefined : key} pick />}</Rows>
           {rows.length === 0 && !unread && <div className="flex h-line items-center pl-8 text-sm text-faint">{kind === 'section' ? 'Drag a session here' : 'No sessions yet'}</div>}
-          <ShowMore group={key} hidden={hidden} />
+          <ShowMore group={key} hidden={hidden} cut={group.cut} />
       </Collapse>
     </>
   )

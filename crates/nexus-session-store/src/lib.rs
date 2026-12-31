@@ -2,7 +2,7 @@
 //!
 //! [`SessionStore`] takes what a `watchSession` subscription pushes, in order, and applies the rules in
 //! `docs/protocol`: skip an event it has, never keep a gap, let a final event replace its streamed text, and drop
-//! text it can no longer trust. It does no I/O and knows no UI toolkit. In GPUI, wrap it in an entity that views
+//! text it can no longer trust. It does no I/O and knows no UI toolkit. In the desktop app, wrap it in an entity that views
 //! observe, and notify when [`SessionStore::apply`] says something changed.
 //!
 //! [`SessionList`] and [`AccountList`] keep the rows of the list subscriptions in the same way.
@@ -21,7 +21,7 @@ use nexus_protocol::session::{EventBody, QueuedMessage, SessionLive, SessionPush
 use nexus_protocol::turn_events;
 use nexus_protocol::turns::{OpenPrompt, Turn, TurnState};
 use nexus_protocol::wire::Seq;
-use nexus_session_types::event::WbEvent;
+use nexus_session_types::event::{NoticeKind, WbEvent};
 use serde_json::Value;
 
 pub use lists::{AccountList, SessionList};
@@ -224,7 +224,11 @@ impl SessionStore {
         };
         match &**event {
             WbEvent::Text { id, .. } | WbEvent::Thinking { id, .. } => self.partials.finish(id),
-            WbEvent::Approval { request_id, .. } => {
+            WbEvent::Approval { request_id, .. }
+            | WbEvent::Notice {
+                kind: Some(NoticeKind::SignInWait { request_id, .. }),
+                ..
+            } => {
                 // `sessionLive` can list the prompt before its event arrives. Its options are the server's own.
                 if !self.prompts.iter().any(|prompt| prompt.request_id == *request_id) {
                     self.prompts.extend(OpenPrompt::from_event(event));

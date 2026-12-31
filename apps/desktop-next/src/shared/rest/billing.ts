@@ -45,6 +45,8 @@ export interface CardOnFile {
   expYear: number
 }
 export interface Billing {
+  /** The person may change billing. False: this is only the free period, which each member may read. */
+  manages: boolean
   testMode: boolean
   /** Why the plan can't be changed now: Stripe's answer is still on its way, or plan controls are down. */
   planHold?: 'settling' | 'unavailable'
@@ -94,6 +96,8 @@ export interface LivePlan {
   seats: number
   /** When a cancelled plan ends; it does not change until it is renewed. */
   ends: string
+  /** When it renews and is paid again. Empty: it does not, or Gateway doesn't say. */
+  renews: string
   pending: { plan: string; at: string; interval: string; seats: number } | null
   /** From a code or a team discount. `endsAt` empty: it has no end. */
   discount?: { percentOff: number; amountOff: string; currency: string; endsAt: string }

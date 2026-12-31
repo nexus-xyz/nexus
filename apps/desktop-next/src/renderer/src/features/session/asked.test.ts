@@ -8,7 +8,10 @@ test('every field of a request has a line, also one this app does not know, and 
   expect(shown).toMatchObject({ Title: 'T', 'Permissions': 'Do everything: never asks', 'Runs on': 'This computer', sandbox: 'off' })
   expect(Object.values(shown)).toContain('P')
   const action = askedAction({ action: 'x', question: 'Q?', detail: 'D', extra: 1 } as never)
-  expect(action).toEqual({ Action: 'x', Question: 'Q?', 'What it does': 'D', extra: 1 })
+  expect(action).toEqual({ Action: 'x', 'What it does': 'D', extra: 1 })
+  for (const question of ['One\nTwo', 'A long question '.repeat(10), '\u200b'.repeat(10)]) {
+    expect(askedAction({ action: 'x', question, detail: 'D' })).toMatchObject({ Question: question })
+  }
 })
 
 test('all of a proposed agent is in view: each argument apart, and a program that is not what its command says', () => {

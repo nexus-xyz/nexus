@@ -7,11 +7,21 @@
 
 use std::collections::BTreeMap;
 
-use nexus_session_types::event::{PermissionSuggestion, QUESTION_TOOL, WbEvent};
+use nexus_session_types::event::{NoticeKind, PermissionSuggestion, QUESTION_TOOL, SessionAgent, WbEvent};
 use serde_json::Value;
 
 use crate::facts;
 use crate::turns::{Decision, OpenPrompt, PromptKind, PromptOption};
+
+/// What a prompt says while a start waits until the person signs `agent` in. It comes from the agent alone: a client never
+/// shows the words of the event as Nexus's own.
+pub fn sign_in_summary(agent: SessionAgent) -> String {
+    let service = match agent {
+        SessionAgent::Codex => "ChatGPT",
+        agent => agent.coding().map_or("Nexus", |coding| coding.entry().identity.name),
+    };
+    format!("Sign in to {service} to start this session.")
+}
 
 /// What an answer calls one of a prompt's questions: its `id`, or its text when it has none.
 pub fn question_name(question: &Value) -> Option<&str> {
@@ -125,8 +135,16 @@ fn one_line(text: &str) -> String {
 }
 
 impl OpenPrompt {
-    /// The prompt that an `approval` event opens. `None` for any other event.
+    /// The prompt that an `approval` event opens, or a notice of a start that waits for a sign-in. `None` for any other
+    /// event.
     pub fn from_event(event: &WbEvent) -> Option<Self> {
+        if let WbEvent::Notice {
+            kind: Some(NoticeKind::SignInWait { request_id, agent }),
+            ..
+        } = event
+        {
+            return Some(Self::of_sign_in(request_id, *agent));
+        }
         let WbEvent::Approval {
             request_id,
             tool,
@@ -152,6 +170,19 @@ impl OpenPrompt {
             prompt.options.retain(|option| option.decision == Decision::Deny);
         }
         Some(prompt)
+    }
+
+    /// The prompt of a start that waits until the person signs `agent` in. Nothing answers it: the sign-in closes it.
+    fn of_sign_in(request_id: &str, agent: SessionAgent) -> Self {
+        OpenPrompt {
+            request_id: request_id.to_owned(),
+            kind: PromptKind::SignIn,
+            summary: sign_in_summary(agent),
+            options: Vec::new(),
+            feature: None,
+            questions: Vec::new(),
+            agent: Some(agent.as_str().to_owned()),
+        }
     }
 
     /// The prompt of an approval's parts. It always has a summary, and a plain yes or no: a server that lost the event
@@ -185,6 +216,7 @@ impl OpenPrompt {
             options,
             feature: None,
             questions: if question { facts::questions(input) } else { Vec::new() },
+            agent: None,
         }
     }
 

@@ -1,5 +1,5 @@
 //! The Nexus API's client core: everything a native client needs to talk to Nexus Gateway, and nothing about how it
-//! shows it. The `nexus` CLI (`nexus-cli`) and Nexus Desktop (`desktop-gpui`) use it. The public API stays plain:
+//! shows it. The `nexus` CLI (`nexus-cli`) and Nexus Desktop use it. The public API stays plain:
 //! owned values, `serde_json::Value` bodies passed through as Gateway sends them, no printing, no terminal, no global
 //! state besides the TLS provider.
 //!
@@ -37,6 +37,7 @@
 //! - [`runner`]: the machine runner of "bring your own cloud": its messages with Gateway (always built) and, with the
 //!   `runner` feature, the engine that runs a dispatch script for each job.
 //! - [`url`]: paths and query strings encoded as the browser encodes them.
+//! - [`actions`]: Gateway's agent action relay and the computer inbox, each path named once.
 //! - [`local_agents`]: the coding agents on this machine (installed? signed in to the person's plan?), for
 //!   `nexus agents` and Nexus for desktop.
 //! - [`local_sessions`]: the agents' own conversations on this machine (Claude Code's transcripts, Codex's rollouts),
@@ -47,6 +48,7 @@
 //! - `mcp` and `mcp_ask` (feature `mcp`): the Nexus MCP server's tools and protocol, for `nexus mcp` and Nexus Desktop.
 
 pub mod account;
+pub mod actions;
 // The portable core (`nexus-client-core`): the same modules at the same paths as before it moved.
 pub use nexus_client_core::{chat, notifications, sse, url};
 pub mod agent_entries;

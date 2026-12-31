@@ -4,6 +4,7 @@ import { setAuth, useAccount } from './account'
 import { setLocal, takeCloudOff, useCloudOff } from './connection'
 import { startDesktop } from './desktop'
 import { surface } from './surface'
+import { restoreHere } from './interface'
 import { startWeb } from './web'
 import { startNavigation, useNavigation } from './navigation'
 import { markSeen, startArrangement } from './sessions/arrangement'
@@ -19,7 +20,7 @@ import { askAgain } from '@/services/query'
 /** Starts the app's state, once, before the first draw. Features have registered by then. */
 export function startModels() {
   applySettings()
-  // The Ask Nexus panel and the pill are small and lie over other apps: they stay solid.
+  // The Ask Nexus panel is small and lies over other apps: it stays solid.
   if (surface === 'app') applyGlass((through) => void call('app.setGlass', { through }))
   startNavigation()
   // The other windows of the app show no sidebar, so they arrange nothing.
@@ -75,6 +76,8 @@ export function startModels() {
     const known = knownSession(sessionOf(useNavigation.getState().route) ?? '')
     if (known && !document.hidden) markSeen(known.row)
   }
+  // "Restore default interface", from this window or another one (models/interface.ts).
+  on('app.restoreDefaultInterface', restoreHere)
   on('app.woke', () => {
     reconnectCore()
     askAgain()

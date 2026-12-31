@@ -26,8 +26,9 @@ export function Flags({ notebook, height }: { notebook: Notebook; height: number
     return (
       <div key={first!.id} className={`absolute z-10 ${side === 'left' ? 'left-0' : 'right-0'}`} style={{ top }}>
         <HoverCard
+          className="w-70 p-0"
           card={() => (
-            <div className="flex max-h-72 w-70 flex-col gap-2 overflow-auto p-3 text-sm">
+            <div className="flex max-h-72 flex-col gap-2 overflow-auto p-3 text-sm">
               {some.slice(0, 20).map((note) => (
                 <div key={note.id} className="flex gap-2">
                   <span aria-hidden className={`mt-1.5 size-2 shrink-0 rounded-full ${FILL[note.hue]}`} />

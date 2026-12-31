@@ -62,7 +62,7 @@ export function ProjectChip({ project, unnamed, projects, onPick, onRepo, goes, 
   if (unnamed) return <Skeleton width={96} className="mx-2" />
   return (
     <SearchMenu
-      chip={<Chip icon={on || project ? ProjectIcon : Folder} onPointerEnter={() => setOpened(true)}>{on?.name ?? project?.name ?? (must ? 'Choose a project' : 'No project')}</Chip>}
+      chip={<Chip icon={on || project ? ProjectIcon : Folder} className="max-[359px]:[&>svg]:hidden" onPointerEnter={() => setOpened(true)}>{on?.name ?? project?.name ?? (must ? 'Choose a project' : 'No project')}</Chip>}
       onOpen={() => (setOpened(true), setAll(false), opened && goes && void linked.refetch())}
       label={goes ? 'Search projects and repositories' : 'Search projects'}
       empty="No projects yet"
@@ -135,7 +135,7 @@ export function PlaceChip({ start, onChoose, onCloud, review, joined }: Props & 
   const name = joined ? local ? LOCAL : 'Cloud' : nameOf(places.find(({ value }) => same(value, where.value)))
   return (
     <>
-      <Picker wide chip={<Chip spare={!review} icon={review ? GitPullRequest : local ? Laptop : Cloud}>{review ? `Review ${reviewNumber(review)}` : apart && local ? (name === LOCAL ? 'Worktree' : `${name}, worktree`) : name}</Chip>}>
+      <Picker wide chip={<Chip data-place spare={!review} icon={review ? GitPullRequest : local ? Laptop : Cloud}>{review ? `Review ${reviewNumber(review)}` : apart && local ? (name === LOCAL ? 'Worktree' : `${name}, worktree`) : name}</Chip>}>
         {shown.map(({ value, name }) => (
           <MenuCheckItem key={`${value.kind}:${value.machine ?? ''}`} checked={joined ? joined === value.kind : same(value, where.value)} mark={<Icon icon={value.kind === 'local' ? Laptop : Cloud} />} detail={value.kind === 'cloud' && value.machine ? 'Same machine, in a separate worktree' : PLACES[value.kind]} onSelect={() => onChoose({ where: value })}>
             {nameOf({ value, name })}
@@ -193,7 +193,7 @@ export function LooksUp() {
     const timer = setTimeout(() => setLong(true), 1500)
     return () => clearTimeout(timer)
   }, [])
-  return long ? <span role="status" className="px-2 text-sm text-muted-foreground">Looking up your agents…</span> : <Skeleton width={120} className="mx-2" />
+  return long ? <span role="status" className="truncate px-2 text-sm text-muted-foreground">Looking up your agents…</span> : <Skeleton width={120} className="mx-2" />
 }
 
 export function AgentChip({ start, onChoose, project, pay, named, own }: Props & { own?: Intent['own']; project: { id: string; server: CoreServerName }; pay?: Pay; /** The account of this computer that was picked for this start. */ named?: string }) {

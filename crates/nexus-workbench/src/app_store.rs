@@ -1,4 +1,4 @@
-//! The store a desktop app opens in its data folder, as the managed policy allows (`AllowLocalCache`). Nexus GPUI
+//! The store a desktop app opens in its data folder, as the managed policy allows (`AllowLocalCache`). The desktop app
 //! opens it here.
 //!
 //! - Allowed: the event log on disk (`workbench.sqlite3`). When it does not open, the sessions stay in memory. A file

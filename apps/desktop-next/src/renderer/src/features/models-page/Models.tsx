@@ -39,15 +39,17 @@ export function Models() {
               const old = query ? new Set<string>() : older(now.map((m) => ({ key: m.id, maker: m.provider, name: m.name })))
               return (
                 <>
-                  <ModelTable label="Models" hint="Prices per million tokens" rows={everything ? now : now.filter((m) => !old.has(m.id))} empty={all.length ? 'No model matches.' : 'No models loaded. Try again in a moment.'}>
-                    {old.size > 0 && (
-                      <div className="flex justify-center py-2">
-                        <Button size="sm" variant="ghost" aria-expanded={everything} onClick={() => setEverything(!everything)}>
-                          {everything ? 'Hide older models' : `Show ${old.size} older ${old.size === 1 ? 'model' : 'models'}`}
-                        </Button>
-                      </div>
-                    )}
-                  </ModelTable>
+                  {(now.length > 0 || !found.length) && (
+                    <ModelTable label="Models" hint="Prices per million tokens" rows={everything ? now : now.filter((m) => !old.has(m.id))} empty={all.length ? 'No model matches.' : 'No models loaded. Try again in a moment.'}>
+                      {old.size > 0 && (
+                        <div className="flex justify-center py-2">
+                          <Button size="sm" variant="ghost" aria-expanded={everything} onClick={() => setEverything(!everything)}>
+                            {everything ? 'Hide older models' : `Show ${old.size} older ${old.size === 1 ? 'model' : 'models'}`}
+                          </Button>
+                        </div>
+                      )}
+                    </ModelTable>
+                  )}
                   {services.length > 0 && <ModelTable label="Services" hint="Used for tasks such as transcription. You can't pick these for a session." rows={services} />}
                   {later.length > 0 && <ModelTable label="Coming soon" rows={later} />}
                 </>

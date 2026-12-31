@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('electron', () => ({ app: { isPackaged: true, on: vi.fn() } }))
-const { addressOf, loopback, mayLoad, plainAgent, purchaseOf, sameControl, secretOf, totalIn, yesSite, maySleep, SLEEPS_AFTER } = await import('./rules')
+const { addressOf, allows, looksLikePurchase, loopback, mayLoad, plainAgent, secretOf, wordOf, maySleep, SLEEPS_AFTER } = await import('./rules')
 
 describe('addresses', () => {
   it('opens the web, and searches for words', () => {
@@ -46,39 +46,23 @@ describe('fields that only the person fills', () => {
   it.each([[{ type: 'text', name: 'q', label: 'Search' }], [{ type: 'email', autocomplete: 'username' }], [{ id: 'user-id', label: 'User ID' }], [{ name: 'postcode', autocomplete: 'postal-code' }], [{ label: 'Order number' }], [{}]])('%j is for anyone', (field) => expect(secretOf(field)).toBeNull())
 })
 
-describe('the site of a yes', () => {
-  it('is the host with its port, and www. makes no difference', () => {
-    expect(yesSite('https://www.shop.example/a?b#c')).toBe('shop.example')
-    expect(yesSite('http://shop.example/')).toBe('shop.example')
-    expect(yesSite('http://localhost:3000/')).toBe('localhost:3000')
-    for (const other of ['https://mail.shop.example/', 'https://shop.example:8443/', 'https://shop.example.evil.example/']) expect(yesSite(other), other).not.toBe('shop.example')
-    for (const none of ['', 'about:blank', 'data:text/html,x', 'https://a:b@shop.example/']) expect(yesSite(none), none).toBe('')
+describe("the gate's word", () => {
+  it('is read from the arguments, and nothing else counts as one', () => {
+    expect(wordOf({ _nexus: { all: false, hosts: ['a.example', 3], purchase: 'check' } })).toEqual({ all: false, hosts: ['a.example'], purchase: 'check' })
+    expect(wordOf({ _nexus: { all: true, hosts: [], purchase: { confirmed: 'x' } } })?.purchase).toEqual({ confirmed: 'x' })
+    for (const none of [{}, null, { _nexus: 'all' }, { _nexus: { all: 'yes', hosts: [] } }, { _nexus: { all: false, hosts: [], purchase: 'maybe' } }]) expect(wordOf(none), JSON.stringify(none)).toBeNull()
+  })
+  it('allows the exact host with its port, and a page that is no website', () => {
+    const word = { all: false, hosts: ['shop.example', 'localhost:3000'], purchase: null }
+    for (const url of ['https://shop.example/a?b', 'http://localhost:3000/x', 'about:blank', '']) expect(allows(word, url), url).toBe(true)
+    for (const url of ['https://mail.shop.example/', 'https://shop.example:8443/', 'https://shop.example.evil.example/', 'http://localhost:3001/']) expect(allows(word, url), url).toBe(false)
+    expect(allows({ ...word, all: true }, 'https://bank.example/')).toBe(true)
   })
 })
 
-describe('purchases', () => {
-  const control = (change: object = {}, page: object = {}) => ({ text: '', label: '', title: '', outer: '', submits: false, fills: false, near: '', totals: '', ...change, page: { url: 'https://shop.example/item', title: 'Shop', card: false, priced: false, fields: [], ...page } })
-  it('knows a click that pays, and its price', () => {
-    expect(purchaseOf(control({ text: 'Pay $1,234.50' }))).toEqual({ price: '$1,234.50', sure: true })
-    expect(purchaseOf(control({ text: 'Place your order', totals: 'Subtotal 10,00 €\nTotal 12,00 €' }))).toEqual({ price: '12,00 €', sure: true })
-    expect(purchaseOf(control({ text: 'Continue', submits: true }, { url: 'https://shop.example/checkout/step-3' }))).toEqual({ price: null, sure: true })
-    expect(purchaseOf(control({ text: 'Next', submits: true }, { card: true }))).toEqual({ price: null, sure: true })
-  })
-  it('lets other clicks through, and asks about what it cannot read', () => {
-    for (const text of ['Add to cart', 'Buy now and add to basket', 'Sign in', 'PayPal help']) expect(purchaseOf(control({ text })), text).toBeNull()
-    expect(purchaseOf(control({ text: 'Search', submits: true }))).toBeNull()
-    for (const broken of [null, 'x', {}, { ...control(), page: undefined }]) expect(purchaseOf(broken)).toEqual({ price: null, sure: true })
-  })
-  it('sees that the page changed the price after the yes', () => {
-    expect(sameControl(control({ text: 'Pay $5' }), control({ text: 'Pay $5', near: 'other words' }))).toBe(true)
-    expect(sameControl(control({ text: 'Pay $5' }), control({ text: 'Pay $500' }))).toBe(false)
-    expect(sameControl(null, null)).toBe(false)
-  })
-  it('takes the last total', () => {
-    expect(totalIn('Subtotal: $10\nTotal: $12')).toBe('$12')
-    expect(totalIn('Now R$ 10,50 or 3 USD')).toBe('3 USD')
-    expect(totalIn('nothing')).toBeNull()
-  })
+describe('words that look like a purchase', () => {
+  it.each(['Buy now', 'PAY', 'Place order', 'Checkout', 'Upgrade to Pro', 'Subscribe', 'Complete purchase'])('%s', (words) => expect(looksLikePurchase(words)).toBe(true))
+  it.each(['Add to cart', 'Paypal help', 'Buyer reviews', 'Next', 'Place an image', 'Payment details', ''])('%s is not one', (words) => expect(looksLikePurchase(words)).toBe(false))
 })
 
 it('lets a page sleep only when nobody would miss it', () => {

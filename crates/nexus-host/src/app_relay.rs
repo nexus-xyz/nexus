@@ -14,7 +14,8 @@
 //! A cloud session's `remember`, `edit` and `forget` go the same way (`MEMORY_TOOLS`): the app writes the person's
 //! notes and sends a fresh copy first. They go only to the app that holds the session ([`crate::session_apps`]), when
 //! one does. While that app is not connected, a cloud machine keeps the change for its next connect
-//! ([`crate::memory_queue`]).
+//! ([`crate::memory_queue`]). When no app holds the session, it keeps the change while no Desktop is connected: a phone
+//! and Gateway's own stream are clients too, and answer no call.
 //!
 //! The agents also get the MCP servers from the app's Settings, with their keychain values, which the app hands the
 //! service in its sign-in and again when Settings saves the list ([`AppTools::set_servers`]).
@@ -26,7 +27,8 @@
 //! app's own socket. When a run ends, the app hears it ([`RUN_ENDED_EVENT`]) and closes the run's card and files.
 //!
 //! The service's `do_app_action` hands an agent's window command to the app the same way ([`AppRelay::window`],
-//! [`WINDOW_EVENT`]): with no app connected, no window takes it, and the agent hears `ui_unavailable`.
+//! [`WINDOW_EVENT`]). With no version 1 app connected, a version 2 app that offers `window` takes it as a `uiRequest`;
+//! with neither, no window takes it, and the agent hears `ui_unavailable`.
 
 use nexus_task::SpawnBoxed;
 use std::collections::HashMap;
@@ -44,17 +46,20 @@ use nexus_workbench::app_socket::{
     read_request, relayed,
 };
 use nexus_workbench::app_tools::{SECRET_MAX_NAME, SECRET_MAX_REASON, SECRET_TOOL_NAME, SECRET_TTL};
-use nexus_workbench::browser_routing;
 use nexus_workbench::event::SessionAgent;
-use nexus_workbench::linked::OrchError;
+use nexus_workbench::linked::{OrchCode, OrchError};
 use nexus_workbench::mcp_servers::{
     self, BROWSER, BROWSER_WAIT, Handed, MEMORY_TOOLS, MEMORY_WAIT, REPLY_WAIT, SECRET_TOOLS, SECRET_WAIT,
 };
 use nexus_workbench::secret_files;
+use nexus_workbench::tool_policy::Server as ToolServer;
+use nexus_workbench::tool_policy::ask::PERMISSION_TOOLS;
 use nexus_workbench::ui_prompts::UiAsk;
+use nexus_workbench::{browser_routing, video_routing};
 use serde_json::{Value, json};
 
 use crate::project_memory::service::{Handled, ProjectMemory};
+use crate::secrets::HistorySecrets;
 use crate::server::{Hub, Server};
 use crate::v2::ui::Unanswered;
 
@@ -99,6 +104,25 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// The `uiRequest` a version 2 app gets for window command `call`: `command` is its name (`propose_interface`), and
+/// `args` its other fields.
+fn window_request(call: &WindowCall) -> Result<nexus_protocol::session::UiRequest, OrchError> {
+    let Ok(Value::Object(mut args)) = serde_json::to_value(&call.command) else {
+        return Err(OrchError::from("The window command did not encode.".to_string()));
+    };
+    let command = match args.remove("command") {
+        Some(Value::String(command)) => command,
+        _ => return Err(OrchError::from("The window command has no name.".to_string())),
+    };
+    Ok(nexus_protocol::session::UiRequest {
+        id: format!("ui_{}", uuid::Uuid::now_v7().simple()),
+        session: Some(call.caller.clone()),
+        feature: Feature::Window,
+        command,
+        args: Value::Object(args),
+    })
+}
+
 pub(crate) enum FileLocation {
     Desktop(PathBuf),
     Server(PathBuf),
@@ -124,6 +148,8 @@ pub struct AppRelay {
     /// The store owner creates and expires files, even while no window is connected.
     secret_files: std::sync::OnceLock<(FileLocation, tokio::runtime::Handle)>,
     written: Arc<secret_files::Grants>,
+    /// On a server or a cloud machine: the values the host takes out of what it sends.
+    known: std::sync::OnceLock<HistorySecrets>,
     /// The Gateway calls of a session Gateway owns, sent here with its turn token ([`bot_turn`]).
     bot_turns: bot_turn::BotTurns,
     /// The host whose sessions the calls belong to, for the calls that version 2 apps answer ([`AppRelay::serves`]).
@@ -154,6 +180,7 @@ fn secret_asked(message: &Value) -> Result<(String, String), &'static str> {
 }
 
 pub(crate) mod bot_turn;
+mod video;
 
 fn secret_error(message: &Value, text: &str) -> Value {
     json!({"jsonrpc":"2.0","id":message["id"],"result":{"content":[{"type":"text","text":text}],"isError":true}})
@@ -179,6 +206,7 @@ impl AppRelay {
             memory: std::sync::OnceLock::new(),
             project_memory: std::sync::OnceLock::new(),
             written: Arc::default(),
+            known: std::sync::OnceLock::new(),
             bot_turns: bot_turn::BotTurns::default(),
             server: std::sync::OnceLock::new(),
         });
@@ -352,10 +380,23 @@ impl AppRelay {
         let checked = lock(&self.grants).check(&input, &scope, &sign_in);
         let reply = match checked {
             Checked::Answered(reply) => reply,
+            Checked::Call(grant) if input["tools"] == video_routing::FEATURE => {
+                let reply = self.video_in_app(&grant, &input["message"], &stream);
+                // A capture can outlive the run or the sign-in that asked for it.
+                let (scope, sign_in) = (self.current)();
+                match lock(&self.grants).check(&input, &scope, &sign_in) {
+                    Checked::Call(_) => reply,
+                    Checked::Answered(denied) => denied,
+                }
+            }
+            // The built-in server's check before a call that Nexus's gate may hold: the session's engine decides.
+            Checked::Call(grant) if input["tools"] == PERMISSION_TOOLS => self.gate(&grant, &input["message"]),
             // A browser call (no `tools`) on a cloud machine runs on the machine's own browser.
             Checked::Call(grant) => match self.browser.get() {
                 Some(browsers) if input["tools"].is_null() => browsers.answer(&grant.thread, &input["message"]),
-                _ if input["tools"].is_null() && self.nobody_answers() && self.hub.v2.offers(&Feature::Browser) => {
+                // A version 2 app that offers the browser takes it, unless a version 1 app of this computer is here. A
+                // phone or Gateway's stream is a version 1 client too, but no browser.
+                _ if input["tools"].is_null() && !self.hub.app_here() && self.hub.v2.offers(&Feature::Browser) => {
                     self.browse_in_app(&grant, &input["message"])
                 }
                 _ => self
@@ -367,6 +408,33 @@ impl AppRelay {
             },
         };
         writeln!(stream, "{reply}").map_err(|error| error.to_string())
+    }
+
+    /// Nexus's gate for a call of the built-in server's tool that `message` names, by the run of `grant`
+    /// ([`nexus_workbench::Workbench::gate_tool`]). The person may be asked first, on any app.
+    fn gate(&self, grant: &Grant, message: &Value) -> Value {
+        let answer = |allowed: bool, text: Option<String>| json!({"jsonrpc": "2.0", "id": message["id"], "result": {"allowed": allowed, "message": text}});
+        let Some((server, runtime)) = self
+            .server
+            .get()
+            .and_then(|(server, runtime)| Some((server.upgrade()?, runtime)))
+        else {
+            return answer(
+                false,
+                Some("Nexus could not check this call: its engine is not ready.".into()),
+            );
+        };
+        let tool = message["params"]["name"].as_str().unwrap_or_default();
+        let input = &message["params"]["arguments"];
+        let gated = server
+            .api
+            .workbench()
+            .gate_tool(&grant.thread, ToolServer::Nexus, tool, input);
+        // This runs on the socket's own thread, never the runtime's.
+        match runtime.block_on(gated) {
+            Ok(()) => answer(true, None),
+            Err(error) => answer(false, Some(error.message)),
+        }
     }
 
     /// Whether no connected client can answer a call for the app. The app's own service also has clients that are no
@@ -431,6 +499,8 @@ impl AppRelay {
         let holder = memory.then(|| self.hub.session_apps.of(&grant.thread)).flatten();
         let connected = match &holder {
             Some(app) => self.hub.has_app(app),
+            // A cloud machine can keep the note, so it goes out only to a client that answers it.
+            None if memory && self.memory.get().is_some() => self.hub.desktop_here(),
             None => self.hub.clients() > 0,
         };
         if memory
@@ -565,8 +635,8 @@ impl AppRelay {
         Some(secret_error(message, &text))
     }
 
-    /// A browser call runs in a version 2 app that offers `browser`, in the session's own tabs. A version 1 app that is
-    /// here goes first.
+    /// A browser call runs in a version 2 app that offers `browser`, in the session's own tabs. A version 1 app of this
+    /// computer that is here goes first.
     fn browse_in_app(&self, grant: &Grant, message: &Value) -> Value {
         const GONE: &str = "ui_unavailable: the Nexus app closed before its browser answered. The page may have \
             changed: read it before you try again.";
@@ -577,6 +647,7 @@ impl AppRelay {
         else {
             return relayed(message, Err(GONE.into()));
         };
+        let workbench = server.api.workbench();
         let ask = |command: String, args: Value| async move {
             let known = |tool: &Value| tool["name"] == command.as_str();
             if !browser_routing::tool_definitions().iter().any(known) {
@@ -589,10 +660,7 @@ impl AppRelay {
                 command,
                 args,
             };
-            let asked = self
-                .hub
-                .v2
-                .ask(server.api.workbench(), &grant.thread, ask, BROWSER_WAIT);
+            let asked = self.hub.v2.ask(workbench, &grant.thread, ask, BROWSER_WAIT);
             asked.await.map_err(|why| match why {
                 Unanswered::Failed(why) | Unanswered::Refused(why) => why,
                 Unanswered::Denied => "The person said no.".to_owned(),
@@ -600,9 +668,10 @@ impl AppRelay {
                 Unanswered::Ended => "The run ended.".to_owned(),
             })
         };
-        // This runs on the socket's own thread, never the runtime's.
-        let answer = runtime.block_on(browser_routing::server::handle(message, crate::VERSION, ask));
-        answer.unwrap_or(Value::Null)
+        // Nexus's gate decides each site and purchase here, in the engine, and asks the person on any app. This runs on
+        // the socket's own thread, never the runtime's.
+        let gated = browser_routing::server::handle_gated(workbench, &grant.thread, message, crate::VERSION, ask);
+        runtime.block_on(gated).unwrap_or(Value::Null)
     }
 
     /// Whether an app is connected now to take a window command.
@@ -615,7 +684,7 @@ impl AppRelay {
     /// in time, no window took it: `ui_unavailable`.
     pub fn window(&self, call: WindowCall, scope: &str) -> Result<Value, OrchError> {
         if self.hub.clients() == 0 {
-            return Err(window::unavailable());
+            return self.window_in_app(call);
         }
         let relayed = WindowRelayed {
             id: self.next.fetch_add(1, Ordering::SeqCst),
@@ -629,6 +698,32 @@ impl AppRelay {
         let reply = answer.recv_timeout(relayed.call.command.wait() + Duration::from_secs(5));
         lock(&self.waiting).remove(&relayed.id);
         reply.map_or_else(|_| Err(window::unavailable()), window::from_reply)
+    }
+
+    /// A window command for a version 2 app that offers `window` (docs/protocol, "Requests to an app"): a `uiRequest`
+    /// whose `command` is the command's name and `args` its other fields. It waits for no running agent, since the
+    /// person's Undo may send it after the agent's turn. A command for no session, or no such app, or no answer in
+    /// time: `ui_unavailable`.
+    fn window_in_app(&self, call: WindowCall) -> Result<Value, OrchError> {
+        let Some((_, runtime)) = self.server.get() else {
+            return Err(window::unavailable());
+        };
+        if call.caller.is_empty() || !self.hub.v2.offers(&Feature::Window) {
+            return Err(window::unavailable());
+        }
+        let wait = call.command.wait();
+        let request = window_request(&call)?;
+        let (clients, (sender, answer)) = (self.hub.v2.clone(), mpsc::channel());
+        runtime.spawn_boxed(async move {
+            let _ = sender.send(clients.ask_app(request, wait).await);
+        });
+        match answer.recv_timeout(wait + Duration::from_secs(5)) {
+            // A refusal comes as `{"error": {code, message}}`, or as `error` text that starts with its code.
+            Ok(Ok(answer)) => window::app_refusal(&answer).map_or(Ok(answer), Err),
+            Ok(Err(Unanswered::Failed(why))) => Err(window::app_error(why)),
+            Ok(Err(Unanswered::Denied)) => Err(OrchError::new(OrchCode::Declined, "The person said no.")),
+            Ok(Err(_)) | Err(_) => Err(window::unavailable()),
+        }
     }
 
     /// The app's answer as the agent gets it. A `request_secret` value the app handed back is written to a file here
@@ -685,6 +780,9 @@ impl AppRelay {
         let Some((base, runtime)) = self.secret_files.get() else {
             return secret_error(&reply, "This Nexus host keeps no secret files.");
         };
+        if let Some(known) = self.known.get() {
+            known.remember_given([value.as_str()]);
+        }
         let result = match base {
             FileLocation::Desktop(base) => self.written.issue(base, owner, &name, &value, false),
             FileLocation::Server(path) => self.written.issue(path, owner, &name, &value, true),
@@ -723,6 +821,8 @@ pub struct AppTools {
     /// A cloud machine only: the read-only copy of the person's notes (`crate::files::Paths::memory_copy`).
     memory_copy: Option<PathBuf>,
     redaction_dir: Option<PathBuf>,
+    /// As [`AppRelay::known`].
+    known: Option<HistorySecrets>,
     pub program: PathBuf,
     pub relay: Option<Arc<AppRelay>>,
     servers: Mutex<Handed>,
@@ -753,6 +853,7 @@ impl AppTools {
             local_memory: false,
             memory_copy: None,
             redaction_dir: None,
+            known: None,
             program,
             relay,
             servers: Mutex::default(),
@@ -777,6 +878,19 @@ impl AppTools {
         self
     }
 
+    /// The host learns what an app gives through these tools: Settings' servers, those saved here too, and the answers to
+    /// `request_secret`.
+    pub(crate) fn with_known_secrets(mut self, known: Option<HistorySecrets>) -> Self {
+        if let Some(known) = &known {
+            known.remember_handed(&lock(&self.servers));
+            if let Some(relay) = &self.relay {
+                let _ = relay.known.set(known.clone());
+            }
+        }
+        self.known = known;
+        self
+    }
+
     /// On a server or a cloud machine: Settings' servers are saved at `path` on each hand-over, and the ones saved
     /// there before are used until the app hands them again ([`crate::saved_mcp`]).
     pub(crate) fn with_saved_servers(mut self, path: Option<PathBuf>) -> Self {
@@ -790,6 +904,9 @@ impl AppTools {
     /// Settings' servers and their values, as the app hands them in its sign-in and when Settings saves the list. Runs
     /// started from now on get them; a running agent keeps its own until it starts again, as in the app.
     pub fn set_servers(&self, servers: Handed) {
+        if let Some(known) = &self.known {
+            known.remember_handed(&servers);
+        }
         if let Some(path) = &self.saved_servers
             && let Err(error) = crate::saved_mcp::save(path, &servers)
         {
@@ -953,7 +1070,7 @@ impl AppTools {
                     .or_default()
                     .insert(bot_turn::ENV.into(), "1".into());
             }
-            if mcp_servers::launcher_strips_fence(agent) {
+            if mcp_servers::builtin_takes_fence(agent) {
                 mcp_servers::with_fence(&mut server, &mut own, fence);
             }
             if let Some(root) = &self.memory_copy {
@@ -972,6 +1089,17 @@ impl AppTools {
                 servers.push(server);
                 values.extend(own);
             }
+        }
+        if relay.offers_video() && !mcp_servers::named(&servers, video_routing::NAME) {
+            let credential = lock(&relay.grants).add_video(Grant {
+                thread: thread.into(),
+                scope: scope.into(),
+                run: run.into(),
+                sign_in: sign_in.into(),
+            });
+            let (server, own) = video_routing::server(&program, &address, &credential);
+            servers.push(server);
+            values.extend(own);
         }
         // Claude Code starts each local server through the launcher, which keeps the token out of it (`mcp_launch`).
         let launched =
@@ -1647,15 +1775,21 @@ mod tests {
         env.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone())
     }
 
-    /// Claude's `--mcp-config=` argument as JSON. The only other argument pre-allows the built-in server's reads.
+    /// Claude's `--mcp-config=` argument as JSON. The only other argument pre-allows the tools of Nexus's own servers
+    /// (`nexus_workbench::nexus_tools`).
     fn claude_config(args: &[String]) -> Value {
         let [config, rest @ ..] = args else {
             panic!("no arguments")
         };
+        let nexus_tool = |tool: &str| {
+            ["mcp__nexus__", "mcp__nexus_app__", "mcp__nexus_browser__"]
+                .iter()
+                .any(|server| tool.starts_with(server))
+        };
         assert!(
             rest.iter().all(|arg| arg
                 .strip_prefix("--allowedTools=")
-                .is_some_and(|list| list.split(',').all(|tool| tool.starts_with("mcp__nexus__")))),
+                .is_some_and(|list| list.split(',').all(nexus_tool))),
             "{args:?}"
         );
         serde_json::from_str(config.strip_prefix("--mcp-config=").expect("flag")).expect("json")
@@ -1788,6 +1922,38 @@ mod tests {
 
     fn handed(servers: Value, values: Value) -> Handed {
         serde_json::from_value(json!({ "servers": servers, "values": values })).expect("handed")
+    }
+
+    /// Codex passes a stdio server only the variables its `env_vars` names, so the built-in server names the fence.
+    #[test]
+    fn codex_hands_the_fence_to_the_built_in_server() {
+        use nexus_client::fence::{SESSION_VAR, TOKEN_VAR as FENCE_TOKEN_VAR};
+        let relay = AppRelay::bind(Hub::new(), signed_in_as("nx_tok")).expect("bind");
+        let tools = AppTools::new("/opt/Nexus/nexus-desktop".into(), relay.clone());
+        let fence = [
+            (SESSION_VAR.into(), "cs_abc".into()),
+            (FENCE_TOKEN_VAR.into(), "3".into()),
+        ];
+        let launched = tools.launch(
+            SessionAgent::Codex,
+            "t1",
+            "gw|acme",
+            "ns_1",
+            "https://gw",
+            "nx_tok",
+            None,
+            Default::default(),
+            &fence,
+        );
+        let builtin = launched
+            .args
+            .iter()
+            .find(|arg| arg.starts_with("mcp_servers.nexus="))
+            .expect("the built-in server");
+        for (name, value) in &fence {
+            assert!(builtin.contains(&format!("\"{name}\"")), "{builtin}");
+            assert_eq!(env_value(&launched.env, name).as_deref(), Some(value.as_str()));
+        }
     }
 
     #[test]

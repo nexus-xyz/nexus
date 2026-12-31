@@ -83,7 +83,9 @@ if (process.argv[1] === import.meta.filename) {
   // take all six connections to the site.
   const next = [...wanted]
   const signedIn = await context.storageState()
-  await Promise.all(Array.from({ length: Number(process.env.SIDE ?? 6) }, async () => {
+  // GitHub runs this check alone. At home it shares the computer with the rest of `npm run check`.
+  const side = Number(process.env.SIDE ?? (process.env.GITHUB_ACTIONS ? 14 : 6))
+  await Promise.all(Array.from({ length: side }, async () => {
     const own = await browser.newContext({ viewport: { width: 1440, height: 900 }, baseURL: site.origin, reducedMotion: 'reduce', storageState: signedIn })
     for (let path = next.shift(); path !== undefined; path = next.shift()) await look(path, own)
     await own.close()

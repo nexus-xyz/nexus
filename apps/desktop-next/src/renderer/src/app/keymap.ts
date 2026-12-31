@@ -9,14 +9,18 @@ import { escapeField, keepCursor, ringForKeys, pageOpens, typeHome } from './typ
 
 // Every shortcut is a command's (`defineCommand` in a feature's register.ts). Menus, dialogs and fields come first:
 // a key they used never gets here.
+// Escape belongs to the innermost control first (for example the scope menu, then Find).
+// Otherwise it leaves a field without discarding text. Only an unclaimed Escape, including
+// one in an empty message box, can stop the current run.
 
 const byKeys = new Map<string, Command>()
 let known: readonly Command[] = []
 let bound: object = {}
 
 function commandFor(keys: string): Command | undefined {
-  if (known !== commands.all() || bound !== useBindings.getState()) {
-    known = commands.all()
+  // What a layout hides keeps its shortcut.
+  if (known !== commands.every() || bound !== useBindings.getState()) {
+    known = commands.every()
     bound = useBindings.getState()
     applyBindings()
     byKeys.clear()

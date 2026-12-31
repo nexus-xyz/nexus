@@ -5,13 +5,13 @@ import { DueAnswers } from './DueAnswers'
 
 declare module '@/models/navigation/route' {
   interface Routes {
-    library: { tab?: string; open?: string; v?: string }
+    library: { tab?: string; open?: string; v?: string; edit?: string }
   }
 }
 
 defineRoute({ id: 'library', path: '/library', title: 'Artifacts', needs: 'artifacts', component: part(() => import('./Library').then((m) => m.LibraryPage)) })
 defineRailTab({ id: 'artifacts', label: 'Artifacts', icon: FileText, order: 40, account: true, routes: ['library'], list: part(() => import('./LibraryList').then((m) => m.LibraryList)), open: () => navigate('library', {}) })
-defineSlot({ slot: 'session.header', id: 'library.answers', order: 0, component: DueAnswers })
+defineSlot({ slot: 'session.header', id: 'library.answers', order: 0, fixed: true, component: DueAnswers })
 defineCommand({
   id: 'library.open',
   label: 'Open Artifacts',

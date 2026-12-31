@@ -20,29 +20,29 @@ nexus skills delete pdf-processing --yes
 - A file holds at most 1 MiB. A person keeps at most 200 skills, and a skill at most 500 versions.
 - `import` sends only the `SKILL.md`. It names the other files of the folder and leaves them.
 
-## In Nexus GPUI
+## In Nexus Desktop
 
-Settings › Skills opens your personal skills and the approved Library inside the app.
-New skill and Import a file open a SKILL.md editor for review before saving.
-Import accepts UTF-8 text up to 1 MiB.
-A version opens its text and history. Export saves that version as SKILL.md through the system dialog.
-Edit writes a new version and checks the latest version observed when editing began.
-A conflicting save keeps the draft. Copy it before cancelling; cancellation loads the latest version.
-Delete asks again before removing every version.
-Library skills stay read-only and show only the versions Gateway makes available.
-Request promotion pins the saved version currently selected, with an optional note and organization or member-team target.
-Promotion requests lists your requests or an approver's reach, with state filters and cursor pages.
-Inbox and organization notification links open the exact request or filtered list inside Settings.
-The initial list shows an approver’s held requests within reach, or all of a requester’s own requests.
-A reviewer opens the immutable file and changes from the previous approved version as plain text.
-Hidden characters remain visible as codes. The diff conservatively removes and adds the changed middle.
-Name warnings use the web’s NFKC and font-pair comparison against visible library and personal skills.
-Permissions and team lineage control approval, refusal and withdrawal hints; Gateway rechecks every action.
-Nobody approves their own request. Refusal requires a reason. Withdrawal can remove one approved version or all versions.
-Decisions ask for confirmation. A concurrent decision reloads the current request before another action.
-Promotion and personal-file writes share one lock. Account changes reject old replies.
-The native reader does not report optional reviewed-scroll flags because it does not measure end-of-text visibility.
-System file dialogs, promotion keyboard/layout flows, and signed-in account switches still need manual platform acceptance.
+Open Settings › Skills under Tools for your own skills.
+
+- Choose **New skill** or **Import a file**. Review the text before you save it.
+  Import accepts up to 1 MiB of UTF-8 text.
+- Open a skill and select a version to read it. Choose **Export** from its menu to save that version as `SKILL.md`.
+- **Edit** starts from the selected version. **Save next version** checks that nobody saved another version since you started editing.
+  If the save fails, copy your draft before you cancel.
+- **Delete** asks you to confirm before it removes every version.
+- To share a version in a company organization, select it and choose **Add to the library** from the menu.
+  Pick the organization or one of your teams. You can add a note. Later edits need a new request.
+
+Open the organization's Settings › Skills under Resources.
+
+- **Library** lists approved versions. You can read or export them, but not edit them.
+- **Requests** shows your requests or those you can review. Filter by state or choose **Show more**.
+  An Inbox notification can open one request or a list.
+- Read the full file or compare it with the previous approved version. Desktop shows hidden characters as codes.
+  Check warnings about names that look like other skills.
+- You cannot approve your own request. To reject a request, give a reason. Confirm your decision.
+- You can withdraw your own pending request. Approvers can withdraw one approved version or all approved versions.
+  Sessions that already use a withdrawn version keep it.
 
 ## The skill library
 

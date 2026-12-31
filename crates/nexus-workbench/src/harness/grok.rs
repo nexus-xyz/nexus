@@ -163,6 +163,10 @@ impl Harness for Grok {
         stdio_args()
     }
 
+    fn titler(&self) -> crate::titler::Titler {
+        crate::titler::Titler::OwnAnswer
+    }
+
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
         Box::new(Driver::new(start, ACP_PROFILE))
     }
@@ -361,6 +365,10 @@ impl Harness for Grok {
     }
 
     fn allows_subscription_fork(&self) -> bool {
+        false
+    }
+
+    fn passes_only_named_env(&self) -> bool {
         false
     }
 

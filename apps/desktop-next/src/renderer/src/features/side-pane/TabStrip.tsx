@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Plus, SquareTerminal, X } from 'lucide-react'
 import { CLOSABLE, closeTab, openTool, useOpenTabs } from '@/models/pane'
-import { commands, type Tool } from '@/models/registry'
+import { commands, type Tool, tools } from '@/models/registry'
 import { focusAddress } from '@/models/web'
 import { useFollow } from '@/models/workbench/follow'
 import { cn } from '@/lib/cn'
@@ -14,7 +14,10 @@ const widthOf = ({ label, id }: Tool, says: boolean) => 22 + 7 * label.length + 
 
 /** The tabs of the pane, with "+" for what is not open. `onPick`: the person chose a tab. */
 export function TabStrip({ session, tool, onPick }: { session: string; tool: string; onPick(): void }) {
-  const offered = useTools(session)
+  const listed = useTools(session)
+  // A tool that the layout hides has its tab while it is open: the agent or the palette opened it.
+  const here = tools.get(tool)
+  const offered = here && !listed.includes(here) && here.when?.(session) !== false ? [...listed, here] : listed
   const opened = useOpenTabs(session)
   const shown = [...offered.filter(({ id }) => !CLOSABLE.has(id)), ...(opened ?? []).flatMap((one) => offered.filter(({ id }) => id === one))]
   const more = offered.filter((one) => CLOSABLE.has(one.id) && !opened?.includes(one.id))
@@ -33,9 +36,14 @@ export function TabStrip({ session, tool, onPick }: { session: string; tool: str
   const compact = shown.reduce((sum, one) => sum + widthOf(one, says(one.id)), 32) > room
   useEffect(() => {
     // A block: new Chrome's scrollIntoView answers a promise, which React would take for a cleanup and crash.
-    box.current?.querySelector('[role=tab][data-state=active]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
+    box.current?.querySelector('[role=tab][data-state=active]')?.parentElement?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
   }, [tool, compact])
-  const close = (id: string) => closeTab(session, id, shown.find((one) => one.id !== id)!.id)
+  const close = (id: string) => {
+    closeTab(session, id, shown.find((one) => one.id !== id)!.id)
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) box.current?.querySelector<HTMLElement>('[role=tab][data-state=active]')?.focus()
+    })
+  }
   const terminal = commands.get('terminal.new')
   const newTerminal = terminal?.when?.() ? terminal : undefined
 
@@ -55,13 +63,13 @@ export function TabStrip({ session, tool, onPick }: { session: string; tool: str
             return (
               // The first tab, Changes, stays in reach while the strip is scrolled to the others.
               <span key={id} className={cn('flex shrink-0 items-center', at === 0 && compact && 'sticky left-0 z-10 rounded-control bg-cover')}>
-                <TabsTrigger value={id} className={cn(compact ? 'px-2!' : 'px-2.5!', at === 0 && compact && 'rounded-control data-[state=active]:bg-selected')} aria-label={compact ? label : undefined} title={compact ? label : undefined} onKeyDown={(e) => e.key === 'Delete' && CLOSABLE.has(id) && close(id)}>
+                <TabsTrigger value={id} className={cn('focus-visible:-outline-offset-2', compact ? 'px-2!' : 'px-2.5!', at === 0 && compact && 'rounded-control data-[state=active]:bg-selected')} aria-label={compact ? label : undefined} title={compact ? label : undefined} onKeyDown={(e) => e.key === 'Delete' && CLOSABLE.has(id) && close(id)}>
                   {compact && <Icon icon={icon} />}
                   {(!compact || id === tool) && label}
                   {count !== undefined && <span className="text-xs text-muted-foreground">{count}</span>}
                   {((id !== tool && dots?.[id]) || busy || waiting) && <Dot busy={busy} waiting={waiting} />}
                 </TabsTrigger>
-                {CLOSABLE.has(id) && !compact && <IconButton size="sm" icon={X} label={`Close ${label}`} tooltip={false} onClick={() => close(id)} />}
+                {CLOSABLE.has(id) && (!compact || id === tool) && <IconButton size="sm" icon={X} className="focus-visible:-outline-offset-2" label={`Close ${label}`} tooltip={false} onClick={() => close(id)} />}
               </span>
             )
           })}

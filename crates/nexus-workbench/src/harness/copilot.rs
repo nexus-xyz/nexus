@@ -253,6 +253,10 @@ impl Harness for Copilot {
         vec!["--acp".into()]
     }
 
+    fn titler(&self) -> crate::titler::Titler {
+        crate::titler::Titler::OwnAnswer
+    }
+
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
         let mut driver = Driver::new(start, ACP_PROFILE);
         if let Some(model) = start.model {
@@ -416,6 +420,10 @@ impl Harness for Copilot {
     }
 
     fn allows_subscription_fork(&self) -> bool {
+        false
+    }
+
+    fn passes_only_named_env(&self) -> bool {
         false
     }
 

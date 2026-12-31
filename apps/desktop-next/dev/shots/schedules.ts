@@ -10,6 +10,7 @@ const main = (page: Page) => page.getByRole('main')
 const edit = async (page: Page) => {
   await main(page).getByRole('button', { name: 'Edit' }).click()
   await dialog(page).getByRole('combobox', { name: 'Billing' }).getByText("Your organization's key").waitFor()
+  assert.ok(await dialog(page).getByRole('textbox', { name: /^Message/ }).evaluate((field) => field === document.activeElement), 'Edit opens with focus on the message')
 }
 const EXAMPLE = 'Every Friday, update the packages and open a pull request'
 /** The conversation of a new one is ready to send. */
@@ -90,6 +91,7 @@ export default {
     },
   },
   form: { ...at('sch_review'), run: edit },
+  'form-phone': { ...at('sch_review'), size: [390, 844], run: edit },
   'form-more': {
     ...at('sch_review'),
     size: [1280, 1200],
@@ -99,6 +101,7 @@ export default {
       await dialog(page).getByText('with nobody watching', { exact: false }).waitFor()
       await dialog(page).getByRole('radio', { name: 'Every' }).click()
       await dialog(page).getByRole('button', { name: 'More options' }).click()
+      await dialog(page).getByRole('textbox', { name: /^Repository/ }).fill('packages/web')
       await dialog(page).getByRole('textbox', { name: 'Maximum runs per day' }).fill('90')
       await dialog(page).getByRole('button', { name: 'Save' }).click()
       await dialog(page).getByText('must be from 1 to 48', { exact: false }).waitFor()
@@ -150,10 +153,10 @@ export default {
   sidebar: {
     world: 'schedules',
     run: async (page) => {
-      await page.getByRole('button', { name: 'Schedule needs your approval' }).click()
+      await page.getByRole('button', { name: 'Schedule approval' }).click()
       await main(page).getByText('An agent added this schedule.', { exact: false }).waitFor()
       await page.getByRole('button', { name: 'Back to app' }).click()
-      await page.getByRole('button', { name: 'Schedule needs your approval' }).waitFor()
+      await page.getByRole('button', { name: 'Schedule approval' }).waitFor()
     },
   },
 } satisfies Shots

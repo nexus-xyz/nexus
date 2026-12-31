@@ -7,7 +7,7 @@ import { useNavigation } from '@/models/navigation'
 import { openOverlay } from '@/models/overlay'
 import { site } from '@/services/site'
 import { Button, Chevron, Collapse, EmptyState, Icon, type IconType, SearchField, Skeleton, Spinner, useLate } from '@/ui'
-import { useFailure } from './failure'
+import { SHARED, useFailure } from './failure'
 
 // The parts every settings page and every page like it is made of, so they all look the same.
 
@@ -20,16 +20,16 @@ export const CardTitle = ({ className, children }: { className?: string; childre
 /** A card of rows. Its name stands over it, `hint` under the name, `foot` under the card. */
 export function Section({ title, hint, foot, action, anchor, children }: { title?: string; hint?: ReactNode; foot?: ReactNode; action?: ReactNode; anchor?: string; children: ReactNode }) {
   return (
-    // A card whose only content is a failure that is said elsewhere on the page is left out.
-    <section aria-label={title} data-anchor={anchor} className={cn('mb-5 rounded-md [&:has(>[data-card]>[data-said]:only-child)]:hidden', title && 'not-first:mt-8')}>
+    // A card with nothing but failures that are said elsewhere on the page is left out.
+    <section aria-label={title} data-anchor={anchor} className={cn('mb-5 rounded-md [&:has(>[data-card]>[data-said]):not(:has(>[data-card]>:not([data-said])))]:hidden', title && 'not-first:mt-8')}>
       {(title || action) && (
         // Without a title or a button there is only "Saved", which shows in the gap over the card.
-        <div className={cn('mb-2.5 flex gap-3', hint ? 'items-end' : 'min-h-5 items-center', !title && 'not-has-[button]:mb-0 not-has-[button]:h-0 not-has-[button]:min-h-0 not-has-[button]:items-end')}>
-          <div className="min-w-0 flex-1">
+        <div className={cn('mb-2.5 flex gap-3', title && 'flex-wrap gap-y-2', hint ? 'items-end' : 'min-h-5 items-center', !title && 'not-has-[button]:mb-0 not-has-[button]:h-0 not-has-[button]:min-h-0 not-has-[button]:items-end')}>
+          <div className={cn('flex-1', title ? 'min-w-40' : 'min-w-0')}>
             {title && <CardTitle>{title}</CardTitle>}
             {hint && <p className="mt-0.5 text-hint text-faint">{hint}</p>}
           </div>
-          {action}
+          {title && action ? <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">{action}</div> : action}
         </div>
       )}
       <div data-card className={cn(card, 'empty:hidden')}>
@@ -43,8 +43,8 @@ export function Section({ title, hint, foot, action, anchor, children }: { title
 const card = 'divide-y divide-border rounded-md bg-card px-4 ring-1 ring-ring-panel shadow-sm'
 
 /** The search over what a page lists. `lead` stands before it, `trailing` beside it: what else narrows the list. */
-export const PageSearch = ({ label, lead, trailing, wrap, ...rest }: { label: string; lead?: ReactNode; trailing?: ReactNode; /** In a narrow place `trailing` goes under it. */ wrap?: boolean } & InputHTMLAttributes<HTMLInputElement>) => (
-  <div className={cn('mb-5 flex items-center gap-2', wrap && '@max-2xl:flex-col @max-2xl:items-stretch @max-2xl:*:flex-none')}>
+export const PageSearch = ({ label, lead, trailing, wrap, ...rest }: { label: string; lead?: ReactNode; trailing?: ReactNode; /** In a narrow place, or only on a phone, `trailing` goes under it. */ wrap?: boolean | 'phone' } & InputHTMLAttributes<HTMLInputElement>) => (
+  <div className={cn('mb-5 flex items-center gap-2', wrap === 'phone' ? 'phone:flex-col phone:items-stretch phone:*:flex-none' : wrap && '@max-2xl:flex-col @max-2xl:items-stretch @max-2xl:*:flex-none')}>
     {lead}
     <SearchField aria-label={label} placeholder={label} className="min-w-0 flex-1" {...rest} />
     {trailing}
@@ -114,11 +114,15 @@ export interface RowProps {
   open?(): void
   /** `open` goes to the browser, and in a browser on the website to a new tab. */
   away?: boolean
+  /** In a narrow `@container` the controls take a line of their own, which starts under the name. It needs a `lead` of 32 px. */
+  below?: boolean
+  /** In a narrow `@container` what stands on the right is on the name's line, not in the middle. */
+  level?: boolean
   children?: ReactNode
 }
 
 /** One setting: its name, what it does, and its control on the right. */
-export function Row({ label, hint, lock, anchor, lead, icon, nested, open, away, children }: RowProps) {
+export function Row({ label, hint, lock, anchor, lead, icon, nested, open, away, below, level, children }: RowProps) {
   return (
     <div
       data-anchor={anchor}
@@ -156,7 +160,11 @@ export function Row({ label, hint, lock, anchor, lead, icon, nested, open, away,
       <fieldset
         disabled={!!lock}
         className={cn(
-          'ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2 disabled:opacity-60 [&_[role=combobox]]:h-7 [&_[role=combobox]]:rounded-sm [&_input:not([type=range])]:h-7 [&_input]:rounded-sm',
+          'ml-auto flex min-w-0 max-w-full shrink-0 flex-wrap items-center justify-end gap-2 disabled:opacity-60 disabled:[&_:disabled]:opacity-100 [&_[role=combobox]]:h-7 [&_[role=combobox]]:rounded-sm [&_input:not([type=range])]:h-7 [&_input]:rounded-sm phone:[&_[role=combobox]]:h-11 phone:[&_input:not([type=range])]:h-11',
+          // On a phone a long field takes the line, and its button stands after it.
+          'phone:has-[[data-long]]:w-full phone:[&_[data-long]]:w-auto! phone:[&_[data-long]]:min-w-0 phone:[&_[data-long]]:order-[-10000] phone:[&_[data-long]]:flex-1',
+          below && '@max-lg:basis-full @max-lg:pl-12',
+          level && '@max-lg:self-start',
           // A control of a row that opens stands over that button, and the rest of the row is still the button.
           open && 'pointer-events-none relative [&_button]:pointer-events-auto',
         )}
@@ -184,12 +192,14 @@ export const Block = ({ label, hint, anchor, action, children }: { label: string
 )
 
 /** The number that a page of money is about, first and large. */
-export const Figure = ({ value, of, children }: { value: string; of?: ReactNode; children?: ReactNode }) => (
-  <div className="py-4">
-    <div className="flex flex-wrap items-baseline gap-x-2">
-      <span className="text-xl font-semibold text-foreground tabular-nums">{value}</span>
-      {of && <span className="text-sm text-muted-foreground">{of}</span>}
-    </div>
+export const Figure = ({ label, value, of, children }: { label?: string; value: string; of?: ReactNode; children?: ReactNode }) => (
+  <div className="flex flex-col gap-1.5 py-5">
+    {label && <span className="text-sm text-muted-foreground">{label}</span>}
+    <span className="font-mono text-figure tracking-[-0.02em] break-all text-foreground tabular-nums">
+      {value}
+      <span className="ml-1.5 text-[0.5em] tracking-normal text-faint">USD</span>
+    </span>
+    {of && <span className="text-sm text-muted-foreground">{of}</span>}
     {children}
   </div>
 )
@@ -226,20 +236,21 @@ export interface Option<V extends string> {
   lock?: string
 }
 /** One of a few that each need a line of their own. Rows of a card. */
-export function Options<V extends string>({ label, value, options, disabled, onPick }: { label: string; value: V; options: readonly Option<V>[]; disabled?: boolean; onPick(value: V): void }) {
+export function Options<V extends string>({ label, value, options, disabled, locked, onPick }: { label: string; value: V; options: readonly Option<V>[]; disabled?: boolean; locked?: boolean; onPick(value: V): void }) {
   const name = useId()
   return (
-    <fieldset aria-label={label} disabled={disabled} className="divide-y divide-border">
+    <fieldset aria-label={label} disabled={disabled || locked} className="divide-y divide-border">
       {options.map((one) => {
         const picked = one.value === value
+        const dim = (locked || one.lock) && 'opacity-60'
         return (
-          <label key={one.value} className={cn('flex min-h-12 items-start gap-3 py-3', one.lock && 'opacity-60')}>
+          <label key={one.value} className="flex min-h-12 items-start gap-3 py-3">
             <input type="radio" name={name} value={one.value} checked={picked} disabled={!!one.lock} onChange={() => onPick(one.value)} className="peer sr-only" />
-            <span aria-hidden className={cn('transition-state mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full ring-1 ring-inset peer-focus-visible:ring-2 peer-focus-visible:ring-focus', picked ? 'bg-primary ring-transparent' : 'ring-track')}>
+            <span aria-hidden className={cn('transition-state mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full ring-1 ring-inset peer-focus-visible:ring-2 peer-focus-visible:ring-focus', dim, picked ? 'bg-primary ring-transparent' : 'ring-track')}>
               {picked && <span className="size-1.5 rounded-full bg-primary-foreground" />}
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block text-base leading-5 text-foreground">{one.label}</span>
+              <span className={cn('block text-base leading-5 text-foreground', dim)}>{one.label}</span>
               {(one.lock || one.hint) && <span className="mt-0.5 block text-hint text-pretty text-muted-foreground">{one.lock || one.hint}</span>}
             </span>
           </label>
@@ -252,7 +263,7 @@ export function Options<V extends string>({ label, value, options, disabled, onP
 const DOTS = { good: 'bg-success', waiting: 'bg-waiting', bad: 'bg-failed', quiet: 'bg-icon' }
 /** How a thing is, in a row: a dot and a word. */
 export const Status = ({ tone = 'quiet', children }: { tone?: keyof typeof DOTS; children: ReactNode }) => (
-  <span className="flex items-center gap-1.5 text-xs whitespace-nowrap text-muted-foreground">
+  <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
     <span aria-hidden className={cn('size-[7px] shrink-0 rounded-full', DOTS[tone])} />
     {children}
   </span>
@@ -319,16 +330,21 @@ export interface Column<T> {
   grow?: boolean
   /** The column is left out in a narrow table. `very`: of a table with many, already in a middling one. */
   wide?: boolean | 'very'
+  /** Under the column, in the line of the sum. */
+  foot?: ReactNode
 }
 
-/** Rows of things with more than one fact each. It scrolls sideways when its place is narrower than its columns. */
-export function Table<T>({ label, columns, rows, rowKey, empty }: { label: string; columns: Column<T>[]; rows: readonly T[]; rowKey(row: T): string; empty: string }) {
+/**
+ * Rows of things with more than one fact each. It scrolls sideways when its place is narrower than its columns.
+ * `figures`: a table of money and counts, as the receipts of Billing are: its heads and its numbers are in figures.
+ */
+export function Table<T>({ label, figures, columns, rows, rowKey, empty }: { label: string; figures?: boolean; columns: Column<T>[]; rows: readonly T[]; rowKey(row: T): string; empty: string }) {
   if (rows.length === 0) return <div className="py-6 text-center text-sm text-muted-foreground">{empty}</div>
   return (
     <div className="@container -mx-4 overflow-x-auto px-4">
       <table aria-label={label} className="selectable w-full text-left text-sm">
         <thead>
-          <tr className="text-xs text-faint">
+          <tr className={cn('text-xs text-faint', figures && 'border-b border-border font-mono tracking-[0.06em] uppercase')}>
             {columns.map((column) => (
               <th key={column.head} className={cn('py-2 pr-3 font-normal whitespace-nowrap last:pr-0', column.end && 'text-right', column.grow && 'min-w-40 @max-xl:min-w-28', column.wide && (column.wide === 'very' ? '@max-3xl:hidden' : '@max-xl:hidden'))}>
                 {column.head}
@@ -340,13 +356,24 @@ export function Table<T>({ label, columns, rows, rowKey, empty }: { label: strin
           {rows.map((row) => (
             <tr key={rowKey(row)}>
               {columns.map((column) => (
-                <td key={column.head} className={cn('py-2 pr-3 align-middle last:pr-0', column.end && 'text-right tabular-nums', column.grow ? 'w-full max-w-0 min-w-40 text-foreground [overflow-wrap:anywhere] @max-xl:min-w-28' : 'whitespace-nowrap text-secondary', column.wide && (column.wide === 'very' ? '@max-3xl:hidden' : '@max-xl:hidden'))}>
+                <td key={column.head} className={cn('py-2 pr-3 align-middle last:pr-0', column.end && cn('text-right tabular-nums', figures && 'font-mono'), column.grow ? 'w-full max-w-0 min-w-40 text-foreground [overflow-wrap:anywhere] @max-xl:min-w-28' : 'whitespace-nowrap text-secondary', column.wide && (column.wide === 'very' ? '@max-3xl:hidden' : '@max-xl:hidden'))}>
                   {column.cell(row)}
                 </td>
               ))}
             </tr>
           ))}
         </tbody>
+        {columns.some((column) => column.foot !== undefined) && (
+          <tfoot>
+            <tr className="border-t border-border font-medium text-foreground">
+              {columns.map((column) => (
+                <td key={column.head} className={cn('py-2 pr-3 whitespace-nowrap last:pr-0', column.end && cn('text-right tabular-nums', figures && 'font-mono'), column.wide && (column.wide === 'very' ? '@max-3xl:hidden' : '@max-xl:hidden'))}>
+                  {column.foot}
+                </td>
+              ))}
+            </tr>
+          </tfoot>
+        )}
       </table>
     </div>
   )
@@ -361,15 +388,17 @@ export function Loaded<T>({ query, what, rows, empty, isEmpty, children }: { que
       return failure.said ? (
         <span hidden data-said />
       ) : (
-        <EmptyState
-          title={`Couldn't load ${what}`}
-          description={query.error.message}
-          action={
-            <Button size="sm" loading={query.isFetching} onClick={failure.retryAll}>
-              Try again
-            </Button>
-          }
-        />
+        <div role="alert">
+          <EmptyState
+            title={failure.shared ? SHARED : `Couldn't load ${what}`}
+            description={query.error.message}
+            action={
+              <Button size="sm" loading={query.isFetching} onClick={failure.retryAll}>
+                Try again
+              </Button>
+            }
+          />
+        </div>
       )
     return <Waiting what={what} rows={rows} />
   }

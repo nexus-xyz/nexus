@@ -112,6 +112,8 @@ function toText() {
 function Pane() {
   const state = useVoice((s) => s.state)
   const muted = useVoice((s) => s.muted)
+  const micOpen = useVoice((s) => s.micOpen)
+  const hint = muted ? 'Muted · Unmute to talk' : micOpen ? 'Mic is on · Press Space to interrupt Nexus' : state === 'speaking' ? 'Press Space to interrupt Nexus' : ''
   const [types, setTypes] = useState(false)
   const beside = useBeside()
   const tiny = useSidebarOver()
@@ -167,9 +169,9 @@ function Pane() {
       <div className="flex min-h-0 w-full max-w-140 flex-1 flex-col px-6 pt-3 pb-5">
         {/* In a tiny window Windows and Linux have the window's buttons in this corner. */}
         <div className="flex min-h-8 shrink-0 justify-end" style={{ marginTop: platform().os === 'mac' || !tiny ? undefined : 'calc(env(titlebar-area-height, 12px) - 12px)' }}>
-          <button type="button" data-voice-mode onClick={hangUp} className="transition-state press flex h-7 items-center gap-1.5 rounded-full bg-hover px-2.5 text-sm text-strong hover:bg-selected">
+          <button type="button" data-voice-mode onClick={hangUp} className="transition-state press flex h-7 items-center gap-1.5 rounded-full bg-hover px-2.5 text-sm text-strong hover:bg-selected active:bg-pressed">
             <Icon icon={Mic} size={14} />
-            Voice
+            Leave voice
             <span className="text-xs text-faint">esc</span>
           </button>
         </div>
@@ -181,24 +183,33 @@ function Pane() {
         </div>
         <Captions types={types} />
         <div className="flex shrink-0 items-start justify-center gap-9 pt-7">
-          <Foot icon={muted ? MicOff : Mic} name={muted ? 'Unmute' : 'Mute'} on={muted} onClick={toggleMute} />
+          <Foot
+            icon={muted ? MicOff : Mic}
+            name={muted ? 'Unmute' : 'Mute'}
+            on={muted}
+            onClick={(event) => {
+              toggleMute()
+              // After a click Space interrupts. After Tab it still activates the button.
+              if (event.detail > 0) pane.current?.focus()
+            }}
+          />
           <Foot icon={Keyboard} name="Type" on={types} onClick={() => type(!types)} />
           <Foot icon={X} name="End" filled onClick={hangUp} />
         </div>
-        <div className="mt-3.5 shrink-0 text-center text-hint text-faint">{muted ? 'Muted · Unmute to talk' : 'Mic is on · Press Space to interrupt Nexus'}</div>
+        <div className="mt-3.5 min-h-lh shrink-0 text-center text-hint text-faint">{hint}</div>
       </div>
     </aside>
   )
 }
 
 /** Mute, Type and End: a round button with its name under it. End is the only filled one. */
-function Foot({ icon, name, filled, on, onClick }: { icon: IconType; name: string; filled?: boolean; on?: boolean; onClick(): void }) {
+function Foot({ icon, name, filled, on, onClick }: { icon: IconType; name: string; filled?: boolean; on?: boolean; onClick: React.MouseEventHandler<HTMLButtonElement> }) {
   return (
     <button type="button" onClick={onClick} aria-pressed={filled ? undefined : on} data-voice-foot={name} className="group flex shrink-0 flex-col items-center gap-2 text-sm text-muted-foreground">
       <span
         className={cn(
           'transition-state press flex size-13 items-center justify-center rounded-full',
-          filled ? 'bg-primary text-primary-foreground group-hover:opacity-90' : 'text-strong ring-1 ring-border ring-inset group-hover:bg-hover',
+          filled ? 'bg-primary text-primary-foreground group-hover:opacity-90 group-active:opacity-80' : 'text-strong ring-1 ring-border ring-inset group-hover:bg-hover group-active:bg-pressed',
           on && 'bg-hover',
         )}
       >
@@ -270,9 +281,9 @@ function Trouble({ problem }: { problem: string }) {
     <div role="status" data-voice-problem className="flex shrink-0 flex-wrap gap-x-2 gap-y-1 text-sm text-faint">
       {problem}
       {refused && platform().has.desktop && link('Open System Settings', () => void privacy())}
-      {state === 'poor' && link('Switch to text?', toText)}
+      {state === 'poor' && link('End call and type', toText)}
       {state === 'cant-hear' && link('Try again', retry)}
-      {refused && link('Type instead', toText)}
+      {refused && link('End call and type', toText)}
     </div>
   )
 }

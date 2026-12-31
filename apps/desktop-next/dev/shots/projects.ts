@@ -2,7 +2,14 @@ import type { Page } from 'playwright-core'
 import type { Shots } from './shots'
 
 const at = (tab: string) => `/project/pr_docs?tab=${tab}`
-const open = async (page: Page) => {
+const open = async (page: Page, reload = false) => {
+  // Home may have read the shared repository list before the test installed its route.
+  if (reload) {
+    await page.reload()
+    await page.locator('html[data-ready]').waitFor()
+  }
+  const sidebar = page.getByRole('button', { name: 'Show sidebar' })
+  if (await sidebar.isVisible()) await sidebar.click()
   await page.getByRole('button', { name: 'New', exact: true }).click()
   await page.getByRole('menuitem', { name: 'New project…' }).click()
   await page.getByRole('dialog', { name: 'New project' }).waitFor()
@@ -17,14 +24,39 @@ const many = ['acme-research-and-development/a-very-long-repository-name-that-go
 const SKY = ['acme/website', 'acme/docs', 'acme/api', 'acme/billing', 'acme/mobile-app', 'acme/design-system', 'acme/infra', 'acme/data-pipeline']
 const listed = (names: readonly string[], then: (page: Page) => Promise<unknown>) => async (page: Page) => {
   await repositories(page, names)
-  await open(page)
+  await open(page, true)
   await then(page)
 }
 
+/** Tab saves the name. Keys typed while that request is pending belong to Description. */
+async function rename(page: Page) {
+  let resume!: () => void
+  const held = new Promise<void>((resolve) => (resume = resolve))
+  await page.route('**/v1/projects/pr_docs', async (route) => {
+    if (route.request().method() === 'PATCH') await held
+    await route.continue()
+  })
+  const name = page.getByLabel('Project name')
+  const description = page.getByLabel('Project description')
+  await description.waitFor()
+  await name.fill('handbook')
+  await name.press('Tab')
+  await page.keyboard.type('New ')
+  resume()
+  if (!(await description.inputValue()).includes('New ')) throw new Error('Tab lost the next keystrokes')
+  await page.getByRole('heading', { name: 'handbook' }).waitFor()
+  await description.and(page.locator(':focus')).waitFor()
+}
+
 export default {
+  rename: { world: 'default@rename', path: at('general'), run: rename },
+  'rename-phone': { world: 'default@rename-phone', path: at('general'), size: [390, 844], run: rename },
   general: {
     path: at('general'),
     run: async (page) => {
+      const about = page.getByLabel('Project description')
+      await about.fill('The handbook everyone reads.')
+      await about.press('Enter')
       const name = page.getByLabel('Project name')
       await name.fill('handbook')
       await name.press('Enter')
@@ -68,6 +100,22 @@ export default {
       await page.getByRole('button', { name: 'Save version 4' }).click()
       await page.getByRole('region', { name: 'Check', exact: true }).getByText('Checking', { exact: true }).waitFor()
       await page.getByText(/Version 4 passed on a clean cloud machine/).waitFor()
+    },
+  },
+  'secret-fields': {
+    path: at('secrets'),
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Add a secret' }).click()
+      const name = page.getByLabel('Name', { exact: true })
+      const value = page.getByLabel('Value')
+      await name.fill('NAME')
+      await page.getByRole('button', { name: 'Save', exact: true }).click()
+      await page.getByText('A secret needs a value.').waitFor()
+      if ((await name.getAttribute('aria-invalid')) === 'true' || (await value.getAttribute('aria-invalid')) !== 'true') throw new Error('Mark the value')
+      await name.fill('1NAME')
+      await name.press('Enter')
+      await page.getByText(/can't start with a digit/).waitFor()
+      if ((await name.getAttribute('aria-invalid')) !== 'true' || (await value.getAttribute('aria-invalid')) === 'true') throw new Error('Mark the name')
     },
   },
   secrets: { path: at('secrets'), run: (page) => page.getByText('Changed by Ana Lima').waitFor() },
@@ -149,7 +197,11 @@ export default {
     run: async (page) => {
       await page.getByRole('button', { name: 'Add projects to the organization…' }).click()
       await page.getByRole('button', { name: 'Add 1 project' }).click()
-      await page.getByText('Added, with acme/website').waitFor()
+      const added = page.getByText('Added, with acme/website')
+      await added.waitFor()
+      const title = page.getByRole('dialog').getByRole('heading').first()
+      const left = (await title.boundingBox())!.x
+      if (Math.round((await added.boundingBox())!.x) !== Math.round(left)) throw new Error('Align completed rows with the dialog title')
       await page.getByRole('button', { name: 'Done' }).waitFor()
     },
   },
@@ -203,9 +255,22 @@ export default {
       await page.locator('textarea[data-composer]:focus').waitFor()
     },
   },
-  'new-none': { run: listed([], (page) => page.getByRole('button', { name: 'Connect GitHub' }).click({ trial: true })) },
+  'new-none': {
+    run: listed([], async (page) => {
+      const connect = page.getByRole('button', { name: 'Connect GitHub' })
+      await connect.click({ trial: true })
+      const create = page.getByRole('button', { name: 'Create project' })
+      const fill = (el: HTMLElement | SVGElement) => getComputedStyle(el).backgroundColor
+      if ((await connect.evaluate(fill)) === (await create.evaluate(fill))) throw new Error('Keep Create project as the primary action')
+    }),
+  },
   'new-none-member': { world: 'member', run: listed([], (page) => page.getByText(/can connect repositories/).waitFor()) },
-  'new-one': { run: listed(['acme/website'], (page) => row(page, 'acme/website').click()) },
+  'new-one': {
+    run: listed(['acme/website'], async (page) => {
+      await row(page, 'acme/website').click()
+      await page.getByLabel('Description', { exact: true }).fill('The public website and its docs.')
+    }),
+  },
   'new-eight': { run: listed(SKY, (page) => row(page, 'acme/billing').click()) },
   'new-many': {
     run: listed(many, async (page) => {
@@ -215,7 +280,7 @@ export default {
   'new-loading': {
     run: async (page) => {
       await page.route('**/v1/github/repositories', () => {})
-      await open(page)
+      await open(page, true)
       await page.getByRole('status', { name: 'Loading repositories' }).waitFor()
     },
   },
@@ -223,14 +288,13 @@ export default {
     refused: '503',
     run: async (page) => {
       await repositories(page, [], 503)
-      await open(page)
+      await open(page, true)
       await page.getByRole('button', { name: 'Try again' }).waitFor()
     },
   },
   'new-phone': {
     size: [390, 760],
     run: async (page) => {
-      await page.getByRole('button', { name: 'Show sidebar' }).click()
       await open(page)
       await row(page, 'acme/website').click()
     },
@@ -243,7 +307,8 @@ export default {
       await row(page, 'acme/unlinked').click()
       await page.getByLabel('Name', { exact: true }).fill('Checkout')
       await page.getByRole('button', { name: 'Create project' }).click()
-      await page.getByRole('dialog', { name: 'Checkout was created' }).waitFor()
+      const dialog = page.getByRole('dialog', { name: 'Checkout was created' })
+      await dialog.getByRole('alert').getByText('Not saved: acme/unlinked').waitFor()
       await page.getByRole('button', { name: 'Try again' }).waitFor()
     },
   },

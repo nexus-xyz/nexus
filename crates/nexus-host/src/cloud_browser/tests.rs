@@ -4,11 +4,12 @@ use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
 use futures::{SinkExt, StreamExt};
+use nexus_workbench::browser_routing::gate;
 use nexus_workbench::browser_routing::machine::{EVENT, Tabs};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
-use super::launch::{Launch, Launched, active_port, program};
+use super::launch::{Launch, Launched, program};
 use super::*;
 
 /// The calls the fake browser took: method and, for `Runtime.evaluate`, the page call it made.
@@ -27,11 +28,40 @@ async fn fake_browser(calls: Calls) -> u16 {
                 };
                 let (mut sink, mut source) = socket.split();
                 let mut next_target = 0;
+                // A dialog stops its page: the click's answer comes only after the dialog's.
+                let mut stopped: Vec<Value> = Vec::new();
+                let (mut loaded_down, mut failed) = (false, false);
                 while let Some(Ok(message)) = source.next().await {
                     let Ok(call) = serde_json::from_str::<Value>(message.to_text().unwrap_or_default()) else {
                         continue;
                     };
-                    let (replies, label) = reply(&call, &mut next_target);
+                    let (mut replies, label) = reply(&call, &mut next_target);
+                    // The first load of this address fails: the tab keeps it, over the browser's error page.
+                    if label == "navigate https://down.example.com/" {
+                        failed = !loaded_down;
+                        loaded_down = true;
+                        if failed && let Some(answer) = replies.last_mut() {
+                            answer["result"]["errorText"] = json!("net::ERR_CONNECTION_REFUSED");
+                        }
+                    } else if label == "Page.getFrameTree"
+                        && failed
+                        && let Some(answer) = replies.last_mut()
+                    {
+                        answer["result"] = json!({"frameTree": {"frame": {
+                            "url": "chrome-error://chromewebdata/",
+                            "unreachableUrl": "https://down.example.com/",
+                        }}});
+                    }
+                    if label == "page click(\"#delete\")" {
+                        stopped = std::mem::take(&mut replies);
+                        replies.push(json!({
+                            "method": "Page.javascriptDialogOpening",
+                            "params": {"type": "confirm", "message": "Delete the mug?"},
+                            "sessionId": call["sessionId"],
+                        }));
+                    } else if label.starts_with("Page.handleJavaScriptDialog") {
+                        replies.append(&mut stopped);
+                    }
                     calls.lock().expect("calls").push(label);
                     for reply in replies {
                         if sink.send(Message::text(reply.to_string())).await.is_err() {
@@ -101,6 +131,10 @@ fn reply(call: &Value, next_target: &mut u32) -> (Vec<Value>, String) {
             label = format!("capture {}", call["params"]["format"].as_str().unwrap_or_default());
             json!({"data": "iVBORw=="})
         }
+        "Page.handleJavaScriptDialog" => {
+            label = format!("{method} {}", call["params"]["accept"]);
+            json!({})
+        }
         "Runtime.evaluate" => {
             let expression = call["params"]["expression"].as_str().unwrap_or_default();
             if expression == "document.readyState" {
@@ -116,6 +150,8 @@ fn reply(call: &Value, next_target: &mut u32) -> (Vec<Value>, String) {
                     } else {
                         json!({"type": "text", "name": "q"})
                     }
+                } else if called.starts_with("words(") {
+                    json!(if called.contains("buy") { "Buy now" } else { "Next" })
                 } else if called.starts_with("info()") {
                     json!({"logs": ["ready"]})
                 } else {
@@ -163,7 +199,19 @@ async fn browsers_at_most(most: usize) -> (Arc<Browsers>, Calls, Hub, PathBuf) {
     )
 }
 
-async fn tool(browsers: &Browsers, thread: &str, name: &str, arguments: Value) -> Value {
+/// A call as Nexus's gate sends it in Full access: every site allowed, and the purchase check of a click.
+async fn tool(browsers: &Browsers, thread: &str, name: &str, mut arguments: Value) -> Value {
+    let purchase = match name {
+        "browser_click" => json!("unsaid"),
+        "browser_type" => json!("no"),
+        _ => Value::Null,
+    };
+    arguments[gate::GATE_FIELD] = json!({"all": true, "hosts": [], "purchase": purchase});
+    raw_tool(browsers, thread, name, arguments).await
+}
+
+/// A call as it comes, with no gate's word unless `arguments` has one.
+async fn raw_tool(browsers: &Browsers, thread: &str, name: &str, arguments: Value) -> Value {
     let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                          "params": {"name": name, "arguments": arguments}});
     browsers.answer_async(thread, &message).await["result"].clone()
@@ -308,7 +356,7 @@ async fn a_full_browser_closes_its_oldest_tab_for_a_new_one() {
 }
 
 #[tokio::test]
-async fn a_secret_field_is_refused_on_the_machine_and_a_buy_click_is_not() {
+async fn a_secret_field_is_refused_on_the_machine_and_a_buy_click_needs_the_agent_to_say() {
     let (browsers, calls, _hub, dir) = browsers().await;
     tool(
         &browsers,
@@ -327,8 +375,16 @@ async fn a_secret_field_is_refused_on_the_machine_and_a_buy_click_is_not() {
     assert_eq!(secret["isError"], true);
     let said = text(&secret)["error"].as_str().unwrap_or_default().to_string();
     assert!(said.contains("a password") && said.contains("no window"), "{said}");
-    // A click goes to the page, whatever its control says.
-    let bought = tool(&browsers, "t1", "browser_click", json!({"selector": "#buy"})).await;
+    // A control that says "Buy" is refused until the agent says whether it is a purchase.
+    let unsaid = tool(&browsers, "t1", "browser_click", json!({"selector": "#buy"})).await;
+    assert_eq!(unsaid["isError"], true);
+    assert_eq!(
+        text(&unsaid)["error"],
+        nexus_workbench::browser_routing::purchase::UNSAID
+    );
+    let mut said = json!({"selector": "#buy"});
+    said[gate::GATE_FIELD] = json!({"all": true, "hosts": [], "purchase": "no"});
+    let bought = raw_tool(&browsers, "t1", "browser_click", said).await;
     assert_eq!(bought["isError"], false, "{bought}");
     let calls = calls.lock().expect("calls").clone();
     assert!(!calls.iter().any(|call| call.starts_with("page type(")), "{calls:?}");
@@ -337,6 +393,48 @@ async fn a_secret_field_is_refused_on_the_machine_and_a_buy_click_is_not() {
         1,
         "{calls:?}"
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A dialog stops its page. Nexus answers no, the click ends, its answer names the dialog, and the tab still works.
+#[tokio::test]
+async fn a_dialog_is_answered_and_the_agent_hears_of_it() {
+    let (browsers, calls, _hub, dir) = browsers().await;
+    let url = json!({"url": "https://shop.example.com/"});
+    tool(&browsers, "t1", "browser_open", url).await;
+    let clicked = tool(&browsers, "t1", "browser_click", json!({"selector": "#delete"})).await;
+    assert_eq!(clicked["isError"], false, "{clicked}");
+    assert_eq!(
+        text(&clicked)["dialogs"],
+        json!([{"tab": "t1", "type": "confirm", "message": "Delete the mug?", "answer": "dismissed"}])
+    );
+    let read = tool(&browsers, "t1", "browser_read", json!({})).await;
+    assert_eq!(read["isError"], false, "{read}");
+    assert_eq!(text(&read)["title"], "Shop");
+    assert!(text(&read)["dialogs"].is_null(), "named once: {read}");
+    let calls = calls.lock().expect("calls").clone();
+    assert!(
+        calls.iter().any(|call| call == "Page.handleJavaScriptDialog false"),
+        "{calls:?}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A tab keeps the address that failed to load, over the browser's error page. The same `browser_open` loads it again.
+/// Once it loaded, the page stays.
+#[tokio::test]
+async fn an_address_that_failed_to_load_is_loaded_again() {
+    let (browsers, calls, _hub, dir) = browsers().await;
+    let url = json!({"url": "https://down.example.com/"});
+    let refused = tool(&browsers, "t1", "browser_open", url.clone()).await;
+    assert_eq!(refused["isError"], true, "{refused}");
+    for _ in 0..2 {
+        let opened = tool(&browsers, "t1", "browser_open", url.clone()).await;
+        assert_eq!(opened["isError"], false, "{opened}");
+    }
+    let calls = calls.lock().expect("calls").clone();
+    let loads = calls.iter().filter(|call| call.starts_with("navigate")).count();
+    assert_eq!(loads, 2, "{calls:?}");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -459,11 +557,186 @@ async fn a_machine_with_more_memory_runs_more_browsers_at_once() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A workbench with the running session `thread` in `mode`, whose gate the machine's browser goes through.
+fn gate_with(
+    browsers: &Browsers,
+    hub: &Hub,
+    root: &std::path::Path,
+    thread: &str,
+    mode: &str,
+) -> (nexus_workbench::Workbench, nexus_workbench::core_test::PlayedSession) {
+    use nexus_workbench::core_test::Facts;
+    let host = Arc::new(crate::gateway::HeadlessHost::new(
+        None,
+        root.to_path_buf(),
+        hub.clone(),
+        nexus_workbench::process::Shell::sh(),
+        false,
+        nexus_workbench::provider::LocalProvidersOptIn::Disabled,
+    ));
+    let config = nexus_workbench::Config {
+        scope: "gw|acme".into(),
+        ..nexus_workbench::Config::default()
+    };
+    let store = nexus_workbench::store::Store::in_memory().expect("store");
+    let workbench = nexus_workbench::Workbench::new(store, host, config).expect("workbench");
+    let mut summary = serde_json::Map::new();
+    summary.insert("permissionMode".into(), json!(mode));
+    let facts = Facts {
+        id: thread.into(),
+        title: "Shop".into(),
+        scope: "gw|acme".into(),
+        folder: root.to_path_buf(),
+        summary,
+        ..Facts::default()
+    };
+    let turn = serde_json::from_value(json!({"kind": "turnStart", "turnId": "tu_1"})).expect("an event");
+    let session = workbench.play_session(&facts, &[turn]).expect("a session");
+    browsers.gated_by(workbench.clone());
+    (workbench, session)
+}
+
+/// The id of the approval open in session `thread`, once there is one.
+async fn open_approval(workbench: &nexus_workbench::Workbench, thread: &str) -> (String, Value) {
+    for _ in 0..500 {
+        let events = workbench.events(thread, 0).expect("the log");
+        let open = events.iter().rev().find_map(|stored| {
+            let event = serde_json::to_value(&stored.event).ok()?;
+            (event["kind"] == "approval").then_some(event)
+        });
+        if let Some(event) = open {
+            return (event["requestId"].as_str().unwrap_or_default().to_owned(), event);
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no approval in {thread}");
+}
+
+#[tokio::test]
+async fn the_machine_reads_and_drives_no_page_whose_host_has_no_yes() {
+    let (browsers, calls, _hub, dir) = browsers().await;
+    let none = json!({"all": false, "hosts": [], "purchase": null});
+    let mut open = json!({"url": "https://shop.example.com/"});
+    open[gate::GATE_FIELD] = none.clone();
+    let asked = text(&raw_tool(&browsers, "t1", "browser_open", open.clone()).await);
+    assert_eq!(asked[gate::REPLY_FIELD], "site");
+    assert_eq!(asked["done"], false);
+    assert!(
+        !calls
+            .lock()
+            .expect("calls")
+            .iter()
+            .any(|call| call.starts_with("navigate")),
+        "nothing opened"
+    );
+    open[gate::GATE_FIELD]["hosts"] = json!(["shop.example.com"]);
+    let opened = text(&raw_tool(&browsers, "t1", "browser_open", open).await);
+    assert_eq!(opened["tab"], "t1", "{opened}");
+    // Without the host's yes, the page is not read, and the tabs show its host alone.
+    let mut read = json!({});
+    read[gate::GATE_FIELD] = none.clone();
+    let refused = text(&raw_tool(&browsers, "t1", "browser_read", read.clone()).await);
+    assert_eq!(refused[gate::REPLY_FIELD], "site");
+    assert_eq!(refused["url"], "https://shop.example.com/");
+    let tabs = text(&raw_tool(&browsers, "t1", "browser_tabs", read).await);
+    assert_eq!(tabs["tabs"][0]["url"], "shop.example.com");
+    assert_eq!(tabs["tabs"][0]["title"], "");
+    assert_eq!(tabs["tabs"][0]["agentAllowed"], false);
+    // A call that no gate checked is refused.
+    let unchecked = raw_tool(&browsers, "t1", "browser_read", json!({})).await;
+    assert_eq!(text(&unchecked)["error"], gate::UNCHECKED);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn the_machine_confirms_a_purchase_on_the_same_control_only() {
+    let (browsers, calls, _hub, dir) = browsers().await;
+    tool(
+        &browsers,
+        "t1",
+        "browser_open",
+        json!({"url": "https://shop.example.com/"}),
+    )
+    .await;
+    let with = |purchase: Value| {
+        let mut args = json!({"selector": "#buy", "purchase": true});
+        args[gate::GATE_FIELD] = json!({"all": true, "hosts": [], "purchase": purchase});
+        args
+    };
+    let check = text(&raw_tool(&browsers, "t1", "browser_click", with(json!("check"))).await);
+    assert_eq!(check[gate::REPLY_FIELD], "purchase");
+    let control = check["control"].as_str().expect("the control").to_owned();
+    assert!(control.contains("Buy now"), "{control}");
+    let clicks = || {
+        calls
+            .lock()
+            .expect("calls")
+            .iter()
+            .filter(|call| call.starts_with("page click("))
+            .count()
+    };
+    assert_eq!(clicks(), 0, "nothing clicked before the yes");
+    let changed = raw_tool(
+        &browsers,
+        "t1",
+        "browser_click",
+        with(json!({"confirmed": "Buy 10 | #buy | x"})),
+    )
+    .await;
+    assert_eq!(text(&changed)["error"], gate::CHANGED);
+    assert_eq!(clicks(), 0);
+    let bought = raw_tool(&browsers, "t1", "browser_click", with(json!({"confirmed": control}))).await;
+    assert_eq!(bought["isError"], false, "{bought}");
+    assert_eq!(clicks(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The machine's browser goes through Nexus's gate in the engine: in Manual, a new site waits for the person's yes,
+/// which any app gives as an ordinary approval.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_machines_browser_asks_the_person_through_the_engine() {
+    use nexus_workbench::event::Decision;
+    let root = tempfile::tempdir().expect("a folder");
+    let (browsers, calls, hub, dir) = browsers().await;
+    let (workbench, _session) = gate_with(&browsers, &hub, root.path(), "t1", "default");
+    let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                         "params": {"name": "browser_open", "arguments": {"url": "https://shop.example.com/"}}});
+    let call = browsers.answer_async("t1", &message);
+    let answer = async {
+        let (request, approval) = open_approval(&workbench, "t1").await;
+        assert_eq!(approval["tool"], "mcp__nexus_browser__browser_open");
+        assert!(
+            approval["description"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("example.com"),
+            "{approval}"
+        );
+        assert!(
+            !calls
+                .lock()
+                .expect("calls")
+                .iter()
+                .any(|call| call.starts_with("navigate")),
+            "nothing opened before the yes"
+        );
+        workbench
+            .approve("t1", &request, Decision::Allow, None, None, None)
+            .expect("the answer");
+    };
+    let (reply, ()) = tokio::join!(call, answer);
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    assert_eq!(text(&reply["result"])["tab"], "t1");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// On a cloud machine the relay answers a browser call on the machine: the app hears no call, only the tabs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cloud_relay_runs_browser_calls_on_the_machine_not_in_the_app() {
     use nexus_workbench::app_socket::{self, CALL_EVENT};
+    let root = tempfile::tempdir().expect("a folder");
     let (browsers, _calls, hub, dir) = browsers().await;
+    let (_workbench, _session) = gate_with(&browsers, &hub, root.path(), "t1", "bypassPermissions");
     let mut pushes = hub.subscribe();
     let relay = crate::app_relay::AppRelay::bind(hub, Arc::new(|| ("gw|acme".into(), "me".into()))).expect("bind");
     relay.browse_here(browsers);
@@ -536,13 +809,6 @@ fn the_browser_is_found_in_the_image_and_its_port_read() {
     );
     let _ = std::fs::remove_dir_all(&home);
 
-    assert_eq!(
-        active_port("9222\n/devtools/browser/abc\n").as_deref(),
-        Some("ws://127.0.0.1:9222/devtools/browser/abc")
-    );
-    for text in ["", "0\n/devtools/browser/x", "9222\n/json", "port\n/devtools/browser/x"] {
-        assert_eq!(active_port(text), None, "{text:?}");
-    }
     assert!(super::devtools::loopback("ws://127.0.0.1:9222/devtools/browser/x").is_ok());
     for url in [
         "ws://example.com:9222/x",
@@ -553,10 +819,12 @@ fn the_browser_is_found_in_the_image_and_its_port_read() {
     }
     let flags = super::launch::arguments(std::path::Path::new("/tmp/p"));
     assert!(flags.contains(&"--headless=new".to_string()));
-    #[cfg(unix)]
+    assert!(flags.contains(&"--remote-debugging-pipe".to_string()));
     assert!(
-        !flags.iter().any(|flag| flag.contains("remote-debugging-port")),
-        "no port that another user of the machine can reach"
+        !flags
+            .iter()
+            .any(|flag| flag.contains("remote-debugging-port") || flag.contains("remote-debugging-address")),
+        "the browser opens no port"
     );
     assert!(
         !flags.iter().any(|flag| flag.contains("no-sandbox")),
@@ -590,9 +858,8 @@ while True:
             reply = reply[os.write(4, reply):]
 "#,
     );
-    let mut command = super::launch::command(&program, home.path());
-    let mut process = command.kill_on_drop(true).spawn().expect("a process");
-    let devtools = super::launch::ready(&mut process, home.path()).await.expect("ready");
+    let (mut process, devtools) = super::launch::start(&program, home.path()).expect("a process");
+    let devtools = super::launch::ready(devtools).await.expect("ready");
     let mut events = devtools.events();
     let result = devtools.call(None, "Page.enable", json!({})).await.expect("an answer");
     assert_eq!(result["text"].as_str().map(|text| text.chars().count()), Some(200_000));
@@ -603,12 +870,68 @@ while True:
 
     // One that stops before it answers is no browser, and says so at once.
     nexus_workbench::process::write_fake_script(&program, "#!/bin/sh\nexit 6\n");
-    let mut process = super::launch::command(&program, home.path())
-        .spawn()
-        .expect("a process");
+    let (_process, devtools) = super::launch::start(&program, home.path()).expect("a process");
     let started = std::time::Instant::now();
-    assert!(super::launch::ready(&mut process, home.path()).await.is_none());
+    assert!(super::launch::ready(devtools).await.is_none());
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
+
+/// A browser that closed before the first call, as one that stops at start can, fails that call at once (#4162).
+#[tokio::test]
+async fn a_call_to_a_closed_browser_fails_at_once() {
+    let devtools = super::devtools::Devtools::over_pipes(tokio::io::sink(), tokio::io::empty());
+    while devtools.open() {
+        tokio::task::yield_now().await;
+    }
+    let answer = devtools
+        .call_within(std::time::Duration::from_secs(5), None, "Browser.getVersion", json!({}))
+        .await;
+    assert_eq!(answer, Err(super::devtools::CLOSED.to_string()));
+}
+
+/// The real Chromium of this computer answers over its pipes and opens no DevTools port: Chromium writes
+/// `DevToolsActivePort` to its profile only when it listens on one. CI runners may have no browser, or one without a
+/// usable sandbox, so run it by hand: `cargo nextest run -p nexus-host --run-ignored only real_chromium`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Chrome or Chromium with a working sandbox"]
+async fn real_chromium_answers_over_pipes_and_opens_no_port() {
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default();
+    let program = program(
+        std::env::var_os(super::launch::PROGRAM_VAR).map(std::path::PathBuf::from),
+        std::env::var_os("PATH").unwrap_or_default(),
+        Vec::new(),
+        &home,
+    )
+    .or_else(|| {
+        ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .flat_map(|folder| {
+                [
+                    "Google/Chrome/Application/chrome.exe",
+                    "Microsoft/Edge/Application/msedge.exe",
+                ]
+                .map(|inner| std::path::Path::new(&folder).join(inner))
+            })
+            .find(|candidate| candidate.is_file())
+    })
+    .expect("a browser: set NEXUS_BROWSER");
+    let profile = tempfile::tempdir().expect("a folder");
+    let (mut process, devtools) = super::launch::start(&program, profile.path()).expect("a process");
+    let devtools = super::launch::ready(devtools).await.expect("an answer over the pipes");
+    let version = devtools
+        .call(None, "Browser.getVersion", json!({}))
+        .await
+        .expect("a version");
+    assert!(version["product"].is_string(), "{version}");
+    assert!(
+        !profile.path().join("DevToolsActivePort").exists(),
+        "the browser listens on a port"
+    );
+    drop(devtools);
+    let _ = process.kill().await;
 }
 
 #[cfg(unix)]

@@ -7,7 +7,9 @@ use serde_json::Value;
 mod inbox;
 pub use inbox::{InboxRelation, InboxStatus};
 pub mod notice;
-pub use notice::{AppActionNotice, AppActionTarget, Cut, NoticeAudience, NoticeKind, Resumed, WatchEnd, WatchNotice};
+pub use notice::{
+    AppActionNotice, AppActionTarget, Cut, NoticeAudience, NoticeKind, Resumed, SilentNotice, WatchEnd, WatchNotice,
+};
 
 /// The agent a session runs: a coding agent ([`nexus_agents::Agent`], [`SessionAgent::coding`]) or Nexus's own agent,
 /// which only sessions have. Its id ([`SessionAgent::as_str`]) is its serde value, on the wire and in stored rows.
@@ -179,6 +181,14 @@ impl SessionAgent {
             .and_then(|agent| agent.entry().platform_refusal(nexus_agents::Platform::current()))
     }
 
+    /// Whether Nexus prices this agent's model calls, so its cost in dollars means something. Nexus's own agent and a
+    /// generic ACP agent are priced from their usage. A coding agent is priced only when its entry says so
+    /// (`estimates_call_cost`): Vibe, Copilot and Muse are ACP agents that are not.
+    pub fn estimates_call_cost(self) -> bool {
+        self.coding()
+            .is_none_or(|agent| agent.entry().billing.estimates_call_cost)
+    }
+
     /// Who pays when this agent uses a provider it configured outside Nexus.
     pub fn configured_provider(self) -> Option<&'static str> {
         self.coding()
@@ -299,7 +309,8 @@ impl ApprovalReview {
 
 /// Claude Code's `--permission-mode`. On screen: Ask first, Auto, Auto-accept edits, Plan only, Full access. Each agent
 /// maps the mode to its own setting. That setting decides what the agent runs without asking. Who answers an ask that
-/// still comes: `nexus_workbench::driver::answers_ask`.
+/// still comes: `nexus_workbench::driver::answers_ask`. Nexus's own tools (`nexus_app`, `nexus`, `nexus_browser`) follow
+/// one gate by mode instead: `nexus_workbench::tool_policy`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PermissionMode {
@@ -347,7 +358,8 @@ impl PermissionMode {
     }
 
     /// Whether the mode runs tools without asking first: Auto and Full access. In these modes the workbench answers
-    /// Nexus's own agent's permission asks (`nexus_workbench::driver::answers_ask`).
+    /// Nexus's own agent's permission asks (`nexus_workbench::driver::answers_ask`). Nexus's gate for its own tools
+    /// still asks in Auto before a tool that reaches past the session (`nexus_workbench::tool_policy::gate`).
     pub fn allows_unasked(self) -> bool {
         matches!(self, PermissionMode::Auto | PermissionMode::BypassPermissions)
     }
@@ -932,6 +944,10 @@ pub struct LimitStop {
     /// The session continues by itself at `resets_at`: on by default when the plan says when, until the person turns
     /// it off.
     pub scheduled: bool,
+    /// The plan's maker would take the next call from the person's paid credits. So nothing goes to the agent before
+    /// the reset, unless the person says so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub credits: bool,
 }
 
 /// A flag an older host does not send, whose absence means true.

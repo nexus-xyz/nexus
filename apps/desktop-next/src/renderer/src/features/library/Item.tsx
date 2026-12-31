@@ -69,7 +69,7 @@ export const Card = memo(function Card({ row, canvas, when, unmarked, index, sty
       <div className="flex h-14 shrink-0 items-start gap-1 pt-2.5 pl-0.5">
         <div className="min-w-0 flex-1">
           {/* The whole card opens it. The mark and the ⋯ stand over that. */}
-          <button type="button" data-open="" aria-disabled={row.revoked || undefined} onClick={open} title={row.title} dir="auto" className="block w-full truncate text-left text-sm font-medium text-foreground outline-none after:absolute after:inset-0 after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-focus aria-disabled:text-muted-foreground">
+          <button type="button" data-open="" aria-disabled={row.revoked || undefined} onClick={open} title={row.by && row.by !== 'You' ? `${row.title} · ${row.by}` : row.title} dir="auto" className="block w-full truncate text-left text-sm font-medium text-foreground outline-none after:absolute after:inset-0 after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-focus aria-disabled:text-muted-foreground">
             {row.title}
           </button>
           {rest && (
@@ -96,9 +96,9 @@ export const Card = memo(function Card({ row, canvas, when, unmarked, index, sty
 export const Item = ({ row, onOpen, marked }: { row: LibraryRow; onOpen(row: LibraryRow): void; marked?: boolean }) => (
   <WithActions row={row}>
     {(more) => (
-      <li className={cn(pageRow, marked && 'bg-selected')}>
+      <li className={cn(pageRow, 'relative', marked && 'bg-selected')}>
         <Words row={row} onOpen={onOpen} says={[kindName(row), row.version ? `v${row.version}` : '', row.by, row.audience]} when={row.updatedAt && age(Date.parse(row.updatedAt), now())} narrow />
-        {more ?? <span className="w-6" />}
+        {more ? <span className="relative flex">{more}</span> : <span className="w-6" />}
       </li>
     )}
   </WithActions>
@@ -108,23 +108,26 @@ export const Line = memo(function Line({ row, canvas, when, unmarked, index, sty
   return (
     <li data-index={index} style={style} className={cn(pageRow, 'absolute top-0 left-0')}>
       <Words row={row} canvas={canvas} onOpen={onOpen} says={[kindName(row, canvas), row.by === 'You' ? '' : row.by, unmarked ? '' : row.audience]} when={when} />
-      {row.revoked ? <span className="w-6" /> : <CardActions row={row} />}
+      {row.revoked ? <span className="w-6" /> : <span className="relative flex"><CardActions row={row} /></span>}
     </li>
   )
 })
 function Words({ row, canvas, onOpen, says, when, narrow }: { row: LibraryRow; canvas?: Canvas; onOpen(row: LibraryRow): void; says: string[]; when: string; narrow?: boolean }) {
   const open = useOpen(row, onOpen)
+  const details = says.filter(Boolean).join(' · ')
   return (
     <>
       <Icon icon={iconOf(row, canvas)} className="text-icon" />
-      <button type="button" data-open="" aria-disabled={row.revoked || undefined} onClick={open} className="min-w-0 flex-1 py-1.5 text-left aria-disabled:opacity-50">
+      <button type="button" data-open="" aria-disabled={row.revoked || undefined} onClick={open} title={row.title} className="min-w-0 flex-1 py-1.5 text-left after:absolute after:inset-0 after:rounded-control aria-disabled:opacity-50">
         <span dir="auto" className="block truncate text-left text-sm font-medium text-foreground">
           {row.title}
         </span>
-        <span className="block truncate text-xs text-faint">{says.filter(Boolean).join(' · ')}</span>
+        <span className="relative z-1 block truncate text-xs text-faint" title={details}>
+          {details}
+        </span>
       </button>
       {row.revoked && <Badge>Link turned off</Badge>}
-      <time dateTime={row.updatedAt || undefined} className={cn('shrink-0 text-right text-xs tabular-nums text-faint', narrow ? 'w-10' : 'w-28')}>
+      <time dateTime={row.updatedAt || undefined} className={cn('shrink-0 text-right text-xs tabular-nums text-faint', narrow ? 'w-10' : 'w-28 phone:w-auto')}>
         {when}
       </time>
     </>

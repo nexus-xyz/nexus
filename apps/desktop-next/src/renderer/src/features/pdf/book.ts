@@ -7,12 +7,13 @@ import { DocText, type Leaf } from './read/anchor'
 import { type Info, oneLine } from './read/citation'
 import { countWords, findOn, type Matches, MOST, noMatches, query, stepped, withPages } from './read/find'
 import { Blocks } from './read/blocks'
-import { glyphAtOffset, type PageText, pageText } from './read/glyphs'
+import { layerGlyph } from './read/layer'
+import { type PageText, pageText } from './read/glyphs'
 import { jumped, NO_TRAIL, type Trail, travelled } from './read/history'
 import { type Labels, printedLabels } from './read/labels'
 import { inferLabels } from './read/labelsInfer'
 import { type Entry, type Item, readOutline, type Spot } from './read/outline'
-import { fold, glyphsIn, indexPage, type PageIndex } from './read/pageIndex'
+import { fold, glyphsIn, indexForReader, type PageIndex } from './read/pageIndex'
 import { afterFirstPaint, marksByWindow, marksIdle } from './read/marks'
 import { AROUND, inOrder, type Mark, NO_PAGE, ordered, type Page, runningLines, runsOn, type Span, textAcross } from './read/text'
 import { between, fitted, type Pose, textBlock } from './read/textBlock'
@@ -99,6 +100,7 @@ export const NO_BOOK = createStore<BookState>(() => BLANK)
 
 interface PageView {
   id: number
+  textLayer?: { div: HTMLElement; highlighter: { textDivs: Node[] | null } }
   renderingState: number
   destroy(): void
   div: HTMLElement
@@ -129,11 +131,13 @@ export class Book {
   private pages?: HTMLElement
   /** Where to be once every page's size is known, unless the person scrolled. */
   private aim?: Spot
-  private runs = new WeakMap<Element, Map<Node, number>>()
 
   private keyed?: Promise<string>
   get key() {
-    return (this.keyed ??= keyOf(this.bytes))
+    if (this.keyed) return this.keyed
+    const key = this.keyed = keyOf(this.bytes)
+    void key.catch(() => { if (this.keyed === key) this.keyed = undefined })
+    return key
   }
 
   constructor(host: HTMLDivElement, private bytes: Uint8Array, reading: Reading) {
@@ -393,8 +397,14 @@ export class Book {
     this.set({ zoom })
     if (!this.viewer?.pagesCount) return
     const at = this.aim ?? this.state.spot
-    if (typeof zoom === 'string') this.viewer.currentScaleValue = zoom === 'fit_width' ? 'page-width' : 'page-fit'
-    else this.viewer.currentScale = zoom.scale * POINT
+    if (typeof zoom === 'string') {
+      this.viewer.currentScaleValue = zoom === 'fit_width' ? 'page-width' : 'page-fit'
+      // The spread keeps 5 px at each side of each page (pages.css): fit width makes room for them.
+      if (zoom === 'fit_width' && this.state.layout === 'book') {
+        const room = this.host.clientWidth
+        if (room > 40) this.viewer.currentScale *= (room - 20) / room
+      }
+    } else this.viewer.currentScale = zoom.scale * POINT
     this.place(at)
   }
   /** `origin`: the point of the window that stays where it is. Else the middle of the view does. */
@@ -555,7 +565,7 @@ export class Book {
     if (this.gone) return text
     this.texts.set(number, text)
     const index = this.index[number - 1]
-    if (!index || index.textStarts === NO_SNIPPET) this.index[number - 1] = indexPage(text.glyphs)
+    if (!index || index.textStarts === NO_SNIPPET) this.index[number - 1] = indexForReader(text)
     for (const old of this.texts.keys()) {
       if (this.texts.size <= HELD) break
       if (this.state.frames.some((frame) => frame.page === old)) continue
@@ -572,7 +582,7 @@ export class Book {
     if (this.indexing || this.state.finding || this.wanted || this.texts.has(at + 1)) return
     const page = this.index[at]
     if (!page || page.textStarts === NO_SNIPPET) return
-    this.index[at] = { ...page, text: '', textStarts: NO_SNIPPET }
+    this.index[at] = { ...page, forFind: undefined, text: '', textStarts: NO_SNIPPET }
     this.reading = undefined
   }
 
@@ -624,9 +634,9 @@ export class Book {
       const at = (from + n) % pages
       if (!this.index[at] || this.index[at].textStarts === NO_SNIPPET) {
         const page = await this.pdf.getPage(at + 1)
-        const text = pageText(await page.getTextContent({ includeMarkedContent: true, disableNormalization: true }), page.getViewport({ scale: 1 }), measure).glyphs
+        const text = pageText(await page.getTextContent({ includeMarkedContent: true, disableNormalization: true }), page.getViewport({ scale: 1 }), measure)
         if (this.gone) return
-        this.index[at] = indexPage(text)
+        this.index[at] = indexForReader(text)
       }
       found.push(at)
       if (performance.now() - since < 60 && n < pages - 1) continue
@@ -664,7 +674,7 @@ export class Book {
     const found = [...pages].sort((a, b) => a - b).flatMap((page) => {
       const index = this.index[page]
       if (!index || index.textStarts === NO_SNIPPET || matches.searched[page]) return []
-      const hits = findOn(page, index, this.wanted!, room)
+      const hits = findOn(page, index.forFind ?? index, this.wanted!, room)
       room -= hits.length
       return [{ page, hits }]
     })
@@ -836,16 +846,9 @@ export class Book {
     const layer = (node instanceof Element ? node : node.parentElement)?.closest('.textLayer')
     const page = Number(layer?.closest<HTMLElement>('.page')?.dataset.pageNumber)
     const text = this.texts.get(page)
-    if (!layer || !text) return
-    let runs = this.runs.get(layer)
-    if (!runs) this.runs.set(layer, (runs = new Map([...layer.querySelectorAll('span[role=presentation]')].map((span, n) => [span as Node, n]))))
-    const span = node instanceof Element ? node : node.parentElement!
-    const own = runs.get(span)
-    if (own !== undefined) return { page: page - 1, glyph: glyphAtOffset(text, own, node instanceof Element && offset ? Infinity : offset) }
-    // Between spans: the first one after this place.
-    const at = node.childNodes[offset] ?? node
-    for (const [one, n] of runs) if (at.compareDocumentPosition(one) & (Node.DOCUMENT_POSITION_FOLLOWING | Node.DOCUMENT_POSITION_CONTAINED_BY) || one === at) return { page: page - 1, glyph: text.runs[n]!.first }
-    return { page: page - 1, glyph: text.glyphs.length }
+    const drawn = this.view(page)?.textLayer
+    if (!text || !drawn || drawn.div !== layer || !drawn.highlighter.textDivs) return
+    return { page: page - 1, glyph: layerGlyph(text, drawn.highlighter.textDivs, node, offset) }
   }
   clearSelection() {
     if (this.state.selection) this.set({ selection: undefined })

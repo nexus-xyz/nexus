@@ -2,6 +2,7 @@ import { type ClipboardEvent, type KeyboardEvent, memo, type ReactNode, Suspense
 import { Plus } from 'lucide-react'
 import { dropReplies, keepDraft, onDraft, readDraft, repliesOf, restoreStashed, stash, stashed, takeSent, useReplies } from '@/models/drafts'
 import { cursorWanted } from '@/models/box'
+import { usePhone } from '@/models/settings'
 import { keysLabel } from '@/models/keys'
 import { follows, letGo, sending, useSending } from '@/models/sending'
 import { samePerson } from '@/models/scope'
@@ -17,11 +18,12 @@ import { joinRefs, type Ref, splitRefs } from '@/lib/artifactRefs'
 import { Chips } from './Chips'
 import { Refs } from './Refs'
 import { Replies } from './Replies'
-import { Box, SendButton, Shell, StopButton, Tools, Tray } from './shell'
+import { Box, PHONE_FIELD, SendButton, Shell, StopButton, Tools, Tray } from './shell'
 import { Stash } from './Stash'
 import { addFiles, cloudStop, filesOf, NEXUS_NO_FILES, removeFile, useFiles } from './files'
 import type { SuggestionsProps } from './Suggestions'
 import { type Suggestion, useSuggestions } from './sources'
+import type { ProjectFiles } from './projectFiles'
 import { complete, needsWords, recall, type Recall, wordAt, type Word } from './words'
 
 /** A key pressed in the box does not draw it. */
@@ -32,6 +34,8 @@ export interface ComposerProps {
   draft: string
   session?: string
   placeholder: string
+  /** The same in fewer words, for one line of a phone. */
+  brief?: string
   /** A turn runs: an empty composer offers Stop, and a message goes to the queue. */
   busy?: boolean
   /** Sending has to wait, such as while a session starts. Typing does not. */
@@ -46,12 +50,16 @@ export interface ComposerProps {
   nexus?: boolean
   /** It goes to a cloud session, which does not take every file. */
   cloud?: boolean
+  /** With no session yet: the project whose files "@" finds. */
+  projectFiles?: ProjectFiles
   /** What a pressed message waits for. */
   note?: string
   /** Two rows of text and the buttons under them, also while it is empty. */
   tall?: boolean
   /** The tray, left: where the message goes. */
   where?: ReactNode
+  /** On a phone: what `where` has no room for. */
+  rest?: ReactNode
   /** The tray, right: who answers and how, and what is left to pay with. */
   children?: ReactNode
   /** What the person sent before, the oldest first: Up and Down walk it. Read when a key asks for it. */
@@ -80,33 +88,41 @@ export const sendBox = async (draft: string) => boxes.get(draft)?.(true)
 
 // What stands around the words, apart: a key draws the words again and nothing else (dev/draws.ts).
 
-const Attach = memo(({ onClick }: { onClick(): void }) => <IconButton icon={Plus} label="Attach files" className="rounded-tool!" onClick={onClick} />)
+const Attach = memo(({ onClick }: { onClick(): void }) => <IconButton icon={Plus} label="Attach files" className="rounded-tool! phone:size-11" onClick={onClick} />)
 
-const End = memo(({ draft, session, onStop, sends, why, busy, blocked, onSend }: Pick<ComposerProps, 'draft' | 'session' | 'onStop' | 'why' | 'busy' | 'blocked'> & { sends: boolean; onSend(): void }) => (
+const End = memo(function End({ draft, session, onStop, sends, why, busy, blocked, onSend }: Pick<ComposerProps, 'draft' | 'session' | 'onStop' | 'why' | 'busy' | 'blocked'> & { sends: boolean; onSend(): void }) {
+  // On a phone an empty box offers a call, and one with words in it Send, in the same place.
+  const phone = usePhone()
+  return (
   <Tools>
     {/* Named here, not by a slot: its code then comes with the box and is no part of the first load. */}
     <Microphone field={draft} />
-    <Slot name="composer.tools" draft={draft} session={session} />
+    {!(phone && sends) && <Slot name="composer.tools" draft={draft} session={session} />}
     {onStop && <StopButton onClick={onStop} />}
     {/* Always there, and off with nothing to send. While a turn runs an empty box has Stop in its place. */}
-    {(sends || !onStop) && <SendButton label={why ?? (busy ? `Send. ${keysLabel('Mod+Enter')} sends it after this turn` : 'Send')} shortcut={!why} disabled={blocked || !sends} onClick={onSend} />}
+    {(sends || !(onStop || phone)) && <SendButton label={why ?? (busy ? `Send. ${keysLabel('Mod+Enter')} sends it after this turn` : 'Send')} shortcut={!why} disabled={blocked || !sends} onClick={onSend} />}
   </Tools>
-))
+  )
+})
 
 /** With nothing to choose the box is all there is, but for drafts that were put aside. */
-const Under = memo(({ draft, where, children, open, onOpenChange }: Pick<ComposerProps, 'draft' | 'where' | 'children'> & { open: boolean; onOpenChange(open: boolean): void }) => (
-  <Tray where={where} className={!where && !children ? 'hidden has-[button]:flex' : undefined}>
-    {children}
-    <Stash draft={draft} open={open} onOpenChange={onOpenChange} />
-  </Tray>
-))
+const Under = memo(function Under({ draft, where, rest, children, open, onOpenChange }: Pick<ComposerProps, 'draft' | 'where' | 'rest' | 'children'> & { open: boolean; onOpenChange(open: boolean): void }) {
+  const phone = usePhone()
+  const drafts = <Stash draft={draft} open={open} onOpenChange={onOpenChange} />
+  return (
+    <Tray where={where} rest={phone && <>{rest}{drafts}</>} className={!where && !children ? 'hidden has-[button]:flex' : undefined}>
+      {children}
+      {!phone && drafts}
+    </Tray>
+  )
+})
 
 /**
  * The message box, and the tray under it. Enter sends, Shift+Enter starts a new line. It is one line until the text
  * wraps: then the text takes the whole width with the buttons under it, until the box is empty again. (Going back as
  * soon as the text fits would jump: beside the buttons it wraps sooner than over them.)
  */
-export function Composer({ draft, session, placeholder, busy, blocked, why: given, quiet, onBlocked, nexus, cloud, note, tall = false, where, children, history, suggestion, onSend, onStop, onEmptyEnter }: ComposerProps) {
+export function Composer({ draft, session, placeholder, brief, busy, blocked, why: given, quiet, onBlocked, nexus, cloud, projectFiles, note, tall = false, where, rest, children, history, suggestion, onSend, onStop, onEmptyEnter }: ComposerProps) {
   const field = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
   const listId = useId()
@@ -125,13 +141,15 @@ export function Composer({ draft, session, placeholder, busy, blocked, why: give
   const stop = cloud ? cloudStop(files) : undefined
   const why = stop ?? given
   const invite = useInvite(draft)
-  const found = useSuggestions(word, session, nexus)
+  const found = useSuggestions(word, session, nexus, projectFiles)
   // Comments on diff lines (the Changes tool) go with the message, also with nothing typed.
   const comments = useCommentCount(draft)
   // Passages of answers that the person replied to go with it too.
   const replies = useReplies((all) => all[draft])
   const empty = !text.trim() && files.length === 0 && comments === 0 && !replies?.length
-  const offered = !text && suggestion
+  const phone = usePhone()
+  // A phone has no Tab to take it with.
+  const offered = !text && !phone && suggestion
   const stops = !!busy && !!onStop
 
   // Referenced artifacts are chips; the box holds the person's own words.
@@ -143,7 +161,8 @@ export function Composer({ draft, session, placeholder, busy, blocked, why: give
   }
 
   const [wrapped, setWrapped] = useState(false)
-  const stacked = tall || wrapped
+  // A phone has no room for the words beside its buttons.
+  const stacked = tall || wrapped || phone
   useLayoutEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- measured before the first paint of what was typed
     if (!split.body) setWrapped(false)
@@ -303,6 +322,8 @@ export function Composer({ draft, session, placeholder, busy, blocked, why: give
       }
     }
     if (e.key !== 'Enter' || e.shiftKey) return
+    // A key that is still down from the message before it asks for nothing more, and never stops the agent.
+    if (empty && e.repeat) return void e.preventDefault()
     if (empty && onEmptyEnter?.(e.metaKey || e.ctrlKey)) return void e.preventDefault()
     // Mod+Enter in an empty field is a shortcut of the session (features/session/register.ts).
     if (empty && (e.metaKey || e.ctrlKey)) return
@@ -346,7 +367,7 @@ export function Composer({ draft, session, placeholder, busy, blocked, why: give
             ref={field}
             rows={1}
             value={split.body}
-            placeholder={invite ?? (offered ? `${offered}  ·  Tab` : placeholder)}
+            placeholder={invite ?? (offered ? `${offered}  ·  Tab` : (phone && brief) || placeholder)}
             aria-label={placeholder}
             aria-description={quiet ? why : undefined}
             aria-autocomplete="list"
@@ -360,9 +381,9 @@ export function Composer({ draft, session, placeholder, busy, blocked, why: give
             onBlur={() => setWord(undefined)}
             onKeyDown={press}
             onPaste={paste}
-            className={cn('selectable row-start-1 field-sizing-content max-h-[clamp(38px,25vh,240px)] w-full resize-none bg-transparent py-2 text-box text-foreground outline-none placeholder:text-faint focus-visible:shadow-none focus-visible:outline-none', stacked ? 'col-span-full px-2.5' : 'col-start-2 mb-1 px-1.5', tall && 'min-h-[calc(2lh+16px)]', invite === 'Speak now' && 'placeholder:text-foreground')}
+            className={cn('selectable row-start-1 field-sizing-content max-h-[clamp(38px,25vh,240px)] phone:max-h-[calc(var(--seen-height,100dvh)*0.3)] w-full resize-none bg-transparent py-2 text-box text-foreground outline-none placeholder:text-faint focus-visible:shadow-none focus-visible:outline-none', PHONE_FIELD, stacked ? 'col-span-full px-2.5' : 'col-start-2 mb-1 px-1.5', tall && 'min-h-[calc(2lh+16px)]', invite === 'Speak now' && 'placeholder:text-foreground')}
           />
-          <div className={cn('col-start-1 flex pb-2 pl-0.5', stacked ? 'row-start-2' : 'row-start-1')}>
+          <div className={cn('col-start-1 flex pb-2 pl-0.5 phone:-ml-1.5 phone:pb-1.5', stacked ? 'row-start-2' : 'row-start-1')}>
             {!nexus && (
               <>
                 <input ref={picker} type="file" multiple hidden onChange={(e) => (void addFiles(draft, [...(e.target.files ?? [])]), (e.target.value = ''))} />
@@ -381,7 +402,7 @@ export function Composer({ draft, session, placeholder, busy, blocked, why: give
           </div>
         )}
       </Box>
-      <Under draft={draft} where={where} open={stashOpen} onOpenChange={setStashOpen}>
+      <Under draft={draft} where={where} rest={rest} open={stashOpen} onOpenChange={setStashOpen}>
         {children}
       </Under>
       </Shell>

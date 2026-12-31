@@ -154,6 +154,12 @@ fn origin_of(dest: &Path, path: &str) -> Option<Origin> {
     })
 }
 
+/// The addresses of `dest`'s `origin` as git takes them, `insteadOf` followed. Empty when it does not say.
+pub(crate) fn origin_urls(dest: &Path, path: &str) -> Vec<String> {
+    let urls = origin_of(dest, path).map(|origin| origin.urls).unwrap_or_default();
+    urls.lines().map(String::from).collect()
+}
+
 /// The clones a setup run took and has not yet given back clean: taken back from its OS user, and its planted git
 /// config and hooks taken out ([`run_setup`]). A fetch as the host's user runs neither on files it does not own nor
 /// with what the setup planted. A run that stops midway leaves its clones here.
@@ -940,6 +946,28 @@ fn take_copy(
     }
 }
 
+/// Brings the clone of GitHub's `source`, at `dest`, to the newest commit of `at`'s branch, else of the default one.
+/// `dest` stays where it is. What git does not track stays too.
+pub(crate) fn refresh_at(
+    source: &Source,
+    at: &Checkout,
+    dest: &Path,
+    path: &str,
+    auth: &GithubAuth,
+) -> Result<(), String> {
+    let (Some(parent), Some(name)) = (dest.parent(), dest.file_name().and_then(|name| name.to_str())) else {
+        return Err("no folder name".into());
+    };
+    let at = Checkout {
+        folder: Some(name.to_string()),
+        branch: at.branch.clone(),
+    };
+    let parent = parent.to_string_lossy();
+    refresh(source, &at, dest, &parent, Path::new("/"), path, Some(auth), &|_| {})
+        .map(drop)
+        .map_err(|(_, error)| error)
+}
+
 /// Moves the saved copy at `copy` to the clone's folder (`at`'s, else the repository's name), and fetches and checks
 /// out `origin`'s default branch, or `at`'s branch, at its newest commit, shallow and blobless as a clone. Its history
 /// follows in the background ([`deepen`]). `chosen` hears the clone's folder first. On an error, where the copy is now.
@@ -1047,6 +1075,7 @@ pub fn project_setup(
         end: END_SETUP_USER,
         early,
         began: None,
+        begins: None,
     };
     end_earlier_run(name)?;
     run_setup(dest, others, home, path, &run, secrets, progress, report)
@@ -1095,6 +1124,7 @@ pub(crate) fn run_project_setup(
         end: END_SETUP_USER,
         early: None,
         began: None,
+        begins: None,
     };
     run_setup(
         dest,
@@ -1126,6 +1156,7 @@ pub(crate) fn run_project_setup_with(
         end: END_SETUP_USER,
         early: None,
         began: None,
+        begins: None,
     };
     let result = run_setup(dest, &[], home, path, &run, secrets, &|_| {}, &mut report);
     (result, report.failure)
@@ -1149,6 +1180,7 @@ pub(crate) fn run_project_setup_as_user(
         end: END_SETUP_USER,
         early: None,
         began: None,
+        begins: None,
     };
     let mut report = RunReport::default();
     if let Err(why) = end_earlier_run(run.name) {
@@ -1176,6 +1208,7 @@ pub(crate) fn run_project_setup_early(
         end,
         early: Some(early),
         began: None,
+        begins: None,
     };
     let mut report = RunReport::default();
     let none = Secrets::default();
@@ -1202,6 +1235,7 @@ pub(crate) fn run_project_setup_ending(
         end,
         early: None,
         began: None,
+        begins: None,
     };
     let mut report = RunReport::default();
     let secrets = Secrets::default();
@@ -1282,7 +1316,8 @@ pub(crate) fn setup_cut_off(dest: &Path, home: &Path) -> bool {
 
 /// Runs the script of a setup that was cut off beside the agent again, with the repositories as they were when it
 /// `began`. The clones are the agent's meanwhile: the run gets copies, or None: it did not start, as this
-/// machine cannot keep it apart now. Call it after [`setup_cut_off`].
+/// machine cannot keep it apart now, or `begins`, asked right before the script begins, said no. Call it after
+/// [`setup_cut_off`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn setup_again(
     dest: &Path,
@@ -1292,6 +1327,7 @@ pub(crate) fn setup_again(
     path: &str,
     secrets: &Secrets,
     began: &[Began],
+    begins: &dyn Fn() -> bool,
     report: &mut RunReport,
 ) -> Option<Result<(), String>> {
     let run = Run {
@@ -1302,6 +1338,7 @@ pub(crate) fn setup_again(
         end: END_SETUP_USER,
         early: None,
         began: Some(began),
+        begins: Some(begins),
     };
     let ran = run_setup(dest, others, home, path, &run, secrets, &|_| {}, report);
     (!report.not_apart).then_some(ran)
@@ -1328,6 +1365,8 @@ struct Run<'a> {
     /// What a run that was cut off began with, one for each repository. An agent works in the clones: this run
     /// goes apart from it or not at all.
     began: Option<&'a [Began]>,
+    /// Asked once all is ready, right before the script begins: false, and it does not.
+    begins: Option<&'a dyn Fn() -> bool>,
 }
 
 /// Runs the script at `dest`'s [`SAVED_SETUP`] in the project's folder ([`project_folder`]); as its own OS user when
@@ -1352,6 +1391,7 @@ fn run_setup(
         end,
         early: _,
         began,
+        begins,
     } = *run;
     let script = dest.join(SAVED_SETUP);
     if !executable(&script) {
@@ -1468,6 +1508,10 @@ fn run_setup(
             }
             return Err(format!("{why}. Its output is in ~/{SETUP_LOG}."));
         }
+    }
+    if begins.is_some_and(|begins| !begins()) {
+        report.not_apart = true;
+        return Err(format!("{name} could not run: that it began could not be saved."));
     }
     let mut ended = Ok(());
     let ran = if separate {
@@ -2748,7 +2792,23 @@ fn executable(file: &Path) -> bool {
 /// Clones `plan` into `dest` (a [`destination`]), with `path` as git's `PATH`, telling `progress` where it stands. A
 /// failed attempt leaves nothing at `dest`.
 pub fn clone(plan: &Plan, dest: &Path, path: &str, progress: &dyn Fn(Progress)) -> Result<(), String> {
-    clone_within(plan, dest, path, STALL_LIMIT, None, &AtomicBool::new(false), progress)
+    clone_within(
+        plan,
+        dest,
+        path,
+        STALL_LIMIT,
+        None,
+        &AtomicBool::new(false),
+        None,
+        progress,
+    )
+}
+
+/// [`clone`] made in `staging` and moved to `dest` once whole, so nobody reads half a repository. It signs in through
+/// git's configured helper: a repository fetched after a cloud machine's setup, through its push grant.
+pub(crate) fn clone_into_place(plan: &Plan, staging: &Path, dest: &Path, path: &str) -> Result<(), String> {
+    let stop = AtomicBool::new(false);
+    clone_within(plan, staging, path, STALL_LIMIT, None, &stop, Some(dest), &|_| {})
 }
 
 /// [`clone`], signed in to GitHub with `auth` instead of the person's GitHub CLI: a cloud machine's own setup at boot.
@@ -2761,9 +2821,10 @@ pub fn clone_with(
     stop: &AtomicBool,
     progress: &dyn Fn(Progress),
 ) -> Result<(), String> {
-    clone_within(plan, dest, path, STALL_LIMIT, Some(auth), stop, progress)
+    clone_within(plan, dest, path, STALL_LIMIT, Some(auth), stop, None, progress)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn clone_within(
     plan: &Plan,
     dest: &Path,
@@ -2771,6 +2832,7 @@ fn clone_within(
     stall: Duration,
     auth: Option<&GithubAuth>,
     stop: &AtomicBool,
+    then: Option<&Path>,
     progress: &dyn Fn(Progress),
 ) -> Result<(), String> {
     let blobless = blobless();
@@ -2796,6 +2858,16 @@ fn clone_within(
             progress,
         ) {
             Outcome::Done => {
+                let dest = match then {
+                    Some(to) => {
+                        std::fs::rename(dest, to).map_err(|error| {
+                            remove_clone(dest);
+                            format!("Could not move the clone to {}: {error}", to.display())
+                        })?;
+                        to
+                    }
+                    None => dest,
+                };
                 // A new clone in the folder: a hold an earlier setup left on it is not this clone's.
                 release_history(dest);
                 if blobless {
@@ -3000,7 +3072,7 @@ fn ssh_refused(said: &str) -> bool {
 }
 
 /// What went wrong, for a person: git's `fatal:` and `error:` lines, with what to do when it could not sign in.
-fn failure(url: &str, said: &str) -> String {
+pub(crate) fn failure(url: &str, said: &str) -> String {
     if ssh_refused(said) {
         return format!(
             "The host refused this machine's SSH key, or its host key isn't known yet ({}). Add the key to the host, \
@@ -4301,7 +4373,13 @@ mod tests {
         let error = clone(&missing, &root.join("gone"), &path, &|_| {})
             .err()
             .unwrap_or_default();
-        assert!(error.contains("does not exist"), "{error}");
+        // git's own words, which differ for a missing local folder on Windows.
+        let said = if cfg!(windows) {
+            "does not appear to be a git repository"
+        } else {
+            "does not exist"
+        };
+        assert!(error.contains(said), "{error}");
         assert!(!root.join("gone").exists());
 
         // A folder another clone filled since it was checked is left as it is.
@@ -4404,6 +4482,7 @@ mod tests {
             Duration::from_millis(500),
             None,
             &AtomicBool::new(false),
+            None,
             &|_| {},
         )
         .err()

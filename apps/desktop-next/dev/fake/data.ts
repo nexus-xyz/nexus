@@ -1,3 +1,4 @@
+import { resetsSoon } from '../../src/shared/view-models/time'
 import type { Listing, Place, SessionRow } from '../../src/shared/nexus-kit/protocol/types'
 
 // Small builders for what a world has. A session is its row and the events of its log. The fake works out the rest,
@@ -5,6 +6,9 @@ import type { Listing, Place, SessionRow } from '../../src/shared/nexus-kit/prot
 
 /** The time in each world when it starts. */
 export const START = Date.parse('2026-12-21T07:00:00Z')
+/** When a used-up plan resets, by the fake engine's clock, and how a line of the engine says it. */
+export const RESETS = new Date(START + 2.4 * 3_600_000).toISOString()
+export const UNTIL = `until your plan resets ${resetsSoon(Date.parse(RESETS), START)}.`
 const born = new WeakMap<object, number>()
 /** The time in a world, in ms. It is the clock that its core protocol servers have, so nothing says two times. */
 export const clockOf = (world: object): number => {
@@ -78,12 +82,14 @@ export function tool(name: string, input: object, output?: string, isError = fal
   const start = { kind: 'tool', id: call, name, input, parent: null }
   return output === undefined ? [start] : [start, { kind: 'toolResult', id: call, output, isError, truncated: false, parent: null }]
 }
+/** The agent can remember the answer until the session ends. */
+export const FOR_SESSION = { type: 'addRules', raw: { type: 'addRules', behavior: 'allow', destination: 'session' } }
 /** A call that waits for the person to allow it. */
-export function asks(name: string, input: object, description: string | null = null): Event[] {
+export function asks(name: string, input: object, description: string | null = null, suggestions: object[] = []): Event[] {
   const call = id('tool')
   return [
     { kind: 'tool', id: call, name, input, parent: null },
-    { kind: 'approval', requestId: id('rq'), toolUseId: call, tool: name, input, description, suggestions: [] },
+    { kind: 'approval', requestId: id('rq'), toolUseId: call, tool: name, input, description, suggestions },
   ]
 }
 /** A whole turn: `turn('Fix it', text('Done.'))`. */

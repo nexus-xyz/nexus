@@ -313,6 +313,44 @@ async fn an_update_does_not_wait_for_a_wake_up_and_the_next_nexus_starts_it_once
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// Nexus is killed, or the computer loses power, while the idle agent waits: no run's end says that the wake-up is
+/// lost. The next Nexus says it, once.
+#[tokio::test]
+async fn a_wake_up_lost_in_a_crash_is_reported_once() {
+    let (s, id) = waiting("wake-crash", "600").await;
+    // The store as it is at that moment, for the Nexus after it.
+    let after = s.root.join("after");
+    std::fs::create_dir_all(&after).expect("folder");
+    for part in ["workbench.sqlite3", "workbench.sqlite3-wal"] {
+        std::fs::copy(s.root.join(part), after.join(part)).expect("the store at that moment");
+    }
+    let start = || {
+        let store = Store::open(&after.join("workbench.sqlite3")).expect("store");
+        let config = Config {
+            scope: "gw|org".into(),
+            worktrees: Some(s.root.join("worktrees")),
+            shell: nexus_workbench::process::Shell::sh(),
+            ..Config::default()
+        };
+        Workbench::new(store, s.host.clone(), updated(config, HOUR)).expect("start again")
+    };
+    for run in ["the next start", "the start after it"] {
+        let again = start();
+        let lost = lost(&again.events(&id, 0).expect("events"));
+        assert_eq!(lost.len(), 1, "{run}: {lost:?}");
+        assert!(
+            lost[0].ends_with("will not come: the agent's process ended. Send a message to continue."),
+            "{}",
+            lost[0]
+        );
+        assert_eq!(thread(&again, &id).wake, None);
+        assert_eq!(turns(&again, &id), 1, "it starts nothing");
+        again.shutdown().await;
+    }
+    s.workbench.shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 #[tokio::test]
 async fn a_kept_wake_up_whose_time_is_long_past_starts_nothing() {
     let (s, id) = waiting("wake-late", "0.1").await;
@@ -374,6 +412,32 @@ async fn a_message_a_stop_an_archive_and_a_quit_end_a_kept_wake_up() {
         let _ = std::fs::remove_dir_all(&s.root);
     });
     futures::future::join_all(runs).await;
+}
+
+/// The machine shuts down under the host, as a cloud machine that sleeps does: the line for the lost wake-up says so,
+/// and not that Nexus quit. So it is for an idle agent's wake-up, and for one kept over an update.
+#[tokio::test]
+async fn a_wake_up_lost_when_the_machine_stops_says_so() {
+    for kept in [false, true] {
+        let (s, id) = waiting(&format!("wake-machine-stop-{kept}"), "600").await;
+        let workbench = if kept {
+            update(&s.workbench).await;
+            next(&s, HOUR)
+        } else {
+            s.workbench.clone()
+        };
+        assert!(thread(&workbench, &id).wake.is_some());
+        workbench.shutdown_machine().await;
+        let events = wait_for(&workbench, &id, |events| !lost(events).is_empty()).await;
+        let lost = lost(&events);
+        assert_eq!(lost.len(), 1, "{lost:?}");
+        assert!(
+            lost[0].ends_with(": this machine shut down. Send a message to continue."),
+            "kept: {kept}: {}",
+            lost[0]
+        );
+        let _ = std::fs::remove_dir_all(&s.root);
+    }
 }
 
 /// Someone else who uses the computer starts nothing in the session. Its own person gets the wake-up when they are

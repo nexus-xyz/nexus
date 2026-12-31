@@ -2,7 +2,13 @@ import { beforeEach, expect, test, vi } from 'vitest'
 import { closePane, openTool, usePane } from '../pane'
 import { artifactOf, pageKey, showArtifact, showArtifacts, showVersion } from './artifacts'
 import { filesView, setDraft } from './files'
-import { pauseFollowing, resumeFollowing, touched, useFollow } from './follow'
+import { pauseFollowing, resumeFollowing, resumeLabel, touched, useFollow } from './follow'
+
+test('the way back names what was missed, and only when something was', () => {
+  expect(resumeLabel(0)).toBe('Resume following')
+  expect(resumeLabel(1)).toBe('Resume following · 1 new')
+  expect(resumeLabel(12)).toBe('Resume following · 12 new')
+})
 
 const open = () => usePane.getState().open.s
 
@@ -79,4 +85,18 @@ test('each session keeps its own artifact, and showing one opens no pane', () =>
   expect(artifactOf('one').open).toBe(pageKey('pag_1'))
   expect(artifactOf('two')).toMatchObject({ open: undefined, last: pageKey('pag_2') })
   expect(usePane.getState().open.one).toBeUndefined()
+})
+
+test('a video request marks a closed pane and follows the latest request when the person resumes', () => {
+  touched('s', { tool: 'video' })
+  expect(open()).toBeUndefined()
+  expect(useFollow.getState().dots.s?.video).toBe(true)
+  openTool('s', 'files')
+  pauseFollowing('s')
+  touched('s', { tool: 'video' })
+  expect(open()).toBe('files')
+  expect(useFollow.getState().missed.s).toBe(1)
+  resumeFollowing('s')
+  expect(open()).toBe('video')
+  expect(useFollow.getState().dots.s?.video).toBeUndefined()
 })

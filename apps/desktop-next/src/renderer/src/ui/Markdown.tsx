@@ -1,5 +1,6 @@
 import { type ComponentProps, createContext, memo, type ReactNode, useContext, useEffect, useState, useSyncExternalStore } from 'react'
-import { type PluginConfig, type StreamdownProps, Streamdown } from 'streamdown/core'
+import type { Root, RootContent } from 'mdast'
+import { defaultRehypePlugins, defaultRemarkPlugins, type DefaultComponents, type PluginConfig, type StreamdownProps, Streamdown } from 'streamdown/core'
 import { codeReference, type FileLink, fileReference } from '@/lib/fileLinks'
 import { pageLink } from '@/lib/pageLinks'
 import { richText, withoutMarks } from '@/lib/richText'
@@ -7,6 +8,7 @@ import { Button } from './Button'
 import { CodeBlock } from './CodeBlock'
 import { ContextMenu, ContextMenuItem } from './ContextMenu'
 import { Dialog } from './Dialog'
+import { direction } from './direction'
 import { highlighter } from './highlighter'
 import { HoverCard } from './HoverCard'
 import { RemotePicture } from './Picture'
@@ -107,12 +109,40 @@ function Code({ children, node: _node, className, ...props }: ComponentProps<'co
   return <FileChip file={file}>{code}</FileChip>
 }
 
-function Link({ children, href }: ComponentProps<'a'> & { node?: unknown }) {
+// The parser names both ends of a footnote so.
+const FOOTNOTE = /^#user-content-fn(ref)?-/
+
+/** The number of a footnote, or the arrow back from it. The focus goes to the other end, and the text scrolls to it. */
+function Footnote({ children, href, id, back }: { children: ReactNode; href: string; id?: string; back: boolean }) {
+  return (
+    <button
+      type="button"
+      id={id}
+      data-streamdown="link"
+      title={back ? 'Back to the text' : 'Go to the footnote'}
+      // The arrow alone says nothing to a screen reader.
+      aria-label={back ? 'Back to the text' : undefined}
+      className={`${chip} text-info`}
+      onClick={(e) => {
+        const end = e.currentTarget.closest('.prose')?.querySelector<HTMLElement>('#' + CSS.escape(href.slice(1)))
+        // The note itself is no control.
+        if (end && !back) end.tabIndex = -1
+        end?.focus()
+      }}
+    >
+      {children}
+    </button>
+  )
+}
+
+function Link({ children, href, id }: ComponentProps<'a'> & { node?: unknown }) {
   const go = useContext(FileOpener)
   const mark = useContext(Marked)?.(href ?? '', children)
   const file = go && href ? fileReference(href) : undefined
   const [asked, setAsked] = useState(false)
   if (mark) return mark
+  const footnote = href && FOOTNOTE.exec(href)
+  if (footnote) return <Footnote href={href} id={id} back={!!footnote[1]}>{children}</Footnote>
   if (file) return <FileChip file={file}>{children}</FileChip>
   return (
     <External href={href ?? ''} asked={asked} setAsked={setAsked}>
@@ -165,6 +195,7 @@ function External({ children, href, asked, setAsked }: { children: ReactNode; hr
         <Dialog
           open
           onOpenChange={setAsked}
+          returnFocusOnCancel
           title="Open this link?"
           cancel="Cancel"
           description={href}
@@ -183,21 +214,80 @@ function External({ children, href, asked, setAsked }: { children: ReactNode; hr
 }
 
 // `main.rs:12` and `file:` links read as unknown schemes, which the sanitizer drops.
-const asPaths = (text: string) => text.replace(/\]\((?=[\w.-]+\.\w+:\d)/g, '](./').replace(/\]\(file:\/\/(?=\/)/g, '](')
+const pathStart = String.raw`\]\((file:\/\/(?=\/)|(?=[\w.-]+\.\w+:\d))`
+const pathStarts = new RegExp(pathStart, 'g')
+const pathAtDestination = new RegExp('^' + pathStart)
+const asPaths = (text: string) => text.replace(pathStarts, (_match, scheme: string) => scheme ? '](' : '](./')
+
+// Normalize parsed notebook links before sanitizing. Code examples keep their literal text.
+const notebookLinks: StreamdownProps['remarkPlugins'] = [...Object.values(defaultRemarkPlugins), () => (tree: Root, file) => {
+  const source = String(file)
+  const nodes: (Root | RootContent)[] = [tree]
+  for (const node of nodes) {
+    if ('children' in node) {
+      for (const child of node.children) nodes.push(child)
+    }
+    if (node.type !== 'link') continue
+    const labelEnd = node.children.at(-1)?.position?.end.offset
+    if (labelEnd === undefined) continue
+    const start = pathAtDestination.exec(source.slice(labelEnd, node.position?.end.offset))
+    if (start) node.url = start[1] ? node.url.slice(start[1].length) : './' + node.url
+  }
+}]
+
+// After the sanitizer, and before the math library turns formulas into elements.
+const directed: StreamdownProps['rehypePlugins'] = [...Object.values(defaultRehypePlugins), direction]
 
 // Only where files open: elsewhere Streamdown's own links and code are used.
 const COMPONENTS: StreamdownProps['components'] = { a: Link, inlineCode: Code, img: RemotePicture }
 const PLAIN: StreamdownProps['components'] = { img: RemotePicture }
 
-export const Markdown = memo(function Markdown({ text, streaming = false }: { text: string; streaming?: boolean }) {
+// A tag that is still being written waits a moment: a line that starts with `<details` would move up when its name is
+// complete. Only the last few letters wait, and never in code. The repair's own tag cutter is off, for it leaves out
+// all that follows `i<b`.
+function holdTag(text: string) {
+  const line = text.slice(text.lastIndexOf('\n') + 1)
+  const paragraph = text.slice(text.lastIndexOf('\n\n') + 1)
+  const fences = text.match(/^[ \t>]*(?:(?:[-*+]|\d+\.) )?(?:```|~~~)/gm)?.length ?? 0
+  const code = fences % 2 === 1 || paragraph.split('`').length % 2 === 0 || /^(?: {4}|\t)/.test(line)
+  return code ? text : text.replace(/<\/?[A-Za-z]{0,10}$/, '')
+}
+
+// What gets closed for a half-written answer. In finished text, what follows a `](` that nothing closes would be lost,
+// unless it is an address that was stopped halfway.
+const COMING: StreamdownProps['remend'] = { htmlTags: false, handlers: [{ name: 'halfTag', handle: holdTag, priority: 5 }] }
+const COME: StreamdownProps['remend'] = { htmlTags: false }
+const NO_LINKS: StreamdownProps['remend'] = { htmlTags: false, links: false, images: false }
+// A `)` that closes it. One behind a quote may belong to a title, so it does not count.
+const CLOSED = /^(?:[^()"']|\([^()"']*\))*\)/
+const HALF_ADDRESS = /^(?:(?:https?:|mailto:|file:|#|\.{0,2}\/|[\w.-]+\/)\S*)?$/
+function repair(text: string, streaming: boolean) {
+  if (streaming) return COMING
+  const at = text.lastIndexOf('](')
+  const rest = text.slice(at + 2).trimEnd()
+  return at < 0 || CLOSED.test(rest) || HALF_ADDRESS.test(rest) ? COME : NO_LINKS
+}
+
+interface MarkdownProps {
+  text: string
+  streaming?: boolean
+  /** Somebody wrote all of it: nothing is closed for them, and nothing that looks half-written is left out. Each block reads in
+   *  the direction of its own words. */
+  whole?: boolean
+  code?: DefaultComponents['code']
+}
+
+export const Markdown = memo(function Markdown({ text, streaming = false, whole = false, code }: MarkdownProps) {
   const source = richText(text)
   const plugins = usePlugins(source)
   const files = useContext(FileOpener) !== null
+  const components = files ? COMPONENTS : PLAIN
+  const content = files && !code ? asPaths(source) : source
   return (
     <div className="prose selectable">
-      <Streamdown plugins={plugins} controls={controls} lineNumbers={false} isAnimating={streaming} animated={false} components={files ? COMPONENTS : PLAIN}>
+      <Streamdown plugins={plugins} controls={controls} lineNumbers={false} isAnimating={streaming} parseIncompleteMarkdown={!whole} remend={repair(content, streaming)} animated={false} components={code ? { ...components, code } : components} remarkPlugins={files && code ? notebookLinks : undefined} rehypePlugins={whole ? directed : undefined}>
         {/* Until the math library is here, a formula reads as its words, not as dollar signs. */}
-        {withoutMarks(files ? asPaths(source) : source, !!plugins.math)}
+        {withoutMarks(content, !!plugins.math)}
       </Streamdown>
     </div>
   )

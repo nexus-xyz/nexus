@@ -106,6 +106,12 @@ function Notes({ notes, unreadable }: { notes: readonly Note[]; unreadable: numb
   // A note that went, or that the filter hides, is not picked.
   const chosen = shown.filter(({ id }) => picked.has(id))
   const name = repositories.find(({ repository }) => repository === at)?.name
+  const empty =
+    at === EVERYWHERE
+      ? { label: 'No notes for all projects', hint: 'Ask an agent to remember something for all projects, or add a note.' }
+      : name
+        ? { label: `No notes for ${name}`, hint: 'Notes for all projects are used here too.' }
+        : { label: 'No notes yet', hint: 'Ask an agent to remember something, or add a note.' }
   const place = async (kind: 'move' | 'copy', which: readonly Note[], to: Choice) => {
     const { done, left } = await placeNotes(kind, which, to.place)
     setPicked(new Set())
@@ -143,18 +149,18 @@ function Notes({ notes, unreadable }: { notes: readonly Note[]; unreadable: numb
           </>
         }
       >
-        {chosen.length > 0 && (
+        {shown.length > 0 && (
           <Row
-            lead={<Checkbox label="Select all notes" checked={chosen.length === shown.length ? true : 'indeterminate'} onCheckedChange={() => setPicked(new Set(chosen.length === shown.length ? [] : shown.map(({ id }) => id)))} />}
-            label={`${chosen.length} selected`}
+            lead={<Checkbox label="Select all notes" checked={chosen.length === shown.length ? true : chosen.length ? 'indeterminate' : false} onCheckedChange={() => setPicked(new Set(chosen.length === shown.length ? [] : shown.map(({ id }) => id)))} />}
+            label={chosen.length ? `${chosen.length} selected` : 'Select all notes'}
           >
-            <Button size="sm" onClick={() => setOpen({ kind: 'move', notes: chosen })}>
+            <Button size="sm" disabled={!chosen.length} onClick={() => setOpen({ kind: 'move', notes: chosen })}>
               Move
             </Button>
-            <Button size="sm" onClick={() => setOpen({ kind: 'copy', notes: chosen })}>
+            <Button size="sm" disabled={!chosen.length} onClick={() => setOpen({ kind: 'copy', notes: chosen })}>
               Copy
             </Button>
-            <Button size="sm" onClick={() => remove(chosen)}>
+            <Button size="sm" disabled={!chosen.length} onClick={() => remove(chosen)}>
               Delete
             </Button>
           </Row>
@@ -188,12 +194,7 @@ function Notes({ notes, unreadable }: { notes: readonly Note[]; unreadable: numb
           </Row>
         ))}
         {shown.length > most && <Row label={`Show all ${shown.length}`} open={() => setMost(Infinity)} />}
-        {shown.length === 0 && (
-          <Row
-            label={name ? `No notes for ${name}` : 'No notes yet'}
-            hint={name ? 'Notes for all projects are used here too.' : 'Ask an agent to remember something, or add a note.'}
-          />
-        )}
+        {shown.length === 0 && <Row label={empty.label} hint={empty.hint} />}
       </Section>
       <Gone repositories={repositories.filter(({ gone, notes }) => gone && notes > 0)} />
       <Exchange repositories={repositories} />

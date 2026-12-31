@@ -34,12 +34,8 @@ pub use super::read_session_result::NAME as READ_SESSION_RESULT;
 pub const WAIT: &str = "wait_sessions";
 pub const LIST: &str = "list_sessions";
 pub const CHECK_USAGE: &str = "check_usage";
+pub use super::whoami::NAME as WHOAMI;
 
-/// Deliver a result or arrange its delivery within the grant's session scope.
-#[cfg(feature = "opencode")]
-pub(crate) fn delivers_result(tool: &str) -> bool {
-    matches!(tool, WAIT | SUBSCRIBE | REPORT | INBOX_READ)
-}
 pub const SUBSCRIBE: &str = "subscribe_session";
 pub const EDIT_MESSAGE: &str = "edit_message";
 pub const MESSAGE_STATUS: &str = "message_status";
@@ -60,7 +56,7 @@ const MODEL_DESCRIPTION: &str = concat!(
 const ALIAS: &str = "It is an alias kept for one release:";
 
 /// The tools, in the order `tools/list` gives them.
-pub const NAMES: [&str; 21] = [
+pub const NAMES: [&str; 22] = [
     START,
     MESSAGE,
     WAIT,
@@ -82,14 +78,15 @@ pub const NAMES: [&str; 21] = [
     UNSCHEDULE,
     REQUEST_ENABLE,
     CHECK_USAGE,
+    WHOAMI,
 ];
 
-/// The tools the agent asks the person for at every call: what they write outlasts the crew. Claude Code gets every
-/// other tool pre-allowed, and Codex approves every other tool itself. A `start_session` in another project asks the
-/// person on its own card ([`crate::session_choice`]). `request_schedule_enable` writes nothing: the person's click on
-/// its card turns the schedule on ([`crate::schedules::approval`]). `schedule_session` only adds a draft: it is off,
-/// never above the session's permission mode, and changes no other schedule ([`Workbench::schedule_for`]). So that
-/// card is the one question.
+/// The tools whose calls write what outlasts the crew. No agent's launch config leaves them to the agent's own check
+/// ([`crate::nexus_tools`]): Nexus's gate decides the call ([`crate::tool_policy`], Reach), and asks the person except
+/// in Full access. A `start_session` in another project asks the person on its own card ([`crate::session_choice`]).
+/// `request_schedule_enable` writes nothing: the person's click on its card turns the schedule on
+/// ([`crate::schedules::approval`]). `schedule_session` only adds a draft: it is off, never above the session's
+/// permission mode, and changes no other schedule ([`Workbench::schedule_for`]).
 pub const ASKS: [&str; 1] = [UNSCHEDULE];
 
 /// Said in every tool that brings back another agent's words.
@@ -484,6 +481,7 @@ pub(crate) fn list(on: SubsessionAgents) -> Vec<Value> {
             "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": true}
         }),
     ];
+    tools.push(super::whoami::definition());
     // The inbox tools go after their aliases, as in `NAMES`.
     let at = tools
         .iter()
@@ -525,6 +523,9 @@ pub(crate) async fn call(
         || grant.and_then(|grant| crate::app_actions::setup_rights::origin(workbench, caller, &grant.agent_id));
     if name == CHECK_USAGE {
         return Some(Call::Now(result(check_usage(workbench, caller, arguments).await)));
+    }
+    if name == WHOAMI {
+        return Some(Call::Now(result(super::whoami::call(workbench, caller).await)));
     }
     if name == LIST_PROJECTS && arguments.is_some_and(|value| !value.is_null() && !value.is_object()) {
         return Some(Call::Now(result(Err(bad(
@@ -585,9 +586,16 @@ pub(crate) async fn call(
                 .map(|status| json!({"session_id": target, "message_id": message_id, "status": status}))
         }),
         LIST if args.get("all").is_some_and(|v| !v.is_boolean()) => Err(bad("all must be a boolean.")),
-        LIST if args.get("all").and_then(Value::as_bool) == Some(true) => workbench
-            .list_sessions_all(caller)
-            .map(|sessions| json!({"sessions":sessions})),
+        LIST if args.get("all").and_then(Value::as_bool) == Some(true) => {
+            workbench.list_sessions_all(caller).and_then(|sessions| {
+                let mut answer = json!({"sessions": sessions});
+                let elsewhere = workbench.list_sessions_elsewhere(caller)?;
+                if !elsewhere.is_empty() {
+                    answer["elsewhere"] = json!(elsewhere);
+                }
+                Ok(answer)
+            })
+        }
         LIST => workbench
             .list_children_everywhere(caller)
             .await
@@ -612,7 +620,7 @@ pub(crate) async fn call(
         },
         ARCHIVE => match optional(args, "session_id") {
             Ok(Some(child)) if is_cloud(workbench, caller, &child) => {
-                Err(workbench.archive_cloud_child(caller, &child))
+                workbench.archive_cloud_child(caller, &child).await
             }
             Ok(target) => workbench.archive_session(caller, target.as_deref()).map(|archived| {
                 let mut result = json!({"session_id": target.as_deref().unwrap_or(caller), "status": "archived",
@@ -691,6 +699,14 @@ fn is_cloud(workbench: &Workbench, caller: &str, child: &str) -> bool {
 pub(crate) fn result(answer: Result<Value, OrchError>) -> Value {
     match answer {
         Ok(value) => text_result(value.to_string(), false),
+        // A tool that can't work where the session runs: why, and what would make it work.
+        Err(OrchError {
+            code,
+            message,
+            fix: Some(fix),
+            gateway_code: None,
+            ..
+        }) => text_result(json!({"code": code, "why": message, "fix": fix}).to_string(), true),
         Err(OrchError {
             gateway_code: Some(code),
             message,
@@ -982,7 +998,8 @@ mod tests {
                 LIST_PROJECTS,
                 MESSAGE_STATUS,
                 INBOX_STATUS,
-                SCHEDULES
+                SCHEDULES,
+                WHOAMI
             ]
         );
         let start = tools[0]["description"].as_str().unwrap_or_default();

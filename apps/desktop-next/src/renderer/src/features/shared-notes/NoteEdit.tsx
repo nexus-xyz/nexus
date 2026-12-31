@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
+import { type KeyboardEvent, useRef, useState } from 'react'
 import type { Note, NoteAnswer, NoteRepository } from '@shared/nexus-kit/protocol/types'
 import { Loaded, useSave } from '@/features/settings'
 import { notify } from '@/models/notices'
@@ -8,8 +8,20 @@ import { Button, Dialog, Textarea } from '@/ui'
 import { Place } from './Place'
 import { type Choice, placesOf } from './places'
 
+// Use the same disabled and loading rules as a click.
+function useSaveKey() {
+  const button = useRef<HTMLButtonElement>(null)
+  const press = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey) || event.nativeEvent.isComposing) return
+    event.preventDefault()
+    if (!event.repeat) button.current?.click()
+  }
+  return { button, press }
+}
+
 /** `at`: the place that the list shows, where a new note goes first. */
 export function NoteAdd({ repositories, at, close }: { repositories: readonly NoteRepository[]; at: string; close(): void }) {
+  const { button, press } = useSaveKey()
   const [text, setText] = useState('')
   const [place, setPlace] = useState<Choice>(() => placesOf(repositories).find(({ value }) => value === at) ?? placesOf([])[0]!)
   const { save, busy, error } = useSave()
@@ -26,13 +38,13 @@ export function NoteAdd({ repositories, at, close }: { repositories: readonly No
       footer={
         <>
           <Button onClick={close}>Cancel</Button>
-          <Button variant="primary" loading={busy} disabled={!text.trim()} onClick={() => void submit()}>
+          <Button ref={button} variant="primary" loading={busy} disabled={!text.trim()} onClick={() => void submit()}>
             Add note
           </Button>
         </>
       }
     >
-      <Textarea aria-label="Note" autoFocus value={text} onChange={(event) => setText(event.target.value)} className="min-h-28 w-full" />
+      <Textarea aria-label="Note" autoFocus onKeyDown={press} value={text} onChange={(event) => setText(event.target.value)} className="min-h-28 w-full" />
       <Place label="Used in" value={place} choices={(picked) => placesOf(repositories, picked)} onPick={setPlace} />
       {error && <Refused>{error}</Refused>}
     </Dialog>
@@ -61,6 +73,7 @@ export function NoteEdit({ note, close }: { note: Note; close(): void }) {
 function Edit({ was, close }: { was: NoteAnswer; close(): void }) {
   /** The note that a save goes onto. Another one than `was`, once the person saw that it changed. */
   const [onto, setOnto] = useState(was)
+  const { button, press } = useSaveKey()
   const [text, setText] = useState(was.text)
   const [now, setNow] = useState<NoteAnswer | 'deleted'>()
   const { save, busy, error } = useSave()
@@ -102,14 +115,14 @@ function Edit({ was, close }: { was: NoteAnswer; close(): void }) {
           <>
             <Button onClick={close}>Cancel</Button>
             {now && now !== 'deleted' && <Button onClick={take}>Use the new text</Button>}
-            <Button variant="primary" loading={busy} disabled={!text.trim() || same} onClick={() => void submit()}>
+            <Button ref={button} variant="primary" loading={busy} disabled={!text.trim() || same} onClick={() => void submit()}>
               {now === 'deleted' ? 'Save as a new note' : now ? 'Replace it with mine' : 'Save'}
             </Button>
           </>
         )
       }
     >
-      <Textarea aria-label="Note" autoFocus={!was.cut} readOnly={!!was.cut} value={text} onChange={(event) => setText(event.target.value)} className="min-h-40 w-full" />
+      <Textarea aria-label="Note" autoFocus={!was.cut} readOnly={!!was.cut} onKeyDown={now ? undefined : press} value={text} onChange={(event) => setText(event.target.value)} className="min-h-40 w-full" />
       {now === 'deleted' && <p role="alert" className="text-sm text-warning">This note was deleted while you edited it.</p>}
       {now && now !== 'deleted' && (
         <div role="alert" className="text-sm">

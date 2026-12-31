@@ -4,12 +4,13 @@ import { useVirtualizer } from '@tanstack/react-virtual'
 import { Box, Building2, FileText, Inbox, MessageSquare, Play, Settings, SquarePen, UserRound, UsersRound } from 'lucide-react'
 import type { SearchHit } from '@shared/rest/search'
 import { layout, searchSettings } from '@/features/settings'
+import { cn } from '@/lib/cn'
 import { useAccess } from '@/models/access'
 import { keyCaps } from '@/models/keys'
 import { useSignedIn } from '@/models/account'
 import { navigate, useNavigation } from '@/models/navigation'
 import { orgMeta, orgName, pickOrg, useOrgs } from '@/models/orgs'
-import { commands, menuEntries, type MenuEntry, settingsSections } from '@/models/registry'
+import { commands, menuEntries, type MenuEntry, railTabs, settingsSections, tools } from '@/models/registry'
 import { sessionOf, useLists, listsOf, useSidebar, useWantedMessage } from '@/models/sessions'
 import { useLocalReady } from '@/models/connection'
 import { call, platform } from '@/services/platform'
@@ -17,6 +18,7 @@ import { failed } from '@/models/notices'
 import { runSaved, useProjectCommands } from '@/models/workbench/commands'
 import type { ProjectCommand } from '@shared/nexus-kit/protocol/types'
 import { Highlight, Icon, Keys, Modal, ProjectIcon, SearchRow, Spinner, StatusMark } from '@/ui'
+import { hiddenGroup } from './hidden'
 import { arrange, type Group, type Item, joined, nextGroup, scoped } from './rows'
 
 type Line = { head: string } | { item: Item; at: number }
@@ -43,10 +45,14 @@ export function Palette({ close, query: start = '' }: { close(): void; query?: s
   const here = useSignedIn()?.org
   const signedIn = here !== undefined
   const access = useAccess()
-  const [at, setAt] = useState(0)
+  // A late search result can insert rows before the one the person picked.
+  const [picked, setPicked] = useState<string>()
   const all = commands.use()
   const entries = menuEntries.use()
   const sections = settingsSections.use()
+  // What a layout hides, the palette lists under its own head.
+  const shownTools = tools.use()
+  const shownTabs = railTabs.use()
   const sessions = useLists((s) => s.sessions)
   const { visible: projects, aliases } = useLists((s) => s.joined)
   const route = useNavigation((s) => s.route)
@@ -78,7 +84,7 @@ export function Palette({ close, query: start = '' }: { close(): void; query?: s
   const namesOnly = [...sessions.values()].some(({ server, row }) => server === 'cloud' && row.project)
 
   const local = useMemo((): Group[] => {
-    const to = (query: string) => () => (setQuery(query), setAt(0))
+    const to = (query: string) => () => (setQuery(query), setPicked(undefined))
     const accounts: Group = {
       head: 'Your accounts',
       typed: scope === 'all',
@@ -89,8 +95,8 @@ export function Palette({ close, query: start = '' }: { close(): void; query?: s
     const pages: Group = {
       head: 'Go to',
       items: [
-        { ...page('new', 'New session', SquarePen, () => navigate('home'), 'ask start conversation'), keys: commands.get('session.new')?.keys },
-        ...(signedIn ? [page('library', 'Artifacts', FileText, () => navigate('library', {}), 'library shared pages links'), page('inbox', 'Inbox', Inbox, () => navigate('inbox', {}), 'notifications needs you approvals')] : []),
+        { ...page('new', 'New session', SquarePen, () => commands.get('session.new')?.run(), 'ask start conversation'), keys: commands.get('session.new')?.keys },
+        ...(signedIn ? [page('library', 'Artifacts', FileText, () => navigate('library', {}), 'library shared pages links'), page('inbox', 'Inbox', Inbox, () => navigate('inbox', {}), 'notifications needs you needs input approvals')] : []),
         page('settings', 'Settings', Settings, () => navigate('settings'), 'preferences theme appearance'),
         ...(orgs && orgs.length > 1 ? [{ ...page('orgs', 'Switch organization', Building2, to('@'), 'company workspace account'), stays: true }] : []),
       ],
@@ -130,7 +136,8 @@ export function Palette({ close, query: start = '' }: { close(): void; query?: s
       list.push({ id: command.id, label, words: command.words, icon: command.icon, keys: command.keys, run: command.run })
     }
     const actions = [...doable].map(([head, items]): Group => ({ head, items }))
-    if (scope === 'actions') return [mine, saved, ...actions]
+    const hidden = hiddenGroup(current, signedIn, { commands: all, menus: entries, tools: shownTools, rail: shownTabs })
+    if (scope === 'actions') return [mine, saved, ...actions, hidden]
     const names = new Map(projects.map(({ id, name }) => [id, name]))
     for (const [folder, project] of aliases) names.set(folder, names.get(project)!)
     // Put away ones show only when the person looks for them.
@@ -145,8 +152,8 @@ export function Palette({ close, query: start = '' }: { close(): void; query?: s
     const inProject: Group = { head: 'New session in', typed: true, items: projects.map(({ id, name }) => ({ id: `new.${id}`, label: `New session in ${name}`, icon: ProjectIcon, run: () => navigate('home', { project: id }) })) }
     // New session is among the pages already.
     const others = actions.map(({ head, items }) => ({ head, items: items.filter(({ id }) => id !== 'session.new') }))
-    return [recent, mine, { ...saved, typed: true }, pages, ...others, settings, inProject, accounts]
-  }, [all, runs, entries, sections, access, sessions, projects, aliases, current, scope, words, orgs, here, signedIn])
+    return [recent, mine, { ...saved, typed: true }, pages, ...others, hidden, settings, inProject, accounts]
+  }, [all, runs, entries, sections, shownTools, shownTabs, access, sessions, projects, aliases, current, scope, words, orgs, here, signedIn])
 
   const { data: messages } = said
   const groups = useMemo(() => {
@@ -169,8 +176,17 @@ export function Palette({ close, query: start = '' }: { close(): void; query?: s
   }, [local, search.data, asked, words, messages, typedHere, sessions])
 
   const lines: Line[] = []
-  let count = 0
-  for (const { head, items } of groups) lines.push({ head }, ...items.map((item) => ({ item, at: count++ })))
+  const choices: Item[] = []
+  for (const { head, items } of groups) {
+    lines.push({ head })
+    for (const item of items) {
+      lines.push({ item, at: choices.length })
+      choices.push(item)
+    }
+  }
+  const count = choices.length
+  const at = picked === undefined ? 0 : Math.max(0, choices.findIndex((item) => item.id === picked))
+  const pick = (index: number) => setPicked(choices[index]?.id)
 
   const run = (item: Item) => {
     if (item.stays) return item.run()
@@ -179,18 +195,19 @@ export function Palette({ close, query: start = '' }: { close(): void; query?: s
     setTimeout(item.run)
   }
   const press = (e: KeyboardEvent) => {
-    if (e.key === 'ArrowDown') setAt((at + 1) % Math.max(count, 1))
-    else if (e.key === 'ArrowUp') setAt((at - 1 + count) % Math.max(count, 1))
-    else if (e.key === 'Tab') setAt(nextGroup(groups.map((group) => group.items.length), at, e.shiftKey))
+    if (e.nativeEvent.isComposing) return
+    if (e.key === 'ArrowDown') pick((at + 1) % Math.max(count, 1))
+    else if (e.key === 'ArrowUp') pick((at - 1 + count) % Math.max(count, 1))
+    else if (e.key === 'Tab') pick(nextGroup(groups.map((group) => group.items.length), at, e.shiftKey))
     else if (e.key === 'Enter') {
-      const line = lines.find((one) => 'item' in one && one.at === at)
-      if (line && 'item' in line) run(line.item)
+      const item = choices[at]
+      if (item) run(item)
     } else return
     e.preventDefault()
   }
 
   return (
-    <Modal title="Search" onClose={close} className="top-[16vh] w-[min(640px,calc(100vw-32px))]">
+    <Modal title="Search" onClose={close} className="top-[16vh] phone:top-[calc(var(--seen-top)+max(8px,env(safe-area-inset-top)))] w-[min(640px,calc(100vw-32px))]">
       <SearchRow
         large
         trailing={searching && <Spinner />}
@@ -206,12 +223,12 @@ export function Palette({ close, query: start = '' }: { close(): void; query?: s
           // The list of shortcuts is a page of Settings.
           if (e.target.value === '?') return run({ id: 'shortcuts', label: '', run: () => navigate('settings', { section: 'shortcuts' }) })
           setQuery(e.target.value)
-          setAt(0)
+          setPicked(undefined)
         }}
         onKeyDown={press}
       />
       {count > 0 ? (
-        <Lines lines={lines} at={at} onHover={setAt} onRun={run} />
+        <Lines lines={lines} at={at} onHover={pick} onRun={run} />
       ) : (
         <p className="py-10 text-center text-sm text-muted-foreground">
           {searching ? 'Searching…' : words ? `Nothing matches “${words}”.` : 'Nothing here yet'}
@@ -248,7 +265,7 @@ function Lines({ lines, at, onHover, onRun }: { lines: Line[]; at: number; onHov
   const list = useVirtualizer({ count: lines.length, getScrollElement: () => box.current, estimateSize: (i) => ('head' in lines[i]! ? 30 : 32), overscan: 6, paddingStart: 6, paddingEnd: 6 })
   useEffect(() => list.scrollToIndex(lines.findIndex((line) => 'item' in line && line.at === at)), [list, lines, at])
   return (
-    <div ref={box} id="palette-list" role="listbox" aria-label="Results" className="scroll-y max-h-[min(388px,55vh)]">
+    <div ref={box} id="palette-list" role="listbox" aria-label="Results" className="scroll-y max-h-[min(388px,55vh)] phone:max-h-[calc(var(--seen-height)-120px)]">
       <div className="relative isolate" style={{ height: list.getTotalSize() }}>
         <Highlight of='[aria-selected="true"]' className="highlight-quick" />
         {list.getVirtualItems().map(({ index, start, size }) => {
@@ -267,15 +284,15 @@ function Lines({ lines, at, onHover, onRun }: { lines: Line[]; at: number; onHov
               id={`palette-${line.at}`}
               role="option"
               aria-selected={line.at === at}
-              onPointerMove={() => line.at !== at && onHover(line.at)}
+              onPointerMove={() => onHover(line.at)}
               onClick={() => onRun(item)}
               className="absolute inset-x-1.5 flex items-center gap-2.5 rounded-control px-2.5 text-sm text-foreground"
               style={style}
             >
               {/* One column for what stands for it, so that all the names line up. */}
               <span className="flex size-4 shrink-0 items-center justify-center text-icon">{item.icon ? <Icon icon={item.icon} /> : <StatusMark mark={marks.get(item.id) ?? 'idle'} />}</span>
-              <span className="min-w-0 truncate">{item.label}</span>
-              {item.hint && <span className="min-w-0 truncate text-faint">{item.hint}</span>}
+              <span className={cn('min-w-0 truncate', item.hint && 'max-w-3/4')}>{item.label}</span>
+              {item.hint && <span className="min-w-0 flex-1 truncate text-faint">{item.hint}</span>}
               {item.keys && <Keys quiet caps={keyCaps(item.keys)} className="ml-auto" />}
             </div>
           )

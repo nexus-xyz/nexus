@@ -3,7 +3,7 @@
 /** Without case or accents, so that `revision` finds `Revisión`. */
 export const fold = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
 
-/** Names that pages had, here and in GPUI (settings_registry.rs `also`). */
+/** Names that pages had, here and in the desktop app. */
 export const ALSO: Record<string, string> = {
   preferences: 'appearance',
   'this-computer': 'computer',
@@ -61,10 +61,13 @@ const MOVED: Record<string, readonly Address[]> = {
   'assistant:texts': [{ section: 'personality', row: 'texts' }],
   'assistant:assistant-runs-on': [{ section: 'assistant', row: 'runs-on' }],
   'assistant:assistant-meetings': [{ section: 'assistant', row: 'meetings' }],
-  'keep-awake': [{ section: 'computer', row: 'awake' }, { section: 'cloud-sleep' }],
-  'keep-awake:sleep': [{ section: 'cloud-sleep', row: 'sleep' }],
-  'keep-awake:keeps': [{ section: 'cloud-sleep', row: 'keeps' }],
-  'keep-awake:holds': [{ section: 'cloud-sleep', row: 'holds' }],
+  'keep-awake': [{ section: 'computer', row: 'awake' }, { section: 'cloud-machines', row: 'sleep' }],
+  'keep-awake:sleep': [{ section: 'cloud-machines', row: 'sleep' }],
+  'keep-awake:keeps': [{ section: 'cloud-machines', row: 'keeps' }],
+  'keep-awake:holds': [{ section: 'cloud-machines', row: 'holds' }],
+  // Sleep was a page of its own beside the machines.
+  'cloud-sleep': [{ section: 'cloud-machines', row: 'sleep' }],
+  ...Object.fromEntries(['sleep', 'keeps', 'holds'].map((row) => [`cloud-sleep:${row}`, [{ section: 'cloud-machines', row }]])),
   'keep-awake:display': [{ section: 'computer', row: 'display' }],
   'computer:updates': [{ section: 'about', row: 'updates' }],
   'computer:update-channel': [{ section: 'about', row: 'update-channel' }],
@@ -72,6 +75,8 @@ const MOVED: Record<string, readonly Address[]> = {
   'computer:voice-cards': [{ section: 'voice', row: 'voice-cards' }],
   'computer:shortcut': [{ section: 'shortcuts', row: 'shortcut' }],
   'appearance:show-online': [{ section: 'privacy', row: 'show-online' }],
+  // The website has Notifications on its page of preferences, so a row there is at that address.
+  ...Object.fromEntries(['web-push', 'matrix', 'month-report', 'pause', 'computer', 'muted'].map((row) => [`appearance:${row}`, [{ section: 'notifications', row }]])),
   // What the website calls a part of a page.
   'appearance:error-reports': [{ section: 'privacy', row: 'error-reports' }],
   'appearance:reduce-motion': [{ section: 'appearance', row: 'motion' }],

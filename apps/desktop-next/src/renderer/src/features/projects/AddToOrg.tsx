@@ -26,6 +26,7 @@ export function AddToOrg({ close }: OverlayProps<'add-to-org'>) {
   const [busy, setBusy] = useState(false)
   const says = (id: string, state: State) => setStates((all) => ({ ...all, [id]: state }))
   const picked = plan?.filter(({ id, repo }) => repo && !off.includes(id) && !states[id]?.done) ?? []
+  const choosing = plan?.some(({ id, repo }) => repo && !states[id]?.done)
   const finished = !!plan && !busy && !picked.length && Object.values(states).some(({ done }) => done)
 
   const add = async () => {
@@ -98,7 +99,7 @@ export function AddToOrg({ close }: OverlayProps<'add-to-org'>) {
                     {text}
                   </label>
                 ) : (
-                  <div className="flex min-h-11 items-center py-1.5 pr-2 pl-9 text-sm">{text}</div>
+                  <div className={`flex min-h-11 items-center py-1.5 pr-2 text-sm ${choosing ? 'pl-9' : 'pl-2'}`}>{text}</div>
                 )}
               </li>
             )

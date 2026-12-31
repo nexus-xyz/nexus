@@ -1,3 +1,4 @@
+import { Building2, Lock, User, Users } from 'lucide-react'
 import { useState } from 'react'
 import type { Bot, NewBot } from '@shared/rest/bots'
 import { useAccess } from '@/models/access'
@@ -6,38 +7,48 @@ import { samePerson } from '@/models/scope'
 import { call } from '@/services/platform'
 import { queryClient } from '@/services/query'
 import { cn } from '@/lib/cn'
-import { Button, Dialog, Input } from '@/ui'
-import { keep, startBots, useBots } from '../api'
+import { Button, Dialog, Icon, Input, Segmented, Swap } from '@/ui'
+import { keep, startBots, useAdmin, useBots } from '../api'
 import { Facet } from '../Facet'
 import { BotModel } from '../page/BotChips'
-import { useFirstPays, usePays } from '../page/pay'
-import { BOT_AGENTS, NAME_MAX, refusalLine } from '../rules/bots'
+import { useNewPays } from '../page/pay'
+import { BOT_AGENTS, NAME_MAX, ownerLine, PLAN_CANT_PAY, refusalLine } from '../rules/bots'
+import { needsComputer } from '../rules/pays'
 import { nameFix } from '../rules/draft'
 import { LOOKS, lookOf, type Look, nextUnused } from '../rules/facet'
 import { greetingOf } from '../rules/hello'
 
 type Refusal = { status?: number; code?: string | null; message: string }
 
-/** A bot's name, icon and model. What it does it asks for itself, in its chat. `company`: the organization's own bot. */
+/** A bot's name, icon and model. What it does it asks for itself, in its chat. `company`: it starts as the organization's own bot. */
 export function NewBotDialog({ close, company = false }: { close(): void; company?: boolean }) {
-  const { orgName } = useAccess()
+  const { orgName, personal } = useAccess()
+  // Owners and admins choose whose bot it is. Personal unless they came for the company's: Gateway refuses the rest.
+  const admin = useAdmin()
+  const chooses = !personal && admin
+  const [owner, setOwner] = useState<'person' | 'company'>(company ? 'company' : 'person')
   const bots = useBots().data ?? []
   const [name, setName] = useState('')
   const [look, setLook] = useState<Look>()
   const [runs, setRuns] = useState<Pick<Bot, 'agent' | 'model' | 'effort' | 'fast' | 'pays'>>({ agent: BOT_AGENTS[0].key, fast: false })
   const [fix, setFix] = useState<string>()
   const [refusal, setRefusal] = useState<string>()
+  // Create was pressed while nobody pays for it.
+  const [asked, setAsked] = useState(false)
+  // Gateway says that the plan can't pay for it.
+  const [cantPay, setCantPay] = useState<string>()
   const [creating, setCreating] = useState(false)
 
   // Until the person picks: the first look that no bot of theirs has.
   const shown = look ?? nextUnused(bots.map(lookOf))
-  const owner = company ? 'company' : 'person'
-  // The person's plan when it can pay, as for a session. The model picker is where they choose another.
-  const usual = useFirstPays(runs.agent)
-  const bot = { ...runs, pays: runs.pays ?? usual, owner, runsOn: 'cloud', projects: [] as string[] } as const
-  const pays = usePays(bot)
+  const owned = owner === 'company'
+  // The person's plan when it can pay. The budget only when they say so: here, or in the model picker.
+  const { pays, budget, missing } = useNewPays({ ...runs, owner, runsOn: 'cloud' })
+  const bot = { ...runs, pays, owner, runsOn: 'cloud', projects: [] as string[] } as const
 
-  const create = async () => {
+  const unpaid = cantPay ?? (asked ? missing : undefined)
+
+  const create = async (payer = pays) => {
     if (creating) return
     const wrong = nameFix(
       name,
@@ -45,9 +56,11 @@ export function NewBotDialog({ close, company = false }: { close(): void; compan
     )
     setFix(wrong)
     setRefusal(undefined)
-    if (wrong) return
+    setAsked(!payer)
+    setCantPay(undefined)
+    if (wrong || !payer) return
     // A person's own bot is theirs alone until they share it. The company's is there for its people.
-    const draft: NewBot = { ...runs, name: name.trim(), job: '', greeting: greetingOf(name), owner, avatar: shown, pays: pays?.payer === 'plan' ? 'plan' : 'credits', projects: [], audience: company ? 'projects' : 'private' }
+    const draft: NewBot = { ...runs, name: name.trim(), job: '', greeting: greetingOf(name), owner, avatar: shown, pays: payer, projects: [], audience: owned ? 'projects' : 'private' }
     setCreating(true)
     const same = samePerson()
     let made: Bot
@@ -55,14 +68,16 @@ export function NewBotDialog({ close, company = false }: { close(): void; compan
       made = await call('bots.create', draft)
     } catch (error) {
       if (!same()) return
-      setRefusal(refusalLine(error as Refusal, draft.agent, draft.model))
+      const refused = error as Refusal
+      const say = refused.code === PLAN_CANT_PAY ? setCantPay : setRefusal
+      say(refusalLine(refused, draft.agent, draft.model, owned ? orgName : undefined))
       setCreating(false)
       // The answer can be lost after the bot was made: the list says so, and its name is then taken.
       return void queryClient.invalidateQueries({ queryKey: ['bots'] })
     }
     if (!same()) return
     keep(made)
-    if (made.pays === 'plan') startBots(true)
+    if (needsComputer(made)) startBots(true)
     close()
     navigate('bot', { bot: made.id })
   }
@@ -71,13 +86,30 @@ export function NewBotDialog({ close, company = false }: { close(): void; compan
     <Dialog
       open
       onOpenChange={(open) => !open && !creating && close()}
-      title={company ? `New bot for ${orgName}` : 'New bot'}
+      title={owned && !chooses ? `New bot for ${orgName}` : 'New bot'}
       className="w-[min(420px,calc(100vw-32px))]"
+      end={
+        chooses && (
+          <Segmented
+            size="sm"
+            label="Whose bot"
+            value={owner}
+            onValueChange={(next) => (setOwner(next), setRefusal(undefined), setCantPay(undefined), setAsked(false))}
+            options={[
+              { value: 'person', label: <><Icon icon={User} size={14} />Personal</> },
+              { value: 'company', label: <><Icon icon={Building2} size={14} /><span className="max-w-32 truncate">{orgName || 'Organization'}</span></> },
+            ]}
+          />
+        )
+      }
       footer={
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          <div className="-ml-2 flex min-w-0 flex-1">
-            <BotModel bot={bot} onPick={({ model, effort, ...rest }) => setRuns((was) => ({ ...was, ...rest, ...(model !== undefined && { model: model ?? undefined }), ...(effort !== undefined && { effort: effort ?? undefined }) }))} />
+        <div className="flex min-w-0 flex-1 items-center gap-2 phone:flex-wrap phone:justify-end">
+          <div className="-ml-2 flex min-w-0 flex-1 phone:basis-full">
+            <BotModel bot={bot} unpaid={!!missing} onPick={({ model, effort, ...rest }) => (setCantPay(undefined), setRuns((was) => ({ ...was, ...rest, ...(model !== undefined && { model: model ?? undefined }), ...(effort !== undefined && { effort: effort ?? undefined }) })))} />
           </div>
+          <Button disabled={creating} onClick={close}>
+            Cancel
+          </Button>
           <Button variant="primary" loading={creating} onClick={() => void create()}>
             {creating ? 'Creating…' : 'Create bot'}
           </Button>
@@ -98,6 +130,14 @@ export function NewBotDialog({ close, company = false }: { close(): void; compan
               {fix ?? refusal}
             </p>
           )}
+          {unpaid && !fix && (
+            <div role="alert" className="flex flex-wrap items-center justify-end gap-3 text-sm">
+              <p className="min-w-52 flex-1 text-pretty">{unpaid}</p>
+              <Button size="sm" onClick={() => (setRuns((was) => ({ ...was, pays: 'credits' })), void create('credits'))}>
+                Use {budget}
+              </Button>
+            </div>
+          )}
         </div>
         <div role="radiogroup" aria-label="Icon" className="flex flex-wrap gap-1.5">
           {LOOKS.map((one) => (
@@ -114,6 +154,13 @@ export function NewBotDialog({ close, company = false }: { close(): void; compan
             </button>
           ))}
         </div>
+        {chooses && (
+          // One line, whoever owns it: the dialog keeps its height when the choice changes.
+          <Swap of={owner} line className="h-5 text-sm text-muted-foreground">
+            <Icon icon={owned ? Users : Lock} size={14} className="shrink-0 text-icon" />
+            <span className="ml-1.5 truncate">{ownerLine(owner, orgName)}</span>
+          </Swap>
+        )}
       </form>
     </Dialog>
   )

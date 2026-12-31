@@ -18,7 +18,7 @@ vi.mock('@/services/platform', async (real) => ({
   },
 }))
 
-const can = ['org.billing', 'referrals.read', 'provider_keys.manage', 'policy.manage', 'chat_apps.manage', 'spend.read_all']
+const can = ['org.billing', 'referrals.read', 'provider_keys.manage', 'policy.manage', 'chat_apps.manage', 'spend.read_all', 'artifacts.manage_external']
 const access = (more: Partial<Access> = {}, permissions = can): Access => ({ signedIn: true, known: true, personal: false, role: 'owner', org: 'o', orgName: 'Acme', orgSlug: 'acme', userId: 'u', features: {}, teams: [], can: (one) => permissions.includes(one), ...more })
 /** Each row of a list, with its tabs, `>` what opens from its page, and `↗` a page of the website. */
 const list = (who: Access, scope: 'you' | 'org') =>
@@ -94,18 +94,19 @@ describe("the settings' list", () => {
       ['Tools: Skills', '> Browse', '> Import settings', '> Installed'],
       ['Environments: Projects'],
       ['Environments: Schedules'],
-      ['Environments: This computer', 'This computer', 'Remote control'],
-      ['Environments: Cloud machines', '> Sleep'],
+      ['Environments: This computer'],
+      ['Environments: Remote control'],
+      ['Environments: Cloud machines'],
       ['Privacy'],
       ['Advanced', '> Hooks', '> Nexus server', '> Servers', '> History', '> API keys', '> Developer apps'],
       ['About and updates'],
     ])
     expect(list(access(), 'org')).toEqual([
       ['Overview'],
-      ['General'],
+      ['General', 'General', 'External shares'],
       ['People', 'Members', 'Teams'],
       ['Usage and billing', 'Usage', 'Calls', 'Coding agents', 'Cloud', 'Budgets', 'Billing'],
-      ['Policies: Models', 'Model policy', 'Provider keys', 'Catalog', 'Providers'],
+      ['Policies: Models', 'Model policy', 'Provider keys', 'Catalog', 'Provider prices'],
       ['Policies: Bots and meetings'],
       ['Policies: Connectors'],
       ['Policies: Cloud machines'],
@@ -122,7 +123,9 @@ describe("the settings' list", () => {
     const alone = layout(settingsSections.all(), access({ personal: true })).map((one) => one.label)
     expect(new Set(alone).size).toBe(alone.length)
     const member = rows(access({}, []))
-    for (const one of ['Overview', 'Policies: Connectors', 'Billing', 'Calls', 'Budgets', '> Referrals']) expect(member, one).not.toContain(one)
+    for (const one of ['Overview', 'External shares', 'Policies: Connectors', 'Calls', 'Budgets', '> Referrals']) expect(member, one).not.toContain(one)
+    // Their seat, the free period and whom to ask are there.
+    expect(member).toContain('Billing')
     // Without an account nothing of the website is offered.
     expect(rows(access({ signedIn: false }, [])).filter((one) => one.startsWith('↗'))).toEqual([])
   })
@@ -289,7 +292,7 @@ const WANTED: [string, string][] = [
   ['vim', 'computer:vim'],
   ['clear cookies', 'computer:websites'],
   ['keep awake', 'computer:awake'],
-  ['cloud sleep', 'cloud-sleep:sleep'],
+  ['cloud sleep', 'cloud-machines:sleep'],
   ['rename nexus', 'personality:name'],
   ['tone', 'personality:tone'],
   ['emoji', 'personality:emoji'],
@@ -315,8 +318,11 @@ const WANTED: [string, string][] = [
   ['default model', 'model-policy:default-model'],
   ['block a model', 'model-policy:rules'],
   ['gemini key', 'providers'],
+  ['provider prices', 'model-providers'],
   ['web search', 'general:web-search'],
   ['public links', 'general:sharing'],
+  ['external shares', 'external-shares'],
+  ['reported artifacts', 'external-shares'],
   ['logo', 'general:identity'],
   ['audit', 'audit'],
   ['notion', 'connections:notion'],
@@ -332,6 +338,9 @@ const WANTED: [string, string][] = [
 
 describe('the search', () => {
   const first = (query: string, who = access()) => search(layout(settingsSections.all(), who), who, query)
+  it('finds both provider tabs by the shared search word', () => {
+    expect(first('providers').map(({ key }) => key)).toEqual(expect.arrayContaining(['providers', 'model-providers']))
+  })
   it('takes what people type to its setting', () => {
     queryClient.setQueryData(['connections', 'catalog'], ['GitHub', 'Notion', 'Gmail', 'Slack'].map((name) => ({ id: name.toLowerCase(), name, purpose: '' })))
     useSchedules.setState({ list: [{ id: 'sch_checks', title: 'Nightly checks' } as Schedule] })
@@ -340,6 +349,11 @@ describe('the search', () => {
       return keys[0] === to ? [] : [`${query}: ${to}, not ${keys.slice(0, 4).join(' | ')}`]
     })
     expect(wrong).toEqual([])
+  })
+  it('finds what agents may do in the app only on a Gateway that relays it', () => {
+    const top = (who: Access) => first('what bots may do in the app', who).map(({ key }) => key.split(':').slice(0, 2).join(':'))[0]
+    expect(top(access({ features: { actionRelay: true } }))).toBe('agent-actions:bots')
+    expect(top(access())).not.toBe('agent-actions:bots')
   })
   it('finds the own cloud only for who may change it, on a Gateway that offers one', () => {
     const daytona = () => first('daytona').map(({ key }) => key.split(':').slice(0, 2).join(':'))[0]
@@ -361,6 +375,11 @@ describe('the search', () => {
     queryClient.removeQueries({ queryKey: ['ownClouds'] })
     queryClient.removeQueries({ queryKey: ['me'] })
   })
+  it('finds the hosted apps only where the organization has them', () => {
+    const hosted = (apps: boolean) => first('hosted apps', access({ features: { apps } }))[0]?.key.split(':')[0]
+    expect(hosted(true)).toBe('apps')
+    expect(hosted(false)).not.toBe('apps')
+  })
   it('narrows by the page, and says nothing for nonsense', () => {
     expect(first('claude billing')[0]?.where).toBe('You › Agents and plans')
     expect(first('xqzzy')).toEqual([])
@@ -376,7 +395,7 @@ describe('the search', () => {
     const pages = await Promise.all(Object.values(import.meta.glob<string>(['../*/*.tsx', '!../*/*.test.tsx'], { query: '?raw', import: 'default' })).map((load) => load()))
     const source = pages.join('\n')
     // These pages draw their rows from a list.
-    const lists = ['assistant', 'cloud-sleep', 'billing']
+    const lists = ['assistant', 'billing']
     for (const one of settingsSections.all().filter(({ id }) => !lists.includes(id)))
       for (const { anchor } of one.rows ?? []) expect(source.includes(`anchor="${anchor}"`) || (anchor.startsWith('plan-') && source.includes('data-anchor={`plan-')), `${one.id}:${anchor}`).toBe(true)
   }, 60_000)

@@ -409,23 +409,18 @@ async fn answer(checked: Checked) -> Response<Body> {
                 .iter()
                 .find(|version| Some(**version) == asked)
                 .unwrap_or(&PROTOCOL_VERSIONS[0]);
-            let (read_hint, mcp_setup, acp_setup) = if let Some(caller) = caller.built_in() {
+            let (mcp_setup, acp_setup) = if let Some(caller) = caller.built_in() {
                 (
-                    grant.toolsets.report
-                        && workbench.live(caller).is_some_and(|live| {
-                            live.state().opencode_mcp_reads == Some(false) && !live.started_mode.allows_unasked()
-                        }),
                     grant.toolsets.app_actions() && crate::app_actions::mcp::available(&workbench, caller, &grant),
                     crate::app_actions::acp_setup::available(&workbench, caller, Some(&grant)).await,
                 )
             } else {
-                (false, false, false)
+                (false, false)
             };
             let instructions = [
                 mcp_setup.then(crate::app_actions::mcp::instructions),
                 grant.toolsets.crew.then_some(CREW_INSTRUCTIONS),
                 grant.toolsets.report.then_some(REPORT_INSTRUCTIONS),
-                read_hint.then_some(crate::harness::opencode::CHILD_READS_NOTICE),
                 grant.toolsets.terminal.then_some(TERMINAL_INSTRUCTIONS),
                 // Codex previews only the first ~250 characters. Keep setup hints after the app tool guidance.
                 (grant.toolsets.app == super::AppActions::Full).then_some(super::actions::INSTRUCTIONS),
@@ -551,6 +546,23 @@ async fn answer(checked: Checked) -> Response<Body> {
             if grant.choice_identity != workbench.inner.host.session_choice_identity() {
                 return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
             }
+            // Nexus's one policy for its own tools, in the mode in force now. An ask waits for the person.
+            let gated = workbench
+                .gate_tool(
+                    &caller,
+                    crate::tool_policy::Server::App,
+                    name,
+                    arguments.unwrap_or(&Value::Null),
+                )
+                .await;
+            if let Err(error) = gated {
+                return json_response(&rpc_result(&id, tools::result(Err(error))));
+            }
+            if !still_granted(&workbench, &caller, &grant)
+                || grant.choice_identity != workbench.inner.host.session_choice_identity()
+            {
+                return refuse(UNAUTHORIZED.0, UNAUTHORIZED.1);
+            }
             if grant.toolsets.terminal
                 && let Some(result) = crate::terminal::tools::call(
                     &workbench,
@@ -584,6 +596,11 @@ async fn answer(checked: Checked) -> Response<Body> {
                 let result = super::keep_awake::call(&workbench, &caller, &args, crate::now_ms());
                 return json_response(&rpc_result(&id, result));
             }
+            if grant.toolsets.repositories && name == super::get_repository::NAME {
+                let args = arguments.and_then(Value::as_object).cloned().unwrap_or_default();
+                let result = super::get_repository::call(&workbench, &args).await;
+                return json_response(&rpc_result(&id, result));
+            }
             if grant.toolsets.bots
                 && let Some(result) = super::bots::call(&workbench, &caller, name, arguments).await
             {
@@ -611,6 +628,10 @@ async fn answer(checked: Checked) -> Response<Body> {
                 let gateway = workbench.inner.host.bots_gateway();
                 let gateway =
                     super::bot_turn::client(&workbench, Some(caller.as_str()), name, arguments, gateway).await;
+                // A local run's session: the run's id and lease token let it through on the owner's sign-in.
+                let local = workbench.local_bot_run(&caller);
+                let gateway = gateway
+                    .map(|gateway| gateway.map(|gateway| super::bot_setup::with_local_run(gateway, local.as_ref())));
                 let result = match gateway {
                     Ok(gateway) => super::bot_setup::call_with(gateway, name, arguments)
                         .await

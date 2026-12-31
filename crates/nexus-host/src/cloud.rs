@@ -5,8 +5,9 @@
 //!
 //! `POST /v1/cloud/machines/{machineId}/activity` with
 //! `{ "busy", "agentIdleSince", "interactedAt", "oomKills", "nextRunAt" }` (times in RFC 3339, null when there is none).
-//! `nextRunAt` is when the machine's next scheduled run is due: Gateway wakes a sleeping machine for it, and the host's
-//! once-a-minute tick starts the run (nexus-workbench `schedules`). An older Gateway ignores the field.
+//! `nextRunAt` is when the machine's next scheduled run is due, or a session set to continue at its limit's reset goes
+//! on: Gateway wakes a sleeping machine for it, and the host's once-a-minute tick starts the work (nexus-workbench
+//! `schedules`). An older Gateway ignores the field.
 //!
 //! The body also has `heldUntil` (a keep-awake hold's end) and `running`: at most 50 items of what keeps the machine
 //! awake, each `{ "kind", "label", "counted", "why" }` (nexus-workbench `machine_awake::running`). Gateway answers
@@ -70,6 +71,17 @@ use crate::server::{Heartbeat, Server};
 
 /// How often the host sends its heartbeat.
 pub const HEARTBEAT: Duration = Duration::from_secs(60);
+/// The first wait after a heartbeat that did not reach Gateway ([`next_beat`]).
+const LOST_BEAT: Duration = Duration::from_secs(5);
+
+/// How long the host waits before its next heartbeat, after `lost` in a row that did not reach Gateway. Gateway sleeps
+/// a machine by the last report it got, so the first lost one goes again soon. Each wait is twice the one before.
+pub fn next_beat(lost: u32) -> Duration {
+    match lost {
+        0 => HEARTBEAT,
+        lost => LOST_BEAT.saturating_mul(1 << (lost - 1).min(8)).min(HEARTBEAT),
+    }
+}
 
 /// The cgroup v2 memory events of the host's own group, and the kernel's counters for the whole system.
 pub const MEMORY_EVENTS: &str = "/sys/fs/cgroup/memory.events";
@@ -264,6 +276,13 @@ impl CloudFile {
         self
     }
 
+    /// Whether the machine may clone only the project's first repository at boot: the agent can fetch the others with
+    /// the push grant's credential, and no script of the project's own, which might reach into any of them, runs. A
+    /// setup check clones them all.
+    pub fn fetches_later(&self) -> bool {
+        self.push.is_some() && self.check.is_none() && self.setup_script().is_none()
+    }
+
     /// The project's saved setup script, if any. A setup check runs the script it checks. Else a project session runs
     /// its project's saved script. A blank script is none, and none runs the Nexus default.
     pub fn setup_script(&self) -> Option<String> {
@@ -353,14 +372,15 @@ pub struct Sources {
 }
 
 /// Sends one heartbeat, if this is a cloud machine with a Nexus key. The files are read each time: Gateway may write
-/// them after the host started. An error is only logged: the next minute tries again.
-pub async fn beat(server: &Server, sources: &Sources) {
+/// them after the host started. An error is only logged. False when Gateway was not reached or failed: the next one goes
+/// sooner ([`next_beat`]).
+pub async fn beat(server: &Server, sources: &Sources) -> bool {
     let Some(file) = CloudFile::load(&sources.cloud) else {
-        return;
+        return true;
     };
     let Some(credentials) = Credentials::load(&sources.credentials) else {
         eprintln!("nexus-host: a cloud machine without its Nexus key; no heartbeat");
-        return;
+        return true;
     };
     let gateway = file
         .gateway_url
@@ -371,7 +391,7 @@ pub async fn beat(server: &Server, sources: &Sources) {
         Ok(beat) => beat,
         Err(error) => {
             eprintln!("nexus-host: heartbeat: {error}");
-            return;
+            return true;
         }
     };
     let client = Client::new(crate::gateway::client_options(
@@ -399,8 +419,14 @@ pub async fn beat(server: &Server, sources: &Sources) {
     }
     match answer {
         // The answer carries the person's keep-awake settings; an older Gateway's has none.
-        Ok(answer) => server.apply_heartbeat_answer(&answer),
-        Err(error) => eprintln!("nexus-host: heartbeat: {error}"),
+        Ok(answer) => {
+            server.apply_heartbeat_answer(&answer);
+            true
+        }
+        Err(error) => {
+            eprintln!("nexus-host: heartbeat: {error}");
+            !is_outage(&error)
+        }
     }
 }
 
@@ -489,6 +515,7 @@ fn set_up(
         })
         .collect();
     server.api.set_cloud_setup_checkout(primary.checkout());
+    server.api.set_cloud_setup_fetch_later(file.fetches_later());
     if file.plan_login {
         server.api.never_resume_cloud(NO_RESUME);
     }
@@ -501,6 +528,7 @@ fn set_up(
         .set_cloud_project_env(Arc::new(crate::project_secrets::FromNexus {
             cloud: sources.cloud.clone(),
             credentials: sources.credentials.clone(),
+            known: history_secrets.clone(),
         }));
     // A setup check, or a session started from a project, runs the project's saved script when it has one, else the
     // Nexus default. A check also reports how it went.
@@ -603,13 +631,16 @@ impl TokenSource for GatewayToken {
                 Some(credentials.token.clone()),
             ));
             // Inline, so scripts/api-requirement.mjs reads the operation (`POST /v1/cloud/machines/{}/setup-token`).
-            let answer = client
-                .post(
-                    &format!("/v1/cloud/machines/{}/setup-token", file.machine_id),
-                    json!({ "grant": grant }),
-                )
-                .await
-                .map_err(token_error)?;
+            let answer = through_an_outage(|| async {
+                client
+                    .post(
+                        &format!("/v1/cloud/machines/{}/setup-token", file.machine_id),
+                        json!({ "grant": grant }),
+                    )
+                    .await
+            })
+            .await
+            .map_err(token_error)?;
             let token = answer
                 .get("token")
                 .and_then(Value::as_str)
@@ -709,6 +740,42 @@ fn start_body(up: Instant, times: StartTimes) -> Value {
         steps["agentReady"] = json!(ms(ready));
     }
     json!({ "stepsMs": steps })
+}
+
+/// How long a setup asks for its token again while Gateway can't be reached or can't answer. Nothing starts a failed
+/// setup again on its own, so a short outage at boot must not end it.
+const OUTAGE: Duration = Duration::from_secs(120);
+/// The first wait before it asks again, and the longest: each is twice the one before.
+const OUTAGE_WAITS: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(20));
+
+/// Asks until Gateway answers, for at most about [`OUTAGE`]: a refusal is an answer, and comes back at once. Else the
+/// last failure. Each try gets a new token, so asking twice does no harm.
+async fn through_an_outage<F>(mut ask: impl FnMut() -> F) -> nexus_client::Result<Value>
+where
+    F: Future<Output = nexus_client::Result<Value>>,
+{
+    let began = tokio::time::Instant::now();
+    let mut wait = OUTAGE_WAITS.0;
+    loop {
+        let error = match ask().await {
+            Err(error) if is_outage(&error) => error,
+            answer => return answer,
+        };
+        if began.elapsed() + wait > OUTAGE {
+            return Err(error);
+        }
+        eprintln!("nexus-host: Gateway gave no token for the repository, and is asked again: {error}");
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(OUTAGE_WAITS.1);
+    }
+}
+
+/// Gateway was not reached, or it or a proxy failed: the same request can succeed later.
+pub(crate) fn is_outage(error: &nexus_client::Error) -> bool {
+    match error {
+        nexus_client::Error::Core(core) => core.status == 429 || core.status >= 500,
+        nexus_client::Error::Transport(_) => true,
+    }
 }
 
 /// Gateway's refusal: a 403 or 404 means the grant is not good any more, so the app clones instead; anything else is
@@ -886,17 +953,60 @@ mod tests {
         }
     }
 
+    fn refused(status: u16) -> nexus_client::Error {
+        nexus_client::Error::Core(Box::new(nexus_client::CoreError {
+            status,
+            message: "no".into(),
+            code: None,
+            interval: None,
+            details: None,
+        }))
+    }
+
+    /// What a setup gets from a Gateway that answers `statuses` in turn, then gives a token, and how often it asked.
+    async fn asked(statuses: &[u16]) -> (Result<Value, u16>, usize) {
+        let mut tries = 0;
+        let answer = through_an_outage(|| {
+            let status = statuses.get(tries).copied();
+            tries += 1;
+            async move { status.map_or_else(|| Ok(json!({ "token": "t" })), |status| Err(refused(status))) }
+        })
+        .await;
+        let answer = answer.map_err(|error| match error {
+            nexus_client::Error::Core(core) => core.status,
+            nexus_client::Error::Transport(_) => 0,
+        });
+        (answer, tries)
+    }
+
+    #[test]
+    fn a_lost_heartbeat_goes_again_soon_and_a_long_outage_slows_down() {
+        let waits: Vec<u64> = (0..=6).map(|lost| next_beat(lost).as_secs()).collect();
+        assert_eq!(waits, [60, 5, 10, 20, 40, 60, 60]);
+        assert_eq!(next_beat(u32::MAX), HEARTBEAT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_setup_gets_its_token_after_a_short_outage() {
+        let token = json!({ "token": "t" });
+        assert_eq!(asked(&[]).await, (Ok(token.clone()), 1));
+        assert_eq!(asked(&[502, 503, 500, 429]).await, (Ok(token), 5));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refusal_is_not_asked_again_and_a_long_outage_ends() {
+        for status in [400, 403, 404, 409] {
+            assert_eq!(asked(&[status]).await, (Err(status), 1));
+        }
+        let began = tokio::time::Instant::now();
+        let (answer, tries) = asked(&[502; 100]).await;
+        assert_eq!(answer, Err(502));
+        assert!((5..20).contains(&tries), "{tries} tries");
+        assert!(began.elapsed() <= OUTAGE, "{:?}", began.elapsed());
+    }
+
     #[test]
     fn a_refused_grant_leaves_the_clone_to_the_app() {
-        let refused = |status: u16| {
-            nexus_client::Error::Core(Box::new(nexus_client::CoreError {
-                status,
-                message: "no".into(),
-                code: None,
-                interval: None,
-                details: None,
-            }))
-        };
         assert_eq!(token_error(refused(403)), TokenError::Withdrawn("no".into()));
         assert_eq!(token_error(refused(404)), TokenError::Withdrawn("no".into()));
         assert_eq!(token_error(refused(502)), TokenError::Failed("no".into()));
@@ -1067,6 +1177,25 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
         let setup = file.setup.unwrap_or_else(|| panic!("no setup"));
         assert_eq!(names(&setup), Some(vec![("acme/web".into(), "g-web".into())]));
+    }
+
+    #[test]
+    fn only_a_machine_that_can_fetch_and_runs_no_script_of_the_projects_fetches_later() {
+        let fetches = |more: &str| {
+            let text = format!(r#"{{"machineId":"m1"{more}}}"#);
+            serde_json::from_str::<CloudFile>(&text)
+                .unwrap_or_else(|e| panic!("{e}"))
+                .fetches_later()
+        };
+        let push = r#","push":{"grant":"sealed"}"#;
+        let project = |script: &str| format!(r#","project":{{"projectId":"prj_1","script":{script}}}"#);
+        assert!(fetches(push));
+        assert!(fetches(&format!("{push}{}", project("null"))));
+        assert!(fetches(&format!("{push}{}", project(r#"" ""#))));
+        assert!(!fetches(&project("null")), "nothing to fetch with");
+        assert!(!fetches(&format!("{push}{}", project(r#""cd api && make""#))));
+        let check = r#","check":{"projectId":"prj_1","version":1}"#;
+        assert!(!fetches(&format!("{push}{check}")), "a check clones them all");
     }
 
     #[test]

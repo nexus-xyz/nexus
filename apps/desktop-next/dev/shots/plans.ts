@@ -18,7 +18,26 @@ const sendUntil = async (page: Page, then: Locator) => {
   if (await start.isVisible()) await start.click()
   await then.waitFor()
 }
+const until = async (check: () => void) => {
+  for (const end = Date.now() + 8_000; ; await new Promise((resolve) => setTimeout(resolve, 60)))
+    try {
+      return check()
+    } catch (error) {
+      if (Date.now() > end) throw error
+    }
+}
 const card = (page: Page) => page.getByRole('region', { name: 'Connect Claude' })
+/** The browser's tab was closed: the person ends the wait, and can sign in again at once. */
+const cancelsAndSignsInAgain = async (page: Page) => {
+  const again = page.getByRole('button', { name: 'Sign in again' })
+  const cancel = page.getByRole('button', { name: 'Cancel', exact: true })
+  await again.click()
+  await cancel.click()
+  await cancel.waitFor({ state: 'detached' })
+  assert.equal(await page.getByText("Couldn't sign in").count(), 0)
+  await again.click()
+  await cancel.waitFor()
+}
 const account = (page: Page, name: RegExp) => page.getByRole('tab', { name })
 /** What the host says from the start. */
 const given = async (page: Page, view: object) => {
@@ -30,7 +49,7 @@ const offer = (page: Page) => page.getByRole('region', { name: 'Claude in the cl
 const joins = async (page: Page) => {
   await page.evaluate("location.hash = '#/'")
   // The page that opens takes the focus once it is there.
-  await page.getByRole('region', { name: /Trust/ }).or(page.getByText('Trust project')).first().waitFor()
+  await page.getByRole('button', { name: 'Review' }).waitFor()
   await page.getByRole('button', { name: 'Sign in', exact: true }).first().click()
   await page.getByRole('region', { name: /without an account/ }).getByRole('button', { name: /^Sign (up|in)/ }).first().click()
   await page.getByRole('button', { name: /^Sam Example/ }).waitFor()
@@ -45,6 +64,36 @@ const signsOut = async (page: Page) => {
   await page.getByRole('button', { name: /^Sam Example/ }).click()
   await page.getByRole('menuitem', { name: 'Sign out' }).click()
 }
+const removed = (keyboard: boolean) => ({
+  world: 'cloud-devices',
+  path: '/settings?section=agents',
+  run: async (page: Page) => {
+    const remove = page.getByRole('button', { name: 'Remove Studio Mac' })
+    const stop = page.getByRole('checkbox', { name: 'Stop these sessions too' })
+    const confirm = page.getByRole('dialog').getByRole('button', { name: 'Remove' })
+    if (keyboard) {
+      await remove.press('Enter')
+      await stop.press('Space')
+    } else {
+      await remove.click()
+      await stop.click()
+    }
+    const sent = page.waitForRequest((request) => request.url().includes('/devices/tok_1/remove'))
+    if (keyboard) await confirm.press('Enter')
+    else await confirm.click()
+    assert.equal((await sent).postData(), '{"stopSessions":true}')
+    await page.getByText("Couldn't stop 1 session", { exact: true }).waitFor()
+    await page.getByText('Studio Mac').waitFor({ state: 'detached' })
+    await page.getByText(/Check “Move the docs build to the new runner”/).waitFor()
+    const open = page.getByRole('button', { name: 'Open session', exact: true })
+    await open.waitFor()
+    if (keyboard) {
+      await open.press('Enter')
+      await page.waitForURL(/#\/session\/cs_deploy/)
+      await page.getByText('The runner has no Node 22 image.').waitFor()
+    }
+  },
+})
 /** Words in the box of a session on a plan, and then all of those stop. */
 const stopsAll = async (page: Page) => {
   await page.locator('main textarea:not([inert] *)').fill('Also shorten the title')
@@ -93,7 +142,7 @@ export default {
     run: async (page) => {
       await openModels(page)
       await page.getByRole('tab', { name: /^Nexus/ }).click()
-      await page.getByText('There is no provider key for these agents yet.').waitFor()
+      await page.getByText('There is no provider key yet.').waitFor()
     },
   },
   connect: {
@@ -128,11 +177,29 @@ export default {
       assert.match(starts[0]!, /"payer":"plan","planAccount":"device"/)
     },
   },
+  // They send it and go somewhere else at once: its machine still gets the plan.
+  leaves: {
+    world: 'slow-start-plan',
+    path: '/?project=pr_docs',
+    run: async (page) => {
+      const given: string[] = []
+      page.on('request', (request) => request.method() === 'POST' && request.url().endsWith('/plan-login/machine') && given.push(request.url()))
+      await sendUntil(page, page.getByText('Waiting for a machine').or(page.getByText('Getting a machine')).first())
+      await page.evaluate(() => void (location.hash = '#/settings?section=agents'))
+      await page.getByText('Keep Nexus open here').waitFor()
+      await until(() => assert.ok(given.length > 0))
+    },
+  },
   // ChatGPT ended it: the person connects it again.
   refused: {
     world: 'cloud-refused',
     path: '/settings?section=agents',
-    run: async (page) => void (await page.getByRole('listitem', { name: 'ChatGPT', exact: true }).getByRole('button', { name: 'Connect again ChatGPT' }).waitFor()),
+    run: async (page) => {
+      await page.getByRole('listitem', { name: 'ChatGPT', exact: true }).getByRole('button', { name: 'Connect again ChatGPT' }).waitFor()
+      const local = page.getByRole('listitem', { name: 'Claude', exact: true })
+      await local.getByRole('button', { name: 'Connect Claude' }).waitFor()
+      assert.match(await local.innerText(), /Not connected for the cloud/)
+    },
   },
   // Claude's sign-in is in another app of the person's: the session waits, and nothing else pays.
   waits: {
@@ -168,8 +235,28 @@ export default {
       assert.equal(await page.getByRole('button', { name: 'Show the terminal' }).count(), 0)
     },
   },
+  personOnlySigningIn: {
+    world: 'cloud-person-only',
+    path: '/session/cs_docs',
+    run: async (page) => {
+      await page.getByText('It is now four steps.').waitFor()
+      await page.locator('[data-bottom-bar]').getByRole('textbox').fill('Go on')
+      await page.keyboard.press('Enter')
+      await cancelsAndSignsInAgain(page)
+    },
+  },
   // The organization has machines of its own: the plan is not offered there, and the person reads why.
-  ownCloud: { world: 'cloud-own', path: '/settings?section=agents', run: async (page) => void (await page.getByText("your Claude and ChatGPT plans can't be used there").waitFor()) },
+  ownCloud: {
+    world: 'cloud-own',
+    path: '/settings?section=agents',
+    run: async (page) => {
+      await page.getByText("your Claude and ChatGPT plans can't be used there").waitFor()
+      const plans = page.getByRole('list', { name: 'Your plans' })
+      await plans.getByText('ana@personal.dev', { exact: true }).waitFor()
+      assert.doesNotMatch(await plans.innerText(), /Cloud only/)
+      assert.equal(await plans.getByText('Connected', { exact: true }).count(), 1)
+    },
+  },
   ownCloudStart: {
     world: 'cloud-own',
     path: '/?project=pr_docs',
@@ -233,19 +320,8 @@ export default {
       await page.getByRole('dialog').getByText('Shorten the quick start').waitFor()
     },
   },
-  devicesRemoved: {
-    world: 'cloud-devices',
-    path: '/settings?section=agents',
-    run: async (page) => {
-      await page.getByRole('button', { name: 'Remove Studio Mac' }).click()
-      await page.getByRole('checkbox', { name: 'Stop these sessions too' }).click()
-      const sent = page.waitForRequest((request) => request.url().includes('/devices/tok_1/remove'))
-      await page.getByRole('dialog').getByRole('button', { name: 'Remove' }).click()
-      assert.equal((await sent).postData(), '{"stopSessions":true}')
-      await page.getByText("Couldn't stop 1 session", { exact: true }).waitFor()
-      await page.getByText('Studio Mac').waitFor({ state: 'detached' })
-    },
-  },
+  devicesRemoved: removed(false),
+  devicesKeyboard: removed(true),
   // Only a device with a yes takes one away: where to say it, and then the same button again.
   devicesAsk: {
     world: 'cloud-devices-ask',
@@ -412,6 +488,17 @@ export default {
     run: async (page) => {
       await given(page, { offers: { claude: undefined, codex: undefined }, signInAgain: true })
       await page.getByText('Sign in to Nexus again').waitFor()
+      await page.getByRole('button', { name: 'Connect ChatGPT', exact: true }).waitFor()
+      assert.equal(await page.getByRole('button', { name: 'Connect Claude', exact: true }).count(), 0)
+      assert.equal(await page.getByText(/in the cloud too/).count(), 0)
+    },
+  },
+  signingInAgain: {
+    world: 'cloud-plan',
+    path: '/settings?section=agents',
+    run: async (page) => {
+      await given(page, { offers: { claude: undefined, codex: undefined }, signInAgain: true })
+      await cancelsAndSignsInAgain(page)
     },
   },
   // An Enter before the page knows who pays: nothing starts before the person read it. The next one does.
@@ -458,11 +545,32 @@ export default {
       assert.deepEqual(starts, [])
     },
   },
+  // A cloud that takes them: they go up first, and the start names them.
+  filesGo: {
+    world: 'cloud-plan-files',
+    path: '/?project=pr_docs',
+    run: async (page) => {
+      const starts: string[] = []
+      page.on('request', (request) => request.method() === 'POST' && request.url().includes('/v1/sessions') && starts.push(request.postData() ?? ''))
+      await page.locator('main').getByRole('button', { name: /Opus/ }).last().waitFor()
+      await page.getByRole('textbox').fill('Make the quick start shorter')
+      await page.locator('main input[type=file]').setInputFiles({ name: 'log.txt', mimeType: 'text/plain', buffer: Buffer.from('x') })
+      await page.waitForTimeout(500)
+      assert.equal(await page.getByText("A cloud session on your own plan can't take files yet.").count(), 0)
+      const start = page.getByRole('button', { name: 'Start', exact: true })
+      await page.getByRole('textbox').press('Enter')
+      await start.or(page.locator('#root')).first().waitFor()
+      if (await start.isVisible()) await start.click()
+      await page.waitForURL(/#\/session\/(?!new_)/)
+      assert.equal(starts.length, 1)
+      assert.match(starts[0]!, /"attachments":\["[^"]+"\]/)
+    },
+  },
   // At the limit in the cloud: the account can change, and nothing goes on before its agent starts again.
   sessionLimit: {
     world: 'cloud-session-limit',
     path: '/session/cs_docs',
-    run: async (page) => void (await page.getByRole('button', { name: 'Switch account' }).waitFor()),
+    run: async (page) => void (await page.getByRole('button', { name: 'Switch to ana@personal.dev' }).waitFor()),
   },
   sessionLimitSwitched: {
     world: 'cloud-session-limit',
@@ -470,8 +578,8 @@ export default {
     run: async (page) => {
       const changes: string[] = []
       page.on('request', (request) => request.method() === 'PUT' && request.url().endsWith('/plan-login') && changes.push(request.postData() ?? ''))
-      await page.getByRole('button', { name: 'Switch account' }).click()
-      await page.getByText('Switched to ana@personal.dev.').waitFor()
+      await page.getByRole('button', { name: 'Switch to ana@personal.dev' }).click()
+      await page.getByText(/^Switched to ana@personal\.dev\./).waitFor()
       assert.deepEqual(changes, ['{"loginId":"pln_2"}'])
     },
   },

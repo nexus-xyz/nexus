@@ -1,4 +1,4 @@
-import { paidThroughNexus } from '@/lib/payers'
+import { throughNexus } from '@/lib/payers'
 import { CircleStop, Play } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { hasEnded, stopTurn, useLive, useLost, useServerOf, useSessionRow } from '@/models/sessions'
@@ -9,7 +9,7 @@ import { resumeTurn, useCut } from '../resume'
 import { stillRunning, stoppedShort } from '../conversation'
 import { BY_YOU } from '../subsessions'
 
-/** After a stop: Continue, the way back into the turn, and what still runs with Stop all (GPUI: interrupt_bars.rs). */
+/** After a stop: Continue, the way back into the turn, and what still runs with Stop all. */
 export function ContinueBar({ session }: { session: string }) {
   const stopped = useLive(session, (s) => !s.kept && s.turn === undefined && stoppedShort(s.rows))
   const row = useSessionRow(session)
@@ -25,7 +25,7 @@ export function ContinueBar({ session }: { session: string }) {
     <>
       {/* The cut turn goes on first, and what waits follows it. */}
       {cut && (
-        <Bar says={['Paused when Nexus closed', pays && (pays.startsWith('subscription') ? 'Your plan' : paidThroughNexus(row.agent))].filter(Boolean).join(' · ')}>
+        <Bar says={['Paused when Nexus closed', pays && `Billed to ${pays.startsWith('subscription') ? 'your plan' : throughNexus(row.agent)}`].filter(Boolean).join(' · ')}>
           <Button size="sm" icon={Play} onClick={() => resumeTurn(session)}>
             Resume
           </Button>

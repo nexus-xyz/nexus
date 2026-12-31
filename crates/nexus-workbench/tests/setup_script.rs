@@ -13,7 +13,11 @@ use nexus_protocol::turns::TurnState;
 use nexus_workbench::event::{PermissionMode, SessionAgent, SetupStatus, StoredEvent, TurnStatus, Usage, Via, WbEvent};
 use nexus_workbench::process::{self, Spawn};
 use nexus_workbench::store::Store;
-use nexus_workbench::{Config, Emit, Host, Launch, LaunchRequest, NewThread, NewWorktree, ProcessEnd, Workbench};
+use nexus_workbench::{
+    Config, Emit, Host, Launch, LaunchRequest, NewThread, NewWorktree, ProcessEnd, ThreadPatch, Workbench,
+};
+
+use crate::support::script;
 
 #[derive(Default)]
 struct TestHost {
@@ -197,17 +201,15 @@ fn setup_end(events: &[StoredEvent]) -> Option<(SetupStatus, Option<i32>)> {
 #[tokio::test]
 async fn runs_the_setup_script_in_the_new_worktree_before_the_first_turn() {
     let b = bench("ok");
+    let script = script(
+        "echo installing; echo \"$NEXUS_PROJECT_ROOT\" > from-setup.txt",
+        "echo installing& echo %NEXUS_PROJECT_ROOT%> from-setup.txt",
+    );
     let saved = b
         .workbench
-        .set_project_setup(
-            &b.project,
-            Some("  echo installing; echo \"$NEXUS_PROJECT_ROOT\" > from-setup.txt\n"),
-        )
+        .set_project_setup(&b.project, Some(&format!("  {script}\n")))
         .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(
-        saved.as_deref(),
-        Some("echo installing; echo \"$NEXUS_PROJECT_ROOT\" > from-setup.txt")
-    );
+    assert_eq!(saved.as_deref(), Some(script));
     assert_eq!(b.workbench.project_setup(&b.project).ok().flatten(), saved);
 
     let created = b
@@ -335,7 +337,13 @@ fn a_folder_keeps_its_last_setup_run_until_its_project_goes() {
 async fn a_failed_setup_is_shown_and_the_agent_starts_anyway() {
     let b = bench("fail");
     b.workbench
-        .set_project_setup(&b.project, Some("echo missing-tool >&2; exit 3"))
+        .set_project_setup(
+            &b.project,
+            Some(script(
+                "echo missing-tool >&2; exit 3",
+                "echo missing-tool 1>&2& exit 3",
+            )),
+        )
         .unwrap_or_else(|e| panic!("{e}"));
     let created = b
         .workbench
@@ -359,7 +367,10 @@ async fn a_failed_setup_is_shown_and_the_agent_starts_anyway() {
 
     // A message sent while the setup runs waits for it too, behind the first.
     b.workbench
-        .set_project_setup(&b.project, Some("sleep 1; echo slow"))
+        .set_project_setup(
+            &b.project,
+            Some(script("sleep 1; echo slow", "ping -n 2 127.0.0.1 >nul& echo slow")),
+        )
         .unwrap_or_else(|e| panic!("{e}"));
     let created = b
         .workbench
@@ -398,11 +409,7 @@ async fn a_failed_setup_is_shown_and_the_agent_starts_anyway() {
         .collect();
     let read = sessions
         .iter()
-        .find(|lines| {
-            lines
-                .first()
-                .is_some_and(|l| l.starts_with("First  [Nexus desktop navigation metadata]"))
-        })
+        .find(|lines| lines.first().is_some_and(|line| line == "First"))
         .unwrap_or_else(|| panic!("no session read \"First\" first: {sessions:#?}"));
     assert_eq!(read[1..], ["Second", "Third"]);
     let users: Vec<&str> = events
@@ -424,7 +431,10 @@ async fn a_failed_setup_is_shown_and_the_agent_starts_anyway() {
 async fn a_stopped_setup_lets_the_waiting_messages_through() {
     let b = bench("stop");
     b.workbench
-        .set_project_setup(&b.project, Some("echo begun; sleep 60"))
+        .set_project_setup(
+            &b.project,
+            Some(script("echo begun; sleep 60", "echo begun& ping -n 61 127.0.0.1 >nul")),
+        )
         .unwrap_or_else(|e| panic!("{e}"));
     let created = b
         .workbench
@@ -484,7 +494,12 @@ async fn a_setup_cut_short_by_quitting_ends_as_failed_on_the_next_start() {
 }
 
 /// A setup script that runs until the test calls [`end_setup`].
-const UNTIL_TOLD: &str = "until [ -e \"$NEXUS_PROJECT_ROOT/../go\" ]; do sleep 0.05; done";
+fn until_told() -> &'static str {
+    script(
+        "until [ -e \"$NEXUS_PROJECT_ROOT/../go\" ]; do sleep 0.05; done",
+        "powershell -NoProfile -Command \"while (!(Test-Path ($env:NEXUS_PROJECT_ROOT + '\\..\\go'))) { Start-Sleep -Milliseconds 50 }\"",
+    )
+}
 
 fn end_setup(root: &Path) {
     std::fs::write(root.join("go"), "").unwrap_or_else(|e| panic!("{e}"));
@@ -533,7 +548,7 @@ fn said_and_started(events: &[StoredEvent]) -> (Vec<&str>, Vec<&str>) {
 async fn a_start_answers_while_the_setup_runs_and_its_message_goes_once() {
     let b = bench("answers");
     b.workbench
-        .set_project_setup(&b.project, Some(UNTIL_TOLD))
+        .set_project_setup(&b.project, Some(until_told()))
         .unwrap_or_else(|e| panic!("{e}"));
     let (session, turn) = start(&b.workbench, &b.root, &b.project).await;
     assert_eq!(state(&b.workbench, &session, &turn).await, TurnState::Queued);
@@ -560,7 +575,7 @@ fn an_engine_that_restarts_during_the_setup_keeps_the_message_and_finds_the_sess
     let (b, began) = first.block_on(async {
         let b = bench("restart");
         b.workbench
-            .set_project_setup(&b.project, Some(UNTIL_TOLD))
+            .set_project_setup(&b.project, Some(until_told()))
             .unwrap_or_else(|e| panic!("{e}"));
         let began = start(&b.workbench, &b.root, &b.project).await;
         (b, began)
@@ -592,7 +607,7 @@ fn an_engine_that_restarts_during_the_setup_keeps_the_message_and_finds_the_sess
 async fn a_stop_during_the_setup_holds_the_message_until_the_person_goes_on() {
     let b = bench("stopped");
     b.workbench
-        .set_project_setup(&b.project, Some(UNTIL_TOLD))
+        .set_project_setup(&b.project, Some(until_told()))
         .unwrap_or_else(|e| panic!("{e}"));
     let (session, turn) = start(&b.workbench, &b.root, &b.project).await;
     b.workbench.interrupt(&session).unwrap_or_else(|e| panic!("{e}"));
@@ -619,7 +634,7 @@ async fn a_stop_during_the_setup_holds_the_message_until_the_person_goes_on() {
 async fn a_first_message_that_cannot_go_after_the_setup_is_kept() {
     let b = bench("kept");
     b.workbench
-        .set_project_setup(&b.project, Some(UNTIL_TOLD))
+        .set_project_setup(&b.project, Some(until_told()))
         .unwrap_or_else(|e| panic!("{e}"));
     let (session, turn) = start(&b.workbench, &b.root, &b.project).await;
     b.workbench.remove_project(&b.project).unwrap_or_else(|e| panic!("{e}"));
@@ -631,5 +646,62 @@ async fn a_first_message_that_cannot_go_after_the_setup_is_kept() {
     .await;
     assert_eq!(said_and_started(&events), (vec!["First"], vec![]));
     assert_eq!(state(&b.workbench, &session, &turn).await, TurnState::Queued);
+    // The setup ends before the test does. Ending the test's runtime would stop only its shell: on Windows, the
+    // PowerShell under `cmd` would keep the output open, and the runtime would wait for it.
+    wait_for(&b.workbench, &session, |events| setup_end(events).is_some()).await;
+    let _ = std::fs::remove_dir_all(&b.root);
+}
+
+/// Every prompt the agents were given.
+fn prompts(root: &Path) -> Vec<String> {
+    let files = std::fs::read_dir(root.join("memory")).into_iter().flatten().flatten();
+    files
+        .filter(|file| file.path().extension().is_some_and(|ext| ext == "prompts"))
+        .flat_map(|file| {
+            let said = std::fs::read_to_string(file.path()).unwrap_or_default();
+            said.lines().map(String::from).collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// The person archives the session while a message waits for the setup, so the message is refused after it was logged.
+/// The sender still has it, and sends it again with the same id.
+#[tokio::test]
+async fn a_message_refused_after_the_setup_reaches_the_agent_when_sent_again_with_its_id() {
+    let b = bench("refused");
+    b.workbench
+        .set_project_setup(&b.project, Some(until_told()))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let (session, _) = start(&b.workbench, &b.root, &b.project).await;
+    // The first message's own task gets in line for the setup: it would bring an archived session back.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let send = || {
+        b.workbench
+            .send_message_once(&session, "Second", vec![], "", false, Some("m-1"))
+    };
+    let archive = async {
+        wait_for(&b.workbench, &session, |events| {
+            said_and_started(events).0.contains(&"Second")
+        })
+        .await;
+        let patch = ThreadPatch {
+            archived: Some(true),
+            ..Default::default()
+        };
+        b.workbench.update(&session, patch).unwrap_or_else(|e| panic!("{e}"));
+        end_setup(&b.root);
+    };
+    let (refused, ()) = tokio::join!(send(), archive);
+    assert!(refused.is_err(), "an archived session starts no agent");
+    assert!(!prompts(&b.root).contains(&"Second".to_string()));
+
+    send().await.unwrap_or_else(|e| panic!("{e}"));
+    let given = |_: &[StoredEvent]| prompts(&b.root).iter().any(|prompt| prompt == "Second");
+    wait_for(&b.workbench, &session, given).await;
+    // Sent once more, it is the same message.
+    send().await.unwrap_or_else(|e| panic!("{e}"));
+    let events = b.workbench.events(&session, 0).unwrap_or_default();
+    let rows = said_and_started(&events).0.into_iter().filter(|text| *text == "Second");
+    assert_eq!(rows.count(), 2, "the refused row and the one the agent got");
     let _ = std::fs::remove_dir_all(&b.root);
 }

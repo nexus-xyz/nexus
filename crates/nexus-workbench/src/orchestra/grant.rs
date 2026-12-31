@@ -57,9 +57,11 @@ pub struct Toolsets {
     pub bots: bool,
     /// `keep_awake` ([`super::keep_awake`]): on a cloud machine only.
     pub awake: bool,
+    /// `get_repository` ([`super::get_repository`]): on a cloud machine that fetches repositories as they are needed.
+    pub repositories: bool,
     /// The bot memory tools ([`super::bot_memory`]): on a cloud machine, when Gateway serves bot memory.
     pub bot_memory: bool,
-    /// The bot setup tools ([`super::bot_setup`]): on a cloud machine, when Gateway serves a bot's setup.
+    /// The bot setup tools ([`super::bot_setup`]): on any machine, when Gateway serves a bot's setup.
     pub bot_setup: bool,
 }
 
@@ -76,6 +78,28 @@ pub enum AppActions {
     None,
     Setup,
     Full,
+    /// `find_app_action` and `do_app_action` over Gateway's action relay ([`super::relayed`]): on a cloud machine,
+    /// when Gateway serves the relay.
+    Relay,
+}
+
+impl AppActions {
+    /// Which app actions a run gets. `top_level`: it has no parent; `setup`: the host reviews setup proposals;
+    /// `elsewhere`: the engine is not the person's own computer (a cloud machine); `relay`: Gateway serves the action
+    /// relay. A local engine decides as it always did; elsewhere a top-level run gets the relay when it is on.
+    pub fn decide(offered: bool, top_level: bool, setup: bool, elsewhere: bool, relay: bool) -> AppActions {
+        if !offered {
+            AppActions::None
+        } else if top_level && elsewhere && relay {
+            AppActions::Relay
+        } else if top_level {
+            AppActions::Full
+        } else if setup {
+            AppActions::Setup
+        } else {
+            AppActions::None
+        }
+    }
 }
 
 /// One run's grant. Clones share its open waits.

@@ -7,6 +7,8 @@ GitHub.
 `new`: the same project twice each way, in turn: cloned whole at the start (a machine with no push grant), then with
 the first repository alone (a machine with one). It says when each setup ended and when the agent first answered. Then
 the agent fetches a second repository, whose install runs apart from it, and is refused one the grant does not give.
+On one more machine, a first message that names the second repository with "@" brings it with no call, and the host is
+killed while that one installs: the install must run once more.
 `again`, after a sleep: the same session fetches that one. SECONDS is how long each setup may take.
 """
 
@@ -81,11 +83,11 @@ def say_to(thread, text):
     check(wait_for("the end of the turn", 300, lambda: len(ends(thread)) > before), f"the turn ended: {text}")
 
 
-def session_in(folder):
+def session_in(folder, text="Say hello."):
     project = call("wb_project_add", {"path": folder})["id"]
     return call("wb_thread_create", {
         "projectId": project, "agent": "claude", "model": "anthropic/claude-haiku-5-5",
-        "permissionMode": "bypassPermissions", "effort": None, "via": "nexus", "text": "Say hello.", "images": [],
+        "permissionMode": "bypassPermissions", "effort": None, "via": "nexus", "text": text, "images": [],
         "worktree": None,
     })["id"]  # fmt: skip
 
@@ -132,6 +134,47 @@ def fetched(thread, folder, repo):
     return at
 
 
+def owed():
+    """How often the script of each install that did not end yet began, as the host saved it."""
+    with open(HOST + "/setup.json") as file:
+        return [each.get("starts", 0) for each in json.load(file).get("installs", [])]
+
+
+def cut_off(name):
+    """The host is killed while the script of an install runs. Whether it was in time."""
+    end = time.time() + 60
+    while time.time() < end and owed() != [1]:
+        time.sleep(0.05)
+    process = session.host_process()
+    shell("systemctl", "--user", "kill", "-s", "SIGKILL", "nexus-host.service")
+    in_time = owed() == [1]
+    check(in_time, f"{name}: the host was killed while the install ran")
+    back = wait_for("the next host", GRACE, lambda: session.host_process() not in ("0", "", process) and App())
+    check(back, f"{name}: the host is back")
+    return in_time
+
+
+def named():
+    """A first message that names a repository: it arrives with no call from the agent, and no other one does."""
+    name = "image-check-named"
+    machine(name, True)
+    folder = f"{HOME}/{name}"
+    began = uptime()
+    thread = session_in(folder, f"Read @{FOLDERS[1]}/README.md")
+    arrived = wait_for("the named repository", 120, lambda: os.path.exists(f"{folder}/{FOLDERS[1]}/.git"))
+    check(arrived, f"{name}: {FOLDERS[1]} arrived with no call")
+    say(f"{name}: {FOLDERS[1]} was there {uptime() - began:.1f} s after the session was asked for")
+    cut = cut_off(name)
+    check(wait_for("the first answer", 180, lambda: ends(thread)), f"{name}: the agent answered")
+    check(here(folder) == FOLDERS[:2], f"{name}: only the named one was fetched: {here(folder)}")
+    # Waits for its install, which the next machine's start would cut off.
+    waited = fetch(thread, REPOS[1])
+    if cut:
+        check("install has run" in waited["text"], f"{name}: the install that was cut off ran again")
+        check(os.path.isdir(f"{folder}/{FOLDERS[1]}/node_modules") and clean(f"{folder}/{FOLDERS[1]}"), f"{name}: what it installed is there, and git finds no change")
+        check(owed() == [], f"{name}: no install is owed any more")
+
+
 def new():
     with open(FOLDER + "/public", "w") as file:
         file.write("\n".join(REPOS))
@@ -142,6 +185,7 @@ def new():
     shell("git", "config", "--global", "http.sslCAInfo", FOLDER + "/cert.pem")
     # The agent's program starts slowly once on a new machine. Neither way pays for that.
     round_("image-check-first", False)
+    named()
     times = {False: [], True: []}
     for n in range(ROUNDS):
         for later in (False, True):

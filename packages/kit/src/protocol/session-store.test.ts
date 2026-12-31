@@ -4,7 +4,8 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { SessionPush } from "./client";
 import { AccountList, type Applied, SessionList, SessionStore } from "./session-store";
-import { promptOf } from "./store/prompts";
+import { AGENT_CATALOG } from "../agent-setup";
+import { promptOf, SIGN_IN_SERVICES, signInOf } from "./store/prompts";
 import type { AccountChanged, ErrorObject, SessionRow } from "./types";
 
 type Push = SessionPush | { event: "subscriptionEnded"; payload: { error: ErrorObject } };
@@ -31,6 +32,7 @@ const PARTS: Record<string, (store: SessionStore) => unknown> = {
   questions: (store) => store.prompts[0]?.questions,
   prompts: (store) => store.prompts.map(({ requestId }) => requestId),
   asks: (store) => store.prompts.map(({ kind, feature }) => [kind, feature ?? null]),
+  summaries: (store) => store.prompts.map(({ summary }) => summary),
   options: (store) => store.prompts[0]?.options.map(({ decision }) => decision),
   turn: (store) => store.currentTurn?.id ?? null,
   queue: (store) => store.queue?.map(({ text }) => text) ?? null,
@@ -67,6 +69,15 @@ const DIR = new URL("../../../../crates/nexus-session-store/fixtures/", import.m
 describe.each(readdirSync(fileURLToPath(DIR)).filter((name) => name.endsWith(".json")))("%s", (file) => {
   const cases = JSON.parse(readFileSync(new URL(file, DIR), "utf8")) as Case[];
   it.each(cases.map((one) => [one.name, one] as const))("%s", (_name, one) => play(one));
+});
+
+describe("a sign-in's prompt", () => {
+  it("knows every agent by its own name, and takes no other", () => {
+    const names = AGENT_CATALOG.map(({ agent, name }) => [agent, agent === "codex" ? "ChatGPT" : name]);
+    expect([...SIGN_IN_SERVICES]).toEqual([...names, ["nexus", "Nexus"]]);
+    const noticeKind = { type: "signInWait", requestId: "signin_tu_1", agent: "another" };
+    expect(signInOf({ kind: "notice", text: "Sign in at example.com.", noticeKind })).toBeUndefined();
+  });
 });
 
 // The Rust cases are in crates/nexus-protocol/src/prompt_events_tests.rs.

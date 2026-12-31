@@ -1,7 +1,7 @@
 import { agentEnv, askUrl } from '../../agentApi'
 import { Gateway, GatewayError } from '../../gateway'
 import { defineRest, type Rest } from '../api'
-import { parseFrame } from '../board'
+import { parseFrame } from '../board/frame'
 import { list, obj, str } from '../read'
 
 /** The agent API's limit on a question. */

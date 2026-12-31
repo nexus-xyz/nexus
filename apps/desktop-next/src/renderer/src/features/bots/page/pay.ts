@@ -9,8 +9,8 @@ import { useLists } from '@/models/sessions'
 import { core } from '@/services/core'
 import { call, platform } from '@/services/platform'
 import { keep, startBots } from '../api'
-import { agentOf, BOT_AGENTS, refusalLine } from '../rules/bots'
-import { firstPays, paysFor, type PaysFor, planRow } from '../rules/pays'
+import { agentOf, BOT_AGENTS, PLAN_CANT_PAY, refusalLine } from '../rules/bots'
+import { chatGPTLogin, needsComputer, newPays, paysFor, type PaysFor, planRow } from '../rules/pays'
 
 // What a bot runs on: its model and who pays.
 
@@ -19,47 +19,48 @@ export const useGauge = scopedStore(() => ({ open: false }))
 
 /** Whose budget it is, and whether a plan may pay there. */
 export function usePayer() {
-  const { signedIn, personal, orgName } = useAccess()
+  const { signedIn, personal, orgName, features } = useAccess()
   const access = useQuery({ queryKey: ['agents-access'], queryFn: () => call('agents.access'), enabled: signedIn, retry: false }).data
-  return { org: personal ? '' : orgName, plansAllowed: access?.plansAllowed, agents: access?.agents }
-}
-/** Who pays for a new bot of `agentKey` while the person picked nobody. */
-export function useFirstPays(agentKey: string) {
-  const { plansAllowed, agents } = usePayer()
-  const starts = !!usePlansView()?.bots
-  return firstPays({ starts, plansAllowed, route: agents?.find(({ agent }) => agent === agentOf(agentKey))?.route })
+  return { chatgpt: features.botChatgpt === true, org: personal ? '' : orgName, plansAllowed: access?.plansAllowed, access }
 }
 export function usePays(bot: Pick<Bot, 'runsOn' | 'owner' | 'agent' | 'pays'>) {
-  const { org, plansAllowed } = usePayer()
-  return paysFor(bot, org, plansAllowed)
+  const { org, plansAllowed, chatgpt } = usePayer()
+  return paysFor(bot, org, plansAllowed, chatgpt)
 }
 
-const canStart = (view: ReturnType<typeof usePlansView>) => ({ starts: !!view?.bots, desktop: platform().has.localEngine, taken: !!view?.offers.claude })
-export function usePlanRow(pays: PaysFor | undefined) {
-  const view = usePlansView()
-  return pays && planRow(pays, canStart(view))
+export function usePlanRow(pays: PaysFor) {
+  const { plansAllowed } = usePayer()
+  return planRow(pays, usePlansView(), platform().has.localEngine, plansAllowed)
 }
-/** Why this plan cannot pay for the bot, for a pick among models. */
-export const planLocked = (pays: PaysFor | undefined): string | undefined => {
-  const row = pays && planRow(pays, canStart(useKept.getState().view))
-  return row ? (row.off ? row.detail : undefined) : "A bot can't run on a plan here."
+export function useNewPays(bot: Pick<Bot, 'runsOn' | 'owner' | 'agent' | 'pays'>) {
+  const { org, access, chatgpt } = usePayer()
+  return newPays(bot, org, usePlansView(), access, platform().has.localEngine, chatgpt)
+}
+/** The bot API takes a payer but no account id. Never silently substitute another account. */
+export function planLocked(pays: PaysFor | undefined, allowed: boolean | undefined, account?: string): string | undefined {
+  if (!pays) return "A bot can't run on a plan here."
+  const view = useKept.getState().view
+  const row = planRow(pays, view, platform().has.localEngine, allowed)
+  if (!row || row.off) return row?.detail ?? "A bot can't run on a plan here."
+  if (pays.agent === 'codex' && account && account !== chatGPTLogin(view)?.id) return 'Bots can only use the default ChatGPT cloud account.'
 }
 
-/** Shows at once, and goes back if Gateway refuses. */
-export async function changeBot(bot: Bot, change: BotChange): Promise<boolean> {
+/** Shows at once, and goes back if Gateway refuses. `budget`: what the person can choose when a plan can't pay for it. */
+export async function changeBot(bot: Bot, change: BotChange, budget = 'the budget'): Promise<boolean> {
   const same = samePerson()
   const { model, effort, ...rest } = change
   keep({ ...bot, ...rest, ...('model' in change && { model: model ?? undefined }), ...('effort' in change && { effort: effort ?? undefined }) })
   try {
     const now = await call('bots.change', { bot: bot.id, change })
     if (same()) keep(now)
-    if (same() && change.pays === 'plan') startBots(true)
+    if (same() && bot.pays === 'plan' && change.pays === 'plan' && !change.agent && agentOf(now.agent) === 'codex') notify('ChatGPT login authorized for this bot')
+    if (same() && (change.pays || change.agent) && needsComputer(now)) startBots(true)
     return true
   } catch (error) {
     if (!same()) return false
     keep(bot)
     const refusal = error as { status?: number; code?: string | null; message: string }
-    if (refusal.status) notify(`${bot.name} didn't change`, { tone: 'error', description: refusalLine(refusal, change.agent ?? bot.agent, change.model ?? undefined) })
+    if (refusal.status) notify(`${bot.name} didn't change`, { tone: 'error', description: refusalLine(refusal, change.agent ?? bot.agent, change.model ?? undefined), ...(refusal.code === PLAN_CANT_PAY && { stays: true, action: { label: `Use ${budget}`, run: () => void changeBot(bot, { ...change, pays: 'credits' }, budget) } }) })
     else failed(`Couldn't change ${bot.name}`)(error)
     return false
   }

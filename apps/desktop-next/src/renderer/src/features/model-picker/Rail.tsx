@@ -1,4 +1,4 @@
-import { Star } from 'lucide-react'
+import { KeyRound, Star } from 'lucide-react'
 import { cn } from '@/lib/cn'
 import { agentName } from '@/lib/format'
 import { AgentMark, Highlight, Icon, Tooltip } from '@/ui'
@@ -28,7 +28,7 @@ interface Props {
 export function Rail({ id, pins, accounts, connect, view, current, active, spent, hintOf, onView, onConnect }: Props) {
   const item = 'transition-state press relative flex w-9 shrink-0 flex-col items-center justify-center gap-1 rounded-control outline-none hover:bg-hover'
   return (
-    <div role="tablist" aria-orientation="vertical" aria-label="Accounts" className="scroll-y relative isolate flex min-h-0 flex-col items-center gap-0.5 border-r border-border py-1.5">
+    <div role="tablist" aria-orientation="vertical" aria-label="Accounts" onMouseDown={(e) => e.target !== e.currentTarget && e.preventDefault()} className="scroll-y relative isolate flex min-h-0 flex-col items-center gap-0.5 border-r border-border py-1.5">
       <Highlight of='[aria-selected="true"]' look={active ? 'rounded-control bg-pressed' : undefined} className="highlight-quick" />
       {pins && (
         <Tooltip label="Pinned" side="left">
@@ -41,7 +41,7 @@ export function Rail({ id, pins, accounts, connect, view, current, active, spent
         <Tooltip key={account.key} label={hintOf(account)} side="left">
           <button type="button" role="tab" id={`${id}-${account.key}`} tabIndex={-1} aria-label={hintOf(account)} aria-selected={view === account.key} aria-current={account.key === current || undefined} className={cn(item, account.tag ? 'h-11' : 'h-9')} onClick={() => onView(account.key)}>
             {account.key === current && <span aria-hidden className="absolute top-1/2 -left-2 h-4 w-0.75 -translate-y-1/2 rounded-full bg-primary" />}
-            <AgentMark of={account.agent ?? 'nexus'} size={18} className={cn((!!account.why || spent(account)) && 'opacity-45')} />
+            {account.ownKey ? <Icon icon={KeyRound} size={18} className="text-icon" /> : <AgentMark of={account.agent ?? 'nexus'} size={18} className={cn((!!account.why || spent(account)) && 'opacity-45')} />}
             {account.tag && <span className="text-xs leading-none text-muted-foreground">{account.tag}</span>}
           </button>
         </Tooltip>

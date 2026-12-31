@@ -97,7 +97,7 @@ Calls about different resources do not wait for each other.
 The app sends its hello first:
 
 ```json
-{"hello": {"protocol": 2, "token": "…", "client": {"name": "nexus-web", "version": "0.42.0"}, "features": ["window", "secret"]}}
+{"hello": {"protocol": 2, "token": "…", "client": {"name": "nexus-desktop-electron", "version": "0.42.0"}, "features": ["window", "secret"]}}
 ```
 
 The server answers:
@@ -114,7 +114,7 @@ The server answers:
 ```
 
 - `protocol` is the version of this message format. This page specifies version 2.
-  Version 1 is the engine's older format, which today's desktop app speaks.
+  Version 1 is the engine's older format, which the older GPUI desktop app speaks. The Electron app speaks version 2.
 - A server that does not speak the app's version answers an error with code `protocol_unsupported`.
   The error carries the server's own hello, then the server closes.
 - `features` names optional parts. A server sends a feature's messages only to an app that listed it.
@@ -139,12 +139,17 @@ The server answers:
 - A server lists `pullRequestWatch` when it offers `watchPullRequests` and `changePullRequestWatch`. Of the engines,
   only the service on a person's computer does.
 - An engine lists `projectSettings` when it offers `getProjectSettings`, `updateProject` and `removeProject`.
+- An engine lists `projectFiles` when it offers `searchProjectFiles`. See [A project's files before a session](#a-projects-files-before-a-session).
 - An engine lists `cloudProjects` when `updateProject` takes `cloud`, and when it sends `cloud` in a project.
   An app sends `cloud` only to an engine that lists it. An older engine ignores the field, and a newer one
   that does not list it refuses the call.
 - An engine lists `cloudClones` when it offers `cloneCloudProject`.
 - An engine lists `folders` when it offers `listFolders`.
 - A server lists `startNotes` when `createSession` takes `notes`. Another server ignores them.
+- A server lists `planAttachments` when a cloud start on the person's own plan takes files.
+  That start is Gateway's `POST /v1/sessions` with `payer: plan`. Its `attachments` are the ids that
+  `uploadAttachment` answered with no `session`. An app sends them only to a server that lists the feature.
+  Another server ignores them, so the session would start without its files.
 - An engine lists `sharedMemory` when it offers `watchSharedMemory`, the operations on notes, and `sharedMemory` in the
   settings of a project. See [Shared memory](#shared-memory).
 - A server lists `projects` when it offers `watchProjects`, sends the optional facts of a project and takes `archived` in
@@ -152,6 +157,7 @@ The server answers:
 - A server lists `noProject` when `resolveSessionStart` and `createSession` take an intent with no `project`.
 - A server lists `planAccount` when a start takes `planAccount`. A server without it ignores the field, and the session
   runs on whatever account new sessions start on. So an app sends it only to a server that lists it.
+- An engine lists `ownKey` when `configureSession` takes `via` without `agent`. See [Session rows](#session-rows).
 - A server lists `machines` when it offers `watchMachines` and `changeMachine`.
 - An engine lists `engineSettings` when it offers `getEngineSettings` and `updateEngineSettings`. It lists it only to an
   app on the same computer, and only when it knows where the person's settings are.
@@ -346,6 +352,7 @@ New with this protocol: `sessions.decide`, `actions.use` and `workspace.read`.
 | `listFolders` | The folders in a folder of the engine's computer, for the person who looks for one to add as a project. | engine | none | internal |
 | `getProjectSettings` | A project's name, whether it is pinned or archived, its setup script, and what its agents share. | engine | none | internal |
 | `updateProject` | Renames a project, pins it, archives it, links it to a project of the organization, or changes its setup script or what its agents share. | engine | none | internal |
+| `searchProjectFiles` | Finds files of a project by name, before any session runs in it. | engine | none | internal |
 | `removeProject` | Takes a project off the list and archives its sessions. Its folder stays. | engine | none | internal |
 | `ownSessionWorktrees` | Makes folders that an older app made the sessions' own, after an update replaced that app. It deletes nothing. | engine | none | internal |
 | `getEngineSettings` | What the person set for the engine: subsessions, worktrees, hooks and conversations from other tools. | engine | none | internal |
@@ -620,6 +627,17 @@ A row holds facts. Words such as "Needs you" come from the apps, not from the se
   - `expectedAgent` is the agent that the person saw. When the session has a third one now, nothing changes, and the
     answer is `invalid_request`.
   - `via` and `account` say who pays. Without `account`, the new agent's own sign-in pays.
+- `configureSession` with `via` and no `agent` changes who pays for this one session, under the `ownKey` feature.
+  An app sends it only when the person presses for it. A server never does it by itself.
+  - `nexus`: the organization's own key pays for a session on the person's plan, until the plan resets. A session that
+    waits for the reset goes on now. `details.planPaysFrom` is when the plan pays again.
+  - `planCredits`: the credits that the person bought from the plan's maker pay past the plan's limit, until it resets.
+    A session whose `limited` has `credits` waits for this press or for the reset. Its messages wait with it. `details.planCreditsUntil` is until when they pay.
+  - `nexusAgent`: Nexus's own agent goes on with a session that waits for its plan, on Nexus credits. This needs the `nexusGoesOn` feature.
+    `details.planAgent` is the agent that goes on again at `details.planPaysFrom`, on the plan.
+  - `subscription`: the plan alone pays again now.
+  - Refused with `invalid_request` and `via` in `param`: the organization has no key of its own for the agent, or the
+    agent keeps its payer.
 - `name` is a short name to call the session by, such as `login-fix`. The title stays what people read.
   - A name has 1 to 40 letters, digits, dots, dashes and underscores.
     It starts with a letter or a digit, and not with `t_`.
@@ -1148,6 +1166,12 @@ It is internal and owner-only.
   `allowAlways` needs a rule that the agent saves for later sessions. Its option shows that `rule`.
 - A prompt of kind `ui` is a tool that waits for an app with a `feature`. Only such an app can answer it.
   Its `approval` event carries the `feature` too. Any other app gets `feature_required`.
+- A prompt of kind `signIn` says that the session's start waits until the person signs its `agent` in.
+  It opens with a `notice` event whose `noticeKind` is `{type: "signInWait", requestId, agent}`.
+  Its `summary` comes from the `agent`, not from the event's text.
+  It has no options, and `answerSessionPrompt` gets `prompt_not_open`: the sign-in closes it, or a Stop.
+  A machine can sleep while it waits. After the wake, the same prompt goes on.
+  An app that does not know the kind can show the `summary`.
 - `answerSessionPrompt` takes `session`, `requestId`, `decision`, an optional `message` and optional `answers`.
 - An agent that asks questions opens a prompt of kind `question`, from the start. Its `questions` say what it asks:
   `{name, question, header, options, multiple, secret}`. Each option is `{label, description}`.
@@ -1568,6 +1592,24 @@ Access:
 - Untracked files that git does not ignore stay readable for that person.
   They are usually the agent's new files, and they show in the session's changes.
 
+### A project's files before a session
+
+An app names a project's files in the first message of a new session with `searchProjectFiles`, under `projectFiles`.
+It is an internal operation of the engine: only the owner's app calls it, and anyone else gets `owner_only`.
+
+- `project` is the project's id on the engine's computer. `by` is `name`: a search by text gets `invalid_request`.
+- A `path` is relative to the project's folder, as a session on that computer has it. No path is absolute.
+- `tracked` says that git tracks the file. A fresh clone of its repository has only such files.
+- `repositories` names the organization's project's repositories, as GitHub's `owner/name`, in the project's order.
+  With it, only the files in the folder's clones of these repositories match.
+  A clone is a folder right inside the project's folder whose `origin` is the repository, or the project's folder itself.
+  Anything else in the folder, such as a `logs` folder, is left out.
+- With `repositories`, each match also has `cloudPath`: where a cloud session finds the file.
+  A cloud machine clones each repository into the project's folder, in a folder with the repository's name.
+  Two repositories with the same name get `owner-name`. This holds for a project with a single repository too.
+  The query matches `path` or `cloudPath`.
+- For a cloud session, offer only the matches with `tracked` and use their `cloudPath`.
+
 ## Shared memory
 
 Agents save notes for later sessions, and other agents read them. The notes are files on the person's computer.
@@ -1670,6 +1712,33 @@ A `browser` request drives the tabs of its `session`:
 - The app asks the person itself before an agent may control a tab, as its own rules say.
 - An app on version 1 gets the browser calls first. With no app, the engine uses a hidden browser of its own.
 - A cloud session uses the browser of its machine, and sends no request.
+
+A `window` request runs an app action in the person's window:
+
+- `command` is the name of the window command, such as `read`, `side_pane` or `propose_interface`.
+  `args` are the other fields of the command.
+- An app on version 1 gets the window commands first.
+- The request waits for no running agent. The person's undo can send it after the agent's turn.
+- With no app that offers `window`, the action gets `ui_unavailable` at once.
+- To refuse a command, answer with `answer` `{error: {code, message}}`, and no other field.
+  `code` is `unsupported`, `bad_input`, `policy_locked` or `ui_unavailable`. The agent gets that code.
+  Any other `code` reaches the agent as `failed`.
+- `error` text that starts with one of these codes also works, such as `unsupported: No themes here.`.
+  The agent gets the code and the words after it. Other `error` text reaches the agent as `failed`.
+
+The interface commands work on the theme that the window wears:
+
+- `propose_interface` has `args` `{change, why}`. `change` is a partial theme manifest: `{light?, dark?, layout?}`.
+  `why` is the agent's reason, 500 characters at most.
+- The app checks `change` against the theme rules. It shows the change as a preview. The person keeps or discards it.
+- `answer` is `{shown, refusals, change_id?}`. Each refusal is `{code, at, message}`.
+  `change_id` is a string that the app makes for the change it shows. The choice of the person does not come back.
+- With a `change_id`, the action gets an undo. Without one, it gets none.
+- `read_interface` has no `args`. `answer` is `{worn, pending}`: the worn theme or `null`, and whether a proposal waits.
+- `undo_interface` has `args` `{change_id}`. The app takes back that change only while the window still wears it.
+  Otherwise it changes nothing.
+- The engine sends a proposal without a card in the session: the preview in the app is the confirmation.
+  Its change is 64 KiB at most.
 
 ## Errors
 

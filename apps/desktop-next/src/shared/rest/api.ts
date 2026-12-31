@@ -15,6 +15,8 @@ export interface Rest {
   put<T>(path: string, body?: unknown, headers?: Record<string, string>): Promise<T>
   patch<T>(path: string, body?: unknown): Promise<T>
   delete<T>(path: string): Promise<T>
+  /** POSTs a file as it is (`type`, such as `image/png`); the answer is JSON. */
+  upload<T>(path: string, bytes: Uint8Array, type: string): Promise<T>
   /** A file, in base64, with the headers that say what it is. */
   file(path: string, time: number): Promise<{ data: string; headers: Headers }>
   /** For a call that `post` does not fit (./errors/once.ts). */

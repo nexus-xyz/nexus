@@ -92,6 +92,13 @@ pub fn launcher_strips_fence(agent: SessionAgent) -> bool {
     session(agent, &[], &Values::new()).is_some_and(|servers| servers.strip_inherited_fence)
 }
 
+/// Whether the built-in Nexus server must be handed the runner fence itself ([`with_fence`]) instead of inheriting it
+/// from the agent: its launcher strips the inherited fence, or the agent passes a stdio server only the variables
+/// its config names.
+pub fn builtin_takes_fence(agent: SessionAgent) -> bool {
+    harness(agent).passes_only_named_env() || launcher_strips_fence(agent)
+}
+
 /// The enabled servers for an agent that takes them in its session; None for any other agent.
 pub fn session(agent: SessionAgent, servers: &[McpServer], values: &Values) -> Option<SessionServers> {
     match harness(agent).mcp_servers(servers, values) {
@@ -182,9 +189,8 @@ impl SessionServers {
 /// The agent the built-in server serves, when it needs the server to differ from what Claude Code and Codex get
 /// ([`ANTIGRAVITY_CLIENT`]).
 pub const CLIENT_VAR: &str = "NEXUS_MCP_CLIENT";
-/// Antigravity (agy 1.5.15): its Gemini models take one type per tool property (nexus-desktop-mcp's
-/// `gemini_schema`), and it forwards no tool's answer to the app over ACP, so its model prints the viewer link every
-/// page answer carries (nexus-desktop-mcp's `with_view_link`).
+/// Antigravity (agy 1.5.15): its Gemini models take one type per tool property, and it forwards no tool's answer to
+/// the app over ACP, so its model prints the viewer link every page answer carries.
 pub const ANTIGRAVITY_CLIENT: &str = "antigravity";
 
 /// The enabled local servers as the launcher starts them, each with its own secrets' values. Remote servers are
@@ -220,8 +226,8 @@ pub(crate) fn session_servers(servers: &[McpServer], values: &Values) -> Session
 }
 
 /// `nexus-desktop --mcp-launch=<name>`: starts one of the run's servers, as the app answers for the launch credential
-/// in its environment ([`APP_ADDRESS_VAR`], [`APP_TOKEN_VAR`]); nexus-desktop-mcp's `launch`. The name rides in the
-/// same argument: a server named like another mode's flag (`--mcp`) never becomes an argument of its own.
+/// in its environment ([`APP_ADDRESS_VAR`], [`APP_TOKEN_VAR`]). The name rides in the same argument: a server named
+/// like another mode's flag (`--mcp`) never becomes an argument of its own.
 pub const LAUNCH_ARG: &str = "--mcp-launch";
 
 /// The launcher's one argument for the server `name` ([`LAUNCH_ARG`]).
@@ -663,34 +669,6 @@ fn builtin_with<const N: usize>(
     Some((server, Values::from([(BUILTIN.into(), values)])))
 }
 
-#[cfg(any(feature = "opencode", feature = "memory-mcp", feature = "vibe"))]
-pub(crate) mod antigravity_grants;
-#[cfg(any(feature = "opencode", feature = "memory-mcp", feature = "vibe"))]
-pub use antigravity_grants::{ANTIGRAVITY_GRANT_SERVERS, antigravity_allow_rules};
-
-/// Built-in Nexus tools that can run without approval: the contract's reads, memory's reads and the docs tools. Ask
-/// can spend model budget.
-#[cfg(any(feature = "opencode", feature = "memory-mcp", feature = "vibe"))]
-pub fn nexus_tools_safe_without_approval() -> std::collections::BTreeSet<String> {
-    nexus_client::mcp::tools()
-        .into_iter()
-        .filter(|tool| tool.is_read_only())
-        .map(|tool| tool.name)
-        .chain(
-            nexus_agent_memory::tools::definitions()
-                .into_iter()
-                .filter_map(|definition| {
-                    (definition["annotations"]["readOnlyHint"] == true)
-                        .then(|| definition["name"].as_str().map(String::from))
-                        .flatten()
-                }),
-        )
-        .filter(|name| name != nexus_client::mcp_catalog::ASK_TOOL_NAME)
-        // The docs tools read nexus.inc's public docs, and nothing else (`nexus_client::mcp_docs`).
-        .chain(nexus_client::mcp_catalog::DOCS_TOOL_NAMES.map(String::from))
-        .collect()
-}
-
 /// Adds the native session's fence to the built-in server so it can fence connector writes.
 pub fn with_fence(server: &mut McpServer, values: &mut Values, fence: &[(String, String)]) {
     let own = values.entry(server.name.clone()).or_default();
@@ -782,7 +760,7 @@ fn add_memory_env(
     own.insert(SHARING_ENV.into(), sharing.as_str().into());
 }
 
-/// `nexus-desktop --browser-mcp`: the agent's browser server, `nexus_browser` (nexus-desktop-mcp's `browser`). It
+/// `nexus-desktop --browser-mcp`: the agent's browser server, `nexus_browser`. It
 /// relays each call to the app's socket with its run's credential, from its environment only. Its calls carry no
 /// `tools`, which sends them to the session's browser.
 pub const BROWSER_ARG: &str = "--browser-mcp";

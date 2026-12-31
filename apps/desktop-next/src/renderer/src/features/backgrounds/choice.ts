@@ -1,10 +1,10 @@
 import { deviceStore } from '@/models/scope'
-import { readJson, writeJson } from '@/services/persist'
+import { onOtherWindow, readJson, writeJson } from '@/services/persist'
 
-// Which art lies behind New session, how strong it is and whether it moves. This device keeps it.
+// Which art lies behind New session, how strong it is, whether it moves and whether Meadow is coloured. This device keeps it.
 
 /** In the order that Daily goes through them. */
-export const ARTS = ['eclipse', 'lattice', 'orbits', 'convergence', 'moire', 'horizon'] as const
+export const ARTS = ['eclipse', 'lattice', 'orbits', 'convergence', 'moire', 'horizon', 'meadow'] as const
 export type Art = (typeof ARTS)[number]
 export type Pick = 'none' | 'daily' | Art
 export type Strength = 'faint' | 'normal' | 'bold'
@@ -12,6 +12,10 @@ export interface Choice {
   pick: Pick
   strength: Strength
   motion: boolean
+  /** Meadow in its own colours instead of the theme's ink. Only Meadow has them; the choice stays while another art shows. */
+  coloured: boolean
+  /** The worn colour theme's own background, when it has one, in place of `pick`. On unless the person turns it off. */
+  themeScene: boolean
 }
 
 const PICKS: readonly unknown[] = ['none', 'daily', ...ARTS]
@@ -21,18 +25,32 @@ export function choiceOf(saved: Partial<Record<keyof Choice, unknown>>): Choice 
     pick: PICKS.includes(saved.pick) ? (saved.pick as Pick) : 'none',
     strength: saved.strength === 'faint' || saved.strength === 'bold' ? saved.strength : 'normal',
     motion: saved.motion !== false,
+    coloured: saved.coloured === true,
+    themeScene: saved.themeScene !== false,
   }
 }
 
 const KEY = 'background'
-export const useChoice = deviceStore(() => choiceOf(readJson<object>(KEY, {}, (v): v is object => typeof v === 'object' && v !== null)))
+const read = () => choiceOf(readJson<object>(KEY, {}, (v): v is object => typeof v === 'object' && v !== null))
+export const useChoice = deviceStore(read)
 export function choose(change: Partial<Choice>) {
   useChoice.setState(change)
   writeJson(KEY, useChoice.getState())
 }
+// Every open window wears the same background: another one hears the choice at once, as with the color theme.
+onOtherWindow((key) => key === KEY && useChoice.setState(read(), true))
+/** No art, as the app comes. */
+export const chooseDefault = () => choose(choiceOf({}))
 
-/** The art of the choice on a day: Daily has another each day, and each one once in six days. */
+/** The art of the choice on a day: Daily has another each day, and each one once in as many days as there are arts. */
 export function artOf(pick: Pick, now = Date.now()): Art | undefined {
   if (pick === 'none') return undefined
   return pick === 'daily' ? ARTS[Math.floor(now / 86_400_000) % ARTS.length] : pick
 }
+
+/**
+ * The worn colour theme's `background`, as it came. Appearance tells it each time the theme changes (its register.ts),
+ * so New session doesn't load the theme rules to read it.
+ */
+export const useThemeBackground = deviceStore<{ background: unknown }>(() => ({ background: undefined }))
+export const wearThemeBackground = (background: unknown) => useThemeBackground.setState({ background })

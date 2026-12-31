@@ -3,6 +3,7 @@ import type { ErrorSeen } from '../errorReport'
 import type { SetupFound } from './setup'
 import type { Note } from '../pdfNotes'
 import type { ServerNotice } from '../serverNotice'
+import type { FilmApi, FilmEvents } from './film'
 import type { ContactsApi } from './contacts'
 import type { MicrophoneApi } from './microphone'
 import type { DesktopApi, DesktopEvents } from './desktop'
@@ -49,7 +50,7 @@ export interface Resumable {
 /** How the app looked whose place this one took. Only what the person had set. */
 export type EarlierLook = Partial<{ theme: 'light' | 'dark'; zoom: number; reduceMotion: boolean; pinPrompt: boolean; team: boolean }>
 
-export interface AppApi extends DesktopApi, ContactsApi, MicrophoneApi, WebApi {
+export interface AppApi extends DesktopApi, ContactsApi, MicrophoneApi, WebApi, FilmApi {
   'app.info': { params: void; result: AppInfo }
   /** Null: the person picked nothing. Empty: the folder is not one of these repositories. */
   'app.pickProjectFolder': { params: { repositories: string[] }; result: string | null }
@@ -76,12 +77,18 @@ export interface AppApi extends DesktopApi, ContactsApi, MicrophoneApi, WebApi {
   'app.setTheme': { params: { theme: Theme }; result: void }
   /** Whether the desktop, blurred, shows through this window. */
   'app.setGlass': { params: { through: boolean }; result: void }
+  /** "Reopen normally": the default interface ends for the whole run, and every window that has it loads again. */
+  'app.leaveDefaultInterface': { params: void; result: void }
+  /** "Restore default interface", from any window: every open window gets `app.restoreDefaultInterface`, this one too. */
+  'app.restoreDefaultInterface': { params: void; result: void }
   /** "Download": a text file, where the person says. False: they closed the dialog. */
   'app.saveText': { params: { name: string; text: string }; result: boolean }
   /** `data` is base64. As `app.saveText`, for a picture. */
   'app.saveImage': { params: { name: string; data: string }; result: boolean }
   /** Lets the person press a part of the open artifact at this address, to comment on it. False: it can't be done there. */
   'app.pointInPage': { params: { url: string }; result: boolean }
+  /** The app is about to frame an artifact at this address: the window may reach its origin. False: it is no artifact's address. A browser keeps its own rules, so it has none. */
+  'app.desktop.allowFrame': { params: { url: string }; result: boolean }
   /** The crash of the run before, once. */
   /** Plays a soft sound the computer's own way, or not at all where the person turned such sounds off. False: the page plays it. */
   'app.cue': { params: { cue: Cue }; result: boolean }
@@ -108,6 +115,12 @@ export interface AppApi extends DesktopApi, ContactsApi, MicrophoneApi, WebApi {
   'app.draftFile.drop': { params: { scope: string; id: string }; result: void }
   /** A HEIC or HEIF picture as a JPEG, which the page can show and agents can read. Null: this computer can't read it. */
   'app.jpegOf': { params: { data: ArrayBuffer }; result: ArrayBuffer | null }
+  /** One picture at a time, with dimensions in points. On the last page, ready means every picture decoded.
+   * Only finish shows the system dialog. Cancel discards the job until then. */
+  'app.pdf.print': {
+    params: { id: string; kind: 'page'; name: string; page: number; pages: number; width: number; height: number; data: Uint8Array } | { id: string; kind: 'finish' | 'cancel' }
+    result: 'ready' | 'printed' | 'canceled' | 'failed'
+  }
   /** Recomputable data for one PDF, keyed by its bytes and the reader's format version. */
   'app.pdf.cacheGet': { params: PdfCacheEntry; result: Uint8Array | null }
   'app.pdf.cachePut': { params: PdfCacheEntry & { bytes: Uint8Array }; result: void }
@@ -115,9 +128,9 @@ export interface AppApi extends DesktopApi, ContactsApi, MicrophoneApi, WebApi {
   'app.pdf.reading': { params: { file: string }; result: unknown }
   'app.pdf.keepReading': { params: { file: string; reading: object }; result: void }
   /** The notes in a PDF, by the hash of its bytes (`key`, features/pdf/read/key.ts). `carried`: they were made in the file as it was before. */
-  'app.pdf.notes': { params: { key: string; id?: string; file: string }; result: { notes: Note[]; carried: boolean } }
-  /** False: they are here only for as long as the app is open. */
-  'app.pdf.keepNotes': { params: { key: string; id?: string; file: string; notes: readonly Note[] }; result: boolean }
+  'app.pdf.notes': { params: { key: string; id?: string; file: string }; result: { notes: Note[]; carried: boolean; damaged?: true } }
+  /** False: they are here only for as long as the app is open. 'notes-only': they are saved, but not yet in the list that finds them when the file changes. */
+  'app.pdf.keepNotes': { params: { key: string; id?: string; file: string; notes: readonly Note[] }; result: boolean | 'notes-only' }
   /** Which marks of other apps in a PDF were imported (their ids), and whether the person wanted none, as today's app keeps it. */
   'app.pdf.imports': { params: { key: string }; result: { imported: string[]; notNow: boolean } }
   'app.pdf.keepImports': { params: { key: string; imported: readonly string[]; notNow: boolean }; result: void }
@@ -125,11 +138,13 @@ export interface AppApi extends DesktopApi, ContactsApi, MicrophoneApi, WebApi {
   'app.draftFile.sweep': { params: { scope: string; keep: string[] }; result: void }
 }
 
-export interface AppEvents extends DesktopEvents, WebEvents {
+export interface AppEvents extends DesktopEvents, WebEvents, FilmEvents {
   /** Something broke in main or in the host: `app.takeErrors` has it. */
   'app.errorSeen': null
   /** The computer woke from sleep. */
   'app.woke': null
   /** An item of the app menu: the id of the command to run (models/registry, `defineCommand`). */
   'app.menu': string
+  /** Put this window's layout, colors and background back to the default (models/interface.ts, `restoreHere`). */
+  'app.restoreDefaultInterface': null
 }

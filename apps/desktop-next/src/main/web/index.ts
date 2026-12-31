@@ -7,14 +7,12 @@ import { log } from '../log'
 import { onNews, person } from '../news'
 import { Deleted } from '../news-rules'
 import { quitting } from '../quit'
-import { surfaceFor } from '../security'
 import { ask, pageWindow, send } from '../windows'
 import { Agent } from './agent'
 import { Browser, type Hooks } from './browser'
 import { pickOnPage } from './page'
 import { clearWebsites, onDownload, startWebsites } from './partition'
 import { jpegOf } from './picture'
-import { redrawPill, startPill } from './pill'
 import { addressOf, SLEEPS_AFTER } from './rules'
 import { forgetPages, savedPages, savePages } from './saved'
 import { servers } from './servers'
@@ -45,7 +43,7 @@ function follow(win: BrowserWindow) {
   win.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => void (isMainFrame && !isSameDocument && drop()))
 }
 
-const EMPTY: Omit<WebState, 'session'> = { tabs: [], active: null, closed: 0, holder: null, agent: { allowed: false, paused: false, doing: null, ask: null, handOver: null } }
+const EMPTY: Omit<WebState, 'session'> = { tabs: [], active: null, closed: 0, holder: null, agent: { allowed: false, paused: false, doing: null, handOver: null } }
 /** The session's Browser, if it has one: also the pages that an earlier run left. */
 const had = (session: string) => all.get(session) ?? (savedPages(session) ? open(session) : undefined)
 const stateFor = (session: string, win: BrowserWindow | null): WebState => had(session)?.browser.state(win) ?? { ...EMPTY, session }
@@ -55,7 +53,6 @@ const hooks: Hooks = {
   changed(browser) {
     keepPages(browser)
     for (const win of watchers(browser.session)) send(win, 'app.web.changed', browser.state(win))
-    redrawPill()
   },
   notice(browser, text) {
     const { holder, session } = browser
@@ -95,8 +92,8 @@ function end(session: string) {
   all.delete(session)
   one.agent.revoke()
   one.browser.end()
-  for (const win of watchers(session)) send(win, 'app.web.changed', stateFor(session, win))
-  redrawPill()
+  // Nothing of it, also not its kept pages: those would open it again (`had`), for the person before.
+  for (const win of watchers(session)) send(win, 'app.web.changed', { ...EMPTY, session })
 }
 /** Another person: nothing of the last one stays open. */
 export function endBrowsers() {
@@ -116,7 +113,6 @@ export function runTool({ id, session, tool, args }: Extract<HostToMain, { kind:
     .then((answer) => {
       running.delete(id)
       if (!over.signal.aborted) tell({ kind: 'tool-answer', id, answer })
-      redrawPill()
     })
     .catch((error: Error) => log('error', `a browser tool: ${error.message}`))
 }
@@ -288,15 +284,14 @@ export const webHandlers: Handlers<keyof WebApi> = {
     const win = windowOf(event)
     if (win && Array.isArray(named)) keys.set(win, new Set(named.filter((name) => typeof name === 'string' && /^Mod\+/.test(name) && !/^Mod\+[ACVXZYF]$/.test(name)).slice(0, 200)))
   },
-  'app.web.say': (params, event) => {
+  'app.web.say': (params) => {
     const session = typeof params.session === 'string' ? params.session : ''
     const one = all.get(session)
-    const { say, ask: id } = params
+    const { say } = params
     if (!one) return
     if (say === 'show') return ask({ kind: 'path', path: `/session/${encodeURIComponent(session)}` })
-    const own: WebSay[] = ['pause', 'resume', 'take-over', 'stop']
-    // The pill cannot say yes: the person sees the page first.
-    if (own.includes(say) || (surfaceFor(event.sender) !== 'pill' && ['allow-tab', 'allow-session', 'buy', 'deny'].includes(say))) one.agent.say(say, id)
+    const known: WebSay[] = ['pause', 'resume', 'take-over', 'stop']
+    if (known.includes(say)) one.agent.say(say)
   },
 }
 
@@ -306,7 +301,6 @@ export function startBrowsers() {
     const one = [...all.values()].find(({ browser }) => browser.owns(contents))
     if (one) hooks.notice(one.browser, `The Browser does not download files${name ? `: ${name.slice(0, 100)}` : ''}. Open the page in your own browser for that.`)
   })
-  startPill(() => [...all.values()].findLast(({ agent }) => agent.busy)?.browser)
   // Before the windows close, once: a page that moved on a moment ago is not written yet.
   let left = false
   app.on('before-quit', () => {

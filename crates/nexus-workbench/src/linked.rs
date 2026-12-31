@@ -19,6 +19,7 @@ mod loop_guard;
 pub mod merge;
 pub(crate) mod merge_back;
 pub mod merged;
+pub mod mesh;
 pub mod messages;
 pub(crate) use messages::MessageTiming;
 pub mod outbox;
@@ -295,7 +296,8 @@ pub enum OrchCode {
     Dormant,
     UnknownModel,
     /// The person turned off "Enable cross-agent subsessions", so a subsession runs only its parent's agent, or turned
-    /// the agent off for subsessions ([`SubsessionAgents`]).
+    /// the agent off for subsessions ([`SubsessionAgents`]). Or it would cost credits in a session on the person's plan
+    /// ([`agent_may_spend`]).
     AgentNotAllowed,
     AccountUnavailable,
     AccountSelectionUnsupported,
@@ -332,6 +334,8 @@ pub enum OrchCode {
     /// An app action would change a setting that managed policy holds on this computer: the person cannot change it
     /// either.
     PolicyLocked,
+    /// The Nexus window that took a command does not do that command.
+    Unsupported,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -346,6 +350,10 @@ pub struct OrchError {
     /// Where a refused start was to run (`cloud`), so the parent's card names the place the person picked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
+    /// For a tool that can't work where this session runs: what would make it work. With it, the tool answers
+    /// `{code, why, fix}` ([`crate::orchestra::tools::result`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix: Option<Box<str>>,
 }
 
 impl OrchError {
@@ -356,6 +364,15 @@ impl OrchError {
             gateway_code: None,
             candidates: None,
             location: None,
+            fix: None,
+        }
+    }
+
+    /// A tool that can't work here: `why` it can't, and the `fix` that would make it work.
+    pub fn unavailable_here(code: OrchCode, why: impl Into<String>, fix: impl Into<String>) -> OrchError {
+        OrchError {
+            fix: Some(Into::<String>::into(fix).into_boxed_str()),
+            ..OrchError::new(code, why)
         }
     }
 }
@@ -448,6 +465,17 @@ pub(crate) struct Tree {
     asked: HashSet<String>,
 }
 
+impl Tree {
+    /// The spend cap or empty waits paused the tree.
+    fn stuck(&self, limits: &Limits) -> bool {
+        self.trip.is_some()
+            || self
+                .idle_waits
+                .values()
+                .any(|n| reached(limits.max_idle_waits, *n as usize))
+    }
+}
+
 /// A keyed child's id: the same parent and key always name the same session. Every name starts with the parent's id
 /// (`t_…`), so a crew member's id ([`crew`]) is never one.
 pub(crate) fn keyed_id(parent_id: &str, key: &str) -> String {
@@ -496,6 +524,24 @@ pub(crate) fn child_via(agent: SessionAgent, parent: Via) -> Via {
         Some(coding) if coding.entry().billing.gateway.is_none() => Via::Subscription,
         Some(_) => parent,
     }
+}
+
+/// An agent asks for a session of `agent` from `caller`. In a session on the person's plan it can't take a payer that
+/// costs money ([`child_via`]): the person starts that one, or is in a paid session already.
+pub(crate) fn agent_may_spend(caller: &ThreadSummary, agent: SessionAgent) -> Result<(), OrchError> {
+    let on_plan = caller.via == Via::Subscription && caller.provider.is_none();
+    if !on_plan || child_via(agent, caller.via) == Via::Subscription {
+        return Ok(());
+    }
+    let label = harness(agent).label();
+    refuse(
+        OrchCode::AgentNotAllowed,
+        format!(
+            "A {label} session uses the organization's credits, and this session runs on the person's plan. An agent \
+             can't start to spend credits by itself. Use an agent that runs on a plan. For {label}, ask the person to \
+             start a {label} session themselves."
+        ),
+    )
 }
 
 /// Why a session of `agent` can't run in `mode` under an ancestor at `ceiling`: the agent does not offer `mode`, and
@@ -560,6 +606,18 @@ impl Workbench {
         )
     }
 
+    /// The agent checks of every subsession start, local or cloud: another agent than the parent's only while
+    /// cross-agent subsessions are on, and only an agent the person left on for subsessions.
+    pub(crate) fn child_agent_allowed(&self, parent: SessionAgent, child: SessionAgent) -> Result<(), OrchError> {
+        if child != parent && self.config().cross_agent_off {
+            return refuse(
+                OrchCode::AgentNotAllowed,
+                cross_agent_refusal(parent, "starts only {agent} subsessions"),
+            );
+        }
+        self.subsession_agent_allowed(child)
+    }
+
     /// Applies this computer's subsession settings and watched command wake-up limit.
     /// Existing sessions keep their own subsession switch.
     pub fn set_subsessions(&self, subsessions: Subsessions) {
@@ -586,7 +644,7 @@ impl Workbench {
     /// its pending results are offered (on the async runtime, when this runs on one). A tree they pause shows it.
     pub fn set_orchestration_limits(&self, limits: Limits) {
         let limits = limits.sanitized();
-        let changed: Vec<(String, bool)> = {
+        let (held, changed): (bool, Vec<(String, bool)>) = {
             let mut trees = self.trees();
             let before: HashSet<String> = trees
                 .keys()
@@ -607,7 +665,7 @@ impl Workbench {
                 }
             }
             // A released trip shows too when another limit still pauses the tree: its chip no longer names the cap.
-            trees
+            let changed = trees
                 .keys()
                 .filter_map(|root| {
                     let was = before.contains(root);
@@ -619,8 +677,14 @@ impl Workbench {
                     let shown = unpaused || released.contains(root) || (!was && paused);
                     shown.then(|| (root.clone(), unpaused))
                 })
-                .collect()
+                .collect();
+            (!before.is_empty(), changed)
         };
+        // A pause held the messages in its tree's inboxes. The pump checks each again.
+        if held && let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let this = self.clone();
+            runtime.spawn_blocking_boxed(move || this.poke_waiting_messages());
+        }
         for (root, unpaused) in changed {
             if unpaused {
                 self.arm_tree_result_resumes(&root);
@@ -652,14 +716,9 @@ impl Workbench {
     /// [`Workbench::tree_paused`] under a lock of the trees already held.
     fn paused_in(&self, trees: &HashMap<String, Tree>, root: &str) -> bool {
         let limits = self.config().orchestration;
-        trees.get(root).is_some_and(|tree| {
-            tree.trip.is_some()
-                || reached(limits.max_auto_turns, tree.auto_turns as usize)
-                || tree
-                    .idle_waits
-                    .values()
-                    .any(|n| reached(limits.max_idle_waits, *n as usize))
-        })
+        trees
+            .get(root)
+            .is_some_and(|tree| tree.stuck(&limits) || reached(limits.max_auto_turns, tree.auto_turns as usize))
     }
 
     /// Starts a linked session of `parent_id` (`start_session`): its row is saved and returned at once, with no
@@ -1048,15 +1107,11 @@ impl Workbench {
                 ),
             );
         }
-        // Any agent, on either route, unless the person turned cross-agent subsessions off. A child of another agent runs
-        // on that agent's account chosen in Settings ([`child_via`], `account` below).
-        if child.agent != p.agent && self.config().cross_agent_off {
-            return refuse(
-                OrchCode::AgentNotAllowed,
-                cross_agent_refusal(p.agent, "starts only {agent} subsessions"),
-            );
+        // A child of another agent runs on that agent's account chosen in Settings ([`child_via`], `account` below).
+        self.child_agent_allowed(p.agent, child.agent)?;
+        if link.spawned_by == SPAWNED_BY_AGENT {
+            agent_may_spend(p, child.agent)?;
         }
-        self.subsession_agent_allowed(child.agent)?;
         // The tree's root is the chain's last session (the parent itself for a root).
         let root_project = chain
             .last()
@@ -1134,10 +1189,11 @@ impl Workbench {
         if let Some(refusal) = self.start_refusal(&p.id)? {
             return refuse(OrchCode::Halted, refusal);
         }
-        let via = child_via(child.agent, p.via);
+        let payer = crate::plan_then_key::helpers_payer(self, p, child.agent);
+        let via = child_via(child.agent, payer.via);
         let (account, account_lock) = match admission.account() {
             Some(selector) => self.reserve_start_account(child.agent, via, selector)?,
-            None if child.agent == p.agent => (p.account.clone(), None),
+            None if child.agent == p.agent => (payer.account, None),
             None => (self.active_account_of(child.agent), None),
         };
         let now = now_ms();
@@ -1216,6 +1272,7 @@ impl Workbench {
             worktree.branch = Some(crate::branch_for(&config.branch_prefix, prompt, &record.summary.id));
         }
         if matches!(admission, ChildAdmission::Start { .. }) {
+            crate::plan_then_key::keep_way_back(self, &record.summary, payer.back)?;
             self.store()
                 .insert_thread_with_account_pin(&record, admission.account().is_some())?;
             if let Some(live) = self.live(&parent.summary.id)
@@ -1547,6 +1604,8 @@ impl Workbench {
             if let Ok(below) = self.descendants(&record.summary.id) {
                 for below in below {
                     self.emit_summary(&below.summary.id);
+                    // The pause held its messages (`linked::inbox`).
+                    self.poke_inbox(&below.summary.id);
                 }
             }
         } else {
@@ -1594,6 +1653,26 @@ impl Workbench {
     pub(crate) fn mode_ceiling_of(&self, thread_id: &str) -> crate::Result<Option<PermissionMode>> {
         let record = self.record(thread_id)?;
         Ok(self.mode_ceiling(&self.ancestors(&record)?))
+    }
+
+    /// The mode a session's tools run in now: its own mode in force, never above the sessions it was started under.
+    pub(crate) fn effective_mode(&self, record: &ThreadRecord) -> Result<PermissionMode, OrchError> {
+        let mode = self.mode_in_force(record);
+        Ok(self
+            .mode_ceiling_of(&record.summary.id)?
+            .map_or(mode, |ceiling| mode.lower(ceiling)))
+    }
+
+    /// Runs Nexus's gate for a call of `tool` of `server` by the session `session`, in the mode in force now: Ok when
+    /// the call may run. An ask waits for the person's answer ([`crate::tool_policy::ask`]).
+    pub async fn gate_tool(
+        &self,
+        session: &str,
+        server: crate::tool_policy::Server,
+        tool: &str,
+        input: &serde_json::Value,
+    ) -> Result<(), OrchError> {
+        crate::tool_policy::ask::gate(self, session, server, tool, input).await
     }
 
     /// Checks the effective mode before an agent changes a session or a schedule.

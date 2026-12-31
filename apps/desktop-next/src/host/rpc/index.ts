@@ -5,9 +5,11 @@ import { answerStart, startRequests } from '../startRequests'
 import { gatewayUrl } from '../settings'
 import { authHandlers } from './auth'
 import { codeHandlers } from './code'
+import { latexHandlers } from './latex'
 import { planHandlers } from './plans'
 import { projectHandlers } from './project'
 import { remoteHandlers } from './remote'
+import { secretsHandlers } from './secrets'
 import type { Handlers } from './types'
 
 const hostHandlers: Handlers<keyof HostStateApi | keyof LocalApi> = {
@@ -27,7 +29,8 @@ const hostHandlers: Handlers<keyof HostStateApi | keyof LocalApi> = {
   'local.folderGone': ({ project }, { local }) => goneFolder((call, args) => local.v1(call, args), project),
   'local.trustFolder': async ({ project, trusted }, { local }) => void (await local.v1('wb_project_claude_trust_set', { projectId: project, trusted })),
   'local.shareMemory': async ({ project, sharing }, { local }) => void (await local.v1('wb_project_memory_sharing_set', { projectId: project, sharing })),
+  'local.forgetSites': async (_params, { local }) => void (await local.v1('wb_browser_sites_forget', {})),
 }
 
 /** What the host answers by itself. Gateway's REST calls are in src/shared/rest. */
-export const ownHandlers: Handlers<OwnMethod> = { ...hostHandlers, ...authHandlers, ...codeHandlers, ...planHandlers, ...projectHandlers, ...remoteHandlers }
+export const ownHandlers: Handlers<OwnMethod> = { ...hostHandlers, ...authHandlers, ...codeHandlers, ...latexHandlers, ...planHandlers, ...projectHandlers, ...remoteHandlers, ...secretsHandlers }

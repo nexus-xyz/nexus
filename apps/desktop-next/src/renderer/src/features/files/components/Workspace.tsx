@@ -3,20 +3,30 @@ import { FileCode2, FolderTree } from 'lucide-react'
 import { FILES_MIN, filesWidth, setIdeSizes, useIdeFocus, useIdeSizes } from '@/models/ide'
 import { keysLabel } from '@/models/keys'
 import { ArrivalIndex } from '@/features/pdf'
+import { usePhone } from '@/models/settings'
 import { useServerOf } from '@/models/sessions'
 import { recallDrafts, useFilesView, useFileWatch } from '@/models/workbench/files'
 import { offers } from '@/models/workbench/server'
 import { EmptyState, Splitter } from '@/ui'
 import { useOpenOutside } from '../outside'
 import { Browse } from './Browse'
+import { Files } from './Files'
 import { Tabs } from './Tabs'
 import { Viewer } from './Viewer'
 
 /** The IDE's own part of the page: the files in a card of their own, and the editor beside them. */
 export function Workspace({ place }: { place: string }) {
+  const phone = usePhone()
   if (!useServerOf(place) || !offers(place, 'workspace'))
     return <EmptyState className="flex-1" icon={FolderTree} title="No files here" description="To see files here, update Nexus on the computer that runs this session." />
-  return <Folder key={place} place={place} />
+  return phone ? (
+    // The list or one file, as in the side pane.
+    <div key={place} data-ide-files className="min-h-0 flex-1">
+      <Files session={place} />
+    </div>
+  ) : (
+    <Folder key={place} place={place} />
+  )
 }
 
 function Folder({ place }: { place: string }) {

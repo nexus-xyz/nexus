@@ -1496,7 +1496,7 @@ export interface Commands {
   wb_code_control_set: { args: { enabled: boolean }; result: Commands["wb_code_control"]["result"] };
   /** Whether phones on this computer's network reach it straight, without the relay. Off by default: the direct listener opens a port only while this and Remote control are on. */
   wb_same_network_set: { args: { on: boolean }; result: Commands["wb_code_control"]["result"] };
-  /** The person's answer to "Enable Remote control on this computer?", kept on this computer. A yes needs `signedInAt` (Unix ms) within 18 hours and turns Remote control on. */
+  /** The person's answer to "Enable Remote control on this computer?", kept on this computer. A yes turns Remote control on. `signedInAt` is ignored: older apps send it. */
   wb_remote_control_answer: { args: { accept: boolean; signedInAt?: number | null }; result: Commands["wb_code_control"]["result"] };
   /** The person's answer, on this computer, about one of their devices: `allow` lets it control this computer, `decline` stops its request for a day, `remove` takes its control away. Gateway never sets this. */
   wb_controller_answer: { args: { deviceId: string; answer: "allow" | "decline" | "remove" }; result: Commands["wb_code_control"]["result"] };
@@ -1961,6 +1961,8 @@ export interface Commands {
   /** `suggestion` indexes the approval's `suggestions`; one out of range is ignored (nothing is remembered). */
   wb_project_orchestration_set: { args: { projectId: string; on: boolean }; result: Project };
   wb_session_start_overrides: { args: { clear: boolean }; result: number };
+  /** "Clear website data": every site the person let the agent's browser use on this host ends. How many there were. */
+  wb_browser_sites_forget: { args: Record<string, never>; result: number };
   wb_session_start_preference: { args: { projectId: string }; result: SessionStartPreference };
   wb_session_start_preference_set: { args: { projectId: string; preference: SessionStartPreference }; result: SessionStartPreference };
   /** Where a project's subsessions run: its own saved place, else Settings' choice. */

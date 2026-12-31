@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import { part, Refused, type Request, type Routes } from '../routes'
+import { ASSETS, BACKGROUND } from '../pixelScene'
+import { Bytes, part, Refused, type Request, type Routes } from '../routes'
 import type { World } from '../world'
 
 // Skills, their promotion requests and the public catalog. It refuses what Gateway refuses.
@@ -87,6 +88,7 @@ const ITEMS = [
   item('ada', 'orders', 'mcp', 'Orders', 'Look up an order by its number.', 'community', 12),
   item('ada', 'on-call', 'setup', 'On call', 'What we use when something breaks.', 'community', 4),
   item('kim', 'ink', 'theme', 'Ink', 'A quiet dark theme.', 'community', null),
+  item('kim', 'dusk', 'theme', 'Dusk', 'A field at dusk behind a quiet dark theme.', 'community', null),
   ...Array.from({ length: 30 }, (_, i) => item('lee', `helper-${i + 1}`, 'setup', `Helper ${i + 1}`, 'One small skill.', 'community', 200 - i)),
 ]
 const PICK = { ...ITEMS[0]!, note: 'The one we reach for before a release.' }
@@ -105,6 +107,10 @@ const SERVERS = [
   { name: 'notes', transport: 'stdio', command: 'uvx', args: ['team-notes', '--title', 'On call\u202E'] },
 ]
 
+/** A quiet dark theme, in the catalog's token names. Dusk is the same with a pixel scene behind it, made in code. */
+const INK = { dark: { window: '#101215', main: '#14161a', raised: '#1c1f24', hairline: '#2a2e35', text: '#e6e6e6', 'text-2': '#a8acb3', primary: '#e6e6e6', 'on-primary': '#14161a' } }
+const THEMES: Record<string, object> = { ink: INK, dusk: { ...INK, background: BACKGROUND } }
+
 function preview(handle: string, slug: string) {
   const one = ITEMS.find((i) => i.handle === handle && i.slug === slug)
   if (!one) throw new Refused(404, 'not_found', 'No item here.')
@@ -113,7 +119,9 @@ function preview(handle: string, slug: string) {
       ? MCP[slug]
       : one.kind === 'setup'
         ? { skills: [{ name: 'careful-review', content: md('careful-review', 'Review a change with care') }], rules: [{ name: 'Style', content: 'Keep changes small.' }], ...(slug === 'on-call' && { mcpServers: SERVERS }) }
-        : {}
+        : one.kind === 'theme'
+          ? THEMES[slug] ?? INK
+          : {}
   const approval = { setup: slug === 'on-call' ? 'permissions' : 'review', mcp: 'permissions', theme: 'none', bot: 'bot' }[one.kind]
   return { handle, slug, kind: one.kind, title: one.title, trust: one.trust, version: 3, contentHash: 'c'.repeat(64), approval, manifest, revision: REVISION }
 }
@@ -128,7 +136,31 @@ function line(field: string, text: string | undefined, max: number) {
   if ([...text.trim()].length > max) throw invalid(`${field} is longer than ${max} characters`)
   if (/\p{Cc}/u.test(text.trim())) throw invalid(`${field} must be one line of plain text`)
 }
-const published = (world: World) => part(world, 'published', (): { handle: string; slug: string; kind: string }[] => [])
+interface Server { name: string; transport: string; command?: string; args?: string[]; url?: string; env?: string[] }
+interface Item { handle: string; slug: string; kind: string; title: string; visibility: string; version: number; installs: number; manifest?: unknown }
+const published = (world: World) => part(world, 'published', (): Item[] => [])
+
+/** The pictures the person uploaded, by their hash (catalog/assets in Gateway). The fake keeps the bytes as they came. */
+const uploads = (world: World) => part(world, 'assets', (): Record<string, Buffer> => ({}))
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+function asset(body: unknown) {
+  if (!Buffer.isBuffer(body) || !body.length) throw new Refused(400, 'invalid_asset', 'the asset is empty')
+  if (body.length > 1_000_000) throw new Refused(413, 'request_too_large', 'an asset must be 1 MB or smaller')
+  if (!body.subarray(0, 8).equals(PNG)) throw new Refused(415, 'unsupported_asset_type', 'an asset must be a PNG image')
+  if (body.length < 33 || body.toString('ascii', 12, 16) !== 'IHDR') throw new Refused(400, 'invalid_asset', 'the PNG cannot be read')
+  const [width, height] = [body.readUInt32BE(16), body.readUInt32BE(20)]
+  if (width < 64 || height < 64 || width > 512 || height > 288) throw new Refused(400, 'asset_size_out_of_range', `the picture is ${width}x${height} pixels; an asset is 64x64 to 512x288`)
+  return { width, height }
+}
+/** A theme's manifest as the catalog takes it: colours, and a background whose pictures Gateway has. */
+function themeManifest(world: World, manifest: { light?: object; dark?: object; background?: { scene?: unknown; mask?: unknown } } | undefined) {
+  only(manifest, ['light', 'dark', 'layout', 'background'])
+  if (!manifest?.light && !manifest?.dark) throw invalid('a theme has light or dark colors')
+  for (const ref of manifest.background ? [manifest.background.scene, manifest.background.mask] : []) {
+    const hash = typeof ref === 'string' && /^sha256:[0-9a-f]{64}$/.test(ref) ? ref.slice(7) : ''
+    if (!uploads(world)[hash] && !ASSETS[hash]) throw new Refused(400, 'catalog_asset_unknown', `no asset ${String(ref)}; upload it first (POST /v1/profile/assets)`)
+  }
+}
 
 export default {
   'GET /v1/skills': ({ world }) => ({ skills: skills(world).map(summary) }),
@@ -216,30 +248,42 @@ export default {
   'GET /v1/profile/items': ({ world }) => ({ items: published(world) }),
   'POST /v1/profile/items': ({ world, body }) => {
     only(body, ['slug', 'kind', 'title', 'summary', 'visibility', 'manifest', 'from'])
-    const { slug, kind, title, summary: text, visibility = 'public', manifest } = body as { slug?: string; kind?: string; title?: string; summary?: string; visibility?: string; manifest?: { skills?: { id: string; version: number }[]; mcpServers?: { name: string; transport: string; command?: string; args?: string[]; url?: string; env?: string[] }[] } }
+    const { slug, kind, title, summary: text, visibility = 'public', manifest } = body as { slug?: string; kind?: string; title?: string; summary?: string; visibility?: string; manifest?: { skills?: { id: string; version: number }[]; mcpServers?: Server[]; server?: Server; homepage?: string; repository?: string } }
     if (!['bot', 'setup', 'theme', 'mcp'].includes(kind ?? '')) throw invalid('kind is "bot", "setup", "theme" or "mcp"')
     if (!slug || slug.length > 48 || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug)) throw invalid('slug is lower-case letters, digits and single hyphens, at most 48 characters')
     if (RESERVED.includes(slug)) throw new Refused(400, 'catalog_slug_reserved', `${slug} is kept for Nexus's own pages`)
     line('title', title, 80)
     line('summary', text, 200)
     if (!['public', 'unlisted'].includes(visibility)) throw invalid('visibility is "public" or "unlisted"')
-    if (!manifest?.skills?.length && !manifest?.mcpServers?.length) throw invalid('a setup has at least one skill, MCP server or rule')
-    for (const server of manifest.mcpServers ?? []) {
+    if (kind === 'theme') themeManifest(world, manifest as never)
+    else if (kind === 'mcp') {
+      only(manifest, ['server', 'description', 'homepage', 'repository'])
+      if (!manifest?.server || !(manifest.homepage || manifest.repository)) throw invalid('an MCP server has a server, and a homepage or a repository')
+    } else if (!manifest?.skills?.length && !manifest?.mcpServers?.length) throw invalid('a setup has at least one skill, MCP server or rule')
+    for (const server of manifest!.server ? [manifest!.server] : manifest!.mcpServers ?? []) {
       only(server, ['name', 'transport', 'command', 'args', 'url', 'env'])
       if (!/^[a-z0-9._-]{1,64}$/.test(server.name)) throw invalid("an MCP server's name must be a lower-case name")
       if (server.transport === 'stdio' ? !server.command || server.url : !server.url?.startsWith('https://') || server.command) throw invalid('a stdio MCP server has a command, an http one a url, never both')
       if (!server.env?.every((one) => (server.transport === 'stdio' ? /^[A-Z0-9_]+$/ : /^[\w-]+$/).test(one))) throw invalid('env names a variable, never a value')
     }
-    const texts = (manifest.skills ?? []).map(({ id, version }) => {
+    const texts = (manifest!.skills ?? []).map(({ id, version }) => {
       const file = found(world, id).files[version - 1]
       if (!file) throw new Refused(400, 'catalog_skill_not_found', `no skill ${id} at version ${version} of yours`)
       return file
     })
-    if ([title!, text!, ...texts, JSON.stringify(manifest.mcpServers ?? [])].some((one) => SECRET.test(one))) throw new Refused(400, 'catalog_item_secret', 'manifest.skills[0].content (line 6) looks like it holds a secret value. Published items are public: remove it, and name the variable in env instead, so each person enters their own value')
+    if ([title!, text!, ...texts, JSON.stringify(manifest)].some((one) => SECRET.test(one))) throw new Refused(400, 'catalog_item_secret', 'manifest.skills[0].content (line 6) looks like it holds a secret value. Published items are public: remove it, and name the variable in env instead, so each person enters their own value')
     const all = published(world)
     if (all.some((i) => i.slug === slug)) throw new Refused(409, 'duplicate', 'You already published something with this name.')
-    all.push({ handle: 'sam', slug, kind: kind! })
-    return { handle: 'sam', slug, kind }
+    const item = { handle: 'sam', slug, kind: kind!, title: title!, visibility, version: 1, installs: 0, manifest }
+    all.push(item)
+    return item
+  },
+  'PATCH /v1/profile/items/:slug': ({ world, params, body }) => {
+    only(body, ['title', 'summary', 'visibility', 'manifest'])
+    const item = published(world).find((one) => one.slug === params.slug)
+    if (!item) throw new Refused(404, 'not_found', 'Nothing of yours is there.')
+    const { title, visibility } = body as Partial<Item>
+    return Object.assign(item, title && { title }, visibility && { visibility }, { version: item.version + 1 })
   },
   'GET /v1/showcase': () => ({ week: '2026-52', items: [PICK] }),
   // What the person installed from the catalog: nothing, in the worlds here.
@@ -254,6 +298,17 @@ export default {
     return { items: all.slice(from, from + limit), nextCursor: from + limit < all.length ? String(from + limit) : null }
   },
   'GET /v1/catalog/:handle/:slug/install': ({ params }) => preview(params.handle!, params.slug!),
+  'POST /v1/profile/assets': ({ world, body }) => {
+    const { width, height } = asset(body)
+    const hash = createHash('sha256').update(body as Buffer).digest('hex')
+    uploads(world)[hash] = body as Buffer
+    return { asset: `sha256:${hash}`, width, height }
+  },
+  'GET /v1/catalog/assets/:hash': ({ world, params }) => {
+    const bytes = ASSETS[params.hash!] ?? uploads(world)[params.hash!]
+    if (!bytes) throw new Refused(404, 'asset_not_found', 'No such image.')
+    return new Bytes(bytes, 'image/png')
+  },
   'POST /v1/catalog/:handle/:slug/install': ({ params, body, headers }: Request) => {
     only(body, ['revision', 'ref'])
     const now = preview(params.handle!, params.slug!)

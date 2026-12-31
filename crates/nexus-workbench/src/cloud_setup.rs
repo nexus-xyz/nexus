@@ -19,7 +19,7 @@
 //!
 //! A project's machine names more repositories, primary first. Each one is cloned beside the primary, at the same time,
 //! in the same folder, with its own token ([`Sibling`]). One that cannot be had (no token, a failed clone) is left out,
-//! with why ([`LeftOut`]), and the rest go on.
+//! with why ([`LeftOut`]), and the rest go on. The machine's first session tells it ([`missing`]).
 //!
 //! A machine made for a Nexus project also names the project's folder ([`Setup::set_project_folder`]), as the desktop
 //! names its own copy: every repository is cloned into `~/<folder>/`, and that folder is the project and the agent's
@@ -58,10 +58,16 @@ pub use changes::Changes;
 
 pub(crate) mod behind;
 pub(crate) mod changes;
+mod from_copy;
 mod history;
+mod later;
+mod missing;
+pub mod project_copy;
 mod siblings;
 
 use history::ClonedBy;
+pub use later::{Got, Later, Listed};
+pub(crate) use later::{fetching_note, not_installed_note, not_installed_row};
 
 /// Where the repository goes on the machine without a project folder: the home folder, as the apps' cloud clone
 /// (`CLONE_PARENT`).
@@ -241,6 +247,9 @@ struct Saved {
     siblings: Vec<PathBuf>,
     #[serde(default)]
     left_out: Vec<LeftOut>,
+    /// Whether a session told `left_out` ([`missing`]).
+    #[serde(default)]
+    left_out_told: bool,
     /// Which repository cloned into each folder ([`history`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     cloned_by: Vec<ClonedBy>,
@@ -261,6 +270,9 @@ struct Saved {
     /// What the script that runs behind the sessions began with, until it ran again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     began: Vec<clone::Began>,
+    /// The installs of the repositories that were fetched later, until each ended well ([`later`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    installs: Vec<later::Owed>,
 }
 
 #[derive(Default)]
@@ -288,8 +300,18 @@ struct Inner {
     siblings: Vec<Sibling>,
     /// The primary's folder and base branch, as Gateway gave them.
     checkout: Checkout,
+    /// The other repositories are fetched when the task needs them ([`later`]).
+    fetch_later: bool,
+    /// The installs of those that arrived, by folder.
+    installs: std::collections::HashMap<String, later::Install>,
+    /// What a host that starts again needs to know of them.
+    owed: Vec<later::Owed>,
+    /// One late clone at a time, and one late install: installs share the setup's user.
+    fetch_lock: Arc<Mutex<()>>,
+    install_lock: Arc<Mutex<()>>,
     sibling_paths: Vec<PathBuf>,
     left_out: Vec<LeftOut>,
+    left_out_told: bool,
     /// Which repository cloned into each folder ([`history`]).
     cloned_by: Vec<ClonedBy>,
     /// The project's saved setup script. None: the Nexus default runs.
@@ -311,6 +333,8 @@ struct Inner {
     end: Option<behind::End>,
     /// Each repository when the script behind the sessions began, primary first. None: it does not run again.
     began: Vec<clone::Began>,
+    /// The clones stay shallow: their history is not fetched here ([`project_copy`]).
+    no_history: bool,
     /// The clones' history, which waits until the script no longer works in them.
     history: Option<clone::HistoryAfterSetup>,
     /// The setup is over, but a process of its user may live: the state on disk stays `setup`, so the person's sign-ins
@@ -380,7 +404,11 @@ impl Setup {
             inner.start = saved.start.clone();
             inner.changes = saved.changes.clone();
             inner.changes_told = saved.changes_told;
+            inner.left_out_told = saved.left_out_told;
             inner.end = saved.end.clone();
+            // Before any agent asks for one: it waits for an install that runs again.
+            inner.installs = saved.installs.iter().map(later::Owed::known).collect();
+            inner.owed = saved.installs.clone();
         }
         let start = match saved {
             // Cut off behind its sessions, which go on. The clone holds their work now.
@@ -481,6 +509,15 @@ impl Setup {
         self.inner().checkout.clone()
     }
 
+    /// The clones' history is not fetched after the setup. Set before [`Setup::claim`].
+    fn leave_history(&self) {
+        self.inner().no_history = true;
+    }
+
+    fn leaves_history(&self) -> bool {
+        self.inner().no_history
+    }
+
     /// The project's saved setup script; none or a blank one runs the Nexus default. Set before [`Setup::claim`].
     pub fn set_script(&self, script: Option<String>) {
         self.inner().script = script.filter(|script| !script.trim().is_empty());
@@ -537,6 +574,23 @@ impl Setup {
             .collect()
     }
 
+    /// After a restart, fetches the history that the last host did not finish, for a machine that is ready: of the
+    /// primary and of every other repository. nexus-host does so for each project's own folder only, and a project
+    /// folder is no repository. It runs git, so it blocks.
+    pub(crate) fn resume_history(&self, path: &str) {
+        if !matches!(self.inner().phase, Some(Phase::Ready { .. })) {
+            return;
+        }
+        for folder in self.folder().into_iter().chain(self.sibling_folders()) {
+            // One that a run did not give back stays as it is.
+            #[cfg(target_os = "linux")]
+            if crate::setup_user::is_handed_over(&folder) {
+                continue;
+            }
+            clone::resume_deepen(folder, path.to_string());
+        }
+    }
+
     /// The primary's folder `dest` and every other repository's, as they were saved: also one without a git folder.
     fn all_folders(&self, dest: &Path) -> Vec<PathBuf> {
         std::iter::once(dest.to_path_buf())
@@ -571,6 +625,7 @@ impl Setup {
         let mut inner = self.inner();
         inner.sibling_paths.clear();
         inner.left_out.clear();
+        inner.left_out_told = false;
         inner.cloned_by.clear();
     }
 
@@ -629,6 +684,15 @@ impl Setup {
         let env = env?;
         inner.resuming = true;
         Some((path, env))
+    }
+
+    /// The environment for a hook that was taken ([`Setup::take_resume`]), as it is now. None when the host supplies none
+    /// any more: the hook does not run then, and may be taken again.
+    pub(crate) fn resume_env_now(&self) -> Option<Vec<(String, String)>> {
+        let mut inner = self.inner();
+        let env = inner.resume_env.clone().and_then(|env| env());
+        inner.resuming = env.is_some();
+        env
     }
 
     pub(crate) fn resumed(&self, outcome: Result<(), String>) {
@@ -763,6 +827,13 @@ impl Setup {
         inner.changes_told = false;
     }
 
+    /// What the copy's setup changed that its repositories did not get.
+    fn set_changes(&self, changes: Option<Changes>) {
+        let mut inner = self.inner();
+        inner.changes = changes;
+        inner.changes_told = false;
+    }
+
     /// What the script changed that the repositories did not get, until a session told it.
     pub(crate) fn untold_changes(&self) -> Option<Changes> {
         let inner = self.inner();
@@ -773,13 +844,7 @@ impl Setup {
     pub(crate) fn changes_told(&self) {
         let mut inner = self.inner();
         inner.changes_told = true;
-        let state = match &inner.phase {
-            Some(Phase::Ready { .. }) => "ready",
-            Some(Phase::Failed { .. }) => "failed",
-            // The run that goes on saves its own.
-            _ => return,
-        };
-        save(&inner, state);
+        save_ended(&inner);
     }
 
     pub fn fail(&self, reason: String) {
@@ -895,13 +960,24 @@ impl Setup {
 
     /// Where it stands, with `project` to read the ready one's project.
     pub fn view(&self, project: impl FnOnce(&str) -> Option<Project>) -> View {
+        let later = self.fetches_later();
         let (phase, repo, left_out, repos, start) = {
             let inner = self.inner();
             let repos = inner.repo.iter().map(|repo| RepoView::of(repo, &inner.checkout));
+            // A repository the machine has not fetched yet is not one the setup checked out.
+            let fetched = |view: &RepoView| {
+                !later
+                    || inner
+                        .path
+                        .as_deref()
+                        .and_then(Path::parent)
+                        .is_some_and(|root| root.join(&view.folder).join(".git").is_dir())
+            };
             let siblings = inner
                 .siblings
                 .iter()
-                .map(|sibling| RepoView::of(&sibling.repo, &sibling.checkout));
+                .map(|sibling| RepoView::of(&sibling.repo, &sibling.checkout))
+                .filter(fetched);
             (
                 inner.phase.clone().unwrap_or(Phase::Idle),
                 inner.repo.clone(),
@@ -984,6 +1060,16 @@ fn begin_at(steps: &mut Record, start: Option<&Start>) {
     }
 }
 
+/// Saves a setup that is over as it ended. Nothing while one runs: it saves its own steps.
+fn save_ended(inner: &Inner) {
+    let state = match &inner.phase {
+        Some(Phase::Ready { .. }) => "ready",
+        Some(Phase::Failed { .. }) => "failed",
+        _ => return,
+    };
+    save(inner, state);
+}
+
 /// Saves the state as `state`. A failure is only logged: the setup goes on, and a restart runs it again.
 /// Saves the setup with `state`, whole or not at all. False when it could not: the file is as it was before.
 fn save(inner: &Inner, state: &str) -> bool {
@@ -1012,6 +1098,7 @@ fn save(inner: &Inner, state: &str) -> bool {
         handed_over: inner.handed_over,
         siblings: inner.sibling_paths.clone(),
         left_out: inner.left_out.clone(),
+        left_out_told: inner.left_out_told,
         cloned_by: inner.cloned_by.clone(),
         start: inner.start.clone(),
         changes: inner.changes.clone(),
@@ -1023,6 +1110,7 @@ fn save(inner: &Inner, state: &str) -> bool {
             .unwrap_or_default(),
         end: inner.end.clone().filter(|_| !inner.changes_told),
         began: inner.began.clone(),
+        installs: inner.owed.clone(),
     };
     let text = serde_json::to_string_pretty(&saved).unwrap_or_default();
     if let Some(folder) = file.parent() {
@@ -1182,7 +1270,12 @@ pub fn run(
     if let Start::CutOff(dest) = start {
         return run_again(setup, &dest, home, path, secrets).map(|()| dest);
     }
+    let copy = |repo: &str, at: &Checkout, dest: &Path, auth: &GithubAuth| {
+        let source = source(repo).ok_or_else(|| format!("{repo} is not a GitHub repository."))?;
+        clone::refresh_at(&source, at, dest, path, auth)
+    };
     let steps = Steps {
+        copy: &copy,
         warm: &warm,
         fetch: &fetch,
         stop: &stop,
@@ -1200,9 +1293,7 @@ fn run_again(
     path: &str,
     secrets: &dyn Fn() -> Result<Secrets, String>,
 ) -> Result<(), String> {
-    // Taken first, on the disk too: a script that stops the host does not run a third time, and one that filled the
-    // disk does not run again.
-    let began = setup.take_began();
+    let began = setup.began();
     if !clone::setup_cut_off(dest, home) || began.is_empty() {
         return Err(behind::CUT_OFF.into());
     }
@@ -1212,7 +1303,10 @@ fn run_again(
     install_script(dest, &script)?;
     let mut report = clone::RunReport::default();
     let others = setup.sibling_folders();
-    let ran = clone::setup_again(dest, &others, name, home, path, &secrets, &began, &mut report);
+    // On the disk before the script begins: one that stops the host does not run a third time, and one that filled the
+    // disk does not run again. Not sooner: a host that stops while it prepares the run still owes it.
+    let begins = || setup.begins_again();
+    let ran = clone::setup_again(dest, &others, name, home, path, &secrets, &began, &begins, &mut report);
     setup.reported(report);
     ran.unwrap_or_else(|| Err(behind::CUT_OFF.into()))
 }
@@ -1234,8 +1328,10 @@ type Fetch<'a> = &'a (dyn Fn(&clone::Plan, &Path, &str, &GithubAuth, &dyn Fn(Pro
 /// stage and a failure give it.
 type Agents<'a> = &'a dyn Fn(&Path, &[PathBuf], &str) -> Result<(), String>;
 
-/// What [`run_with`] runs: the saved copy's taker, the clone and the setup's runner.
+/// What [`run_with`] runs: the update of a repository of the project's copy, the saved copy's taker, the clone and the
+/// setup's runner.
 struct Steps<'a> {
+    copy: from_copy::Refresh<'a>,
     warm: Warm<'a>,
     fetch: Fetch<'a>,
     /// Ends every `fetch` that runs, once true.
@@ -1257,6 +1353,7 @@ fn run_with(
     steps: &Steps,
 ) -> Result<PathBuf, String> {
     let Steps {
+        copy,
         warm,
         fetch,
         stop,
@@ -1265,6 +1362,7 @@ fn run_with(
     let checkout = setup.checkout();
     let parent = setup.parent();
     let mut again = false;
+    let mut set_up = false;
     let dest = match start {
         Start::SetupAt(dest) => {
             again = setup.handed_over();
@@ -1286,6 +1384,11 @@ fn run_with(
                 let source = source(repo).ok_or_else(|| format!("{repo} is not a GitHub repository."))?;
                 // Checked first: a bad folder or branch from Gateway never reaches the saved copy or git.
                 let plan = plan_at(repo, &checkout)?;
+                if let Some(taken) = from_copy::take(setup, repo, siblings, home, auth.as_ref(), copy) {
+                    set_up = !taken.stale;
+                    setup.clone_finished();
+                    return Ok(taken.dest);
+                }
                 let place = siblings::Place {
                     parent: &parent,
                     home,
@@ -1309,8 +1412,9 @@ fn run_with(
                     setup.cloned_into(&dest, repo);
                     Ok((dest, false))
                 };
-                let (dest, saved_copy) =
-                    siblings::clone_together(setup, siblings, &plan.name, place, fetch, stop, primary)?;
+                // Fetched later, the others are not cloned now: the agent fetches the ones its task needs ([`later`]).
+                let now = if setup.fetches_later() { &[] } else { siblings };
+                let (dest, saved_copy) = siblings::clone_together(setup, now, &plan.name, place, fetch, stop, primary)?;
                 // Not for a saved copy, which took no clone of its own: only a clone is timed.
                 if !saved_copy {
                     setup.clone_finished();
@@ -1331,12 +1435,20 @@ fn run_with(
             }
         }
     };
+    if set_up {
+        // Each repository's history comes in the background already.
+        setup.setting_up(&dest);
+        setup.look_who_has(&setup.all_folders(&dest));
+        return Ok(dest);
+    }
     let (siblings, tokens) = (setup.sibling_folders(), setup.history_tokens());
     // The clones' history arrives once the setup gave them back to the host's user, when this goes.
-    setup.inner().history = Some(
-        clone::HistoryAfterSetup::new(std::iter::once(dest.clone()).chain(siblings).collect(), path)
-            .with_tokens(tokens),
-    );
+    if !setup.leaves_history() {
+        setup.inner().history = Some(
+            clone::HistoryAfterSetup::new(std::iter::once(dest.clone()).chain(siblings).collect(), path)
+                .with_tokens(tokens),
+        );
+    }
     let _release = ReleaseHistory(setup);
     setup.setting_up(&dest);
     // Written for each run: a script an earlier run left never runs in place of this one.
@@ -1445,6 +1557,11 @@ mod tests {
         fn token(&self) -> BoxFuture<'static, Result<String, TokenError>> {
             Box::pin(async { Err(TokenError::Failed("none".into())) })
         }
+    }
+
+    /// For the machines whose disk is no copy.
+    pub(super) fn no_copy(_: &str, _: &Checkout, _: &Path, _: &GithubAuth) -> Result<(), String> {
+        Err("this disk is no copy".into())
     }
 
     pub(super) fn dir(name: &str) -> PathBuf {
@@ -1728,6 +1845,7 @@ mod tests {
             Some(auth.clone()),
             &|_| false,
             &Steps {
+                copy: &no_copy,
                 warm: &warm,
                 fetch: &clone_with,
                 stop: &AtomicBool::new(false),
@@ -1798,6 +1916,7 @@ mod tests {
             Some(auth.clone()),
             &|_| false,
             &Steps {
+                copy: &no_copy,
                 warm: &warm,
                 fetch: &clone_with,
                 stop: &AtomicBool::new(false),
@@ -1846,6 +1965,7 @@ mod tests {
             Some(auth.clone()),
             &|_| false,
             &Steps {
+                copy: &no_copy,
                 warm: &warm,
                 fetch: &clone_with,
                 stop: &AtomicBool::new(false),
@@ -1871,6 +1991,7 @@ mod tests {
             None,
             &|_| true,
             &Steps {
+                copy: &no_copy,
                 warm: &warm,
                 fetch: &clone_with,
                 stop: &AtomicBool::new(false),
@@ -1899,6 +2020,7 @@ mod tests {
             None,
             &|_| false,
             &Steps {
+                copy: &no_copy,
                 warm: &warm,
                 fetch: &clone_with,
                 stop: &AtomicBool::new(false),
@@ -1921,7 +2043,7 @@ mod tests {
 
     /// A bare repository `name` under `root` with one commit, with an `.agents/setup` saying `setup` when given.
     #[cfg(unix)]
-    fn bare(root: &Path, name: &str, setup: Option<&str>) -> PathBuf {
+    pub(super) fn bare(root: &Path, name: &str, setup: Option<&str>) -> PathBuf {
         let work = root.join(format!("work-{name}"));
         std::fs::create_dir_all(&work).unwrap_or_else(|e| panic!("{e}"));
         std::fs::write(work.join("README"), name).unwrap_or_else(|e| panic!("{e}"));
@@ -2002,6 +2124,7 @@ mod tests {
             .claim("acme/web", file.clone(), Arc::new(NoToken), &home)
             .unwrap_or_else(|| panic!("nothing to run"));
         let steps = Steps {
+            copy: &no_copy,
             warm: &warm,
             fetch: &fetch,
             stop: &AtomicBool::new(false),
@@ -2107,6 +2230,7 @@ mod tests {
             Some(auth.clone()),
             &|_| false,
             &Steps {
+                copy: &no_copy,
                 warm: &warm,
                 fetch: &fetch,
                 stop: &AtomicBool::new(false),
@@ -2192,6 +2316,7 @@ mod tests {
         clone::clone_with(plan, dest, path, auth, &AtomicBool::new(false), progress)
     }
 
+    #[cfg(unix)]
     fn at(folder: &str, branch: Option<&str>) -> Checkout {
         Checkout {
             folder: Some(folder.into()),
@@ -2277,6 +2402,7 @@ mod tests {
             Some(auth.clone()),
             &|_| false,
             &Steps {
+                copy: &no_copy,
                 warm: &warm,
                 fetch: &fetch,
                 stop: &AtomicBool::new(false),
@@ -2339,7 +2465,8 @@ mod tests {
     }
 
     /// A folder or branch git must not be handed: the primary's fails the setup before anything is cloned, and a
-    /// sibling's leaves it out.
+    /// sibling's leaves it out. Unix only: a machine's setup runs on cloud machines, and writes its script with `sh`.
+    #[cfg(unix)]
     #[test]
     fn a_bad_base_fails_the_primary_and_leaves_out_a_sibling() {
         let root = dir("bad-base");
@@ -2353,6 +2480,7 @@ mod tests {
         let agents = |_: &Path, _: &[PathBuf], _: &str| Ok(());
         let auth = GithubAuth::new("ghs_secret123").unwrap_or_else(|| panic!("plain"));
         let steps = Steps {
+            copy: &no_copy,
             warm: &warm,
             fetch: &fetch,
             stop: &AtomicBool::new(false),
@@ -2416,6 +2544,7 @@ mod tests {
             Some(auth.clone()),
             &|_| false,
             &Steps {
+                copy: &no_copy,
                 warm: &warm,
                 fetch: &fetch,
                 stop: &AtomicBool::new(false),
@@ -2456,6 +2585,7 @@ mod tests {
             Some(auth.clone()),
             &|_| false,
             &Steps {
+                copy: &no_copy,
                 warm: &warm,
                 fetch: &clone_with,
                 stop: &AtomicBool::new(false),
@@ -2477,6 +2607,7 @@ mod tests {
             Some(auth.clone()),
             &known,
             &Steps {
+                copy: &no_copy,
                 warm: &warm,
                 fetch: &clone_with,
                 stop: &AtomicBool::new(false),
@@ -2826,6 +2957,31 @@ mod tests {
         assert!(!resume(&running, &other, limit));
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&other);
+    }
+
+    /// The hook waits for the project's secrets once it is taken: it runs with the credentials that are there then, and
+    /// not at all when they are gone.
+    #[cfg(unix)]
+    #[test]
+    fn a_taken_resume_reads_its_environment_again() {
+        let home = dir("resume-again");
+        let (setup, _) = ready_with(&home, Some(vec![("GH_TOKEN".into(), "first".into())]));
+        assert!(setup.take_resume().is_some());
+        let second = vec![("GH_TOKEN".to_string(), "second".to_string())];
+        setup.set_resume_env(Arc::new({
+            let second = second.clone();
+            move || Some(second.clone())
+        }));
+        assert_eq!(setup.resume_env_now(), Some(second.clone()));
+        assert!(setup.take_resume().is_none(), "it still runs");
+        setup.set_resume_env(Arc::new(|| None));
+        assert_eq!(setup.resume_env_now(), None);
+        setup.set_resume_env(Arc::new(move || Some(second.clone())));
+        assert!(
+            setup.take_resume().is_some(),
+            "it runs once there are credentials again"
+        );
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// On a machine that never runs it, the hook stays off with every credential in, and only a repository that has one

@@ -19,6 +19,12 @@ describe('Timeline', () => {
     expect(rows[1]).toMatchObject({ card: { state: 'declined' } })
   })
 
+  it('says who pays and until when, when Nexus goes on for the agent of a used-up plan', () => {
+    const until = 'On Nexus credits until your plan resets at 3:40 PM.'
+    const { rows } = read({ kind: 'agentSwitched', from: 'claude', to: 'nexus', text: until }, { kind: 'agentSwitched', from: 'claude', to: 'codex', text: 'Switched to Codex at turn 2. Its next message starts anew.' })
+    expect(rows).toMatchObject([{ text: until }, { text: 'Switched to codex' }])
+  })
+
   it('leaves the command out of a message that the app sent for the person', () => {
     const { rows } = read({ kind: 'user', text: '/find Look again' }, { kind: 'user', text: '/find my keys' })
     expect(rows).toMatchObject([{ text: 'Look again', finds: '/find Look again' }, { text: '/find my keys' }])
@@ -28,6 +34,13 @@ describe('Timeline', () => {
     const { rows } = read({ kind: 'user', text: 'Hi' }, { kind: 'turnStart', turnId: 'a' }, call, { kind: 'toolResult', id: 't1', output: 'ok', isError: false }, { kind: 'turnEnd', turnId: 'a', status: 'success', durationMs: 5 })
     expect(rows.map(({ kind }) => kind)).toEqual(['user', 'tool', 'end'])
     expect(tool(rows[1])).toMatchObject({ state: 'done', output: 'ok' })
+  })
+
+  it('knows how long a call took, without the time it waited for the person', () => {
+    const at = (second: number, event: Record<string, unknown>) => ({ at: `2026-12-21T07:00:${String(second).padStart(2, '0')}Z`, event })
+    const timeline = new Timeline()
+    timeline.read([at(0, call), at(1, { kind: 'approval', requestId: 'r', toolUseId: 't1', tool: 'Bash', input: {} }), at(31, { kind: 'approvalResolved', requestId: 'r', decision: 'allow' }), at(34, { kind: 'toolResult', id: 't1', output: 'ok' })].map((one, n) => ({ ...one, seq: n + 1 })) as unknown as StoredEvent[])
+    expect(tool(timeline.rows[0]).ms).toBe(4_000)
   })
 
   it('says a refusal once when the agent gives it as its answer too', () => {
@@ -258,6 +271,12 @@ describe('after the engine is killed and goes on by itself', () => {
     expect(read({ kind: 'notice', text: 'The provider ran it.', audience: 'developer' }).rows).toEqual([])
     // Words that used to mean something mean nothing beside a kind.
     expect(read({ kind: 'notice', text: 'Nexus closed while this session was working.', noticeKind: { type: 'moved' } }).rows).toMatchObject([{ kind: 'note', cut: undefined }])
+  })
+
+  it('keeps the silent command a notice tells of on its row', () => {
+    const silent = { kind: 'notice', text: 'No output from "cargo test" (cmd-1) for 15 min.', noticeKind: { type: 'silent', id: 'cmd-1', name: 'cargo test', minutes: 15, delivered: true } }
+    expect(read(silent).rows).toMatchObject([{ kind: 'note', silent: { id: 'cmd-1', minutes: 15 } }])
+    expect(read({ kind: 'notice', text: 'Compacted the conversation.' }).rows[0]).not.toHaveProperty('silent')
   })
 })
 

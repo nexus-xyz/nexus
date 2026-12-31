@@ -120,6 +120,10 @@ impl Harness for Vibe {
         Vec::new()
     }
 
+    fn titler(&self) -> crate::titler::Titler {
+        crate::titler::Titler::OwnAnswer
+    }
+
     fn protocol(&self, start: &Start) -> Box<dyn Protocol> {
         Box::new(
             Driver::new(start, profile())
@@ -287,6 +291,10 @@ impl Harness for Vibe {
     }
 
     fn allows_subscription_fork(&self) -> bool {
+        false
+    }
+
+    fn passes_only_named_env(&self) -> bool {
         false
     }
 

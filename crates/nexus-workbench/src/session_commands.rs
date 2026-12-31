@@ -28,6 +28,7 @@ use crate::attachments::{self, About, FileInput};
 use crate::driver::Protocol;
 use crate::event::{Decision, Image, SessionAgent, Via, WbEvent};
 use crate::harness::harness;
+use crate::late_answer;
 use crate::linked::cloud::Location;
 use crate::linked::merge::MergeOutcome;
 use crate::session_choice::{self, Preference};
@@ -36,6 +37,11 @@ use crate::{
     ForkSubscription, IMAGE_TYPES, MAX_IMAGE_BYTES, REQUEST_GONE, Result, Workbench, driver, git, now_ms, open_prompts,
     session_name,
 };
+
+/// `configureSession`'s `via` for the paid credits of the person's own plan ([`crate::past_plan`]).
+const PLAN_CREDITS: &str = "planCredits";
+/// `via` of the press that lets Nexus's own agent go on, on Nexus credits ([`crate::nexus_takeover`]).
+const NEXUS_AGENT: &str = "nexusAgent";
 
 /// Why a command was not done.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,6 +181,34 @@ impl Workbench {
         }
         let agent = self.record(thread_id)?.summary.agent;
         Ok(harness(agent).session_features().steers_mid_turn)
+    }
+
+    /// [`Self::approve`], from an async caller. An agent whose answer to an ask carries no text (ACP) gets the reason
+    /// given with a denial as the person's own queued message ([`Self::queue_denial_reason`]). So does an answer to a
+    /// question that a stop of the host closed ([`crate::late_answer`]).
+    pub async fn answer(
+        &self,
+        thread_id: &str,
+        request_id: &str,
+        decision: Decision,
+        message: Option<String>,
+        suggestion: Option<usize>,
+        answers: Option<Map<String, Value>>,
+    ) -> Result<()> {
+        if let Some(text) = message.as_deref().filter(|text| !text.trim().is_empty())
+            && decision == Decision::Allow
+            && let Some(question) = late_answer::closed_question(self, thread_id, request_id).await?
+        {
+            return late_answer::send(self, thread_id, &question, text).await;
+        }
+        self.queue_denial_reason(thread_id, request_id, decision, message.as_deref())
+            .await?;
+        let (this, thread_id, request_id) = (self.clone(), thread_id.to_string(), request_id.to_string());
+        nexus_task::spawn_blocking(move || {
+            this.approve(&thread_id, &request_id, decision, message, suggestion, answers)
+        })
+        .await
+        .map_err(|error| error.to_string())?
     }
 
     /// The approval that opened prompt `request_id`, while it waits for its answer.
@@ -336,15 +370,14 @@ impl Api {
 
     /// `answerSessionPrompt`: with one of the decisions the prompt offers.
     pub async fn answer_session_prompt(&self, args: AnswerSessionPromptArgs) -> Done {
-        let (session, request) = (args.session, args.request_id);
+        let (session, request) = (args.session.clone(), args.request_id.clone());
         if args.answers.is_some() && args.decision != Asked::Allow {
             let reason = "Only an allowed prompt has answers.".to_owned();
             return Err(Refusal::Argument("answers", reason));
         }
-        let opened = self
-            .wb
-            .open_approval(&session, &request)?
-            .ok_or(Refusal::PromptNotOpen)?;
+        let Some(opened) = self.wb.open_approval(&session, &request)? else {
+            return self.answer_closed_question(&session, &request, args).await;
+        };
         let has_parent = self.wb.record(&session)?.summary.parent_thread_id.is_some();
         let prompt = open_prompts::opened(&opened, has_parent).ok_or(Refusal::PromptNotOpen)?;
         let WbEvent::Approval {
@@ -399,6 +432,33 @@ impl Api {
         })
     }
 
+    /// An answer to a prompt that is not open: it goes on as the person's message when a stop of the host closed it
+    /// ([`crate::late_answer`]).
+    async fn answer_closed_question(&self, session: &str, request: &str, args: AnswerSessionPromptArgs) -> Done {
+        if args.decision != Asked::Allow {
+            return Err(Refusal::PromptNotOpen);
+        }
+        let closed = late_answer::closed_question(&self.wb, session, request).await?;
+        let question = closed.ok_or(Refusal::PromptNotOpen)?;
+        if let Some(reason) = args
+            .answers
+            .as_ref()
+            .and_then(|given| unfit_answers(&question.input, given))
+        {
+            return Err(Refusal::Argument("answers", reason));
+        }
+        let message = args.message.filter(|message| !message.trim().is_empty());
+        let text = message
+            .or_else(|| {
+                args.answers
+                    .as_ref()
+                    .map(|given| late_answer::words(&question.input, given))
+            })
+            .filter(|text| !text.trim().is_empty())
+            .ok_or_else(|| Refusal::Argument("message", "An answer to a question needs its text.".into()))?;
+        Ok(late_answer::send(&self.wb, session, &question, &text).await?)
+    }
+
     /// `configureSession`: another agent first, then what changes with the session's own.
     pub async fn configure_session(&self, args: ConfigureSessionArgs) -> Done {
         let now = self.wb.record(&args.session)?.summary;
@@ -407,11 +467,17 @@ impl Api {
                 .ok_or_else(|| Refusal::Argument("agent", "This host does not know this agent.".into()))?,
             None => now.agent,
         };
+        // The plan still pays, and past it the person's own credits: no other payer to parse.
+        let picks_credits = args.via.as_deref() == Some(PLAN_CREDITS);
+        if picks_credits && (args.agent.is_some() || now.via != Via::Subscription) {
+            let reason = "Only a session on the person's plan can use its credits.";
+            return Err(Refusal::Argument("via", reason.into()));
+        }
+        if args.via.as_deref() == Some(NEXUS_AGENT) {
+            return self.nexus_goes_on(args).await;
+        }
         let via = match &args.via {
-            Some(_) if args.agent.is_none() => {
-                let reason = "Who pays changes only with the agent.";
-                return Err(Refusal::Argument("via", reason.into()));
-            }
+            Some(_) if picks_credits => now.via,
             Some(via) => {
                 Via::parse(via).ok_or_else(|| Refusal::Argument("via", "This host does not know this payer.".into()))?
             }
@@ -427,6 +493,23 @@ impl Api {
         if expected.is_some_and(|expected| expected != now.agent) && agent != now.agent {
             let reason = "The session's agent changed. Choose the model again.";
             return Err(Refusal::Argument("expectedAgent", reason.into()));
+        }
+        // Without an agent: the person's own press, for this session ([`crate::plan_then_key`]). No tool of an agent gets
+        // here: it would spend for the person.
+        let press = args.via.is_some().then_some(via).filter(|_| args.agent.is_none());
+        let unpaid = |reason: String| Refusal::Argument("via", reason);
+        let on_credits = crate::past_plan::picked(&self.wb, &now).is_some();
+        if press == Some(Via::Subscription) && !picks_credits && (now.via != Via::Subscription || on_credits) {
+            crate::plan_then_key::person_picks_plan(&self.wb, &args.session)
+                .await
+                .map_err(unpaid)?;
+        }
+        let picks_key = press == Some(Via::Nexus) && now.via != Via::Nexus;
+        if picks_key && args.account.is_some() {
+            return Err(Refusal::Argument(
+                "account",
+                "An account can only pay through its own plan.".into(),
+            ));
         }
         let can_be_fast = driver::fast_allowed(agent, via);
         if args.fast == Some(true) && !can_be_fast {
@@ -450,6 +533,14 @@ impl Api {
         }
         let own = model.is_some() || effort.is_some() || args.mode.is_some() || fast.is_some();
         if !own && account.is_none() && args.orchestration.is_none() {
+            if picks_credits {
+                crate::past_plan::person_picks_credits(&self.wb, &args.session).map_err(unpaid)?;
+            }
+            if picks_key {
+                crate::plan_then_key::person_picks_key(&self.wb, &args.session)
+                    .await
+                    .map_err(unpaid)?;
+            }
             return Ok(());
         }
         let changes = UpdateArgs {
@@ -474,7 +565,29 @@ impl Api {
         if let Some(live) = self.wb.live(&args.session) {
             drop(live.status_lock());
         }
+        if picks_credits {
+            crate::past_plan::person_picks_credits(&self.wb, &args.session).map_err(unpaid)?;
+        }
+        if picks_key {
+            crate::plan_then_key::person_picks_key(&self.wb, &args.session)
+                .await
+                .map_err(unpaid)?;
+        }
         Ok(())
+    }
+
+    /// The person's press on "Continue with Nexus". It changes the agent, so nothing else can change with it.
+    async fn nexus_goes_on(&self, args: ConfigureSessionArgs) -> Done {
+        let more = args.agent.is_some() || args.model.is_some() || args.effort.is_some() || args.mode.is_some();
+        if more || args.account.is_some() || args.fast.is_some() || args.orchestration.is_some() {
+            return Err(Refusal::Argument(
+                "via",
+                "Let Nexus go on first, then change the session.".into(),
+            ));
+        }
+        crate::nexus_takeover::person_picks_nexus(&self.wb, &args.session)
+            .await
+            .map_err(|reason| Refusal::Argument("via", reason))
     }
 
     /// `updateSession`.

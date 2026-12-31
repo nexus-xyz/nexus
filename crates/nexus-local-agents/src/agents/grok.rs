@@ -53,10 +53,24 @@ impl LocalAgentT for Grok {
     }
 
     /// [`Login::Plan`] when `grok login` saved a sign-in under `home`. Grok has no status command.
-    /// Callers that know the environment use [`crate::settled_login_in`], which honors `GROK_HOME`.
+    /// Callers that know the environment use [`LocalAgentT::settled_login_in`], which honors `GROK_HOME`.
     fn settled_login(&self, home: Option<&str>) -> Option<Login> {
         let home = home.filter(|home| !home.is_empty())?;
         grok_login(&crate::shell::profile_under(Agent::Grok, Path::new(home)))
+    }
+
+    /// A non-empty `GROK_HOME` moves the profile, so a sign-in left under `~/.grok` does not count.
+    fn settled_login_in(&self, home: Option<&str>, env: &dyn Fn(&str) -> Option<String>) -> Option<Login> {
+        let moved = Agent::Grok
+            .entry()
+            .profile
+            .var
+            .and_then(env)
+            .filter(|dir| !dir.is_empty());
+        match moved {
+            Some(dir) => grok_login(Path::new(&dir)),
+            None => self.settled_login(home),
+        }
     }
 
     fn read_status(&self, _stdout: &str, _stderr: &str) -> (Login, Option<String>) {
@@ -258,7 +272,13 @@ mod tests {
         std::fs::create_dir_all(&cwd)?;
         let grok = local(Agent::Grok);
         let canonical = std::fs::canonicalize(&cwd)?.display().to_string();
-        let encoded = canonical.replace('/', "%2F").replace(' ', "%20");
+        // The separators of both systems, a drive's colon and the `?` of Windows' `\\?\` form are all reserved.
+        let encoded = canonical
+            .replace('/', "%2F")
+            .replace('\\', "%5C")
+            .replace(':', "%3A")
+            .replace('?', "%3F")
+            .replace(' ', "%20");
         let sessions = profile.join("sessions").join(encoded);
         let write = |id: &str| {
             std::fs::create_dir_all(sessions.join(id))?;
@@ -296,8 +316,7 @@ mod tests {
         let moved_signed_in = Folder::new(Some(SIGNED_IN));
         let env =
             |grok_home: Option<String>| move |name: &str| (name == "GROK_HOME").then(|| grok_home.clone()).flatten();
-        let read =
-            |grok_home: Option<String>| crate::settled_login_in(Agent::Grok, Some(default.home()), &env(grok_home));
+        let read = |grok_home: Option<String>| Grok.settled_login_in(Some(default.home()), &env(grok_home));
         // Unset or empty: `~/.grok` under the home folder.
         assert_eq!(read(None), Some(Login::Plan));
         assert_eq!(read(Some(String::new())), Some(Login::Plan));

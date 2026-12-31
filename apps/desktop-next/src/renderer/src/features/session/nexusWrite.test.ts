@@ -22,6 +22,14 @@ describe('what a waiting write shows', () => {
       ['Send at', '9'],
     ])
   })
+  it('lists a purchase fact once only when the recipient or amount is exactly the same', () => {
+    const to = [{ name: 'The shop', fresh: false }]
+    const facts = (args: Record<string, string>) => restOf(write({ amountUsd: '540.00', to, arguments: args }))
+    expect(facts({ merchant: 'The shop', amount: '540.00 USD' })).toEqual([])
+    expect(facts({ payee: 'The shop', amount: '540.00 EUR' })).toEqual([['Amount', '540.00 EUR']])
+    expect(facts({ merchant: 'The Shop', amount: '540.01 USD' })).toEqual([['Merchant', 'The Shop'], ['Amount', '540.01 USD']])
+    expect(restOf(write({ to: [...to, { name: 'Other', fresh: true }], arguments: { payee: 'The shop' } }))).toEqual([['Payee', 'The shop']])
+  })
   it('sends only what was changed, and nothing that must not be empty', () => {
     const same = { to: 'ana@acme.example', subject: 'Friday', body: 'Hi' }
     expect(changesOf(write(), same)).toEqual({})

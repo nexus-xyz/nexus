@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
-import { confirm, Loaded, One, Row, Section, useSave, useWeb } from '@/features/settings'
+import { confirm, Loaded, One, Row, Section, useSave } from '@/features/settings'
 import { failed, notify } from '@/models/notices'
 import { useScopeEpoch } from '@/models/scope'
 import { call, platform } from '@/services/platform'
@@ -14,32 +14,27 @@ import { allowedText, decidedText, dollars, loginFacts, merchantFacts, stoppedTe
 const NAME = 'Passwords and payment methods'
 const at = (time: string) => new Date(time).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
 
-/** The way to the page. While the service has no vault, to the website's. */
+/** The way to the page. Nothing while the service has no vault. */
 export function VaultRow({ open }: { open(): void }) {
-  const web = useWeb()
   const { data, isPending } = useVault()
   const waits = data?.asks.length
+  if (data === null) return null
   return (
     <Section>
-      {data === null ? (
-        <Row anchor="vault" label={NAME} hint="Nexus never sees a password or a card number." open={() => web.open('/agent?view=vault')} away />
-      ) : (
-        <Row anchor="vault" label={NAME} hint={waits ? `${waits === 1 ? '1 request waits' : `${waits} requests wait`} for your answer.` : 'Nexus never sees a password or a card number.'} open={isPending ? undefined : open} />
-      )}
+      <Row anchor="vault" label={NAME} hint={waits ? `${waits === 1 ? '1 request waits' : `${waits} requests wait`} for your answer.` : 'Nexus never sees a password or a card number.'} open={isPending ? undefined : open} />
     </Section>
   )
 }
 
-/** Which logins Nexus may use, what it asks for, and its card (GPUI: assistant_views/vault.rs). No secret comes here. */
+/** Which logins Nexus may use, what it asks for, and its card. No secret comes here. */
 export function VaultPage({ back }: { back(): void }) {
   const query = useVault()
-  const web = useWeb()
   const [log, setLog] = useState(false)
   if (log) return <Uses back={() => setLog(false)} />
   return (
     <One from="Permissions" back={back} title={NAME} hint="Nexus never sees a password or a card number.">
       <Loaded query={query} what="your passwords and payment methods" rows={4}>
-        {(view) => (view ? <Vault view={view} openLog={() => setLog(true)} /> : <Section><Row label="No password manager or card is linked" open={() => web.open('/agent?view=vault')} away /></Section>)}
+        {(view) => (view ? <Vault view={view} openLog={() => setLog(true)} /> : <Section><Row label="No password manager or card is linked" /></Section>)}
       </Loaded>
     </One>
   )
@@ -73,11 +68,20 @@ function Vault({ view, openLog }: { view: VaultView; openLog(): void }) {
  * the service's to say, by its own clock: it refuses a late answer in words. */
 function Request({ ask, place }: { ask: LoginAsk; place: number }) {
   const [length, setLength] = useState<'once' | 'until'>('once')
-  const { save, status, busy, error } = useSave(['nexus', 'vault'])
+  const { save, busy } = useSave(['nexus', 'vault'])
   const until = length === 'until' ? ask.until : null
   const aim = useAim(`${JSON.stringify(ask)} ${place} ${length}`)
   const may = platform().has.allowLogins
-  const approve = () => void save(async () => notify(decidedText(ask, await call('nexus.allowLogin', { id: ask.id, until: until !== null }), until)))
+  // Keep the answer visible even when the refreshed list no longer includes this request.
+  const refused = (action: 'approve' | 'decline') => (error: unknown): never => {
+    failed(`Couldn't ${action} the request for ${ask.name}`)(error)
+    throw error
+  }
+  const approve = () => void save(async () => {
+    const decision = await call('nexus.allowLogin', { id: ask.id, until: until !== null }).catch(refused('approve'))
+    notify(decidedText(ask, decision, until))
+  })
+  const decline = () => void save(() => call('nexus.declineLogin', { id: ask.id }).catch(refused('decline')), `Declined. Nexus will not use ${ask.name}.`)
   return (
     <Row
       label={`Use ${ask.name} on ${ask.site}`}
@@ -85,9 +89,8 @@ function Request({ ask, place }: { ask: LoginAsk; place: number }) {
         <span key={line} className="block whitespace-pre-wrap">{line}</span>
       ))}
     >
-      {error && status}
-      {may && ask.until && <Select label={`How long Nexus may use ${ask.name}`} disabled={busy} value={length} onValueChange={(next: 'once' | 'until') => setLength(next)} options={[{ value: 'once', label: 'Once' }, { value: 'until', label: allowedText({ kind: 'until', until: ask.until }) }]} />}
-      <Button size="sm" disabled={busy} aria-label={`Decline ${ask.name} on ${ask.site}`} onClick={() => void save(() => call('nexus.declineLogin', { id: ask.id }), `Declined. Nexus will not use ${ask.name}.`)}>
+      {may && ask.until && <span className="flex phone:basis-full phone:*:flex-1"><Select label={`How long Nexus may use ${ask.name}`} disabled={busy} value={length} onValueChange={(next: 'once' | 'until') => setLength(next)} options={[{ value: 'once', label: 'Once' }, { value: 'until', label: allowedText({ kind: 'until', until: ask.until }) }]} /></span>}
+      <Button size="sm" disabled={busy} aria-label={`Decline ${ask.name} on ${ask.site}`} onClick={decline}>
         Decline
       </Button>
       {may && (
@@ -106,7 +109,7 @@ function LoginRow({ login }: { login: Login }) {
     <Row label={login.name} hint={loginFacts(login).join(' · ')}>
       {error && status}
       {may && login.allowed?.kind === 'until' && (
-        <Button size="sm" variant="ghost" disabled={busy} aria-label={`Ask each time for ${login.name}`} onClick={() => void save(() => call('nexus.limitLogin', { id: login.id, to: 'each' }), `Nexus asks each time for ${login.name}.`)}>
+        <Button size="sm" disabled={busy} aria-label={`Ask each time for ${login.name}`} onClick={() => void save(() => call('nexus.limitLogin', { id: login.id, to: 'each' }), `Nexus asks each time for ${login.name}.`)}>
           Ask each time
         </Button>
       )}
@@ -122,23 +125,29 @@ function LoginRow({ login }: { login: Login }) {
 function Payments({ card, view }: { card: PayCard; view: VaultView }) {
   const { save, status, busy, error } = useSave(['nexus', 'vault'])
   return (
-    <Section title="Payment methods" foot={view.applePay && 'Apple Pay works too, with Face ID each time.'}>
-      <Row label={`Nexus card ending in ${card.last4}`} hint={`${card.frozen ? 'Frozen · ' : ''}${dollars(card.spent)} of ${dollars(card.limit)} this month`}>
-        {error && status}
-        {card.frozen ? (
-          <Button size="sm" disabled={busy} onClick={() => confirm({ title: 'Unfreeze the card?', body: `Nexus can pay with it again, up to ${dollars(card.limit)} a month. Each purchase follows your approvals.`, action: 'Unfreeze', run: () => call('nexus.freezeCard', { frozen: false }).then(() => notify('The card works again.', { tone: 'success' })) })}>
-            Unfreeze
-          </Button>
-        ) : (
-          <Button size="sm" disabled={busy} onClick={() => void save(() => call('nexus.freezeCard', { frozen: true }), 'The card is frozen. Nothing can be paid with it.')}>
-            Freeze
-          </Button>
-        )}
-      </Row>
-      {view.merchants.map((merchant) => (
-        <Row key={merchant.id} label={merchant.name} hint={merchantFacts(merchant)} />
-      ))}
-    </Section>
+    <>
+      <Section title="Payment methods" foot={view.applePay && 'Apple Pay works too, with Face ID each time.'}>
+        <Row label={`Nexus card ending in ${card.last4}`} hint={`${card.frozen ? 'Frozen · ' : ''}${dollars(card.spent)} of ${dollars(card.limit)} this month`}>
+          {error && status}
+          {card.frozen ? (
+            <Button size="sm" disabled={busy} onClick={() => confirm({ title: 'Unfreeze the card?', body: `Nexus can pay with it again, up to ${dollars(card.limit)} a month. Each purchase follows your approvals.`, action: 'Unfreeze', run: () => call('nexus.freezeCard', { frozen: false }).then(() => notify('The card works again.', { tone: 'success' })) })}>
+              Unfreeze
+            </Button>
+          ) : (
+            <Button size="sm" disabled={busy} onClick={() => void save(() => call('nexus.freezeCard', { frozen: true }), 'The card is frozen. Nothing can be paid with it.')}>
+              Freeze
+            </Button>
+          )}
+        </Row>
+      </Section>
+      {view.merchants.length > 0 && (
+        <Section title="Spending limits">
+          {view.merchants.map((merchant) => (
+            <Row key={merchant.id} label={merchant.name} hint={merchantFacts(merchant)} />
+          ))}
+        </Section>
+      )}
+    </>
   )
 }
 

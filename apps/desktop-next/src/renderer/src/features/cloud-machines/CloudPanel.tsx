@@ -21,12 +21,21 @@ export function CloudPanel({ session }: { session: string }) {
         <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
           <Spinner size={14} /> Checking the machine…
         </p>
+      ) : machines.isError && machines.data === undefined ? (
+        <div role="alert" className="flex items-center justify-between gap-2 text-sm">
+          Couldn&apos;t load the machine.
+          <Button size="sm" onClick={() => void machines.refetch()}>Try again</Button>
+        </div>
       ) : running ? (
         <Running machine={machine.id} />
+      ) : machine?.state === 'gone' ? (
+        <p className="text-sm">The machine was deleted. Start a new session to continue.</p>
+      ) : machine?.state === 'failed' ? (
+        <p className="text-sm">This cloud machine stopped working.</p>
       ) : (
         <div className="text-sm">
           <p className="text-foreground">{machine?.state === 'sleeping' ? 'The cloud machine is asleep' : machine?.state === 'stopping' ? 'The cloud machine is going to sleep' : machine ? "The cloud machine isn't running yet" : 'This session has no cloud machine'}</p>
-          <p className="text-muted-foreground">You can see its ports and desktop once it&apos;s running.</p>
+          {machine && <p className="text-muted-foreground">You can see its ports and desktop once it&apos;s running.</p>}
         </div>
       )}
       <Files session={session} />

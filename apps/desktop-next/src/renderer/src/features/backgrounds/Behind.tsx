@@ -1,16 +1,20 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Art, Strength } from './choice'
 import { draw, type Drawing } from './draw'
 import { useLookedAt, useReduced } from './motion'
 
-/** GPUI lays a veil of the page's ground over the art: this is what comes through it. */
+/** The desktop app lays a veil of the page's ground over the art: this is what comes through it. */
 const THROUGH: Record<Strength, number> = { faint: 0.45, normal: 0.85, bold: 1 }
 
 /** The art thins out behind the message box: 30% in the middle of the page, all of it from an oval on. */
 const OVAL = [30, 41, 65, 89, 100].map((share, at) => `color-mix(in srgb, black ${share}%, transparent) ${at * 25}%`).join(', ')
 
-export function Behind({ art, strength, motion }: { art: Art; strength: Strength; motion: boolean }) {
+/**
+ * The art, or a theme's scene in its place (`scene`, drawn by the caller with `moving`), behind the page. Both come
+ * through the same veil and thin out behind the message box.
+ */
+export function Behind({ art, scene, strength, motion, coloured }: { art: Art | null; scene?: (moving: boolean) => ReactNode; strength: Strength; motion: boolean; coloured: boolean }) {
   // Behind all of the window, the sidebar's card too: not in the page, which slides when the sidebar goes.
   const [room] = useState(() => {
     const box = document.createElement('div')
@@ -23,6 +27,7 @@ export function Behind({ art, strength, motion }: { art: Art; strength: Strength
   const reduced = useReduced()
   const moving = useLookedAt() && motion && !reduced
   const now = useRef(moving)
+  const colourNow = useRef(coloured)
 
   useLayoutEffect(() => {
     const page = document.querySelector('main')
@@ -43,7 +48,11 @@ export function Behind({ art, strength, motion }: { art: Art; strength: Strength
   useEffect(() => {
     // The one before stays until this one is there.
     const was = drawing.current
-    const one = draw(layer.current!, art, now.current, () => was?.stop())
+    if (!art) {
+      drawing.current = undefined
+      return void was?.stop()
+    }
+    const one = draw(layer.current!, art, now.current, colourNow.current, () => was?.stop())
     drawing.current = one
     return () => was?.stop()
   }, [art])
@@ -52,6 +61,16 @@ export function Behind({ art, strength, motion }: { art: Art; strength: Strength
     now.current = moving
     drawing.current?.move(moving)
   }, [moving, art])
+  useEffect(() => {
+    if (colourNow.current === coloured) return
+    colourNow.current = coloured
+    drawing.current?.colour(coloured)
+  }, [coloured])
 
-  return createPortal(<div ref={layer} data-moving={moving} className="absolute inset-0 text-foreground" style={{ opacity: THROUGH[strength] }} />, room)
+  return createPortal(
+    <div ref={layer} data-moving={moving} className="absolute inset-0 text-foreground" style={{ opacity: THROUGH[strength] }}>
+      {!art && scene?.(moving)}
+    </div>,
+    room,
+  )
 }

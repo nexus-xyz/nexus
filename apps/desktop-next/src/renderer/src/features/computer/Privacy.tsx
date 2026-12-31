@@ -69,8 +69,8 @@ function Reports({ kind, label, ...row }: { kind: 'crash' | 'error'; anchor: str
 
 /** Conversations of other coding agents. Off until the person turns it on. */
 function History() {
-  const { on, lock, canChange } = useHistorySetting()
-  const row = { anchor: 'history', label: 'Show Claude Code and Codex conversations', hint: 'Nothing leaves this computer. Nexus only reads the titles and folders.', ...(lock && { lock }) }
+  const { on, lock, canChange, older } = useHistorySetting()
+  const row = { anchor: 'history', label: 'Show Claude Code and Codex conversations', hint: 'Nothing leaves this computer. Nexus only reads the titles and folders.' + (older && !lock ? ' Update Nexus on this computer to change this.' : ''), ...(lock && { lock }) }
   if (canChange && on !== undefined) return <SwitchRow {...row} on={on} change={(localHistory) => ({ localHistory })} />
   return (
     <Row {...row}>
