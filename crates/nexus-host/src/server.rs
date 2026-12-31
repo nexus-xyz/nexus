@@ -623,6 +623,8 @@ pub struct Server {
     /// ([`crate::app_relay`]). It takes Settings' MCP servers and the app's answers only once it has them
     /// (`app_tools()`). None: none (tests).
     pub tools_host: Option<Arc<crate::gateway::HeadlessHost>>,
+    /// The token of the person's other programs, while the app lets them in ([`crate::outside`]). Closed on a server.
+    pub outside: crate::outside::Gate,
 }
 
 impl Server {
@@ -693,6 +695,14 @@ impl Server {
     /// A request's answer, from a client at the other end of `peer`: the host's own calls, else the shared `wb_*`
     /// commands.
     pub async fn answer(&self, mut request: Request, peer: Peer) -> Reply {
+        if peer == Peer::Outside
+            && let Err(refused) = crate::outside::narrow(&request.call, &mut request.args)
+        {
+            return Reply {
+                id: request.id,
+                answer: Answer::Error(refused.into()),
+            };
+        }
         if peer.relayed() && self.local.as_ref().is_some_and(|host| host.session_scope().is_local()) {
             return Reply {
                 id: request.id,
@@ -1641,6 +1651,9 @@ pub enum Peer {
     /// Gateway can write). Served as [`Peer::Relayed`], and also the only peer that may change a session Gateway owns
     /// (`nexus_workbench::gateway_owned`). Its hello answer says `role: "gateway"`, so Gateway knows this host heard it.
     Gateway,
+    /// Another program of the person's, through the socket (or the port): its hello carries the outside token, while
+    /// the app lets other programs in ([`crate::outside`]). It makes only the calls that outside access allows.
+    Outside,
 }
 
 impl Peer {
@@ -1649,6 +1662,7 @@ impl Peer {
     pub fn is_the_person(self) -> bool {
         match self {
             Peer::Local | Peer::Relayed | Peer::Gateway => true,
+            Peer::Outside => false,
         }
     }
 
@@ -1661,7 +1675,7 @@ impl Peer {
     pub fn origin(self) -> Origin {
         match self {
             Peer::Gateway => Origin::Gateway,
-            Peer::Local | Peer::Relayed => Origin::Client,
+            Peer::Local | Peer::Relayed | Peer::Outside => Origin::Client,
         }
     }
 
@@ -1688,6 +1702,10 @@ struct Subscription {
     desktop: Option<AppHere>,
     /// An app that named itself: its id, its place in the count until it leaves, and the pushes for it alone.
     named: Option<(String, NamedApp, AppPushes)>,
+    /// Who the client is, once its token says so: [`Peer::Outside`] for the outside token.
+    peer: Peer,
+    /// Set for outside access, until it ends ([`crate::outside`]).
+    outside: Option<crate::outside::Admitted>,
 }
 
 fn owner(body: &SignInBody) -> (String, String) {
@@ -1709,8 +1727,20 @@ where
     };
     let hello: ClientHello =
         serde_json::from_str(first.as_str()).map_err(|_| "Say hello first, with the token.".to_string())?;
+    let mut outside = None;
     if peer == Peer::Local && !crate::files::same_token(&hello.hello.token, &server.token) {
-        return Err("Wrong token.".into());
+        outside = Some(server.outside.admits(&hello.hello.token).ok_or("Wrong token.")?);
+    }
+    let peer = if outside.is_some() { Peer::Outside } else { peer };
+    let mut hello = hello;
+    if peer == Peer::Outside {
+        // Another program works on the engine's own sign-in, and is no app: it neither signs the engine in nor takes
+        // an app's pushes.
+        if hello.hello.sign_in.is_some() {
+            return Err(crate::outside::REFUSED.into());
+        }
+        hello.hello.app = None;
+        hello.hello.features.clear();
     }
     if hello.hello.protocol != PROTOCOL {
         return Err(format!(
@@ -1786,6 +1816,8 @@ where
             let (guard, pushes) = server.hub.named_app(&app);
             (app, guard, pushes)
         }),
+        peer,
+        outside,
     })
 }
 
@@ -1910,6 +1942,8 @@ pub async fn serve_socket<S>(
         app: _app,
         desktop: _desktop,
         named,
+        peer,
+        mut outside,
     } = match hello {
         Ok(pushes) => pushes,
         Err(error) => {
@@ -1966,12 +2000,22 @@ pub async fn serve_socket<S>(
                 }
             }
             _ = &mut silence, if relayed => return,
+            () = crate::outside::ended(&mut outside) => {
+                let _ = sink.send(close(CloseCode::Policy, "Outside access is off.")).await;
+                return;
+            }
             message = source.next() => {
                 if relayed {
                     silence.as_mut().reset(tokio::time::Instant::now() + nexus_remote::relay::SILENCE);
                 }
                 match message {
                 Some(Ok(Message::Text(body))) => match serde_json::from_str::<Request>(body.as_str()) {
+                    Ok(request) if peer == Peer::Outside && !crate::outside::allows_v1(&request.call) => {
+                        let _ = replies.send(Reply {
+                            id: request.id,
+                            answer: Answer::Error(crate::outside::REFUSED.into()),
+                        });
+                    }
                     // What only the person's own app may hand the host comes only from a client that passed the
                     // hello's token.
                     Ok(request) if controls && request.call=="host_sign_in" && peer==Peer::Local => {
@@ -2151,6 +2195,7 @@ pub(crate) mod tests {
             shells: None,
             runners: None,
             tools_host: Some(host),
+            outside: Default::default(),
         }
     }
 

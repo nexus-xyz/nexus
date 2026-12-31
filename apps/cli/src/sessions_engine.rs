@@ -2,7 +2,8 @@
 //! runs (`nexus-host`'s `local` mode), started from this binary, detached, in a folder of its own beside the CLI's
 //! config. So it never opens the desktop app's sessions, and an app installed later never waits for it.
 //!
-//! - With the desktop app installed or answering, nothing here runs: the app has the sessions.
+//! - With the desktop app on this computer, the same commands reach the app's engine instead, as another program that the
+//!   app lets in ([`super::app`]). With only the older app installed or answering, nothing here runs.
 //! - `start` starts the engine. The other commands reach it once it has run here before; until then they answer as they
 //!   always did.
 //! - The sessions go over the core protocol's version 2 ([`Cloud::on_engine`]). It has no operation yet to sign the
@@ -83,11 +84,18 @@ pub fn engine_command(
 ) -> Result<Option<i32>> {
     let action = words.first().map_or("list", String::as_str);
     let named = words.get(1).filter(|word| !word.is_empty());
+    // With the app on this computer, its engine has the sessions ([`super::app`]). Run in a session, only reads go.
+    let app = super::app::data(ctx).is_some();
+    let changes = matches!(action, "start" | "name" | "send" | "answer" | "stop");
+    if app && changes && in_session(ctx) {
+        return Err(CliError::new("This action needs a person outside the session.").into());
+    }
+    let engine_has = |start| app || ours(ctx, start);
     match (action, named) {
-        ("start", _) if ours(ctx, true) => start(words, ctx, config, args, json, style).map(Some),
-        ("list", _) if ours(ctx, false) => list(ctx, config, args, json, style).map(Some),
-        ("name", Some(word)) if ours(ctx, false) => name(words, word, ctx, config, args, json).map(Some),
-        ("show" | "wait" | "send" | "answer" | "stop", Some(word)) if ours(ctx, false) => {
+        ("start", _) if engine_has(true) => start(words, ctx, config, args, json, style).map(Some),
+        ("list", _) if engine_has(false) => list(ctx, config, args, json, style).map(Some),
+        ("name", Some(word)) if engine_has(false) => name(words, word, ctx, config, args, json).map(Some),
+        ("show" | "wait" | "send" | "answer" | "stop", Some(word)) if engine_has(false) => {
             on_one(words, ctx, args, json, style, || open_one(ctx, config, word))
         }
         _ => Ok(None),
@@ -207,8 +215,12 @@ fn sign_in(config: &Config) -> Result<Value> {
     Ok(json!({"gateway": gateway, "token": key, "scope": format!("{gateway}|{org}")}))
 }
 
-/// The engine, started, up to date and signed in, and its answer to `first`: a version 1 call and its arguments.
+/// The engine and its answer to `first`: a version 1 call and its arguments. The app's, as it runs, else this CLI's own,
+/// started, up to date and signed in.
 fn open<T: DeserializeOwned>(ctx: &Context, config: &Config, first: (&str, Value)) -> Result<(Link, T)> {
+    if let Some(data) = super::app::data(ctx) {
+        return open_app(&data, first);
+    }
     let engine = engine(ctx)?;
     let sign_in = sign_in(config)?;
     let (access, answer) = run(async {
@@ -232,17 +244,40 @@ fn open<T: DeserializeOwned>(ctx: &Context, config: &Config, first: (&str, Value
         connection.close();
         Ok((opened.access, answer))
     })?;
-    #[cfg(unix)]
-    let transport = UnixTransport::new(&access.socket);
-    #[cfg(not(unix))]
-    let transport = TokioTransport::new(format!("ws://127.0.0.1:{}/", access.port)).map_err(failed)?;
-    let link = Link::over(transport, &access.token, CONNECT);
-    let link = link.ok_or_else(|| {
+    let silent = || {
         CliError::hint(
             "The sessions engine did not answer.",
             format!("See {}.", engine.log().display()),
         )
+    };
+    linked(&access, answer, silent)
+}
+
+/// The app's engine in `data`, as it runs, and its answer to `first`. Nothing signs it in, and nothing replaces it.
+fn open_app<T: DeserializeOwned>(data: &std::path::Path, first: (&str, Value)) -> Result<(Link, T)> {
+    let access = super::app::access(data)?;
+    let answer = run(async {
+        let stream = access.connect().await.map_err(|_| super::app::closed())?;
+        let opened = client::open(stream, &access.token, None).await;
+        let (connection, _, _pushes) = opened.map_err(|_| super::app::closed())?;
+        let answer = ask(&connection, first.0, first.1).await;
+        connection.close();
+        answer
     })?;
+    linked(&access, answer, || CliError::new("Nexus for desktop did not answer."))
+}
+
+/// The version 2 connection to the engine at `access`, and `answer` as `T`.
+fn linked<T: DeserializeOwned>(
+    access: &SocketAccess,
+    answer: Value,
+    silent: impl FnOnce() -> CliError,
+) -> Result<(Link, T)> {
+    #[cfg(unix)]
+    let transport = UnixTransport::new(&access.socket);
+    #[cfg(not(unix))]
+    let transport = TokioTransport::new(format!("ws://127.0.0.1:{}/", access.port)).map_err(failed)?;
+    let link = Link::over(transport, &access.token, CONNECT).ok_or_else(silent)?;
     let answer = serde_json::from_value(answer);
     let answer =
         answer.map_err(|error| CliError::new(format!("Could not read the sessions engine's answer: {error}")))?;

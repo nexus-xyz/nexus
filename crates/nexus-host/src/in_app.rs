@@ -79,6 +79,7 @@ impl InApp {
             shells: None,
             runners: None,
             tools_host: None,
+            outside: Default::default(),
         });
         let limits = crate::v2::limits(&server);
         // The server lets a client go that stays quiet. A socket answers each ping by itself; so does this.

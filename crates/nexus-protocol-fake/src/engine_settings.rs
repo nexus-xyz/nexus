@@ -51,6 +51,7 @@ fn defaults() -> EngineSettings {
             locked: false,
         },
         local_history: false,
+        outside_access: false,
     }
 }
 
@@ -200,6 +201,7 @@ impl FakeServer {
             hooks(change, &mut now.hooks.hooks)?;
         }
         now.local_history = args.local_history.unwrap_or(now.local_history);
+        now.outside_access = args.outside_access.unwrap_or(now.outside_access);
         let shown = json!(now);
         self.settings = Some(now);
         Ok(shown)

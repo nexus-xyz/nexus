@@ -265,6 +265,7 @@ fn start_configured(root: PathBuf, terminal: bool, cloud: bool, signed_out: Opti
         )),
         runners: None,
         tools_host: None,
+        outside: Default::default(),
     });
     let socket = root.join("host.sock");
     let (stop, stopped) = watch::channel(false);

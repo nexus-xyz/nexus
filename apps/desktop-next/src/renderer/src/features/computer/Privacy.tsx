@@ -8,6 +8,7 @@ import { Switch } from '@/ui'
 import { useDesktopData } from './data'
 import { SwitchRow } from './EngineSettings'
 import { useHistorySetting } from './history'
+import { OUTSIDE_HINT, outsideChange, useOutsideAccess } from './outside'
 
 /** What Nexus reads here, who may drive it, and where the rest of a person's privacy is set. */
 export function Privacy() {
@@ -79,16 +80,26 @@ function History() {
   )
 }
 
+/** Other programs of the person's, such as the nexus CLI. Off until the person turns it on. */
+function Outside() {
+  const { on, canChange } = useOutsideAccess()
+  const label = 'Let other apps control sessions'
+  if (canChange && on !== undefined) return <SwitchRow anchor="outside-access" label={label} hint={OUTSIDE_HINT} on={on} change={outsideChange} />
+  return (
+    <Row anchor="outside-access" label={label} hint={OUTSIDE_HINT}>
+      <Status tone={on ? 'good' : 'quiet'}>{on ? 'On' : 'Off'}</Status>
+    </Row>
+  )
+}
+
 function Here() {
   const data = useDesktopData()
   return (
     <Loaded query={data} what="what this computer shares">
-      {({ outsideAccess }) => (
+      {() => (
         <Section title="This computer">
           <History />
-          <Row anchor="outside-access" label="Let other apps control sessions" hint="Scripts, the nexus CLI and other agents can list, start, read, message and stop them.">
-            <Status tone={outsideAccess ? 'good' : 'quiet'}>{outsideAccess ? 'On' : 'Off'}</Status>
-          </Row>
+          <Outside />
         </Section>
       )}
     </Loaded>

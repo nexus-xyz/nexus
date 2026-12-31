@@ -161,6 +161,7 @@ impl EngineSettings {
                 locked: !(self.policy)().hooks_enabled,
             },
             local_history: nexus_desktop_core::session_history::enabled(settings),
+            outside_access: settings.outside_access == Some(true),
         }
     }
 }
@@ -186,6 +187,10 @@ fn apply(change: wire::UpdateEngineSettingsArgs, settings: &mut Settings) -> Ans
     }
     if let Some(on) = change.local_history {
         settings.local_session_history = Some(on);
+    }
+    // The engine follows it within a second ([`crate::outside`]).
+    if let Some(on) = change.outside_access {
+        settings.outside_access = Some(on);
     }
     Ok(())
 }

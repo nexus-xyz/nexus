@@ -52,6 +52,7 @@ pub mod memory_queue;
 #[cfg(target_os = "linux")]
 pub mod one_host;
 pub mod outputs;
+pub mod outside;
 pub mod own_account;
 mod own_mcp;
 mod own_plans;
@@ -721,6 +722,7 @@ pub async fn serve_locked(
             .then(|| provision::Places::new(paths.dir.clone(), home.clone())),
         runners,
         tools_host: Some(host.clone()),
+        outside: outside::Gate::default(),
     });
     if let Some(relay) = host.app_tools().and_then(|tools| tools.relay.clone()) {
         relay.serves(&server);
@@ -793,6 +795,11 @@ pub async fn serve_locked(
             }
         });
     ready(&listening);
+    // Only the app's engine has the switch: it is in the settings that the app names.
+    if let Some(settings) = local.as_ref().and_then(|_| local::settings().cloned()) {
+        let (gate, data) = (server.outside.clone(), paths.dir.clone());
+        nexus_task::spawn(outside::follow(gate, settings, data, listening.clone(), stop.clone()));
+    }
 
     let own_account = own_source.map(|source| {
         let (server, host) = (server.clone(), host.clone());
@@ -1095,6 +1102,7 @@ mod tests {
             shells: None,
             runners: None,
             tools_host: None,
+            outside: Default::default(),
         }
     }
 

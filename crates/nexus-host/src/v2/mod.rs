@@ -56,6 +56,8 @@ mod independence_tests;
 mod mcp_servers;
 #[cfg(test)]
 mod mcp_servers_tests;
+#[cfg(test)]
+mod outside_tests;
 mod own_sessions;
 #[cfg(all(test, target_os = "linux"))]
 mod own_sessions_tests;
@@ -269,6 +271,10 @@ struct Welcome {
     ours: ServerHello,
     offers: Vec<Feature>,
     name: String,
+    /// Who the client is, once its token says so: [`Peer::Outside`] for the outside token.
+    peer: Peer,
+    /// Set for outside access, until it ends ([`crate::outside`]).
+    outside: Option<crate::outside::Admitted>,
 }
 
 /// Reads the client's hello. `Err`: what the client is told before
@@ -283,8 +289,15 @@ fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> R
         .pointer("/hello/token")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    // Gateway checked who a relayed client is.
-    let trusted = peer == Peer::Relayed || crate::files::same_token(token, &server.token);
+    // Gateway checked who a relayed client is. Another program of the person's has the outside token, while the app
+    // lets it in.
+    let own = peer == Peer::Relayed || crate::files::same_token(token, &server.token);
+    let outside = match (own, peer) {
+        (false, Peer::Local) => server.outside.admits(token),
+        _ => None,
+    };
+    let peer = if outside.is_some() { Peer::Outside } else { peer };
+    let trusted = own || outside.is_some();
     let mut ours = server_hello(server, limits);
     if frame.pointer("/hello/protocol").and_then(Value::as_u64) != Some(u64::from(PROTOCOL_VERSION)) {
         if !trusted {
@@ -299,7 +312,8 @@ fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> R
         return Err(ErrorObject::new("invalid_token", "The token is not this Nexus host's.").with_param("token"));
     }
     // As in version 1: an app that Gateway relays to a person's own computer answers none of its agents' requests.
-    let mut offers = match peer == Peer::Relayed && !server.on_cloud() {
+    // Another program is no app, and answers none either.
+    let mut offers = match peer == Peer::Outside || peer == Peer::Relayed && !server.on_cloud() {
         true => Vec::new(),
         false => frame
             .pointer("/hello/features")
@@ -349,6 +363,8 @@ fn hello(first: Option<Frame>, server: &Server, peer: Peer, limits: Limits) -> R
         ours,
         offers,
         name: actions::named(&frame),
+        peer,
+        outside,
     })
 }
 
@@ -419,7 +435,14 @@ pub(crate) async fn serve<Si, St>(
     Si: Sink<Message> + Unpin,
     St: Stream<Item = Frame> + Unpin,
 {
-    let Welcome { ours, offers, name } = match hello(source.next().await, &server, peer, limits) {
+    let welcome = hello(source.next().await, &server, peer, limits);
+    let Welcome {
+        ours,
+        offers,
+        name,
+        peer,
+        mut outside,
+    } = match welcome {
         Ok(hello) => hello,
         Err(error) => {
             let _ = sink.send(text(&ServerFrame::Error { id: None, error })).await;
@@ -466,6 +489,10 @@ pub(crate) async fn serve<Si, St>(
             }
             _ = pings.tick() => Message::Ping(Vec::new().into()),
             () = &mut silence => return,
+            () = crate::outside::ended(&mut outside) => {
+                let _ = sink.send(close(CloseCode::Policy, "Outside access is off.")).await;
+                return;
+            }
             Some(out) = waiting.recv() => match watches.goes(out) {
                 Some(frame) => text(&frame),
                 None => continue,
@@ -483,6 +510,11 @@ pub(crate) async fn serve<Si, St>(
                     return;
                 }
                 match call(&body) {
+                    Ok(call) if peer == Peer::Outside && !crate::outside::allows_v2(&call.call) => {
+                        // Only the person's own app makes it.
+                        let error = ErrorObject::new("owner_only", crate::outside::REFUSED);
+                        text(&ServerFrame::Error { id: Some(call.id), error })
+                    }
                     Ok(call) => match pace.over(Instant::now()) {
                         None => {
                             let (client, outbox) = (client.clone(), outbox.clone());

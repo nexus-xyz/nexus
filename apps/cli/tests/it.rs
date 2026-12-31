@@ -50,6 +50,7 @@ mod service_accounts;
 mod session_sync_e2e;
 #[cfg(unix)]
 mod sessions;
+mod sessions_app;
 mod sessions_cloud;
 mod sessions_cloud_core;
 #[cfg(unix)]

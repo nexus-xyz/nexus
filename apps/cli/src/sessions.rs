@@ -29,6 +29,8 @@ pub use desktop::{Desktop, exchange};
 #[path = "sessions_cloud.rs"]
 mod cloud;
 pub(crate) use cloud::{Cloud, cloud_command};
+#[path = "sessions_app.rs"]
+mod app;
 #[path = "sessions_engine.rs"]
 mod engine;
 pub use engine::serve as serve_engine;

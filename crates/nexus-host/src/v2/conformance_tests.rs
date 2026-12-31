@@ -421,6 +421,7 @@ impl Host {
             shells: Some(shells),
             runners: None,
             tools_host: Some(host),
+            outside: Default::default(),
         };
         Host {
             limits: super::limits(&server),
