@@ -435,6 +435,77 @@ async fn a_cloud_child_keeps_the_parents_checks() {
     assert!(s.gateway.starts.lock().expect("starts").is_empty());
 }
 
+#[tokio::test]
+async fn a_cloud_child_of_an_agent_off_for_subsessions_is_refused() {
+    let s = setup("agent-off", true, &["ns_1"], "acceptEdits");
+    {
+        let mut config = s.workbench.inner.config.lock().expect("config");
+        config.subsession_agents = config.subsession_agents.with(SessionAgent::Codex, false);
+    }
+    let refused = gateway_start(&s, child("Build it.", None))
+        .await
+        .expect_err("codex off");
+    assert_eq!(refused.code, OrchCode::AgentNotAllowed);
+    assert!(refused.message.contains("off for subsessions"), "{}", refused.message);
+    assert!(s.gateway.starts.lock().expect("starts").is_empty());
+}
+
+#[tokio::test]
+async fn a_cloud_child_follows_the_cross_agent_setting_as_a_local_child_does() {
+    // Cross-agent subsessions off: a Claude parent starts only Claude children, with the local refusal's words.
+    let s = setup("cross-agent-off", true, &["ns_1"], "acceptEdits");
+    s.workbench.inner.config.lock().expect("config").cross_agent_off = true;
+    let refused = gateway_start(&s, child("Build it.", None))
+        .await
+        .expect_err("cross-agent off");
+    assert_eq!(refused.code, OrchCode::AgentNotAllowed);
+    assert_eq!(
+        refused.message,
+        crate::linked::cross_agent_refusal(SessionAgent::Claude, "starts only {agent} subsessions")
+    );
+    assert!(s.gateway.starts.lock().expect("starts").is_empty());
+    let own = StartChild {
+        agent: SessionAgent::Claude,
+        model: None,
+        ..child("Build it.", None)
+    };
+    gateway_start(&s, own).await.expect("same agent");
+    assert_eq!(s.gateway.starts.lock().expect("starts").len(), 1);
+}
+
+#[tokio::test]
+async fn a_cloud_child_above_its_parents_mode_reads_gateways_refusal() {
+    let (url, server) = crate::agent_launch::test_gateway::fake_gateway(|_, _| {
+        (
+            400,
+            json!({"error": {"code": "permission_mode_above_parent", "message": "Above the parent",
+                             "nexus": {"permissionMode": "default"}}}),
+        )
+    })
+    .await;
+    let sessions = GatewaySessions::new(nexus_client::Client::new(nexus_client::ClientOptions::new(&url)));
+    let refused = sessions
+        .start(CloudStart {
+            repo: Some("acme/site".into()),
+            agent: "codex".into(),
+            model: None,
+            prompt: "Build it.".into(),
+            title: "T".into(),
+            idempotency_key: "k1".into(),
+            started_by: StartedBy::session("ns_1"),
+            permission_mode: PermissionMode::Auto,
+        })
+        .await
+        .expect_err("refused");
+    let error = refusal_error(refused);
+    assert_eq!(error.gateway_code.as_deref(), Some("permission_mode_above_parent"));
+    assert_eq!(
+        error.message,
+        "A subsession can't run above its parent's permission mode. Choose a lower one."
+    );
+    server.abort();
+}
+
 /// Gateway takes a prompt of 100,000 characters, so a long one reaches it whole; only a longer one is refused here.
 #[tokio::test]
 async fn a_cloud_childs_prompt_is_as_long_as_gateway_takes() {

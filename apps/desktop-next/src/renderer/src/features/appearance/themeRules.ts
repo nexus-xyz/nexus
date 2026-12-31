@@ -13,7 +13,7 @@ export interface CheckedLayout {
 
 type Stored = { json: unknown; layoutJson: { sidePane?: { tabs?: string[] }; sidebar?: string[] } | null }
 
-/** `theme` as the rules keep it on the account, or null when they refuse it (or there is none). */
+/** `theme` as the rules keep it on the account, its background too, or null when they refuse it (or there is none). */
 function stored(theme: unknown): Stored | null {
   if (theme === undefined || theme === null) return null
   const answer = check('account_theme', theme)

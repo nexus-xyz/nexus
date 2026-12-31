@@ -1,6 +1,7 @@
 // A formula in a line of text may not break, and then it widens the whole notebook. CSS cannot tell that a block is too
 // wide, and a scroll box on every block with a formula would cut what KaTeX draws below a line.
-const BLOCKS = '.prose > * > :has(.katex:not(.katex-display *, table *))'
+// A block with a direction of its own scrolls by itself: what it hides is on the side that the one around it cannot reach.
+const BLOCKS = ':is(.prose > * > *, .prose [dir]):has(.katex:not(.katex-display *, table *))'
 
 /** A ref for a text cell: marks its paragraphs, lists, quotes and headings that a formula makes too wide. */
 export function wideFormulas(cell: HTMLElement | null) {

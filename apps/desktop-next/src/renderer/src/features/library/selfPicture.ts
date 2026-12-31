@@ -1,5 +1,5 @@
-import { call } from '@/services/platform'
 import type { LibraryRow } from '@shared/rest/library'
+import { frameAddress } from './frameAddress'
 
 // A page's own picture, for a card of a page that the server has none of. The page opens once, out of sight, in the same
 // closed frame as one that a person opens (PageFrame.tsx), draws itself, and goes. The pages host puts the script for
@@ -23,7 +23,7 @@ export function pictureIn(data: unknown): string | null | undefined {
 
 /** Null when the page could not draw itself. */
 export async function selfPicture({ pageId, version }: LibraryRow, signal: AbortSignal): Promise<string | null> {
-  const { url } = await call('library.frame', { kind: 'page', id: pageId, version: version || undefined })
+  const { url } = await frameAddress({ kind: 'page', id: pageId, version: version || undefined })
   signal.throwIfAborted()
   if (!/^(https|data):/.test(url)) return null
   const frame = document.createElement('iframe')
