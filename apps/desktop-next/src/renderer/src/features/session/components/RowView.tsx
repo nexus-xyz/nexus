@@ -33,8 +33,7 @@ import { CitedAnswer, quotesPages } from '@/features/pdf'
 import { serviceNamed } from '@/lib/toolWords'
 import { CallPicture } from './CallLogo'
 import { CardRow, StepRow, UNDER } from './StepRow'
-import { AgentCard } from './AgentCard'
-import { isAgentCall } from '../agentCard'
+import { isAgentCall } from '../callWords'
 import { startedOf } from '../subsessions'
 import { writtenPage } from '@/lib/writtenPage'
 import { Made } from './Made'
@@ -44,6 +43,8 @@ import { TRUST_NOTE } from './trustWords'
 
 /** Not needed while every card is folded. Its place has the height of a row until it is here. */
 const ToolCall = part(() => import('./ToolCall').then((m) => m.ToolCall), 'first')
+/** Most sessions have none. Closed it is one line, as high as its place. */
+const AgentCard = part(() => import('./AgentCard').then((m) => m.AgentCard), 'first')
 const CallCard = part(() => import('./CallCard').then((m) => m.CallCard))
 const NexusCards = part(() => import('./NexusCards').then((m) => m.NexusCards))
 const StartedRow = part<{ row: ToolRow; session: string }>(() => import('./Subsession').then((m) => m.StartedRow))
@@ -89,7 +90,12 @@ export const RowView = memo(function RowView({ row, session, latest, live }: { r
             <StartedRow row={row} session={session} />
           </Suspense>
         )
-      if (isAgentCall(row)) return <AgentCard row={row} session={session} />
+      if (isAgentCall(row))
+        return (
+          <Suspense fallback={<div className="h-9" />}>
+            <AgentCard row={row} session={session} />
+          </Suspense>
+        )
       return row.name === 'AskUserQuestion' ? <Asked row={row} /> : <Call row={row} session={session} />
     case 'inbox':
       return <Inbox row={row} />
