@@ -84,4 +84,13 @@ describe('Needs input', () => {
     expect(work.groups.flatMap((group) => group.rows).find((one) => one.id === 'finished')?.state).toBe('Finished, unread')
     expect(waiting.map((one) => one.id).sort()).toEqual(['asks', 'broke'])
   })
+
+  it('holds a subsession that asks while its parent is done, which stays under the parent in Done', () => {
+    const lead = row('lead', { project: 'app', listing: { pinned: false, settled: true } })
+    const asks = row('asks', { project: 'app', parent: 'lead', openPrompts: 1 })
+    const { waiting, work } = railOf(input([lead, asks]))
+    expect(waiting.map((one) => one.id)).toEqual(['asks'])
+    expect(work.settled.map(({ id, depth }) => [id, depth])).toEqual([['lead', 0], ['asks', 1]])
+    expect(work.groups.flatMap((group) => group.rows).map((one) => one.id)).toEqual([])
+  })
 })

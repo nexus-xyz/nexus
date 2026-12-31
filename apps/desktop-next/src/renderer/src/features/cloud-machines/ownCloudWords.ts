@@ -37,16 +37,28 @@ return boat.broken ? `boat.dev no longer accepts the connection to ${connection.
 export function daytonaAccount(daytona: DaytonaCloud): string {
   if (!daytona.connected) return ''
   const line = [daytona.image && `image ${daytona.image}`, daytona.region && `region ${daytona.region}`].filter(Boolean).join(', ')
-  return line ? `Connected, ${line}.` : 'Connected.'
+  const connected = line ? `Connected, ${line}.` : 'Connected.'
+  const image = daytonaImage(daytona)
+  return image ? `${connected} ${image}` : connected
+}
+
+/** Whether Daytona is still preparing the image, so the row reads its state again. */
+export const daytonaPreparing = (daytona: DaytonaCloud | null | undefined) => !!daytona?.connected && ['queued', 'pending', 'building'].includes(daytona.imageStatus)
+
+/** What the image's state means for sessions, or '' when they can start. */
+function daytonaImage({ imageStatus, imageError }: DaytonaCloud): string {
+  if (['queued', 'pending', 'building'].includes(imageStatus)) return 'Daytona is preparing the Nexus image. Sessions can start when it is ready, in a few minutes.'
+  if (imageStatus === 'failed') return `Daytona could not prepare the image${imageError ? `: ${imageError}` : ''}. Disconnect and connect again to retry.`
+  if (imageStatus === 'missing') return 'The image is not in your Daytona project. Disconnect and connect again.'
+  return ''
 }
 
 /** Gateway's limits on each field (ConnectDaytonaCloud). */
 const LIMITS = { apiKey: 4096, image: 256, region: 128 }
 
-/** What stops the Daytona form from being sent, or '' when it can go. */
-export function daytonaProblem({ apiKey, image, region = '' }: DaytonaConnect): string {
+/** What stops the Daytona form from being sent, or '' when it can go. The image is optional. */
+export function daytonaProblem({ apiKey, image = '', region = '' }: DaytonaConnect): string {
   if (!apiKey.trim()) return 'Enter the API key of your Daytona project.'
-  if (!image.trim()) return 'Enter the name of the Nexus image in your Daytona project.'
   if (apiKey.trim().length > LIMITS.apiKey) return 'That API key is too long.'
   if (image.trim().length > LIMITS.image) return `The image name can have up to ${LIMITS.image} characters.`
   if (region.trim().length > LIMITS.region) return `The region can have up to ${LIMITS.region} characters.`

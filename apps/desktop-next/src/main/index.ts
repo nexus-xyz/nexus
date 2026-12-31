@@ -2,6 +2,7 @@ import { app, Menu, powerMonitor } from 'electron'
 import { join } from 'node:path'
 import { DEFAULT_INTERFACE_ARG } from '@shared/defaultInterface'
 import { errorSeen } from '@shared/errorReport'
+import { guardDnsHints } from './artifactNet'
 import { startAwake } from './awake'
 import { takeEarlierPrefs } from './earlier'
 import { noteError } from './errors'
@@ -56,6 +57,7 @@ if (process.env.NEXUS_ELECTRON_USER_DATA) app.setPath('userData', process.env.NE
 // fast path on Linux too, and opt into the modern platform features we rely on.
 app.commandLine.appendSwitch('enable-features', 'CanvasOopRasterization,UseSkiaRenderer,WaylandWindowDecorations,GlobalShortcutsPortal')
 app.commandLine.appendSwitch('ozone-platform-hint', 'auto')
+guardDnsHints()
 
 claimScheme()
 if (app.requestSingleInstanceLock()) start()

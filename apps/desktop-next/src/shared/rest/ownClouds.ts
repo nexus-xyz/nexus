@@ -16,11 +16,15 @@ export interface DaytonaCloud {
   connected: boolean
   image: string
   region: string
+  /** Daytona's state of the image (`queued`, `pending`, `building`, `ready`, `failed`, `missing`); empty when unknown. */
+  imageStatus: string
+  imageError: string
 }
 
 export interface DaytonaConnect {
   apiKey: string
-  image: string
+  /** Empty: Gateway imports Nexus's own image into the Daytona project. */
+  image?: string
   region?: string
 }
 

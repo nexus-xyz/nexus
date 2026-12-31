@@ -1,7 +1,7 @@
 import { GatewayError } from '../../gateway'
 import { defineRest } from '../api'
 import { bool, list, num, obj, query, str } from '../read'
-import type { GiftMonth, Program, Referrals } from '../referrals'
+import type { GiftMonth, OwnMonth, Program, Referrals } from '../referrals'
 
 const none = (error: unknown) => {
   if (error instanceof GatewayError && error.status === 404) return null
@@ -24,6 +24,13 @@ function monthOf(value: unknown): GiftMonth | undefined {
   const [planName, monthlyUsd] = [name(o.planName), amount(o.monthlyUsd)]
   if (!planName || !monthlyUsd) return undefined
   return { open: bool(o.open), planName, monthlyUsd, startedThisYear: whole(o.startedThisYear) ?? 0, yearlyLimit: whole(o.yearlyLimit) ?? 0 }
+}
+
+function ownMonthOf(value: unknown): OwnMonth | undefined {
+  const o = obj(value)
+  const [planName, from] = [name(o.planName), name(o.startsFrom)]
+  if (!planName || !(o.state === 'offered' || (o.state === 'waits' && from))) return undefined
+  return { planName, ...(o.state === 'waits' && { from }) }
 }
 
 /** Nothing when one of its terms is missing: then the page promises nothing. */
@@ -62,6 +69,7 @@ export function referralsOf(value: unknown): Referrals {
     invitesLeft: whole(o.invitesLeft),
     invitesAllowed: whole(o.invitesAllowed),
     program: enabled ? programOf(o.program) : undefined,
+    ownMonth: ownMonthOf(o.ownMonth),
   }
 }
 

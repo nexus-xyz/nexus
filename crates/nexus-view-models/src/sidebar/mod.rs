@@ -136,6 +136,8 @@ struct Reading<'a> {
     searching: bool,
     /// Every session but the archived ones: pinned first, then the one the person last acted on.
     listed: Vec<&'a SessionRow>,
+    /// `listed` by id.
+    by_id: HashMap<&'a str, &'a SessionRow>,
     projects: HashMap<&'a str, &'a Project>,
 }
 
@@ -154,6 +156,7 @@ impl<'a> Reading<'a> {
         Reading {
             input,
             searching: !input.query.trim().is_empty(),
+            by_id: listed.iter().map(|row| (row.id.as_str(), *row)).collect(),
             listed,
             projects: input
                 .projects
@@ -386,22 +389,51 @@ impl<'a> Reading<'a> {
         self.row(row, 0, Family::default())
     }
 
-    /// The sessions put aside in `group`. A search finds them in their place instead.
+    /// The sessions put aside in `group`, each subsession under its parent. A search finds them in their place instead.
     fn put_aside(&self, group: Aside) -> Vec<Row> {
         if self.searching {
             return Vec::new();
         }
-        self.listed
+        let rows: Vec<&SessionRow> = self
+            .listed
             .iter()
+            .copied()
             .filter(|row| self.aside(row) == Some(group))
-            .map(|row| self.flat(row))
+            .collect();
+        let tree = self.tree(&rows);
+        let facts: Vec<(usize, bool, bool)> = tree
+            .iter()
+            .map(|(row, depth)| (*depth, row.open_prompts > 0, self.folds(row)))
+            .collect();
+        let (unfolded, families) = families::drawn(&facts);
+        tree.iter()
+            .zip(families)
+            .zip(unfolded)
+            .filter(|(_, unfolded)| *unfolded)
+            .map(|(((row, depth), family), _)| self.row(row, *depth, family))
             .collect()
+    }
+
+    /// Where `row` is put aside: where its top session put aside is, so a parent takes its subsessions along and
+    /// brings them back with it, or else where people put `row` itself.
+    fn aside(&self, row: &'a SessionRow) -> Option<Aside> {
+        let mut line = vec![row];
+        while let Some(parent) = self
+            .parent(line[line.len() - 1])
+            .and_then(|id| self.by_id.get(id).copied())
+        {
+            if line.iter().any(|seen| seen.id == parent.id) {
+                break;
+            }
+            line.push(parent);
+        }
+        line.iter().rev().find_map(|row| self.own_aside(row))
     }
 
     /// Where people put `row` aside. An open snoozed session stays in its place while it is on screen. A settled
     /// one stays settled, so to open it does not undo that. One that comes back by itself is not aside
     /// ([`Arrangement::follow`]).
-    fn aside(&self, row: &SessionRow) -> Option<Aside> {
+    fn own_aside(&self, row: &SessionRow) -> Option<Aside> {
         let aside = self.input.arrangement.put_aside(row);
         if aside.snoozed_until.is_some_and(|until| until > self.input.now) {
             (!self.is_open(row)).then_some(Aside::Snoozed)

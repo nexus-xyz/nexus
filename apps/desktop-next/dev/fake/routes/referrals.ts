@@ -15,6 +15,7 @@ export default {
           nextCursor: 'cur_2',
           invitesLeft: 4,
           invitesAllowed: 10,
+          ...(world.rest?.ownMonth ? { ownMonth: world.rest.ownMonth } : {}),
           program: {
             tier: 1,
             foundingUser: true,

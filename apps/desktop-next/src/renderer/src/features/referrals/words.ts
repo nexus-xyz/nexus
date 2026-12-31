@@ -1,4 +1,4 @@
-import type { GiftMonth, Joined, Missions, Program, Referrals } from '@shared/rest/referrals'
+import type { GiftMonth, Joined, Missions, OwnMonth, Program, Referrals } from '@shared/rest/referrals'
 
 // The words of the referral program, as the website has them. No amount is written here.
 
@@ -103,3 +103,7 @@ export function monthTerms({ planName, monthlyUsd, startedThisYear, yearlyLimit 
 }
 /** Why a link gives no month now. */
 export const noneLeft = ({ startedThisYear, yearlyLimit }: GiftMonth) => (yearlyLimit && startedThisYear >= yearlyLimit ? `You gave all ${yearlyLimit} of your free months this year.` : "This month's free months are all taken. Your link gives them again next month.")
+
+/** The person's own free month, until they start it. `away`: they are in another organization, and it starts in their own. */
+export const ownWords = ({ planName, from }: OwnMonth, away: boolean, day: (at: string) => string) =>
+  from ? { label: `Your free month of ${planName} is saved`, hint: `You can start it from ${day(from)}.` } : { label: `Your free month of ${planName} is waiting`, hint: away ? 'It starts in your Personal space.' : undefined }

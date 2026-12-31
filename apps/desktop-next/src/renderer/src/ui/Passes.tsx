@@ -6,7 +6,7 @@ import { cn } from '@/lib/cn'
  * What an invitation gives, as a thing: a pass for each of two people, or one alone that was received. Sized by the
  * text size it stands in. The light on it follows the pointer over `passLight`'s box. The words beside it say the same.
  */
-export function Passes({ theirs, plan, className }: { /** Who has the other one. Without it there is one pass. */ theirs?: string; plan: string; className?: string }) {
+export function Passes({ theirs, plan, className }: { /** Who has the other one. Without it there is one pass. */ theirs?: string; /** Without it a pass has only the mark: it is too small to read. */ plan?: string; className?: string }) {
   return (
     <div aria-hidden className={cn('passes', className)}>
       {theirs && <Pass who={theirs} plan={plan} at="back" />}
@@ -15,17 +15,19 @@ export function Passes({ theirs, plan, className }: { /** Who has the other one.
   )
 }
 
-const Pass = ({ who, plan, at }: { who: string; plan: string; at: 'back' | 'front' }) => (
+const Pass = ({ who, plan, at }: { who: string; plan?: string; at: 'back' | 'front' }) => (
   <div className="pass" data-pass={at}>
-    <span className="absolute inset-x-[1.25em] top-[1.1em] truncate leading-[1.4]">{who}</span>
+    {plan && <span className="absolute inset-x-[1.25em] top-[1.1em] truncate leading-[1.4]">{who}</span>}
     <span className="pass-mark">
       <LogoMark />
       <LogoMark />
       <LogoMark />
     </span>
-    <span className="absolute inset-x-[1.25em] bottom-[1.05em] flex flex-col leading-[1.3]">
-      <b className="text-[1.6em] leading-[1.15] font-semibold tracking-[-0.025em] [word-spacing:0.12em]">1 month</b>of {plan}
-    </span>
+    {plan && (
+      <span className="absolute inset-x-[1.25em] bottom-[1.05em] flex flex-col leading-[1.3]">
+        <b className="text-[1.6em] leading-[1.15] font-semibold tracking-[-0.025em] [word-spacing:0.12em]">1 month</b>of {plan}
+      </span>
+    )}
   </div>
 )
 

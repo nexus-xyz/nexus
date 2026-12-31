@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { referralsOf } from '@shared/rest/referrals/calls'
-import { closed, countsOf, dollars, linkOf, missionsOf, monthTerms, nameOf, noneLeft, onX, progressOf, rewardOf, termsOf } from './words'
+import { closed, countsOf, dollars, linkOf, missionsOf, monthTerms, nameOf, noneLeft, onX, ownWords, progressOf, rewardOf, termsOf } from './words'
 
 const program = {
   tier: 1,
@@ -107,4 +107,13 @@ it('gives a month only with its price and name, and says what it renews at', () 
   expect(read({ planName: null })).toBeUndefined()
   expect(noneLeft(read({ open: false, startedThisYear: 12 })!)).toContain('all 12')
   expect(noneLeft(read({ open: false })!)).toContain('next month')
+})
+it("shows a person's own free month until it starts, and nothing that an older server does not say", () => {
+  expect(read().ownMonth).toBeUndefined()
+  for (const broken of [{}, { state: 'offered' }, { state: 'waits', planName: 'Plus' }, { state: 'running', planName: 'Plus' }]) expect(read({ ownMonth: broken }).ownMonth).toBeUndefined()
+  const now = read({ ownMonth: { state: 'offered', planName: 'Plus' } }).ownMonth!
+  expect(ownWords(now, true, (at) => at)).toEqual({ label: 'Your free month of Plus is waiting', hint: 'It starts in your Personal space.' })
+  expect(ownWords(now, false, (at) => at).hint).toBeUndefined()
+  const later = read({ enabled: false, ownMonth: { state: 'waits', planName: 'Plus', startsFrom: '2027-01-01' } }).ownMonth!
+  expect(ownWords(later, true, (at) => at)).toEqual({ label: 'Your free month of Plus is saved', hint: 'You can start it from 2027-01-01.' })
 })

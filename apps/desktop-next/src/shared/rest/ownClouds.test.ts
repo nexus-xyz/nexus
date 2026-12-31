@@ -43,13 +43,23 @@ it('starts the boat.dev connection at the address Gateway gives', async () => {
   await expect(ownClouds['ownClouds.connectBoat']!(org, answering(async () => ({})).rest)).rejects.toThrow('no address')
 })
 
-it('connects Daytona with what was typed, without empty space or an empty region', async () => {
-  const { rest, sent } = answering(async () => ({ configured: true, connected: true, image: 'img', region: null }))
-  expect(await ownClouds['ownClouds.connectDaytona']!({ ...org, apiKey: ' key ', image: ' img ', region: ' ' }, rest)).toEqual({ connected: true, image: 'img', region: '' })
+it('connects Daytona with what was typed, without empty space, an empty image or an empty region', async () => {
+  const { rest, sent } = answering(async () => ({ configured: true, connected: true, image: 'img', region: null, imageStatus: 'building', imageError: null }))
+  expect(await ownClouds['ownClouds.connectDaytona']!({ ...org, apiKey: ' key ', image: ' img ', region: ' ' }, rest)).toEqual({
+    connected: true,
+    image: 'img',
+    region: '',
+    imageStatus: 'building',
+    imageError: '',
+  })
   await ownClouds['ownClouds.connectDaytona']!({ ...me, apiKey: 'key', image: 'img' }, rest)
+  await ownClouds['ownClouds.connectDaytona']!({ ...me, apiKey: 'key', image: ' ' }, rest)
+  await ownClouds['ownClouds.connectDaytona']!({ ...org, apiKey: 'key' }, rest)
   expect(sent).toEqual([
     ['put', '/v1/cloud/daytona', { apiKey: 'key', image: 'img' }],
     ['put', '/v1/me/cloud/daytona', { apiKey: 'key', image: 'img' }],
+    ['put', '/v1/me/cloud/daytona', { apiKey: 'key' }],
+    ['put', '/v1/cloud/daytona', { apiKey: 'key' }],
   ])
 })
 

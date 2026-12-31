@@ -80,7 +80,8 @@ export function SettingsNav() {
   useEffect(() => {
     // Not returned: the newest engines give a promise here, and React would call it to clean up.
     void list.current?.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' })
-  }, [here?.row.id])
+    // `personal`: the other organization has another list.
+  }, [here?.row.id, access.personal])
 
   // One scope at a time. With an account of one's own, or nothing of an organization to see, there is one list.
   const org = places.filter(({ row }) => row.scope === 'org')

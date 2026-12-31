@@ -8,7 +8,7 @@ import { call } from '@/services/platform'
 import { Badge, Button, Input, Spinner } from '@/ui'
 import { ServiceMark } from '@/ui/ServiceMark'
 import type { BoatCloud, CloudScope, DaytonaCloud } from '@shared/rest/ownClouds'
-import { BOAT_PAYS, boatAccount, DAYTONA_PAYS, daytonaAccount, daytonaProblem, ownCloudKey, rowShows, sectionShows, SCOPE_FOOT } from './ownCloudWords'
+import { BOAT_PAYS, boatAccount, DAYTONA_PAYS, daytonaAccount, daytonaPreparing, daytonaProblem, ownCloudKey, rowShows, sectionShows, SCOPE_FOOT } from './ownCloudWords'
 
 // The clouds of its own that cloud sessions can run on, beside Nexus's cloud, which needs no row. `org`: an admin
 // connects the organization's account for everyone. `me`: a person connects their own, which comes first for them.
@@ -17,6 +17,8 @@ import { BOAT_PAYS, boatAccount, DAYTONA_PAYS, daytonaAccount, daytonaProblem, o
 /** How long a sign-in at boat.dev is waited for, and how often its answer is read meanwhile. */
 const WAIT = 5 * 60_000
 const EVERY = 3_000
+/** How often the Daytona row reads the image's state while Daytona prepares it. */
+const PREPARING_EVERY = 15_000
 
 const readOf = <T,>(query: UseQueryResult<T | null>) => ({ data: query.data, failed: query.data === undefined && query.isError })
 
@@ -32,7 +34,13 @@ export function OwnClouds({ scope }: { scope: CloudScope }) {
     return () => clearTimeout(over)
   }, [waiting])
   const boat = useQuery({ queryKey: ownCloudKey(scope, 'boat'), queryFn: () => call('ownClouds.boat', { scope }), enabled: may, refetchOnWindowFocus: 'always', refetchInterval: waiting ? EVERY : false })
-  const daytona = useQuery({ queryKey: ownCloudKey(scope, 'daytona'), queryFn: () => call('ownClouds.daytona', { scope }), enabled: may })
+  // While Daytona prepares the Nexus image, the row reads its state again, so it says when sessions can start.
+  const daytona = useQuery({
+    queryKey: ownCloudKey(scope, 'daytona'),
+    queryFn: () => call('ownClouds.daytona', { scope }),
+    enabled: may,
+    refetchInterval: (query) => (daytonaPreparing(query.state.data) ? PREPARING_EVERY : false),
+  })
   // The person approved it at boat.dev: the row says so, and the wait is over.
   const connected = !!boat.data?.connection && !boat.data.broken
   if (waiting && connected) setWaiting(false)
@@ -188,15 +196,18 @@ function Daytona({ scope, query }: { scope: CloudScope; query: UseQueryResult<Da
           </Button>
         )}
       </Row>
-      {form && !daytona.connected && <DaytonaForm scope={scope} image={daytona.image} done={() => setForm(false)} />}
+      {form && !daytona.connected && <DaytonaForm scope={scope} done={() => setForm(false)} />}
     </>
   )
 }
 
-/** The key of the Daytona project, and the image and region that sessions use there. The key is never shown again. */
-function DaytonaForm({ scope, image, done }: { scope: CloudScope; image: string; done(): void }) {
+/**
+ * The key of the Daytona project, and optionally the region and an image already in the project. Without an image,
+ * Gateway imports Nexus's own. The key is never shown again.
+ */
+function DaytonaForm({ scope, done }: { scope: CloudScope; done(): void }) {
   const save = useSave(ownCloudKey(scope, 'daytona'))
-  const [fields, setFields] = useState({ apiKey: '', image, region: '' })
+  const [fields, setFields] = useState({ apiKey: '', image: '', region: '' })
   const [tried, setTried] = useState(false)
   const problem = daytonaProblem(fields)
   const field = (key: keyof typeof fields) => ({ value: fields[key], onChange: (e: { target: { value: string } }) => setFields({ ...fields, [key]: e.target.value }) })
@@ -210,15 +221,18 @@ function DaytonaForm({ scope, image, done }: { scope: CloudScope; image: string;
         void save.save(() => call('ownClouds.connectDaytona', { ...fields, scope })).then((ok) => ok && done())
       }}
     >
-      <FormRow label="API key" hint="From your Daytona project. Nexus keeps it and never shows it again.">
+      <FormRow label="API key" hint="From your Daytona project, with permission to create images and sandboxes. Nexus keeps it and never shows it again.">
         {(id) => <Input id={id} type="password" autoComplete="off" {...field('apiKey')} />}
-      </FormRow>
-      <FormRow label="Image" hint="The Nexus image registered in your Daytona project.">
-        {(id) => <Input id={id} autoComplete="off" {...field('image')} />}
       </FormRow>
       <FormRow label="Region" hint="Optional. Daytona picks one when it is empty.">
         {(id) => <Input id={id} autoComplete="off" {...field('region')} />}
       </FormRow>
+      <details className="pb-3">
+        <summary className="cursor-pointer pb-2 text-xs text-muted-foreground">Advanced</summary>
+        <FormRow label="Image" hint="Optional. An image already in your Daytona project. Empty: Nexus adds its own image to the project.">
+          {(id) => <Input id={id} autoComplete="off" {...field('image')} />}
+        </FormRow>
+      </details>
       {tried && problem && (
         <p role="alert" className="pb-3 text-xs text-destructive">
           {problem}

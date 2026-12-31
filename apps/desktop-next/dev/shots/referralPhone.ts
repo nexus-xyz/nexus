@@ -6,8 +6,23 @@ const phone: [number, number] = [390, 844]
 const offered = { world: 'month-offered', path: '/settings?section=billing', run: (page: Page) => month(page, 'Cancel before that day and you pay nothing.') }
 const given = { world: 'month-running', path: '/settings?section=billing', run: (page: Page) => month(page, 'Your month of Plus has started') }
 const gives = { world: 'month-gives', path: '/settings?section=referrals', run: (page: Page) => page.getByRole('heading', { name: 'Give a month, get a month' }).waitFor() }
+const waits = { world: 'month-waiting', path: '/settings?section=referrals', run: (page: Page) => page.getByText('Your free month of Plus is waiting').waitFor() }
+/** The press moves to the person's own space, at Billing. */
+const opens = {
+  ...waits,
+  run: async (page: Page) => {
+    await page.getByRole('button', { name: 'Open Billing' }).click()
+    await offered.run(page)
+    if (!page.url().includes('billing')) throw new Error(`Billing is not the page: ${page.url()}`)
+  },
+}
 
 export default {
+  'month-waits': waits,
+  'month-waits-phone': { ...waits, size: phone },
+  'month-waits-opens': opens,
+  'month-waits-opens-phone': { ...opens, size: phone },
+  'month-saved': { ...waits, world: 'month-saved', run: (page) => page.getByText('You can start it from').waitFor() },
   gives,
   'gives-phone': { ...gives, size: phone },
   'month-offered': offered,

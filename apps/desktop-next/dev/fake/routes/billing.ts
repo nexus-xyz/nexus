@@ -1,6 +1,7 @@
 import { limitProblem, purchaseProblem, topupProblem } from '../../../src/shared/rest/billingRules'
 import { part, Refused, type Routes } from '../routes'
 import type { World } from '../world'
+import { here } from './account'
 
 const make = () => ({
   canManageBilling: true,
@@ -59,6 +60,8 @@ export default {
   // `rest.month`: a friend's free month. The usual server gives none. `later`: Stripe tells Nexus a moment after its page.
   'GET /v1/billing/referral-month': ({ world }) => {
     if (!world.rest?.month) throw new Refused(503, 'not_configured', 'Plans are not configured on this server.')
+    // As Gateway answers: only the person's own space has one.
+    if (here(world).id !== 'org_sam') return { ...(world.rest.month as object), state: 'none', offer: null }
     return world.rest.month
   },
   'POST /v1/billing/referral-month': ({ world }) => {

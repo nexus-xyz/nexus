@@ -69,18 +69,66 @@
       }
     },
     {
-      "name": "a subsession stays in the list when its parent is put aside",
+      "name": "a settled parent takes its subsessions along, under it",
       "projects": [{"id": "p", "name": "Payments"}],
       "arrangement": {"aside": {"lead": {"settled": true}}},
+      "sessions": [
+        {"id": "lead", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z"},
+        {"id": "child", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "parent": "lead"},
+        {"id": "grand", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z", "parent": "child"},
+        {"id": "other", "createdAt": "2026-12-01T00:04:00Z", "updatedAt": "2026-12-01T00:04:00Z"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "other"}]}
+        ],
+        "settled": [{"id": "lead", "children": 1}, {"id": "child", "depth": 1, "children": 1}, {"id": "grand", "depth": 2}]
+      }
+    },
+    {
+      "name": "a snoozed parent takes its subsessions along, even one settled on its own",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"aside": {"lead": {"snoozedUntil": 1796086800000}, "child": {"settled": true}}},
+      "now": 1796085000000,
       "sessions": [
         {"id": "lead", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z"},
         {"id": "child", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "parent": "lead"}
       ],
       "expect": {
         "groups": [
-          {"key": "gw:p", "rows": [{"id": "child"}]}
+          {"key": "gw:p", "rows": []}
         ],
-        "settled": [{"id": "lead"}]
+        "snoozed": [{"id": "lead", "children": 1}, {"id": "child", "depth": 1}]
+      }
+    },
+    {
+      "name": "a parent brought back brings its subsessions back under it",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "sessions": [
+        {"id": "lead", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z"},
+        {"id": "child", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "parent": "lead"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "lead", "children": 1}, {"id": "child", "depth": 1}]}
+        ]
+      }
+    },
+    {
+      "name": "a subsession settled on its own goes alone, and a detached one stays when its parent goes",
+      "projects": [{"id": "p", "name": "Payments"}],
+      "arrangement": {"aside": {"child": {"settled": true}, "other": {"settled": true}}, "detached": ["loose"]},
+      "sessions": [
+        {"id": "lead", "createdAt": "2026-12-01T00:01:00Z", "updatedAt": "2026-12-01T00:01:00Z"},
+        {"id": "child", "createdAt": "2026-12-01T00:02:00Z", "updatedAt": "2026-12-01T00:02:00Z", "parent": "lead"},
+        {"id": "other", "createdAt": "2026-12-01T00:03:00Z", "updatedAt": "2026-12-01T00:03:00Z"},
+        {"id": "loose", "createdAt": "2026-12-01T00:04:00Z", "updatedAt": "2026-12-01T00:04:00Z", "parent": "other"}
+      ],
+      "expect": {
+        "groups": [
+          {"key": "gw:p", "rows": [{"id": "loose"}, {"id": "lead"}]}
+        ],
+        "settled": [{"id": "other"}, {"id": "child"}]
       }
     },
     {

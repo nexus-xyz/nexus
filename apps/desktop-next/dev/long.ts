@@ -248,6 +248,26 @@ const tests: Record<string, (stage: Stage) => Promise<void>> = {
       under(`px from the end after ${what} and back`, await left(), 48)
     }
   },
+  async 'it stays at the end when the view grows: a shorter message box, a queue that goes'({ line, open }) {
+    const page = await open('/session/cs_long')
+    await log(page).getByText('END-400.').waitFor()
+    await line.quiet()
+    const gone = await log(page).evaluate(async (view) => {
+      const frames = async (n: number) => { while (n--) await new Promise(requestAnimationFrame) }
+      // As the app does it: between two frames, and something reads the layout at once. The browser then moves the view
+      // and tells of that scroll before anybody hears of its new height.
+      const under = async (px: number) => {
+        await new Promise((done) => setTimeout(done))
+        view.parentElement!.style.paddingBottom = `${px}px`
+        void view.scrollTop
+        await frames(20)
+      }
+      // Twice: in the first round a row is measured once more, whose own scroll takes hold of the end again by luck.
+      for (const px of [200, 0, 200, 0, 200]) await under(px)
+      return Math.round(view.scrollHeight - view.scrollTop - view.clientHeight)
+    })
+    under('px from the end, and nobody scrolled', gone, 48)
+  },
   async 'who scrolls up in the moment in which rows change their height is not sent back to the end'({ line, open }) {
     const page = await open('/session/cs_long')
     await log(page).getByText('END-400.').waitFor()

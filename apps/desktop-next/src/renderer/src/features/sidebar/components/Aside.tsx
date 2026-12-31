@@ -44,7 +44,7 @@ export function Aside({ id, icon, title, rows, pick }: { id: string; icon: IconT
       </div>
       <Collapse open={open} room={rows.length > FEW ? 'at-once' : 'moves'}>
         {rows.length === 0 && <div className="flex h-line items-center pl-8 text-sm text-faint">Nothing here yet</div>}
-        <Rows rows={rows}>{(row) => <SessionRow key={viewOf(row.id)} row={row} indent pick={pick} aside={id === 'snoozed' || id === 'done' ? id : undefined} />}</Rows>
+        <Rows rows={rows}>{(row) => <SessionRow key={viewOf(row.id)} row={row} indent pick={pick} aside={(id === 'snoozed' || id === 'done') && row.depth === 0 ? id : undefined} />}</Rows>
       </Collapse>
     </div>
   )
