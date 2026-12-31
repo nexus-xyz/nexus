@@ -8,7 +8,7 @@ import { keyCaps } from '@/models/keys'
 import { navigate, replaceRoute } from '@/models/navigation'
 import { call } from '@/services/platform'
 import { useTitle } from '@/lib/useTitle'
-import { Button, EmptyState, Icon, IconButton, Popover, PopoverContent, PopoverTrigger, Splitter, ViewBar } from '@/ui'
+import { Button, EmptyState, Icon, IconButton, Popover, PopoverContent, PopoverTrigger, Splitter, Tooltip, ViewBar } from '@/ui'
 import { left, read, rootsOf, useBoard, useDirectory, useMarks, useThread, useThreads, useThreadSession, useThreadTarget } from '../board'
 import { discard, pendingIn, post, usePosts } from '../send'
 import { remember, rememberRoots, toggleMute, useMuted } from '../activity'
@@ -92,7 +92,7 @@ function Conversation({ info, channel, thread, wanted }: { info: BoardInfo; chan
   const tools = (
     <>
       <Mute channel={channel} />
-      {inSlack && <IconButton icon={SLACK} label="Open history in Slack" size="sm" className="no-drag" onClick={() => void call('app.openExternal', { url: inSlack })} />}
+      {inSlack && <Button variant="ghost" icon={SLACK} aria-label="Open history in Slack" size="sm" className="no-drag" onClick={() => void call('app.openExternal', { url: inSlack })}>History</Button>}
       {agent && <IconButton icon={Sparkles} label="Ask Nexus privately" shortcut={keyCaps('Mod+J')} size="sm" className="no-drag" aria-pressed={asking} onClick={() => setAsking(!asking)} />}
       <Members info={info} room={room} writers={(roots ?? []).map(({ message, last }) => (last ?? message).actor)} />
     </>
@@ -285,13 +285,16 @@ function Thread({ info, channel, id, wanted }: { info: BoardInfo; channel: strin
 function Members({ info, room, writers }: { info: BoardInfo; room?: BoardRoom; writers: readonly string[] }) {
   const recent = [...new Set(writers.toReversed())]
   const shown = room ? info.people.filter((person) => room.members.includes(person.actor.replace('nexus:user:', ''))) : recent.flatMap((actor) => info.people.find((person) => person.actor === actor) ?? [])
+  const label = room ? 'Members' : 'Recent writers'
   return (
     <Popover>
-      <PopoverTrigger asChild>
-        <Button size="sm" variant="ghost" icon={Users} aria-label={`${room ? 'Members' : 'Recent writers'}, ${shown.length}`} className="no-drag">
-          {shown.length}
-        </Button>
-      </PopoverTrigger>
+      <Tooltip label={label}>
+        <PopoverTrigger asChild>
+          <Button size="sm" variant="ghost" icon={Users} aria-label={`${label}, ${shown.length}`} className="no-drag">
+            {shown.length}
+          </Button>
+        </PopoverTrigger>
+      </Tooltip>
       <PopoverContent align="end">
         <h2 className="mb-2 text-xs font-medium text-faint">{room ? 'In this conversation' : 'Wrote here recently'}</h2>
         {room && <p className="mb-3 max-w-60 text-sm text-muted-foreground">{room.synced ? 'Messages also appear in Slack.' : 'Messages stay in this Nexus conversation.'}</p>}

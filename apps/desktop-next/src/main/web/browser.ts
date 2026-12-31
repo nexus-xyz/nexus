@@ -8,7 +8,7 @@ import { picture } from '../pictures'
 import { isChanged, watchChanges } from './page'
 import { person } from '../news'
 import { websites } from './partition'
-import { mayLoad, maySleep, siteOf, yesSite } from './rules'
+import { mayLoad, maySleep, siteOf } from './rules'
 
 // One session's Browser: its tabs, and the place in a window that shows them. A tab is a view of its own process, with
 // no preload and no link to main.
@@ -51,8 +51,8 @@ export class Tab {
   /** Counts the icons, so that a late one of the page before is not shown. */
   icons = 0
   error: string | null = null
-  /** The sites that the person let the agent use in this tab (`yesSite`). */
-  readonly yes = new Set<string>()
+  /** The agent used this tab. Nexus's gate decides what it may do there, at each call (./agent.ts). */
+  used = false
   /** The address of a page that did not load. */
   failed: string | null = null
 
@@ -124,9 +124,7 @@ export class Browser {
   active: Tab | null = null
   holder: BrowserWindow | null = null
   detached = false
-  agent: WebAgent = { allowed: false, paused: false, doing: null, ask: null, handOver: null }
-  /** The sites that the person let the agent use in every tab. */
-  readonly yes = new Set<string>()
+  agent: WebAgent = { allowed: false, paused: false, doing: null, handOver: null }
   #place: Place | null = null
   #closed: Closed[] = []
   #popups = new Set<BrowserWindow>()
@@ -145,17 +143,12 @@ export class Browser {
   state(win: BrowserWindow | null): WebState {
     return {
       session: this.session,
-      tabs: this.tabs.map((tab) => tab.info(this.covers(tab))),
+      tabs: this.tabs.map((tab) => tab.info(tab.used)),
       active: this.active?.id ?? null,
       closed: this.#closed.length,
       holder: !this.holder ? null : this.holder === win ? 'here' : this.detached ? 'detached' : 'elsewhere',
-      agent: { ...this.agent, allowed: this.yes.size > 0 || this.tabs.some(({ yes }) => yes.size > 0) },
+      agent: { ...this.agent, allowed: this.tabs.some(({ used }) => used) },
     }
-  }
-  /** Whether the agent has a yes for the page that the tab shows now. */
-  covers({ url, yes }: Tab) {
-    const site = yesSite(url)
-    return site !== '' && (this.yes.has(site) || yes.has(site))
   }
   /** Many changes in one go are one push. */
   changed() {
@@ -245,12 +238,12 @@ export class Browser {
   /** Puts the pages to sleep that nobody looked at for long (`maySleep`). */
   sleep(after: number, now = Date.now()) {
     // A window that a page opened talks to it.
-    if (this.#popups.size > 0 || this.agent.doing || this.agent.ask) return
+    if (this.#popups.size > 0 || this.agent.doing) return
     for (const tab of [...this.tabs]) {
       if (tab.asleep || tab.contents.isDestroyed()) continue
       const shown = this.onScreen && tab === this.active
       if (shown) tab.seen = now
-      const facts = { url: tab.error ? '' : tab.url, shown, playing: tab.contents.isCurrentlyAudible(), loading: tab.contents.isLoadingMainFrame(), typed: tab.typed, agent: tab.yes.size > 0 || this.covers(tab), unseen: now - tab.seen }
+      const facts = { url: tab.error ? '' : tab.url, shown, playing: tab.contents.isCurrentlyAudible(), loading: tab.contents.isLoadingMainFrame(), typed: tab.typed, agent: tab.used, unseen: now - tab.seen }
       if (maySleep(facts, after)) void this.#restUnchanged(tab)
     }
   }
@@ -311,8 +304,8 @@ export class Browser {
         action: 'allow',
         createWindow: (options) => {
           const next = this.#add(new Tab(this.who, options), disposition !== 'background-tab')
-          // The agent's own click opened it. Another site in it asks again.
-          for (const site of tab.yes) next.yes.add(site)
+          // The agent's own click opened it: the agent may use it, where Nexus's gate allows.
+          next.used = tab.used
           return next.contents
         },
       }

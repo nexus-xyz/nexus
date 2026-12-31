@@ -53,6 +53,13 @@ impl Linked {
         )
         .await
         .expect("root session");
+        // Ask first asks before these tools (`tool_policy`); here the person allowed them for the session already.
+        for tool in ["message_session", "inbox_send", "inbox_edit"] {
+            self.wb
+                .inner
+                .tool_grants
+                .allow(&summary.id, crate::tool_policy::Server::App, tool);
+        }
         let client = Client::for_run(&self.wb, &summary.id).await;
         (summary.id, client)
     }

@@ -36,11 +36,6 @@ pub const LIST: &str = "list_sessions";
 pub const CHECK_USAGE: &str = "check_usage";
 pub use super::whoami::NAME as WHOAMI;
 
-/// Deliver a result or arrange its delivery within the grant's session scope.
-#[cfg(feature = "opencode")]
-pub(crate) fn delivers_result(tool: &str) -> bool {
-    matches!(tool, WAIT | SUBSCRIBE | REPORT | INBOX_READ)
-}
 pub const SUBSCRIBE: &str = "subscribe_session";
 pub const EDIT_MESSAGE: &str = "edit_message";
 pub const MESSAGE_STATUS: &str = "message_status";
@@ -86,12 +81,12 @@ pub const NAMES: [&str; 22] = [
     WHOAMI,
 ];
 
-/// The tools the agent asks the person for at every call: what they write outlasts the crew. Claude Code gets every
-/// other tool pre-allowed, and Codex approves every other tool itself. A `start_session` in another project asks the
-/// person on its own card ([`crate::session_choice`]). `request_schedule_enable` writes nothing: the person's click on
-/// its card turns the schedule on ([`crate::schedules::approval`]). `schedule_session` only adds a draft: it is off,
-/// never above the session's permission mode, and changes no other schedule ([`Workbench::schedule_for`]). So that
-/// card is the one question.
+/// The tools whose calls write what outlasts the crew. No agent's launch config leaves them to the agent's own check
+/// ([`crate::nexus_tools`]): Nexus's gate decides the call ([`crate::tool_policy`], Reach), and asks the person except
+/// in Full access. A `start_session` in another project asks the person on its own card ([`crate::session_choice`]).
+/// `request_schedule_enable` writes nothing: the person's click on its card turns the schedule on
+/// ([`crate::schedules::approval`]). `schedule_session` only adds a draft: it is off, never above the session's
+/// permission mode, and changes no other schedule ([`Workbench::schedule_for`]).
 pub const ASKS: [&str; 1] = [UNSCHEDULE];
 
 /// Said in every tool that brings back another agent's words.

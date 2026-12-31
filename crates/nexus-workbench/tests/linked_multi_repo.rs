@@ -154,3 +154,75 @@ async fn a_project_that_is_a_repository_lists_no_repos() {
     assert!(listed["projects"][0].get("repos").is_none(), "{listed}");
     support::cross::done(s).await;
 }
+
+/// A folder that holds several repositories has no agent settings of its own, so no session card asks to trust it
+/// (`ClaudeTrust::asks` is false), yet its sessions start nothing until it is trusted. The answer is the folder's: once
+/// the person trusts the project (the project menu's Trust project), a session there starts a subsession in one of its
+/// repositories, and the child is in the same project.
+#[tokio::test]
+async fn a_folder_of_repositories_is_trusted_as_one_project() {
+    let s = multi("multi-trust", &["api", "web"]);
+    let db = rusqlite::Connection::open(s.root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
+    db.execute("delete from project_claude_trust where project_id = ?1", [&s.project])
+        .unwrap_or_else(|e| panic!("{e}"));
+    let trust = s.workbench.claude_trust(&s.project).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(trust.trusted, None);
+    assert!(!trust.asks(), "nothing in the folder would turn on: no card asks");
+
+    let lead = root(&s, new_root(&s.project, "Plan the release")).await;
+    let (code, message) = support::cross::refused(&s, &lead.id, in_repo("Fix the page", "web")).await;
+    assert_eq!(code, OrchCode::ProjectUntrusted);
+    assert!(message.contains("needs a trust decision"), "{message}");
+    assert!(message.contains("choose Trust project"), "{message}");
+
+    s.workbench
+        .set_claude_trust(&s.project, true)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let done = finished_child(&s, &lead.id, in_repo("Fix the page", "web")).await;
+    assert_made_from(&s, &done, "web");
+    assert_eq!(
+        done.project_id, s.project,
+        "the child is in the folder's project, whose answer it shares"
+    );
+    // And the child, in the same project, may start its own.
+    finished_child(&s, &done.id, in_repo("Check the API", "api")).await;
+    support::cross::done(s).await;
+}
+
+/// The settings of a repository in a folder of repositories are asked about with the folder (what the session card
+/// says it would turn on), and once the person trusts the project, a worktree of that repository loads them: it is
+/// compared with the repository it was made from, not with the folder, which has no settings of its own.
+#[tokio::test]
+async fn a_trusted_folder_of_repositories_loads_each_repository_s_settings() {
+    let s = multi("multi-trust-settings", &["api", "web"]);
+    let web = project_folder(&s).join("web");
+    std::fs::create_dir_all(web.join(".claude")).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(
+        web.join(".claude/settings.json"),
+        r#"{"permissions":{"allow":["Bash(npm test)"]}}"#,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    git(&web, &["add", "--force", ".claude/settings.json"]);
+    git(&web, &["commit", "--quiet", "-m", "Allow the tests"]);
+
+    let db = rusqlite::Connection::open(s.root.join("workbench.sqlite3")).unwrap_or_else(|e| panic!("{e}"));
+    db.execute("delete from project_claude_trust where project_id = ?1", [&s.project])
+        .unwrap_or_else(|e| panic!("{e}"));
+    let trust = s.workbench.claude_trust(&s.project).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(trust.found.allowed, 1, "{trust:?}");
+    assert!(trust.asks(), "the card asks about the repository's settings");
+
+    s.workbench
+        .set_claude_trust(&s.project, true)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let lead = root(&s, new_root(&s.project, "Plan the release")).await;
+    let done = finished_child(&s, &lead.id, in_repo("Fix the page", "web")).await;
+    assert_made_from(&s, &done, "web");
+    let launch = launches_of(&s, &done.id).pop().unwrap_or_else(|| panic!("a launch"));
+    assert!(
+        !launch.args.windows(2).any(|args| args == ["--setting-sources", "user"]),
+        "a trusted project's repository loads its own settings: {:?}",
+        launch.args
+    );
+    support::cross::done(s).await;
+}

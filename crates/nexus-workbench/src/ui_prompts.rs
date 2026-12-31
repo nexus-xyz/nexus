@@ -63,6 +63,7 @@ impl Workbench {
             tool_use_id: None,
             at: now_ms(),
             ui: Some(answer),
+            nexus: None,
         };
         {
             let mut state = live.state();

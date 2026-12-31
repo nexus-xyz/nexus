@@ -15,6 +15,7 @@ const item: Install = {
   rules: [{ name: 'Style', content: 'Keep changes small.' }],
   servers: [],
   source: '',
+  theme: null,
 }
 
 describe('adding a setup', () => {

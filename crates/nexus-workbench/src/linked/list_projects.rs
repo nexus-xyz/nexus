@@ -32,7 +32,12 @@ impl Workbench {
             matches.truncate(limit);
             let mut projects = Vec::with_capacity(matches.len());
             for project in matches {
-                let trusted = match workbench.store().claude_trust(&project.id) {
+                let answer = if project.id == own {
+                    workbench.caller_project_trust(&caller, project)
+                } else {
+                    workbench.store().claude_trust(&project.id)
+                };
+                let trusted = match answer {
                     // Preserve the caller's refusal when its own trust answer could not be read.
                     Err(_) if project.id == own && trust.is_err() => false,
                     answer => answer? == Some(true),

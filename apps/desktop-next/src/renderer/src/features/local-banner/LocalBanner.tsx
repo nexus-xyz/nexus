@@ -22,6 +22,10 @@ export function LocalBanner() {
   const { state, error, problem, update } = useConnection()
   const waiting = useTakingOver((s) => s.waiting)
   const [tries, setTries] = useState({ running: false, done: 0 })
+  // Dismissed until this update comes: a new wait after it shows the line again.
+  const waits = !!update?.waitsFor.length
+  const [dismissed, setDismissed] = useState(false)
+  if (dismissed && !waits) setDismissed(false)
   if (!platform().has.localEngine) return null
   const retry = async () => {
     setTries(({ done }) => ({ running: true, done }))
@@ -31,7 +35,16 @@ export function LocalBanner() {
   const trying = tries.running || (state === 'starting' && !!problem)
   if (problem && !waiting && state !== 'ready') return <Problem problem={problem} trying={trying} again={tries.done > 0} retry={() => void retry()} />
 
-  if (update?.waitsFor.length && (state === 'ready' || state === 'update-waits')) return <Suspense><UpdateWaits update={update} closed={state !== 'ready'} /></Suspense>
+  if (update && waits && (state === 'ready' || state === 'update-waits')) {
+    // With the sessions closed, the line is all that says why: it stays.
+    const closed = state !== 'ready'
+    if (dismissed && !closed) return null
+    return (
+      <Suspense>
+        <UpdateWaits update={update} closed={closed} dismiss={closed ? undefined : () => setDismissed(true)} />
+      </Suspense>
+    )
+  }
 
   // A try on the way says "starting": the line stays while this waits for the other app.
   const words = waiting ? 'Quit the other Nexus app. Waiting for it to quit…' : WORDS[state]

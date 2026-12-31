@@ -161,7 +161,6 @@ function Edit({ element, write, sent, error, more, onCancel, onSave }: { element
       }}
       agent="nexus"
       logo={write.connector && <ServiceLogo connector={write.connector} />}
-      note="Nothing is sent yet. Nexus asks for your approval again."
       error={problem ?? error}
       more={more}
       footer={
@@ -185,6 +184,7 @@ function Edit({ element, write, sent, error, more, onCancel, onSave }: { element
           )
         })}
       </div>
+      <p className="text-xs text-pretty text-muted-foreground">Nothing is sent yet. Nexus asks for your approval again.</p>
     </Card>
   )
 }

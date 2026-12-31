@@ -136,6 +136,7 @@ pub mod muse;
 mod new_session;
 pub mod nexus;
 pub mod nexus_runtime;
+pub mod nexus_tools;
 pub mod open;
 pub mod open_prompts;
 pub mod opencode_catalog;
@@ -259,6 +260,7 @@ mod timers;
 mod title;
 mod titler;
 mod tool_images;
+pub mod tool_policy;
 pub use nexus_session_types::tool_rows;
 pub mod turn_control;
 pub mod turn_files;
@@ -1414,6 +1416,8 @@ struct Asked {
     at: i64,
     /// A tool that waits for an app ([`ui_prompts`]): where its answer goes. None: the agent itself asks.
     ui: Option<tokio::sync::oneshot::Sender<ui_prompts::UiAnswer>>,
+    /// Nexus's own ask about one of its tools ([`tool_policy::ask`]): its call gets the answer, not the agent.
+    nexus: Option<tool_policy::ask::NexusAsk>,
 }
 
 struct LiveState {
@@ -1829,14 +1833,13 @@ struct Inner {
     computer_presence: Mutex<Option<session_sync::control::Presence>>,
     /// The person turned Remote control on or off here: the presence goes out again now, not at the next heartbeat.
     presence_wake: tokio::sync::Notify,
+    /// What Nexus's asks keep for each session: the tools of Nexus's own servers that the person allowed, and the hosts
+    /// its browser was seen on ([`tool_policy::ask`], [`browser_routing::gate`]).
+    tool_grants: tool_policy::ask::Grants,
     /// The last decision on a phone's pairing this computer failed to send, while it retries.
     pairing_send: Mutex<Option<session_sync::control::PairingFailure>>,
-    /// When each thread last got a notice for a phone command whose sender did not verify: at most one in
-    /// `control_loop::UNVERIFIED_NOTICE_EVERY`.
-    control_notices: Mutex<HashMap<String, tokio::time::Instant>>,
-    /// The failed inbox reads in a row, and when the last one failed: the next read waits
-    /// (`control_loop::lease_retry`), so a device Gateway does not trust is not asked about every pass.
-    control_read_failed: Mutex<Option<(tokio::time::Instant, u32)>>,
+    /// What the command pass keeps between passes ([`session_sync::control_loop::PassMemory`]).
+    control_pass: session_sync::control_loop::PassMemory,
     store: Arc<Mutex<Store>>,
     /// Reads that must not wait for the store's lock (the log replayed on open, scope checks on every event).
     reader: Reader,
@@ -2735,9 +2738,9 @@ impl Workbench {
                 control_streams: std::sync::atomic::AtomicUsize::new(0),
                 computer_presence: Mutex::new(None),
                 presence_wake: tokio::sync::Notify::new(),
+                tool_grants: Default::default(),
                 pairing_send: Mutex::new(None),
-                control_notices: Mutex::new(HashMap::new()),
-                control_read_failed: Mutex::new(None),
+                control_pass: Default::default(),
                 reader,
                 store,
                 host,
@@ -3940,13 +3943,6 @@ impl Workbench {
             Self::between_turns(live)
                 && launch != self.antigravity_launch_needed(summary.permission_mode, live.state().agy_auto_offered)
         })
-    }
-
-    /// OpenCode reads permissions at launch. A message sent between turns resumes with the new choice.
-    fn opencode_rules_changed(&self, live: &Live) -> bool {
-        let allowed = live.state().opencode_mcp_reads;
-        allowed
-            .is_some_and(|allowed| Self::between_turns(live) && allowed != self.inner.host.opencode_allow_mcp_reads())
     }
 
     /// The person's plan stopped the session's turn at its usage limit, which resets at `resets_at`. None: another of
@@ -5771,7 +5767,6 @@ impl Workbench {
             if (Self::between_turns(&live) && plan_then_key::other_payer(&summary, &live))
                 || self.must_move(&summary, &live)
                 || self.antigravity_args_changed(&summary, &live)
-                || self.opencode_rules_changed(&live)
             {
                 // A pick moves the session where the person said: the log says so, as a rotation's move does.
                 if Self::between_turns(&live) && new_login::other_account(&summary, &live) {
@@ -7388,20 +7383,10 @@ impl Workbench {
                 && (launch.session_mcp.has_builtin_nexus() || app_tools.is_some()))
             .then(|| self.inner.host.opencode_allow_mcp_reads());
             live.state().opencode_mcp_reads = reads_setting;
-            if reads_setting == Some(false)
-                && app_tools.is_some_and(|tools| tools.report)
-                && !record.summary.permission_mode.allows_unasked()
-            {
-                let text = harness::opencode::CHILD_READS_NOTICE;
-                if let Err(error) = self.append(&thread_id, WbEvent::notice(text)) {
-                    eprintln!("nexus-workbench: {thread_id}: {error}");
-                }
-            }
             harness::opencode::with_mode(
                 &mut launch.spawn.env,
                 record.summary.permission_mode,
                 &launch.session_mcp,
-                reads_setting.unwrap_or(false),
             );
             startup_memory::opencode_files(
                 &mut launch.spawn.env,
@@ -8162,6 +8147,7 @@ impl Workbench {
                         tool_use_id: tool_use_id.clone(),
                         at: now_ms(),
                         ui: None,
+                        nexus: None,
                     };
                     // A one-time answer carries no permission rules.
                     let unasked = !asked.deny_only
@@ -9437,7 +9423,8 @@ impl Workbench {
         mut remember: Option<Value>,
         answers: Option<Map<String, Value>>,
     ) -> Result<()> {
-        if let Some(answered) = self.answer_as_permission(thread_id, request_id, decision) {
+        if let Some(answered) = tool_policy::ask::answer_call(self, thread_id, request_id, decision, remember.as_ref())
+        {
             return answered;
         }
         // The agent stopped before the answer came: its request ended with it, and the next message resumes the
@@ -9589,7 +9576,7 @@ impl Workbench {
     }
 
     /// Allows each waiting ask that the workbench answers in `mode`, the session's new mode
-    /// ([`driver::answers_ask`]). The answer applies to this call alone.
+    /// ([`driver::answers_ask`]). The answer applies to this call alone. Nexus's own asks follow its gate in `mode`.
     fn allow_pending(&self, thread_id: &str, live: &Live, mode: PermissionMode) -> Result<()> {
         let requests: Vec<String> = {
             let mut state = live.state();
@@ -9601,6 +9588,7 @@ impl Workbench {
             } = &mut *state;
             pending
                 .iter()
+                .filter(|(_, asked)| asked.nexus.is_none())
                 .filter(|(_, asked)| {
                     driver::answers_ask(live.agent, mode, &asked.tool)
                         || terminal::defer_review(terminal_review_due, grant.as_ref(), live.agent, mode, asked)
@@ -9611,7 +9599,7 @@ impl Workbench {
         for request_id in requests {
             self.approve(thread_id, &request_id, Decision::Allow, None, None, None)?;
         }
-        Ok(())
+        tool_policy::ask::settle(self, thread_id, live, mode)
     }
 
     /// The raw suggestion `index` of the approval `request_id`, from the log.
@@ -9651,6 +9639,7 @@ impl Workbench {
     /// Interrupt goes on: it runs once the turn has ended, and its turn lifts the halt as it begins.
     pub fn interrupt(&self, thread_id: &str) -> Result<()> {
         self.admit_control(thread_id)?;
+        browser_routing::gate::end_sites(self, thread_id);
         // The turn is interrupted whether or not the halt could be saved; that error is said after.
         let halted = self.halt_for_interrupt(thread_id);
         let kept = self.stop_line(thread_id);
@@ -9826,6 +9815,7 @@ impl Workbench {
     /// without this.
     pub fn stop(&self, thread_id: &str) -> Result<()> {
         self.admit_control(thread_id)?;
+        browser_routing::gate::end_sites(self, thread_id);
         let kept = self.keep_line(thread_id);
         let stopped = self.stop_tree(thread_id, Some(linked::Halt::Person));
         // Each halt shows on its session's chip: one that was not running changes no status, so nothing else shows it.

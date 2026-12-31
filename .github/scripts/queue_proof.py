@@ -6,6 +6,8 @@ the same SHA. A push skips only with positive proof, and runs on anything else:
 - The push changes none of the files the Rust cache key reads (CACHE_KEY_PATHS), nor the workflow's own file. The
   push run is the only run that saves the cache, and Swatinem/rust-cache saves only when its key changes, so a push
   that keeps the key would not have saved anyway.
+- Every cache of CI_CACHES (the start of its key, one per word) is there on main. GitHub drops caches when the
+  repository passes its limit, and without this check nothing would save a dropped one until its key changes.
 - A successful merge_group run of the same workflow on the same SHA has every entry of CI_QUEUE_PROOF passed. An entry
   is a job name, or `job :: step`. A job name needs that job's conclusion to be success. A step also needs that step's
   conclusion to be success: a job whose path decision skipped its steps still concludes success, so only a step proves
@@ -108,6 +110,16 @@ def queue_ran(api: Api, repo: str, workflow_path: str, sha: str, entries: list[t
     if not seen:
         return Answer(False, f"no successful merge queue run of this workflow on {sha[:9]}, so the checks run")
     return Answer(False, f"no merge queue run passed every check ({'; '.join(seen)}), so the checks run", True)
+
+
+def lost_caches(api: Api, repo: str, prefixes: list[str]) -> list[str]:
+    """The prefixes that no cache of main starts with. A list that cannot be read counts as nothing lost: the checks
+    themselves are proven, and a cache only saves time."""
+    try:
+        return [p for p in prefixes if not api(
+            f"repos/{repo}/actions/caches?key={urllib.parse.quote(p)}&ref=refs/heads/main&per_page=1")["actions_caches"]]
+    except Exception:  # noqa: BLE001
+        return []
 
 
 def push_ran(answer: Callable[[str], Answer], commits: list[str], touches: Callable[[str], bool]) -> tuple[bool, str]:

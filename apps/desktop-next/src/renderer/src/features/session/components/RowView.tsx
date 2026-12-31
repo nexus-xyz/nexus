@@ -40,6 +40,7 @@ import { writtenPage } from '@/lib/writtenPage'
 import { Made } from './Made'
 import { OnItsWay } from './OnItsWay'
 import { CopyButton, MessageActions, TurnActions, Versions } from './Actions'
+import { TRUST_NOTE } from './trustWords'
 
 /** Not needed while every card is folded. Its place has the height of a row until it is here. */
 const ToolCall = part(() => import('./ToolCall').then((m) => m.ToolCall), 'first')
@@ -121,7 +122,7 @@ export const RowView = memo(function RowView({ row, session, latest, live }: { r
           </Suspense>
         )
       // The engine's line about a project's own settings, which it words for the desktop.
-      return /^This project's own (Claude|OpenCode) /.test(row.text) ? (
+      return TRUST_NOTE.test(row.text) ? (
         <Suspense>
           <TrustNote session={session} text={row.text} />
         </Suspense>

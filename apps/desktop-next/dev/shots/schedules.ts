@@ -153,10 +153,10 @@ export default {
   sidebar: {
     world: 'schedules',
     run: async (page) => {
-      await page.getByRole('button', { name: 'Schedule needs your approval' }).click()
+      await page.getByRole('button', { name: 'Schedule approval' }).click()
       await main(page).getByText('An agent added this schedule.', { exact: false }).waitFor()
       await page.getByRole('button', { name: 'Back to app' }).click()
-      await page.getByRole('button', { name: 'Schedule needs your approval' }).waitFor()
+      await page.getByRole('button', { name: 'Schedule approval' }).waitFor()
     },
   },
 } satisfies Shots

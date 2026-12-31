@@ -67,6 +67,14 @@
     pick() { picking = true; picked = null; document.documentElement.style.cursor = 'crosshair'; },
     cancelPick() { picking = false; picked = null; document.documentElement.style.cursor = ''; },
     read() { const elements = [...document.querySelectorAll('a,button,input,textarea,select,[role=button],[role=checkbox],[role=radio],[role=combobox],[role=textbox],[contenteditable=true]')].filter(visible); return { url: location.href, title: document.title, text: document.body?.innerText.slice(0, 16000) || '', elements: elements.slice(0, 100).map(field) }; },
+    /* A control's own words: its text, label and title, and a button's value. Never a field's value. */
+    words(selector) {
+      const element = document.querySelector(selector);
+      if (!(element instanceof HTMLElement)) throw Error('Element not found');
+      const button = element instanceof HTMLInputElement && ['button', 'submit', 'reset'].includes(element.type);
+      const own = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement ? (button ? element.value : '') : element.innerText;
+      return [field(element).text, own || '', element.getAttribute('title') || ''].join(' ').slice(0, 1000);
+    },
     click(selector) { const element = document.querySelector(selector); if (!(element instanceof HTMLElement)) throw Error('Element not found'); interactable(element); element.scrollIntoView({ block: 'center' }); element.focus(); element.click(); return 'Clicked'; },
     describe(selector) {
       const element = document.querySelector(selector);

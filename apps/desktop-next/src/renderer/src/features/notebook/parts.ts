@@ -1,7 +1,7 @@
 import { plain, type Section } from './find'
 import type { Cell, Output } from './notebook'
 import { words } from './output/words'
-import { splitProse } from './prose'
+import { splitProse, type Part } from './prose'
 import { rendered, source } from './rendered'
 
 // The Markdown parser and the HTML fallback need the DOM, so all of this stays off the worker.
@@ -34,8 +34,9 @@ function outputText(item: Exclude<Output, { kind: 'markdown' }>, extract: typeof
 function prose(text: string, extract: typeof words) {
   const whole = source(text)
   if (whole !== undefined) return whole
-  return splitProse(text, new Map()).map(part => {
-    if (part.kind === 'markdown') return part.plain ? part.text : rendered(part.text)
-    return part.kind === 'html' ? plain(extract(part.html) ?? '') : ''
-  }).filter(Boolean).join('\n')
+  function drawn(part?: Part): string {
+    if (part?.kind === 'markdown') return part.plain ? part.text : rendered(part.text, index => drawn(part.inner?.[index]))
+    return part?.kind === 'html' ? plain(extract(part.html) ?? '') : ''
+  }
+  return splitProse(text, new Map()).map(drawn).filter(Boolean).join('\n')
 }

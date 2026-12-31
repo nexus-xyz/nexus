@@ -5,7 +5,7 @@ import type { Notification } from '@shared/rest/inbox'
 import type { Reader } from '@shared/rest/share'
 import { now } from '@/services/core'
 import { call } from '@/services/platform'
-import { needsPerson, type Target, targetOf } from './items'
+import { countedTitle, needsPerson, type Target, targetOf } from './items'
 
 // What people and services wait for, from the notifications that say so. The person answers on the card where this app
 // can send the answer, and the card leads to the right place for the rest.
@@ -24,19 +24,20 @@ const CONNECTOR = 'requests.connector_requested'
 const ONCE = new Set(['usage.hard_stop_reached', 'billing.payment_failed', 'integrations.provider_key_rejected'])
 
 export const noticesOf = (items: readonly Notification[]): TeamAsk[] => {
-  const asks = new Map<string, TeamAsk & { kind: 'notice' }>()
+  const groups = new Map<string, Notification[]>()
   for (const item of items) {
     if (item.kind === ACCESS || item.kind === CONNECTOR) continue
     const key = ONCE.has(item.kind) ? item.kind : item.id
-    const had = asks.get(key)
-    if (had) had.notes = [...had.notes, item.id]
-    else {
-      // The approval it waits for, when it is one.
-      const approval = item.sources.find(({ type }) => type === 'approval')?.approvalId
-      asks.set(key, { kind: 'notice', key, notes: [item.id], what: item.kind, title: item.text, button: BUTTONS[item.kind] ?? 'Review', target: targetOf(item), ...(approval && { approval }) })
-    }
+    const group = groups.get(key)
+    if (group) group.push(item)
+    else groups.set(key, [item])
   }
-  return [...asks.values()]
+  return [...groups].map(([key, group]) => {
+    const item = group[0]!
+    const approval = item.sources.find(({ type }) => type === 'approval')?.approvalId
+    const title = item.kind === 'usage.hard_stop_reached' ? countedTitle(item.text, group) : item.text
+    return { kind: 'notice', key, notes: group.map(({ id }) => id), what: item.kind, title, button: BUTTONS[item.kind] ?? 'Review', target: targetOf(item), ...(approval && { approval }) }
+  })
 }
 
 const artifactOf = (item: Notification) => item.sources.find(({ artifactId }) => artifactId)?.artifactId ?? (item.subject.type === 'artifact' ? item.subject.id : '')

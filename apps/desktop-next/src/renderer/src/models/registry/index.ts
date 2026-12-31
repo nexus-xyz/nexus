@@ -161,7 +161,20 @@ export interface MenuEntry<Name extends keyof Menus = keyof Menus> {
   run(about: Menus[Name]): void
 }
 export const menuEntries = createRegistry<MenuEntry<never>>('menu')
-export const defineMenuItem = <Name extends keyof Menus>(entry: MenuEntry<Name>) => menuEntries.add({ ...entry, fixed: entry.menu === 'session' ? entry.fixed : true } as unknown as MenuEntry<never>)
+let menuFacts = 0
+const menuWatchers = new Set<() => void>()
+/** What an item's `when` or `label` reads changed, such as an answer read after the menu opened: an open menu draws
+ *  its items again. */
+export const menusChanged = () => {
+  menuFacts++
+  for (const watcher of menuWatchers) watcher()
+}
+export const watchMenuFacts = (watcher: () => void) => {
+  menuWatchers.add(watcher)
+  return () => void menuWatchers.delete(watcher)
+}
+export const menuFactsNow = () => menuFacts
+export const defineMenuItem =<Name extends keyof Menus>(entry: MenuEntry<Name>) => menuEntries.add({ ...entry, fixed: entry.menu === 'session' ? entry.fixed : true } as unknown as MenuEntry<never>)
 
 // ---- Slots: places inside another feature's view ---------------------------------------------------------------
 

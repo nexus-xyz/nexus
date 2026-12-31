@@ -296,6 +296,7 @@ pub const COMMANDS: &[&str] = &[
     "wb_project_setup",
     "wb_session_start_preference",
     "wb_session_start_overrides",
+    "wb_browser_sites_forget",
     "wb_project_orchestration_set",
     "wb_session_start_preference_set",
     "wb_session_start_place",
@@ -1634,6 +1635,8 @@ impl Api {
                 let a: Args = args_of(name, args)?;
                 json(self.wb.session_start_overrides(a.clear))
             }
+            // "Clear website data": every site the person let the agent's browser use ends.
+            "wb_browser_sites_forget" => json(crate::browser_routing::gate::forget_sites(&self.wb)),
             "wb_session_start_preference_set" => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase")]

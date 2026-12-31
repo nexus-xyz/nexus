@@ -53,9 +53,6 @@ fn has_native_shell_until_the_run_gets_nexus_terminal_tools() {
         } else {
             assert_eq!(env["vibe_disabled_tools"], initial["vibe_disabled_tools"]);
             assert!(!env.contains_key("VIBE_DISABLED_TOOLS"));
-            let grants: Value = serde_json::from_str(&env["VIBE_TOOLS"]).expect("tool rules");
-            assert!(grants.get("nexus_app_terminal_read").is_none());
-            assert!(grants.get("nexus_app_terminal_list").is_none());
         }
     }
 }
@@ -96,12 +93,15 @@ fn per_run_approval_settings_preserve_stricter_tool_rules() {
     assert_eq!(config["custom_read"]["permission"], "ask");
     assert_eq!(config["nexus_browser_browser_tabs"]["permission"], "never");
     assert_eq!(config["nexus_app_list_sessions"]["permission"], "ask");
-    assert_eq!(config["nexus_recall"]["permission"], "always");
-    assert_eq!(config["nexus_browser_browser_read"]["permission"], "always");
-    assert_eq!(config["nexus_app_find_app_action"]["permission"], "always");
-    assert_eq!(config["nexus_app_terminal_run"], json!({}));
-    for read in ["nexus_app_terminal_read", "nexus_app_terminal_list"] {
-        assert_eq!(config[read]["permission"], "always");
+    assert_eq!(config["nexus_app_terminal_run"], json!({"permission":"always"}));
+    assert_eq!(config["nexus_app_terminal_input"], json!({"permission":"always"}));
+    for (server, names) in crate::nexus_tools::by_server() {
+        for tool in names {
+            let key = format!("{server}_{tool}");
+            if !matches!(key.as_str(), "nexus_browser_browser_tabs" | "nexus_app_list_sessions") {
+                assert_eq!(config[&key]["permission"], "always", "{key}");
+            }
+        }
     }
     let mut session = tools(true);
     session.servers.push(json!({"name":"nexus_app_terminal-"}));
@@ -109,21 +109,9 @@ fn per_run_approval_settings_preserve_stricter_tool_rules() {
     mcp::configure(&mut colliding, &session);
     let grants: Value = serde_json::from_str(&colliding["VIBE_TOOLS"]).expect("tool rules");
     assert!(grants.get("nexus_app_terminal_read").is_none());
+    assert!(grants.get("nexus_app_terminal_run").is_none());
+    assert_eq!(grants["nexus_app_start_session"]["permission"], "always");
     assert_eq!(grants["nexus_recall"]["permission"], "always");
-    for tool in [
-        "terminal_run",
-        "terminal_open",
-        "terminal_input",
-        "terminal_interrupt",
-        "terminal_stop",
-        "terminal_request_user",
-        "start_session",
-        "wait_sessions",
-        "do_app_action",
-    ] {
-        let name = format!("nexus_app_{tool}");
-        assert!(config[&name].get("permission").is_none());
-    }
 }
 
 #[test]

@@ -32,6 +32,8 @@ export interface FilmScene {
   name: string
   from: number
   to: number
+  /** Its track in the film: a higher one is nearer to the viewer. Absent: later in the list is nearer. */
+  layer?: number
 }
 export interface FilmSound {
   id: string

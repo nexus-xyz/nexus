@@ -12,6 +12,7 @@ use base64::Engine as _;
 use serde_json::{Value, json};
 
 use crate::output_media::ARTIFACTS_DIR;
+use crate::tool_policy::ask::{ASK_WAIT, PERMISSION_METHOD, PERMISSION_TOOLS};
 
 use crate::app_tools::{
     PULL_WATCH_TOOL_NAMES, RELEASE_TOOL_NAME, SECRET_TOOL_NAME, pull_watch_tool_definitions, release_tool_definition,
@@ -222,6 +223,7 @@ fn save_screenshot(reply: &str, name: &str, root: &Path) -> String {
 }
 
 /// Route pull request and secret tools through the authenticated socket. Ask the file owner about release support.
+/// Before a call that Nexus's gate may hold, ask the app whether it runs ([`gated`]).
 /// Without `relay` (no app socket), the server is the Gateway's alone.
 pub fn route(
     message: &Value,
@@ -232,7 +234,14 @@ pub fn route(
         return gateway(message);
     };
     let tool = message["params"]["name"].as_str().unwrap_or_default();
-    match message["method"].as_str().unwrap_or_default() {
+    let method = message["method"].as_str().unwrap_or_default();
+    if method == "tools/call" && gated(tool) {
+        message.get("id")?;
+        if let Some(refused) = check_gate(message, relay) {
+            return Some(refused);
+        }
+    }
+    match method {
         "tools/call"
             if PULL_WATCH_TOOL_NAMES.contains(&tool) || tool == SECRET_TOOL_NAME || tool == RELEASE_TOOL_NAME =>
         {
@@ -263,10 +272,36 @@ pub fn route(
     }
 }
 
+/// Whether Nexus's gate may hold a call of the built-in server's `tool` in some mode: it is no read, and has no gate of
+/// its own ([`crate::tool_policy::dispatch_gate`]).
+fn gated(tool: &str) -> bool {
+    use crate::tool_policy::{Level, Server, levels, own_gate};
+    !own_gate(Server::Nexus, tool) && levels::level(Server::Nexus, tool).is_some_and(|level| level != Level::Look)
+}
+
+/// Asks the app whether the call `message` runs now ([`crate::Workbench::gate_tool`]). The app may ask the person
+/// first. None: it runs. Else the call's refusal, as a tool error.
+fn check_gate(message: &Value, relay: &dyn Fn(&Value) -> Value) -> Option<Value> {
+    let check =
+        json!({"jsonrpc": "2.0", "id": message["id"], "method": PERMISSION_METHOD, "params": message["params"]});
+    let reply = relay(&check);
+    if reply["result"]["allowed"] == true {
+        return None;
+    }
+    let text = reply["result"]["message"]
+        .as_str()
+        .or_else(|| reply["error"]["message"].as_str())
+        .unwrap_or("Nexus could not check this call.");
+    Some(json!({"jsonrpc": "2.0", "id": message["id"],
+                "result": {"content": [{"type": "text", "text": text}], "isError": true}}))
+}
+
 /// Relays one call of the pull request tools or `request_secret` to the app's socket ([`app_socket_env`]), and
 /// answers it. `request_secret` waits for the person: the app answers within its wait, so it reads a little longer.
 pub fn relay_to_app(address: &SocketAddr, token: &str, message: &Value) -> Value {
-    let (tools, wait) = if message["method"] == crate::secret_files::CAPABILITIES {
+    let (tools, wait) = if message["method"] == PERMISSION_METHOD {
+        (PERMISSION_TOOLS, ASK_WAIT + Duration::from_secs(30))
+    } else if message["method"] == crate::secret_files::CAPABILITIES {
         (crate::secret_files::OWNER_TOOLS, Duration::from_secs(2))
     } else if message["params"]["name"] == RELEASE_TOOL_NAME {
         (crate::secret_files::OWNER_TOOLS, REPLY_WAIT)

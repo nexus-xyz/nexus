@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { cn } from '@/lib/cn'
-import { call } from '@/services/platform'
+import { frameAddress } from '../frameAddress'
 import { type FrameWatch, watchFrame } from '../frameWatch'
 import { Waiting } from '../PageFrame'
 
@@ -22,7 +22,7 @@ export function LivePage({ page, title, news }: { page: string; title: string; n
     busy.current = true
     has.current = news
     at.current = Date.now()
-    const answer = await call('library.frame', { kind: 'page', id: page, live: true }).catch(() => undefined)
+    const answer = await frameAddress({ kind: 'page', id: page, live: true }).catch(() => undefined)
     if (!answer || !/^(https|data):/.test(answer.url)) return void (busy.current = false)
     setFrames((all) => [...all.slice(-1), { n: (all.at(-1)?.n ?? 0) + 1, url: answer.url }])
   })

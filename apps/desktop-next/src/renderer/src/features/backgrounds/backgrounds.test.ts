@@ -3,10 +3,10 @@ import { ARTS, artOf, choiceOf } from './choice'
 import { BAYER, drawer, gridOf, MEADOW_PARTS } from './fields'
 
 test('None is the usual, and what cannot be read is the usual', () => {
-  const usual = { pick: 'none', strength: 'normal', motion: true, coloured: false }
+  const usual = { pick: 'none', strength: 'normal', motion: true, coloured: false, themeScene: true }
   expect(choiceOf({})).toEqual(usual)
-  expect(choiceOf({ pick: 'aurora', strength: 9, motion: 'yes', coloured: 'yes' })).toEqual(usual)
-  expect(choiceOf({ pick: 'daily', strength: 'bold', motion: false })).toEqual({ pick: 'daily', strength: 'bold', motion: false, coloured: false })
+  expect(choiceOf({ pick: 'aurora', strength: 9, motion: 'yes', coloured: 'yes', themeScene: 'no' })).toEqual(usual)
+  expect(choiceOf({ pick: 'daily', strength: 'bold', motion: false })).toEqual({ pick: 'daily', strength: 'bold', motion: false, coloured: false, themeScene: true })
   expect(choiceOf({ pick: 'meadow', coloured: true })).toMatchObject({ pick: 'meadow', coloured: true })
 })
 

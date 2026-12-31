@@ -2,15 +2,17 @@
 //! Each document loads the script at the start to keep all console messages. Screenshots use `Page.captureScreenshot`.
 //!
 //! The app's safety rules hold, with nobody to hand the browser to: `browser_type` on a password, card or ID field is
-//! refused. A JavaScript dialog stops its page until somebody answers it, and nobody can here: Nexus answers each one
+//! refused. Nexus's gate decides each site and purchase in the engine (`browser_routing::gate`). This browser only
+//! keeps its word: no page on a host without a yes is read or driven. A JavaScript dialog stops its page until somebody answers it, and nobody can here: Nexus answers each one
 //! ([`dialog_answer`]), and the agent hears of it.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use nexus_workbench::browser_routing::fields;
+use nexus_workbench::browser_routing::gate::{self, Purchase, Word};
 use nexus_workbench::browser_routing::machine::{Tab as PushedTab, Tabs};
 use nexus_workbench::browser_routing::server::{self, moves, route};
+use nexus_workbench::browser_routing::{fields, purchase, site};
 use serde_json::{Value, json};
 
 use super::devtools::Devtools;
@@ -174,20 +176,30 @@ impl Machine {
         active.or(state.tabs.first()).map(|tab| tab.url.clone())
     }
 
-    /// The tabs, for `browser_tabs`, in the app's shape.
-    pub(crate) fn tabs_value(&self) -> Value {
+    /// The tabs, for `browser_tabs`, in the app's shape. A tab on a site with no yes shows its site alone.
+    pub(crate) fn tabs_value(&self, word: &Word) -> Value {
         let state = lock(&self.state);
         json!({
             "active": state.active,
-            "tabs": state.tabs.iter().map(|tab| json!({
-                "tab": tab.id,
-                "url": tab.url,
-                "title": tab.title,
-                "active": state.active.as_deref() == Some(tab.id.as_str()),
-                "loading": tab.loading,
-                "agentAllowed": true,
-            })).collect::<Vec<_>>(),
+            "tabs": state.tabs.iter().map(|tab| {
+                let allowed = word.allows(&tab.url);
+                json!({
+                    "tab": tab.id,
+                    "url": if allowed { tab.url.clone() } else { site::host_of(&tab.url).unwrap_or_default() },
+                    "title": if allowed { tab.title.as_str() } else { "" },
+                    "active": state.active.as_deref() == Some(tab.id.as_str()),
+                    "loading": tab.loading,
+                    "agentAllowed": allowed,
+                })
+            }).collect::<Vec<_>>(),
         })
+    }
+
+    fn url_of(&self, tab: &str) -> String {
+        lock(&self.state)
+            .find(tab)
+            .map(|found| found.url.clone())
+            .unwrap_or_default()
     }
 
     /// The tabs as the host pushes them to the app.
@@ -232,14 +244,24 @@ impl Machine {
         }
     }
 
+    /// Runs one call, as Nexus's gate allows ([`Word`]): no page on a host without a yes is read or driven. The call
+    /// answers `needs_site` instead, before it acts, or after an action moved the page there.
     async fn act(&self, name: &str, args: &Value) -> Result<Value, String> {
+        let word = Word::of(args).ok_or(gate::UNCHECKED)?;
         match name {
-            "browser_tabs" => return Ok(self.tabs_value()),
+            "browser_tabs" => return Ok(self.tabs_value(&word)),
             "browser_new_tab" => {
                 let url = web_url(args["url"].as_str().ok_or("An address is required.")?)?;
+                if !word.allows(&url) {
+                    return Ok(gate::needs_site(&url, None));
+                }
                 let tab = self.new_tab().await?;
                 self.navigate(&tab, &url).await?;
                 lock(&self.state).active = Some(tab.clone());
+                let now = self.url_of(&tab);
+                if !word.allows(&now) {
+                    return Ok(gate::needs_site(&now, Some(json!({"tab": tab}))));
+                }
                 return Ok(json!({"tab": tab, "url": url}));
             }
             _ => {}
@@ -261,9 +283,25 @@ impl Machine {
         if !moves(action) {
             self.wait_loaded(&tab).await?;
         }
+        // The page the call acts on: the address to open, else the tab's page.
+        let target = match action {
+            "navigate" => web_url(args["url"].as_str().ok_or("An address is required.")?)?,
+            _ => self.url_of(&tab),
+        };
+        if !word.allows(&target) {
+            return Ok(gate::needs_site(&target, None));
+        }
+        if let Some(asked) = self.purchase(action, &tab, args, &word, &target).await? {
+            return Ok(asked);
+        }
         let result = self.run(action, &tab, args).await;
         if result.is_ok() && !matches!(name, "browser_read" | "browser_console" | "browser_screenshot") {
             lock(&self.state).active = Some(tab.clone());
+        }
+        // An action that moved the page to a host without a yes says nothing of the new page.
+        let now = self.url_of(&tab);
+        if result.is_ok() && !word.allows(&now) {
+            return Ok(gate::needs_site(&now, Some(json!({"tab": tab}))));
         }
         if name == "browser_console" {
             return result.map(|value| json!({"tab": tab, "logs": value["logs"]}));
@@ -276,6 +314,37 @@ impl Machine {
                 json!({"tab": tab, "result": value})
             }
         })
+    }
+
+    /// Nexus's purchase check before a click or typing on tab `tab`, on the page at `url`: an answer instead of the
+    /// action, or None to go on. The control's own words decide ([`purchase::looks_like_purchase`]).
+    async fn purchase(
+        &self,
+        action: &str,
+        tab: &str,
+        args: &Value,
+        word: &Word,
+        url: &str,
+    ) -> Result<Option<Value>, String> {
+        if !matches!(action, "click" | "type") || matches!(word.purchase, Purchase::None | Purchase::No) {
+            return Ok(None);
+        }
+        if action == "type" && word.purchase == Purchase::Unsaid {
+            return Ok(None);
+        }
+        let selector = selector(args)?;
+        let words = self
+            .evaluate(tab, &format!("window.__nxPreview.words({})", json!(selector)))
+            .await?;
+        let words = words.as_str().unwrap_or_default();
+        // The control as the person said yes to it: its words, where it is, and the page's host.
+        let control = format!("{words} | {selector} | {}", site::host_of(url).unwrap_or_default());
+        match &word.purchase {
+            Purchase::Unsaid if purchase::looks_like_purchase(words) => Err(purchase::UNSAID.into()),
+            Purchase::Check => Ok(Some(gate::needs_purchase(url, &control))),
+            Purchase::Confirmed(said) if *said != control => Err(gate::CHANGED.into()),
+            _ => Ok(None),
+        }
     }
 
     /// A JPEG of tab `tab`'s viewport (else the active tab's) for the app, under [`FRAME_BYTES`].

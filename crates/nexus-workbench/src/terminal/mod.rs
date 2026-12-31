@@ -3,8 +3,6 @@
 mod api;
 mod attribution;
 pub(crate) mod leftover;
-#[cfg(feature = "opencode")]
-pub(crate) use api::{lease_write_tools, stages_command_tool};
 mod observe;
 pub(crate) mod output_wait;
 #[cfg(all(test, unix))]

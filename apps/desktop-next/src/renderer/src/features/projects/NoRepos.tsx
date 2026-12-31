@@ -50,7 +50,7 @@ export function NoRepos({ org, admins, onChange }: { org: string; admins: readon
         </div>
       ) : (
         need !== 'nothing' && (
-          <Button variant="primary" disabled={!need} onClick={start}>
+          <Button disabled={!need} onClick={start}>
             Connect GitHub
           </Button>
         )

@@ -606,6 +606,18 @@ impl Workbench {
         )
     }
 
+    /// The agent checks of every subsession start, local or cloud: another agent than the parent's only while
+    /// cross-agent subsessions are on, and only an agent the person left on for subsessions.
+    pub(crate) fn child_agent_allowed(&self, parent: SessionAgent, child: SessionAgent) -> Result<(), OrchError> {
+        if child != parent && self.config().cross_agent_off {
+            return refuse(
+                OrchCode::AgentNotAllowed,
+                cross_agent_refusal(parent, "starts only {agent} subsessions"),
+            );
+        }
+        self.subsession_agent_allowed(child)
+    }
+
     /// Applies this computer's subsession settings and watched command wake-up limit.
     /// Existing sessions keep their own subsession switch.
     pub fn set_subsessions(&self, subsessions: Subsessions) {
@@ -1101,15 +1113,8 @@ impl Workbench {
                 ),
             );
         }
-        // Any agent, on either route, unless the person turned cross-agent subsessions off. A child of another agent runs
-        // on that agent's account chosen in Settings ([`child_via`], `account` below).
-        if child.agent != p.agent && self.config().cross_agent_off {
-            return refuse(
-                OrchCode::AgentNotAllowed,
-                cross_agent_refusal(p.agent, "starts only {agent} subsessions"),
-            );
-        }
-        self.subsession_agent_allowed(child.agent)?;
+        // A child of another agent runs on that agent's account chosen in Settings ([`child_via`], `account` below).
+        self.child_agent_allowed(p.agent, child.agent)?;
         if link.spawned_by == SPAWNED_BY_AGENT {
             agent_may_spend(p, child.agent)?;
         }
@@ -1656,6 +1661,26 @@ impl Workbench {
     pub(crate) fn mode_ceiling_of(&self, thread_id: &str) -> crate::Result<Option<PermissionMode>> {
         let record = self.record(thread_id)?;
         Ok(self.mode_ceiling(&self.ancestors(&record)?))
+    }
+
+    /// The mode a session's tools run in now: its own mode in force, never above the sessions it was started under.
+    pub(crate) fn effective_mode(&self, record: &ThreadRecord) -> Result<PermissionMode, OrchError> {
+        let mode = self.mode_in_force(record);
+        Ok(self
+            .mode_ceiling_of(&record.summary.id)?
+            .map_or(mode, |ceiling| mode.lower(ceiling)))
+    }
+
+    /// Runs Nexus's gate for a call of `tool` of `server` by the session `session`, in the mode in force now: Ok when
+    /// the call may run. An ask waits for the person's answer ([`crate::tool_policy::ask`]).
+    pub async fn gate_tool(
+        &self,
+        session: &str,
+        server: crate::tool_policy::Server,
+        tool: &str,
+        input: &serde_json::Value,
+    ) -> Result<(), OrchError> {
+        crate::tool_policy::ask::gate(self, session, server, tool, input).await
     }
 
     /// Checks the effective mode before an agent changes a session or a schedule.

@@ -102,8 +102,11 @@ function Runs({ held, triggers }: { held: History; triggers: Trigger[] | undefin
 /** A session that the bot started has its title once it ended. */
 function sessionsOf(run: Run, runs: readonly Run[]) {
   const workers = workersOf(run, runs)
-  const own = run.sessions.map(({ id, role }, n) => ({ id, label: (role === 'worker' && workers.find(({ session }) => session === id)?.title) || (run.turn && role === 'run' ? 'Conversation' : sessionLabel(run.sessions, n)) }))
-  return [...own, ...workers.filter(({ session }) => !own.some(({ id }) => id === session)).map(({ session, title }) => ({ id: session, label: title ?? 'Worker' }))]
+  const sessions = run.sessions.map((one) => ({ ...one, title: workers.find(({ session }) => session === one.id)?.title }))
+  for (const { session, title } of workers) {
+    if (!sessions.some(({ id }) => id === session)) sessions.push({ id: session, role: 'worker', title })
+  }
+  return sessions.map(({ id, role }, at) => ({ id, label: run.turn && role === 'run' ? 'Conversation' : sessionLabel(sessions, at) }))
 }
 
 const WOKE: Record<Woke['icon'], IconType> = { schedule: CalendarClock, github: KIND_ICONS.github!, slack: KIND_ICONS.slack!, linear: KIND_ICONS.linear!, chat: MessageCircle, bot: BotIcon, hand: Hand, event: Zap }
@@ -117,9 +120,9 @@ function RunRow({ run, sessions, trigger, open, toggle }: { run: Run; sessions: 
   const when = whenOf(run.queuedAt, at)
   return (
     <li className="border-b border-border">
-      <button type="button" aria-expanded={open} aria-label={[state, when, woke.short, outcome.text].join(', ')} onClick={toggle} className={cn(GRID, 'transition-state h-9 w-full rounded-sm text-left hover:bg-hover active:bg-pressed')}>
+      <button type="button" aria-expanded={open} aria-label={[state, when, woke.short, outcome.text].join(', ')} onClick={toggle} className={cn(GRID, 'transition-state min-h-9 w-full rounded-sm text-left hover:bg-hover active:bg-pressed')}>
         <Mark mark={mark} />
-        <span className="truncate text-secondary tabular-nums">{when}</span>
+        <span className="py-1 text-balance text-secondary tabular-nums">{when}</span>
         <span className={cn('flex min-w-0 items-center gap-2 text-secondary', WIDE)}>
           <Icon icon={WOKE[woke.icon]} size={14} className="text-icon" />
           <span title={woke.full} className="truncate">{woke.short}</span>

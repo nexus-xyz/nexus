@@ -5,6 +5,8 @@
 //! The desktop takes the commands of every synced thread on this computer (`control_desktop_commands_once`). A CLI run
 //! takes only its own thread's commands: two runs share one device inbox, and neither claims the other's.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use futures::future::BoxFuture;
@@ -31,6 +33,17 @@ pub const POLICY_GRACE: Duration = Duration::from_secs(120);
 
 /// The last content policy read: for whom, and when.
 pub(crate) type ReadPolicy = (Identity, Instant, ContentPolicy);
+
+/// What the command pass keeps between passes.
+#[derive(Default)]
+pub(crate) struct PassMemory {
+    /// When each thread last got a notice for a phone command whose sender did not verify: at most one in
+    /// [`UNVERIFIED_NOTICE_EVERY`].
+    notices: Mutex<HashMap<String, Instant>>,
+    /// The failed inbox reads in a row, and when the last one failed: the next read waits ([`read_retry`]), so a
+    /// device Gateway does not trust is not asked about every pass.
+    read_failed: Mutex<Option<(Instant, u32)>>,
+}
 
 /// How many more times a claim whose answer was lost is sent, and the first wait before it (it grows each time).
 const CLAIM_RETRIES: u32 = 2;
@@ -209,7 +222,8 @@ impl Workbench {
     /// Whether the last inbox read failed too recently for another ([`read_retry`]).
     fn control_read_waits(&self) -> bool {
         self.inner
-            .control_read_failed
+            .control_pass
+            .read_failed
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .is_some_and(|(at, failures)| at.elapsed() < read_retry(failures))
@@ -217,7 +231,12 @@ impl Workbench {
 
     /// Counts a failed inbox read, or clears the count after one that answered.
     fn control_read_result(&self, answered: bool) {
-        let mut failed = self.inner.control_read_failed.lock().unwrap_or_else(|p| p.into_inner());
+        let mut failed = self
+            .inner
+            .control_pass
+            .read_failed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         *failed = (!answered).then(|| {
             let failures = failed.map_or(0, |(_, failures)| failures.saturating_add(1));
             (Instant::now(), failures)
@@ -272,7 +291,12 @@ impl Workbench {
     /// [`UNVERIFIED_NOTICE_EVERY`].
     fn control_notice(&self, local: &str, rejection: Rejection, verified: bool) {
         if !verified {
-            let mut last = self.inner.control_notices.lock().unwrap_or_else(|p| p.into_inner());
+            let mut last = self
+                .inner
+                .control_pass
+                .notices
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
             let now = Instant::now();
             last.retain(|_, at| now.duration_since(*at) < UNVERIFIED_NOTICE_EVERY);
             if last.contains_key(local) {
