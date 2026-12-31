@@ -2,6 +2,10 @@ import { strict as assert } from 'node:assert'
 import type { Page } from 'playwright-core'
 import type { Shots } from './shots'
 import { pickOnGithub } from './first-run'
+import { touch } from './phone-composer'
+
+/** For the Cloud machines page on a server that has neither plan sign-ins nor own clouds: it answers 404, and the page shows neither. */
+const OLDER = '404'
 
 const row = (page: Page, name: RegExp) => page.getByRole('button', { name }).first()
 
@@ -100,6 +104,24 @@ export async function endedTyping(page: Page, file?: string) {
   // What became of the message is asked a moment after the end.
   await page.getByRole('list', { name: 'Messages not sent' }).waitFor({ timeout: 20_000 })
 }
+
+/** The tiles stand where they stand with and without the way to a plan that has the size. */
+const sizeLocked = (phone?: true): Shots[string] => ({
+  size: phone && [390, 844],
+  refused: OLDER,
+  world: 'large-locked',
+  path: '/settings?section=cloud-machines',
+  run: async (page) => {
+    if (phone) await touch(page)
+    const upgrade = page.locator('button', { hasText: 'Upgrade for Large' })
+    await upgrade.waitFor()
+    const top = async () => (await page.getByRole('radio', { name: /^Auto/ }).boundingBox())!.y
+    const before = await top()
+    await upgrade.evaluate((el) => (el.style.display = 'none'))
+    assert.equal(await top(), before, 'the cards move when the way to upgrade shows')
+    await upgrade.evaluate((el) => (el.style.display = ''))
+  },
+})
 
 export default {
   'panel-failed': machinePanel('failed'),
@@ -484,6 +506,7 @@ export default {
     },
   },
   'pushed-held': {
+    refused: OLDER,
     world: 'machines-pushed',
     path: '/settings?section=cloud-machines',
     run: async (page) => {
@@ -517,6 +540,7 @@ export default {
   },
   /** GitHub and the person's plans, where they look for them, and the way to a session. */
   setup: {
+    refused: OLDER,
     world: 'cloud-needs',
     path: '/settings?section=cloud-machines',
     run: async (page) => {
@@ -552,6 +576,7 @@ export default {
     },
   },
   now: {
+    refused: OLDER,
     path: '/settings?section=cloud-machines',
     run: async (page) => {
       await page.getByText(/Sleeps in \d+ min/).waitFor()
@@ -559,10 +584,55 @@ export default {
       await page.getByRole('button', { name: 'Wake: Check the release notes' }).waitFor()
     },
   },
+  size: {
+    refused: OLDER,
+    path: '/settings?section=cloud-machines',
+    run: async (page) => {
+      await page.getByRole('radio', { name: /^Auto/, checked: true }).waitFor()
+      await page.getByRole('radio', { name: /^Large/ }).click()
+      await page.getByText('twice as much').waitFor()
+      await page.getByRole('radio', { name: /^Large/, checked: true }).waitFor()
+    },
+  },
+  'size-locked': sizeLocked(),
+  'size-locked-phone': sizeLocked(true),
+  // A server from before the sizes: no size, no time, and everything that is left works.
+  'no-sizes': {
+    refused: OLDER,
+    world: 'no-sizes',
+    path: '/settings?section=cloud-machines',
+    size: [1280, 1500],
+    run: async (page) => {
+      const put = page.getByRole('button', { name: 'Put to sleep: Check the release notes' })
+      await put.waitFor()
+      await page.getByRole('combobox', { name: 'Sleep after' }).waitFor()
+      const asked = () => page.evaluate(() => performance.getEntriesByType('resource').filter((one) => one.name.endsWith('/v1/cloud/machine-settings')).length)
+      assert.equal(await asked(), 1)
+      assert.equal(await page.getByRole('region', { name: 'Size' }).count(), 0)
+      assert.equal(await page.getByRole('radio', { name: /^(Auto|Small|Medium|Large)/ }).count(), 0)
+      assert.equal(await page.locator('main').getByText(/this month|Couldn't/i).count(), 0)
+      await put.click()
+      const wake = page.getByRole('button', { name: 'Wake: Check the release notes' })
+      await wake.click()
+      await wake.waitFor({ state: 'detached' })
+      await put.waitFor({ timeout: 20_000 })
+      await page.getByRole('combobox', { name: 'Sleep after' }).click()
+      await page.getByRole('option', { name: '1 hour' }).click()
+      await page.getByRole('combobox', { name: 'Sleep after' }).getByText('1 hour').waitFor()
+      await page.getByRole('button', { name: 'More options' }).click()
+      await page.getByRole('switch', { name: 'Browser work' }).click()
+      await page.getByRole('switch', { name: 'Browser work', checked: false }).waitFor()
+      await page.getByRole('button', { name: 'More options' }).click()
+      assert.equal(await page.getByRole('alert').count(), 0)
+      assert.equal(await asked(), 1)
+    },
+  },
   awake: {
+    refused: OLDER,
     path: '/settings?section=keep-awake',
     size: [900, 760],
     run: async (page) => {
+      await page.getByRole('button', { name: 'More options' }).click()
       await page.getByRole('switch', { name: 'Browser work' }).click()
       await page.getByRole('switch', { name: 'Browser work', checked: false }).waitFor()
       await page.getByRole('switch', { name: 'Browser work' }).scrollIntoViewIfNeeded()

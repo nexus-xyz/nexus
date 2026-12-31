@@ -40,7 +40,8 @@ test('the list says when a machine sleeps and why', () => {
   expect(row({ state: 'ready' })).toMatchObject({ state: 'Awake', action: 'sleep' })
   expect(row({ state: 'ready', sleepAt: NOW + 7.2 * 60_000 })).toMatchObject({ state: 'Sleeps in 8 min', tone: 'soon' })
   expect(row({ state: 'ready', sleepAt: NOW + 16 * 60_000 }).state).toBe('Awake')
-  expect(row({ state: 'sleeping', stopReason: 'idle', sleepingSince: '2026-12-23T11:20:00Z', nextRunAt: '2026-12-23T18:00:00Z' })).toMatchObject({ line: 'Slept at 11:20 when idle. Wakes at 18:00 for a scheduled run.', action: 'wake' })
+  expect(row({ state: 'sleeping', stopReason: 'idle', sleepingSince: '2026-12-23T11:20:00Z', nextRunAt: '2026-12-23T18:00:00Z' })).toMatchObject({ line: 'Wakes at 18:00', more: 'Slept at 11:20 when idle. Wakes at 18:00 for a scheduled run.', action: 'wake' })
+  expect(row({ state: 'sleeping', stopReason: 'idle', sleepingSince: '2026-12-23T11:20:00Z' })).toMatchObject({ line: undefined, more: 'Slept at 11:20 when idle.' })
   expect(row({ state: 'new-state' }).action).toBeUndefined()
 })
 
