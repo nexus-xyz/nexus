@@ -2,6 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useCallback } from 'react'
 import { useWeb } from '@/features/settings'
 import { samePerson } from '@/models/scope'
+import { site } from '@/services/site'
 import type { Billing } from '@shared/rest/billing'
 
 /** What Stripe's page or the bank's can change. Usage moves by itself, so it is left out. */
@@ -32,15 +33,20 @@ export function rereadMs(data: Billing | undefined, now = Date.now()): number | 
   return false
 }
 
-/** Opens a page where money or the card is handled, and watches for what it changes. */
+/**
+ * Opens a page where money or the card is handled, and watches for what it changes. On the website it takes this tab, as
+ * Stripe comes back to it, and a new tab after a server's answer is blocked. `beside`: a page that does not come back.
+ */
 export function useStripe() {
   const web = useWeb()
   const client = useQueryClient()
   return useCallback(
-    (url: string) => {
+    (url: string, { beside = false } = {}) => {
+      if (!url.startsWith('https://')) throw new Error("Couldn't open Stripe. Try again.")
       const data = client.getQueryData<Billing>(['billing'])
       if (data) leftForStripe(data)
-      web.openUrl(url)
+      if (site && !beside) location.assign(url)
+      else web.openUrl(url)
     },
     [web, client],
   )

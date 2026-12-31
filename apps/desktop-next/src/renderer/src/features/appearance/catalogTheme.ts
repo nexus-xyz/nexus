@@ -6,7 +6,7 @@ import { accountForm, catalogNames } from './palette'
 // like an imported theme. Read only when a theme is installed.
 
 /** The terminal's two, which publish leaves out, come back too. */
-const ACCOUNT_TOKEN: Readonly<Record<string, string>> = { ...catalogNames, terminal: 'nx-terminal', 'terminal-text': 'nx-terminal-text' }
+export const ACCOUNT_TOKEN: Readonly<Record<string, string>> = { ...catalogNames, terminal: 'nx-terminal', 'terminal-text': 'nx-terminal-text' }
 
 /** A catalog item's title as a theme's name: the letters, numbers, spaces and `. _ ' -` the rules allow, up to 40. */
 export function themeName(title: string): string {

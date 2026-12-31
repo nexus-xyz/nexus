@@ -12,9 +12,9 @@ import { LaterMenu } from './LaterMenu'
 
 /** The place of a card that needs the person. `end`: over its lower corner, when the pointer is on it. */
 export const NeedCard = ({ children, end }: { children: ReactNode; end?: ReactNode }) => (
-  <li className="group/card relative flex min-w-0 flex-col gap-3 rounded-lg bg-well p-4">
+  <li className="group/card relative flex min-w-0 flex-col gap-3 rounded-lg bg-well p-4 phone:has-[[data-later]]:[&_[data-answers]]:pr-9">
     {children}
-    {end && <span className="absolute right-3 bottom-3.5 opacity-0 transition-state group-focus-within/card:opacity-100 group-hover/card:opacity-100 has-data-[state=open]:opacity-100 [@media(hover:none)]:opacity-100">{end}</span>}
+    {end && <span data-later className="absolute right-3 bottom-3.5 opacity-0 transition-state group-focus-within/card:opacity-100 group-hover/card:opacity-100 has-data-[state=open]:opacity-100 [@media(hover:none)]:opacity-100">{end}</span>}
   </li>
 )
 
@@ -27,7 +27,7 @@ export const Plain = ({ mark, title, children, actions }: { mark: ReactNode; tit
         {children}
       </div>
     </div>
-    <div className={cn('mt-auto flex flex-wrap items-center gap-2', !!mark && 'pl-11')}>{actions}</div>
+    <div data-answers className={cn('mt-auto flex flex-wrap items-center gap-2', !!mark && 'pl-11')}>{actions}</div>
   </>
 )
 

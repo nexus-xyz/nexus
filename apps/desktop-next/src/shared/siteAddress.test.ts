@@ -102,5 +102,6 @@ test('each page of Settings that the website has too is at its address', () => {
   expect(fromSite('/observe', '?view=spend&model=m&from=2026-12-01&to=2026-12-03')).toBe('/settings?model=m&from=2026-12-01&to=2026-12-03&section=usage-calls')
   expect(fromSite('/observe', '?view=sessions&agent=codex')).toBe('/settings?view=sessions&agent=codex&section=usage-calls')
   expect(fromSite('/repositories', '?notice=Linked')).toBe('/settings?notice=Linked&section=repositories')
+  expect(fromSite('/billing')).toBe('/settings?section=billing')
   expect(fromSite('/settings/data', '', '#retention-days')).toBe('/settings?row=retention-days&section=data')
 })

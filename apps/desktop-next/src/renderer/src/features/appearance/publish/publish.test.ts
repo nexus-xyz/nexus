@@ -4,7 +4,7 @@ import type { Rest, RestApi } from '@shared/rest/api'
 import type { Choices, Palette } from '@shared/rest/colours'
 import colourCalls from '@shared/rest/colours/calls'
 import { MOTION, saveBackground } from './background'
-import { type Held, publishTheme, upload } from './publish'
+import { type Current, type Held, publishCurrent, readBackground, slugOf, upload } from './publish'
 
 // A theme's background kept, worn and published, against the fake Gateway's routes: publishing takes the theme as it
 // is and uploads the pictures this device holds. The fake runs in Node, so it is loaded as it is, out of this page's
@@ -57,7 +57,7 @@ beforeEach(() => {
 
 const gateway = new Gateway({ base: 'https://gateway.test', token: 'nexus-token', client: 'test' }) as unknown as Rest
 const calls = colourCalls as unknown as Record<string, (params: unknown, rest: Rest) => Promise<unknown>>
-const call = (<M extends keyof RestApi>(name: M, params: RestApi[M]['params']) => calls[name]!(params, gateway)) as Parameters<typeof publishTheme>[0]
+const call = (<M extends keyof RestApi>(name: M, params: RestApi[M]['params']) => calls[name]!(params, gateway)) as Parameters<typeof publishCurrent>[0]
 
 /** The pictures this device holds, in memory. */
 function held(entries: Record<string, { png: string; sent?: boolean }> = {}): Held & { entries: typeof entries } {
@@ -76,39 +76,56 @@ const THEME: Palette = { version: 1, name: 'Dusk', dark: { 'nx-bg': '#14161a', '
 const items = () => world.rest!.published as { slug: string; manifest: { background?: object } }[]
 const holding = () => held({ [LOCAL_SCENE]: { png: base64(SCENE) }, [LOCAL_MASK]: { png: base64(MASK) } })
 
-describe('publishing the theme the person wears', () => {
-  it('takes it as it is, uploads the pictures Gateway does not have yet, and names them in the manifest', async () => {
+/** What is on screen: the Dusk theme's colours and layout, and its scene behind the app. */
+const COLOURS = { dark: { main: '#14161a', text: '#e6e6e6' } }
+const CURRENT: Current = { name: 'Dusk', colours: COLOURS, layout: LAYOUT, background: readBackground(BACKGROUND) }
+
+describe('publishing the current theme', () => {
+  it('takes what is on screen, uploads the pictures Gateway does not have yet, and names them in the manifest', async () => {
     const pictures = holding()
-    expect(await publishTheme(call, { id: 'custom-dusk', theme: THEME }, pictures)).toEqual({ handle: 'sam', slug: 'custom-dusk' })
+    expect(await publishCurrent(call, CURRENT, pictures)).toEqual({ handle: 'sam', slug: 'dusk' })
     expect(sent).toEqual([
       { path: 'POST /v1/profile/assets', type: 'image/png' },
       { path: 'POST /v1/profile/assets', type: 'image/png' },
       { path: 'POST /v1/profile/items', type: 'application/json' },
     ])
     const [scene, mask] = [await hash(SCENE), await hash(MASK)]
-    expect(items()[0]!.manifest).toEqual({ dark: { main: '#14161a', text: '#e6e6e6' }, layout: LAYOUT, background: { ...BACKGROUND, scene: `sha256:${scene}`, mask: `sha256:${mask}` } })
+    expect(items()[0]!.manifest).toEqual({ ...COLOURS, layout: LAYOUT, background: { ...BACKGROUND, scene: `sha256:${scene}`, mask: `sha256:${mask}` } })
     expect(pictures.entries[scene]).toEqual({ png: base64(SCENE), sent: true })
+  })
+  it('publishes the same name again as its next version', async () => {
+    await publishCurrent(call, CURRENT, holding())
+    sent.length = 0
+    expect(await publishCurrent(call, { ...CURRENT, colours: { dark: { main: '#101010', text: '#f0f0f0' } } }, holding())).toEqual({ handle: 'sam', slug: 'dusk' })
+    expect(sent.map(({ path }) => path).filter((path) => !path.includes('assets'))).toContain('PATCH /v1/profile/items/dusk')
+    expect(items()).toHaveLength(1)
+    expect(items()[0]!.manifest).toMatchObject({ dark: { main: '#101010' } })
+  })
+  it('takes its slug from the name, away from the names Gateway keeps', async () => {
+    expect(slugOf('Café Noir  2!')).toBe('cafe-noir-2')
+    expect(slugOf('***')).toBe('theme')
+    expect(await publishCurrent(call, { ...CURRENT, name: 'Settings', background: null }, held())).toEqual({ handle: 'sam', slug: 'settings-theme' })
   })
   it('uploads nothing that Gateway already has', async () => {
     const [scene, mask] = [await hash(SCENE), await hash(MASK)]
     // Uploaded when the background was worn.
     for (const picture of [SCENE, MASK]) await upload(call, base64(picture), [96, 64])
     sent.length = 0
-    const pictures = held({ [scene]: { png: base64(SCENE), sent: true }, [mask]: { png: base64(MASK), sent: true } })
-    await publishTheme(call, { id: 'custom-dusk', theme: { ...THEME, background: { ...BACKGROUND, scene: `sha256:${scene}`, mask: `sha256:${mask}` } } }, pictures)
+    const there = readBackground({ ...BACKGROUND, scene: `sha256:${scene}`, mask: `sha256:${mask}` })
+    await publishCurrent(call, { ...CURRENT, background: there }, held({ [scene]: { png: base64(SCENE), sent: true }, [mask]: { png: base64(MASK), sent: true } }))
     expect(sent.map(({ path }) => path)).toEqual(['POST /v1/profile/items'])
     // A background installed from the catalog: its pictures are on Gateway, and this device holds none.
     sent.length = 0
-    await publishTheme(call, { id: 'custom-dusk-2', theme: { ...THEME, background: { ...BACKGROUND, scene: `sha256:${scene}`, mask: `sha256:${mask}` } } }, held())
+    await publishCurrent(call, { ...CURRENT, name: 'Dusk 2', background: there }, held())
     expect(sent.map(({ path }) => path)).toEqual(['POST /v1/profile/items'])
   })
-  it('publishes the colours alone when the theme has no background', async () => {
-    await publishTheme(call, { id: 'custom-ink', theme: { version: 1, name: 'Ink', dark: THEME.dark } }, held())
-    expect(items()[0]!.manifest).toEqual({ dark: { main: '#14161a', text: '#e6e6e6' } })
+  it('publishes the colours alone where Nexus draws its own art, or nothing, behind the app', async () => {
+    await publishCurrent(call, { name: 'Ink', colours: COLOURS, background: null, art: 'Lattice' }, held())
+    expect(items()[0]!.manifest).toEqual(COLOURS)
   })
   it('says so when this Gateway keeps no pictures yet, and publishes nothing', async () => {
     gatewayIs.withoutAssets = true
-    await expect(publishTheme(call, { id: 'custom-dusk', theme: THEME }, holding())).rejects.toThrow("This Nexus server can't keep theme backgrounds yet.")
+    await expect(publishCurrent(call, CURRENT, holding())).rejects.toThrow("This Nexus server can't keep theme backgrounds yet.")
     expect(sent.some(({ path }) => path === 'POST /v1/profile/items')).toBe(false)
   })
 })

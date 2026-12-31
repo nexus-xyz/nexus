@@ -97,7 +97,7 @@ const ROW = 'group/row transition-state relative flex min-h-8 shrink-0 items-cen
 
 /** What a row says. It makes room for the buttons while they show. */
 const Words = ({ onEdit, children, end }: { onEdit(): void; children: ReactNode; end?: ReactNode }) => (
-  <span className="flex min-w-0 flex-1 items-center gap-2 group-has-focus-visible/row:mr-38 group-hover/row:mr-38 [@media(hover:none)]:mr-38 [@media(hover:none)]:grid [@media(hover:none)]:grid-cols-1 [@media(hover:none)]:gap-0">
+  <span className="flex min-w-0 flex-1 items-center gap-2 group-has-focus-visible/row:mr-38 group-hover/row:mr-38 [@media(hover:none)]:mr-38 phone:mr-46! [@media(hover:none)]:grid [@media(hover:none)]:grid-cols-1 [@media(hover:none)]:gap-0">
     <span title={typeof children === 'string' ? children : undefined} className="min-w-0 flex-1 fade-end text-foreground" onDoubleClick={onEdit}>
       {children}
     </span>

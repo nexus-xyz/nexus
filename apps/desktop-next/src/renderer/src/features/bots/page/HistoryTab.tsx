@@ -18,7 +18,7 @@ import { workersOf } from '../rules/turns'
 
 const FOLLOW = 5000
 const key = (bot: string) => ['bot-history', bot]
-const GRID = 'grid grid-cols-[20px_132px_minmax(120px,230px)_minmax(0,1fr)_64px_minmax(56px,auto)] items-center gap-x-3 px-2 @max-[720px]:grid-cols-[20px_120px_minmax(0,1fr)_minmax(56px,auto)]'
+const GRID = 'grid grid-cols-[20px_132px_minmax(120px,230px)_minmax(0,1fr)_64px_minmax(56px,auto)] items-center gap-x-3 px-2 @max-[720px]:grid-cols-[20px_120px_minmax(0,1fr)_minmax(56px,auto)] phone:grid-cols-[20px_minmax(0,1fr)_auto]!'
 /** What a narrow page leaves out: a press on the row says it. */
 const WIDE = '@max-[720px]:hidden'
 
@@ -82,7 +82,7 @@ function Runs({ held, triggers }: { held: History; triggers: Trigger[] | undefin
   const [open, setOpen] = useState<readonly string[]>([])
   return (
     <div className="text-sm">
-      <div aria-hidden className={cn(GRID, 'h-8 border-b border-border text-xs text-faint')}>
+      <div aria-hidden className={cn(GRID, 'h-8 border-b border-border text-xs text-faint phone:hidden')}>
         <span />
         <span>When</span>
         <span className={WIDE}>Triggered by</span>
@@ -120,16 +120,16 @@ function RunRow({ run, sessions, trigger, open, toggle }: { run: Run; sessions: 
   const when = whenOf(run.queuedAt, at)
   return (
     <li className="border-b border-border">
-      <button type="button" aria-expanded={open} aria-label={[state, when, woke.short, outcome.text].join(', ')} onClick={toggle} className={cn(GRID, 'transition-state min-h-9 w-full rounded-sm text-left hover:bg-hover active:bg-pressed')}>
+      <button type="button" aria-expanded={open} aria-label={[state, when, woke.short, outcome.text].join(', ')} onClick={toggle} className={cn(GRID, 'transition-state min-h-9 phone:min-h-11 phone:py-2 w-full rounded-sm text-left hover:bg-hover active:bg-pressed')}>
         <Mark mark={mark} />
         <span className="py-1 text-balance text-secondary tabular-nums">{when}</span>
         <span className={cn('flex min-w-0 items-center gap-2 text-secondary', WIDE)}>
           <Icon icon={WOKE[woke.icon]} size={14} className="text-icon" />
           <span title={woke.full} className="truncate">{woke.short}</span>
         </span>
-        <span title={outcome.text} className={cn('truncate', TONES[outcome.tone])}>{outcome.text}</span>
+        <span title={outcome.text} className={cn('truncate phone:col-span-2 phone:col-start-2 phone:row-start-2 phone:line-clamp-2 phone:whitespace-normal', TONES[outcome.tone])}>{outcome.text}</span>
         <span className={cn('text-right text-muted-foreground tabular-nums', WIDE)}>{tookOf(run, at)}</span>
-        <span className="text-right text-muted-foreground tabular-nums">{costOf(run.spendMicros)}</span>
+        <span className="text-right text-muted-foreground tabular-nums phone:col-start-3 phone:row-start-1">{costOf(run.spendMicros)}</span>
       </button>
       <Collapse open={open}>
         <dl className="selectable grid grid-cols-[72px_minmax(0,1fr)] gap-x-3 gap-y-2 pt-1 pr-2 pb-3.5 pl-10 text-sm">

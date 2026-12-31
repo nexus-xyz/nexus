@@ -1,3 +1,5 @@
+// First: it takes the bank's secrets out of the address before anything asks for it.
+import './services/stripeSecrets'
 import './idleCallback'
 import { loadPageAgain, reloadWhenOld } from './services/newBuild'
 

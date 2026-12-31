@@ -1,7 +1,7 @@
 import { ArrowLeft, ArrowRight, PanelLeft, Search, SquarePen } from 'lucide-react'
 import type { ComponentProps } from 'react'
 import { keyCaps } from '@/models/keys'
-import { useNavigation, useRoute } from '@/models/navigation'
+import { hasOwnBack, useNavigation, useRoute } from '@/models/navigation'
 import { commands } from '@/models/registry'
 import { usePhone } from '@/models/settings'
 import { cn } from '@/lib/cn'
@@ -32,6 +32,7 @@ const foldName = ({ sidebar, files }: Shown) => (files !== undefined ? (files ? 
  *  far end of its head. `width`: the sidebar's. */
 export function WindowButtons({ lead, width, tiny, own, ...shown }: Shown & { lead: number; width: string; tiny: boolean; own: boolean }) {
   const back = useNavigation((s) => s.back.length > 0)
+  const ownBack = useNavigation((s) => hasOwnBack(s.route))
   const forward = useNavigation((s) => s.forward.length > 0)
   const { sidebar } = shown
   const inCard = tiny && sidebar && !own
@@ -39,14 +40,14 @@ export function WindowButtons({ lead, width, tiny, own, ...shown }: Shown & { le
   const phone = usePhone()
   const home = useRoute().name === 'home'
   return (
-    <div className={cn('slide-panel no-drag absolute left-3', tiny && !own ? 'top-4' : 'top-1', sidebar || !tiny ? 'z-30' : 'slides-out z-10', inCard && 'translate-x-2')} style={{ marginLeft: lead }}>
-      <AnimatedList className="flex h-7 items-center gap-0.5 phone:gap-4 phone:*:relative phone:*:after:absolute phone:*:after:-inset-2" style={inCard ? { width: `calc(${width} - 22px)` } : undefined}>
+    <div className={cn('slide-panel no-drag absolute left-3 phone:left-1', tiny && !own ? 'top-4 phone:top-2.5' : 'top-1', sidebar || !tiny ? 'z-30' : 'slides-out z-10', inCard && 'translate-x-2')} style={{ marginLeft: lead }}>
+      <AnimatedList className="flex h-7 items-center gap-0.5 phone:h-10 phone:gap-1" style={inCard ? { width: `calc(${width} - 22px)` } : undefined}>
         <Command key="fold" id="sidebar.toggle" icon={PanelLeft} name={foldName(shown)} />
         {/* On a phone it is over the sidebar's list, and New session is there on each page but its own. */}
         {(!phone || sidebar) && <Command key="search" id="palette.open" icon={Search} />}
         {tiny && !sidebar && !(phone && home) && <Command key="new" id="session.new" icon={SquarePen} />}
         {inCard && <span key="room" className="flex-1" />}
-        {(back || !phone) && <Command key="back" id="nav.back" icon={ArrowLeft} disabled={!back} />}
+        {(phone ? back && !ownBack : true) && <Command key="back" id="nav.back" icon={ArrowLeft} disabled={!back} />}
         {(forward || (sidebar && !phone) || !tiny) && <Command key="forward" id="nav.forward" icon={ArrowRight} disabled={!forward} />}
       </AnimatedList>
     </div>

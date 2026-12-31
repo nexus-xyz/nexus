@@ -240,6 +240,7 @@ pub mod setup_user;
 pub mod shell_pty;
 pub mod shown_turns;
 pub mod side_chat;
+mod sign_in_prompt;
 pub mod sign_in_wait;
 pub mod sign_ins;
 pub mod signed_out;
@@ -898,6 +899,8 @@ pub struct Config {
     /// A cloud machine's hold and keep-awake settings ([`machine_awake`]), which its heartbeat reads. None elsewhere, and
     /// by default.
     pub machine_awake: Option<Arc<machine_awake::MachineAwake>>,
+    /// How long a start that waits for the person's sign-in holds a cloud machine.
+    pub sign_in_holds: Duration,
     /// A cloud machine's repositories that are fetched when the task needs them ([`cloud_setup::Later`]). None
     /// elsewhere, and by default.
     pub later_repositories: Option<cloud_setup::Later>,
@@ -947,6 +950,7 @@ impl Default for Config {
             control_records: Vec::new(),
             resume_cut_turns: false,
             machine_awake: None,
+            sign_in_holds: sign_in_prompt::HOLDS,
             later_repositories: None,
             desktop_link: None,
             remote_control_asks: false,
@@ -992,6 +996,7 @@ impl CreationGuard {
 }
 
 /// The execution choice checked at admission, carried with the first message.
+#[derive(Clone)]
 pub(crate) struct AdmittedExecution {
     agent: SessionAgent,
     profile: Option<PathBuf>,
@@ -5964,7 +5969,7 @@ impl Workbench {
         // A Stop ends a bot's input for good, so none of them waits (`cancel_if_stopped`).
         turn.stops = (resumes || (owed && !gateway)).then_some(stops);
         let words = (owed && kept.is_none()).then(|| say.clone());
-        let started = nexus_task::boxed(|| self.start(record, say, user_seq, turn, 0, admitted_execution)).await;
+        let started = sign_in_prompt::run(self, record, say, user_seq, turn, admitted_execution).await;
         let started = match (started, words) {
             // It waits as one that the Stop found in the line does, and the results in front of it with it.
             (Err(error), Some(words)) if error == next_login_line::HELD => {
@@ -7035,6 +7040,7 @@ impl Workbench {
                     detail: Option<launch_failure::Detail>|
          -> Result<bool> {
             drop(steps);
+            sign_in_prompt::close(this, &thread_id, &live, false);
             let said = text.clone();
             let (opener, kept, changes, stopped) = {
                 let _turn_order = live.turn_order();
@@ -7125,6 +7131,8 @@ impl Workbench {
             })
             .err();
 
+        // A prompt that an earlier start left open is this run's from here on: every end of the run closes it.
+        let start = sign_in_prompt::start(self, &record, &live);
         // From here on, a write that fails ends the run as a failed launch does, rather than leave the session
         // registered as running with no agent reading it.
         let opened = (|| {
@@ -7267,13 +7275,7 @@ impl Workbench {
         }
         start_timing::mark("context");
         let mut payer_request = (payer_check == harness::PayerCheck::BeforeSpawn).then(|| request.clone());
-        // A start that the person stops waits for no sign-in any more.
-        let stop = live.clone();
-        let launched = sign_in_wait::unless(
-            Arc::new(move || stop.state().stop.is_some()),
-            self.inner.host.launch(request),
-        );
-        let mut launch = match launched.await {
+        let mut launch = match sign_in_prompt::within(start, self.inner.host.launch(request)).await {
             Ok(launch) => launch,
             Err(_) if stopped(&live) => {
                 return self
@@ -9087,6 +9089,7 @@ impl Workbench {
             && turns
                 .first()
                 .is_some_and(|turn| turn.phase == TurnPhase::Waiting && turn.person_input && turn.seq.is_some());
+        let cut_unread = cut_unread || sign_in_prompt::cut(live, stop, had_turn);
         let mid_turn = sent_turn || (spawned && cut_short) || cut_unread;
         // The person's messages sent behind the turn under way: they show in the session but the agent never answered
         // them. Only the person's wait there: another session's wait in the inbox, which keeps them for the next run.
@@ -9141,6 +9144,7 @@ impl Workbench {
             for row in ended {
                 self.append_from(thread_id, live, row)?;
             }
+            sign_in_prompt::ended(self, thread_id, live, stop, had_turn);
             for request_id in pending {
                 self.append_from(
                     thread_id,
@@ -9644,6 +9648,7 @@ impl Workbench {
         let halted = self.halt_for_interrupt(thread_id);
         let kept = self.stop_line(thread_id);
         self.stop_turn(thread_id, InterruptSource::Person)?;
+        sign_in_prompt::close_left(self, thread_id);
         self.emit_summary(thread_id);
         halted.and(kept)
     }

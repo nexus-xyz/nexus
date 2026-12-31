@@ -13,14 +13,15 @@ import { navigate } from '@/models/navigation'
 import { openTool } from '@/models/pane'
 import { failureOf } from '../failure'
 import { askAgain } from '../again'
+import { startFresh } from '../fresh'
 import { questionOf } from '../conversation'
 import { useCanGoBack } from './States'
 import { plainError } from '@/lib/errorWords'
 import { useAccess } from '@/models/access'
 import { useSignedIn } from '@/models/account'
 import { part, type ToolRow } from '@/models/registry'
-import { openPicker } from '@/features/model-picker'
 import { StopLine, stopOf } from '@/features/pay'
+import { TurnStop } from './TurnStop'
 import { cn } from '@/lib/cn'
 import { segments } from '@/lib/quote'
 import { useAfterDraw } from '@/lib/useAfterDraw'
@@ -33,8 +34,7 @@ import { CitedAnswer, quotesPages } from '@/features/pdf'
 import { serviceNamed } from '@/lib/toolWords'
 import { CallPicture } from './CallLogo'
 import { CardRow, StepRow, UNDER } from './StepRow'
-import { AgentCard } from './AgentCard'
-import { isAgentCall } from '../agentCard'
+import { isAgentCall } from '../callWords'
 import { startedOf } from '../subsessions'
 import { writtenPage } from '@/lib/writtenPage'
 import { Made } from './Made'
@@ -44,6 +44,8 @@ import { TRUST_NOTE } from './trustWords'
 
 /** Not needed while every card is folded. Its place has the height of a row until it is here. */
 const ToolCall = part(() => import('./ToolCall').then((m) => m.ToolCall), 'first')
+/** Most sessions have none. Closed it is one line, as high as its place. */
+const AgentCard = part(() => import('./AgentCard').then((m) => m.AgentCard), 'first')
 const CallCard = part(() => import('./CallCard').then((m) => m.CallCard))
 const NexusCards = part(() => import('./NexusCards').then((m) => m.NexusCards))
 const StartedRow = part<{ row: ToolRow; session: string }>(() => import('./Subsession').then((m) => m.StartedRow))
@@ -89,7 +91,12 @@ export const RowView = memo(function RowView({ row, session, latest, live }: { r
             <StartedRow row={row} session={session} />
           </Suspense>
         )
-      if (isAgentCall(row)) return <AgentCard row={row} session={session} />
+      if (isAgentCall(row))
+        return (
+          <Suspense fallback={<div className="h-9" />}>
+            <AgentCard row={row} session={session} />
+          </Suspense>
+        )
       return row.name === 'AskUserQuestion' ? <Asked row={row} /> : <Call row={row} session={session} />
     case 'inbox':
       return <Inbox row={row} />
@@ -235,7 +242,7 @@ function UserMessage({ row, session }: { row: Extract<Row, { kind: 'user' }>; se
       {row.finds === GETS_STARTED ? <Greeting /> : said.body && <Said body={said.body} session={session} id={key} />}
       {row.earlier && <Versions earlier={row.earlier} />}
       {sending === 'sending' && <OnItsWay id={key.slice(5)} session={session} />}
-      {!sending && row.finds !== GETS_STARTED && <div className="-mb-0.5 h-[22px]"><Late><MessageActions session={session} text={text} images={images} seq={row.seq} at={row.at} /></Late></div>}
+      {!sending && row.finds !== GETS_STARTED && <div className="-mb-0.5 h-[22px] phone:h-8"><Late><MessageActions session={session} text={text} images={images} seq={row.seq} at={row.at} /></Late></div>}
       {(sending === 'failed' || sending === 'unanswered') && (
         <div role="alert" className={cn('flex items-center gap-2 text-xs', sending === 'failed' ? 'text-destructive' : 'text-muted-foreground')}>
           {sending === 'failed' ? `Not sent. ${error}` : "No reply from Nexus yet, so your message may have been sent. You can safely try again: it won't be sent twice."}
@@ -347,9 +354,9 @@ function TurnEnd({ row: { key, seq, status, at, durationMs, costUsd, used, error
   const failed = wrong && !help?.waits
   const plain = error && !stop && !help ? plainError(error) : undefined
   const back = useCanGoBack(session)
+  const question = async () => questionOf((await readBack(session, (live) => !!questionOf(live.rows, key)))?.rows ?? [], key)
   const retry = async () => {
-    const rows = (await readBack(session, (live) => !!questionOf(live.rows, key)))?.rows ?? []
-    const asked = questionOf(rows, key)
+    const asked = await question()
     if (!asked) return
     if (back && asked.seq !== undefined) void askAgain(session, { seq: asked.seq, text: asked.text, images: asked.images })
     else void sendMessage(session, asked.text)
@@ -364,7 +371,7 @@ function TurnEnd({ row: { key, seq, status, at, durationMs, costUsd, used, error
   const facts = [at && exactTime(at), well && words, ...took].filter(Boolean).join(' · ')
   return (
     <div className="flex flex-col gap-1">
-      {stop && <StopLine stop={stop} onRetry={latest && failed ? () => void retry() : undefined} onPickModel={latest ? () => openPicker(true) : undefined} />}
+      {stop && (latest ? <TurnStop session={session} stop={stop} retry={failed ? retry : undefined} startNew={() => void question().then((asked) => startFresh(session, asked?.text))} /> : <StopLine stop={stop} />)}
       <Made session={session} turn={key} seq={seq} />
       <div className={cn('group/turn flex min-h-7 flex-wrap items-center gap-x-2 text-xs', failed && !stop ? 'text-destructive' : 'text-faint')}>
         {sources.length > 0 && (
@@ -390,10 +397,10 @@ function TurnEnd({ row: { key, seq, status, at, durationMs, costUsd, used, error
             Open a terminal
           </Button>
         )}
-        <div className={cn('transition-state flex gap-0.5', well && sources.length === 0 && '-ml-1', !latest && 'opacity-0 group-focus-within/turn:opacity-100 group-hover/turn:opacity-100')}>
+        <div className={cn('transition-state flex gap-0.5', well && sources.length === 0 && '-ml-1', !latest && 'opacity-0 group-focus-within/turn:opacity-100 group-hover/turn:opacity-100 finger:opacity-100')}>
           {ready && <TurnActions session={session} turn={key} seq={seq} latest={latest} />}
         </div>
-        {at && ready && <span className="transition-state opacity-0 group-focus-within/turn:opacity-100 group-hover/turn:opacity-100" title={facts}>{timeOfDay(at)}</span>}
+        {at && ready && <span className="transition-state opacity-0 group-focus-within/turn:opacity-100 group-hover/turn:opacity-100 finger:opacity-100" title={facts}>{timeOfDay(at)}</span>}
       </div>
       {listed && (
         <ol className="flex flex-col gap-0.5 text-xs">

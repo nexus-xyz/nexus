@@ -200,8 +200,10 @@
 .prose [data-streamdown="code-block"] > div:has([data-streamdown="code-block-actions"]) {
   background: linear-gradient(var(--color-well), var(--color-well)), var(--color-background);
 }
-.prose [data-streamdown="code-block"]:not(:hover, :focus-within) > :is([data-streamdown="code-block-header"], div:has(> button), div:has(> [data-streamdown="code-block-actions"])) {
-  opacity: 0;
+@media (hover: hover) {
+  .prose [data-streamdown="code-block"]:not(:hover, :focus-within) > :is([data-streamdown="code-block-header"], div:has(> button), div:has(> [data-streamdown="code-block-actions"])) {
+    opacity: 0;
+  }
 }
 .prose :is([data-streamdown="code-block-copy-button"], [data-streamdown="table-wrapper"] > div:first-child > div > button) {
   display: inline-flex;
@@ -212,6 +214,16 @@
   padding: 0;
   border-radius: var(--radius-sm);
   color: var(--color-icon);
+}
+@media (max-width: 679px) and (pointer: coarse) {
+  .prose :is([data-streamdown="code-block-copy-button"], [data-streamdown="table-wrapper"] > div:first-child > div > button) {
+    position: relative;
+  }
+  .prose :is([data-streamdown="code-block-copy-button"], [data-streamdown="table-wrapper"] > div:first-child > div > button)::after {
+    content: "";
+    position: absolute;
+    inset: -9px;
+  }
 }
 .prose [data-streamdown] button > svg {
   stroke-width: 1.75;

@@ -1912,6 +1912,7 @@ impl Store {
         identity: Option<&crate::session_sync::Identity>,
     ) -> Result<()> {
         let events: Vec<_> = events.into_iter().collect();
+        let sign_in = crate::sign_in_prompt::open_in(events.iter().copied());
         let expired: Vec<_> = open_approval_ids(events.iter().map(|(_, event)| *event))
             .into_iter()
             .map(|request_id| WbEvent::ApprovalResolved {
@@ -1919,6 +1920,7 @@ impl Store {
                 decision: Decision::Expired,
                 message: None,
             })
+            .chain(sign_in.map(|open| crate::sign_in_prompt::closed(open.request_id, false)))
             .collect();
         self.insert_thread_with_identity(
             record,

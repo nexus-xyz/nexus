@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert'
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import type { Page } from 'playwright-core'
 import { asker } from './coreAsk'
 
@@ -75,7 +76,8 @@ export function scheduleSteps({ page, until }: Context): Record<string, () => Pr
       assert.ok(!(await page.locator('body').innerText()).includes(token), 'the token is on the page')
       const url = /POST '([^']+)'/.exec(command)![1]!
       assert.equal((await fetch(url, { method: 'POST', headers: { Authorization: 'Bearer wrong' } })).ok, false)
-      execFileSync('sh', ['-c', `${command} --silent --fail --max-time 20`], { stdio: 'ignore' })
+      // Not `execFileSync`: the fake runs in this process, and the engine may ask it before it answers.
+      await promisify(execFile)('sh', ['-c', `${command} --silent --fail --max-time 20`])
       await region('Runs').getByText('Started from the webhook', { exact: false }).waitFor()
     },
     'schedules: deletes it after a yes, and the sessions stay': async () => {

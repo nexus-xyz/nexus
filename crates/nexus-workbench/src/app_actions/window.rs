@@ -301,7 +301,10 @@ pub const WHY_MAX: usize = 500;
 pub(super) fn interface_propose_args() -> Value {
     json!({"type": "object", "properties": {
         "change": {"type": "object", "description": "A partial theme manifest: {light?: {token: colour}, dark?: \
-            {token: colour}, layout?: {...}}. At most 64 KB. The window checks the theme rules and shows the change \
+            {token: colour}, layout?: {...}, background?: a pixel scene drawn behind the app, either {picture: a PNG \
+            as base64} (the app finds its pixel grid, mask, horizon and sky) or {scene, mask: PNGs as base64 at the \
+            art's own size, horizon?, sky?, clouds?, wind?}}. At most 64 KB. On Keep, a background becomes the \
+            person's own theme with the colours on screen. The window checks the theme rules and shows the change \
             as a preview; the person keeps or discards it there, and their choice does not come back. Answers \
             {shown, refusals, change_id}. This never publishes or installs a theme from the catalog."},
         "why": {"type": "string", "maxLength": WHY_MAX,
@@ -313,7 +316,7 @@ pub(super) fn interface_propose_args() -> Value {
 pub(super) fn interface_propose(_: &dyn Targets, args: &Map<String, Value>) -> Result<WindowCommand, OrchError> {
     let change = match args.get("change") {
         Some(change @ Value::Object(_)) => change,
-        _ => return Err(bad("change is an object: {light?, dark?, layout?}.")),
+        _ => return Err(bad("change is an object: {light?, dark?, layout?, background?}.")),
     };
     let size = serde_json::to_vec(change).map_or(usize::MAX, |text| text.len());
     if size > CHANGE_MAX_BYTES {

@@ -4,7 +4,7 @@ const day = (n: number) => `2026-12-${String(n).padStart(2, '0')}T10:00:00Z`
 const first = Array.from({ length: 6 }, (_, at) => ({ joinedAt: day(20 - at), email: `${'bcdjmr'[at]}***@example.com`, erased: false, missionsDone: [2, 5, 0, 5, 3, 1][at], missionsComplete: at === 1 || at === 3 }))
 
 export default {
-  'GET /v1/referrals': ({ query }) =>
+  'GET /v1/referrals': ({ query, world }) =>
     query.get('cursor')
       ? { code: 'k7Qm2x', handle: 'sam', enabled: true, referred: [{ joinedAt: day(4), email: null, erased: true }, { joinedAt: day(3), email: null, erased: false, missionsDone: 0 }], nextCursor: null }
       : {
@@ -23,6 +23,7 @@ export default {
             referrer: { creditUsdPerInvitee: 1.5, creditExpiresDays: 60, plan: 'v4_plus', planName: 'Plus', freeMonthEvery: 3 },
             creditEarnedUsd: 3,
             towardNextFreeMonth: 2,
+            ...(world.rest?.gives as object | undefined),
           },
         },
   'GET /v1/missions': () => ({

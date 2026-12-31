@@ -71,7 +71,15 @@ export interface Choice {
   key: string
   name: string
   current: boolean
-  price: string
+  /** A month, over all seats. Undefined: not known. */
+  totalUsd?: number
+  /** Beside the price: what it is made of. */
+  per: string
+  /** What each seat has every month. */
+  hours: number
+  aiUsd: number
+  /** What is lost with it. */
+  ends?: string
   action: string
   /** What the person approves. Free is saved at once. */
   confirm?: string
@@ -82,15 +90,17 @@ export function choicesOf(trial: Trial, plans: readonly Plan[]): Choice[] {
     const price = monthly(key, trial, plans)
     const name = planName(key, plans)
     const current = key === trial.plan
-    const gives = price && [price.ai > 0 && `${usd(price.ai)} of AI`, price.plan.includedHours > 0 && `${price.plan.includedHours} cloud hours`].filter(Boolean).join(' and ')
     return {
       key,
       name,
       current,
-      price: price ? `${usd(price.seat)} × ${seats(trial.seats)} = ${usd(price.total)} a month${gives ? ` · ${gives} per seat` : ''}` : `Billed per seat each month, ${seats(trial.seats)}`,
+      totalUsd: price?.total,
+      per: price ? `a month · ${usd(price.seat)} × ${seats(trial.seats)}` : `Billed per seat each month, ${seats(trial.seats)}`,
+      hours: price?.plan.includedHours ?? 0,
+      aiUsd: price?.ai ?? 0,
       action: current ? `Keep ${name}` : `Move to ${name}`,
       confirm: `${name}, ${seats(trial.seats)}${price ? `, ${usd(price.total)} a month` : ''}. It starts on ${short(trial.endsAt)}, and nothing is charged before.`,
     }
   }
-  return [paid(trial.plan), paid(trial.plan === 'teams_plus' ? 'teams_pro' : 'teams_plus'), { key: 'free', name: 'Free', current: false, price: `$0 · the included AI and cloud hours end on ${short(trial.endsAt)}`, action: 'Move to Free' }]
+  return [paid(trial.plan), paid(trial.plan === 'teams_plus' ? 'teams_pro' : 'teams_plus'), { key: 'free', name: 'Free', current: false, totalUsd: 0, per: 'a month', hours: 0, aiUsd: 0, ends: `The included AI and cloud hours end on ${short(trial.endsAt)}`, action: 'Move to Free' }]
 }

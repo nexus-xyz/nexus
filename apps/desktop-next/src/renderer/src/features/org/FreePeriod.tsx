@@ -1,12 +1,16 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
-import { confirm, Row, Section, useSave } from '@/features/settings'
+import { CalendarX } from 'lucide-react'
+import { type ReactNode, useState } from 'react'
+import { confirm, useSave } from '@/features/settings'
 import { call } from '@/services/platform'
 import { Badge, Button } from '@/ui'
 import type { Billing, Trial } from '@shared/rest/billing'
+import { Big, CardLine, Tile } from './BillingTop'
 import { day } from './format'
 import { type Choice, choicesOf, chosenWords, leftWords, metersOf, mustChoose, planName, runs, unchosenWords, warning } from './freeUsage'
 import { Meters } from './Meters'
+import { includes, PlanCard, PlanCards } from './PlanCard'
+import { priceWords } from './planWords'
 import { useStripe } from './stripeReturn'
 
 /** The free period of a partner code while it runs: what is included, the card, and the plan after it. */
@@ -23,11 +27,9 @@ export function MemberFreePeriod({ data }: { data: Billing }) {
   const meters = metersOf(data.allowance)
   const warns = warning(trial, meters)
   return (
-    <Section title={`${planName(trial.plan, [])}, free until ${day(trial.endsAt)}`} anchor="free-period" action={<span className="text-sm text-muted-foreground">{leftWords(trial, now)}</span>}>
-      {warns && <p role="status" className="py-3 text-sm text-warning">{warns}</p>}
-      <Meters meters={meters} stops={!trial.hasCard} />
-      {!meters.length && <Row label="Your organization uses it for free until then." />}
-    </Section>
+    <Free trial={trial} name={planName(trial.plan, [])} now={now} warns={warns}>
+      <Included meters={meters} stops={!trial.hasCard} />
+    </Free>
   )
 }
 
@@ -54,52 +56,76 @@ function Running({ trial, data, now }: { trial: Trial; data: Billing; now: numbe
       : void save.save(() => choose(one.key))
 
   return (
-    <Section title={`${planName(trial.plan, plans)}, free until ${day(trial.endsAt)}`} anchor="free-period" action={<span className="flex items-center gap-2 text-sm text-muted-foreground">{save.status}{leftWords(trial, now)}</span>}>
-      {warns && <p role="status" className="py-3 text-sm text-warning">{warns}</p>}
-      <Meters meters={meters} stops={!trial.hasCard} />
-      {trial.hasCard ? (
-        <Row label="Card on file" hint="What you use past these is billed to it." />
-      ) : (
-        <Row label="No card yet" hint="Without a card, usage stops when these run out.">
-          <Button size="sm" variant={picking ? 'secondary' : 'primary'} disabled={save.busy} onClick={() => void addCard()}>
-            Add card
-          </Button>
-        </Row>
-      )}
+    <Free trial={trial} name={planName(trial.plan, plans)} now={now} warns={warns} status={save.status}>
+      <Included meters={meters} stops={!trial.hasCard} />
       {trial.choice && !picking && (
-        <Row label={chosenWords(trial, plans)} hint="You can change this until then.">
+        <div className="mt-5 flex flex-wrap items-center gap-x-3 gap-y-2">
+          <p className="min-w-40 flex-1 text-base text-foreground">{chosenWords(trial, plans)}</p>
           <Button size="sm" onClick={() => setChanging(true)}>
             Change
           </Button>
-        </Row>
+        </div>
       )}
       {picking && (
-        <>
-          <Row label={<span className="font-medium">Choose your plan</span>} hint={trial.choice ? chosenWords(trial, plans) : unchosenWords(trial)}>
+        <div className="mt-6">
+          <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
+            <div className="min-w-40 flex-1">
+              <h4 className="text-base font-medium text-foreground">Choose your plan</h4>
+              <p className="text-sm text-muted-foreground">{trial.choice ? chosenWords(trial, plans) : unchosenWords(trial)}</p>
+            </div>
             {trial.choice && (
               <Button size="sm" variant="ghost" onClick={() => setChanging(false)}>
                 Keep my choice
               </Button>
             )}
-          </Row>
-          {choicesOf(trial, plans).map((one) => (
-            <Row
-              key={one.key}
-              label={
-                <span className="flex items-center gap-2">
-                  {one.name}
-                  {one.key === trial.choice ? <Badge tone="neutral">Chosen</Badge> : one.current && <Badge tone="neutral">Current</Badge>}
-                </span>
-              }
-              hint={one.price}
-            >
-              <Button size="sm" variant={one.current ? 'primary' : 'secondary'} disabled={save.busy || one.key === trial.choice} onClick={() => pick(one)}>
-                {one.action}
-              </Button>
-            </Row>
-          ))}
-        </>
+          </div>
+          <PlanCards>
+            {choicesOf(trial, plans).map((one) => (
+              <PlanCard key={one.key} raised name={one.name} price={one.totalUsd === undefined ? undefined : priceWords(String(one.totalUsd))} per={one.per} gives={one.ends ? [[CalendarX, one.ends]] : includes(one.hours, one.aiUsd ? priceWords(String(one.aiUsd)) : '', ' per seat')} mark={one.key === trial.choice ? 'Chosen' : one.current ? 'Current' : undefined}>
+                <Button variant={one.current ? 'primary' : 'secondary'} disabled={save.busy || one.key === trial.choice} onClick={() => pick(one)}>
+                  {one.action}
+                </Button>
+              </PlanCard>
+            ))}
+          </PlanCards>
+        </div>
       )}
-    </Section>
+      <div data-anchor="payment" className="mt-6">
+        <CardLine card={data.card} known={trial.hasCard} none={trial.hasCard ? 'What you use past these is billed to it.' : 'Without a card, usage stops when these run out.'}>
+          <Button size="sm" variant={picking || trial.hasCard ? 'secondary' : 'primary'} disabled={save.busy} onClick={() => void addCard()}>
+            {trial.hasCard ? 'Update' : 'Add card'}
+          </Button>
+        </CardLine>
+      </div>
+    </Free>
   )
 }
+
+const Included = ({ meters, stops }: { meters: ReturnType<typeof metersOf>; stops: boolean }) =>
+  meters.length > 0 && (
+    <div data-anchor="included" className="mt-3 grid gap-x-8 @min-[640px]/free:grid-cols-2">
+      <Meters meters={meters} stops={stops} />
+    </div>
+  )
+
+/** The block of a free period: the plan, until when, and what of it is used. */
+const Free = ({ trial, name, now, warns, status, children }: { trial: Trial; name: string; now: number; warns?: string; status?: ReactNode; children: ReactNode }) => (
+  <div className="@container/free mb-3">
+    <Tile label={`${name}, free until ${day(trial.endsAt)}`} anchor="free-period">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+        <Big>{name}</Big>
+        <span className="flex items-center gap-2">
+          {status}
+          <Badge tone={mustChoose(trial, now) ? 'warning' : 'neutral'}>{leftWords(trial, now)}</Badge>
+        </span>
+      </div>
+      <p className="mt-2 text-base text-muted-foreground">Free until {day(trial.endsAt)}</p>
+      {warns && (
+        <p role="status" className="mt-2 text-base text-warning">
+          {warns}
+        </p>
+      )}
+      {children}
+    </Tile>
+  </div>
+)

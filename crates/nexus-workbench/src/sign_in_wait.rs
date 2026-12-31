@@ -8,6 +8,9 @@
 //!
 //! The lines name the agent and nothing else: no account, no code, no person. A wait ends as `done`, `given up` (its
 //! limit passed) or `cancelled` (the person stopped the start, or the start itself is gone).
+//!
+//! Where the session can ask the person ([`Asks`]), [`until_person_signs_in`] has no limit
+//! ([`crate::sign_in_prompt`]).
 
 use std::future::Future;
 use std::sync::Arc;
@@ -23,28 +26,77 @@ const STOP_POLL: Duration = Duration::from_millis(250);
 
 type Stopped = Arc<dyn Fn() -> bool + Send + Sync>;
 
-tokio::task_local! {
-    static STOPPED: Stopped;
+/// The session of a start, which can ask its person to sign in.
+pub(crate) trait Asks: Send + Sync {
+    /// The start waits for the person to sign `agent` in.
+    fn opens(&self, agent: SessionAgent);
+    /// The agent is signed in.
+    fn signed_in(&self);
 }
 
-/// Runs a launch whose waits end as soon as `stopped` says so.
-pub(crate) async fn unless<F: Future>(stopped: Stopped, launch: F) -> F::Output {
-    STOPPED.scope(stopped, launch).await
+/// The start that a launch belongs to.
+#[derive(Clone)]
+pub(crate) struct Start {
+    /// Whether it was stopped: its waits end then.
+    pub(crate) stopped: Stopped,
+    /// None: its waits end at their limits.
+    pub(crate) asks: Option<Arc<dyn Asks>>,
+}
+
+tokio::task_local! {
+    static START: Start;
+}
+
+/// Runs `launch` as part of `start`.
+pub(crate) async fn within<F: Future>(start: Start, launch: F) -> F::Output {
+    START.scope(start, launch).await
 }
 
 /// What `signed_in` answers, waited for at most `limit`. None: it did not come in time, or the start was stopped.
 /// A sign-in that is there already is no wait.
 pub async fn until_signed_in<T>(agent: SessionAgent, limit: Duration, signed_in: impl Future<Output = T>) -> Option<T> {
+    wait(agent, tokio::time::sleep(limit), signed_in).await
+}
+
+/// As [`until_signed_in`], for a sign-in that the person may do at any time. A session that can ask its person does so
+/// after `quiet`, and the wait then ends only with the sign-in or a stop. Any other gives up after `limit`.
+pub async fn until_person_signs_in<T>(
+    agent: SessionAgent,
+    quiet: Duration,
+    limit: Duration,
+    signed_in: impl Future<Output = T>,
+) -> Option<T> {
+    let asks = START.try_with(|start| start.asks.clone()).ok().flatten();
+    let given_up = async {
+        let Some(asks) = &asks else {
+            return tokio::time::sleep(limit).await;
+        };
+        tokio::time::sleep(quiet).await;
+        asks.opens(agent);
+        std::future::pending().await
+    };
+    let there = wait(agent, given_up, signed_in).await;
+    if let (Some(asks), Some(_)) = (&asks, &there) {
+        asks.signed_in();
+    }
+    there
+}
+
+async fn wait<T>(
+    agent: SessionAgent,
+    given_up: impl Future<Output = ()>,
+    signed_in: impl Future<Output = T>,
+) -> Option<T> {
     tokio::pin!(signed_in);
     if let Some(there) = futures::FutureExt::now_or_never(&mut signed_in) {
         return Some(there);
     }
     let mut waiting = Waiting::begin(agent);
     let stopped = async {
-        let Ok(stopped) = STOPPED.try_with(Clone::clone) else {
+        let Ok(start) = START.try_with(Clone::clone) else {
             return std::future::pending().await;
         };
-        while !stopped() {
+        while !(start.stopped)() {
             tokio::time::sleep(STOP_POLL).await;
         }
     };
@@ -55,7 +107,7 @@ pub async fn until_signed_in<T>(agent: SessionAgent, limit: Duration, signed_in:
             waiting.outcome = "done";
             Some(there)
         }
-        () = tokio::time::sleep(limit) => {
+        () = given_up => {
             waiting.outcome = "given up";
             None
         }

@@ -165,7 +165,7 @@ export function ToolCall({ row, session }: { row: ToolRow; session: string }) {
       ) : (
         line
       )}
-      {reason && <p className={cn(UNDER, 'selectable -mt-1 truncate pb-1.5 text-xs text-faint')} title={reason}>{showHidden(reason)}</p>}
+      {reason && <p className={cn(UNDER, 'selectable -mt-1 truncate pb-1.5 phone:mt-0 text-xs text-faint')} title={reason}>{showHidden(reason)}</p>}
       {name === 'ExitPlanMode' && row.answer && <div className={cn(UNDER, 'selectable pb-1.5 text-sm break-words whitespace-pre-wrap text-foreground')}>{showHidden(row.answer)}</div>}
       {row.images && (
         <div className={cn(UNDER, 'pt-1 pb-1.5')}>

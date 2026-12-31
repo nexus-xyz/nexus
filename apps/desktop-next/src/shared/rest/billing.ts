@@ -96,6 +96,8 @@ export interface LivePlan {
   seats: number
   /** When a cancelled plan ends; it does not change until it is renewed. */
   ends: string
+  /** When it renews and is paid again. Empty: it does not, or Gateway doesn't say. */
+  renews: string
   pending: { plan: string; at: string; interval: string; seats: number } | null
   /** From a code or a team discount. `endsAt` empty: it has no end. */
   discount?: { percentOff: number; amountOff: string; currency: string; endsAt: string }
@@ -117,6 +119,19 @@ export interface Seats {
   max: number
   members: { userId: string; name: string; holdsSeat: boolean }[]
 }
+/** The free month of an invitation, or of a friend who paid. */
+export interface ReferralMonth {
+  /** `offered`: it can start now. `waits`: from `startsFrom`. `running`: until `endsAt`. */
+  state: 'offered' | 'waits' | 'running'
+  planName: string
+  /** `keep`: the month runs, and the plan can go on after it. */
+  offer: { kind: 'invitee' | 'keep'; firstChargeAt: string; priceUsd: number } | null
+  /** The last card they tried had a free month before. */
+  cardUsed: boolean
+  startsFrom: string
+  endsAt: string
+  renews: boolean
+}
 export interface PlanAsk {
   plan: string
   interval: 'month' | 'year'
@@ -126,6 +141,10 @@ export interface PlanAsk {
 declare module './api' {
   interface RestApi {
     'billing.summary': { params: void; result: Billing }
+    /** Null: there is nothing to say of one. */
+    'billing.month': { params: void; result: ReferralMonth | null }
+    /** Stripe's page that takes the card and starts the month. */
+    'billing.startMonth': { params: void; result: { url: string } }
     'billing.receipts': { params: void; result: Receipt[] }
     /** `url`: the bank's page to approve the payment on. `key`: the same purchase sent again has the same one. */
     'billing.buyCredits': { params: { amountUsd: string; key: string }; result: { status: string; url: string } }
@@ -157,7 +176,7 @@ declare module './api' {
 }
 
 export default defineLater<'billing'>(
-  { 'billing.summary': true, 'billing.receipts': true, 'billing.buyCredits': true, 'billing.setTopup': true, 'billing.setAfterTheFact': true, 'billing.portal': true, 'billing.cardPage': true, 'billing.promoteBackup': true, 'billing.removeBackup': true, 'billing.confirmPayment': true, 'billing.choosePlan': true, 'billing.redeem': true, 'billing.receipt': true, 'billing.plans': true, 'billing.startPlan': true, 'billing.changePlan': true, 'billing.keepPlan': true, 'billing.seats': true, 'billing.buySeats': true, 'billing.setSeat': true },
+  { 'billing.summary': true, 'billing.month': true, 'billing.startMonth': true, 'billing.receipts': true, 'billing.buyCredits': true, 'billing.setTopup': true, 'billing.setAfterTheFact': true, 'billing.portal': true, 'billing.cardPage': true, 'billing.promoteBackup': true, 'billing.removeBackup': true, 'billing.confirmPayment': true, 'billing.choosePlan': true, 'billing.redeem': true, 'billing.receipt': true, 'billing.plans': true, 'billing.startPlan': true, 'billing.changePlan': true, 'billing.keepPlan': true, 'billing.seats': true, 'billing.buySeats': true, 'billing.setSeat': true },
   // Only its pages need these, so they load with the first call.
   async () => (await import('./billing/calls')).default,
 )

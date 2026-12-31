@@ -20,6 +20,16 @@ const PAYING = /\b(?:buy\w*|bought|purchas\w*|pay|pays|paid|paying|payments?|cre
 /** Words of a server's message that say a limit or an allowance ran out. */
 const RAN_OUT = /\blimit|used up|exhausted|exceeded|ran out|run out|out of\b/i;
 
+/** What the free use does not cover, or not now: Gateway's first words, and the fact the phone shows. */
+const FREE_USE: ReadonlyArray<readonly [starts: string, shown: string]> = [
+  ["the Free plan pays for open models", "Free use covers open models. Use DeepSeek V4.1 Flash or GLM-5.3."],
+  ["this month's free amount is used", "This month's free use is used up. DeepSeek V4.1 Flash still works, slower."],
+  ["full speed on the Free plan is paused for everybody", "Free use at full speed is paused for everyone. DeepSeek V4.1 Flash still works, slower."],
+  ["the Free plan now runs one session at a time", "Free use now runs one session at a time, and another one is running. Try again when it finishes."],
+  ["today's free amount is used", "Today's free use is used up. Continue tomorrow."],
+  ["this conversation is too long for what is left of today's free amount", "This conversation is too long for what's left of today's free use. Start a new one, or continue tomorrow."],
+];
+
 /** The error's code: a `CoreError`'s, or a stored error's (`{ code, message }`). */
 function codeOf(e: unknown): string | undefined {
   if (e instanceof CoreError) return e.code;
@@ -43,6 +53,8 @@ function messageOf(e: unknown): string {
  */
 export function shownError(e: unknown, fallback = "Something went wrong. Try again."): string {
   const code = codeOf(e);
+  const free = FREE_USE.find(([starts]) => messageOf(e).trim().startsWith(starts));
+  if (free) return free[1];
   if (code && LIMIT_CODES.has(code)) return LIMIT_REACHED;
   // An organization policy names itself and who can change it.
   const policy = policyText(e);

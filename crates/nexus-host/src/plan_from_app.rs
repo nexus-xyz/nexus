@@ -24,7 +24,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use nexus_client::e2e::PlanLoginKey;
 use nexus_workbench::event::SessionAgent;
-use nexus_workbench::sign_in_wait::until_signed_in;
+use nexus_workbench::sign_in_wait::until_person_signs_in;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use tokio::sync::Notify;
@@ -120,7 +120,8 @@ impl FromApp {
         Ok(())
     }
 
-    /// The login, once an app gave it; [`NO_APP`] after `limit`.
+    /// The login, once an app gave it. After `limit` the session asks its person for it, and one that cannot ask is told
+    /// [`NO_APP`].
     pub async fn wait(&self, limit: Duration) -> Result<Zeroizing<String>, String> {
         let given = async {
             loop {
@@ -134,7 +135,7 @@ impl FromApp {
                 came.await;
             }
         };
-        until_signed_in(SessionAgent::Claude, limit, given)
+        until_person_signs_in(SessionAgent::Claude, limit, limit, given)
             .await
             .ok_or_else(|| NO_APP.into())
     }

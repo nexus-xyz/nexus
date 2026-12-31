@@ -264,7 +264,7 @@ function NowLine({ run, line, rows }: { run: Run; line: Line; rows: readonly Row
   const starting = line.kind === 'starting' || !rows.length
   return (
     <div role="status" className="flex h-7 items-center gap-2 pt-2">
-      <Spinner size={12} className="-ml-5 shrink-0" />
+      <Spinner size={12} className="-ml-5 shrink-0 phone:ml-0" />
       <span className="shimmer shrink-0">{starting ? 'Starting…' : calls ? 'Working…' : 'Thinking…'}</span>
       <Since at={(starting ? run.queuedAt : undefined) ?? run.startedAt} />
     </div>

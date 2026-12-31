@@ -9,6 +9,12 @@ export interface Stop {
   ask?: string
   /** A model that costs less would fit in what is left. */
   smaller?: true
+  /** The models that go on. With any other one, the same message is refused again. */
+  covered?: readonly { id: string; name: string }[]
+  /** From this moment on the same message can pass, in Unix ms. Until then it is refused again. */
+  back?: number
+  /** A new session is what goes on: the same message is refused here again. */
+  fresh?: true
 }
 
 const KEEPS = 'Your own keys keep working.'
@@ -134,12 +140,37 @@ function otherStop(text: string, org: string): Stop | undefined {
   if (text.startsWith('this organization has an unpaid Nexus invoice')) return billing(org, `A payment for ${org} is past due.`, 'Pay invoice')
 }
 
+const OPEN_MODELS: Record<string, string> = { 'deepseek-v4.1-flash': 'DeepSeek V4.1 Flash', 'glm-5.3': 'GLM-5.3' }
+const openModel = (id: string) => ({ id, name: OPEN_MODELS[id] ?? id })
+
+/** What the Free plan does not cover, or not now. */
+function freeStop(text: string, org: string): Stop | undefined {
+  const plans: Partial<Stop> = { fix: { label: 'See plans', section: 'billing', needs: 'org.billing' }, ask: `Could you look at Nexus plans for ${org}?` }
+  const day = /(?:until|back at) (\d{4}-\d\d-\d\d(?:T[\d:.]+Z)?)/.exec(text)?.[1]
+  const back = day ? Date.parse(day) : undefined
+  const open = /^the Free plan pays for open models: pick (.+?), or get a plan/.exec(text)?.[1]?.split(' or ').map(openModel)
+  if (open) return { what: 'The Free plan covers open models.', why: `Use ${open.map(({ name }) => name).join(' or ')}.`, covered: open, ...plans }
+  const slow = /pick (\S+), which goes on slower/.exec(text)?.[1]
+  const goesOn: Partial<Stop> = { ...(slow && { why: `${openModel(slow).name} still works, slower.` }), covered: slow ? [openModel(slow)] : [], back }
+  if (text.startsWith("this month's free amount is used")) return { what: "This month's free use is used up.", ...goesOn, ...plans }
+  if (text.startsWith('full speed on the Free plan is paused for everybody')) return { what: `Free use at full speed is paused for everyone${back ? ` until ${new Date(back).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })}` : ''}.`, ...goesOn, ...plans }
+  if (text.startsWith('the Free plan now runs one session at a time')) return { what: 'Free use now runs one session at a time, and another one is running.', why: 'Try again when it finishes.' }
+  if (text.startsWith("today's free amount is used")) return { what: "Today's free use is used up.", why: 'Continue tomorrow.', back, ...plans }
+  if (text.startsWith("this conversation is too long for what is left of today's free amount")) return { what: "This conversation is too long for what's left of today's free use.", why: 'Start a new one, or continue tomorrow.', fresh: true, back }
+}
+
+const isModel = (model: string | null | undefined, id: string) => model?.split('/').at(-1) === id
+/** The covered models among `models`, as the session's agent names them. */
+export const coveredOf = (stop: Stop, models: readonly string[]) => (stop.covered ?? []).flatMap(({ id, name }) => models.filter((one) => isModel(one, id)).slice(0, 1).map((value) => ({ value, name })))
+/** Whether the same message can pass now, with `model`. */
+export const canPass = ({ covered, back, fresh }: Stop, model: string | null | undefined, now: number) => (!covered && !back && !fresh) || !!covered?.some(({ id }) => isModel(model, id)) || (!!back && back <= now)
+
 /** What a failed turn's words say about money, limits or a missing key. Undefined: it failed for another reason. */
 export function stopOf(refusal: string, name: string): Stop | undefined {
   const org = name.trim() || 'Your organization'
   const said = refusalOf(refusal)
   if (said !== refusal) return stopOf(said, name)
-  const known = costStop(refusal, org) ?? otherStop(refusal, org)
+  const known = costStop(refusal, org) ?? freeStop(refusal, org) ?? otherStop(refusal, org)
   if (known) return known
   const level = LEVELS.findIndex(([start]) => refusal.startsWith(start))
   if (level >= 0) return budgetStop(org, refusal.startsWith(`${LEVELS[level]![0]} is used up.`), level, / Calls resume (.+?)\.?$/.exec(refusal)?.[1])

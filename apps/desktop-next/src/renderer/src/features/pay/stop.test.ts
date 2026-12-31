@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { stopOf } from './stop'
+import { canPass, coveredOf, stopOf } from './stop'
 
 test('reads the refusals that money explains', () => {
   expect(stopOf("The organization's budget is used up. Calls resume Jan 1.", 'Acme')).toMatchObject({ what: "Acme's budget is used up.", why: 'Calls resume Jan 1.' })
@@ -7,6 +7,31 @@ test('reads the refusals that money explains', () => {
   expect(stopOf("Your Nexus credits don't cover this call.", '')?.what).toBe("Your organization's Nexus credits don't cover this call.")
   expect(stopOf('No Anthropic key for this organization yet.', 'Acme')?.ask).toContain('nexus keys add anthropic')
   expect(stopOf("The model didn't answer. Try again in a moment.", 'Acme')).toBeUndefined()
+})
+
+test('says what the Free plan does not cover now', () => {
+  const stop = (text: string) => stopOf(`API Error: 402 ${text}`, 'Acme')
+  expect(stop('the Free plan pays for open models: pick deepseek-v4.1-flash or glm-5.3, or get a plan')).toMatchObject({ what: 'The Free plan covers open models.', why: 'Use DeepSeek V4.1 Flash or GLM-5.3.', fix: { section: 'billing' } })
+  expect(stop("this month's free amount is used: pick deepseek-v4.1-flash, which goes on slower, or wait until 2027-02-01")).toMatchObject({ what: "This month's free use is used up.", why: 'DeepSeek V4.1 Flash still works, slower.' })
+  expect(stop('full speed on the Free plan is paused for everybody until 2027-02-01: pick deepseek-v4.1-flash, which goes on slower')?.what).toBe('Free use at full speed is paused for everyone until Feb 1.')
+  expect(stop('the Free plan now runs one session at a time, and another one is running: try again when it finishes')?.what).toBe('Free use now runs one session at a time, and another one is running.')
+  expect(stop("today's free amount is used: it is back at 2027-01-02T00:00:00.000Z")?.what).toBe("Today's free use is used up.")
+  expect(stop("this conversation is too long for what is left of today's free amount: start a new one, or wait until 2027-01-02T00:00:00.000Z")).toMatchObject({ what: "This conversation is too long for what's left of today's free use.", why: 'Start a new one, or continue tomorrow.', fresh: true })
+})
+
+test('offers the same message again only where it can pass', () => {
+  const stop = (text: string) => stopOf(`API Error: 402 ${text}`, 'Acme')!
+  const [now, opus, deepseek] = [Date.parse('2026-12-31T12:00:00Z'), 'anthropic/claude-opus-5.6', 'deepseek/deepseek-v4.1-flash']
+  const month = stop("this month's free amount is used: pick deepseek-v4.1-flash, which goes on slower, or wait until 2027-02-01")
+  expect([canPass(month, opus, now), canPass(month, deepseek, now), canPass(month, 'glm-5.3', now), canPass(month, opus, Date.parse('2027-02-01'))]).toEqual([false, true, false, true])
+  const models = stop('the Free plan pays for open models: pick deepseek-v4.1-flash or glm-5.3, or get a plan')
+  expect([canPass(models, opus, now), canPass(models, 'zai/glm-5.3', now)]).toEqual([false, true])
+  expect(coveredOf(models, [opus, 'zai/glm-5.3', deepseek])).toEqual([{ value: deepseek, name: 'DeepSeek V4.1 Flash' }, { value: 'zai/glm-5.3', name: 'GLM-5.3' }])
+  const day = stop("today's free amount is used: it is back at 2027-01-01T00:00:00.000Z")
+  expect([canPass(day, deepseek, now), canPass(day, deepseek, Date.parse('2027-01-01T08:00:00Z'))]).toEqual([false, true])
+  const long = stop("this conversation is too long for what is left of today's free amount: start a new one, or wait until 2027-01-01T00:00:00.000Z")
+  expect([canPass(long, deepseek, now), canPass(long, deepseek, Date.parse('2027-01-01T08:00:00Z'))]).toEqual([false, true])
+  expect(canPass(stop('the Free plan now runs one session at a time, and another one is running: try again when it finishes'), deepseek, now)).toBe(true)
 })
 
 /** Gateway's words as they are. */

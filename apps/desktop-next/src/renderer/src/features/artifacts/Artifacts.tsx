@@ -76,7 +76,7 @@ function Opened({ session, open, made, reading }: { session: string; open: strin
   return (
     <>
       <div className="@container shrink-0">
-        <div className="flex h-10 items-center gap-1 border-b border-border px-2">
+        <div className="flex h-10 phone:h-12 items-center gap-1 border-b border-border px-2">
           <IconButton size="sm" icon={ChevronLeft} label="All artifacts" onClick={() => showArtifacts(session)} />
           <Menu>
             <MenuTrigger asChild>
@@ -99,8 +99,9 @@ function Opened({ session, open, made, reading }: { session: string; open: strin
             </MenuContent>
           </Menu>
           <span className="flex-1" />
+          {/* On a phone the name needs the room: the versions and Share are in the ⋯ too. */}
           {id && latest > 1 && !edited && (
-            <span className="flex shrink-0 items-center text-xs text-muted-foreground">
+            <span className="flex shrink-0 items-center text-xs text-muted-foreground phone:hidden">
               <IconButton size="sm" icon={ChevronLeft} label={older === undefined ? 'This is the first version' : 'Older version'} disabled={older === undefined} onClick={() => showVersion(session, older)} />
               <span className="tabular-nums @max-md:sr-only">
                 v{shown} of {latest}
@@ -112,7 +113,7 @@ function Opened({ session, open, made, reading }: { session: string; open: strin
           {row && <Actions row={row} open={now} />}
           {edits && !edited && <EditButton onEdit={() => editArtifact(session, true)} />}
           {own && (
-            <Button size="sm" onClick={() => setShare(true)}>
+            <Button size="sm" className="phone:hidden" onClick={() => setShare(true)}>
               Share
             </Button>
           )}

@@ -72,8 +72,8 @@ export function Github() {
             )}
             {need === 'admin' && <p className="px-1 text-sm text-pretty text-muted-foreground">An owner or admin of your organization picks its repositories. The repositories show here after that.</p>}
             {waits && (
-              <div className="animate-arrive flex items-center gap-1.5 px-1">
-                <p role="status" className="mr-auto flex items-center gap-2 text-sm text-muted-foreground">
+              <div className="animate-arrive flex flex-wrap items-center justify-end gap-1.5 px-1">
+                <p role="status" className="mr-auto flex min-w-48 flex-1 items-center gap-2 text-sm text-muted-foreground">
                   <Spinner size={14} />
                   {need === 'account' && asked ? 'Approve access in your browser' : 'Choose repositories in your browser'}
                 </p>
@@ -91,11 +91,11 @@ export function Github() {
 
 function Row({ title, about, joins, children }: { title: string; about: string; joins?: boolean; children?: React.ReactNode }) {
   return (
-    <li className="flex min-h-14 items-center gap-3 py-2">
+    <li className="flex min-h-14 items-center gap-3 py-2 phone:flex-wrap phone:justify-end">
       <span data-joins={joins ? 'github' : undefined} className="flex size-8 shrink-0 items-center justify-center rounded-control bg-control shadow-raised">
         <AgentMark of="github" size={16} />
       </span>
-      <span className="flex min-w-0 flex-1 flex-col">
+      <span className="flex min-w-32 flex-1 flex-col">
         <span className="truncate text-sm font-medium text-foreground">{title}</span>
         <span className="truncate text-xs text-muted-foreground">{about}</span>
       </span>

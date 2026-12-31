@@ -12,7 +12,8 @@ import { platform } from '@/services/platform'
 import { Button, Collapse, Switch } from '@/ui'
 import { Range } from './Range'
 import { chooseMode, type ModeId, MODES, useMode } from './modes'
-import { MiniWindow, ReplyPicture, Tiles, WidthPicture } from './Tiles'
+import { Tiles } from '@/ui/Tiles'
+import { MiniWindow, ReplyPicture, WidthPicture } from './Tiles'
 import { Transparency } from './Transparency'
 
 const THEMES: { value: Theme; label: string }[] = [

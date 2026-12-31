@@ -8,8 +8,9 @@ import { failed, notify } from '@/models/notices'
 import { call } from '@/services/platform'
 import { Button, EmptyState, Icon, Input, Swap } from '@/ui'
 import type { Joined, Referrals } from '@shared/rest/referrals'
+import { GiveMonth } from './GiveMonth'
 import { figureEdges } from './layout'
-import { closed, type Count, countsOf, dollars, linkOf, missionsOf, nameOf, onX, progressOf, rewardOf, termsOf } from './words'
+import { closed, type Count, countsOf, dollars, linkOf, missionsOf, nameOf, noneLeft, onX, progressOf, rewardOf, termsOf } from './words'
 
 const day = (at: string) => new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
 
@@ -68,10 +69,14 @@ function Offer({ data, joined, more }: { data: Referrals; joined: number; more: 
     const timer = setTimeout(() => setCopied(false), 2_000)
     return () => clearTimeout(timer)
   }, [copied])
-  const terms = termsOf(data.program)
+  const month = data.program?.month
+  // With free months the older offer is not made to anybody new, also while none is left.
+  const program = month ? undefined : data.program
+  const terms = { ...termsOf(program), ...(month && { tier: noneLeft(month) }) }
   const why = closed(data)
   const link = linkOf(web.site, data.code)
-  const counts = countsOf(data, joined, more)
+  const counts = countsOf({ ...data, program }, joined, more)
+  if (month?.open && !why) return <GiveMonth month={month} link={link} joined={counts[0]!.value} copied={copied} copy={() => void copy()} />
   const copy = () => navigator.clipboard.writeText(link).then(() => setCopied(true), failed("Couldn't copy the link"))
   // How it goes, in the order it happens.
   const steps = [
@@ -79,9 +84,9 @@ function Offer({ data, joined, more }: { data: Referrals; joined: number; more: 
     <>
       They see <b className="font-medium text-foreground">{me ? `${me} invited you` : "You're invited to Nexus"}</b>
     </>,
-    data.program ? (
+    program ? (
       <>
-        You get <b className="font-medium text-foreground">{dollars(data.program.referrer.creditUsd)}</b> once they finish the missions
+        You get <b className="font-medium text-foreground">{dollars(program.referrer.creditUsd)}</b> once they finish the missions
       </>
     ) : (
       <>They show up below</>

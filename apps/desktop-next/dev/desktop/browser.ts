@@ -57,6 +57,8 @@ export async function opensHidden({ page, fake, base, site }: Pick<Parameters<Ch
   await pane(page).getByRole('tab', { name: 'Files' }).click()
   await chosen(page, 'Files').waitFor()
   await page.getByRole('button', { name: 'Close the pane' }).click()
+  // It slides out: the agent comes once it is gone.
+  await pane(page).waitFor({ state: 'detached' })
   const opened = await (await fake.agent(base)).tool(SESSION, 'browser_open', { url: `${site.url}/` })
   assert.equal(opened.title, 'Test shop')
   await news(page).waitFor()
@@ -361,6 +363,8 @@ export const browser: Checks = {
     assert.ok(((await agent.tool(SESSION, 'browser_console')).logs as { text: string }[]).some(({ text }) => text === 'pressed'))
     assert.ok(String((await agent.tool(SESSION, 'browser_screenshot')).data).length > 1_000)
     await call(page, 'app.web.open', { session: SESSION, address: `${site.url}/next`, newTab: true })
+    // A new tab has no address until its page comes.
+    await page.getByRole('tab', { name: 'Next page' }).waitFor()
     const host = new URL(site.url).host
     const none = { _nexus: { all: false, hosts: [], purchase: 'no' } }
     const { tabs } = (await agent.tool(SESSION, 'browser_tabs', none)) as { tabs: { url: string; title?: string; agentAllowed: boolean }[] }

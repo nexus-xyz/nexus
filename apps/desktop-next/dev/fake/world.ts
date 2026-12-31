@@ -159,6 +159,8 @@ export const NAMES: Record<string, string> = {
   'gpt-5.2': 'GPT-5.2',
   'kimi-k3': 'Kimi K3',
   'glm-5.1': 'GLM 5.1',
+  'zai/glm-5.3': 'GLM-5.3',
+  'deepseek/deepseek-v4.1-flash': 'DeepSeek V4.1 Flash',
   low: 'Low',
   medium: 'Medium',
   high: 'High',

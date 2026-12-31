@@ -1,3 +1,5 @@
+// First: it takes the bank's secrets out of the address before anything asks for it.
+import './services/stripeSecrets'
 import './ui/styles.css'
 import { createRoot } from 'react-dom/client'
 import { App } from './app/App'

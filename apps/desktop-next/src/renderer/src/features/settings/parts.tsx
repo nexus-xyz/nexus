@@ -43,8 +43,8 @@ export function Section({ title, hint, foot, action, anchor, children }: { title
 const card = 'divide-y divide-border rounded-md bg-card px-4 ring-1 ring-ring-panel shadow-sm'
 
 /** The search over what a page lists. `lead` stands before it, `trailing` beside it: what else narrows the list. */
-export const PageSearch = ({ label, lead, trailing, wrap, ...rest }: { label: string; lead?: ReactNode; trailing?: ReactNode; /** In a narrow place `trailing` goes under it. */ wrap?: boolean } & InputHTMLAttributes<HTMLInputElement>) => (
-  <div className={cn('mb-5 flex items-center gap-2', wrap && '@max-2xl:flex-col @max-2xl:items-stretch @max-2xl:*:flex-none')}>
+export const PageSearch = ({ label, lead, trailing, wrap, ...rest }: { label: string; lead?: ReactNode; trailing?: ReactNode; /** In a narrow place, or only on a phone, `trailing` goes under it. */ wrap?: boolean | 'phone' } & InputHTMLAttributes<HTMLInputElement>) => (
+  <div className={cn('mb-5 flex items-center gap-2', wrap === 'phone' ? 'phone:flex-col phone:items-stretch phone:*:flex-none' : wrap && '@max-2xl:flex-col @max-2xl:items-stretch @max-2xl:*:flex-none')}>
     {lead}
     <SearchField aria-label={label} placeholder={label} className="min-w-0 flex-1" {...rest} />
     {trailing}
@@ -114,11 +114,15 @@ export interface RowProps {
   open?(): void
   /** `open` goes to the browser, and in a browser on the website to a new tab. */
   away?: boolean
+  /** In a narrow `@container` the controls take a line of their own, which starts under the name. It needs a `lead` of 32 px. */
+  below?: boolean
+  /** In a narrow `@container` what stands on the right is on the name's line, not in the middle. */
+  level?: boolean
   children?: ReactNode
 }
 
 /** One setting: its name, what it does, and its control on the right. */
-export function Row({ label, hint, lock, anchor, lead, icon, nested, open, away, children }: RowProps) {
+export function Row({ label, hint, lock, anchor, lead, icon, nested, open, away, below, level, children }: RowProps) {
   return (
     <div
       data-anchor={anchor}
@@ -156,7 +160,11 @@ export function Row({ label, hint, lock, anchor, lead, icon, nested, open, away,
       <fieldset
         disabled={!!lock}
         className={cn(
-          'ml-auto flex min-w-0 max-w-full shrink-0 flex-wrap items-center justify-end gap-2 disabled:opacity-60 disabled:[&_:disabled]:opacity-100 [&_[role=combobox]]:h-7 [&_[role=combobox]]:rounded-sm [&_input:not([type=range])]:h-7 [&_input]:rounded-sm',
+          'ml-auto flex min-w-0 max-w-full shrink-0 flex-wrap items-center justify-end gap-2 disabled:opacity-60 disabled:[&_:disabled]:opacity-100 [&_[role=combobox]]:h-7 [&_[role=combobox]]:rounded-sm [&_input:not([type=range])]:h-7 [&_input]:rounded-sm phone:[&_[role=combobox]]:h-11 phone:[&_input:not([type=range])]:h-11',
+          // On a phone a long field takes the line, and its button stands after it.
+          'phone:has-[[data-long]]:w-full phone:[&_[data-long]]:w-auto! phone:[&_[data-long]]:min-w-0 phone:[&_[data-long]]:order-[-10000] phone:[&_[data-long]]:flex-1',
+          below && '@max-lg:basis-full @max-lg:pl-12',
+          level && '@max-lg:self-start',
           // A control of a row that opens stands over that button, and the rest of the row is still the button.
           open && 'pointer-events-none relative [&_button]:pointer-events-auto',
         )}

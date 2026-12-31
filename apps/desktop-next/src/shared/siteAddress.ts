@@ -43,6 +43,8 @@ const OLD: readonly (readonly [site: string, app: string])[] = [
   ['/settings/data', '/settings?section=data'],
   ['/members', '/settings?section=members'],
   ['/repositories', '/settings?section=repositories'],
+  // Where Stripe sends a person back.
+  ['/billing', '/settings?section=billing'],
   ['/repositories/review', '/settings?section=repositories'],
   ['/usage/breakdown', '/settings?section=usage'],
   ['/usage/adoption', '/settings?section=usage'],

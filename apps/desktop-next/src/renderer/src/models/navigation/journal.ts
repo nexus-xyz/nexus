@@ -18,6 +18,8 @@ interface Journal {
 }
 
 const home = () => ({ name: 'home', params: {} }) as unknown as Route
+/** The view has a way back of its own in its bar, so a phone shows no second one beside it. */
+export const hasOwnBack = ({ name, params }: Route) => name === 'meeting' || name === 'pull' || (name === 'inbox' && !!params.open) || (name === 'library' && !!params.open) || (name === 'nexus' && !!params.routine)
 export const useNavigation = deviceStore<Journal>(() => ({ route: home(), back: [], forward: [] }))
 
 /** Opens the address of the window, or the view it had when the app closed. Call it once the routes are there. */

@@ -295,7 +295,8 @@ impl Host for TestHost {
             if nobody_signs_in {
                 let never = std::future::pending::<()>();
                 let limit = std::time::Duration::from_secs(900);
-                nexus_workbench::sign_in_wait::until_signed_in(request.agent, limit, never)
+                let quiet = std::time::Duration::ZERO;
+                nexus_workbench::sign_in_wait::until_person_signs_in(request.agent, quiet, limit, never)
                     .await
                     .ok_or("Fixture was not signed in.")?;
             }

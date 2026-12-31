@@ -48,12 +48,12 @@ const publish = (keyboard: boolean) => ({
       return route.fulfill({ json: { slug, handle: 'sam' } })
     })
     const press = (target: Locator) => keyboard ? target.press('Enter') : target.click()
-    await press(page.getByRole('button', { name: 'Publish…', exact: true }))
-    const dialog = page.getByRole('dialog')
+    await press(page.getByRole('button', { name: 'Publish current theme', exact: true }))
+    const dialog = page.getByRole('dialog', { name: 'Publish Sea?' })
     await dialog.getByText('Anyone can find and use these colors').waitFor()
     if (saved) throw new Error('Wait for confirmation')
     await press(dialog.getByRole('button', { name: 'Publish' }))
-    await page.getByText('Theme published').waitFor()
+    await page.getByText('Sea is published').waitFor()
     if (!saved) throw new Error('No theme saved')
   },
 })
@@ -93,16 +93,29 @@ const background = (publish: boolean) => ({
       manifest = route.request().postDataJSON().manifest
       return route.fulfill({ json: { slug: route.request().postDataJSON().slug, handle: 'sam' } })
     })
-    await page.getByRole('button', { name: 'Publish…', exact: true }).click()
+    await page.getByRole('button', { name: 'Publish current theme', exact: true }).click()
     const dialog = page.getByRole('dialog')
     await dialog.locator('[data-pixel-scene][data-ready]').waitFor()
     if (!publish) return
     await dialog.getByRole('button', { name: 'Publish', exact: true }).click()
-    await page.getByText('Theme published').waitFor()
+    await page.getByText('Sea is published').waitFor()
     const scene = manifest.background
     if (!scene?.scene.startsWith('sha256:') || scene.size.join() !== '192,108' || scene.clouds !== 0.55 || scene.wind !== 0.5) throw new Error('No background published')
   },
 })
+/** "Publish current theme" from the palette, anywhere: one confirm for what is on screen, nothing to choose. */
+const fromPalette = {
+  path: appearance.path,
+  run: async (page: Page) => {
+    await wearPicture(page)
+    await page.evaluate(() => (location.hash = '#/'))
+    await page.locator('canvas[data-pixel-scene][data-ready]').waitFor()
+    await page.keyboard.press('Control+k')
+    await page.getByRole('combobox', { name: 'Search or jump to' }).fill('publish current')
+    await page.getByRole('option', { name: /^Publish current theme/ }).click()
+    await page.getByRole('dialog', { name: 'Publish Sea?' }).locator('[data-pixel-scene][data-ready]').waitFor()
+  },
+}
 /** The worn background behind New session, at a window of `size`: it fills it, with no empty or stretched part. */
 const behind = (size: [number, number]) => ({
   path: appearance.path,
@@ -146,6 +159,7 @@ export default {
   'published-keyboard': publish(true),
   background: background(false),
   'background-published': background(true),
+  'publish-from-palette': fromPalette,
   'behind-800x600': behind([800, 600]),
   'behind-1280x720': behind([1280, 720]),
   'behind-1920x1080': behind([1920, 1080]),

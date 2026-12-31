@@ -65,12 +65,17 @@ const waits = async (...texts: string[]) => {
   // Before the words comes the row's place, after them its buttons.
   assert.deepEqual((await list.getByRole('listitem').allInnerTexts()).map((text) => text.trim().split('\n').find((line) => !/^\d+$/.test(line))), texts)
 }
-const allow = page.getByRole('button', { name: /^Allow( Ctrl.*)?$/ })
+// The one of the open card: with two requests, each row above it has one too.
+const allow = page.getByRole('group', { name: /wants to/ }).getByRole('button', { name: /^Allow( Ctrl.*)?$/ })
 let ok = true
 try {
   await page.getByText('What should we build?').waitFor()
   await page.getByRole('button', { name: 'Open a folder' }).click()
   await page.getByRole('main').getByRole('button', { name: 'bakery' }).waitFor()
+  // In Auto, the default, the agent's browser asks for no site. Ask first, to see that the engine asks for one.
+  await page.getByRole('main').getByRole('button', { name: /^Permissions: / }).first().click()
+  await page.getByRole('menuitemcheckbox', { name: /^Ask first/ }).click()
+  await page.getByRole('main').getByRole('button', { name: /^Permissions: Ask first/ }).first().waitFor()
   await say('slow')
   await inSession(page)
   await page.getByRole('button', { name: 'Stop', exact: true }).waitFor()
@@ -126,12 +131,17 @@ try {
     await crash()
     // The engine asks for the site as an approval of the session (nexus-workbench browser_routing/gate.rs). Allow is for
     // this one call, so each round asks.
-    const asks = page.getByText(/^Let the agent use the websites on this computer/)
+    const words = /^Let the agent use the websites on this computer/
+    const card = page.getByRole('group', { name: /wants to use/ }).getByText(words)
     const tells = async (error: Error) => {
       throw new Error(`round ${round}: ${error.message}\nThe tool said ${await readFile(join(home, 'browsed.json'), 'utf8').catch(() => 'nothing yet')}`)
     }
     const shown = page.getByRole('tab', { name: `The bakery ${round}` })
-    await asks.waitFor({ timeout: 45_000 }).catch(tells)
+    await page.getByText(words).first().waitFor({ timeout: 45_000 }).catch(tells)
+    // The command of the turn may wait too, and be the card that is open. Then this one is a row above it.
+    await page.waitForTimeout(1_000)
+    if (!(await card.isVisible())) await page.getByRole('button', { name: 'Review' }).click()
+    await card.waitFor().catch(tells)
     await page.waitForTimeout(1_000)
     await allow.click()
     // A closed pane stays closed, with a dot on its button.

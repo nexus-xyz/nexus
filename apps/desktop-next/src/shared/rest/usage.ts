@@ -76,7 +76,10 @@ export interface PersonBudget {
   name: string
   email: string
   limitUsd: number | null
+  /** This month's spend as Usage counts it: by the day a call was recorded. */
   spentUsd: number
+  /** What their limit counts as used: the calls that started this month. One that began last month is only in `spentUsd`. */
+  usedUsd: number
   atLimit: boolean
   /** What is left before their own limit stops a call. Null: no limit. */
   remainingUsd: number | null

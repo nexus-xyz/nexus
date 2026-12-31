@@ -9,7 +9,7 @@ export const Chip = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButto
       ref={ref}
       type="button"
       title={spare && typeof children === 'string' ? children : undefined}
-      className={cn('transition-state press flex h-7 max-w-60 min-w-0 shrink items-center gap-1.5 rounded-control px-2 text-sm text-muted-foreground hover:bg-hover hover:text-foreground active:bg-pressed disabled:opacity-50 data-[state=open]:bg-hover data-[state=open]:text-foreground', className)}
+      className={cn('touch transition-state press flex h-7 max-w-60 min-w-0 shrink items-center gap-1.5 rounded-control px-2 text-sm text-muted-foreground hover:bg-hover hover:text-foreground active:bg-pressed disabled:opacity-50 data-[state=open]:bg-hover data-[state=open]:text-foreground', className)}
       {...rest}
     >
       {mark}

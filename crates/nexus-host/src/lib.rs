@@ -66,6 +66,7 @@ mod project_memory;
 pub mod project_secrets;
 pub mod provision;
 pub mod pull_watch;
+mod push_note;
 pub mod relay;
 pub mod remote_control;
 mod saved_mcp;

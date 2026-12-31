@@ -96,7 +96,7 @@ describe("the settings' list", () => {
       ['Environments: Schedules'],
       ['Environments: This computer'],
       ['Environments: Remote control'],
-      ['Environments: Cloud machines', '> Sleep'],
+      ['Environments: Cloud machines'],
       ['Privacy'],
       ['Advanced', '> Hooks', '> Nexus server', '> Servers', '> History', '> API keys', '> Developer apps'],
       ['About and updates'],
@@ -292,7 +292,7 @@ const WANTED: [string, string][] = [
   ['vim', 'computer:vim'],
   ['clear cookies', 'computer:websites'],
   ['keep awake', 'computer:awake'],
-  ['cloud sleep', 'cloud-sleep:sleep'],
+  ['cloud sleep', 'cloud-machines:sleep'],
   ['rename nexus', 'personality:name'],
   ['tone', 'personality:tone'],
   ['emoji', 'personality:emoji'],
@@ -395,7 +395,7 @@ describe('the search', () => {
     const pages = await Promise.all(Object.values(import.meta.glob<string>(['../*/*.tsx', '!../*/*.test.tsx'], { query: '?raw', import: 'default' })).map((load) => load()))
     const source = pages.join('\n')
     // These pages draw their rows from a list.
-    const lists = ['assistant', 'cloud-sleep', 'billing']
+    const lists = ['assistant', 'billing']
     for (const one of settingsSections.all().filter(({ id }) => !lists.includes(id)))
       for (const { anchor } of one.rows ?? []) expect(source.includes(`anchor="${anchor}"`) || (anchor.startsWith('plan-') && source.includes('data-anchor={`plan-')), `${one.id}:${anchor}`).toBe(true)
   }, 60_000)

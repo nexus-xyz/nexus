@@ -7,8 +7,8 @@ import { scrollForTab, tabsFit } from './tabScroll'
 // Tabs, and a choice of a few that looks the same. The raised one slides to the next. Arrow keys move between them.
 
 const track = 'relative isolate inline-flex items-center gap-0.5 rounded-control bg-sunk p-0.5 shadow-sunk'
-const one = 'transition-state inline-flex h-7 items-center justify-center gap-1.5 rounded-sm px-3 text-sm whitespace-nowrap select-none hover:text-foreground disabled:opacity-45'
-const small = one.replace('h-7', 'h-6').replace('px-3', 'px-2')
+const one = 'transition-state inline-flex h-7 phone:h-10 items-center justify-center gap-1.5 rounded-sm px-3 text-sm whitespace-nowrap select-none hover:text-foreground disabled:opacity-45'
+const small = one.replace('h-7 phone:h-10', 'touch h-6 phone:h-9').replace('px-3', 'px-2')
 const raised = 'rounded-sm bg-raised shadow-raised'
 
 /** Whether these tabs have a `TabsContent` each. Without, a tab must not name a panel: there is none of that name. */
@@ -45,7 +45,7 @@ export function TabsList({ children, bar, scrollTo, className }: { children: Rea
     return () => sized.disconnect()
   }, [scrollTo])
   return (
-    <T.List ref={box} className={cn(track, bar && 'bg-transparent! p-0! shadow-none!', scrollTo && 'scroll-x scroll-edges-x max-w-full [&>[role=tab]]:shrink-0', className)}>
+    <T.List ref={box} className={cn(track, bar && 'bg-transparent! p-0! shadow-none! phone:[&_[role=tab]]:h-11', scrollTo && 'scroll-x scroll-edges-x max-w-full [&>[role=tab]]:shrink-0', className)}>
       <Highlight of='[role="tab"][data-state="active"]' look={bar ? 'rounded-control bg-selected' : raised} />
       {children}
     </T.List>

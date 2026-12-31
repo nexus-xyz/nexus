@@ -100,7 +100,7 @@ function Ask({ project, agent, look }: { project: string; agent: string; look: '
   return (
     <Pill className="in-data-art:bg-cover/85">
       <Icon icon={Shield} size={14} className="shrink-0 text-icon" />
-      <span className="min-w-0 wrap-anywhere">{look === 'new' && !phone ? `Off in this project: ${turnsOn}` : 'Project settings are off'}</span>
+      <span className="min-w-0 wrap-anywhere phone:min-w-24">{look === 'new' && !phone ? `Off in this project: ${turnsOn}` : 'Project settings are off'}</span>
       <Popover open={open} onOpenChange={change}>
         <PopoverTrigger asChild>
           <Button size="sm" variant="ghost">

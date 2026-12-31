@@ -28,7 +28,9 @@ use crate::event::notice::legacy;
 use crate::event::{Cut, Decision, NoticeKind, Resumed, StoredEvent, ThreadStatus, TurnStatus, WbEvent};
 use crate::next_login_line::HELD;
 use crate::store::ThreadRecord;
-use crate::{ByNexus, CONTINUE, SendContext, UpdateActivity, Workbench, next_login_line, now_ms, untaken};
+use crate::{
+    ByNexus, CONTINUE, SendContext, UpdateActivity, Workbench, next_login_line, now_ms, sign_in_prompt, untaken,
+};
 use nexus_task::SpawnBoxed;
 
 /// What `recover` says on a session that was working when the host died.
@@ -154,7 +156,9 @@ pub(crate) fn should_resume(events: &[StoredEvent], halted: bool, now: i64) -> b
             }
         }
     }
-    cut && last_work.is_some_and(|at| now - at <= ms(RESUME_WITHIN)) && resumes_left(events, now)
+    // No agent ran in a start that waits for the person's sign-in: it can wait again, as often as the machine wakes.
+    cut && (sign_in_prompt::open(events).is_some()
+        || (last_work.is_some_and(|at| now - at <= ms(RESUME_WITHIN)) && resumes_left(events, now)))
 }
 
 /// Whether the session's turn, which its agent's crash just cut, resumes now. `halted`: the person stopped or
@@ -163,6 +167,12 @@ pub(crate) fn should_resume(events: &[StoredEvent], halted: bool, now: i64) -> b
 /// resumed turn that crashes again soon shows the crash instead.
 pub(crate) fn should_resume_crash(events: &[StoredEvent], halted: bool, now: i64) -> bool {
     !halted && resumes_left(events, now)
+}
+
+/// The row says that the person signed the agent in, which a start waited for ([`crate::sign_in_prompt`]).
+fn signed_in(event: &WbEvent) -> bool {
+    matches!(event, WbEvent::ApprovalResolved { request_id, decision: Decision::Allow, .. }
+        if request_id.starts_with(sign_in_prompt::ID))
 }
 
 /// Whether the session may resume by itself once more: the resumes since the person's last message are below
@@ -184,6 +194,11 @@ fn resumes_left(events: &[StoredEvent], now: i64) -> bool {
                     resumes = 0;
                     last_resume = None;
                 }
+            }
+            // The person signed in: what came before was only the wait.
+            event if signed_in(event) => {
+                resumes = 0;
+                last_resume = None;
             }
             _ => resume_message_next = false,
         }
@@ -272,6 +287,14 @@ fn may_be_cut(record: &ThreadRecord, now: i64) -> bool {
         && !summary.dormant()
         && summary.parent_thread_id.is_none()
         && now - summary.updated_at <= ms(RESUME_WITHIN)
+}
+
+/// Whether `events` of `record`'s session end in a start that waits for the person's sign-in. It goes on however long the
+/// machine slept, for as long as a message is kept.
+fn waits_for_sign_in(record: &ThreadRecord, events: &[StoredEvent], now: i64) -> bool {
+    may_have_lost_words(record, now)
+        && record.summary.parent_thread_id.is_none()
+        && sign_in_prompt::open(events).is_some()
 }
 
 /// Whether the agent of `record`'s session may lack a message of the turn that a stop of Nexus cut. A machine can sleep
@@ -385,7 +408,14 @@ impl Workbench {
             // A scope that nobody looked at yet may still find it.
             found.is_none_or(|found| found.turns.iter().any(|turn| turn.id == id))
         };
-        if !kept || !self.record(id).is_ok_and(|record| may_be_cut(&record, now_ms())) {
+        let waits = |record: &ThreadRecord, now| {
+            may_have_lost_words(record, now) && sign_in_prompt::left_open(self, id).is_ok_and(|open| open.is_some())
+        };
+        let may = |record: ThreadRecord| {
+            let now = now_ms();
+            may_be_cut(&record, now) || waits(&record, now)
+        };
+        if !kept || !self.record(id).is_ok_and(may) {
             MayGoOn::No
         } else if crate::work_owner::waits(self, id) {
             MayGoOn::WhenItsPersonIsBack
@@ -436,6 +466,7 @@ impl Workbench {
             };
             let mut owed: Vec<i64> = still_owed(&events, &owed).into_iter().map(|(seq, _)| seq).collect();
             let untaken = untaken::after_stop(self, &record, &events, &owed);
+            let may_cut = may_cut || (resumes && waits_for_sign_in(&record, &events, now));
             // One that waits for its plan's reset goes on then, not now.
             let may_cut = may_cut && !crate::past_plan::holds(self, &record.summary);
             let work = newest_work(&events).filter(|_| {
@@ -468,6 +499,8 @@ impl Workbench {
                 unresumed.remove(&id);
                 let message = untaken.opener;
                 cut.push(CutTurn { id, work, message });
+            } else {
+                sign_in_prompt::close_left(self, &id);
             }
         }
         for id in unresumed {
@@ -481,14 +514,18 @@ impl Workbench {
     fn resume_cut_turn(&self, turn: CutTurn, going_on: GoingOn) {
         let CutTurn { id, work, message } = turn;
         let now = now_ms();
-        let not_resumed = || self.settle_cut(&id, NOT_RESUMED);
+        let not_resumed = || {
+            sign_in_prompt::close_left(self, &id);
+            self.settle_cut(&id, NOT_RESUMED);
+        };
         // Counted before the look at the halt: a Stop is found here, or holds the turn while its agent is prepared.
         let stops = next_login_line::stops(self, &id);
         let (Ok(record), Ok(events)) = (self.record(&id), self.reader().events_after(&id, 0)) else {
             return not_resumed();
         };
         let halted = crate::linked::Halt::of(&record).is_some();
-        if !may_be_cut(&record, now) || newest_work(&events) != Some(work) || !should_resume(&events, halted, now) {
+        let may_go_on = may_be_cut(&record, now) || waits_for_sign_in(&record, &events, now);
+        if !may_go_on || newest_work(&events) != Some(work) || !should_resume(&events, halted, now) {
             return not_resumed();
         }
         // Taken now, not in the task: the host's first status and heartbeat already count the resume as work. Held
