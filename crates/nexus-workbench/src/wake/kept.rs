@@ -209,7 +209,7 @@ pub(crate) fn stop_all(wb: &Workbench) {
     let kept: Vec<_> = wb.inner.kept_wakes.wakes().clone().into_iter().collect();
     for (id, kept) in kept {
         if !keeps(wb) {
-            lose(wb, &id, &kept, Lost::Ended(Some(StopReason::Quit)));
+            lose(wb, &id, &kept, wb.lost_at_quit());
             continue;
         }
         let rows = wb.reader().last_events(&id, TAIL);

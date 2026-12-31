@@ -56,9 +56,9 @@ export function ThisComputer() {
         <div data-anchor="websites">
           <DangerRow
             label="Clear website data"
-            hint="Signs you out of every website in the Browser tool and deletes their cookies and files."
+            hint="Signs you out of every website in the Browser tool, deletes their cookies and files, and forgets the sites you let agents use."
             action="Clear…"
-            confirm={{ title: 'Clear the data of all websites?', body: "You'll be signed out of every website in the Browser tool. You stay signed in to Nexus.", run: () => call('app.web.clear') }}
+            confirm={{ title: 'Clear the data of all websites?', body: "You'll be signed out of every website in the Browser tool, and agents ask again before they use a site. You stay signed in to Nexus.", run: () => Promise.all([call('app.web.clear'), call('local.forgetSites')]).then(() => {}) }}
           />
         </div>
         {settings && (

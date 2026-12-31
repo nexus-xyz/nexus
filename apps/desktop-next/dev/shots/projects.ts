@@ -102,6 +102,22 @@ export default {
       await page.getByText(/Version 4 passed on a clean cloud machine/).waitFor()
     },
   },
+  'secret-fields': {
+    path: at('secrets'),
+    run: async (page) => {
+      await page.getByRole('button', { name: 'Add a secret' }).click()
+      const name = page.getByLabel('Name', { exact: true })
+      const value = page.getByLabel('Value')
+      await name.fill('NAME')
+      await page.getByRole('button', { name: 'Save', exact: true }).click()
+      await page.getByText('A secret needs a value.').waitFor()
+      if ((await name.getAttribute('aria-invalid')) === 'true' || (await value.getAttribute('aria-invalid')) !== 'true') throw new Error('Mark the value')
+      await name.fill('1NAME')
+      await name.press('Enter')
+      await page.getByText(/can't start with a digit/).waitFor()
+      if ((await name.getAttribute('aria-invalid')) !== 'true' || (await value.getAttribute('aria-invalid')) === 'true') throw new Error('Mark the name')
+    },
+  },
   secrets: { path: at('secrets'), run: (page) => page.getByText('Changed by Ana Lima').waitFor() },
   // The value is nowhere once it is sent: not in the page, its fields, its address or its storage.
   'secret-saved': {
@@ -181,7 +197,11 @@ export default {
     run: async (page) => {
       await page.getByRole('button', { name: 'Add projects to the organization…' }).click()
       await page.getByRole('button', { name: 'Add 1 project' }).click()
-      await page.getByText('Added, with acme/website').waitFor()
+      const added = page.getByText('Added, with acme/website')
+      await added.waitFor()
+      const title = page.getByRole('dialog').getByRole('heading').first()
+      const left = (await title.boundingBox())!.x
+      if (Math.round((await added.boundingBox())!.x) !== Math.round(left)) throw new Error('Align completed rows with the dialog title')
       await page.getByRole('button', { name: 'Done' }).waitFor()
     },
   },
@@ -235,7 +255,15 @@ export default {
       await page.locator('textarea[data-composer]:focus').waitFor()
     },
   },
-  'new-none': { run: listed([], (page) => page.getByRole('button', { name: 'Connect GitHub' }).click({ trial: true })) },
+  'new-none': {
+    run: listed([], async (page) => {
+      const connect = page.getByRole('button', { name: 'Connect GitHub' })
+      await connect.click({ trial: true })
+      const create = page.getByRole('button', { name: 'Create project' })
+      const fill = (el: HTMLElement | SVGElement) => getComputedStyle(el).backgroundColor
+      if ((await connect.evaluate(fill)) === (await create.evaluate(fill))) throw new Error('Keep Create project as the primary action')
+    }),
+  },
   'new-none-member': { world: 'member', run: listed([], (page) => page.getByText(/can connect repositories/).waitFor()) },
   'new-one': {
     run: listed(['acme/website'], async (page) => {

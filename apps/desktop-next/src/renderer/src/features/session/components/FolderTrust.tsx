@@ -7,6 +7,7 @@ import { kept } from '@/models/kept'
 import { notify } from '@/models/notices'
 import { loadPart, part } from '@/models/registry'
 import { useSessionRow } from '@/models/sessions'
+import { usePhone } from '@/models/settings'
 import { call, platform } from '@/services/platform'
 import { Button, Icon, IconButton, Pill, Pills, Popover, PopoverContent, PopoverTrigger } from '@/ui'
 
@@ -73,6 +74,8 @@ function Asked({ session, aside }: { session: string; aside: boolean }) {
 function Ask({ project, agent, look }: { project: string; agent: string; look: 'new' | 'line' | 'shield' }) {
   const { name, turnsOn, error, answer } = useFolderTrust(project, agent, (words) => notify(words))
   const [open, setOpen] = useState(false)
+  // One line there. The question that Review opens says what is off.
+  const phone = usePhone()
   // It opens with the question in it, never empty: what it needs comes with the line, and a press before that waits.
   const asks = !!turnsOn
   useEffect(() => void (asks && loadPart(Question).catch(() => {})), [asks])
@@ -97,11 +100,11 @@ function Ask({ project, agent, look }: { project: string; agent: string; look: '
   return (
     <Pill className="in-data-art:bg-cover/85">
       <Icon icon={Shield} size={14} className="shrink-0 text-icon" />
-      <span className="min-w-0 wrap-anywhere">{look === 'new' ? `Off in this project: ${turnsOn}` : 'Project settings are off'}</span>
+      <span className="min-w-0 wrap-anywhere">{look === 'new' && !phone ? `Off in this project: ${turnsOn}` : 'Project settings are off'}</span>
       <Popover open={open} onOpenChange={change}>
         <PopoverTrigger asChild>
           <Button size="sm" variant="ghost">
-            {look === 'new' ? 'Review' : 'Trust this folder?'}
+            {look === 'new' || phone ? 'Review' : 'Trust this folder?'}
           </Button>
         </PopoverTrigger>
         {question}

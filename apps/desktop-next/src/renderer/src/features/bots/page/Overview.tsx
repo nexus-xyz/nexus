@@ -1,7 +1,11 @@
-import { type ReactNode, useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { CircleX, Ellipsis, Pencil, Plus, Trash2, Zap } from 'lucide-react'
 import type { Bot, Trigger } from '@shared/rest/bots'
+import { confirm } from '@/features/settings'
+import { useOverlay } from '@/models/overlay'
+import { effortWord } from '@/features/model-picker'
+import { modelName } from '@/lib/format'
 import { useProject } from '@/models/sessions'
 import { failed } from '@/models/notices'
 import { now } from '@/services/core'
@@ -67,7 +71,10 @@ export function Overview({ bot }: { bot: Bot }) {
                 <BotPays bot={bot} title="Billing" onPick={(payer) => void changeBot(bot, { pays: payer }, pays.budget)} />
               </div>
             ) : (
-              <p className="text-sm text-secondary">{pays.payer === 'plan' ? pays.plan : pays.budget}</p>
+              <div className="text-sm text-secondary">
+                <p>{[bot.model ? modelName(bot.model) : 'Auto', effortWord(undefined, bot.effort), bot.fast && 'Fast mode'].filter(Boolean).join(' · ')}</p>
+                <p>Billed to: {pays.payer === 'plan' ? pays.plan : pays.budget}</p>
+              </div>
             )}
             <p className="text-sm text-muted-foreground">Runs at most {capOf(bot)} times an hour.</p>
           </Part>
@@ -136,7 +143,6 @@ const SHOWN_REPOS = 3
 /** One thing that wakes it. Several on GitHub that differ only in their repository are one. */
 function TriggerCard({ bot, group, known, mine, edit }: { bot: Bot; group: Trigger[]; known: Known; mine: boolean; edit(draft: TriggerDraft): void }) {
   const first = group[0]!
-  const [asking, setAsking] = useState(false)
   const [busy, setBusy] = useState(false)
   const zone = zoneOf(first)
   const title = titleOf(first, known) + (zone && ` (${zone})`)
@@ -159,6 +165,23 @@ function TriggerCard({ bot, group, known, mine, edit }: { bot: Bot; group: Trigg
     setBusy(true)
     await run().catch(failed(title))
     setBusy(false)
+  }
+  const more = useRef<HTMLButtonElement>(null)
+  const remove = () => {
+    confirm({
+      title: 'Delete this trigger?',
+      body: 'It will no longer start the bot.',
+      action: 'Delete',
+      danger: true,
+      run: () => write(bot.id, group.map(({ id }) => ({ kind: 'delete', id }))),
+    })
+    // The dialog has no trigger of its own. Return to this menu unless another overlay took its place.
+    const off = useOverlay.subscribe(({ open }) => {
+      off()
+      if (!open) requestAnimationFrame(() => {
+        if (document.activeElement === document.body && !useOverlay.getState().open) more.current?.focus()
+      })
+    })
   }
   const flip = (enabled: boolean) =>
     act("Couldn't change the trigger", async () => {
@@ -200,7 +223,7 @@ function TriggerCard({ bot, group, known, mine, edit }: { bot: Bot; group: Trigg
             {!never && <Switch label={`${title} is on`} checked={first.enabled} disabled={busy} onCheckedChange={(on) => void flip(on)} />}
             <Menu>
               <MenuTrigger asChild>
-                <IconButton icon={Ellipsis} label={`More for ${title}`} tooltip={false} disabled={busy} />
+                <IconButton ref={more} icon={Ellipsis} label={`More for ${title}`} tooltip={false} disabled={busy} />
               </MenuTrigger>
               <MenuContent align="end">
                 {draft && (
@@ -208,7 +231,7 @@ function TriggerCard({ bot, group, known, mine, edit }: { bot: Bot; group: Trigg
                     Edit
                   </MenuItem>
                 )}
-                <MenuItem icon={Trash2} destructive movesFocus onSelect={() => setAsking(true)}>
+                <MenuItem icon={Trash2} destructive movesFocus onSelect={remove}>
                   Delete…
                 </MenuItem>
               </MenuContent>
@@ -216,25 +239,6 @@ function TriggerCard({ bot, group, known, mine, edit }: { bot: Bot; group: Trigg
           </div>
         )}
       </div>
-      {asking && (
-        <div role="alertdialog" aria-label="Delete this trigger?" className="relative mt-3 flex animate-fade items-center gap-2 border-t border-border pt-3 text-sm">
-          <p className="min-w-0 flex-1">Delete this trigger? It will no longer start the bot.</p>
-          <Button size="sm" autoFocus onClick={() => setAsking(false)}>
-            Cancel
-          </Button>
-          <Button
-            size="sm"
-            variant="danger"
-            disabled={busy}
-            onClick={() => {
-              setAsking(false)
-              void act("Couldn't delete the trigger", () => write(bot.id, group.map(({ id }) => ({ kind: 'delete', id }))))
-            }}
-          >
-            Delete
-          </Button>
-        </div>
-      )}
     </article>
   )
 }

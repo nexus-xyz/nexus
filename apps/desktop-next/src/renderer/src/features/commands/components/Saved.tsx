@@ -11,7 +11,7 @@ import { EditCommand } from './EditCommand'
 /** The commands saved for this project. Each runs in a shell of its own. */
 export function Saved({ session }: { session: string }) {
   const list = useProjectCommands(session)
-  const [open, setOpen] = useState(true)
+  const [open, setOpen] = useState(false)
   const [editing, setEditing] = useState<ProjectCommand | 'new'>()
   const commands = list.data ?? []
 
@@ -67,6 +67,7 @@ export function Saved({ session }: { session: string }) {
           onClose={() => setEditing(undefined)}
           onSave={(next) => {
             setEditing(undefined)
+            setOpen(true)
             void save(commands.some((c) => c.id === next.id) ? commands.map((c) => (c.id === next.id ? next : c)) : [...commands, next])
           }}
         />

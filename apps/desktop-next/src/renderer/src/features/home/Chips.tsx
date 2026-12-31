@@ -62,7 +62,7 @@ export function ProjectChip({ project, unnamed, projects, onPick, onRepo, goes, 
   if (unnamed) return <Skeleton width={96} className="mx-2" />
   return (
     <SearchMenu
-      chip={<Chip icon={on || project ? ProjectIcon : Folder} onPointerEnter={() => setOpened(true)}>{on?.name ?? project?.name ?? (must ? 'Choose a project' : 'No project')}</Chip>}
+      chip={<Chip icon={on || project ? ProjectIcon : Folder} className="max-[359px]:[&>svg]:hidden" onPointerEnter={() => setOpened(true)}>{on?.name ?? project?.name ?? (must ? 'Choose a project' : 'No project')}</Chip>}
       onOpen={() => (setOpened(true), setAll(false), opened && goes && void linked.refetch())}
       label={goes ? 'Search projects and repositories' : 'Search projects'}
       empty="No projects yet"
@@ -193,7 +193,7 @@ export function LooksUp() {
     const timer = setTimeout(() => setLong(true), 1500)
     return () => clearTimeout(timer)
   }, [])
-  return long ? <span role="status" className="px-2 text-sm text-muted-foreground">Looking up your agents…</span> : <Skeleton width={120} className="mx-2" />
+  return long ? <span role="status" className="truncate px-2 text-sm text-muted-foreground">Looking up your agents…</span> : <Skeleton width={120} className="mx-2" />
 }
 
 export function AgentChip({ start, onChoose, project, pay, named, own }: Props & { own?: Intent['own']; project: { id: string; server: CoreServerName }; pay?: Pay; /** The account of this computer that was picked for this start. */ named?: string }) {

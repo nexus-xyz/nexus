@@ -14,16 +14,17 @@ async fn a_sign_in_that_is_there_already_is_no_wait() {
     assert_eq!((there, timing.person()), (Some(7), None));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_persons_time_is_a_part_of_its_own() {
     let timing = Timing::new();
-    let signs_in = tokio::time::sleep(Duration::from_millis(60));
+    let delay = Duration::from_millis(60);
+    let signs_in = tokio::time::sleep(delay);
     let came = timing
         .clone()
         .scope(until_signed_in(SessionAgent::Codex, LONG, signs_in))
         .await;
     assert_eq!(came, Some(()));
-    assert!(timing.person().is_some_and(|took| took >= Duration::from_millis(60)));
+    assert_eq!(timing.person(), Some(delay));
     assert_eq!(timing.names(), ["launch checks", "sign-in"]);
 }
 

@@ -131,9 +131,14 @@ impl CloudSessions for Arc<FakeGateway> {
 
 struct TestHost {
     gateway: Option<Arc<FakeGateway>>,
+    /// The machine's own Gateway client, for the action relay: none unless a test sets it.
+    relay: Option<nexus_client::Client>,
 }
 
 impl Host for TestHost {
+    fn bots_gateway(&self) -> Option<nexus_client::Client> {
+        self.relay.clone()
+    }
     fn launch(&self, _: LaunchRequest) -> BoxFuture<'static, crate::Result<Launch>> {
         Box::pin(async { Err("no local agents in this test".into()) })
     }
@@ -166,6 +171,10 @@ impl Drop for Setup {
 /// A workbench with one project on GitHub `acme/site` and one parent session in it, `t_parent`, whose Nexus session
 /// is `sessions`' last.
 fn setup(name: &str, cloud: bool, sessions: &[&str], mode: &str) -> Setup {
+    setup_with(name, cloud, sessions, mode, None)
+}
+
+fn setup_with(name: &str, cloud: bool, sessions: &[&str], mode: &str, relay: Option<nexus_client::Client>) -> Setup {
     let dir = std::env::temp_dir().join(format!("nexus-cloud-child-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("project folder");
@@ -183,6 +192,7 @@ fn setup(name: &str, cloud: bool, sessions: &[&str], mode: &str) -> Setup {
     let gateway = Arc::new(FakeGateway::default());
     let host = TestHost {
         gateway: cloud.then(|| gateway.clone()),
+        relay,
     };
     let config = Config {
         scope: "gw|org".into(),
@@ -423,6 +433,77 @@ async fn a_cloud_child_keeps_the_parents_checks() {
         assert_eq!(refused.code, OrchCode::BadInput, "{}", refused.message);
     }
     assert!(s.gateway.starts.lock().expect("starts").is_empty());
+}
+
+#[tokio::test]
+async fn a_cloud_child_of_an_agent_off_for_subsessions_is_refused() {
+    let s = setup("agent-off", true, &["ns_1"], "acceptEdits");
+    {
+        let mut config = s.workbench.inner.config.lock().expect("config");
+        config.subsession_agents = config.subsession_agents.with(SessionAgent::Codex, false);
+    }
+    let refused = gateway_start(&s, child("Build it.", None))
+        .await
+        .expect_err("codex off");
+    assert_eq!(refused.code, OrchCode::AgentNotAllowed);
+    assert!(refused.message.contains("off for subsessions"), "{}", refused.message);
+    assert!(s.gateway.starts.lock().expect("starts").is_empty());
+}
+
+#[tokio::test]
+async fn a_cloud_child_follows_the_cross_agent_setting_as_a_local_child_does() {
+    // Cross-agent subsessions off: a Claude parent starts only Claude children, with the local refusal's words.
+    let s = setup("cross-agent-off", true, &["ns_1"], "acceptEdits");
+    s.workbench.inner.config.lock().expect("config").cross_agent_off = true;
+    let refused = gateway_start(&s, child("Build it.", None))
+        .await
+        .expect_err("cross-agent off");
+    assert_eq!(refused.code, OrchCode::AgentNotAllowed);
+    assert_eq!(
+        refused.message,
+        crate::linked::cross_agent_refusal(SessionAgent::Claude, "starts only {agent} subsessions")
+    );
+    assert!(s.gateway.starts.lock().expect("starts").is_empty());
+    let own = StartChild {
+        agent: SessionAgent::Claude,
+        model: None,
+        ..child("Build it.", None)
+    };
+    gateway_start(&s, own).await.expect("same agent");
+    assert_eq!(s.gateway.starts.lock().expect("starts").len(), 1);
+}
+
+#[tokio::test]
+async fn a_cloud_child_above_its_parents_mode_reads_gateways_refusal() {
+    let (url, server) = crate::agent_launch::test_gateway::fake_gateway(|_, _| {
+        (
+            400,
+            json!({"error": {"code": "permission_mode_above_parent", "message": "Above the parent",
+                             "nexus": {"permissionMode": "default"}}}),
+        )
+    })
+    .await;
+    let sessions = GatewaySessions::new(nexus_client::Client::new(nexus_client::ClientOptions::new(&url)));
+    let refused = sessions
+        .start(CloudStart {
+            repo: Some("acme/site".into()),
+            agent: "codex".into(),
+            model: None,
+            prompt: "Build it.".into(),
+            title: "T".into(),
+            idempotency_key: "k1".into(),
+            started_by: StartedBy::session("ns_1"),
+            permission_mode: PermissionMode::Auto,
+        })
+        .await
+        .expect_err("refused");
+    let error = refusal_error(refused);
+    assert_eq!(error.gateway_code.as_deref(), Some("permission_mode_above_parent"));
+    assert_eq!(
+        error.message,
+        "A subsession can't run above its parent's permission mode. Choose a lower one."
+    );
+    server.abort();
 }
 
 /// Gateway takes a prompt of 100,000 characters, so a long one reaches it whole; only a longer one is refused here.
@@ -904,8 +985,56 @@ async fn archive_session_refuses_a_cloud_child_and_its_conversation_stays() {
     assert_eq!(answer.results[0].last_message, "The build is green.");
 
     // Another session's cloud child is still not this one's to archive.
-    let refused = s.workbench.archive_cloud_child("t_parent", "cs_other");
+    let refused = s
+        .workbench
+        .archive_cloud_child("t_parent", "cs_other")
+        .await
+        .expect_err("not yours");
     assert_eq!(refused.code, OrchCode::NotYourSession);
+}
+
+/// With Gateway's action relay on, the archive goes to Gateway as `session.archive`, and the agent hears that it waits
+/// on the person; with it off, the old refusal stands and no action is asked.
+#[tokio::test]
+async fn archive_session_on_a_cloud_child_goes_through_the_relay_only_when_it_is_on() {
+    use crate::action_relay::fake_gateway::FakeGateway as Relay;
+    for on in [true, false] {
+        let waits = json!({"id": "act_1", "status": "awaiting_approval"});
+        let relay = Relay::start(
+            json!({"actionRelay": on}),
+            vec![(("POST", "/v1/actions"), (200, waits))],
+        )
+        .await;
+        let s = setup_with(
+            &format!("relay-{on}"),
+            true,
+            &["ns_1"],
+            "acceptEdits",
+            Some(relay.client("k")),
+        );
+        running_child(&s).await;
+        let answer = tool(&s, "archive_session", json!({"session_id": "cs_1"})).await;
+        let asked = relay.to("/v1/actions");
+        if on {
+            assert_ne!(answer["isError"], true, "{answer}");
+            let text = tool_text(&answer);
+            assert_eq!(text["status"], "awaiting_approval", "{text}");
+            assert_eq!(text["request_id"], "act_1");
+            assert!(
+                text["next"]
+                    .as_str()
+                    .is_some_and(|next| next.contains("app.action_status"))
+            );
+            assert_eq!(asked.len(), 1);
+            assert_eq!(
+                asked[0].body,
+                json!({"action": "session.archive", "target": ["cs_1"], "args": {}})
+            );
+        } else {
+            assert_eq!(tool_text(&answer), json!({"code": "failed", "message": NO_ARCHIVE}));
+            assert!(asked.is_empty(), "{asked:?}");
+        }
+    }
 }
 
 /// At the limit of kept machines only the person can make a place. The agent reads what to tell them, not what the

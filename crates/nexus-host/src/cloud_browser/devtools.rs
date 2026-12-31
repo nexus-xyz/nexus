@@ -19,7 +19,9 @@ use tokio_tungstenite::tungstenite::Message;
 /// How long a call waits for the browser's answer.
 pub(crate) const CALL_WAIT: Duration = Duration::from_secs(10);
 
-type Waiting = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
+/// The calls that wait for an answer, by id. None once the browser closed, so a later call fails at once instead of
+/// waiting for an answer that cannot come.
+type Waiting = Arc<Mutex<Option<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>>;
 
 pub(crate) struct Devtools {
     next: AtomicU64,
@@ -43,7 +45,7 @@ impl Incoming {
         };
         match value["id"].as_u64() {
             Some(id) => {
-                let waiter = lock(&self.waiting).remove(&id);
+                let waiter = lock(&self.waiting).as_mut().and_then(|calls| calls.remove(&id));
                 if let Some(waiter) = waiter {
                     let _ = waiter.send(answer(&value));
                 }
@@ -54,9 +56,9 @@ impl Incoming {
         }
     }
 
-    /// The browser closed: every call still waiting hears it.
+    /// The browser closed: every call still waiting hears it, and so does every later one.
     fn end(&self) {
-        lock(&self.waiting).clear();
+        *lock(&self.waiting) = None;
     }
 }
 
@@ -142,7 +144,7 @@ impl Devtools {
     {
         let (out, outgoing) = mpsc::unbounded_channel::<String>();
         let (events, _) = broadcast::channel(256);
-        let waiting: Waiting = Arc::default();
+        let waiting: Waiting = Arc::new(Mutex::new(Some(HashMap::new())));
         let incoming = Incoming {
             waiting: waiting.clone(),
             events: events.clone(),
@@ -175,18 +177,29 @@ impl Devtools {
             message["sessionId"] = json!(session);
         }
         let (waiter, answered) = oneshot::channel();
-        lock(&self.waiting).insert(id, waiter);
-        if self.out.send(message.to_string()).is_err() {
-            lock(&self.waiting).remove(&id);
+        // The browser may have closed before this call: then no answer comes.
+        let waits = lock(&self.waiting)
+            .as_mut()
+            .map(|calls| calls.insert(id, waiter))
+            .is_some();
+        if !waits || self.out.send(message.to_string()).is_err() {
+            self.forget(id);
             return Err(CLOSED.into());
         }
         match tokio::time::timeout(wait, answered).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(CLOSED.into()),
             Err(_) => {
-                lock(&self.waiting).remove(&id);
+                self.forget(id);
                 Err("The browser did not answer.".into())
             }
+        }
+    }
+
+    /// Stops waiting for the answer to call `id`.
+    fn forget(&self, id: u64) {
+        if let Some(calls) = lock(&self.waiting).as_mut() {
+            calls.remove(&id);
         }
     }
 
@@ -209,7 +222,7 @@ impl Drop for Devtools {
     }
 }
 
-const CLOSED: &str = "The machine's browser closed.";
+pub(crate) const CLOSED: &str = "The machine's browser closed.";
 
 /// A call's result, or its error's message.
 fn answer(value: &Value) -> Result<Value, String> {

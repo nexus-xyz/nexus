@@ -1,4 +1,5 @@
-import { app, autoUpdater as squirrel, dialog, net } from 'electron'
+import { app, autoUpdater as squirrel, dialog } from 'electron'
+import { fetchOutside } from './artifactNet'
 import type { AppUpdater, NsisUpdater, UpdateInfo } from 'electron-updater'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
@@ -56,7 +57,7 @@ async function whereToLook(): Promise<Channel> {
   const { stable, beta } = source()!.channels
   if (channel() === 'stable' || !stable || !beta) return channel()
   const read = async ({ feed }: Feed) => {
-    const answer = await net.fetch(`${feed}/${FILE}`, { cache: 'no-store', signal: AbortSignal.timeout(20_000) })
+    const answer = await fetchOutside(`${feed}/${FILE}`, { cache: 'no-store', signal: AbortSignal.timeout(20_000) })
     return answer.ok ? answer.text() : null
   }
   return newerFeed(...((await Promise.all([stable, beta].map((one) => read(one).catch(() => null)))) as [string | null, string | null]))

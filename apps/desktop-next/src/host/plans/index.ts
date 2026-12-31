@@ -6,7 +6,8 @@ import { ALLOW_FIRST, endOnMachines, keepsLogins, readLogins, refusalOf, removeL
 import type { Auth } from '../auth'
 import { log, toMain } from '../log'
 import { type Approval, approve, claudeProgram, type Ended } from './approval'
-import { BotRuns } from './bots'
+import { accountFor, BotRuns } from './bots'
+import { SignIns } from './signIns'
 import { dropKept, type Kept, nothingKept, readKept, writeKept } from './kept'
 import { keychain, type Keychain, NoKeychain } from './keychain'
 import { giveClaude } from './machine'
@@ -76,7 +77,14 @@ export class Plans {
     runs: (session, approval) => this.runs(session, approval),
     again: (session) => this.give(session, this.#machines.all[session]?.state !== 'failed'),
     failed: (session) => this.#machines.all[session]?.state === 'failed',
-  })
+  }, new SignIns({
+    account: () => accountFor(this.#shown.filter(({ agent, kept }) => agent === CLAUDE && kept === 'computer'), undefined, Date.now()).approval?.id,
+    give: async (machine, account) => {
+      if (!this.#botsCould() || this.#barred(CLAUDE)) return false
+      const token = await this.#tools.keys.get(account)
+      return !!token && (await this.#tools.give(this.auth.gateway, machine, token))
+    },
+  }))
   #count = 0
   /** The sign-ins that an approval followed: a second window tells of the same one. */
   readonly #followed = new Set<string>()

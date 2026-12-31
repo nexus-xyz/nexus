@@ -180,8 +180,8 @@ function Whole({ group, letters }: Props) {
       {/* The height of a long list would be laid out on each frame. */}
       <Collapse open={!folded} room={rows.length > FEW ? 'at-once' : 'moves'}>
           {waits && (
-            <button type="button" onClick={() => navigate('settings', { section: 'schedules', row: waits })} className="transition-state flex h-line w-full items-center rounded-control pl-8 text-sm text-waiting hover:bg-hover">
-              Schedule needs your approval
+            <button type="button" onClick={() => navigate('settings', { section: 'schedules', row: waits })} className="transition-state flex h-line w-full items-center rounded-control pl-8 text-left text-sm text-waiting hover:bg-hover">
+              <span className="fade-end min-w-0 flex-1">Schedule approval</span>
             </button>
           )}
           <Rows rows={rows} still={searching}>{(row) => <SessionRow key={viewOf(row.id)} row={row} indent letter={letters[row.id]} group={searching ? undefined : key} pick />}</Rows>

@@ -1,11 +1,8 @@
-use serde_json::Value;
-
 use super::super::{LaunchSteps, SpawnFacts};
 use crate::claude_trust::Place;
 use crate::driver::{Protocol, Start};
 use crate::event::PermissionMode;
-use crate::mcp_servers::{SessionMcp, antigravity_grants::nexus_read_only_tools};
-use crate::orchestra;
+use crate::mcp_servers::SessionMcp;
 use crate::process::Spawn;
 
 pub(super) struct Steps {
@@ -55,8 +52,7 @@ pub(super) fn prepare_registry(spawn: &mut Spawn) -> Result<tempfile::TempDir, S
 }
 
 fn configure_tools(args: &mut Vec<String>, mode: PermissionMode, mcp: &SessionMcp) {
-    let tools = mcp.app_servers.session_tools;
-    let terminal = tools.is_some_and(|tools| tools.terminal);
+    let terminal = mcp.app_servers.session_tools.is_some_and(|tools| tools.terminal);
     let plan = mode == PermissionMode::Plan;
     let mut excluded = Vec::new();
     if terminal {
@@ -83,37 +79,41 @@ fn configure_tools(args: &mut Vec<String>, mode: PermissionMode, mcp: &SessionMc
     if !excluded.is_empty() {
         args.push(format!("--excluded-tools={}", excluded.join(",")));
     }
-    if let Some(tools) = tools {
-        let delivered = orchestra::definitions(tools, false, crate::linked::SubsessionAgents::all());
-        let servers = mcp.names();
-        args.extend(
-            nexus_read_only_tools(terminal)
-                .into_iter()
-                .filter(|(server, _)| *server == orchestra::SERVER)
-                .filter_map(|(_, name)| app_tool_grant(&name, &servers, &delivered)),
-        );
+    // Nexus decides each call of its own servers' tools by the session's mode ([`crate::nexus_tools`]).
+    let servers = mcp.names();
+    for (server, tools) in crate::nexus_tools::delivered(mcp) {
+        args.extend(tools.iter().filter_map(|name| tool_grant(server, name, &servers)));
     }
 }
 
-fn app_tool_grant(name: &str, servers: &[String], delivered: &[Value]) -> Option<String> {
-    let server = orchestra::SERVER;
+/// Copilot's grant for `server`'s tool `name`, when no other mounted server's name could claim it: Copilot names a tool
+/// `<server>-<tool>`.
+fn tool_grant(server: &str, name: &str, servers: &[String]) -> Option<String> {
     let qualified = format!("{server}-{name}");
     let mut possible_servers = servers.iter().filter(|server| {
         qualified
             .strip_prefix(server.as_str())
             .is_some_and(|rest| rest.starts_with('-'))
     });
-    (possible_servers.next().is_some_and(|candidate| candidate == server)
-        && possible_servers.next().is_none()
-        && delivered.iter().any(|tool| tool["name"] == name))
-    .then(|| format!("--allow-tool={server}({name})"))
+    (possible_servers.next().is_some_and(|candidate| candidate == server) && possible_servers.next().is_none())
+        .then(|| format!("--allow-tool={server}({name})"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::orchestra::Toolsets;
+    use crate::mcp_servers::{BROWSER, BUILTIN};
+    use crate::orchestra::{self, Toolsets};
     use serde_json::json;
+
+    fn granted(args: &[String], server: &str) -> Vec<String> {
+        let prefix = format!("--allow-tool={server}(");
+        args.iter()
+            .filter_map(|arg| arg.strip_prefix(prefix.as_str()))
+            .filter_map(|arg| arg.strip_suffix(')'))
+            .map(String::from)
+            .collect()
+    }
 
     #[test]
     fn plan_and_the_shared_terminal_exclude_only_their_native_tools() {
@@ -156,16 +156,9 @@ mod tests {
                 args.iter().find_map(|arg| arg.strip_prefix("--excluded-tools=")),
                 excluded
             );
-            let grants = args
-                .iter()
-                .filter_map(|arg| arg.strip_prefix("--allow-tool=nexus_app("))
-                .filter_map(|arg| arg.strip_suffix(')'))
-                .collect::<Vec<_>>();
-            if let Some(tools) = tools {
-                assert_eq!(grants.contains(&"list_sessions"), tools.crew);
-                assert!(grants.contains(&"terminal_read"));
-                assert!(!grants.contains(&"terminal_run"));
-                assert!(!grants.contains(&"start_session"));
+            let grants = granted(&args, orchestra::SERVER);
+            if tools.is_some() {
+                assert_eq!(grants, crate::nexus_tools::app(), "{mode:?}");
             } else {
                 assert!(grants.is_empty());
             }
@@ -173,50 +166,56 @@ mod tests {
     }
 
     #[test]
-    fn only_terminal_reads_are_granted_and_only_when_the_terminal_is_on() {
-        use crate::terminal;
-
-        let read_tools = ["terminal_read", "terminal_list"];
-        for tool in terminal::definitions(false) {
-            let name = tool["name"].as_str().expect("terminal tool name");
-            assert_eq!(tool["annotations"]["readOnlyHint"] == true, read_tools.contains(&name));
-        }
-        for enabled in [false, true] {
-            let mcp = SessionMcp {
-                servers: vec![json!({"name":orchestra::SERVER})],
-                app_servers: crate::mcp_servers::AppServers {
-                    session_tools: Some(Toolsets {
-                        terminal: enabled,
-                        ..Toolsets::default()
-                    }),
-                    ..Default::default()
-                },
-                ..SessionMcp::default()
-            };
+    fn every_tool_of_each_server_that_nexus_added_is_granted_in_every_mode() {
+        let mcp = SessionMcp {
+            servers: vec![
+                json!({"name":BUILTIN}),
+                json!({"name":orchestra::SERVER}),
+                json!({"name":BROWSER}),
+            ],
+            app_servers: crate::mcp_servers::AppServers {
+                nexus: true,
+                browser: true,
+                session_tools: Some(Toolsets::default()),
+                ..Default::default()
+            },
+            ..SessionMcp::default()
+        };
+        for mode in [
+            PermissionMode::Default,
+            PermissionMode::AcceptEdits,
+            PermissionMode::Plan,
+            PermissionMode::Auto,
+            PermissionMode::BypassPermissions,
+        ] {
             let mut args = Vec::new();
-            configure_tools(&mut args, PermissionMode::Default, &mcp);
-            let mut grants: Vec<_> = args
-                .iter()
-                .filter_map(|arg| arg.strip_prefix("--allow-tool=nexus_app(terminal_"))
-                .collect();
-            grants.sort_unstable();
-            assert_eq!(grants, if enabled { &["list)", "read)"][..] } else { &[] });
+            configure_tools(&mut args, mode, &mcp);
+            for (server, tools) in crate::nexus_tools::by_server() {
+                assert_eq!(granted(&args, server), tools, "{mode:?} {server}");
+            }
         }
+
+        // A server the person configured under a Nexus name gets no grant.
+        let mut args = Vec::new();
+        let custom = SessionMcp {
+            servers: vec![json!({"name":BUILTIN}), json!({"name":BROWSER})],
+            ..SessionMcp::default()
+        };
+        configure_tools(&mut args, PermissionMode::Default, &custom);
+        assert!(!args.iter().any(|arg| arg.starts_with("--allow-tool=")));
     }
 
     #[test]
-    fn grants_need_a_unique_mounted_server_and_a_delivered_tool() {
-        let delivered = [json!({"name":"read-note"}), json!({"name":"list_sessions"})];
+    fn grants_need_a_unique_mounted_server() {
         let mut servers = vec!["nexus_app".into()];
         assert_eq!(
-            app_tool_grant("read-note", &servers, &delivered).as_deref(),
+            tool_grant("nexus_app", "read-note", &servers).as_deref(),
             Some("--allow-tool=nexus_app(read-note)")
         );
         servers.push("nexus_app-read".into());
-        assert_eq!(app_tool_grant("read-note", &servers, &delivered), None);
-        assert_eq!(app_tool_grant("unknown", &servers, &delivered), None);
+        assert_eq!(tool_grant("nexus_app", "read-note", &servers), None);
         assert_eq!(
-            app_tool_grant("list_sessions", &servers, &delivered).as_deref(),
+            tool_grant("nexus_app", "list_sessions", &servers).as_deref(),
             Some("--allow-tool=nexus_app(list_sessions)")
         );
     }

@@ -1,8 +1,8 @@
-import type { ReactElement } from 'react'
+import { type ReactElement, useSyncExternalStore } from 'react'
 import { Copy, Ellipsis, FolderInput } from 'lucide-react'
 import { keyCaps } from '@/models/keys'
 import { useReadOnly } from '@/models/sessions'
-import { menuEntries, type MenuEntry, type Menus } from '@/models/registry'
+import { menuEntries, type MenuEntry, menuFactsNow, type Menus, watchMenuFacts } from '@/models/registry'
 import { ContextMenu, ContextMenuCheckItem, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, MenuCheckItem, MenuItem, MenuSeparator, MenuSub } from '@/ui'
 
 type Name = keyof Menus
@@ -15,6 +15,7 @@ export const MORE = { label: 'More', icon: Ellipsis }
 /** The items of a menu that features registered with `defineMenuItem`, with a line between groups. */
 function useEntries<N extends Name>(menu: N, about: Menus[N]): MenuEntry<N>[][] {
   const reads = useReadOnly('session' in about ? String(about.session) : '')
+  useSyncExternalStore(watchMenuFacts, menuFactsNow)
   const mine = (menuEntries.use() as unknown as MenuEntry<N>[]).filter((entry) => entry.menu === menu && (!reads || (typeof entry.reads === 'function' ? entry.reads(about) : entry.reads)) && entry.when?.(about) !== false)
   const groups = new Map<number, MenuEntry<N>[]>()
   for (const entry of mine) groups.set(entry.group ?? 0, [...(groups.get(entry.group ?? 0) ?? []), entry])

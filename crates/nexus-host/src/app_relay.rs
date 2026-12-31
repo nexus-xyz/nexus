@@ -52,6 +52,8 @@ use nexus_workbench::mcp_servers::{
     self, BROWSER, BROWSER_WAIT, Handed, MEMORY_TOOLS, MEMORY_WAIT, REPLY_WAIT, SECRET_TOOLS, SECRET_WAIT,
 };
 use nexus_workbench::secret_files;
+use nexus_workbench::tool_policy::Server as ToolServer;
+use nexus_workbench::tool_policy::ask::PERMISSION_TOOLS;
 use nexus_workbench::ui_prompts::UiAsk;
 use nexus_workbench::{browser_routing, video_routing};
 use serde_json::{Value, json};
@@ -387,10 +389,14 @@ impl AppRelay {
                     Checked::Answered(denied) => denied,
                 }
             }
+            // The built-in server's check before a call that Nexus's gate may hold: the session's engine decides.
+            Checked::Call(grant) if input["tools"] == PERMISSION_TOOLS => self.gate(&grant, &input["message"]),
             // A browser call (no `tools`) on a cloud machine runs on the machine's own browser.
             Checked::Call(grant) => match self.browser.get() {
                 Some(browsers) if input["tools"].is_null() => browsers.answer(&grant.thread, &input["message"]),
-                _ if input["tools"].is_null() && self.nobody_answers() && self.hub.v2.offers(&Feature::Browser) => {
+                // A version 2 app that offers the browser takes it, unless a version 1 app of this computer is here. A
+                // phone or Gateway's stream is a version 1 client too, but no browser.
+                _ if input["tools"].is_null() && !self.hub.app_here() && self.hub.v2.offers(&Feature::Browser) => {
                     self.browse_in_app(&grant, &input["message"])
                 }
                 _ => self
@@ -402,6 +408,33 @@ impl AppRelay {
             },
         };
         writeln!(stream, "{reply}").map_err(|error| error.to_string())
+    }
+
+    /// Nexus's gate for a call of the built-in server's tool that `message` names, by the run of `grant`
+    /// ([`nexus_workbench::Workbench::gate_tool`]). The person may be asked first, on any app.
+    fn gate(&self, grant: &Grant, message: &Value) -> Value {
+        let answer = |allowed: bool, text: Option<String>| json!({"jsonrpc": "2.0", "id": message["id"], "result": {"allowed": allowed, "message": text}});
+        let Some((server, runtime)) = self
+            .server
+            .get()
+            .and_then(|(server, runtime)| Some((server.upgrade()?, runtime)))
+        else {
+            return answer(
+                false,
+                Some("Nexus could not check this call: its engine is not ready.".into()),
+            );
+        };
+        let tool = message["params"]["name"].as_str().unwrap_or_default();
+        let input = &message["params"]["arguments"];
+        let gated = server
+            .api
+            .workbench()
+            .gate_tool(&grant.thread, ToolServer::Nexus, tool, input);
+        // This runs on the socket's own thread, never the runtime's.
+        match runtime.block_on(gated) {
+            Ok(()) => answer(true, None),
+            Err(error) => answer(false, Some(error.message)),
+        }
     }
 
     /// Whether no connected client can answer a call for the app. The app's own service also has clients that are no
@@ -602,8 +635,8 @@ impl AppRelay {
         Some(secret_error(message, &text))
     }
 
-    /// A browser call runs in a version 2 app that offers `browser`, in the session's own tabs. A version 1 app that is
-    /// here goes first.
+    /// A browser call runs in a version 2 app that offers `browser`, in the session's own tabs. A version 1 app of this
+    /// computer that is here goes first.
     fn browse_in_app(&self, grant: &Grant, message: &Value) -> Value {
         const GONE: &str = "ui_unavailable: the Nexus app closed before its browser answered. The page may have \
             changed: read it before you try again.";
@@ -614,6 +647,7 @@ impl AppRelay {
         else {
             return relayed(message, Err(GONE.into()));
         };
+        let workbench = server.api.workbench();
         let ask = |command: String, args: Value| async move {
             let known = |tool: &Value| tool["name"] == command.as_str();
             if !browser_routing::tool_definitions().iter().any(known) {
@@ -626,10 +660,7 @@ impl AppRelay {
                 command,
                 args,
             };
-            let asked = self
-                .hub
-                .v2
-                .ask(server.api.workbench(), &grant.thread, ask, BROWSER_WAIT);
+            let asked = self.hub.v2.ask(workbench, &grant.thread, ask, BROWSER_WAIT);
             asked.await.map_err(|why| match why {
                 Unanswered::Failed(why) | Unanswered::Refused(why) => why,
                 Unanswered::Denied => "The person said no.".to_owned(),
@@ -637,9 +668,10 @@ impl AppRelay {
                 Unanswered::Ended => "The run ended.".to_owned(),
             })
         };
-        // This runs on the socket's own thread, never the runtime's.
-        let answer = runtime.block_on(browser_routing::server::handle(message, crate::VERSION, ask));
-        answer.unwrap_or(Value::Null)
+        // Nexus's gate decides each site and purchase here, in the engine, and asks the person on any app. This runs on
+        // the socket's own thread, never the runtime's.
+        let gated = browser_routing::server::handle_gated(workbench, &grant.thread, message, crate::VERSION, ask);
+        runtime.block_on(gated).unwrap_or(Value::Null)
     }
 
     /// Whether an app is connected now to take a window command.
@@ -1743,15 +1775,21 @@ mod tests {
         env.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone())
     }
 
-    /// Claude's `--mcp-config=` argument as JSON. The only other argument pre-allows the built-in server's reads.
+    /// Claude's `--mcp-config=` argument as JSON. The only other argument pre-allows the tools of Nexus's own servers
+    /// (`nexus_workbench::nexus_tools`).
     fn claude_config(args: &[String]) -> Value {
         let [config, rest @ ..] = args else {
             panic!("no arguments")
         };
+        let nexus_tool = |tool: &str| {
+            ["mcp__nexus__", "mcp__nexus_app__", "mcp__nexus_browser__"]
+                .iter()
+                .any(|server| tool.starts_with(server))
+        };
         assert!(
             rest.iter().all(|arg| arg
                 .strip_prefix("--allowedTools=")
-                .is_some_and(|list| list.split(',').all(|tool| tool.starts_with("mcp__nexus__")))),
+                .is_some_and(|list| list.split(',').all(nexus_tool))),
             "{args:?}"
         );
         serde_json::from_str(config.strip_prefix("--mcp-config=").expect("flag")).expect("json")

@@ -16,7 +16,7 @@ import { platform } from '@/services/platform'
 import { cn } from '@/lib/cn'
 import { coverWhile, slideAway, slideFrom, Splitter, stretchFrom } from '@/ui'
 import { Views } from './Views'
-import { FORWARD, BUTTONS, RailButtons, WindowButtons } from './WindowButtons'
+import { FORWARD, PHONE_BUTTON, BUTTONS, RailButtons, WindowButtons } from './WindowButtons'
 import { lightsRoom } from '@shared/titleBar'
 
 // The window: on its ground the title bar and the sidebar's rail, and one card with the rest: the list, the main view and
@@ -161,7 +161,7 @@ export function Shell() {
     )
 
   // Only in a tiny window do the views' bars hold the window's buttons.
-  const lead = tiny ? `${lights + BUTTONS - (phone && !back ? FORWARD : 0) + (forward ? FORWARD : 0)}px` : '0px'
+  const lead = tiny && phone ? `${lights + PHONE_BUTTON * (1 + Number(route.name !== 'home') + Number(back) + Number(forward))}px` : tiny ? `${lights + BUTTONS + (forward ? FORWARD : 0)}px` : '0px'
   const trail = tiny ? controls : '0px'
   const beside = shown?.session && shown.tool && (
     <div

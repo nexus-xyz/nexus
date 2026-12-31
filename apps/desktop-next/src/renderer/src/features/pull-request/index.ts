@@ -1,4 +1,5 @@
 export { usePulls } from './source'
 export { factsOf } from './core'
-export { urlsOf, useTold } from './follow'
+export { urlsOf, useTold, useWatched } from './follow'
+export { type PullSummary, type ReviewLine, summaryOf } from './summary'
 export { TONE } from './tone'

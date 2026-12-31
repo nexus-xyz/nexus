@@ -104,7 +104,7 @@ export const ACCOUNT: TokenSet = {
   ratioDecimals: 1,
 };
 
-/** A catalog item's manifest: `light`, `dark` and an optional `layout`, nothing else. */
+/** A catalog item's manifest: `light`, `dark`, an optional `layout` and an optional `background`, nothing else. */
 export const CATALOG: TokenSet = {
   tokens: [
     "window", "sidebar", "sidebar-end", "main", "raised", "hover", "selected", "hairline", "icon", "text", "text-2",
@@ -141,6 +141,6 @@ export const CATALOG: TokenSet = {
   syntax: "hex",
   measure: "when_set",
   opaquePairs: true,
-  topLevel: ["light", "dark", "layout"],
+  topLevel: ["light", "dark", "layout", "background"],
   ratioDecimals: 2,
 };

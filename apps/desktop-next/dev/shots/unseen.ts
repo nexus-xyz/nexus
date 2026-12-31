@@ -191,7 +191,21 @@ export default {
   },
   'catalog-theme': at(settings('catalog'), async (page) => {
     await press(page, /^Ink$/)
-    await see(page, 'Themes and bots are added from their page on the web.')
+    await see(page, 'What will be installed')
+    // The button takes no click that was on its way when it came up (ui/aim.ts).
+    await page.waitForTimeout(400)
+    await press(page, /^Install$/)
+    await see(page, 'Ink is installed and in use.')
+  }),
+  // A theme with a pixel scene, made in code by the fake Gateway: once worn, it lies behind New session.
+  'catalog-theme-scene': at(settings('catalog'), async (page) => {
+    await press(page, /^Dusk$/)
+    await see(page, 'It also draws a pixel scene behind New session.')
+    await page.waitForTimeout(400)
+    await press(page, /^Install$/)
+    await see(page, 'Dusk is installed and in use.')
+    await go(page, '/')
+    await page.locator('canvas[data-pixel-scene][data-ready]').waitFor()
   }),
   'bring-setup-pressed': at(settings('bring-setup'), async (page) => {
     await see(page, 'changelog-draft')

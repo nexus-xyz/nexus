@@ -82,6 +82,8 @@ pub struct Browsers {
     /// Held from making room until the new browser runs, so two calls never take the same room.
     starting: tokio::sync::Mutex<()>,
     seq: AtomicU64,
+    /// Nexus's gate for each call ([`Browsers::gated_by`]).
+    gate: std::sync::OnceLock<nexus_workbench::Workbench>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -117,6 +119,7 @@ impl Browsers {
             most,
             starting: tokio::sync::Mutex::default(),
             seq: AtomicU64::new(first_seq()),
+            gate: std::sync::OnceLock::new(),
         });
         let weak: Weak<Browsers> = Arc::downgrade(&browsers);
         browsers.runtime.spawn_boxed(async move {
@@ -129,16 +132,25 @@ impl Browsers {
         browsers
     }
 
+    /// Each call goes through `workbench`'s gate for the agent's browser, which asks the person as the session's mode
+    /// says (`browser_routing::gate`). Without it, the browser refuses every call.
+    pub fn gated_by(&self, workbench: nexus_workbench::Workbench) {
+        let _ = self.gate.set(workbench);
+    }
+
     /// The answer to one `nexus_browser` message of session `thread`'s agent. Runs on the app socket's own thread.
     pub fn answer(&self, thread: &str, message: &Value) -> Value {
         self.runtime.block_on(self.answer_async(thread, message))
     }
 
     pub(crate) async fn answer_async(&self, thread: &str, message: &Value) -> Value {
-        server::handle(message, env!("CARGO_PKG_VERSION"), |name, args| async move {
-            self.perform(thread, &name, &args).await
-        })
-        .await
+        let version = env!("CARGO_PKG_VERSION");
+        let perform = |name: String, args: Value| async move { self.perform(thread, &name, &args).await };
+        match self.gate.get() {
+            Some(workbench) => server::handle_gated(workbench, thread, message, version, perform).await,
+            // The machine refuses a call that no gate checked.
+            None => server::handle(message, version, perform).await,
+        }
         .unwrap_or(Value::Null)
     }
 

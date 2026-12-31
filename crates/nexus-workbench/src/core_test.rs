@@ -191,6 +191,7 @@ fn asks(live: &Live, event: &WbEvent) {
             tool_use_id: tool_use_id.clone(),
             at: now_ms(),
             ui: None,
+            nexus: None,
         };
         live.state().pending.insert(request_id.clone(), asked);
     }

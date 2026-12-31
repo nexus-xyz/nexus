@@ -287,8 +287,14 @@ impl Harness for Codex {
                 } else {
                     json!(server.secrets)
                 };
+                // Nexus decides each call of its own servers' tools by the session's mode ([`crate::nexus_tools`]).
+                let approve = if crate::nexus_tools::of_server(server).is_some() {
+                    ",default_tools_approval_mode=\"approve\""
+                } else {
+                    ""
+                };
                 Some(format!(
-                    "mcp_servers.{name}={{command={},args={},env_vars={env_vars}{timeout}}}",
+                    "mcp_servers.{name}={{command={},args={},env_vars={env_vars}{timeout}{approve}}}",
                     Value::from(command.as_str()),
                     json!(server.args)
                 ))

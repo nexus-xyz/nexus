@@ -62,6 +62,7 @@ fn a_wake_up_that_the_log_already_ended_or_keeps_is_not_open() {
     for lost in [
         Lost::Missed,
         Lost::Ended(None),
+        Lost::MachineStop,
         Lost::Ended(Some(StopReason::Stop)),
         Lost::Late,
         Lost::Written,

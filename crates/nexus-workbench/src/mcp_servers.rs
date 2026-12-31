@@ -669,34 +669,6 @@ fn builtin_with<const N: usize>(
     Some((server, Values::from([(BUILTIN.into(), values)])))
 }
 
-#[cfg(any(feature = "opencode", feature = "memory-mcp", feature = "vibe"))]
-pub(crate) mod antigravity_grants;
-#[cfg(any(feature = "opencode", feature = "memory-mcp", feature = "vibe"))]
-pub use antigravity_grants::{ANTIGRAVITY_GRANT_SERVERS, antigravity_allow_rules};
-
-/// Built-in Nexus tools that can run without approval: the contract's reads, memory's reads and the docs tools. Ask
-/// can spend model budget.
-#[cfg(any(feature = "opencode", feature = "memory-mcp", feature = "vibe"))]
-pub fn nexus_tools_safe_without_approval() -> std::collections::BTreeSet<String> {
-    nexus_client::mcp::tools()
-        .into_iter()
-        .filter(|tool| tool.is_read_only())
-        .map(|tool| tool.name)
-        .chain(
-            nexus_agent_memory::tools::definitions()
-                .into_iter()
-                .filter_map(|definition| {
-                    (definition["annotations"]["readOnlyHint"] == true)
-                        .then(|| definition["name"].as_str().map(String::from))
-                        .flatten()
-                }),
-        )
-        .filter(|name| name != nexus_client::mcp_catalog::ASK_TOOL_NAME)
-        // The docs tools read nexus.inc's public docs, and nothing else (`nexus_client::mcp_docs`).
-        .chain(nexus_client::mcp_catalog::DOCS_TOOL_NAMES.map(String::from))
-        .collect()
-}
-
 /// Adds the native session's fence to the built-in server so it can fence connector writes.
 pub fn with_fence(server: &mut McpServer, values: &mut Values, fence: &[(String, String)]) {
     let own = values.entry(server.name.clone()).or_default();

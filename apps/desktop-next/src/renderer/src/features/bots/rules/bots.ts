@@ -99,10 +99,18 @@ const NEWER: [string, string][] = [
   ['effort', 'reasoning'],
   ['fast', 'speed'],
 ]
+/** Who can use a new bot and who pays, as the New bot dialog says it under the owner's choice. `org`: the organization's name. */
+export function ownerLine(owner: 'person' | 'company', org: string): string {
+  if (owner === 'person') return 'Only you can use it until you share it.'
+  return org ? `Everyone in ${org} can use it. ${org}'s budget pays.` : "Everyone in your organization can use it. Its budget pays."
+}
+
 /** Why Gateway refused to save a bot, in plain words. */
 /** Gateway's code when a bot would run on a plan that can't pay for its agent. It never picks another payer by itself. */
 export const PLAN_CANT_PAY = 'plan_agent_unsupported'
-export function refusalLine(error: { status?: number; code?: string | null; message: string }, agent: string, model: string | undefined): string {
+export function refusalLine(error: { status?: number; code?: string | null; message: string }, agent: string, model: string | undefined, company?: string): string {
+  // Making the organization's bot: the role can change while the dialog is open. Bots turned off say so in their own words.
+  if (company !== undefined && error.status === 403 && !error.code?.startsWith('bots_policy')) return `Only ${company ? `${company}'s` : "your organization's"} owners and admins can make its bots. Make it personal instead.`
   if (error.code === 'trust_above_cap') return "Your organization doesn't allow that much trust. Pick a lower step."
   if (error.code === 'bot_name_taken') return 'You have a bot with this name. Pick another.'
   if (error.code === 'project_not_found') return "This bot works in a project that you can't open. Someone who can has to change its projects."

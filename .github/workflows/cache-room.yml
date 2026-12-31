@@ -1,0 +1,35 @@
+# Keeps room for the build caches. GitHub drops the caches that were used longest ago when the repository passes its
+# limit (about 10 GB). CodeQL's default setup saves a database of about 545 MB for each push to main, and on a busy day
+# that pushed the Rust caches of macOS and Windows out within half an hour. A pull request's scan reads the newest
+# database, so the older ones only take room.
+name: cache-room
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '7 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+# One at a time. A waiting run is replaced by a newer one, which does the same work.
+concurrency:
+  group: cache-room
+
+jobs:
+  trim:
+    name: drop old CodeQL databases
+    if: ${{ github.repository == 'nexus-xyz/nexus' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write # deletes caches
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/cache_room.py
