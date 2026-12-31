@@ -194,6 +194,10 @@ export interface Slots {
   'home.below': object
   /** On Nexus's page, under its brief and its sessions. */
   'nexus.below': object
+  /** The person menu, above the items of features: rows that end with a separator. */
+  'person.menu': object
+  /** On the person menu's button, its top right corner: a dot that asks for a look. */
+  'person.mark': object
 }
 export interface SlotEntry<Name extends keyof Slots = keyof Slots> {
   id: string
