@@ -34,7 +34,7 @@ export function AgentCard({ row, session }: { row: ToolRow; session: string }) {
   const facts = [node.role, node.model && modelName(node.model)].filter(Boolean).join(' · ')
   return (
     <article aria-label={`Sub-agent: ${node.name}`} className={cn('p-1', SURFACE)}>
-      <CardRow picture={<CallPicture of="agent" />} open={open} onPress={() => setOpen(!open)} run={RUNS[state]} waits={state === 'needs'} facts={open && facts}>
+      <CardRow picture={<CallPicture of="agent" />} open={open} onPress={() => setOpen(!open)} run={RUNS[state]} waits={state === 'needs'} below facts={open && facts}>
         <span className={cn('min-w-0 truncate text-foreground', !open && NAME[state === 'needs' ? 'waits' : 'works'])}>{node.name}</span>
         {!open && <AgentLine row={row} className="flex-1" />}
         <AgentStatus node={{ ...node, state }} />
