@@ -23,7 +23,7 @@ use crate::sign_in_wait::{self, Asks, Start};
 use crate::store::ThreadRecord;
 use crate::{Live, StopReason, Workbench, now_ms};
 
-/// How long a wait holds the machine, from when this run of the host began to wait.
+/// How long a wait holds the machine, from when this run of the host began to wait ([`crate::Config::sign_in_holds`]).
 pub(crate) const HOLDS: Duration = Duration::from_secs(15 * 60);
 
 /// How the request id of such a prompt starts. A reader that keeps ids only knows by it that a sleep does not close it.
@@ -33,16 +33,20 @@ pub(crate) const ID: &str = "signin_";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Waits {
     request_id: String,
-    /// When this run began to wait, epoch ms.
-    since: i64,
+    /// Until when it holds the machine, epoch ms.
+    holds_until: i64,
 }
 
 impl Waits {
-    /// Until when it holds the machine, epoch ms.
     pub(crate) fn holds_until(&self) -> i64 {
-        self.since
-            .saturating_add(i64::try_from(HOLDS.as_millis()).unwrap_or(i64::MAX))
+        self.holds_until
     }
+}
+
+/// Until when a wait that begins now holds the machine, epoch ms.
+fn from_now(workbench: &Workbench) -> i64 {
+    let holds = i64::try_from(workbench.config().sign_in_holds.as_millis()).unwrap_or(i64::MAX);
+    now_ms().saturating_add(holds)
 }
 
 /// A prompt that the log has open.
@@ -136,11 +140,12 @@ pub(crate) fn start(workbench: &Workbench, record: &ThreadRecord, live: &Arc<Liv
         && !crate::bot_turns::owned(&workbench.store(), id).unwrap_or(true);
     match left {
         Some(open) if asks && open.agent == live.agent => {
+            let holds_until = from_now(workbench);
             let mut marks = live.marks();
             marks.goes_on(open.request_id.clone(), open.seq);
             marks.sign_in = Some(Waits {
                 request_id: open.request_id,
-                since: now_ms(),
+                holds_until,
             });
         }
         Some(open) => log(workbench, id, live, closed(open.request_id, false)),
@@ -170,6 +175,7 @@ pub(crate) async fn within<T, E>(start: Start, launch: impl Future<Output = Resu
 }
 
 fn open_for(workbench: &Workbench, thread_id: &str, live: &Live, agent: SessionAgent) {
+    let holds_until = from_now(workbench);
     let request_id = {
         let state = live.state();
         let mut marks = live.marks();
@@ -183,7 +189,7 @@ fn open_for(workbench: &Workbench, thread_id: &str, live: &Live, agent: SessionA
         let request_id = format!("{ID}{}", turn.id);
         marks.sign_in = Some(Waits {
             request_id: request_id.clone(),
-            since: now_ms(),
+            holds_until,
         });
         request_id
     };

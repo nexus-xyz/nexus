@@ -894,6 +894,8 @@ pub struct Config {
     /// A cloud machine's hold and keep-awake settings ([`machine_awake`]), which its heartbeat reads. None elsewhere, and
     /// by default.
     pub machine_awake: Option<Arc<machine_awake::MachineAwake>>,
+    /// How long a start that waits for the person's sign-in holds a cloud machine.
+    pub sign_in_holds: Duration,
     /// A cloud machine's repositories that are fetched when the task needs them ([`cloud_setup::Later`]). None
     /// elsewhere, and by default.
     pub later_repositories: Option<cloud_setup::Later>,
@@ -943,6 +945,7 @@ impl Default for Config {
             control_records: Vec::new(),
             resume_cut_turns: false,
             machine_awake: None,
+            sign_in_holds: sign_in_prompt::HOLDS,
             later_repositories: None,
             desktop_link: None,
             remote_control_asks: false,
