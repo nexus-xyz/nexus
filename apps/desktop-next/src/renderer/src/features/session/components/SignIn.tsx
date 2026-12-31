@@ -11,7 +11,7 @@ export function SignIn({ session, prompt, more, agent }: CardProps) {
   // A page keeps its own button in the corner of each card (Later).
   const page = useContext(OnPage)
   return (
-    <Card title={title} fullTitle agent={of} more={more} footer={button}>
+    <Card title={title} fullTitle agent={of} more={more} footer={button} beside>
       {body && <div className={cn('[&>div:last-child]:pb-0', page && 'pb-5')}>{body}</div>}
     </Card>
   )

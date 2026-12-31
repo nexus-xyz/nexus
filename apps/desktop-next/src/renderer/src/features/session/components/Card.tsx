@@ -32,6 +32,8 @@ interface Props {
   more?: number
   children: ReactNode
   footer: ReactNode
+  /** The footer is one short button, and all there is to do: over the message box it stands beside the title. */
+  beside?: boolean
   element?: RefObject<HTMLElement | null>
   onKeyDown?(event: KeyboardEvent): void
 }
@@ -52,7 +54,7 @@ export function YesKeys() {
 }
 
 /** A question over the composer. Its middle scrolls, so the answers stay in view however long it is. */
-export function Card({ title, fullTitle, about, agent, logo, place, note, error, more = 0, children, footer, element, onKeyDown }: Props) {
+export function Card({ title, fullTitle, about, agent, logo, place, note, error, more = 0, children, footer, beside, element, onKeyDown }: Props) {
   const page = useContext(OnPage)
   const row = useContext(InRow)
   if (row)
@@ -105,9 +107,10 @@ export function Card({ title, fullTitle, about, agent, logo, place, note, error,
       <header className="flex items-center gap-2">
         {agent ? <AgentMark of={agent} size={14} /> : <span className="size-2 shrink-0 rounded-full bg-waiting" />}
         {logo}
-        <h2 className={cn('min-w-0 flex-1 font-medium break-words text-foreground', !fullTitle && 'line-clamp-2')}>{title}</h2>
+        <h2 className={cn('min-w-0 flex-1 font-medium break-words text-foreground', !fullTitle && 'line-clamp-2', beside && 'text-balance')}>{title}</h2>
         {more > 0 && <span className="text-xs text-faint">{more} more after this</span>}
         {place && <span className="shrink-0 text-xs text-muted-foreground">{place}</span>}
+        {beside && footer}
       </header>
       {children}
       {error && (
@@ -117,7 +120,7 @@ export function Card({ title, fullTitle, about, agent, logo, place, note, error,
       )}
       <footer className="@container/footer flex flex-wrap items-center justify-end gap-2 empty:hidden">
         {note && <span className="mr-auto min-w-0 truncate text-xs text-muted-foreground">{note}</span>}
-        {footer}
+        {!beside && footer}
       </footer>
     </section>
   )

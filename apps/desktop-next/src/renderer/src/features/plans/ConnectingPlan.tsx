@@ -128,7 +128,7 @@ function ByHand({ words, children }: { words: string; children: ReactNode }) {
 export function Code({ plan, hint, code, endsAt, page, quit }: { plan: string; hint?: string; code: string; endsAt?: string; page: ReactNode; quit: ReactNode }) {
   const [left] = useState(() => (endsAt ? Math.max(0, Date.parse(endsAt) - Date.now()) : 0))
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex flex-col gap-2 pb-3">
       <div className="overflow-hidden rounded-control bg-sunk shadow-sunk">
         <div className="flex items-center gap-2 py-2 pr-2.5 pl-4">
           <output aria-label="Code" className="selectable flex-1 font-mono text-xl tracking-[0.18em] text-strong">
@@ -138,15 +138,17 @@ export function Code({ plan, hint, code, endsAt, page, quit }: { plan: string; h
         </div>
         {left > 0 && <RunDown ms={left} />}
       </div>
+      <div className="[&>div]:pb-0">
+        <Line words={`Type it on ${plan}'s page`} waits>
+          {page}
+          {quit}
+        </Line>
+      </div>
       <p className="text-hint text-pretty text-muted-foreground">
-        {/* A low window needs the room for the buttons under it. */}
+        {/* A low window has no room for it. */}
         {hint && <span className="[@media(max-height:760px)]:hidden">{hint} </span>}
-        Only approve this code if you started this sign-in yourself.
+        Only approve this code if you started this <span className="whitespace-nowrap">sign-in</span> yourself.
       </p>
-      <Line words={`Type it on ${plan}'s page`} waits>
-        {page}
-        {quit}
-      </Line>
     </div>
   )
 }
