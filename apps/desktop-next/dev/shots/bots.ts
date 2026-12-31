@@ -82,7 +82,7 @@ const tell = async (on: Page, box: Awaited<ReturnType<typeof named>>) => {
   await box.fill('Every weekday at 9, sum up what happened in #engineering')
   await box.press('Enter')
   const card = on.getByRole('region', { name: 'Setup of Changelog' })
-  await card.getByRole('button', { name: 'Yes, set it up' }).waitFor()
+  await card.getByRole('button', { name: 'Set it up' }).waitFor()
   assert.equal(await on.getByText('Saved as its instructions').count(), 0, 'the app saved it before the yes')
   return card
 }
@@ -711,7 +711,7 @@ export default {
       const card = await proposed(on)
       // A press right after the card came up may have been meant for something else.
       await on.waitForTimeout(700)
-      await card.getByRole('button', { name: 'Yes, set it up' }).click()
+      await card.getByRole('button', { name: 'Set it up' }).click()
       await card.getByText('Done', { exact: true }).waitFor()
       await on.getByRole('tab', { name: 'Overview' }).click()
       await on.getByText('Weekdays at 09:00').or(on.getByText(/09:00/)).first().waitFor()
@@ -724,7 +724,7 @@ export default {
     world: 'bots-self-setup',
     path: page('bot_docs'),
     run: async (on) => {
-      const card = on.getByRole('region', { name: 'Setup of Docs checker' }).filter({ has: on.getByRole('button', { name: 'Yes, set it up' }) })
+      const card = on.getByRole('region', { name: 'Setup of Docs checker' }).filter({ has: on.getByRole('button', { name: 'Set it up' }) })
       await card.getByText(/^Next: /).waitFor()
       await card.getByText('Push to main: Fix the quick start').waitFor()
       await card.scrollIntoViewIfNeeded()
@@ -763,8 +763,8 @@ export default {
     world: 'bots-self-setup',
     path: page('bot_docs'),
     run: async (on) => {
-      const card = on.getByRole('region', { name: 'Setup of Docs checker' }).filter({ has: on.getByRole('button', { name: 'Yes, set it up' }) })
-      await card.getByRole('button', { name: 'No', exact: true }).click()
+      const card = on.getByRole('region', { name: 'Setup of Docs checker' }).filter({ has: on.getByRole('button', { name: 'Set it up' }) })
+      await card.getByRole('button', { name: 'Decline', exact: true }).click()
       await on.getByText('Declined', { exact: true }).nth(1).waitFor()
     },
   },

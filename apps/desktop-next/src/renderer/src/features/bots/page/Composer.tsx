@@ -5,7 +5,7 @@ import { Box, PHONE_FIELD, SendButton, Shell, Stash, StopButton, Tools, Tray } f
 import { Dictate, useInvite } from '@/features/dictation'
 import { LANE } from '@/features/session'
 import { useAccess } from '@/models/access'
-import { addToDraft, keepDraft, onDraft, readDraft, restoreStashed, stash, stashed, takeSent } from '@/models/drafts'
+import { addToDraft, keepDraft, onDraft, onFocusDraft, readDraft, restoreStashed, stash, stashed, takeSent } from '@/models/drafts'
 import { usePhone } from '@/models/settings'
 import { call } from '@/services/platform'
 import { plainError } from '@/lib/errorWords'
@@ -59,6 +59,7 @@ export function Composer({ bot, chat, runs, queued, steps }: { bot: Bot; chat: s
     })
   }, [draft])
   useEffect(() => () => useGauge.setState({ open: false }), [])
+  useEffect(() => onFocusDraft(draft, () => field.current?.focus()), [draft])
 
   const change = (next: string) => {
     setText(next)
