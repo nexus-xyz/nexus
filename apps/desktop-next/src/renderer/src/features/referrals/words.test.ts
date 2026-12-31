@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { referralsOf } from '@shared/rest/referrals/calls'
-import { closed, countsOf, dollars, linkOf, missionsOf, nameOf, onX, progressOf, rewardOf, termsOf } from './words'
+import { closed, countsOf, dollars, linkOf, missionsOf, monthTerms, nameOf, noneLeft, onX, progressOf, rewardOf, termsOf } from './words'
 
 const program = {
   tier: 1,
@@ -97,4 +97,14 @@ it('uses reported rewards independently of mission progress', () => {
   const referred = [{ reward: 'not_rewarded', rewarded: true }, { rewarded: true }, { rewarded: false }, { missionsComplete: true }]
   const people = read({ referred: referred.map((one) => ({ joinedAt: '2026-01-01', ...one })) }).people
   expect(people.map((one) => rewardOf(one.reward))).toEqual(['Not rewarded', 'Rewarded', 'Pending', 'Unavailable'])
+})
+it('gives a month only with its price and name, and says what it renews at', () => {
+  const month = { open: true, plan: 'v4_plus', planName: 'Plus', monthlyUsd: 20, startedThisYear: 2, yearlyLimit: 12 }
+  const read = (over: object) => referralsOf({ code: 'x', program: { ...program, month: { ...month, ...over } } }).program!.month
+  expect(monthTerms(read({})!, false).foot).toBe('They add a card, and it renews at $20 a month unless they cancel.')
+  expect(monthTerms(read({})!, true).foot).toBe('')
+  expect(read({ monthlyUsd: null })).toBeUndefined()
+  expect(read({ planName: null })).toBeUndefined()
+  expect(noneLeft(read({ open: false, startedThisYear: 12 })!)).toContain('all 12')
+  expect(noneLeft(read({ open: false })!)).toContain('next month')
 })

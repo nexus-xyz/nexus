@@ -12,6 +12,18 @@ export interface Program {
   referrer: { planName?: string; creditUsd: number; creditDays: number; freeMonthEvery: number }
   creditEarnedUsd: number
   towardFreeMonth: number
+  /** Give a month, get a month. Undefined: this server gives none. */
+  month?: GiftMonth
+}
+/** The free month a link gives to a new person, and then to who invited them. */
+export interface GiftMonth {
+  /** False: none is left for now. */
+  open: boolean
+  planName: string
+  /** What the new person's plan renews at. */
+  monthlyUsd: number
+  startedThisYear: number
+  yearlyLimit: number
 }
 export interface Joined {
   at: string

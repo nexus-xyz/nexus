@@ -1,4 +1,4 @@
-import type { Joined, Missions, Program, Referrals } from '@shared/rest/referrals'
+import type { GiftMonth, Joined, Missions, Program, Referrals } from '@shared/rest/referrals'
 
 // The words of the referral program, as the website has them. No amount is written here.
 
@@ -92,3 +92,14 @@ export function rewardOf(reward?: string) {
   if (reward === 'not_rewarded') return 'Not rewarded'
   return 'Unavailable'
 }
+
+/** Give a month, get a month: what both get, and when. The price is left out where nothing may be sold. */
+export function monthTerms({ planName, monthlyUsd, startedThisYear, yearlyLimit }: GiftMonth, unpriced: boolean) {
+  return {
+    line: `Your friend gets a month of ${planName} free. You get one once they pay for theirs.`,
+    foot: unpriced ? '' : `They add a card, and it renews at ${dollars(monthlyUsd)} a month unless they cancel.`,
+    given: (joined: string) => (startedThisYear ? `${startedThisYear} of your ${yearlyLimit} months this year are given.` : joined === '0' && yearlyLimit ? `You can give ${yearlyLimit} a year.` : ''),
+  }
+}
+/** Why a link gives no month now. */
+export const noneLeft = ({ startedThisYear, yearlyLimit }: GiftMonth) => (yearlyLimit && startedThisYear >= yearlyLimit ? `You gave all ${yearlyLimit} of your free months this year.` : "This month's free months are all taken. Your link gives them again next month.")

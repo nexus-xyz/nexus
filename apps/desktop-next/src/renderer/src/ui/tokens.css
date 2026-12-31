@@ -313,6 +313,8 @@
   --revealed: 0ms linear 200ms; /* once the fold is open */
   --flow: 500ms cubic-bezier(0.2, 0.65, 0.3, 1); /* a card of steps: one more row, one more mark, and its fold. Slow enough to follow while other things go on */
   --blend: 260ms ease-out; /* words that become other words, through a blur */
+  --gift: 1500ms cubic-bezier(0.2, 0.65, 0.3, 1); /* the two passes of an invitation, once: one becomes two */
+  --gift-given: 900ms cubic-bezier(0.2, 0.65, 0.3, 1); /* and the one that was received */
   --panel: 320ms var(--spring); /* the sidebar, the side pane, a sheet */
   --panel-out: 220ms var(--spring);
   --turn: 170ms cubic-bezier(0.2, 0, 0, 1); /* the window's content into Settings and back (Turn.tsx) */
@@ -477,6 +479,16 @@
     radial-gradient(36vmax circle at 78% 20%, light-dark(#e9d9cb, #6b4e3a), transparent),
     radial-gradient(48vmax circle at 62% 82%, light-dark(#7e8c70, #22303f), transparent),
     linear-gradient(155deg, light-dark(#c9d3e0, #2b3a4e), light-dark(#9aa7b0, #101820));
+}
+
+/* The two passes of an invitation (ui/Passes.tsx): a pale one and an inked one, in both themes. */
+:root {
+  --pass-pale: linear-gradient(155deg, #ffffff, #f5f5f7 40%, #e4e4e7);
+  --pass-ink: linear-gradient(155deg, light-dark(#3a3a3e, #48484a), light-dark(#1c1c1e, #2a2a2c) 38%, light-dark(#111113, #1f1f21) 72%);
+  --pass-pale-line: #c4c4c7;
+  --pass-ink-line: light-dark(#48484a, #5c5c60);
+  --pass-ink-edge: light-dark(#000000, #0a0a0b);
+  --pass-drop: 0 1.2em 1.6em -0.7em light-dark(rgb(0 0 0 / 0.28), rgb(0 0 0 / 0.6)), 0 2.4em 3em -1.4em light-dark(rgb(0 0 0 / 0.3), rgb(0 0 0 / 0.8));
 }
 
 @keyframes spin {

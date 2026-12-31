@@ -1,7 +1,7 @@
 import { GatewayError } from '../../gateway'
 import { defineRest } from '../api'
 import { bool, list, num, obj, query, str } from '../read'
-import type { Program, Referrals } from '../referrals'
+import type { GiftMonth, Program, Referrals } from '../referrals'
 
 const none = (error: unknown) => {
   if (error instanceof GatewayError && error.status === 404) return null
@@ -18,6 +18,14 @@ const whole = (value: unknown) => {
 }
 const name = (value: unknown) => str(value).trim() || undefined
 
+/** Nothing without the plan's name and price: an offer that renews says what it renews at. */
+function monthOf(value: unknown): GiftMonth | undefined {
+  const o = obj(value)
+  const [planName, monthlyUsd] = [name(o.planName), amount(o.monthlyUsd)]
+  if (!planName || !monthlyUsd) return undefined
+  return { open: bool(o.open), planName, monthlyUsd, startedThisYear: whole(o.startedThisYear) ?? 0, yearlyLimit: whole(o.yearlyLimit) ?? 0 }
+}
+
 /** Nothing when one of its terms is missing: then the page promises nothing. */
 function programOf(value: unknown): Program | undefined {
   const o = obj(value)
@@ -25,6 +33,7 @@ function programOf(value: unknown): Program | undefined {
   const referrer = obj(o.referrer)
   const [tier, missions, discountPercent] = [whole(o.tier), whole(o.missions), whole(invitee.discountPercent)]
   const [creditUsd, creditDays, freeMonthEvery] = [amount(referrer.creditUsdPerInvitee), whole(referrer.creditExpiresDays), whole(referrer.freeMonthEvery)]
+  const month = monthOf(o.month)
   if (tier === undefined || !missions || !discountPercent || discountPercent > 100 || creditUsd === undefined || creditDays === undefined || !freeMonthEvery) return undefined
   return {
     tier,
@@ -34,6 +43,7 @@ function programOf(value: unknown): Program | undefined {
     referrer: { planName: name(referrer.planName), creditUsd, creditDays, freeMonthEvery },
     creditEarnedUsd: amount(o.creditEarnedUsd) ?? 0,
     towardFreeMonth: Math.min(whole(o.towardNextFreeMonth) ?? 0, freeMonthEvery),
+    ...(month && { month }),
   }
 }
 

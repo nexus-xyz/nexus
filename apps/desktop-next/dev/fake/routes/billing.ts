@@ -56,9 +56,23 @@ export default {
     }
     return all
   },
+  // `rest.month`: a friend's free month. The usual server gives none. `later`: Stripe tells Nexus a moment after its page.
+  'GET /v1/billing/referral-month': ({ world }) => {
+    if (!world.rest?.month) throw new Refused(503, 'not_configured', 'Plans are not configured on this server.')
+    return world.rest.month
+  },
+  'POST /v1/billing/referral-month': ({ world }) => {
+    const month = world.rest?.month as { state?: string; next?: object } | undefined
+    if (month?.state !== 'offered') throw new Refused(409, 'no_referral_month', 'There is no free month to start.')
+    setTimeout(() => {
+      Object.assign(part(world, 'billing', make), month.next && { plan: { plan: 'plus', status: 'trialing', interval: 'month', seats: 1, currentPeriodEnd: '2027-01-31T10:00:00Z', cancelAtPeriodEnd: false, pendingChange: null }, paymentMethod: { brand: 'visa', last4: '4242', expMonth: 8, expYear: 2028 } })
+      Object.assign(month, month.next)
+    }, 1500)
+    return { url: 'https://checkout.stripe.example/c/month' }
+  },
   'GET /v1/billing/receipts': ({ world }) => billed(world) && !billed(world)!.credits ? { receipts: [] } : ({ receipts: [{ id: 'pi_1', at: '2026-12-02T10:00:00Z', kind: 'credits', description: 'Credits', amountUsd: '50.000000', status: 'paid', url: null, receipt: true }] }),
   'GET /v1/billing/receipts/:id': () => ({ url: 'https://pay.stripe.example/r/1' }),
-  'GET /v1/billing/plans': ({ world }) => ({ audience: 'company', plans: [...((world.rest?.billing as { trial?: object } | undefined)?.trial ? [plan('teams_plus', 'Teams Plus', '5.00', '50.00'), plan('teams_pro', 'Teams Pro', '25.00', '250.00')] : [plan('teams_pro_v4', 'Teams Pro', '25.00', '250.00'), plan('teams_max_v4', 'Teams Max', '100.00', '1000.00')])] }),
+  'GET /v1/billing/plans': ({ world }) => ({ audience: 'company', plans: world.rest?.month ? [{ ...plan('plus', 'Plus', '20.00', '200.00'), perSeat: false }] : [...((world.rest?.billing as { trial?: object } | undefined)?.trial ? [plan('teams_plus', 'Teams Plus', '5.00', '50.00'), plan('teams_pro', 'Teams Pro', '25.00', '250.00')] : [plan('teams_pro_v4', 'Teams Pro', '25.00', '250.00'), plan('teams_max_v4', 'Teams Max', '100.00', '1000.00')])] }),
   'POST /v1/billing/plan': ({ world, body }) => {
     ask(body)
     if (part(world, 'billing', make).plan) throw new Refused(409, 'plan_exists', 'This organization already has a plan.')

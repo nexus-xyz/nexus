@@ -26,6 +26,8 @@ import {
   MenuPick,
   MenuSeparator,
   MenuTrigger,
+  Passes,
+  PassTile,
   Popover,
   PopoverContent,
   PopoverTrigger,
@@ -346,6 +348,14 @@ function Sections() {
             open={() => notify('Opened Local files')}
           />
         </ConnectorGrid>
+      </Section>
+      <Section title="Passes · PassTile">
+        <div className="w-full">
+          <PassTile label="An offer" title="Give a month, get a month" theirs="Your friend" plan="Plus">
+            <p className="mt-1.5 text-base text-muted-foreground">Your friend gets a month of Plus free.</p>
+          </PassTile>
+        </div>
+        <Passes plan="Plus" className="text-[7px]" />
       </Section>
       <Section title="LimitBars · Meter (what is used)">
         <LimitBars of={LIMITS} />

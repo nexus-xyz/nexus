@@ -11,6 +11,7 @@ import type { Billing as Summary, Receipt } from '@shared/rest/billing'
 import { limitProblem, purchaseProblem, topupProblem } from '@shared/rest/billingRules'
 import { billingNotices, brand, cardName } from './billingNotices'
 import { ACTIONS, chargeNotice, isOff, noReceipts, payAsYouGo, payAsYouGoAsk } from './charge'
+import { MonthTile } from './MonthTile'
 import { FreePeriod } from './FreePeriod'
 import { day, usd, utcDay } from './format'
 import { runs } from './freeUsage'
@@ -284,6 +285,7 @@ function Sections({ data }: { data: Summary }) {
           ))}
         </div>
       )}
+      <MonthTile data={data} />
       {free ? (
         <>
           {card.status}

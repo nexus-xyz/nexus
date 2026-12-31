@@ -1,7 +1,8 @@
+import { GatewayError } from '../../gateway'
 import { defineRest } from '../api'
 import { MAX_LIMIT_USD } from '../billingRules'
 import { bool, list, num, obj, seg, str } from '../read'
-import type { Allowance, CardOnFile, LivePlan, PlanChange, Trial } from '../billing'
+import type { Allowance, CardOnFile, LivePlan, PlanChange, ReferralMonth, Trial } from '../billing'
 
 /** A subscription in these states is paid again at the end of its period. */
 const RENEWS = ['active', 'trialing', 'past_due']
@@ -42,6 +43,18 @@ function cardOf(value: unknown): CardOnFile | null {
 const change = (value: unknown): PlanChange => {
   const a = obj(value)
   return { when: str(a.when), at: str(a.at), amountDueUsd: num(a.amountDueUsd) === undefined ? '' : String(a.amountDueUsd), url: str(a.url), pending: a.pending === true }
+}
+
+/** Nothing is shown unless all is there that the person must know before they give a card. */
+export function monthOf(value: unknown): ReferralMonth | null {
+  const m = obj(value)
+  const o = obj(m.offer)
+  const [state, planName, cents] = [str(m.state), str(m.planName), num(o.priceUsdCents)]
+  if (!planName || (state !== 'offered' && state !== 'waits' && state !== 'running')) return null
+  const offer = str(o.firstChargeAt) && cents ? { kind: o.kind === 'keep' ? ('keep' as const) : ('invitee' as const), firstChargeAt: str(o.firstChargeAt), priceUsd: cents / 100 } : null
+  const month: ReferralMonth = { state, planName, offer, cardUsed: bool(m.cardUsed), startsFrom: str(m.startsFrom), endsAt: str(m.endsAt), renews: bool(m.renews) }
+  const whole = { offered: offer, waits: month.startsFrom, running: month.endsAt }[state]
+  return whole ? month : null
 }
 
 const money = (value: unknown) => `$${(num(value) ?? 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}`
@@ -106,6 +119,13 @@ export default defineRest<'billing'>({
       pricingChange: str(obj(a.pricingChange).effectiveOn),
     }
   },
+  'billing.month': (_p, rest) =>
+    rest.get('/v1/billing/referral-month').then(monthOf, (error: unknown) => {
+      // An older server, or one that takes no payments.
+      if (error instanceof GatewayError && (error.status === 404 || error.status === 503)) return null
+      throw error
+    }),
+  'billing.startMonth': async (_p, rest) => ({ url: str(obj(await rest.post('/v1/billing/referral-month', {})).url) }),
   'billing.receipts': async (_p, rest) =>
     list(await rest.get('/v1/billing/receipts'), 'receipts', 'data').map((r) => ({
       id: str(r.id),
