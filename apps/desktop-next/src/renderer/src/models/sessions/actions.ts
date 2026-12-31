@@ -8,6 +8,7 @@ import { scopedStore } from '../scope'
 import { unwait } from './cloudStarts'
 import { forgetSession, knownSession, readProjects, takeBeside, takeRow } from './lists'
 import { lastSeen, liveNow, settleLive } from './live'
+import { hasTurn } from './over'
 import { followSent, post, seeMustWait, type SentUp } from './outbox'
 import { picks } from './ranOn'
 import { goOn, heldByPerson, isNoted, saysHolder, stop } from './stopHold'
@@ -23,7 +24,7 @@ const sentUp = (files: readonly SentUp[] | undefined) => (files?.length ? { file
 /** Sends a message. The transcript shows it at once, and it stays on this device until the session has it (./outbox.ts). */
 export const sendMessage = (session: string, text: string, files?: readonly SentUp[], now?: boolean) => void trySend(session, text, files, now)
 /** Whether a turn runs. While only the kept part is there, the session's row says it. */
-const works = (session: string) => liveNow(session)?.turn !== undefined || (!!liveNow(session)?.kept && !!knownSession(session)?.row.busy)
+const works = (session: string) => liveNow(session)?.turn !== undefined || (!!liveNow(session)?.kept && hasTurn(knownSession(session)?.row))
 /** As `sendMessage`. Answers how it went. */
 export const trySend = (session: string, text: string, files?: readonly SentUp[], now?: boolean) =>
   post(session, text, { ...sentUp(files), now, queues: !now && (works(session) || knownSession(session)?.row.state === 'starting'), after: lastSeen(session) })

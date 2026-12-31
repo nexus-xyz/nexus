@@ -6,6 +6,7 @@ import { cn } from '@/lib/cn'
 import { clock } from '@/lib/format'
 import { useTick } from '@/lib/useTick'
 import { Spinner, StatusMark } from '@/ui'
+import { useSignsIn } from '../login'
 import { isSignIn } from '../prompts'
 import { startedOf } from '../subsessions'
 import { callNow, LiveCall, liveCall } from './LiveCall'
@@ -26,6 +27,8 @@ export function NowLine({ session, showsLast, saysWaits }: { session: string; sh
   const startedAt = useLive(session, (s) => s.turn?.startedAt)
   // Waiting on the person, Esc answers the card, not the run. A sign-in has no "no", so Esc still stops.
   const stops = useLive(session, (s) => s.prompts.every(isSignIn))
+  const signs = useLive(session, (s) => s.prompts.some(isSignIn))
+  const forOwner = useSignsIn(session, signs) === false && signs
   const stopping = useStopping((s) => startedAt !== undefined && s[session] === startedAt)
   const slow = useSlow(session)
   // The card of what Nexus reads says it already, with its own spinner.
@@ -47,7 +50,7 @@ export function NowLine({ session, showsLast, saysWaits }: { session: string; sh
     <div className="flex min-h-7 items-center gap-x-2 @max-[400px]:flex-wrap">
       {quiet ? null : waits ? <StatusMark mark="you" className="mr-0.5 -ml-5" /> : <Spinner size={12} className="-ml-5 shrink-0" />}
       <div role="status" className={quiet ? 'sr-only' : 'flex min-w-0 animate-fade @max-[400px]:flex-1'}>
-        <LiveCall key={String(quiet)} call={waits ? liveCall('Waiting for you') : stopping ? liveCall('Stopping…') : call} atOnce={waits || stopping} still={waits} className={cn('gap-2', waits && 'text-foreground')} />
+        <LiveCall key={String(quiet)} call={waits ? liveCall(forOwner ? 'Waiting for its owner' : 'Waiting for you') : stopping ? liveCall('Stopping…') : call} atOnce={waits || stopping} still={waits} className={cn('gap-2', waits && 'text-foreground')} />
       </div>
       {slow && !showsLast && !waits && !stopping && (
         <div className="shrink-0 empty:hidden @max-[400px]:order-last @max-[400px]:w-full">

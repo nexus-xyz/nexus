@@ -1,6 +1,6 @@
 import { navigate, useNavigation } from './navigation'
 import { openOverlay } from './overlay'
-import { archiveSessions, familyOf, knownSession, sessionOf, stopTurn, useLists } from './sessions'
+import { archiveSessions, familyOf, hasTurn, knownSession, sessionOf, stopTurn, useLists } from './sessions'
 
 /** The sessions under `session` that are still open. */
 function openUnder(session: string) {
@@ -19,7 +19,7 @@ export function archive(session: string) {
   const under = openUnder(session)
   const own = knownSession(session)?.row
   if (!own || !under.length) return void put([session])
-  const works = [own, ...under].some(({ busy }) => busy)
+  const works = [own, ...under].some(hasTurn)
   openOverlay('confirm', {
     ask: {
       title: `Archive “${own.title}”?`,
@@ -27,7 +27,7 @@ export function archive(session: string) {
       action: under.length === 1 ? 'Archive both' : 'Archive all',
       run: async () => {
         const all = [own, ...under].map(({ id }) => id)
-        await Promise.all(all.filter((id) => knownSession(id)?.row.busy).map(stopTurn))
+        await Promise.all(all.filter((id) => hasTurn(knownSession(id)?.row)).map(stopTurn))
         await put(all)
       },
       other: { label: 'Only this session', run: () => put([session]) },

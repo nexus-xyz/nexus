@@ -137,6 +137,18 @@ const startWaits = (more: object = {}, run: (page: Page) => Promise<unknown> = a
     await run(page)
   },
 })
+/** Someone else's session: only its owner can sign in, so there is nothing to press. */
+const startWatched = (more: object = {}, plan = 'ChatGPT'): Shots[string] => ({
+  world: 'sign-in-start-watched',
+  refused: '404',
+  path: '/session/cs_start_chatgpt',
+  ...more,
+  run: async (page) => {
+    await page.getByRole('group', { name: `This session starts once its owner signs in to ${plan}` }).waitFor()
+    assert.equal(await page.getByRole('button', { name: 'Sign in', exact: true }).count(), 0)
+    await page.getByText('Waiting for its owner', { exact: true }).first().waitFor()
+  },
+})
 const showsCode = async (page: Page) => {
   await signIn(page).getByRole('button', { name: 'Sign in' }).click()
   await signIn(page).getByRole('button', { name: 'Open page' }).waitFor()
@@ -241,6 +253,15 @@ export default {
     await page.getByRole('button', { name: /^Stop/ }).last().click()
     await signIn(page).waitFor({ state: 'detached' })
   }),
+  // The machine sleeps by now. The turn still waits, so Stop is there, and the card goes at once.
+  startAsleep: startWaits({ world: 'sign-in-start-asleep' }, async (page) => void (await page.getByRole('button', { name: /^Stop/ }).last().waitFor())),
+  startAsleepStops: startWaits({ world: 'sign-in-start-asleep' }, async (page) => {
+    await page.getByRole('button', { name: /^Stop/ }).last().click()
+    await signIn(page).waitFor({ state: 'detached' })
+  }),
+  startWatched: startWatched(),
+  startWatchedPhone: startWatched(PHONE),
+  startWatchedClaude: startWatched({ path: '/session/cs_start_claude' }, 'Claude'),
   startWaitsClaude: {
     world: 'sign-in-start',
     path: '/session/cs_start_claude',

@@ -74,6 +74,8 @@ it('wakes the machine of a start that waited for the sign-in', () => {
   see({ approvals: [] })
   works(true, { state: 'starting', openPrompts: 1, where })
   expect(woken()).toEqual([])
+  // Asleep, it is not busy.
+  works(false, { state: 'starting', openPrompts: 1, where })
   see({})
   expect([woken(), given()]).toEqual([[{ machine: 'cm_1' }], ONCE])
   works(false)

@@ -119,7 +119,10 @@ export default {
     return { id: made, payer, agent, state: 'starting' }
   },
   // A session that started without a login has none, and never gets one.
-  'GET /v1/sessions/:id/plan-login': ({ world, params }) => (world.rest?.planLogins ? of(world).sessions[params.id!] : undefined) ?? { loginId: null, canChange: false },
+  'GET /v1/sessions/:id/plan-login': ({ world, params }) => {
+    if (world.notTheirs?.includes(params.id!)) throw new Refused(404, 'session_not_found', 'No such session')
+    return (world.rest?.planLogins ? of(world).sessions[params.id!] : undefined) ?? { loginId: null, canChange: false }
+  },
   'PUT /v1/sessions/:id/plan-login': ({ world, params, body, headers }) => {
     const kept = of(world)
     yes(kept, headers)

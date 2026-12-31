@@ -69,8 +69,8 @@ export class Hub {
   readonly #starts?: SlowStarts
   #signIns?: SignInWaits
   /** Sessions that wait for a sign-in. Answers what tells that the login of one is there. */
-  waitsForSignIn(waits: Record<string, string>) {
-    const signIns = (this.#signIns = new SignInWaits(waits, (session) => (this.#late(JSON.stringify({ event: 'row', payload: { session } })), void this.agent.starts(session))))
+  waitsForSignIn(waits: Record<string, string>, sleeps: (session: string) => boolean) {
+    const signIns = (this.#signIns = new SignInWaits(waits, (session) => (this.#late(JSON.stringify({ event: 'row', payload: { session } })), void this.agent.starts(session)), sleeps))
     return (session: string) => signIns.signedIn(session)
   }
   /** What an upload's answer goes to, by the call's id. */

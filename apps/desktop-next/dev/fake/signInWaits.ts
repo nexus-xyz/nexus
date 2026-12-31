@@ -13,8 +13,8 @@ const PLANS: Record<string, string> = { claude: 'Claude', codex: 'ChatGPT' }
 
 export class SignInWaits {
   readonly #open: Map<string, string>
-  /** `waits`: the agent of each such session. `goesOn`: its start goes on. */
-  constructor(waits: Record<string, string>, private readonly goesOn: (session: string) => void) {
+  /** `waits`: the agent of each such session. `goesOn`: its start goes on. `sleeps`: its machine does, and the row is then not busy. */
+  constructor(waits: Record<string, string>, private readonly goesOn: (session: string) => void, private readonly sleeps: (session: string) => boolean = () => false) {
     this.#open = new Map(Object.entries(waits))
   }
 
@@ -40,7 +40,7 @@ export class SignInWaits {
   onto(text: string, call?: string, args: Record<string, unknown> = {}): string {
     if (this.#open.size === 0) return text
     const frame = JSON.parse(text) as Frame
-    const mark = (row?: Row) => row && this.#open.has(row.id) && Object.assign(row, { state: 'starting', busy: true, openPrompts: 1 })
+    const mark = (row?: Row) => row && this.#open.has(row.id) && Object.assign(row, { state: 'starting', busy: !this.sleeps(row.id), openPrompts: 1 })
     const ok = frame.ok as { rows?: Row[]; row?: Row } | undefined
     for (const rows of [frame.payload?.rows, ok?.rows]) if (Array.isArray(rows)) (rows as Row[]).forEach(mark)
     mark(ok?.row)

@@ -21,6 +21,23 @@ export function useSessionLogin(session: string): SessionLogin | undefined {
   return useQuery({ queryKey: keyOf(session), queryFn: () => call('sessionLogin.read', { session }), enabled, retry: false, staleTime: 60_000 }).data ?? undefined
 }
 
+/**
+ * Whether the person can sign the agent of a cloud session in: only the session's own person can, so Gateway tells
+ * nobody else about its login. No session says whose it is. Undefined: not known yet.
+ */
+export function useSignsIn(session: string, enabled = true): boolean | undefined {
+  return useQuery({
+    queryKey: ['session-signs-in', session],
+    queryFn: () => call('sessionLogin.read', { session }).then(
+      () => true,
+      // Only a refusal says that it is someone else's. Out of reach, the button says itself what went wrong.
+      (error: { status?: number }) => error.status !== 403 && error.status !== 404,
+    ),
+    enabled,
+    staleTime: 60_000,
+  }).data
+}
+
 const nameOf = ({ email, plan }: PlanApproval) => email ?? `${plan} plan`
 
 /** The sessions whose login changed because of a limit, with what they go on with. A later limit asks again. */

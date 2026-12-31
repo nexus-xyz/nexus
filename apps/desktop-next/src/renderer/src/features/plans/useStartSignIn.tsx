@@ -19,6 +19,8 @@ export interface StartSignIn {
   button?: ReactNode
 }
 const PLANS: Record<string, string> = { claude: 'Claude', codex: 'ChatGPT' }
+/** What someone else sees who may only watch the session. */
+export const waitsForOwner = (agent: string | undefined) => `This session starts once its owner signs in${PLANS[agent ?? ''] ? ` to ${PLANS[agent!]}` : ''}`
 const press = (label: string, run: () => void) => (
   <Button size="sm" variant="primary" onClick={run}>
     {label}

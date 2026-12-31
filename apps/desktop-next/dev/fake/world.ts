@@ -56,6 +56,8 @@ export interface World {
   startStep?: number
   /** Cloud sessions whose start waits until their person signs in, each with its agent (./signInWaits.ts). */
   signInWaits?: Record<string, string>
+  /** Someone else's sessions, which this person only watches: the server tells nothing of their logins. */
+  notTheirs?: string[]
   /** Set by the server for such a world: the login reached the machine of `session`. */
   loginArrives?(session: string): void
   /** The cloud still tells what waited in a session that failed, as held. */
