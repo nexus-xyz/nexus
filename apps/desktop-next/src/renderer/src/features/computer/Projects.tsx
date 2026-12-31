@@ -169,7 +169,7 @@ function Setup({ project, settings, back }: { project: string; settings: Project
       <Section action={save.status}>
         <Row label="Name">
           <SaveButton changed={!!name.trim() && name.trim() !== settings.project.name} disabled={save.busy} onClick={() => void set({ name: name.trim() })} />
-          <Input aria-label="Name" value={name} onChange={(e) => setName(e.target.value)} className="w-56" />
+          <Input aria-label="Name" value={name} onChange={(e) => setName(e.target.value)} data-long className="w-56" />
         </Row>
         <Block
           label="Setup script"

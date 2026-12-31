@@ -54,6 +54,7 @@ fn part(store: &SessionStore, name: &str) -> Value {
             .iter()
             .map(|prompt| json!([prompt.kind, prompt.feature]))
             .collect(),
+        "summaries" => store.prompts().iter().map(|prompt| json!(prompt.summary)).collect(),
         "options" => store.prompts()[0]
             .options
             .iter()

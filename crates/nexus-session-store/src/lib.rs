@@ -21,7 +21,7 @@ use nexus_protocol::session::{EventBody, QueuedMessage, SessionLive, SessionPush
 use nexus_protocol::turn_events;
 use nexus_protocol::turns::{OpenPrompt, Turn, TurnState};
 use nexus_protocol::wire::Seq;
-use nexus_session_types::event::WbEvent;
+use nexus_session_types::event::{NoticeKind, WbEvent};
 use serde_json::Value;
 
 pub use lists::{AccountList, SessionList};
@@ -224,7 +224,11 @@ impl SessionStore {
         };
         match &**event {
             WbEvent::Text { id, .. } | WbEvent::Thinking { id, .. } => self.partials.finish(id),
-            WbEvent::Approval { request_id, .. } => {
+            WbEvent::Approval { request_id, .. }
+            | WbEvent::Notice {
+                kind: Some(NoticeKind::SignInWait { request_id, .. }),
+                ..
+            } => {
                 // `sessionLive` can list the prompt before its event arrives. Its options are the server's own.
                 if !self.prompts.iter().any(|prompt| prompt.request_id == *request_id) {
                     self.prompts.extend(OpenPrompt::from_event(event));

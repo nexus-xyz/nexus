@@ -6,6 +6,7 @@ import { keyCaps } from '@/models/keys'
 import { useMicrophone } from '@/models/microphone'
 import { failed } from '@/models/notices'
 import { commands, idle, part } from '@/models/registry'
+import { usePhone } from '@/models/settings'
 import { platform } from '@/services/platform'
 import { cn } from '@/lib/cn'
 import { Icon, IconButton, Menu, MenuTrigger, Popover, PopoverContent, PopoverTrigger, Tooltip } from '@/ui'
@@ -35,6 +36,7 @@ export function Dictate({ field, disabled, starts }: { field: string; disabled?:
   const refused = useDictation((s) => s.field === field && s.phase === 'refused')
   const noted = useDictation((s) => s.field === field && !!s.note)
   const open = useDictation((s) => s.menu === field)
+  const phone = usePhone()
   // The box goes away, or its view does: what is said then would land out of sight.
   useEffect(() => () => void (useDictation.getState().field === field && void run().then((m) => m.cancel(field))), [field])
 
@@ -76,7 +78,7 @@ export function Dictate({ field, disabled, starts }: { field: string; disabled?:
               className={cn('rounded-tool! text-muted-foreground', refused && 'text-destructive!')}
               onClick={toggle}
             />
-            <Menu open={open} onOpenChange={(menu) => useDictation.setState({ menu: menu ? field : undefined })}>
+            {!phone && <Menu open={open} onOpenChange={(menu) => useDictation.setState({ menu: menu ? field : undefined })}>
               <Tooltip label="Choose a microphone">
                 <MenuTrigger asChild>
                   <button type="button" aria-label="Choose a microphone" disabled={disabled} className="transition-state flex h-7 w-6 shrink-0 items-center justify-center rounded-sm text-faint hover:text-strong disabled:opacity-40 data-[state=open]:text-foreground">
@@ -85,7 +87,7 @@ export function Dictate({ field, disabled, starts }: { field: string; disabled?:
                 </MenuTrigger>
               </Tooltip>
               <Suspense>{open && <Microphones />}</Suspense>
-            </Menu>
+            </Menu>}
           </span>
         )}
       </Morph>

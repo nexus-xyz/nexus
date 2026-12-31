@@ -86,7 +86,7 @@ export const Faint = ({ children }: { children: ReactNode }) => <p className="se
 
 /** A session that the bot started for a part of the work. `said`: the first line of what the bot said of its end. */
 export function WorkerCard({ worker, said }: { worker: Worker; said: string | undefined }) {
-  const title = worker.title ?? 'A session it started'
+  const title = worker.title ?? sourceName('worker')
   return (
     <div className="mt-3 flex max-w-140 items-center gap-3 rounded-md px-3.5 py-2.5 ring-1 ring-border">
       {worker.done ? <Icon icon={Check} size={16} className="shrink-0 text-icon" /> : <Spinner size={14} className="shrink-0" />}

@@ -4,13 +4,13 @@
 //! when `NEXUS_BOTS` forces them on or off ([`crate::Config::bots`]).
 //!
 //! A bot is an agent that sticks around: a name, a job, its memory and what wakes it. Bots are flat. A new bot belongs
-//! to the person or the company, never to the bot that asked for it, and the person approves every `create_bot` call
-//! ([`ASKS`]): only agents that ask the person per call get these tools. A bot gets work done by messaging another bot
+//! to the person or the company, never to the bot that asked for it. Nexus's gate asks the person before each
+//! `create_bot` call, unless the session runs in Full access (`tool_policy`, Reach). A bot gets work done by messaging another bot
 //! or by starting a worker: a normal session in one project. `start_worker` refuses at the bot's cap on open workers
 //! and when a worker calls it; Gateway checks both again.
 //!
 //! The organization's Bots policy (bots on or off, the trust cap, messaging across owners) is the owners' and admins'
-//! to change: the person approves every `set_bots_policy` call too, Gateway refuses anyone else (`admin_only` here),
+//! to change: Nexus's gate asks before each `set_bots_policy` call too, Gateway refuses anyone else (`admin_only` here),
 //! and Gateway writes each change to the audit log as the person's, on the `mcp` surface ([`mcp_client`]).
 
 use serde_json::{Map, Value, json};
@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 use super::tools::{bad, result};
 use crate::Workbench;
 use crate::agent_sandbox::{Policy, allow_nexus};
-use crate::event::{PermissionMode, SessionAgent};
+use crate::event::SessionAgent;
 use crate::linked::{OrchCode, OrchError};
 
 pub const LIST_BOTS: &str = "list_bots";
@@ -38,8 +38,9 @@ pub const NAMES: [&str; 6] = [
     SET_BOTS_POLICY,
 ];
 
-/// The tools the person approves at every call: a bot is permanent and costs cloud time, and the Bots policy is the
-/// organization's.
+/// The tools that reach past the session: a bot is permanent and costs cloud time, and the Bots policy is the
+/// organization's. Nexus's gate asks the person before each call ([`crate::tool_policy`]), so a harness that keeps them
+/// out of its pre-allowed tools asks once more before that.
 pub const ASKS: [&str; 2] = [CREATE_BOT, SET_BOTS_POLICY];
 
 /// The trust levels a policy may cap bots at, as Gateway's ladder names them, lowest first.
@@ -91,7 +92,8 @@ pub(crate) fn definitions() -> Vec<Value> {
             "name": CREATE_BOT,
             "title": "Create a bot",
             "description": "Creates a bot: an agent that sticks around with a name, a job and its own memory. Nexus \
-                            asks the person first, every time; when they decline, no bot exists. The bot belongs to \
+                            asks the person first, unless this session runs in Full access; when they decline, no \
+                            bot exists. The bot belongs to \
                             the person (owner person) or their company (owner company, owners and admins only), never \
                             to you. Bots are flat: there is no parent bot. Offer one only for a job that keeps \
                             coming back; one task is a session, not a bot.",
@@ -169,8 +171,8 @@ pub(crate) fn definitions() -> Vec<Value> {
             "name": SET_BOTS_POLICY,
             "title": "Change the Bots policy",
             "description": "Changes the organization's Bots policy, or one team's. Only the organization's owners and \
-                            admins can; anyone else is refused. Nexus asks the person first, every time; when they \
-                            decline, nothing changes. A field left out keeps its value. The change is in the \
+                            admins can; anyone else is refused. Nexus asks the person first, unless this session runs \
+                            in Full access; when they decline, nothing changes. A field left out keeps its value. The change is in the \
                             organization's audit log, as the person's.",
             "inputSchema": {
                 "type": "object",
@@ -193,11 +195,6 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, argume
     if !NAMES.contains(&name) {
         return None;
     }
-    if ASKS.contains(&name)
-        && let Err(error) = ask_gate(workbench, caller, name)
-    {
-        return Some(result(Err(error)));
-    }
     let policy = match workbench.record(caller) {
         Ok(record) => workbench.sandbox_policy(caller, record.summary.agent),
         Err(error) => return Some(result(Err(error.into()))),
@@ -208,41 +205,6 @@ pub(crate) async fn call(workbench: &Workbench, caller: &str, name: &str, argume
         Ok(gateway) => call_with(gateway, host.cloud_session(caller), name, arguments, policy).await,
         Err(error) => Some(result(Err(error))),
     }
-}
-
-/// One of [`ASKS`] runs only where the agent asks the person per tool call: not in Plan only, and not in a mode that
-/// approves tools without the person (Auto, Allow everything).
-fn ask_gate(workbench: &Workbench, caller: &str, name: &str) -> Result<(), OrchError> {
-    let record = workbench.record(caller)?;
-    let mode = workbench.check_plan_mutation(&record, what(name))?;
-    ask_refusal(name, mode).map_or(Ok(()), Err)
-}
-
-/// What one of [`ASKS`] does, for a refusal.
-fn what(name: &str) -> &'static str {
-    if name == SET_BOTS_POLICY {
-        "change the Bots policy"
-    } else {
-        "create a bot"
-    }
-}
-
-/// Why `name`, one of [`ASKS`], can't run in `mode`: there the agent would not ask the person first. Its code is
-/// `<name>_needs_ask`.
-pub(crate) fn ask_refusal(name: &str, mode: PermissionMode) -> Option<OrchError> {
-    matches!(mode, PermissionMode::Auto | PermissionMode::BypassPermissions).then(|| {
-        let mut error = OrchError::new(
-            OrchCode::Failed,
-            format!(
-                "{name} asks the person first, and this session's mode ({}) runs tools without asking. Ask the \
-                 person to {} themselves, or to switch this session to Default.",
-                mode.as_str(),
-                what(name)
-            ),
-        );
-        error.gateway_code = Some(format!("{name}_needs_ask"));
-        error
-    })
 }
 
 /// [`call`] with the Gateway client and the caller's Gateway session (`cs_…`), when Gateway started it.
@@ -658,21 +620,6 @@ mod tests {
                 .contains("asks the person first")
         );
         assert_eq!(definitions()[4]["annotations"]["readOnlyHint"], true);
-    }
-
-    #[test]
-    fn the_asking_tools_refuse_in_a_mode_that_runs_tools_without_asking() {
-        for name in ASKS {
-            for mode in [PermissionMode::Auto, PermissionMode::BypassPermissions] {
-                let error = ask_refusal(name, mode).expect("a refusal");
-                assert_eq!(error.gateway_code, Some(format!("{name}_needs_ask")));
-            }
-            for mode in [PermissionMode::Default, PermissionMode::AcceptEdits] {
-                assert!(ask_refusal(name, mode).is_none(), "{name} {}", mode.as_str());
-            }
-        }
-        let policy = ask_refusal(SET_BOTS_POLICY, PermissionMode::Auto).expect("a refusal");
-        assert!(policy.message.contains("change the Bots policy"), "{}", policy.message);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { useLayoutEffect, useState } from 'react'
-import { Figure, Loaded, Note, Row, Section, Table, useSave } from '@/features/settings'
+import { Loaded, Note, Row, Section, Table, useSave } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { nothingToBuy } from '@/models/billing'
 import { replaceRoute, useRoute } from '@/models/navigation'
@@ -8,10 +8,10 @@ import { call } from '@/services/platform'
 import { Button } from '@/ui'
 import type { Billing as Summary } from '@shared/rest/billing'
 import { Billing } from './Billing'
+import { CreditsTile, PlanTile } from './BillingTop'
 import { noReceipts } from './charge'
 import { day, usd } from './format'
 import { MemberFreePeriod } from './FreePeriod'
-import { planName } from './freeUsage'
 import { SeatsSection } from './Plans'
 import { type Back, backOf } from './stripeBack'
 import { backFromStripe } from './stripeReturn'
@@ -82,18 +82,17 @@ function Facts({ data }: { data: Summary }) {
   const receipts = useQuery({ queryKey: ['billing', 'receipts'], queryFn: () => call('billing.receipts') })
   return (
     <>
-      <Section title="Balance" anchor="balance">
-        <Figure label="Nexus credits" value={usd(data.credits?.remainingUsd ?? 0)} of={data.credits ? `of ${usd(data.credits.purchasedUsd)} bought` : 'No credits'} />
-        <Row label="Plan" anchor="plan">
-          {data.live ? planName(data.live.plan, []) : data.after?.enabled ? 'Pay as you go' : 'Credits'}
-        </Row>
-      </Section>
+      <div className="@container/billing mb-5">
+        <div className="grid gap-3 @min-[640px]/billing:grid-cols-2">
+          <PlanTile data={data} />
+          <CreditsTile data={data} />
+        </div>
+      </div>
       <SeatsSection />
       <Section title="Receipts" anchor="receipts">
         <Loaded query={receipts} what="receipts">
           {(all) => (
             <Table
-              figures
               label="Receipts"
               rows={all}
               rowKey={(r) => r.id}

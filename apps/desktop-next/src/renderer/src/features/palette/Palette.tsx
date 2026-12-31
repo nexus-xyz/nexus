@@ -96,7 +96,7 @@ export function Palette({ close, query: start = '' }: { close(): void; query?: s
       head: 'Go to',
       items: [
         { ...page('new', 'New session', SquarePen, () => commands.get('session.new')?.run(), 'ask start conversation'), keys: commands.get('session.new')?.keys },
-        ...(signedIn ? [page('library', 'Artifacts', FileText, () => navigate('library', {}), 'library shared pages links'), page('inbox', 'Inbox', Inbox, () => navigate('inbox', {}), 'notifications needs you approvals')] : []),
+        ...(signedIn ? [page('library', 'Artifacts', FileText, () => navigate('library', {}), 'library shared pages links'), page('inbox', 'Inbox', Inbox, () => navigate('inbox', {}), 'notifications needs you needs input approvals')] : []),
         page('settings', 'Settings', Settings, () => navigate('settings'), 'preferences theme appearance'),
         ...(orgs && orgs.length > 1 ? [{ ...page('orgs', 'Switch organization', Building2, to('@'), 'company workspace account'), stays: true }] : []),
       ],
@@ -207,7 +207,7 @@ export function Palette({ close, query: start = '' }: { close(): void; query?: s
   }
 
   return (
-    <Modal title="Search" onClose={close} className="top-[16vh] w-[min(640px,calc(100vw-32px))]">
+    <Modal title="Search" onClose={close} className="top-[16vh] phone:top-[calc(var(--seen-top)+max(8px,env(safe-area-inset-top)))] w-[min(640px,calc(100vw-32px))]">
       <SearchRow
         large
         trailing={searching && <Spinner />}
@@ -265,7 +265,7 @@ function Lines({ lines, at, onHover, onRun }: { lines: Line[]; at: number; onHov
   const list = useVirtualizer({ count: lines.length, getScrollElement: () => box.current, estimateSize: (i) => ('head' in lines[i]! ? 30 : 32), overscan: 6, paddingStart: 6, paddingEnd: 6 })
   useEffect(() => list.scrollToIndex(lines.findIndex((line) => 'item' in line && line.at === at)), [list, lines, at])
   return (
-    <div ref={box} id="palette-list" role="listbox" aria-label="Results" className="scroll-y max-h-[min(388px,55vh)]">
+    <div ref={box} id="palette-list" role="listbox" aria-label="Results" className="scroll-y max-h-[min(388px,55vh)] phone:max-h-[calc(var(--seen-height)-120px)]">
       <div className="relative isolate" style={{ height: list.getTotalSize() }}>
         <Highlight of='[aria-selected="true"]' className="highlight-quick" />
         {list.getVirtualItems().map(({ index, start, size }) => {

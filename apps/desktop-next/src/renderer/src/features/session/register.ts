@@ -8,7 +8,6 @@ import { canRestore, hasMachine, keepLive, knownSession, liveNow, type Picture, 
 import { COPY } from '@/features/menus'
 import { failed } from '@/models/notices'
 import { now } from '@/services/core'
-import { EditBody } from './components/EditBody'
 import { openFind, findStep, jump } from './find'
 import { asksToAct } from './prompts'
 import { cardFor, mayAllow, meantFor } from './approval'
@@ -45,7 +44,7 @@ defineCommand({ id: 'session.side-chat', label: 'New side chat', icon: MessageSq
 defineOverlay({ id: 'rewind', component: part(() => import('./components/Rewind').then((m) => m.Rewind)) })
 defineOverlay({ id: 'handoff', component: part(() => import('./components/Handoff').then((m) => m.Handoff)) })
 
-defineToolBody({ id: 'edit', tools: ['Edit', 'MultiEdit', 'Write'], component: EditBody })
+defineToolBody({ id: 'edit', tools: ['Edit', 'MultiEdit', 'Write'], component: part(() => import('./components/EditBody').then((m) => m.EditBody), 'first') })
 defineToolBody({ id: 'plan', tools: ['ExitPlanMode', 'TodoWrite'], component: part(() => import('./components/PlanBody').then((m) => m.PlanBody)) })
 
 // ---- Commands on the open session

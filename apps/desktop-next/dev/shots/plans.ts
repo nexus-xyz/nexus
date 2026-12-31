@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert'
 import type { Locator, Page } from 'playwright-core'
+import { touch } from './phone-composer'
 import type { Shots } from './shots'
 import { open } from './picker'
 
@@ -155,6 +156,16 @@ const showsCode = async (page: Page) => {
   await signIn(page).getByLabel('Code', { exact: true }).waitFor()
 }
 const PHONE = { size: [390, 844] as [number, number] }
+/** Each button of the card has room for a finger, and nothing is past the edge. */
+const underFinger = async (page: Page, step: (page: Page) => Promise<unknown> = async () => {}) => {
+  await touch(page)
+  await step(page)
+  for (const button of await signIn(page).getByRole('button').all()) {
+    const box = (await button.boundingBox())!
+    assert.ok(box.height >= 44 && box.x >= 0 && box.x + box.width <= 390, `${await button.innerText()}: ${JSON.stringify(box)}`)
+  }
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the page scrolls sideways')
+}
 
 const openModels = async (page: Page) => {
   await page.locator('main').getByRole('button', { name: /^Model:/ }).waitFor()
@@ -240,9 +251,9 @@ export default {
   },
   // A cloud start waits for its person: one card, one button, and the sign-in that is there already.
   startWaits: startWaits(),
-  startWaitsPhone: startWaits(PHONE),
+  startWaitsPhone: startWaits(PHONE, (page) => underFinger(page)),
   startWaitsCode: startWaits({}, showsCode),
-  startWaitsCodePhone: startWaits(PHONE, showsCode),
+  startWaitsCodePhone: startWaits(PHONE, (page) => underFinger(page, showsCode)),
   // Somebody typed the code: the card goes, and the agent works.
   startGoesOn: startWaits({ world: 'sign-in-start-quick' }, async (page) => {
     await signIn(page).getByRole('button', { name: 'Sign in' }).click()

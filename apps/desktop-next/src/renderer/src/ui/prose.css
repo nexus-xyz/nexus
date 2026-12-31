@@ -8,6 +8,12 @@
   color: var(--color-foreground);
   overflow-wrap: anywhere;
 }
+/* A sub-agent's own words, in its card: quieter than its parent's (features/session/components/AgentCard.tsx). */
+[data-voice="agent"] .prose {
+  font-size: var(--text-sm);
+  line-height: 20px;
+  color: var(--color-muted-foreground);
+}
 .prose > * > * {
   margin-block: 0;
 }
@@ -56,7 +62,7 @@
 }
 .prose :is(ul, ol) {
   list-style-position: outside;
-  padding-left: 22px;
+  padding-inline-start: 22px;
 }
 .prose ul {
   list-style-type: disc;
@@ -69,7 +75,7 @@
 }
 .prose li {
   padding-block: 0;
-  padding-left: 2px;
+  padding-inline-start: 2px;
 }
 .prose li::marker {
   color: var(--color-faint);
@@ -125,8 +131,8 @@
   font-family: var(--font-mono);
 }
 .prose blockquote {
-  border-left: 2px solid var(--color-border);
-  padding-left: 12px;
+  border-inline-start: 2px solid var(--color-border);
+  padding-inline-start: 12px;
   font-style: normal;
   color: var(--color-muted-foreground);
 }
@@ -143,7 +149,8 @@
 .prose :is(th, td) {
   border: none;
   border-bottom: 1px solid var(--color-border);
-  padding: 6px 16px 6px 0;
+  padding-block: 6px;
+  padding-inline: 0 16px;
   text-align: start;
   vertical-align: top;
   /* A short word stays whole. A table too wide for its place scrolls. */
@@ -193,8 +200,10 @@
 .prose [data-streamdown="code-block"] > div:has([data-streamdown="code-block-actions"]) {
   background: linear-gradient(var(--color-well), var(--color-well)), var(--color-background);
 }
-.prose [data-streamdown="code-block"]:not(:hover, :focus-within) > :is([data-streamdown="code-block-header"], div:has(> button), div:has(> [data-streamdown="code-block-actions"])) {
-  opacity: 0;
+@media (hover: hover) {
+  .prose [data-streamdown="code-block"]:not(:hover, :focus-within) > :is([data-streamdown="code-block-header"], div:has(> button), div:has(> [data-streamdown="code-block-actions"])) {
+    opacity: 0;
+  }
 }
 .prose :is([data-streamdown="code-block-copy-button"], [data-streamdown="table-wrapper"] > div:first-child > div > button) {
   display: inline-flex;
@@ -205,6 +214,16 @@
   padding: 0;
   border-radius: var(--radius-sm);
   color: var(--color-icon);
+}
+@media (max-width: 679px) and (pointer: coarse) {
+  .prose :is([data-streamdown="code-block-copy-button"], [data-streamdown="table-wrapper"] > div:first-child > div > button) {
+    position: relative;
+  }
+  .prose :is([data-streamdown="code-block-copy-button"], [data-streamdown="table-wrapper"] > div:first-child > div > button)::after {
+    content: "";
+    position: absolute;
+    inset: -9px;
+  }
 }
 .prose [data-streamdown] button > svg {
   stroke-width: 1.75;
@@ -217,10 +236,10 @@
 /* A task has its box; a bullet beside it says nothing. */
 .prose li:has(> input[type="checkbox"], > p:first-child > input[type="checkbox"]) {
   list-style: none;
-  margin-left: -22px;
+  margin-inline-start: -22px;
 }
 .prose li > input[type="checkbox"] {
-  margin-right: 8px;
+  margin-inline-end: 8px;
 }
 
 /* Streamdown's own look for code is a box in a box, under a bar. This is one well. Its language stands beside Copy. */

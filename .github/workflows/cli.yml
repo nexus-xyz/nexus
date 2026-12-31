@@ -144,6 +144,7 @@ jobs:
         env:
           BASE: ${{ github.event_name == 'push' && (github.event.before || 'none') || github.event.merge_group.base_sha || 'HEAD^1' }}
           CI_QUEUE_PROOF: "windows :: cargo nextest, phone control"
+          CI_CACHES: v0-rust-windows-Windows_NT-x64-
           CI_QUEUE_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
           CI_DRAFT_TOKEN: ${{ github.event.pull_request.draft && github.token || '' }}
         run: python .github/scripts/ci_changed.py "$BASE"

@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { confirm, Loaded, PageSearch, Row, Section, Table } from '@/features/settings'
 import { dayOf } from '@/lib/format'
@@ -45,8 +45,11 @@ export function ExternalShares() {
     queryKey: ['external-shares', filters],
     queryFn: ({ pageParam }) => call('share.outside', { ...filters, cursor: pageParam || undefined }),
     initialPageParam: '',
+    placeholderData: keepPreviousData,
     getNextPageParam: (last) => last.next || undefined,
   })
+  // A search also has a short wait before the request starts.
+  const updating = typed.trim() !== words || shares.isPlaceholderData || shares.isRefetching
   const rows = shares.data?.pages.flatMap((page) => page.shares) ?? []
   const working = rows.filter(({ active }) => active)
   // Only what is on the page is ended: a filter may have taken a picked one away.
@@ -83,11 +86,12 @@ export function ExternalShares() {
       <Loaded query={shares} what="what is shared outside">
         {(data) => {
           const { named, public: open } = data.pages[0]!
+          const count = named + open > 0 ? `${links(named + open)}: ${named} for specific people, ${open} for anyone with the link` : undefined
           return (
-            <>
+            <fieldset className="min-w-0" disabled={updating}>
               <Section
                 title="Shared outside"
-                hint={named + open > 0 ? `${links(named + open)}: ${named} for specific people, ${open} for anyone with the link` : undefined}
+                hint={updating ? <><span role="status">Updating…</span> {count}</> : count}
                 action={
                   chosen.length > 0 && (
                     <Button size="sm" variant="danger" onClick={stop}>
@@ -131,7 +135,7 @@ export function ExternalShares() {
                   Couldn&apos;t load more. {shares.error.message}
                 </p>
               )}
-            </>
+            </fieldset>
           )
         }}
       </Loaded>

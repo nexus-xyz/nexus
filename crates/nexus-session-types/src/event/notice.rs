@@ -9,7 +9,7 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::{Wake, WbEvent};
+use super::{SessionAgent, Wake, WbEvent};
 
 pub mod app_action;
 pub mod legacy;
@@ -53,6 +53,9 @@ pub enum NoticeKind {
     Wakeup(WakeupNotice),
     /// An agent changed the app through an app action, or undid such a change (`app_actions::undo`).
     AppAction(AppActionNotice),
+    /// The session's start waits until the person signs its agent in. It opens the prompt `request_id`, which an
+    /// `ApprovalResolved` with that id closes. It names the agent and nothing else: no account, code or link.
+    SignInWait { request_id: String, agent: SessionAgent },
 }
 
 /// Whom a `Notice` row is for, when it is not the person.

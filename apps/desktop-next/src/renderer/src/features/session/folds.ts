@@ -136,6 +136,8 @@ function labelOf(rows: readonly StepRow[], live: boolean): string {
     if (service) services.set(service, (services.get(service) ?? 0) + 1)
   }
   const did = phrasesOf(others.filter((row) => !aboutOf(row).service).map(nameOf)).map((one) => one.slice(0, 1).toLowerCase() + one.slice(1))
+  // The shared rules draw a plan outside of a card, and have no words for one that is alone in it.
+  if (!did.length && !services.size) return toolWords(others[0]!.name, others[0]!.input)[live ? 'now' : 'done']
   if (did.length + services.size > PARTS) return `${live ? 'Using' : 'Used'} ${others.length} tools`
   const names = [...services.keys()]
   if (names.length) did.push(`used ${names.join(', ').replace(/, ([^,]*)$/, ' and $1')}${names.length === 1 && services.get(names[0]!)! > 1 ? ` ${services.get(names[0]!)} times` : ''}`)
@@ -189,7 +191,8 @@ export function fold(rows: readonly Row[], opened: Opened, busy: boolean): Item[
     if (agents.length) n--
     const row = rows[entry]!
     if (agents.length > 1) items.push({ kind: 'agents', key: `agents:${agents[0]!.key}`, rows: agents })
-    else if (isStep(row)) items.push(stepsOf([row], opened, entry === now))
+    // A sub-agent alone is a card of its own (components/AgentCard.tsx), not a step under a line.
+    else if (isStep(row) && !agents.length) items.push(stepsOf([row], opened, entry === now))
     else items.push({ kind: 'row', key: row.key, row })
   }
   return items

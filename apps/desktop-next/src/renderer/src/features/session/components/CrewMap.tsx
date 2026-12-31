@@ -1,6 +1,7 @@
 import { type KeyboardEvent, type PointerEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Minus, Plus } from 'lucide-react'
 import { cn } from '@/lib/cn'
+import { isPhone } from '@/models/settings'
 import { Button, IconButton, SearchField } from '@/ui'
 import type { AgentNode } from '../crewTree'
 import { type Hue, hueOf, RAIL } from '../hues'
@@ -142,7 +143,7 @@ export function CrewMap({ root, hues, selected, onSelect, onOpen }: { root: Agen
                   <span className={cn('size-2 shrink-0 rounded-full', DOT[node.state])} />
                   <span className="truncate">{folded ? `${folded} finished` : node.name}</span>
                 </span>
-                <span className="truncate pl-4 text-xs text-muted-foreground">{folded ? 'Click to expand' : [stateWord(node), !!node.steps && (node.steps === 1 ? '1 step' : `${node.steps} steps`)].filter(Boolean).join(' · ')}</span>
+                <span className="truncate pl-4 text-xs text-muted-foreground">{folded ? `${isPhone() ? 'Tap' : 'Click'} to expand` : [stateWord(node), !!node.steps && (node.steps === 1 ? '1 step' : `${node.steps} steps`)].filter(Boolean).join(' · ')}</span>
               </span>
             </button>
           ))}

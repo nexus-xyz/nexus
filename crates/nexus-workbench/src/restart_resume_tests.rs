@@ -331,3 +331,38 @@ fn a_resume_says_what_restarted() {
     let quit = machine.resumed(1).work(1).cut(0, Cut::Quit);
     assert_eq!(after(&quit), Resumed::Restart);
 }
+
+fn waits_for_sign_in() -> WbEvent {
+    NoticeKind::SignInWait {
+        request_id: "signin_u".into(),
+        agent: crate::event::SessionAgent::Codex,
+    }
+    .notice("Sign in.")
+}
+
+/// No agent ran while a start waited for the person's sign-in, so it waits again at each wake, however late.
+#[test]
+fn a_start_that_waits_for_a_sign_in_goes_on_at_every_wake() {
+    let day = 24 * 60;
+    let start = WbEvent::TurnStart { turn_id: "u".into() };
+    let waited = || {
+        Log::default()
+            .person(9 * day)
+            .at(9 * day, start.clone())
+            .at(9 * day, waits_for_sign_in())
+            .cut(9 * day, Cut::MachineStop)
+    };
+    assert!(waited().decide(false));
+    assert!(!waited().decide(true), "the person stopped it");
+    let mut often = waited();
+    for _ in 0..=MAX_RESUMES {
+        often = often.resumed(3).at(3, start.clone()).cut(1, Cut::MachineStop);
+    }
+    assert!(often.decide(false));
+
+    // Once the person signed in, it is a turn like any other, and its waits count for nothing.
+    let ends = |signed_in| crate::sign_in_prompt::closed("signin_u".into(), signed_in);
+    let works = |log: Log| log.resumed(3).work(3).at(2, ends(true)).work(2).cut(1, Cut::Quit);
+    assert!(works(often).decide(false));
+    assert!(!waited().at(8 * day, ends(false)).decide(false));
+}

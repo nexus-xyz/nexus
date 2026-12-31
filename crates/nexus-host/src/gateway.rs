@@ -31,7 +31,7 @@ use nexus_workbench::project_env::Secrets;
 use nexus_workbench::project_links::CloudInstructions;
 use nexus_workbench::provider::LocalProvidersOptIn;
 use nexus_workbench::session_scope::SessionScope;
-use nexus_workbench::sign_in_wait::until_signed_in;
+use nexus_workbench::sign_in_wait::{until_person_signs_in, until_signed_in};
 use nexus_workbench::{Emit, Host, Launch, LaunchRequest, ProcessEnd, accounts, agent_cli_config, plan_rule};
 use serde_json::Value;
 
@@ -1293,13 +1293,14 @@ impl Host for HeadlessHost {
                 until_signed_in(request.agent, plan_sign_in_wait, came)
                     .await
                     .ok_or_else(|| AgentFiles::no_plan_sign_in(request.agent))?;
-                // Codex on the plan signs in on the machine itself, with the code the app shows: it waits for that.
+                // Codex on the plan signs in on the machine itself, with the code the app shows: it waits for that, and
+                // the session asks for it at once.
                 let came = async {
                     while files.lacks_device_sign_in(request.agent, request.via, &own) {
                         tokio::time::sleep(PLAN_SIGN_IN_POLL).await;
                     }
                 };
-                until_signed_in(request.agent, device_sign_in_wait, came)
+                until_person_signs_in(request.agent, Duration::ZERO, device_sign_in_wait, came)
                     .await
                     .ok_or_else(|| AgentFiles::no_device_sign_in(request.agent))?;
             }

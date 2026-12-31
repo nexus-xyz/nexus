@@ -17,4 +17,9 @@ export interface ProjectApi {
   'project.files': { params: { project: string }; result: { files: string[]; more: boolean } }
   'project.changes': { params: { project: string }; result: { path: string; status: ChangeStatus }[] }
   'project.read': { params: { project: string; path: string; from: number }; result: ProjectPage }
+  /**
+   * Trust carried to the cloud machines of these sessions, whose project the person trusted on this computer
+   * (src/host/cloudTrust.ts). By session: `settled`, or `again` when its machine was asleep or out of reach.
+   */
+  'project.carryTrust': { params: { sessions: string[] }; result: Record<string, 'settled' | 'again'> }
 }

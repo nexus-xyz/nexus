@@ -84,7 +84,7 @@ impl TokenSet {
     }
 }
 
-/// The account's themes: the web app's token names. A theme's other keys (version, name, description, layout) are
+/// The account's themes: the web app's token names. A theme's other keys (version, name, description, layout, background) are
 /// checked by [`crate::account_theme`].
 pub const ACCOUNT: TokenSet = TokenSet {
     tokens: &[
@@ -177,8 +177,9 @@ pub const ACCOUNT: TokenSet = TokenSet {
     ratio_decimals: 1,
 };
 
-/// A catalog item's manifest: the app token names. It holds `light`, `dark` and an optional `layout`, and nothing
-/// else; a colour may be translucent only on a token no text sits on or under.
+/// A catalog item's manifest: the app token names. It holds `light`, `dark`, an optional `layout` and an optional
+/// `background` ([`crate::background`]), and nothing else; a colour may be translucent only on a token no text sits on
+/// or under.
 pub const CATALOG: TokenSet = TokenSet {
     tokens: &[
         "window",
@@ -238,6 +239,6 @@ pub const CATALOG: TokenSet = TokenSet {
     syntax: Syntax::Hex,
     measure: Measure::WhenSet,
     opaque_pairs: true,
-    top_level: Some(&["light", "dark", "layout"]),
+    top_level: Some(&["light", "dark", "layout", "background"]),
     ratio_decimals: 2,
 };

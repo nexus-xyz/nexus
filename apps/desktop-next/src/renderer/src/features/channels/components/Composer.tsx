@@ -94,7 +94,7 @@ export function Composer({ channel, re, placeholder, people }: { channel: string
     }
   }
   return (
-    <div data-composer className="relative mx-auto w-full max-w-lane px-4 pb-3" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) request.close() }}>
+    <div data-composer className="relative mx-auto w-full max-w-lane px-4 pb-3 phone:px-3 phone:pb-(--page-foot)" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) request.close() }}>
       {request.panel}
       {offered.length > 0 && (
         <div id={list} role="listbox" aria-label="People" className="absolute bottom-full left-4 isolate z-10 mb-1 flex w-64 flex-col gap-px rounded-md bg-menu floats p-1 shadow-pop ring-1 ring-ring-menu">
@@ -182,7 +182,7 @@ export function Composer({ channel, re, placeholder, people }: { channel: string
           }}
           className="selectable max-h-40 min-h-7 flex-1 resize-none bg-transparent px-1 py-0.5 text-base outline-none field-sizing-content placeholder:text-faint phone:text-[16px] phone:placeholder:truncate"
         />
-        <button type="button" aria-label="Send" disabled={!ready} onClick={submit} className="transition-state press flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground hover:opacity-88 active:opacity-72 disabled:opacity-40">
+        <button type="button" aria-label="Send" disabled={!ready} onClick={submit} className="touch transition-state press flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground hover:opacity-88 active:opacity-72 disabled:opacity-40">
           <Icon icon={ArrowUp} />
         </button>
         </div>

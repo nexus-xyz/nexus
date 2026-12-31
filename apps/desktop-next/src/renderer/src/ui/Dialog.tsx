@@ -52,6 +52,8 @@ interface ModalProps {
 }
 
 interface DialogProps extends ModalProps {
+  /** At the end of the title's row: a small choice that frames the whole form, such as whose it is. Only with a footer. */
+  end?: ReactNode
   /** Escape and Cancel return to the opener. An action such as Open closes the dialog itself. */
   returnFocusOnCancel?: boolean
 }
@@ -69,7 +71,7 @@ function rememberOpener() {
 }
 
 /** A question, or a short form. Esc and a press beside it are a way out too. */
-export function Dialog({ open, onOpenChange, title, mark, description, children, footer, cancel, className, full, onEscape, returnFocusOnCancel }: DialogProps) {
+export function Dialog({ open, onOpenChange, title, mark, description, children, footer, cancel, className, full, onEscape, returnFocusOnCancel, end }: DialogProps) {
   const container = usePortalContainer()
   const origin = useRef<ReturnType<typeof rememberOpener>>(undefined)
   function beforeOpen(event: Event) {
@@ -99,7 +101,7 @@ export function Dialog({ open, onOpenChange, title, mark, description, children,
           onCloseAutoFocus={returnFocusOnCancel ? afterClose : stayWhereTheyAre}
           onEscapeKeyDown={onEscape}
           data-rises
-          className={cn('animate-pop no-drag fixed inset-0 z-50 m-auto flex h-fit max-h-[calc(100vh-32px)] w-[min(440px,calc(100vw-32px))] flex-col rounded-lg bg-menu floats shadow-pop ring-1 ring-ring-menu outline-none', className, full && 'max-sm:h-dvh max-sm:max-h-none max-sm:w-full max-sm:rounded-none')}
+          className={cn('animate-pop no-drag fixed inset-0 z-50 m-auto flex h-fit max-h-[calc(100vh-32px)] w-[min(440px,calc(100vw-32px))] flex-col rounded-lg bg-menu floats shadow-pop ring-1 ring-ring-menu outline-none phone:top-(--seen-top) phone:bottom-(--seen-below) phone:max-h-[calc(var(--seen-height)-24px)]', className, full && 'max-sm:h-dvh max-sm:max-h-none max-sm:w-full max-sm:rounded-none phone:h-(--seen-height) phone:pt-[env(safe-area-inset-top)] phone:pb-[env(safe-area-inset-bottom)]')}
         >
           <div className="flex shrink-0 items-start gap-3 px-5 pt-4.5 pb-5">
             {mark && <span className="flex h-6 shrink-0 items-center">{mark}</span>}
@@ -107,6 +109,7 @@ export function Dialog({ open, onOpenChange, title, mark, description, children,
               <D.Title className="text-md font-semibold break-words text-foreground">{title}</D.Title>
               {description ? <D.Description className="text-sm break-words text-muted-foreground">{description}</D.Description> : <D.Description className="sr-only">{title}</D.Description>}
             </div>
+            {footer && end && <div className="-my-0.5 shrink-0">{end}</div>}
             {!footer && (
               <D.Close asChild>
                 <IconButton icon={X} label="Close" tooltip={false} className="-mt-0.5 -mr-2" />
@@ -170,7 +173,7 @@ export function Sheet({ open, onOpenChange, title, mark, description, children, 
           onCloseAutoFocus={stayWhereTheyAre}
           onEscapeKeyDown={guard}
           onInteractOutside={guard}
-          className={cn('animate-sheet no-drag fixed top-2 right-2 bottom-2 z-50 flex w-[min(420px,calc(100vw-32px))] flex-col rounded-lg bg-menu floats shadow-pop ring-1 ring-ring-menu outline-none', className)}
+          className={cn('animate-sheet no-drag fixed top-2 right-2 bottom-2 z-50 flex w-[min(420px,calc(100vw-32px))] phone:top-[calc(var(--seen-top)+max(8px,env(safe-area-inset-top)))] phone:bottom-[calc(var(--seen-below)+var(--page-foot))] phone:left-2 phone:w-auto flex-col rounded-lg bg-menu floats shadow-pop ring-1 ring-ring-menu outline-none', className)}
         >
           <div className="flex h-head shrink-0 items-center gap-2 border-b border-border pr-2 pl-4">
             {mark}

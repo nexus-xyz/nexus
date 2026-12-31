@@ -241,6 +241,7 @@ fn the_saved_state_has_one_field_named_state() {
             repo: text(),
             reason: text(),
         }],
+        left_out_told: true,
         cloned_by: vec![crate::cloud_setup::history::ClonedBy {
             path: "/home/user/web".into(),
             repo: text(),

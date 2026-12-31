@@ -1,5 +1,5 @@
 import { memo, useState } from 'react'
-import { Copy, MessageSquare, Pencil, Trash2 } from 'lucide-react'
+import { Copy, Ellipsis, MessageSquare, Pencil, Trash2 } from 'lucide-react'
 import type { BoardInfo, BoardMessage } from '@shared/rest/board'
 import { PersonAvatar } from '@/features/faces'
 import { failed, notify } from '@/models/notices'
@@ -66,7 +66,7 @@ export const Message = memo(function Message({ message, info, onReply, replies =
           <LogoMarkSmall className="size-5" />
         </span>
       ) : (
-        <Profile person={{ actor, name, handle: author?.handle || person?.handle, avatar: author?.avatar, agent: author?.agent }} info={info} twin className="mt-0.5 self-start rounded-full">
+        <Profile person={{ actor, name, handle: author?.handle || person?.handle, avatar: author?.avatar, agent: author?.agent }} info={info} twin className="touch mt-0.5 self-start rounded-full">
           <PersonAvatar person={userOf(actor)} name={name} src={author?.avatar} size={28} />
         </Profile>
       )}
@@ -80,6 +80,8 @@ export const Message = memo(function Message({ message, info, onReply, replies =
           {!answer && author?.agent && <Badge>Agent</Badge>}
           <time className="shrink-0 text-xs text-faint">{when(message.createdAt)}</time>
           {!answer && message.edited && !deleted && <span className="text-xs text-faint">edited</span>}
+          {/* A finger has nothing to hover with: this shows what can be done with the message. */}
+          {!deleted && editing === undefined && <IconButton icon={Ellipsis} label={`More for the message from ${name}`} tooltip={false} size="sm" className="my-[-9px] ml-auto hidden! self-center text-faint finger:inline-flex!" onClick={(event) => event.currentTarget.closest('article')?.focus()} />}
         </div>
         {deleted ? (
           <p className="text-sm text-faint">This message was deleted.</p>
@@ -113,9 +115,9 @@ export const Message = memo(function Message({ message, info, onReply, replies =
         )}
         {!deleted && message.attachments.length > 0 && <Attachments files={message.attachments} />}
         {Object.keys(message.reactions).length > 0 && (
-          <div className="mt-1 flex flex-wrap gap-1">
+          <div className="mt-1 flex flex-wrap gap-1 phone:gap-2">
             {Object.entries(message.reactions).map(([emoji, actors]) => (
-              <button key={emoji} type="button" aria-pressed={actors.includes(info.me)} aria-label={`${emoji}, ${actors.length}`} onClick={() => react(emoji)} className={cn('transition-state flex h-6 items-center gap-1 rounded-full px-2 text-xs ring-1 ring-inset hover:bg-hover', actors.includes(info.me) ? 'bg-selected ring-ring-control-hover' : 'ring-ring-control')}>
+              <button key={emoji} type="button" aria-pressed={actors.includes(info.me)} aria-label={`${emoji}, ${actors.length}`} onClick={() => react(emoji)} className={cn('touch transition-state flex h-6 items-center gap-1 rounded-full px-2 text-xs phone:h-8 phone:px-3 ring-1 ring-inset hover:bg-hover', actors.includes(info.me) ? 'bg-selected ring-ring-control-hover' : 'ring-ring-control')}>
                 {EMOJI[emoji] ?? `:${emoji}:`}
                 <span className="text-muted-foreground">{actors.length}</span>
               </button>

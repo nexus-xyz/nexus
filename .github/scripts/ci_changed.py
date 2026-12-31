@@ -142,8 +142,12 @@ def push_after_queue(before: str, files: list[str] | None, patterns: list[str] |
         commits = push_commits(before, head) if patterns else [head]
         if commits is None:
             return False, "the push's commits since `before` are unknown, so the checks run"
-        return queue_proof.push_ran(lambda sha: queue_proof.queue_ran(api, repo, workflow, sha, entries), commits,
-                                    lambda commit: touches(commit, patterns or ["*"]))
+        skip, why = queue_proof.push_ran(lambda sha: queue_proof.queue_ran(api, repo, workflow, sha, entries), commits,
+                                         lambda commit: touches(commit, patterns or ["*"]))
+        lost = queue_proof.lost_caches(api, repo, os.environ.get("CI_CACHES", "").split()) if skip else []
+        if lost:
+            return False, f"main has no cache {', '.join(lost)}, so the checks run and save it"
+        return skip, why
 
     return queue_proof.push_decision(files, workflow, ran)
 

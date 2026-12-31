@@ -33,14 +33,18 @@ import { CitedAnswer, quotesPages } from '@/features/pdf'
 import { serviceNamed } from '@/lib/toolWords'
 import { CallPicture } from './CallLogo'
 import { CardRow, StepRow, UNDER } from './StepRow'
+import { isAgentCall } from '../callWords'
 import { startedOf } from '../subsessions'
 import { writtenPage } from '@/lib/writtenPage'
 import { Made } from './Made'
 import { OnItsWay } from './OnItsWay'
 import { CopyButton, MessageActions, TurnActions, Versions } from './Actions'
+import { TRUST_NOTE } from './trustWords'
 
 /** Not needed while every card is folded. Its place has the height of a row until it is here. */
 const ToolCall = part(() => import('./ToolCall').then((m) => m.ToolCall), 'first')
+/** Most sessions have none. Closed it is one line, as high as its place. */
+const AgentCard = part(() => import('./AgentCard').then((m) => m.AgentCard), 'first')
 const CallCard = part(() => import('./CallCard').then((m) => m.CallCard))
 const NexusCards = part(() => import('./NexusCards').then((m) => m.NexusCards))
 const StartedRow = part<{ row: ToolRow; session: string }>(() => import('./Subsession').then((m) => m.StartedRow))
@@ -86,6 +90,12 @@ export const RowView = memo(function RowView({ row, session, latest, live }: { r
             <StartedRow row={row} session={session} />
           </Suspense>
         )
+      if (isAgentCall(row))
+        return (
+          <Suspense fallback={<div className="h-9" />}>
+            <AgentCard row={row} session={session} />
+          </Suspense>
+        )
       return row.name === 'AskUserQuestion' ? <Asked row={row} /> : <Call row={row} session={session} />
     case 'inbox':
       return <Inbox row={row} />
@@ -118,7 +128,7 @@ export const RowView = memo(function RowView({ row, session, latest, live }: { r
           </Suspense>
         )
       // The engine's line about a project's own settings, which it words for the desktop.
-      return /^This project's own (Claude|OpenCode) /.test(row.text) ? (
+      return TRUST_NOTE.test(row.text) ? (
         <Suspense>
           <TrustNote session={session} text={row.text} />
         </Suspense>
@@ -386,10 +396,10 @@ function TurnEnd({ row: { key, seq, status, at, durationMs, costUsd, used, error
             Open a terminal
           </Button>
         )}
-        <div className={cn('transition-state flex gap-0.5', well && sources.length === 0 && '-ml-1', !latest && 'opacity-0 group-focus-within/turn:opacity-100 group-hover/turn:opacity-100')}>
+        <div className={cn('transition-state flex gap-0.5', well && sources.length === 0 && '-ml-1', !latest && 'opacity-0 group-focus-within/turn:opacity-100 group-hover/turn:opacity-100 finger:opacity-100')}>
           {ready && <TurnActions session={session} turn={key} seq={seq} latest={latest} />}
         </div>
-        {at && ready && <span className="transition-state opacity-0 group-focus-within/turn:opacity-100 group-hover/turn:opacity-100" title={facts}>{timeOfDay(at)}</span>}
+        {at && ready && <span className="transition-state opacity-0 group-focus-within/turn:opacity-100 group-hover/turn:opacity-100 finger:opacity-100" title={facts}>{timeOfDay(at)}</span>}
       </div>
       {listed && (
         <ol className="flex flex-col gap-0.5 text-xs">

@@ -25,7 +25,7 @@ export function Checkbox({ checked, onCheckedChange, disabled, label, className 
       // Space ticks a box. Enter does not.
       onKeyDown={(e) => e.key === 'Enter' && e.preventDefault()}
       className={cn(
-        'transition-state flex size-4 shrink-0 items-center justify-center rounded-xs bg-field ring-1 ring-track ring-inset hover:ring-grip data-[state=checked]:bg-primary data-[state=checked]:ring-transparent data-[state=indeterminate]:bg-primary data-[state=indeterminate]:ring-transparent disabled:opacity-50',
+        'transition-state touch flex size-4 shrink-0 items-center justify-center rounded-xs bg-field ring-1 ring-track ring-inset hover:ring-grip data-[state=checked]:bg-primary data-[state=checked]:ring-transparent data-[state=indeterminate]:bg-primary data-[state=indeterminate]:ring-transparent disabled:opacity-50',
         className,
       )}
     >

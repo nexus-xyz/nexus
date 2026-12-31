@@ -5,12 +5,14 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures::future::BoxFuture;
 use nexus_host::agent_files::AgentFiles;
 use nexus_host::server::{HostInfo, Hub, PROTOCOL, Server};
 use nexus_workbench::api::{AgentInfo, Api, Machine};
 use nexus_workbench::event::{SessionAgent, Usage};
+use nexus_workbench::machine_awake::MachineAwake;
 use nexus_workbench::process::Spawn;
 use nexus_workbench::store::Store;
 use nexus_workbench::{Config, Emit, Host, Launch, LaunchRequest, ProcessEnd, Workbench};
@@ -23,6 +25,8 @@ pub struct TestHost {
     /// The host's folder: its `agent.env` and `mcp.json` reach the stand-in as they reach the real agents.
     files: AgentFiles,
     record_inputs: bool,
+    /// Its agents are signed out, so each launch waits for the person.
+    nobody_signs_in: bool,
     /// The real host whose sign-in this one has, for a test that changes it. Unset: no identity.
     pub sign_in: std::sync::OnceLock<Arc<nexus_host::gateway::HeadlessHost>>,
 }
@@ -53,7 +57,15 @@ impl Host for TestHost {
             &mut env,
         );
         let refusal = self.files.launch_refusal(request.agent, request.via);
+        let nobody_signs_in = self.nobody_signs_in;
         Box::pin(async move {
+            if nobody_signs_in {
+                let never = std::future::pending::<()>();
+                let (quiet, limit) = (Duration::ZERO, Duration::from_secs(900));
+                nexus_workbench::sign_in_wait::until_person_signs_in(request.agent, quiet, limit, never)
+                    .await
+                    .ok_or("Nobody signed in.")?;
+            }
             if let Some(refused) = refusal {
                 return Err(refused);
             }
@@ -161,17 +173,24 @@ pub fn start(name: &str) -> Running {
 
 /// [`start`], with its sessions' shared terminal on (`terminal`), as a person's own server has it.
 pub fn start_with(name: &str, terminal: bool) -> Running {
-    start_configured(name, terminal, false)
+    start_configured(root(name), terminal, false, None)
 }
 
 /// A host with both coding agents installed and personal plans allowed. Cloud launch rules apply when the root has
 /// `cloud.json`.
 pub fn start_switch(name: &str) -> Running {
-    start_configured(name, false, true)
+    start_configured(root(name), false, true, None)
 }
 
-fn start_configured(name: &str, terminal: bool, cloud: bool) -> Running {
-    let root = root(name);
+/// A cloud machine's host in the folder `root`, whose agents nobody signs in. A start that waits for it holds the machine
+/// for `holds`. A folder that a host used before wakes that machine.
+pub fn start_signed_out(root: PathBuf, holds: Duration) -> Running {
+    let _ = std::fs::remove_file(root.join("host.sock"));
+    start_configured(root, false, false, Some(holds))
+}
+
+/// `signed_out`: [`start_signed_out`]'s `holds`.
+fn start_configured(root: PathBuf, terminal: bool, cloud: bool, signed_out: Option<Duration>) -> Running {
     let repo = root.join("repo");
     let memory = root.join("memory");
     let _ = std::fs::create_dir_all(&repo);
@@ -182,6 +201,7 @@ fn start_configured(name: &str, terminal: bool, cloud: bool) -> Running {
         memory,
         files: AgentFiles::new(root.clone()),
         record_inputs: cloud,
+        nobody_signs_in: signed_out.is_some(),
         sign_in: Default::default(),
     });
     let test_host = host.clone();
@@ -195,6 +215,15 @@ fn start_configured(name: &str, terminal: bool, cloud: bool) -> Running {
         shell: nexus_workbench::process::Shell::sh(),
         terminal,
         ..Config::default()
+    };
+    let config = match signed_out {
+        Some(sign_in_holds) => Config {
+            sign_in_holds,
+            resume_cut_turns: true,
+            machine_awake: Some(Arc::new(MachineAwake::load(&root.join("keep-awake.json")))),
+            ..config
+        },
+        None => config,
     };
     let workbench = Workbench::new(store, host, config).unwrap_or_else(|e| panic!("{e}"));
     let api = Api::new(

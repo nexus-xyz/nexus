@@ -1,9 +1,10 @@
 import { strict as assert } from 'node:assert'
-import { mkdir } from 'node:fs/promises'
+import { cp, mkdir, readdir } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 import type { ElectronApplication, Page } from 'playwright-core'
 import { openBrowser } from './browser'
 import { startFake } from './fake/server'
-import { launch, launchOnboarding, needScreen } from './launch'
+import { type Launched, launch, launchOnboarding, needScreen } from './launch'
 import { buildPage } from './page'
 import { sound } from './sound'
 
@@ -129,6 +130,31 @@ async function run(name: string, page: Page): Promise<boolean> {
   return true
 }
 
+/**
+ * What a failed first launch leaves behind: a picture, the app's logs, and whether its window shows and draws. A click
+ * that waits for a "stable" button for ever is a page that draws no frames. Each part has its own time limit.
+ */
+async function evidence({ app, page, home }: Launched) {
+  await mkdir('out/smoke', { recursive: true })
+  const soon = (work: Promise<unknown>) => Promise.race([work.catch(String), new Promise((done) => setTimeout(done, 5_000, 'no answer in 5 s').unref())])
+  const windows = await soon(app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((win) => ({ visible: win.isVisible(), focused: win.isFocused(), loading: win.webContents.isLoading() }))))
+  const drawn = await soon(
+    page.evaluate(
+      () =>
+        new Promise((done) => {
+          let frames = 0
+          const tick = () => (frames++, requestAnimationFrame(tick))
+          requestAnimationFrame(tick)
+          setTimeout(() => done({ framesIn2s: frames, hidden: document.hidden, text: document.body.innerText.slice(0, 300) }), 2_000)
+        }),
+    ),
+  )
+  console.error(`first launch: windows ${JSON.stringify(windows)}, page ${JSON.stringify(drawn)}`)
+  await soon(page.screenshot({ path: 'out/smoke/first-launch.png', timeout: 4_000 }))
+  const logs = (await readdir(home, { recursive: true })).filter((file) => file.endsWith('.log'))
+  for (const file of logs) await soon(cp(join(home, file), join('out/smoke', `first-launch-${basename(file)}`)))
+}
+
 /** The one window that a page may open (features/library/Presenter.tsx): it is locked in, and has no way to the app. */
 async function speaker(app: ElectronApplication, page: Page): Promise<boolean> {
   const open = (name: string, url = '') => page.evaluate(([to, as]) => window.open(to, as) !== null, [url, name] as const)
@@ -171,6 +197,9 @@ const inElectron = async () => {
     await button(first.page, 'Continue').click()
     await first.page.getByText(/^I read GitHub and found/).waitFor()
     console.log('✓ electron: first launch to a session with Nexus')
+  } catch (error) {
+    await evidence(first)
+    throw error
   } finally {
     await first.close()
   }

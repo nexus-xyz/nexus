@@ -18,7 +18,7 @@ export function Search({ close, query = '' }: ComponentProps<typeof Whole>) {
   }, [])
   if (Palette) return <Palette close={close} query={typed} />
   return (
-    <Modal title="Search" onClose={close} className="top-[16vh] w-[min(640px,calc(100vw-32px))]">
+    <Modal title="Search" onClose={close} className="top-[16vh] phone:top-[calc(var(--seen-top)+max(8px,env(safe-area-inset-top)))] w-[min(640px,calc(100vw-32px))]">
       <SearchRow large autoFocus aria-label="Search or jump to" placeholder="Search or jump to…" value={typed} onChange={(e) => setTyped(e.target.value)} />
     </Modal>
   )

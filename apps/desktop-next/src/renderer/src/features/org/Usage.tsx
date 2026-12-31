@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { X } from 'lucide-react'
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { confirm, Figure, Loaded, Row, Section, Table, useSave } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { replaceRoute, useNavigation } from '@/models/navigation'
@@ -161,7 +161,7 @@ function Left({ spend: s }: { spend: Spend }) {
   if (!me) return <Section>{left !== null && left > 0 ? <Figure label={`Left for you this ${name}`} value={usd(left)} of={s.resetsAt && `Resets ${resetDay(s.resetsAt)}`} /> : <Row label={said} />}</Section>
   return (
     <Section>
-      <Figure label="You spent this month" value={usd(me.spentUsd)} of={me.limitUsd !== null && `of your ${usd(me.limitUsd)} limit`}>
+      <Figure label="You spent this month" value={usd(me.limitUsd === null ? me.spentUsd : me.usedUsd)} of={me.limitUsd !== null && `of your ${usd(me.limitUsd)} limit`}>
         <p className="text-sm text-muted-foreground">{said}</p>
       </Figure>
     </Section>
@@ -389,7 +389,7 @@ function Breakdown({ range, team }: { range: Range; team?: string }) {
 }
 
 /** One budget: its amount, a field to change it, and a question before the change. */
-function Amount({ label, hint, value, lock, what, per = 'month', period, removeLabel, onSave }: { label: string; hint?: string; value: number | null; lock?: string | false; what: string; per?: string; /** A budget whose period is chosen with it. */ period?: Spend['period']; removeLabel?: string; onSave(usd: string | null, period?: Spend['period']): Promise<unknown> }) {
+function Amount({ label, badge, hint, value, shown, lock, what, per = 'month', period, removeLabel, onSave }: { label: string; badge?: ReactNode; hint?: string; value: number | null; /** Said in place of the amount alone. */ shown?: string; lock?: string | false; what: string; per?: string; /** A budget whose period is chosen with it. */ period?: Spend['period']; removeLabel?: string; onSave(usd: string | null, period?: Spend['period']): Promise<unknown> }) {
   const [text, setText] = useState<string | null>(null)
   const [every, setEvery] = useState(period)
   const change = (next: string | null) =>
@@ -404,10 +404,10 @@ function Amount({ label, hint, value, lock, what, per = 'month', period, removeL
       },
     })
   return (
-    <Row label={label} hint={hint} lock={lock}>
+    <Row label={badge ? <span className="flex flex-wrap items-center gap-2">{label}{badge}</span> : label} hint={hint} lock={lock}>
       {text === null ? (
         <>
-          <span className="text-sm text-foreground">{value === null ? 'No limit' : usd(value)}</span>
+          <span className="text-sm text-foreground tabular-nums">{shown ?? (value === null ? 'No limit' : usd(value))}</span>
           <Button size="sm" aria-label={`Change ${what}`} onClick={() => setText(value === null ? '' : String(value))}>
             Change
           </Button>
@@ -444,13 +444,45 @@ type LimitFilter = 'all' | 'near' | 'at' | 'own'
 type PersonBudget = Budgets['people'][number]
 
 /** At, or four fifths of the way there, counting what is held. */
-const nearLimit = (p: PersonBudget) => !p.atLimit && !!p.limitUsd && (p.spentUsd + p.reservedUsd) * 5 >= p.limitUsd * 4
+const nearLimit = (p: PersonBudget) => !p.atLimit && !!p.limitUsd && (p.usedUsd + p.reservedUsd) * 5 >= p.limitUsd * 4
+/** 0 to 99: only a limit that is reached looks full. */
+const usedPart = (used: number, limit: number) => Math.min(99, Math.round((used / (limit || 1)) * 100))
 const FILTERS: [LimitFilter, string, (p: PersonBudget) => boolean, string][] = [
   ['all', 'All', () => true, 'No one is in the organization yet.'],
   ['near', 'Near limit', nearLimit, 'No one is near their limit.'],
   ['at', 'At limit', (p) => p.atLimit, 'No one is at their limit.'],
   ['own', 'Own limit', (p) => p.source === 'own', 'No one has a limit of their own.'],
 ]
+
+/** What a person used of their limit, with a bar of it, and the button that changes the limit. */
+function PersonLimit({ person: p, lock, hasDefault }: { person: PersonBudget; lock: string | false; hasDefault: boolean }) {
+  const { limitUsd: limit } = p
+  const near = nearLimit(p)
+  const hint = [
+    p.email !== p.name && p.email,
+    p.source === 'own' && 'Own limit',
+    p.reservedUsd > 0 && `${usd(p.reservedUsd)} held for calls in progress`,
+    p.remainingUsd !== null && !p.atLimit && `${usd(p.remainingUsd)} left`,
+  ].filter(Boolean)
+  return (
+    <div className={limit === null ? undefined : 'pb-3.5'}>
+      <Amount
+        label={p.name}
+        badge={p.atLimit ? <Badge tone="danger">At limit</Badge> : near && <Badge tone="warning">Near limit</Badge>}
+        hint={hint.join(' · ')}
+        what={`the limit of ${p.name}`}
+        value={limit}
+        shown={limit === null ? `${usd(p.spentUsd)} this month · No limit` : `${usd(p.usedUsd)} of ${usd(limit)} this month`}
+        lock={lock}
+        removeLabel={p.source === 'own' && hasDefault ? 'Use default' : undefined}
+        onSave={(usd) => call('usage.setPersonBudget', { userId: p.userId, usd })}
+      />
+      {limit !== null && (
+        <Meter big label={`Budget used by ${p.name}`} text={`${usd(p.usedUsd)} of ${usd(limit)}`} used={p.atLimit ? 100 : usedPart(p.usedUsd + p.reservedUsd, limit)} low={near} />
+      )}
+    </div>
+  )
+}
 
 export function UsageLimits() {
   const access = useAccess()
@@ -497,7 +529,7 @@ export function UsageLimits() {
                 ))}
               </div>
               {people.map((p) => (
-                <Amount key={p.userId} label={p.name} hint={`${p.email && p.email !== p.name ? `${p.email} · ` : ''}${usd(p.spentUsd)} this month${p.remainingUsd !== null && !p.atLimit ? `, ${usd(p.remainingUsd)} left` : ''}${p.atLimit ? ' · at their limit' : nearLimit(p) ? ' · near their limit' : ''}${p.source === 'own' ? ' · own limit' : ''}`} what={`the limit of ${p.name}`} value={p.limitUsd} lock={lock} removeLabel={p.source === 'own' && b.personDefaultUsd !== null ? 'Use default' : undefined} onSave={(usd) => call('usage.setPersonBudget', { userId: p.userId, usd })} />
+                <PersonLimit key={p.userId} person={p} lock={lock} hasDefault={b.personDefaultUsd !== null} />
               ))}
               {people.length === 0 && <Row label={query ? 'No one matches.' : none} />}
             </Section>

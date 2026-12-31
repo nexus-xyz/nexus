@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useStore } from 'zustand'
 import { Minus, PanelLeft, Plus, Search, Pencil, SlidersHorizontal, StickyNote } from 'lucide-react'
 import { keyCaps, keysLabel } from '@/models/keys'
+import { usePhone } from '@/models/settings'
 import { IconButton, Input, Menu, MenuCheckItem, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from '@/ui'
 import type { Notebook } from '../notebook'
 import type { Book } from '../book'
@@ -27,7 +28,7 @@ export function Toolbar({ notebook, narrow, sidebar, onSidebar }: ToolbarProps) 
   const drawing = tool === 'pen' || tool === 'eraser'
   const step = (factor: number) => () => book.zoomBy(factor)
   return (
-    <div role="toolbar" aria-label="PDF" className="flex h-9 shrink-0 items-center gap-0.5 border-b border-border px-1.5 text-xs text-muted-foreground">
+    <div role="toolbar" aria-label="PDF" className="flex h-9 phone:h-12 shrink-0 items-center gap-0.5 border-b border-border px-1.5 text-xs text-muted-foreground">
       <IconButton icon={PanelLeft} label="Sidebar" shortcut={keyCaps('Mod+Alt+3')} active={sidebar} aria-pressed={sidebar} onClick={onSidebar} />
       <PageField book={book} />
       <span className="min-w-2 flex-1" />
@@ -85,6 +86,7 @@ export function Toolbar({ notebook, narrow, sidebar, onSidebar }: ToolbarProps) 
 /** "Page 56 (70 of 541)": the number that is printed on it, and the file's own when that is another. */
 function PageField({ book }: { book: Book }) {
   const { page, pages, labels } = useStore(book.store)
+  const phone = usePhone()
   const [typed, setTyped] = useState<string>()
   const [wrong, setWrong] = useState(false)
   const label = printed(labels, page)
@@ -97,7 +99,7 @@ function PageField({ book }: { book: Book }) {
   const shown = typed ?? label ?? String(page)
   return (
     <span className="flex min-w-0 items-center gap-1.5 pl-1">
-      Page
+      <span className="phone:hidden">Page</span>
       <span className="shrink-0" style={{ width: `${Math.min(Math.max(shown.length, 3), 9) + 2.5}ch` }}>
         <Input
           aria-label="Page"
@@ -118,7 +120,7 @@ function PageField({ book }: { book: Book }) {
           className="h-6 px-1 text-center text-xs aria-invalid:ring-destructive"
         />
       </span>
-      <span className="fade-end min-w-0 tabular-nums">{label && label !== String(page) ? `(${page} of ${pages})` : `of ${pages}`}</span>
+      <span className="fade-end min-w-0 tabular-nums">{label && label !== String(page) && !phone ? `(${page} of ${pages})` : `of ${pages}`}</span>
     </span>
   )
 }

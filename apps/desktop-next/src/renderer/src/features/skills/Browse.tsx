@@ -10,6 +10,7 @@ import type { Card } from '@shared/rest/catalog'
 import { installs, sections } from './explore'
 import { AddServer } from './Servers'
 import { AddSetup } from './Setup'
+import { AddTheme } from './Theme'
 
 const KINDS = [
   { value: 'all', label: 'All types' },
@@ -42,6 +43,7 @@ export function Browse() {
       <form onSubmit={(e) => (e.preventDefault(), setQ(typed.trim()))}>
         <PageSearch
           label="Search the catalog"
+          wrap="phone"
           maxLength={100}
           value={typed}
           onChange={(e) => setTyped(e.target.value)}
@@ -204,7 +206,7 @@ export function Offer({ handle, slug, title, summary = '', referrer }: { handle:
       {(item) => (
         <>
           <div className="mb-6 flex flex-wrap items-start gap-3">
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 phone:basis-full">
               <h2 className="text-md font-semibold break-words [[data-one]_&]:text-lg">{item.title || title || slug}</h2>
               <p className="text-sm break-words text-muted-foreground">{[`${KIND_NAME[item.kind]} · By ${item.handle} · version ${item.version}`, visible(summary)].filter(Boolean).join('. ')}</p>
             </div>
@@ -218,9 +220,8 @@ export function Offer({ handle, slug, title, summary = '', referrer }: { handle:
           )}
           {item.kind === 'setup' && <AddSetup key={item.revision} item={item} referrer={referrer} renew={renew} />}
           {item.kind === 'mcp' && <AddServer key={item.revision} item={item} referrer={referrer} renew={renew} />}
-          {(item.kind === 'theme' || item.kind === 'bot') && (
-            <Note>Themes and bots are added from their page on the web.</Note>
-          )}
+          {item.kind === 'theme' && <AddTheme key={item.revision} item={item} referrer={referrer} renew={renew} />}
+          {item.kind === 'bot' && <Note>Bots are added from their page on the web.</Note>}
         </>
       )}
     </Loaded>

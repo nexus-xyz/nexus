@@ -5,7 +5,7 @@ import { now } from '@/services/core'
 import { cn } from '@/lib/cn'
 import { clock } from '@/lib/format'
 import { useTick } from '@/lib/useTick'
-import { Spinner, StatusMark } from '@/ui'
+import { BreathingMark, DotStrip, pickSolid, Solid, StatusMark } from '@/ui'
 import { useSignsIn } from '../login'
 import { isSignIn } from '../prompts'
 import { startedOf } from '../subsessions'
@@ -44,11 +44,16 @@ export function NowLine({ session, showsLast, saysWaits }: { session: string; sh
   })
   // Then only the clock shows here.
   const quiet = !stopping && (waits ? asks : repeated)
+  // Before the model starts (the setup script): the mark breathes, and a strip of dots runs under the words.
+  const starts = useLive(session, ({ rows, status }) => !lost(status) && settingUp(rows.at(-1)))
+  // While it works: a 3D icon, the same one for the whole turn, and another for the next.
+  const turn = useLive(session, (s) => s.turn?.id)
   useTick(1000)
   if (said && !waits && !stopping) return <div className="h-7" />
-  return (
+  const line = (
     <div className="flex min-h-7 items-center gap-x-2 @max-[400px]:flex-wrap">
-      {quiet ? null : waits ? <StatusMark mark="you" className="mr-0.5 -ml-5" /> : <Spinner size={12} className="-ml-5 shrink-0" />}
+      {/* The mark starts the line in the transcript's column, where the rows above start. */}
+      {quiet ? null : waits ? <StatusMark mark="you" className="mr-0.5" /> : <LiveMark starts={starts && !stopping} seed={`${session} ${turn ?? ''}`} />}
       <div role="status" className={quiet ? 'sr-only' : 'flex min-w-0 animate-fade @max-[400px]:flex-1'}>
         <LiveCall key={String(quiet)} call={waits ? liveCall(forOwner ? 'Waiting for its owner' : 'Waiting for you') : stopping ? liveCall('Stopping…') : call} atOnce={waits || stopping} still={waits} className={cn('gap-2', waits && 'text-foreground')} />
       </div>
@@ -64,7 +69,25 @@ export function NowLine({ session, showsLast, saysWaits }: { session: string; sh
       </span>
     </div>
   )
+  if (!starts || quiet || waits || stopping) return line
+  return (
+    <div>
+      {line}
+      {/* Under the words, as wide as a short line: the strip starts where they do, past the 18 px mark and the 8 px gap. */}
+      <DotStrip className="-mt-0.5 ml-6.5" />
+    </div>
+  )
 }
+
+/** The live mark's size: a little over the line's 14 px text, so the 3D icon's depth and the breathing layers read (GPUI's `LIVE_MARK`). */
+const LIVE = 18
+
+/** The mark at the head of the line, in the transcript's column. */
+function LiveMark({ starts, seed }: { starts: boolean; seed: string }) {
+  return <span className="flex shrink-0">{starts ? <BreathingMark size={LIVE} /> : <Solid solid={pickSolid(seed)} size={LIVE} />}</span>
+}
+
+const settingUp = (row?: Row) => row?.kind === 'tool' && row.state === 'running' && row.name === 'Setup'
 
 const cardSays = (row?: Row) => row?.kind === 'nexus' && row.card.type === 'seen' && row.card.now !== undefined
 

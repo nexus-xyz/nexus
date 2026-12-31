@@ -54,6 +54,8 @@ const NOT_OURS = ['no_plan_login', 'session_ended', SESSION_STOPPED, CONFIRM_DEV
 /** The machine made a new key in between, or lost its connection. */
 const ONCE_MORE = ['host_offline', 'plan_login_not_taken']
 const TRIES = 5
+/** The person stopped the session, and its machine did not hear of it yet. The login goes only to what still wants it after. */
+const STOPPING = 'session_stopping'
 const failed = (why: string): PlanDelivery => ({ state: 'failed', agent: 'claude', why })
 
 /**
@@ -67,11 +69,13 @@ export async function giveSealed(gateway: () => Gateway, session: string, token:
   const machine = await machineUp(gateway, session, goesOn, every, wakes)
   if (!machine) return undefined
   const at = `${login}/machine`
+  let stops: number | undefined
   for (let tries = 1; ; tries++) {
     try {
       const answer = obj(await gateway().get(at))
       if (!goesOn()) return undefined
-      if (answer.wanted !== true) return { state: 'given', agent: 'claude', machine: machine.id }
+      // Stopped: nothing went there, and nobody waits for it.
+      if (answer.wanted !== true) return stops ? undefined : { state: 'given', agent: 'claude', machine: machine.id }
       const own = await token()
       if (!goesOn()) return undefined
       if (!own) return { state: 'missing', agent: 'claude', machine: machine.id }
@@ -82,6 +86,14 @@ export async function giveSealed(gateway: () => Gateway, session: string, token:
     } catch (error) {
       const code = error instanceof GatewayError ? (error.code ?? '') : ''
       if (NOT_OURS.includes(code)) return undefined
+      if (code === STOPPING) {
+        stops ??= Date.now()
+        if (!goesOn() || Date.now() - stops > UP_MS) return undefined
+        await new Promise((resolve) => setTimeout(resolve, (error as GatewayError).retryAfterMs ?? 2_000))
+        if (!goesOn()) return undefined
+        tries--
+        continue
+      }
       if (tries < TRIES && goesOn() && (isAway(error) || ONCE_MORE.includes(code))) {
         await new Promise((resolve) => setTimeout(resolve, every))
         continue

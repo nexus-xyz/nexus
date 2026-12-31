@@ -316,7 +316,8 @@ impl Workbench {
     /// computer keeps its row. Its id is Gateway's (`cs_…`).
     ///
     /// A cloud child is refused here for the parent's own checks (`org_mismatch`, `halted`, `off`, `project_not_open`,
-    /// `project_untrusted`, `plan_mode`) or bad input (`bad_input`).
+    /// `project_untrusted`, `plan_mode`), the person's Subsessions settings (`agent_not_allowed`) or bad input
+    /// (`bad_input`).
     /// It also fails (`failed`) without a cloud host or a Nexus session for the parent. Gateway refuses the tree's limits: its code comes back in the error ([`OrchError::gateway_code`]).
     pub async fn start_child_on(
         &self,
@@ -349,6 +350,7 @@ impl Workbench {
         self.allow_nexus(&parent, child.agent)?;
         super::agent_may_spend(&parent.summary, child.agent)?;
         let ceiling = self.cloud_parent_checks(&parent)?;
+        self.child_agent_allowed(parent.summary.agent, child.agent)?;
         let key = match &child.key {
             Some(key) if key.is_empty() || key.chars().count() > MAX_KEY => {
                 return refuse(OrchCode::BadInput, format!("A key has 1 to {MAX_KEY} characters."));

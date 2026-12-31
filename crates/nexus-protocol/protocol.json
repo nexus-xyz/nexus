@@ -9106,6 +9106,13 @@
             "$ref": "#/$defs/PromptQuestion"
           },
           "description": "What a `question` prompt asks, in order. Any other prompt has none."
+        },
+        "agent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The agent that a `signIn` prompt waits for, such as `codex`. Any other prompt has none."
         }
       },
       "required": [
@@ -9114,7 +9121,7 @@
         "summary",
         "options"
       ],
-      "description": "A prompt that waits on a person. It opened with an `approval` event that carries the same `requestId`.\nA `ui` prompt waits for an app that offers its `feature`. That app answers with `answerUiRequest`, or says no here\nwith `deny`, the one option."
+      "description": "A prompt that waits on a person. It opened with an `approval` event that carries the same `requestId`.\nA `ui` prompt waits for an app that offers its `feature`. That app answers with `answerUiRequest`, or says no here\nwith `deny`, the one option.\nA `signIn` prompt opened with a `notice` event whose `noticeKind` is `signInWait`. It takes no answer and has no\noptions: it closes when the `agent` is signed in, or when the person stops the session."
     },
     "OpenSessionPullRequestAnswer": {
       "type": "object",
@@ -9766,7 +9773,8 @@
       "enum": [
         "approval",
         "question",
-        "ui"
+        "ui",
+        "signIn"
       ],
       "x-nexus-open": true
     },

@@ -137,7 +137,7 @@ function Whole({ group, letters }: Props) {
           {!selecting && <Icon icon={icon} size={18} className="-mx-px text-icon" />}
           <span title={name} className="fade-end min-w-0 flex-1">{name}</span>
           {/* Its buttons take the place of its marks while the pointer or the focus is on it. */}
-          <span className={cn('flex shrink-0 items-center justify-end gap-1.5', !selecting && 'group-focus-within/head:invisible group-hover/head:invisible group-has-data-[state=open]/head:invisible', !selecting && (kind === 'project' ? 'group-focus-within/head:min-w-11 group-hover/head:min-w-11 group-has-data-[state=open]/head:min-w-11' : 'group-focus-within/head:min-w-5 group-hover/head:min-w-5'))}>
+          <span className={cn('flex shrink-0 items-center justify-end gap-1.5', !selecting && 'group-focus-within/head:invisible group-hover/head:invisible group-has-data-[state=open]/head:invisible finger:visible!', !selecting && (kind === 'project' ? 'group-focus-within/head:min-w-11 group-hover/head:min-w-11 group-has-data-[state=open]/head:min-w-11' : 'group-focus-within/head:min-w-5 group-hover/head:min-w-5'))}>
             {planned && (
               <>
                 <Icon icon={CalendarClock} size={12} className={waits ? 'text-waiting' : 'text-faint'} />
@@ -151,7 +151,7 @@ function Whole({ group, letters }: Props) {
         </button>
       )}
       {!selecting && !renaming && (
-        <span className="transition-state absolute right-[25px] flex opacity-0 group-focus-within/head:opacity-100 group-hover/head:opacity-100 has-data-[state=open]:opacity-100">
+        <span className="transition-state absolute right-[25px] flex opacity-0 finger:static finger:gap-1.5 finger:pr-1.5 finger:pl-1 finger:opacity-100 group-focus-within/head:opacity-100 group-hover/head:opacity-100 has-data-[state=open]:opacity-100">
           <Menu>
             <MenuTrigger asChild>
               <IconButton icon={MoreHorizontal} label={`More for ${name}`} size="sm" tooltip={false} />
@@ -180,8 +180,8 @@ function Whole({ group, letters }: Props) {
       {/* The height of a long list would be laid out on each frame. */}
       <Collapse open={!folded} room={rows.length > FEW ? 'at-once' : 'moves'}>
           {waits && (
-            <button type="button" onClick={() => navigate('settings', { section: 'schedules', row: waits })} className="transition-state flex h-line w-full items-center rounded-control pl-8 text-sm text-waiting hover:bg-hover">
-              Schedule needs your approval
+            <button type="button" onClick={() => navigate('settings', { section: 'schedules', row: waits })} className="transition-state flex h-line w-full items-center rounded-control pl-8 text-left text-sm text-waiting hover:bg-hover">
+              <span className="fade-end min-w-0 flex-1">Schedule approval</span>
             </button>
           )}
           <Rows rows={rows} still={searching}>{(row) => <SessionRow key={viewOf(row.id)} row={row} indent letter={letters[row.id]} group={searching ? undefined : key} pick />}</Rows>

@@ -1,18 +1,26 @@
 //! A theme as the account keeps it, the form `PUT /v1/theme` stores for each imported theme:
-//! `{ version: 1, name, description?, light?, dark?, layout? }`, in the web app's token names. Every refusal is named
-//! at once, as the server names them, and a theme that passes comes back in the one form the server stores
-//! ([`to_json`]): lower-case hex colours, a trimmed name and description, the layout rebuilt.
+//! `{ version: 1, name, description?, light?, dark?, layout?, background? }`, in the web app's token names. Every
+//! refusal is named at once, as the server names them, and a theme that passes comes back in the one form the server
+//! stores ([`to_json`]): lower-case hex colours, a trimmed name and description, the layout and background rebuilt.
 
 use serde_json::{Map, Value};
 use unicode_properties::general_category::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
 
-use crate::layout;
 use crate::refusal::Refusal;
 use crate::theme::{self, Colours, Theme};
 use crate::tokens::ACCOUNT;
+use crate::{background, layout};
 
 /// The keys a theme may hold.
-pub const KEYS: &[&str] = &["version", "name", "description", "light", "dark", "layout"];
+pub const KEYS: &[&str] = &[
+    "version",
+    "name",
+    "description",
+    "light",
+    "dark",
+    "layout",
+    "background",
+];
 /// The longest name, in characters.
 pub const NAME_MAX: usize = 40;
 /// The longest description, in characters.
@@ -59,7 +67,7 @@ fn read_mode(object: &Map<String, Value>, name: &str, refusals: &mut Vec<Refusal
 }
 
 /// `value` as a theme the account keeps, or every reason it is not one. The contrast of each mode is measured only once
-/// nothing else is wrong; a wrong layout is its own refusal, after the colours.
+/// nothing else is wrong; a wrong layout is its own refusal, after the colours, and a wrong background after that.
 pub fn check(value: &Value) -> Result<Checked, Vec<Refusal>> {
     let Some(object) = value.as_object() else {
         return Err(vec![Refusal::new("not_object", "")]);
@@ -109,10 +117,19 @@ pub fn check(value: &Value) -> Result<Checked, Vec<Refusal>> {
         None => None,
         Some(raw) => Some(layout::parse(raw).map_err(|refusal| vec![refusal.under("layout")])?),
     };
+    let background = match object.get("background") {
+        None => None,
+        Some(raw) => Some(background::parse(raw).map_err(|refusal| vec![refusal.under("background")])?),
+    };
     Ok(Checked {
         name: name.to_string(),
         description,
-        theme: Theme { light, dark, layout },
+        theme: Theme {
+            light,
+            dark,
+            layout,
+            background,
+        },
     })
 }
 
@@ -132,6 +149,9 @@ pub fn to_json(checked: &Checked) -> Value {
     }
     if let Some(layout) = &checked.theme.layout {
         out.insert("layout".into(), layout::to_json(layout));
+    }
+    if let Some(background) = &checked.theme.background {
+        out.insert("background".into(), background::to_json(background));
     }
     Value::Object(out)
 }

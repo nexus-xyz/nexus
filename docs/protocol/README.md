@@ -1166,6 +1166,12 @@ It is internal and owner-only.
   `allowAlways` needs a rule that the agent saves for later sessions. Its option shows that `rule`.
 - A prompt of kind `ui` is a tool that waits for an app with a `feature`. Only such an app can answer it.
   Its `approval` event carries the `feature` too. Any other app gets `feature_required`.
+- A prompt of kind `signIn` says that the session's start waits until the person signs its `agent` in.
+  It opens with a `notice` event whose `noticeKind` is `{type: "signInWait", requestId, agent}`.
+  Its `summary` comes from the `agent`, not from the event's text.
+  It has no options, and `answerSessionPrompt` gets `prompt_not_open`: the sign-in closes it, or a Stop.
+  A machine can sleep while it waits. After the wake, the same prompt goes on.
+  An app that does not know the kind can show the `summary`.
 - `answerSessionPrompt` takes `session`, `requestId`, `decision`, an optional `message` and optional `answers`.
 - An agent that asks questions opens a prompt of kind `question`, from the start. Its `questions` say what it asks:
   `{name, question, header, options, multiple, secret}`. Each option is `{label, description}`.

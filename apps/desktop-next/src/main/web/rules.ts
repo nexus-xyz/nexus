@@ -26,15 +26,6 @@ export function loopback(address: unknown): URL | null {
 
 export const siteOf = (url: string) => (URL.canParse(url) ? new URL(url).host : '') || 'this site'
 
-/**
- * What one yes for the agent covers: one site. A site is the host of the address, with its port. `www.` in front makes
- * no difference, and neither does http or https. Every other name is another site, also a subdomain: `mail.example.com`
- * is not `example.com`, and on hosts such as github.io each name belongs to someone else. What counts is where the page
- * is now, not how it came there. So after a redirect, a link or a step back to another site the agent asks again
- * before it sees or does anything, and so it does in a new tab. Empty: no site, and nothing covers that.
- */
-export const yesSite = (url: string) => (webUrl(url) ? new URL(url).host.replace(/^www\.(?=[^.]+\.)/, '') : '')
-
 /** What a frame of a website may load. The rest would leave the web: files, apps, the app's own page. */
 export const mayLoad = (url: string, main: boolean) => webUrl(url) !== null || /^https?:\/\//.test(url) || (main ? url === 'about:blank' : /^(about:(blank|srcdoc)|blob:|data:)/.test(url))
 
@@ -89,73 +80,53 @@ export function secretOf(field: unknown): Secret | null {
   return WORDS.find(([, all]) => all.some((run) => has(words, run)))?.[0] ?? null
 }
 
-// ---- Purchases -------------------------------------------------------------------------------------------------
-
-/** What a click would press, as the page script describes it. */
-export interface Control {
-  text: string
-  label: string
-  title: string
-  /** The words of the buttons and links it is inside of: they get the click too. */
-  outer: string
-  submits: boolean
-  /** A field to fill or a box to tick, which a click only enters or ticks. */
-  fills: boolean
-  /** The text around it, where a total shows. */
-  near: string
-  totals: string
-    /** `card`: a payment field, or the frame of a company that takes payments. `priced`: an amount of money, in any language. */
-  page: { url: string; title: string; card: boolean; priced: boolean; fields: Field[] }
-}
-const PURCHASE = runs('buy, pay, purchase, subscribe, place order, place my order, place your order, submit order, submit payment, confirm order, confirm and pay, confirm purchase, confirm payment, complete order, complete purchase, complete payment, order now, start subscription')
-/** It fills a cart or a list. */
-const NOT_PURCHASE = ['cart', 'basket', 'bag', 'wishlist']
-const CHECKOUT = ['checkout', 'payment', 'billing', 'pay']
-const CURRENCY = '(?:US\\$|CA\\$|A\\$|C\\$|NZ\\$|HK\\$|S\\$|R\\$|\\$|€|£|¥|₹|₩|₽|₺|₪|₫|₱|(?:USD|EUR|GBP|JPY|CAD|AUD|CHF|CNY|INR|BRL|MXN|SEK|NOK|DKK|PLN|NZD|SGD|HKD|KRW)\\b)'
-const NUMBER = '(?:\\d{1,3}(?:[,.\\u202F\\u00A0 ]\\d{3})+(?:[.,]\\d{1,2})?|\\d+(?:[.,]\\d{1,2})?)'
-const PRICE = new RegExp(`${CURRENCY}[\\u00A0 ]?${NUMBER}|${NUMBER}[\\u00A0 ]?(?:€|£|kr|zł|(?:USD|EUR|GBP|CHF|SEK|NOK|DKK|PLN)\\b)`, 'g')
-const TOTAL = /\b(?:grand total|order total|total|amount due|to pay|you pay)\b/gi
-const plainWords = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)
-const prices = (text: string) => (text.match(PRICE) ?? []).map((price) => price.trim())
-
-/** The price after the last "Total", else the last price. */
-export function totalIn(text: string): string | null {
-  for (const mark of [...text.matchAll(TOTAL)].reverse()) {
-    const [price] = prices(text.slice(mark.index + mark[0].length, mark.index + mark[0].length + 80))
-    if (price) return price
-  }
-  return prices(text).at(-1) ?? null
-}
-
-const isControl = (value: unknown): value is Control => {
-  const v = value as Partial<Control> | null
-  return !!v && [v.text, v.label, v.title, v.outer, v.near, v.totals, v.page?.url, v.page?.title].every((one) => typeof one === 'string') && [v.submits, v.fills, v.page?.card, v.page?.priced].every((one) => typeof one === 'boolean') && Array.isArray(v.page?.fields)
-}
-// Card and account fields in other languages, and by the look of their example. Only for the question: a word such as
-// `carte` is also a map, so these do not keep the agent from typing.
-const PAYMENT_WORDS = /kartennummer|kreditkarte|karten-?nr|tarjeta|carte (de )?(cr[ée]dit|bancaire|bleue)|num[ée]ro de (la )?carte|carta di credito|numero (della )?carta|cart[ãa]o|kaartnummer|kortnummer|numer karty|номер карты|卡号|卡號|カード番号|카드 ?번호|\biban\b|(\d[ \u00A0-]?){12,}|\bMM ?\/ ?(YY|JJ|AA|GG)/iu
-const forPayment = (field: Field) => secretOf(field) === 'a card number' || PAYMENT_WORDS.test([field?.name, field?.id, field?.label, field?.placeholder].join(' '))
+// ---- Nexus's gate -------------------------------------------------------------------------------------------
 
 /**
- * Whether the click may buy something, and the price. `sure`: its words or its form say so. Otherwise the page has a
- * price or a payment field, and then each press of a button or link asks: a button says "Buy" in any language, or
- * only shows a picture. A description that cannot be read counts as a purchase.
+ * What Nexus's gate says with each call (nexus-workbench/src/browser_routing/gate.rs, `Word`): whether every site is
+ * allowed, else the hosts that are, and what to do about a purchase. The engine decides each site and purchase, and asks
+ * the person on any app. The Browser only keeps its word: no page on a host without a yes is read or driven.
  */
-export function purchaseOf(control: unknown): { price: string | null; sure: boolean } | null {
-  if (!isControl(control)) return { price: null, sure: true }
-  const { page } = control
-  // Each on its own too: a cart as the picture on "Buy now" does not make it a button that fills a cart.
-  const said = [control.text, control.label, control.title, control.outer].map(plainWords)
-  const says = [...said, said.flat()].some((words) => PURCHASE.some((run) => has(words, run)) && !words.some((word) => NOT_PURCHASE.includes(word)))
-  const path = URL.canParse(page.url) ? new URL(page.url).pathname : ''
-  const card = page.card || page.fields.some(forPayment)
-  const checkout = card || [...plainWords(path), ...plainWords(page.title)].some((word) => CHECKOUT.includes(word))
-  const sure = says || (control.submits && checkout)
-  if (!sure && (control.fills || !(card || page.priced))) return null
-  return { price: prices(control.text)[0] ?? prices(control.label)[0] ?? totalIn(control.totals) ?? totalIn(control.near), sure }
+export interface Word {
+  all: boolean
+  hosts: string[]
+  purchase: null | 'unsaid' | 'no' | 'check' | { confirmed: string }
 }
-/** The page changed the button after the person said yes: the yes was for something else. */
-export const sameControl = (a: unknown, b: unknown) => {
-  const print = (one: unknown) => isControl(one) && JSON.stringify([one.text, one.label, one.title, one.outer, one.page.url, purchaseOf(one)?.price])
-  return print(a) !== false && print(a) === print(b)
+export const GATE_FIELD = '_nexus'
+export const REPLY_FIELD = 'nexusGate'
+export const UNCHECKED = 'Nexus did not check this browser call. Update Nexus where this session runs.'
+export const CHANGED = 'The page changed after the person said yes, so nothing was bought. Read it again.'
+export const UNSAID = 'This looks like a purchase. If it is, call again with purchase: true. If it is not, call again with purchase: false.'
+
+/** The gate's word in a call's arguments. Null: no gate checked the call. */
+export function wordOf(args: unknown): Word | null {
+  const word = (args as Record<string, unknown> | null)?.[GATE_FIELD] as Partial<Word> | undefined
+  if (!word || typeof word !== 'object' || typeof word.all !== 'boolean' || !Array.isArray(word.hosts)) return null
+  const { purchase = null } = word
+  const known = purchase === null || purchase === 'unsaid' || purchase === 'no' || purchase === 'check' || (typeof purchase === 'object' && typeof purchase.confirmed === 'string')
+  return known ? { all: word.all, hosts: word.hosts.filter((host): host is string => typeof host === 'string'), purchase } : null
+}
+
+/** The host of a web address, with a port that is not the default one, as the engine compares it. Null: no website. */
+export const hostOf = (url: string) => (webUrl(url) ? new URL(url).host : null)
+
+/** Whether the gate lets the agent read and drive the page at `url`. A page that is no website, as `about:blank`, needs no yes. */
+export const allows = (word: Word, url: string) => {
+  const host = hostOf(url)
+  return host === null || word.all || word.hosts.includes(host)
+}
+
+/** What the Browser answers instead of acting on the page at `url`, whose host has no yes. `result`: the action ran, and moved the page there. */
+export const needsSite = (url: string, result?: Record<string, unknown>) => (result ? { [REPLY_FIELD]: 'site', url, done: true, result } : { [REPLY_FIELD]: 'site', url, done: false })
+
+/** What the Browser answers to have a purchase on the page at `url` confirmed: the control as the person says yes to it. */
+export const needsPurchase = (url: string, control: string) => ({ [REPLY_FIELD]: 'purchase', url, control })
+
+/** Words of a control that make a click look like a purchase (nexus-workbench/src/browser_routing/purchase.rs): whole words, in any case. */
+const PURCHASE = runs('buy, pay, purchase, subscribe, place order, checkout, upgrade')
+
+/** Whether a control's own words say an obvious purchase word. */
+export const looksLikePurchase = (words: string) => {
+  const all = words.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+  return PURCHASE.some((run) => has(all, run))
 }

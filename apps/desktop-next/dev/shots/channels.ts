@@ -18,6 +18,42 @@ const actions = async (page: Page) => {
   assert.ok(await reply.evaluate((el) => el.checkVisibility({ checkOpacity: true }) && getComputedStyle(el).pointerEvents === 'auto'), 'Tapping the message did not reveal its actions')
 }
 
+const showTools = async (page: Page) => {
+  const more = page.getByRole('button', { name: 'More channel actions' })
+  await more.or(page.getByRole('button', { name: /^(Members|Recent writers), / })).first().waitFor()
+  if (await more.isVisible()) await more.click()
+}
+
+const showChannels = async (page: Page) => {
+  const sidebar = page.getByRole('button', { name: 'Show sidebar', exact: true })
+  const channels = page.getByRole('tab', { name: /^Channels(?:, unread)?$/ })
+  await sidebar.or(channels).first().waitFor()
+  if (await sidebar.isVisible()) await sidebar.click()
+  await channels.click()
+}
+const linked = async (page: Page) => {
+  await page.context().route('https://slack.com/**', (route) => route.fulfill({ body: 'ok' }))
+  await showChannels(page)
+  await page.getByRole('button', { name: 'Connect Slack', exact: true }).click()
+  await page.getByRole('button', { name: 'Allow and connect Slack' }).click()
+  await page.getByText('Finish connecting in your browser.').waitFor()
+  const disconnect = page.getByRole('button', { name: 'Disconnect Slack' })
+  await disconnect.waitFor()
+  return disconnect
+}
+const disconnect = (keyboard: boolean) => ({
+  world: 'channels',
+  path: '/channel/general',
+  run: async (page: Page) => {
+    const button = await linked(page)
+    const destructive = await button.evaluate((el) => el.classList.contains('bg-destructive-fill'))
+    if (keyboard) await button.press('Enter')
+    else await button.click()
+    await page.getByRole('button', { name: 'Allow and connect Slack' }).waitFor()
+    assert.ok(destructive, 'Distinguish disconnect from connect')
+  },
+})
+
 export default {
   actions: { world: 'channels', path: '/channel/general', run: actions },
   'actions-phone': { world: 'channels', path: '/channel/general', size: [390, 844], run: actions },
@@ -26,7 +62,7 @@ export default {
     world: 'channels',
     path: '/channel/general',
     run: async (page) => {
-      await page.getByRole('tab', { name: /^Channels(?:, unread)?$/ }).click()
+      await showChannels(page)
       await page.getByRole('button', { name: 'Connect Slack', exact: true }).click()
       await page.getByRole('button', { name: 'Allow and connect Slack' }).waitFor()
     },
@@ -36,14 +72,12 @@ export default {
     world: 'channels',
     path: '/channel/general',
     run: async (page) => {
-      await page.context().route('https://slack.com/**', (route) => route.fulfill({ body: 'ok' }))
-      await page.getByRole('tab', { name: /^Channels(?:, unread)?$/ }).click()
-      await page.getByRole('button', { name: 'Connect Slack', exact: true }).click()
-      await page.getByRole('button', { name: 'Allow and connect Slack' }).click()
-      await page.getByText('Finish connecting in your browser.').waitFor()
-      await page.getByRole('button', { name: 'Disconnect Slack' }).waitFor()
+      await linked(page)
+      await page.getByText('Slack member ID: U1').waitFor()
     },
   },
+  'disconnect-click': disconnect(false),
+  'disconnect-key': disconnect(true),
   // Opened from elsewhere (a link, a notification, a restart), the sidebar is on Channels with the channel marked.
   channel: {
     world: 'channels',
@@ -72,7 +106,11 @@ export default {
       await page.getByText('Direct message synced with Slack').waitFor()
       const title = page.getByRole('heading', { name: 'Kit Moreno' })
       assert.ok(await title.evaluate((el) => el.scrollWidth <= el.clientWidth), 'the sync label cuts off the name')
-      await page.getByRole('button', { name: 'Members, 2' }).click({ trial: true })
+      await showTools(page)
+      const members = page.getByRole('button', { name: 'Members, 2' })
+      await members.click({ trial: true })
+      await members.hover()
+      await page.getByRole('tooltip', { name: 'Members' }).waitFor()
     },
   },
   'profile-message': {
@@ -378,8 +416,15 @@ export default {
     world: 'channels',
     path: '/channel/general',
     run: async (page) => {
-      await page.getByRole('button', { name: /^Recent writers, / }).click()
-      await page.getByRole('menu').or(page.getByRole('dialog')).first().waitFor()
+      const writers = page.getByRole('button', { name: /^Recent writers, / })
+      await showTools(page)
+      const history = page.getByRole('button', { name: 'Open history in Slack' })
+      await history.waitFor()
+      assert.match(await history.innerText(), /History/)
+      await writers.hover()
+      await page.getByRole('tooltip', { name: 'Recent writers' }).waitFor()
+      await writers.click()
+      await page.getByText('Wrote here recently').waitFor()
     },
   },
   none: {

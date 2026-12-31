@@ -210,6 +210,14 @@ export default {
       await page.getByRole('dialog').getByText('Opus', { exact: false }).waitFor()
     },
   },
+  // All of it: what the agent waits on, a dev server, a wake-up, the branch, and the pull request with its foot.
+  'peek-full': {
+    world: 'peek',
+    run: async (page) => {
+      await pointAt(page.getByRole('button', { name: /^Try the release script/ }).first())
+      await page.getByRole('dialog').getByText('Also scheduled').waitFor()
+    },
+  },
   'peek-short': {
     world: 'peek',
     size: [1100, 210],

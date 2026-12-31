@@ -171,6 +171,32 @@ it('a session that works again while its machine still sleeps gets it once the m
   await quiet()
   expect(got).toHaveLength(1)
 })
+it.each([
+  ['goes to one that starts again', () => KEY, [{ path: '/v1/sessions/cs_1/plan-login/machine', body: { sealed: expect.any(String) } }], { state: 'given', agent: 'claude', machine: 'cm_1' }],
+  ['goes nowhere once it wants none', () => ({ ...KEY, wanted: false }), [], undefined],
+  [
+    'goes nowhere once it ended',
+    () => {
+      throw new GatewayError('no', 409, 'session_ended', null)
+    },
+    [],
+    undefined,
+  ],
+])('while a stop is on its way to the machine the login waits, says nothing, and %s', async (_, after, sent, end) => {
+  const { plans, auth } = await connected()
+  // More often than it tries again after an error.
+  let asked = 0
+  const got = sealing(auth, () => {
+    if (++asked <= 8) throw new GatewayError('The session is stopping.', 409, 'session_stopping', null, 20)
+    return after()
+  })
+  await plans.readAgain()
+  views.length = 0
+  await plans.give('cs_1')
+  await soon(() => expect(asked).toBe(9))
+  expect(views.flatMap(({ machines }) => Object.values(machines ?? {})).filter(({ state }) => state !== 'given')).toEqual([])
+  await soon(() => expect([got, plans.view.machines?.cs_1]).toEqual([sent, end]))
+})
 it('a session of none of the person’s plans is told nothing, and gets nothing', async () => {
   const { plans, auth } = await connected()
   const got = sealing(auth, () => {

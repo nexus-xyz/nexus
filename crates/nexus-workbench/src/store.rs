@@ -77,6 +77,8 @@ mod linked_reports;
 pub(crate) use identity::ChildIdentity;
 pub use identity::UnknownThread;
 
+#[path = "store/browser_sites.rs"]
+pub(crate) mod browser_sites;
 #[path = "store/deleted_copies.rs"]
 pub(crate) mod deleted_copies;
 #[path = "store/layout.rs"]
@@ -1397,6 +1399,7 @@ impl Store {
             .map_err(sql)?;
         self.forget_claude_trust(id)?;
         self.forget_memory_sharing(id)?;
+        browser_sites::forget_project(&self.db, id)?;
         self.delete_schedules("project_id = ?1", id)?;
         self.schedules_moved();
         Ok(())
@@ -1909,6 +1912,7 @@ impl Store {
         identity: Option<&crate::session_sync::Identity>,
     ) -> Result<()> {
         let events: Vec<_> = events.into_iter().collect();
+        let sign_in = crate::sign_in_prompt::open_in(events.iter().copied());
         let expired: Vec<_> = open_approval_ids(events.iter().map(|(_, event)| *event))
             .into_iter()
             .map(|request_id| WbEvent::ApprovalResolved {
@@ -1916,6 +1920,7 @@ impl Store {
                 decision: Decision::Expired,
                 message: None,
             })
+            .chain(sign_in.map(|open| crate::sign_in_prompt::closed(open.request_id, false)))
             .collect();
         self.insert_thread_with_identity(
             record,
@@ -2086,6 +2091,7 @@ impl Store {
         startup_memory::delete(&tx, id)?;
         person::forget(&tx, id)?;
         plan_back::forget(&tx, id)?;
+        browser_sites::forget_session(&tx, id)?;
         tx.execute("delete from threads where id = ?1", [id]).map_err(sql)?;
         tx.commit().map_err(sql)
     }

@@ -37,9 +37,9 @@ export function budgetOf(spend: Spend | undefined, own: PersonBudget | undefined
   const next = day(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)))
   const resets = `resets ${next}`
   if (own.limitUsd === null) return { figure: dollarsOf(own.spentUsd), rest: 'spent this month', caption: `No personal limit · ${resets}` }
-  const left = Math.max(0, own.limitUsd - own.spentUsd - own.reservedUsd)
+  const left = Math.max(0, own.limitUsd - own.usedUsd - own.reservedUsd)
   return {
-    figure: limitText(Math.min(own.limitUsd, own.spentUsd + own.reservedUsd)),
+    figure: limitText(Math.min(own.limitUsd, own.usedUsd + own.reservedUsd)),
     rest: `used of your ${limitText(own.limitUsd)}`,
     ...(left === 0 && { spent: true as const }),
     used: own.limitUsd > 0 ? 100 - Math.round((left / own.limitUsd) * 100) : 100,

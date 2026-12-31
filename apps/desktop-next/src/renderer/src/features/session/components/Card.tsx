@@ -96,8 +96,8 @@ export function Card({ title, fullTitle, about, agent, logo, place, note, error,
             {error}
           </p>
         )}
-        <footer className="mt-auto flex flex-row-reverse flex-wrap-reverse items-center justify-end gap-2 pl-11 empty:hidden [[data-hide-agent-logos]_&]:pl-0">
-          {note && <span className="mr-auto min-w-0 truncate text-xs text-muted-foreground">{note}</span>}
+        <footer data-answers className="mt-auto flex flex-row-reverse flex-wrap-reverse items-center justify-end gap-2 pl-11 empty:hidden [[data-hide-agent-logos]_&]:pl-0">
+          {note && <span className="mr-auto min-w-0 truncate text-xs phone:basis-full text-muted-foreground">{note}</span>}
           {footer}
         </footer>
       </section>
@@ -119,7 +119,7 @@ export function Card({ title, fullTitle, about, agent, logo, place, note, error,
         </p>
       )}
       <footer className="@container/footer flex flex-wrap items-center justify-end gap-2 empty:hidden">
-        {note && <span className="mr-auto min-w-0 truncate text-xs text-muted-foreground">{note}</span>}
+        {note && <span className="mr-auto min-w-0 truncate text-xs phone:basis-full text-muted-foreground">{note}</span>}
         {!beside && footer}
       </footer>
     </section>

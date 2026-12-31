@@ -32,7 +32,7 @@ pub fn kind(name: &str) -> Kind {
         "Edit" | "MultiEdit" | "NotebookEdit" => Kind::Edit,
         "Grep" => Kind::Search,
         "Glob" | "LS" => Kind::Find,
-        "WebFetch" | "WebSearch" => Kind::Web,
+        "WebFetch" | "WebSearch" | "web_search" => Kind::Web,
         "Task" | "Agent" => Kind::Agent,
         "TodoWrite" => Kind::Todo,
         "ExitPlanMode" => Kind::Plan,

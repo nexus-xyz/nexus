@@ -180,11 +180,11 @@ fn held_past_turns(items: &[Running], turning: &HashSet<&str>) -> bool {
     })
 }
 
-/// The sessions whose agent is working now ([`working`]).
-fn turning(threads: &[ThreadSummary]) -> HashSet<&str> {
+/// The sessions whose agent is working now ([`working`]), without those whose turn holds the machine no more.
+fn turning<'a>(threads: &'a [ThreadSummary], lease: &Lease) -> HashSet<&'a str> {
     threads
         .iter()
-        .filter(|t| working(t.status))
+        .filter(|t| working(t.status) && !lease.let_go(&t.id))
         .map(|t| t.id.as_str())
         .collect()
 }
@@ -1368,7 +1368,7 @@ impl Server {
         let threads = workbench.threads()?;
         let lease = workbench.lease();
         let now = now_ms();
-        let turning = turning(&threads);
+        let turning = turning(&threads, &lease);
         let judged = {
             let mut activity = self
                 .hub
@@ -1439,9 +1439,9 @@ impl Server {
                 });
             }
         };
-        let turning = turning(&threads);
         // Read before the activity's lock: it looks at the sessions and the shells.
         let lease = workbench.lease();
+        let turning = turning(&threads, &lease);
         let mut activity = self
             .hub
             .activity

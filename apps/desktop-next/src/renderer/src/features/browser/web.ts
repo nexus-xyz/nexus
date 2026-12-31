@@ -11,7 +11,7 @@ export async function openAddress(session: string, address: string, newTab = fal
   if (!opened) notify("Can't open that address", { description: 'Only http and https addresses work here.', tone: 'error' })
   return opened
 }
-export const say = (session: string, words: WebSay, ask?: string) => void call('app.web.say', { session, say: words, ask }).catch(failed("The Browser didn't answer"))
+export const say = (session: string, words: WebSay) => void call('app.web.say', { session, say: words }).catch(failed("The Browser didn't answer"))
 
 /** A picture of the page goes into the message. */
 export async function takePicture(session: string) {

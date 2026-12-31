@@ -200,7 +200,7 @@ export function Viewer({ session, path, onBack, outside }: ViewerProps) {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex h-9 shrink-0 items-center gap-0.5 border-b border-border px-2">
+      <div className="flex h-9 shrink-0 items-center gap-0.5 border-b border-border px-2 phone:h-12">
         {onBack && <IconButton size="sm" icon={ArrowLeft} label="Back to files" onClick={onBack} />}
         <div className="min-w-0 flex-1 truncate px-1 text-xs" title={path}>
           <span className="selectable font-mono">{path}</span>

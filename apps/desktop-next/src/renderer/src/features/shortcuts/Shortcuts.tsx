@@ -6,6 +6,7 @@ import { bind, defaultKeys, FIXED, resetBindings, useBindings } from '@/models/b
 import { useDesktop } from '@/models/desktop'
 import { keyCaps, keysLabel, keysOf, modifierNames } from '@/models/keys'
 import { type Command, commands } from '@/models/registry'
+import { isPhone } from '@/models/settings'
 import { refusal } from './refusals'
 import { Shortcut } from './Shortcut'
 import { type Area, AREAS, areaOf, listedShortcut } from './shown'
@@ -98,7 +99,7 @@ export function Shortcuts() {
         label={command.label}
         hint={problem?.id === command.id ? <span role="alert" className="text-destructive">{problem.text}</span> : listening ? 'Press the new shortcut, or Esc to cancel.' : undefined}
       >
-        <span className="flex shrink-0 items-center opacity-0 group-focus-within/setting:opacity-100 group-hover/setting:opacity-100">
+        <span className="flex shrink-0 items-center opacity-0 finger:opacity-100 group-focus-within/setting:opacity-100 group-hover/setting:opacity-100">
           {mine && !listening && (
             <Button
               size="sm"
@@ -123,7 +124,7 @@ export function Shortcuts() {
           // No caps: these are not for changing.
           <Tooltip label="Can't be changed">
             <span>
-              <Keys quiet caps={keyCaps(command.keys!)} className="gap-1.5 px-1" />
+              <Keys quiet caps={keyCaps(command.keys!)} className="gap-1.5 px-1 phone:inline-flex" />
             </span>
           </Tooltip>
         ) : (
@@ -156,7 +157,7 @@ export function Shortcuts() {
 
   return (
     <>
-      <Lead>Click a shortcut to change it.</Lead>
+      <Lead>{isPhone() ? 'Tap' : 'Click'} a shortcut to change it.</Lead>
       <div className="mb-6 flex items-center gap-2">
         <SearchField aria-label="Search shortcuts" placeholder="Search" className="min-w-0 flex-1" value={query} onChange={(e) => setQuery(e.target.value)} />
         <Tabs value={only ? 'changed' : 'all'} onValueChange={(next) => setOnly(next === 'changed')}>
@@ -179,7 +180,7 @@ export function Shortcuts() {
           {rows.map(row)}
           {written.map(([label, keys]) => (
             <Line key={label} label={label}>
-              <Keys quiet caps={keyCaps(keys)} className="gap-1.5 px-1" />
+              <Keys quiet caps={keyCaps(keys)} className="gap-1.5 px-1 phone:inline-flex" />
             </Line>
           ))}
         </Section>
