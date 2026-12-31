@@ -15,6 +15,9 @@
 //! The host saves them and applies them from the next heartbeat. An older Gateway's answer has none: every kind of
 //! work counts, with no limit, and the machine's own answer wait applies.
 //!
+//! `oomPrograms` has the names of the last programs that `oomKills` counts, oldest first, at most five
+//! ([`crate::memory_kills`]). It is there only when there are some. An older Gateway ignores the field.
+//!
 //! On a person's own server there is no `cloud.json`, and the host sends nothing.
 //!
 //! The machine's own setup. When Gateway made the machine for a session on a GitHub repository, for a
@@ -67,6 +70,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::files::Credentials;
+use crate::memory_kills::KernelLog;
 use crate::server::{Heartbeat, Server};
 
 /// How often the host sends its heartbeat.
@@ -337,9 +341,9 @@ fn rfc3339(ms: Option<i64>) -> Value {
 }
 
 /// The heartbeat's body.
-pub fn body(beat: &Heartbeat, oom_kills: u64) -> Value {
+pub fn body(beat: &Heartbeat, oom_kills: u64, oom_programs: &[String]) -> Value {
     let running = nexus_workbench::machine_awake::running::reported(&beat.running);
-    json!({
+    let mut body = json!({
         "busy": beat.busy,
         "agentIdleSince": rfc3339(beat.agent_idle_since),
         "interactedAt": rfc3339(beat.interacted_at),
@@ -347,7 +351,11 @@ pub fn body(beat: &Heartbeat, oom_kills: u64) -> Value {
         "nextRunAt": rfc3339(beat.next_run_at),
         "heldUntil": rfc3339(beat.held_until),
         "running": running,
-    })
+    });
+    if !oom_programs.is_empty() {
+        body["oomPrograms"] = json!(oom_programs);
+    }
+    body
 }
 
 /// Whether Gateway refused a heartbeat for its `running`: a 400 whose code or message names it (`invalid_running`).
@@ -369,6 +377,7 @@ pub struct Sources {
     pub credentials: PathBuf,
     pub memory_events: PathBuf,
     pub vmstat: PathBuf,
+    pub kernel_log: KernelLog,
 }
 
 /// Sends one heartbeat, if this is a cloud machine with a Nexus key. The files are read each time: Gateway may write
@@ -398,7 +407,9 @@ pub async fn beat(server: &Server, sources: &Sources) -> bool {
         &gateway,
         Some(credentials.token.clone()),
     ));
-    let mut body = body(&beat, oom_kills(&sources.memory_events, &sources.vmstat));
+    let oom_kills = oom_kills(&sources.memory_events, &sources.vmstat);
+    let oom_programs = crate::memory_kills::reported(&sources.kernel_log, oom_kills).await;
+    let mut body = body(&beat, oom_kills, &oom_programs);
     // Inline, so scripts/api-requirement.mjs reads the operation (`POST /v1/cloud/machines/{}/activity`).
     let mut answer = client
         .post(
@@ -861,7 +872,7 @@ mod tests {
             running: Vec::new(),
         };
         assert_eq!(
-            body(&beat, 2),
+            body(&beat, 2, &[]),
             json!({
                 "busy": false,
                 "agentIdleSince": "2023-11-14T22:13:20.000Z",
@@ -872,13 +883,15 @@ mod tests {
                 "running": [],
             })
         );
+        let named = body(&beat, 2, &["ld".into(), "rustc".into()]);
+        assert_eq!(named["oomPrograms"], json!(["ld", "rustc"]));
         let scheduled = Heartbeat {
             next_run_at: Some(1_700_000_060_000),
             held_until: Some(1_700_003_600_000),
             ..beat
         };
-        assert_eq!(body(&scheduled, 0)["nextRunAt"], "2023-11-14T22:14:20.000Z");
-        assert_eq!(body(&scheduled, 0)["heldUntil"], "2023-11-14T23:13:20.000Z");
+        assert_eq!(body(&scheduled, 0, &[])["nextRunAt"], "2023-11-14T22:14:20.000Z");
+        assert_eq!(body(&scheduled, 0, &[])["heldUntil"], "2023-11-14T23:13:20.000Z");
     }
 
     /// Only Gateway's 400 that names `running` sends the heartbeat again without it.
@@ -927,7 +940,7 @@ mod tests {
             running: vec![item("npm run dev", false), item("pnpm e2e", true)],
         };
         assert_eq!(
-            body(&beat, 0)["running"],
+            body(&beat, 0, &[])["running"],
             json!([
                 { "kind": "command", "label": "pnpm e2e", "counted": true, "why": null },
                 { "kind": "command", "label": "npm run dev", "counted": false, "why": "off" },

@@ -1013,6 +1013,7 @@ async fn a_machine_on_a_plan_login_runs_no_resume_hook() {
             credentials: running.root.join("credentials"),
             memory_events: running.root.join("memory.events"),
             vmstat: running.root.join("vmstat"),
+            kernel_log: nexus_host::memory_kills::KernelLog::File(running.root.join("kernel.log")),
         };
         begin_setup(
             running.server.clone(),
@@ -1097,6 +1098,7 @@ async fn a_cloud_machine_tells_gateway_its_activity() {
         credentials: host.root.join("credentials"),
         memory_events: host.root.join("memory.events"),
         vmstat: host.root.join("vmstat"),
+        kernel_log: nexus_host::memory_kills::KernelLog::File(host.root.join("kernel.log")),
     };
     Credentials {
         gateway: "http://127.0.0.1:1".into(),
@@ -1107,6 +1109,8 @@ async fn a_cloud_machine_tells_gateway_its_activity() {
     .save(&sources.credentials)
     .unwrap_or_else(|e| panic!("{e}"));
     std::fs::write(&sources.vmstat, "oom_kill 3\n").unwrap_or_else(|e| panic!("{e}"));
+    let log = "Out of memory: Killed process 42 (rustc) total-vm:9kB, anon-rss:7kB\n";
+    std::fs::write(host.root.join("kernel.log"), log).unwrap_or_else(|e| panic!("{e}"));
 
     // Not a cloud machine yet: nothing is sent (the credentials' Gateway would refuse the connection), so none is lost.
     assert!(beat(&host.server, &sources).await);
@@ -1131,6 +1135,7 @@ async fn a_cloud_machine_tells_gateway_its_activity() {
     assert_eq!(body["interactedAt"], "2023-11-14T22:13:20.000Z", "{body}");
     assert!(body["agentIdleSince"].is_string(), "{body}");
     assert_eq!(body["oomKills"], 3, "{body}");
+    assert_eq!(body["oomPrograms"], json!(["rustc"]), "{body}");
 
     let _ = host.stop.send(true);
     host.api.workbench().shutdown().await;

@@ -48,6 +48,7 @@ pub mod local;
 pub mod local_sync;
 pub mod mcp;
 mod mcp_bot_turn;
+pub mod memory_kills;
 pub mod memory_queue;
 #[cfg(target_os = "linux")]
 pub mod one_host;
@@ -773,6 +774,7 @@ pub async fn serve_locked(
             credentials: paths.credentials(),
             memory_events: cloud::MEMORY_EVENTS.into(),
             vmstat: cloud::VMSTAT.into(),
+            kernel_log: memory_kills::KernelLog::System,
         };
         nexus_task::spawn(cloud::begin_setup(server.clone(), host.clone(), sources, paths.setup()))
     });
@@ -853,6 +855,7 @@ pub async fn serve_locked(
             credentials: paths.credentials(),
             memory_events: cloud::MEMORY_EVENTS.into(),
             vmstat: cloud::VMSTAT.into(),
+            kernel_log: memory_kills::KernelLog::System,
         };
         nexus_task::spawn(async move {
             let mut lost: u32 = 0;
@@ -870,6 +873,18 @@ pub async fn serve_locked(
         })
     });
 
+    // A cloud machine's sessions say which programs the system ended for want of memory.
+    let memory_watch = local.is_none().then(|| {
+        let sources = cloud::Sources {
+            cloud: paths.cloud(),
+            credentials: paths.credentials(),
+            memory_events: cloud::MEMORY_EVENTS.into(),
+            vmstat: cloud::VMSTAT.into(),
+            kernel_log: memory_kills::KernelLog::System,
+        };
+        nexus_task::spawn(memory_kills::watch(workbench.clone(), sources))
+    });
+
     // A cloud machine tells Gateway when its agent first acts on a thread, to time the start. A server without
     // `cloud.json` sends nothing; the app's own service never does.
     if local.is_none() {
@@ -878,6 +893,7 @@ pub async fn serve_locked(
             credentials: paths.credentials(),
             memory_events: cloud::MEMORY_EVENTS.into(),
             vmstat: cloud::VMSTAT.into(),
+            kernel_log: memory_kills::KernelLog::System,
         };
         let runtime = tokio::runtime::Handle::current();
         let up = std::time::Instant::now();
@@ -996,6 +1012,9 @@ pub async fn serve_locked(
     }
     if let Some(heartbeat) = heartbeat {
         heartbeat.abort();
+    }
+    if let Some(memory_watch) = memory_watch {
+        memory_watch.abort();
     }
     if let Some(line_out) = line_out {
         line_out.abort();
@@ -1246,6 +1265,7 @@ mod tests {
             credentials: paths.credentials(),
             memory_events: dir.path().join("memory.events"),
             vmstat: dir.path().join("vmstat"),
+            kernel_log: memory_kills::KernelLog::File(dir.path().join("kernel.log")),
         };
         let server = test_server(host.clone(), dir.path());
         saved(FRESH, None)

@@ -2414,6 +2414,32 @@ async fn a_slash_command_first_still_hears_which_repositories_are_missing() {
     let _ = std::fs::remove_dir_all(&s.root);
 }
 
+/// The machine ran out of memory: the agent at work hears in its turn what the system ended, and the person sees it once.
+#[tokio::test]
+async fn an_agent_at_work_hears_what_the_system_ended_for_want_of_memory() {
+    let s = setup("out-of-memory");
+    let project = call(&s.api, "wb_project_add", json!({ "path": s.repo })).await;
+    let thread = create_on(&s, &project, "slow work", true).await;
+    let id = thread["id"].as_str().unwrap_or_default().to_string();
+    prompts_when(&s, 1).await;
+    s.api.workbench().tell_out_of_memory(&["rustc".into()], 1);
+    let heard = heard_mid_turn(&s, &id).await;
+    assert!(
+        heard.starts_with("<nexus_note>\n") && heard.contains("the system ended `rustc`"),
+        "{heard}"
+    );
+    let shown = |events: &[Value]| {
+        let notices = events.iter().filter(|stored| stored["event"]["kind"] == "notice");
+        notices
+            .filter(|stored| stored.to_string().contains("ended `rustc`"))
+            .count()
+    };
+    let events = wait_for(&s.api, &id, |events| shown(events) > 0).await;
+    assert_eq!(shown(&events), 1, "{events:?}");
+    s.api.workbench().shutdown().await;
+    let _ = std::fs::remove_dir_all(&s.root);
+}
+
 /// The install of a repository that was fetched later was cut off twice: a host that starts then runs it no more, and the
 /// project's session shows it, and its agent hears it while it works.
 #[tokio::test]
