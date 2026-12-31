@@ -62,7 +62,7 @@ export function Size() {
       action={
         missing && access.can('org.billing') ? (
           // As high as the title's line, so that the cards stand where they stand without it.
-          <Button size="sm" variant="ghost" className="-my-1" onClick={() => navigate('settings', { section: 'billing', row: 'plan' })}>
+          <Button size="sm" variant="ghost" className="-my-1 phone:-my-2" onClick={() => navigate('settings', { section: 'billing', row: 'plan' })}>
             Upgrade for {sizeName(missing.id)}
           </Button>
         ) : undefined

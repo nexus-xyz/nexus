@@ -1,5 +1,6 @@
 import type { Locator, Page } from 'playwright-core'
 import type { Shots } from './shots'
+import { touch } from './phone-composer'
 
 const at = (section: string, text: string | RegExp, extra: object = {}) => ({
   path: `/settings?section=${section}`,
@@ -517,8 +518,8 @@ export default {
   history: at('local-sessions', 'Why is the build slow?'),
   gateways: at('gateways', 'gateway.acme.example'),
   cloud: at('cloud-machines', 'Your machines', { refused: '404', size: [1280, 1500] }),
-  'cloud-phone': at('cloud-machines', 'Your machines', { refused: '404', size: [390, 844] }),
-  'cloud-phone-size': { refused: '404', path: '/settings?section=cloud-machines', size: [390, 844], run: async (page) => page.getByRole('radio', { name: /^Large/ }).scrollIntoViewIfNeeded() },
+  'cloud-phone': { refused: '404', path: '/settings?section=cloud-machines', size: [390, 844], run: async (page) => (await touch(page), await page.getByText('This month', { exact: true }).waitFor()) },
+  'cloud-phone-size': { refused: '404', path: '/settings?section=cloud-machines', size: [390, 844], run: async (page) => (await touch(page), await page.getByRole('radio', { name: /^Large/ }).scrollIntoViewIfNeeded()) },
   instructions: at('instructions', /Cloud sessions read these/),
   narrow: at('api-keys', 'CI deploy bot', { size: [900, 640] }),
   'identity-phone': at('general', 'Organization name', { size: [390, 844] }),

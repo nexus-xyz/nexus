@@ -2,6 +2,7 @@ import { strict as assert } from 'node:assert'
 import type { Page } from 'playwright-core'
 import type { Shots } from './shots'
 import { pickOnGithub } from './first-run'
+import { touch } from './phone-composer'
 
 /** For the Cloud machines page on a server that has neither plan sign-ins nor own clouds: it answers 404, and the page shows neither. */
 const OLDER = '404'
@@ -103,6 +104,24 @@ export async function endedTyping(page: Page, file?: string) {
   // What became of the message is asked a moment after the end.
   await page.getByRole('list', { name: 'Messages not sent' }).waitFor({ timeout: 20_000 })
 }
+
+/** The tiles stand where they stand with and without the way to a plan that has the size. */
+const sizeLocked = (phone?: true): Shots[string] => ({
+  size: phone && [390, 844],
+  refused: OLDER,
+  world: 'large-locked',
+  path: '/settings?section=cloud-machines',
+  run: async (page) => {
+    if (phone) await touch(page)
+    const upgrade = page.locator('button', { hasText: 'Upgrade for Large' })
+    await upgrade.waitFor()
+    const top = async () => (await page.getByRole('radio', { name: /^Auto/ }).boundingBox())!.y
+    const before = await top()
+    await upgrade.evaluate((el) => (el.style.display = 'none'))
+    assert.equal(await top(), before, 'the cards move when the way to upgrade shows')
+    await upgrade.evaluate((el) => (el.style.display = ''))
+  },
+})
 
 export default {
   'panel-failed': machinePanel('failed'),
@@ -575,20 +594,8 @@ export default {
       await page.getByRole('radio', { name: /^Large/, checked: true }).waitFor()
     },
   },
-  'size-locked': {
-    refused: OLDER,
-    world: 'large-locked',
-    path: '/settings?section=cloud-machines',
-    run: async (page) => {
-      const upgrade = page.locator('button', { hasText: 'Upgrade for Large' })
-      await upgrade.waitFor()
-      const top = async () => (await page.getByRole('radio', { name: /^Auto/ }).boundingBox())!.y
-      const before = await top()
-      await upgrade.evaluate((el) => (el.style.display = 'none'))
-      assert.equal(await top(), before, 'the cards move when the way to upgrade shows')
-      await upgrade.evaluate((el) => (el.style.display = ''))
-    },
-  },
+  'size-locked': sizeLocked(),
+  'size-locked-phone': sizeLocked(true),
   // A server from before the sizes: no size, no time, and everything that is left works.
   'no-sizes': {
     refused: OLDER,
