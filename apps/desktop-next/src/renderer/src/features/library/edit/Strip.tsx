@@ -27,7 +27,7 @@ export function Strip({ draft, note, leave, onDone, children }: { draft: Draft |
   const [leaving, setLeaving] = useState(false)
   const bad = !!note || draft?.offline || draft?.problem
   return (
-    <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border pr-2 pl-4">
+    <div className="flex h-10 phone:h-12 shrink-0 items-center gap-2 border-b border-border pr-2 pl-4">
       <p role="status" className={`min-w-0 flex-1 truncate text-xs ${bad ? 'text-danger' : 'text-muted-foreground'}`}>
         {draft && (draft.offline || draft.problem || !note) ? statusOf(draft) : note}
       </p>

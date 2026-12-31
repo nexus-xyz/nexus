@@ -269,6 +269,7 @@ function ApproveDevice({ busy, disabled, act }: { busy: boolean; disabled: boole
     <Row anchor="remote-approve" label="Approve a new device" hint={approved ? `${approved} is approved.` : 'Sign in to Nexus on it with the same account. Then type the code it shows.'}>
       <Input
         aria-label="Code of the new device"
+        data-long
         className="w-48! font-mono"
         placeholder="XXXX XXXX XXXX XXXX"
         value={code}

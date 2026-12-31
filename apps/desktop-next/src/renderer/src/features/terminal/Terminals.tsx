@@ -217,7 +217,7 @@ function Panes({ session, takes, group, name, shells, focused, onFocus, onRestar
               onRestart={() => onRestart(id)}
             />
             {group.terminals.length > 1 && (
-              <IconButton size="sm" icon={X} label="Close this terminal" onClick={() => onClose(id)} className="absolute top-1 right-3 bg-well opacity-0 group-hover/pane:opacity-100 focus-visible:opacity-100" />
+              <IconButton size="sm" icon={X} label="Close this terminal" onClick={() => onClose(id)} className="absolute top-1 right-3 bg-well opacity-0 finger:opacity-100 group-hover/pane:opacity-100 focus-visible:opacity-100" />
             )}
           </div>
         </Fragment>

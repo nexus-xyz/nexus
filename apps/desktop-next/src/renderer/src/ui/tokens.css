@@ -367,6 +367,20 @@
 }
 /* A phone: a small window that is pressed with a finger. `isPhone` in models/settings.ts says the same. */
 @custom-variant phone (@media (max-width: 679px) and (pointer: coarse));
+/* A row is as tall there as a finger needs. */
+@media (max-width: 679px) and (pointer: coarse) {
+  :root {
+    --spacing-row: 44px;
+    --spacing-line: 44px;
+    /* Until app/phone.ts has measured it. */
+    --seen-top: 0px;
+    --seen-height: 100dvh;
+    --seen-below: 0px;
+    --page-foot: 8px;
+  }
+}
+/* Nothing hovers: what shows under a pointer is always there. */
+@custom-variant finger (@media (hover: none));
 /* The keyboard of a phone is open (app/phone.ts). */
 @custom-variant keyboard (&:where([data-phone='keyboard'] *));
 @custom-variant still {

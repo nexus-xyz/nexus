@@ -32,6 +32,24 @@ html[data-phone="keyboard"] main:has(textarea[data-composer]:not(:placeholder-sh
   visibility: hidden;
 }
 
+/* On a phone a control that is drawn smaller is pressed on 44 px. */
+@media (max-width: 679px) and (pointer: coarse) {
+  @layer components {
+    .touch {
+      position: relative;
+    }
+    .touch::after {
+      content: "";
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: max(100%, 44px);
+      height: max(100%, 44px);
+      translate: -50% -50%;
+    }
+  }
+}
+
 /* The window is dragged by its title areas. Controls inside them stay clickable. */
 .drag {
   -webkit-app-region: drag;

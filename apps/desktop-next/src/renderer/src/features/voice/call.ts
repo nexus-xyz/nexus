@@ -1,4 +1,5 @@
 import type { SpeechProblem } from '@shared/speech'
+import { isPhone } from '@/models/settings'
 import { ANSWERED, APPROVED, ASK_AGAIN, type Card, type CardAnswer, CONFIRM, DENIED, LEFT, readBack, type Tier, tierOf, verbOf } from './cards'
 import { currentWord, saidThrough, wordCount } from './reveal'
 import { isEcho, repeats } from './spoken'
@@ -46,13 +47,14 @@ export const ECHO_TURN = 8_000
 /** What Nexus says when it took words spoken while the agent works. It stays out of the record. */
 export const STEERED = 'Got it.'
 export const WEAK = 'Connection is weak.'
-export const SILENT = "I can't hear you. Check your microphone, or click Type."
+const TYPE = isPhone() ? 'Tap Type' : 'Click Type'
+export const SILENT = `I can't hear you. Check your microphone, or ${isPhone() ? 'tap' : 'click'} Type.`
 export const REFUSED = "Nexus can't use the microphone."
 const deaf: Record<SpeechProblem, string> = {
   denied: REFUSED,
-  'no-microphone': 'No microphone found. Click Type to continue.',
-  unavailable: "Voice isn't available here. Click Type to continue.",
-  busy: 'Voice needs a short break. Click Type to continue.',
+  'no-microphone': `No microphone found. ${TYPE} to continue.`,
+  unavailable: `Voice isn't available here. ${TYPE} to continue.`,
+  busy: `Voice needs a short break. ${TYPE} to continue.`,
   failed: WEAK,
 }
 

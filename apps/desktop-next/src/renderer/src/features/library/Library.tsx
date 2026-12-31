@@ -1,10 +1,10 @@
-import { AlertTriangle, FileX, LayoutGrid, List } from 'lucide-react'
+import { AlertTriangle, FileX, LayoutGrid, List, ListFilter } from 'lucide-react'
 import { type ReactNode, useDeferredValue, useMemo } from 'react'
 import { Page, PageSearch, WaitingLines } from '@/features/settings'
 import { useAccess } from '@/models/access'
 import { navigate } from '@/models/navigation'
-import { setGallery, useSettings, useSidebarShown } from '@/models/settings'
-import { Button, EmptyState, IconButton, Select, Tabs, TabsList, TabsTrigger } from '@/ui'
+import { setGallery, usePhone, useSettings, useSidebarShown } from '@/models/settings'
+import { Button, EmptyState, IconButton, Popover, PopoverContent, PopoverTrigger, Select, Tabs, TabsList, TabsTrigger } from '@/ui'
 import type { LibraryRow } from '@shared/rest/library'
 import { useShare, useWholeLibrary } from './api'
 import { ACCESS, everyRow, filtered, foundAt, KINDS, kindOf, makersOf, PLAIN, rowsIn, type Sort, SORTS, type Tab, tabOf, tabsFor } from './items'
@@ -51,6 +51,7 @@ const NONE: readonly LibraryRow[] = []
 function Gallery({ tab, library, all = NONE }: { tab: Tab; library: ReturnType<typeof useWholeLibrary>; all: readonly LibraryRow[] | undefined }) {
   // The sidebar has the same tabs, when it is there.
   const listed = useSidebarShown()
+  const phone = usePhone()
   const { personal } = useAccess()
   const gallery = useSettings((s) => s.gallery)
   const look = useLook()
@@ -103,6 +104,23 @@ function Gallery({ tab, library, all = NONE }: { tab: Tab; library: ReturnType<t
       />
     )
 
+  const type = <Select label="Type" className="min-w-0!" value={kind} onValueChange={(next) => setLook({ kind: next })} options={KINDS.filter(({ value }) => value === 'all' || value === kind || kinds.has(value))} />
+  const whose =
+    tab === 'yours' ? (
+      <Select label="Access" className="min-w-0!" value={seen} onValueChange={(next) => setLook({ access: next })} options={ACCESS.filter(({ value }) => value !== 'stopped' || stopped || seen === value)} />
+    ) : (
+      <Select label="Made by" className="max-w-40 min-w-0!" value={who || ' '} onValueChange={(next) => setLook({ by: next.trim() })} options={[{ value: ' ', label: 'Anyone' }, ...makers.map((name) => ({ value: name, label: name }))]} />
+    )
+  const order = <Select label="Sort" className="min-w-0!" value={sort} onValueChange={(next: Sort) => setLook({ sort: next })} options={SORTS} />
+  const layout = (
+    <div role="group" aria-label="Layout" className="ml-auto flex shrink-0 gap-0.5">
+      <IconButton icon={LayoutGrid} label="Gallery" aria-pressed={gallery} active={gallery} onClick={() => (setGallery(true), setLook({}))} />
+      <IconButton icon={List} label="List" aria-pressed={!gallery} active={!gallery} onClick={() => (setGallery(false), setLook({}))} />
+    </div>
+  )
+  // What hides something here, or puts it in another order. A phone has the choices behind one button, which says so.
+  const narrowed = kind !== 'all' || !!who || seen !== 'all' || sort !== PLAIN.sort
+
   return (
     <Page title="Artifacts" wide actions={<NewButton />}>
       {!listed && (
@@ -129,21 +147,34 @@ function Gallery({ tab, library, all = NONE }: { tab: Tab; library: ReturnType<t
             value={look.query}
             onChange={(e) => setLook({ query: e.target.value })}
             onKeyDown={(e) => e.key === 'Escape' && look.query && (e.preventDefault(), e.stopPropagation(), setLook({ query: '' }))}
-            wrap
+            wrap={!phone}
             trailing={
-              <div className="flex min-w-0 items-center gap-2">
-                <Select label="Type" className="min-w-0!" value={kind} onValueChange={(next) => setLook({ kind: next })} options={KINDS.filter(({ value }) => value === 'all' || value === kind || kinds.has(value))} />
-                {tab === 'yours' ? (
-                  <Select label="Access" className="min-w-0!" value={seen} onValueChange={(next) => setLook({ access: next })} options={ACCESS.filter(({ value }) => value !== 'stopped' || stopped || seen === value)} />
-                ) : (
-                  <Select label="Made by" className="max-w-40 min-w-0!" value={who || ' '} onValueChange={(next) => setLook({ by: next.trim() })} options={[{ value: ' ', label: 'Anyone' }, ...makers.map((name) => ({ value: name, label: name }))]} />
-                )}
-                <Select label="Sort" className="min-w-0!" value={sort} onValueChange={(next: Sort) => setLook({ sort: next })} options={SORTS} />
-                <div role="group" aria-label="Layout" className="ml-auto flex shrink-0 gap-0.5">
-                  <IconButton icon={LayoutGrid} label="Gallery" aria-pressed={gallery} active={gallery} onClick={() => (setGallery(true), setLook({}))} />
-                  <IconButton icon={List} label="List" aria-pressed={!gallery} active={!gallery} onClick={() => (setGallery(false), setLook({}))} />
+              phone ? (
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <IconButton icon={ListFilter} label={narrowed ? 'Filters, on' : 'Filters'} tooltip={false} active={narrowed} />
+                  </PopoverTrigger>
+                  <PopoverContent align="end" className="flex w-72 flex-col gap-3 p-4">
+                    {[type, whose, order].map((one) => (
+                      <div key={one.props.label} className="flex items-center justify-between gap-3">
+                        <span className="shrink-0 text-muted-foreground">{one.props.label}</span>
+                        {one}
+                      </div>
+                    ))}
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-muted-foreground">Layout</span>
+                      {layout}
+                    </div>
+                  </PopoverContent>
+                </Popover>
+              ) : (
+                <div className="flex min-w-0 items-center gap-2">
+                  {type}
+                  {whose}
+                  {order}
+                  {layout}
                 </div>
-              </div>
+              )
             }
           />
         </div>

@@ -396,10 +396,10 @@ function TurnEnd({ row: { key, seq, status, at, durationMs, costUsd, used, error
             Open a terminal
           </Button>
         )}
-        <div className={cn('transition-state flex gap-0.5', well && sources.length === 0 && '-ml-1', !latest && 'opacity-0 group-focus-within/turn:opacity-100 group-hover/turn:opacity-100')}>
+        <div className={cn('transition-state flex gap-0.5', well && sources.length === 0 && '-ml-1', !latest && 'opacity-0 group-focus-within/turn:opacity-100 group-hover/turn:opacity-100 finger:opacity-100')}>
           {ready && <TurnActions session={session} turn={key} seq={seq} latest={latest} />}
         </div>
-        {at && ready && <span className="transition-state opacity-0 group-focus-within/turn:opacity-100 group-hover/turn:opacity-100" title={facts}>{timeOfDay(at)}</span>}
+        {at && ready && <span className="transition-state opacity-0 group-focus-within/turn:opacity-100 group-hover/turn:opacity-100 finger:opacity-100" title={facts}>{timeOfDay(at)}</span>}
       </div>
       {listed && (
         <ol className="flex flex-col gap-0.5 text-xs">
