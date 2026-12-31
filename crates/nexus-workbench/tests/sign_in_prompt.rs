@@ -128,6 +128,8 @@ async fn a_start_that_waits_for_its_person_shows_a_prompt_and_stays_a_start() {
     assert_eq!(prompt.summary, "Sign in to ChatGPT to start this session.");
     assert!(prompt.request_id.starts_with("signin_turn_"), "{}", prompt.request_id);
     assert_eq!(thread(workbench, id).status, ThreadStatus::Starting);
+    let begun = |stored: &StoredEvent| matches!(stored.event, WbEvent::TurnStart { .. });
+    assert!(events(workbench, id).iter().any(begun), "its turn runs");
     assert!(turn_ends(&events(workbench, id)).is_empty());
 
     // It holds the machine for a while, and not for good.
@@ -191,30 +193,35 @@ async fn a_start_goes_on_after_the_machine_slept_and_asks_no_second_time() {
     }
 }
 
+/// The app stops a cloud session's turn with `wb_interrupt`, and ends the agent with `wb_stop`: each ends the wait. Until
+/// then the turn runs, so the app can offer it.
 #[tokio::test]
 async fn a_stop_closes_the_prompt_awake_or_asleep() {
-    let awake = Machine::waits(SessionAgent::Codex).await;
-    let workbench = awake.s.workbench.clone();
-    workbench.stop(&awake.id).expect("stopped");
-    until_stopped(&workbench, &awake.id).await;
-    let (opened, ended) = asked(&events(&workbench, &awake.id));
-    assert_eq!(ended, [(opened[0].clone(), Decision::Expired)]);
-    awake.end(workbench).await;
+    type Stops = fn(&Workbench, &str) -> nexus_workbench::Result<()>;
+    for stop in [Workbench::stop as Stops, Workbench::interrupt] {
+        let awake = Machine::waits(SessionAgent::Codex).await;
+        let workbench = awake.s.workbench.clone();
+        stop(&workbench, &awake.id).expect("stopped");
+        until_stopped(&workbench, &awake.id).await;
+        let (opened, ended) = asked(&events(&workbench, &awake.id));
+        assert_eq!(ended, [(opened[0].clone(), Decision::Expired)]);
+        awake.end(workbench).await;
 
-    // The host is up again, and does not know its person yet: nothing goes on, and the Stop comes first.
-    let asleep = Machine::waits(SessionAgent::Codex).await;
-    let id = asleep.id.clone();
-    let again = asleep.sleeps(&asleep.s.workbench, "local").await;
-    again.set_scope("gw|org");
-    again.hold_cut_turns();
-    assert!(asked(&events(&again, &id)).1.is_empty(), "a sleep closes nothing");
-    again.stop(&id).expect("stopped");
-    let (opened, ended) = asked(&events(&again, &id));
-    assert_eq!(ended, [(opened[0].clone(), Decision::Expired)]);
-    again.resume_cut_turns();
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!((asleep.launches(), asleep.read()), (1, 0));
-    asleep.end(again).await;
+        // The host is up again, and does not know its person yet: nothing goes on, and the Stop comes first.
+        let asleep = Machine::waits(SessionAgent::Codex).await;
+        let id = asleep.id.clone();
+        let again = asleep.sleeps(&asleep.s.workbench, "local").await;
+        again.set_scope("gw|org");
+        again.hold_cut_turns();
+        assert!(asked(&events(&again, &id)).1.is_empty(), "a sleep closes nothing");
+        stop(&again, &id).expect("stopped");
+        let (opened, ended) = asked(&events(&again, &id));
+        assert_eq!(ended, [(opened[0].clone(), Decision::Expired)]);
+        again.resume_cut_turns();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!((asleep.launches(), asleep.read()), (1, 0));
+        asleep.end(again).await;
+    }
 }
 
 /// On the person's own computer the wait keeps its limit, and nothing new shows.
