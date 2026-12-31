@@ -7,7 +7,7 @@
  */
 import type { SessionPush, WatchItem } from "./client";
 import { Partials, type Partial } from "./store/partials";
-import { promptOf } from "./store/prompts";
+import { promptOf, signInOf } from "./store/prompts";
 import { Turns, type TurnSpan } from "./store/turns";
 import type { Delta, ErrorObject, FirstMessage, OpenPrompt, QueuedMessage, Seq, SessionAction, SessionLive, SessionRequest, SessionRequests, StoredEvent, Turn } from "./types";
 
@@ -229,6 +229,12 @@ export class SessionStore {
         if (typeof requestId !== "string" || this.#prompts.some((prompt) => prompt.requestId === requestId)) return;
         this.#prompts = [...this.#prompts, promptOf(requestId, event)];
         return;
+      case "notice": {
+        const prompt = signInOf(event);
+        if (!prompt || this.#prompts.some((open) => open.requestId === prompt.requestId)) return;
+        this.#prompts = [...this.#prompts, prompt];
+        return;
+      }
       case "approvalResolved":
         this.#prompts = this.#prompts.filter((prompt) => prompt.requestId !== requestId);
         return;

@@ -17,13 +17,14 @@ import { AnimatedList, Button, Icon, IconButton, Spinner, Swap } from '@/ui'
 import { type AgentNode, doing, flat, linesOf, stepLine, tally } from '../crewTree'
 import { goTo } from '../find'
 import { type Hue, hueOf, huesOf } from '../hues'
-import { forPerson, isPlan, isSecret } from '../prompts'
+import { forPerson, isPlan, isSecret, isSignIn } from '../prompts'
 import { isQuestion } from '../questions'
 import { live } from '../subsessions'
 import { AgentMark, stateWord } from './AgentStatus'
 import { CrewMap } from './CrewMap'
 import { Pulse } from './Pulse'
 import { Requests } from './Permission'
+import { Prompts } from './PromptCard'
 import { stopCrew } from './CrewLine'
 import { Section } from './Section'
 
@@ -192,12 +193,15 @@ function Waiting({ root }: { root: AgentNode }) {
 function Need({ node }: { node: AgentNode }) {
   const row = useSessionRow(node.session)
   const all = useLive(node.session, (s) => s.prompts)
-  const tools = useMemo(() => all.filter((one) => forPerson(one) && !isQuestion(one) && !isPlan(one) && !isSecret(one)), [all])
+  const tools = useMemo(() => all.filter((one) => forPerson(one) && !isQuestion(one) && !isPlan(one) && !isSecret(one) && !isSignIn(one)), [all])
+  const signs = all.some(isSignIn)
   const waited = row?.attentionAt ? duration(Math.max(0, now() - Date.parse(row.attentionAt))) : undefined
   return (
     <section aria-label={`${node.name} needs input`} className="flex flex-col gap-1.5">
       <p className="truncate px-1 text-xs text-waiting">{['Needs input', waited, node.name].filter(Boolean).join(' · ')}</p>
-      {tools.length ? (
+      {signs ? (
+        <Prompts session={node.session} />
+      ) : tools.length ? (
         <div data-prompts>
           <Requests session={node.session} prompts={tools} agent={row?.agent} quiet />
         </div>

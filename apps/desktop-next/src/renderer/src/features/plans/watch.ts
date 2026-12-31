@@ -1,4 +1,5 @@
 import type { PlansView } from '@shared/contract'
+import type { SessionRow } from '@shared/nexus-kit/protocol/types'
 import { lookAtPlans, useKept } from '@/models/cloudPlans'
 import { onScopeReset } from '@/models/scope'
 import { useLists } from '@/models/sessions'
@@ -10,6 +11,8 @@ import { call } from '@/services/platform'
 
 /** Those that were given it since they began to work. */
 const working = new Set<string>()
+/** The start waits for its person's sign-in, and its machine can have gone to sleep meanwhile. */
+const waits = (row: SessionRow) => row.state === 'starting' && row.openPrompts > 0
 /** This device has the plan, and its person said yes to it. */
 const canGive = (view: PlansView | undefined) => !!view && !view.confirm && view.offers.claude === 'on' && view.approvals.some(({ agent, kept }) => agent === 'claude' && kept === 'computer')
 
@@ -28,12 +31,12 @@ function giveAfterAway() {
   })
 }
 function giveToWorking() {
-  const begun: string[] = []
+  const begun: SessionRow[] = []
   for (const [id, { row, server }] of useLists.getState().sessions) {
     if (server !== 'cloud') continue
     const works = row.agent === 'claude' && row.details?.provider !== 'nexus' && (row.busy || row.state === 'starting')
     if (!works) working.delete(id)
-    else if (!working.has(id)) begun.push(id)
+    else if (!working.has(id)) begun.push(row)
   }
   if (!begun.length) return
   const { view } = useKept.getState()
@@ -41,8 +44,11 @@ function giveToWorking() {
   if (!view) return lookAtPlans()
   // They wait: the plan, or the yes, can come later.
   if (!canGive(view)) return
-  for (const session of begun) {
+  for (const row of begun) {
+    const session = row.id
     working.add(session)
+    // Only a machine that is up can take it.
+    if (waits(row) && row.where.kind === 'cloud' && row.where.machine) void call('cloud.wake', { machine: row.where.machine }).catch(() => {})
     void call('plans.give', { session, woke: true }).catch(() => {})
   }
   giveAfterAway()

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { overRows } from './over'
+import { hasTurn, overRows } from './over'
 import type { Row } from './timeline'
 
 const asked: Row = { kind: 'user', key: 'user:1', text: 'Bake', images: [] }
@@ -25,4 +25,13 @@ it('says the end once', () => {
   expect(overRows([asked, end('failed')], false).says).toHaveLength(0)
   // It did not start: the line under the first message says it.
   expect(overRows([], false).says).toHaveLength(0)
+})
+
+it('still has a turn to stop while a start waits for the sign-in on a machine that sleeps', () => {
+  const row = { busy: false, state: 'starting', openPrompts: 1 }
+  expect(hasTurn(row)).toBe(true)
+  // Stopped there, it waits for nobody.
+  expect(hasTurn({ ...row, state: 'running', openPrompts: 0 })).toBe(false)
+  // A question that a machine slept on has no turn.
+  expect(hasTurn({ ...row, state: 'running' })).toBe(false)
 })

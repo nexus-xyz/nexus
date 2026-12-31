@@ -119,7 +119,10 @@ export default {
     return { id: made, payer, agent, state: 'starting' }
   },
   // A session that started without a login has none, and never gets one.
-  'GET /v1/sessions/:id/plan-login': ({ world, params }) => (world.rest?.planLogins ? of(world).sessions[params.id!] : undefined) ?? { loginId: null, canChange: false },
+  'GET /v1/sessions/:id/plan-login': ({ world, params }) => {
+    if (world.notTheirs?.includes(params.id!)) throw new Refused(404, 'session_not_found', 'No such session')
+    return (world.rest?.planLogins ? of(world).sessions[params.id!] : undefined) ?? { loginId: null, canChange: false }
+  },
   'PUT /v1/sessions/:id/plan-login': ({ world, params, body, headers }) => {
     const kept = of(world)
     yes(kept, headers)
@@ -139,6 +142,7 @@ export default {
     const { sealed, ...other } = body as { sealed?: string }
     if (Object.keys(other).length || !/^[\w-]{1,5600}$/.test(sealed ?? '')) throw new Refused(400, 'plan_login_body_invalid', 'the body is { sealed: base64url }')
     kept.given[params.id!] = sealed!
+    world.loginArrives?.(params.id!)
   },
   // One from before them answers 404, which a browser writes to its console as an error. No maker at all reads the same.
   'GET /v1/plan-logins': ({ world, headers }) => (world.rest?.planLogins ? view(of(world), headers) : { makers: [], logins: [] }),

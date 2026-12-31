@@ -508,6 +508,8 @@ export class Timeline {
         const { forMakers, resumed, cut } = noticeOf(event)
         // Such as a command that ran outside the shared terminal. The person can do nothing with it.
         if (forMakers) return false
+        // Its card asks for it while it waits, and after that there is nothing to do.
+        if (fields(event.noticeKind).type === 'signInWait') return false
         // The engine picks up a turn it lost (nexus-workbench restart_resume.rs): that one line is all there is to say.
         if (resumed) {
           this.#dropCut()

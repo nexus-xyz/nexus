@@ -12,7 +12,7 @@ import { AgentMark, markOfModel } from '@/ui'
 import { call } from '@/services/platform'
 import { sendFirstThenLost } from '../lost'
 import { runOwn } from '../commands'
-import { forPerson } from '../prompts'
+import { forPerson, isSignIn } from '../prompts'
 import { useSendStop, whenConnected } from '../sendStop'
 import { emptyEnter } from '../resume'
 import { OwnAgentName } from './OwnAgentName'
@@ -48,7 +48,7 @@ const StartLook = ({ start: { agent, model, look, chat } }: { start: Begun }) =>
 export function SessionComposer({ session }: { session: string }) {
   const busy = useLive(session, (s) => s.turn !== undefined)
   // A request is on screen: what is sent now cannot be read before it is answered.
-  const asking = useLive(session, (s) => s.prompts.some(forPerson))
+  const asking = useLive(session, (s) => s.prompts.some((one) => forPerson(one) && !isSignIn(one)))
   const server = useServerOf(session)
   const beside = useIsSideChat(session)
   const limited = !!useSessionRow(session)?.limited

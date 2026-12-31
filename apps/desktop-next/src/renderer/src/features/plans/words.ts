@@ -15,6 +15,13 @@ export const nameOf = ({ plan }: PlanMaker, account: PlanAccount) => account.ema
 /** Its maker ended the connection. */
 export const endedWords = ({ plan }: PlanMaker, { ended }: PlanAccount) => (ended ? `${plan} disconnected this account` : undefined)
 
+/** The page has the code already, so nobody types it. */
+export function carries(link: string | null | undefined, code: string): boolean {
+  if (!link || !URL.canParse(link)) return false
+  const bare = (text: string) => text.replace(/[^a-z\d]/gi, '').toLowerCase()
+  return !!bare(code) && [...new URL(link).searchParams.values()].some((value) => bare(value) === bare(code))
+}
+
 /** Under a maker's name. */
 export function about(maker: PlanMaker): string {
   const { accounts, missing, signsIn, name, plan } = maker

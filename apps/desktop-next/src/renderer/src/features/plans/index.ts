@@ -11,3 +11,4 @@ export { Code as PlanCode } from './ConnectingPlan'
 export { GiveToken, TokenCommand } from './TokenCommand'
 
 export { MachinePlan, ByCode } from './MachinePlan'
+export { useStartSignIn, waitsForOwner } from './useStartSignIn'

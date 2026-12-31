@@ -54,6 +54,12 @@ export interface World {
   /** A new cloud session waits for its machine, which takes so many milliseconds for each step (./slowStarts.ts). Needs
    *  `pushesMachines`. */
   startStep?: number
+  /** Cloud sessions whose start waits until their person signs in, each with its agent (./signInWaits.ts). */
+  signInWaits?: Record<string, string>
+  /** Someone else's sessions, which this person only watches: the server tells nothing of their logins. */
+  notTheirs?: string[]
+  /** Set by the server for such a world: the login reached the machine of `session`. */
+  loginArrives?(session: string): void
   /** The cloud still tells what waited in a session that failed, as held. */
   keepsWaiting?: boolean
   /** Cloud sessions whose history does not load the first time. */

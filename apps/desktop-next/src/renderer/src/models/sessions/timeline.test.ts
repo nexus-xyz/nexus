@@ -270,6 +270,8 @@ describe('after the engine is killed and goes on by itself', () => {
     expect(on.rows.map((row) => (row.kind === 'note' ? row.text : row.kind))).toEqual(['user', 'text', 'Going on.'])
     expect(read({ kind: 'notice', text: 'The provider ran it.', audience: 'developer' }).rows).toEqual([])
     // Words that used to mean something mean nothing beside a kind.
+    // A start that waits for a sign-in has its card, and leaves no line behind.
+    expect(read({ kind: 'notice', text: 'Sign in to ChatGPT to start this session.', noticeKind: { type: 'signInWait', requestId: 'signin_a', agent: 'codex' } }).rows).toEqual([])
     expect(read({ kind: 'notice', text: 'Nexus closed while this session was working.', noticeKind: { type: 'moved' } }).rows).toMatchObject([{ kind: 'note', cut: undefined }])
   })
 

@@ -1910,6 +1910,8 @@ export type NoteVersion = {
  * A prompt that waits on a person. It opened with an `approval` event that carries the same `requestId`.
  * A `ui` prompt waits for an app that offers its `feature`. That app answers with `answerUiRequest`, or says no here
  * with `deny`, the one option.
+ * A `signIn` prompt opened with a `notice` event whose `noticeKind` is `signInWait`. It takes no answer and has no
+ * options: it closes when the `agent` is signed in, or when the person stops the session.
  */
 export type OpenPrompt = {
   requestId: string;
@@ -1925,6 +1927,8 @@ export type OpenPrompt = {
   feature?: Feature | null;
   /** What a `question` prompt asks, in order. Any other prompt has none. */
   questions?: PromptQuestion[];
+  /** The agent that a `signIn` prompt waits for, such as `codex`. Any other prompt has none. */
+  agent?: string | null;
 };
 
 export type OpenSessionPullRequestAnswer = {
@@ -2155,7 +2159,7 @@ export type ProjectsChanged = {
   clones?: ProjectClone[];
 };
 
-export type PromptKind = "approval" | "question" | "ui" | (string & {});
+export type PromptKind = "approval" | "question" | "ui" | "signIn" | (string & {});
 
 /** One decision a prompt accepts. */
 export type PromptOption = {

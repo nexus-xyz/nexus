@@ -30,6 +30,8 @@ import { type Ask, type Lost, type Row, Timeline, wordsOf } from './timeline'
 
 /** A prompt that waits on the person, with the tool call it is about. */
 export type Prompt = OpenPrompt & { ask?: Ask }
+/** Its question is in a part of the log that is not here. One for a sign-in has none. */
+const lacks = ({ ask, kind }: Prompt) => !ask && kind !== 'signIn'
 
 /** What a view reads. Each field keeps its identity while it does not change. */
 export interface LiveSession {
@@ -560,9 +562,9 @@ class Live {
     const same = prompts.length === this.#prompts.length && prompts.every(({ requestId }, at) => requestId === this.#prompts[at]!.requestId && this.#prompts[at]!.ask === this.#timeline.ask(requestId))
     if (!same) this.#prompts = prompts.map((prompt) => ({ ...prompt, options: this.#offers.get(prompt.requestId) ?? prompt.options, ask: this.#timeline.ask(prompt.requestId) }))
     // What it asks is in a part that is not here: its card waits for that, for it says too little without.
-    if (this.#from > 0 && !this.#stuck && this.#prompts.some(({ ask }) => !ask)) {
+    if (this.#from > 0 && !this.#stuck && this.#prompts.some(lacks)) {
       this.#want((live) => live.prompts.length === this.#prompts.length)
-      return this.#prompts.filter(({ ask }) => ask)
+      return this.#prompts.filter((one) => !lacks(one))
     }
     return this.#prompts
   }

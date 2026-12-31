@@ -279,6 +279,8 @@ export class Agent {
     if (!turn.stopped) await this.control.emit(turn.session, { kind: 'text', id: item, text: whole, parent: null }, turn.turn)
   }
 
+  /** The start of a session that waited for its person goes on. */
+  starts = (session: string) => this.#goOn(session, 'allow')
   async #goOn(session: string, decision: string) {
     const turn: Turn = { session, turn: this.#last.get(session) ?? '', prompt: '', stopped: false }
     this.#turns.set(session, turn)

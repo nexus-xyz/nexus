@@ -14,6 +14,7 @@ import { MergeBack, type OwnBranch } from './mergeBack'
 import type { Plans } from './plans'
 import { rewind } from './rewind'
 import { Refused } from './routes'
+import { SignInWaits } from './signInWaits'
 import { SlowStarts } from './slowStarts'
 
 // The fake server takes one connection at a time, and a real one takes many: two windows, and the app's own list for
@@ -66,6 +67,12 @@ export class Hub {
   readonly #asks = new Asks()
   readonly #mergeBack: MergeBack
   readonly #starts?: SlowStarts
+  #signIns?: SignInWaits
+  /** Sessions that wait for a sign-in. Answers what tells that the login of one is there. */
+  waitsForSignIn(waits: Record<string, string>, sleeps: (session: string) => boolean) {
+    const signIns = (this.#signIns = new SignInWaits(waits, (session) => (this.#late(JSON.stringify({ event: 'row', payload: { session } })), void this.agent.starts(session)), sleeps))
+    return (session: string) => signIns.signedIn(session)
+  }
   /** What an upload's answer goes to, by the call's id. */
   readonly #uploads = new Map<number, (ok: unknown) => void>()
   #next = 1
@@ -162,6 +169,7 @@ export class Hub {
       // The engine's fake has started it long ago (./slowStarts.ts).
       frame.call = 'deleteSession'
     }
+    this.#signIns?.asked(frame.call, String(frame.args?.session))
     if (this.clones?.answer(frame, (answer) => client.socket.send(answer))) return
     const listed = this.#asks.answer(frame)
     if (listed) return void client.socket.send(JSON.stringify({ id: frame.id, ...listed }))
@@ -323,6 +331,7 @@ export class Hub {
     }
     let raw = this.#starts ? this.#starts.onto(given, called?.call, called?.args) : given
     if (raw === undefined) return
+    if (this.#signIns) raw = this.#signIns.onto(raw, called?.call, called?.args)
     if (this.projectsNow && raw.includes('"accountChanged"')) {
       const { payload, ...rest } = JSON.parse(raw) as Frame & { payload: { projects?: Project[] } }
       raw = JSON.stringify({ ...rest, payload: { ...payload, projects: this.projectsNow(payload.projects ?? []) } })
@@ -332,6 +341,7 @@ export class Hub {
     const of = this.#calls.get((JSON.parse(read) as Frame).id ?? -1)
     const frame = this.plans ? this.plans.onto(JSON.parse(read) as Frame, of?.call, of?.args) : (JSON.parse(read) as Frame)
     const text = this.plans ? JSON.stringify(frame) : read
+    if (frame.event === 'agentsChanged') for (const { agent, accounts } of (frame.payload as { agents?: { agent: string; accounts?: { state: string }[] }[] }).agents ?? []) if (accounts?.some(({ state }) => state === 'signedIn')) this.#signIns?.agentSignedIn(agent)
     if (frame.id !== undefined && frame.ok) this.#uploads.get(frame.id)?.(frame.ok)
     if (!this.#hello) {
       // A refused hello: the close comes next.
