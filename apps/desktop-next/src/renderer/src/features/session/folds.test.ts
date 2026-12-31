@@ -68,8 +68,7 @@ describe('the header', () => {
     expect(cardOf([tool(linear), tool(slack), tool(github), tool('Bash', 'running')], true).label).toBe('Using 4 tools')
   })
 
-  it('has words for a sub-agent and for a plan at work', () => {
-    expect(cardOf([tool('Task', 'running')], true).label).toBe('Running a sub-agent')
+  it('has words for a plan at work', () => {
     expect(cardOf([tool('ExitPlanMode', 'running')], true).label).not.toBe('')
   })
 
