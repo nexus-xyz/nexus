@@ -14,5 +14,4 @@ defineCommand({ id: 'browser.toggle', label: 'Show the Browser', icon: Globe, ke
   toggleTool(open()!, 'browser')
   if (toolShown(open()!) === 'browser') focusAddress()
 } })
-defineSlot({ slot: 'session.tray', id: 'browser.ask', order: 10, component: part(() => import('./AskCard').then((m) => m.AskCard)) })
 defineSlot({ slot: 'session.tray', id: 'browser.servers', order: 99, component: OpenServers })

@@ -65,18 +65,16 @@ async fn grok_discovers_app_tools_in_each_mode_and_uses_native_approval() {
             })
             .await
             .expect("Grok session");
-        if mode != PermissionMode::Auto {
-            approve_call(&s, &session.id, 0).await;
-        }
-
+        // Grok asks in Ask first and Plan only; Nexus's own gate decides the call (`tool_policy`), so the workbench
+        // allows Grok's ask once, and the person sees no ask.
         let events = wait_for(&s.workbench, &session.id, |events| turn_ends(events).len() == 1).await;
         assert_eq!(turn_ends(&events), [TurnStatus::Completed]);
         assert_eq!(app_result(&s, 0)["isError"], false);
-        assert_eq!(
-            events
+        assert!(
+            !events
                 .iter()
                 .any(|entry| matches!(entry.event, WbEvent::Approval { .. })),
-            mode != PermissionMode::Auto
+            "{mode:?}"
         );
         assert!(!events.iter().any(|entry| matches!(&entry.event,
             WbEvent::Notice { text, .. } if text.contains("has not connected to Nexus's app tools"))));
@@ -112,7 +110,7 @@ async fn grok_discovers_app_tools_in_each_mode_and_uses_native_approval() {
 }
 
 #[tokio::test]
-async fn plan_refuses_app_mutations_even_after_grok_gets_an_approval() {
+async fn plan_refuses_app_mutations_after_the_workbench_allows_grok_s_ask() {
     let s = setup_app("grok-app-plan-mutations");
     let session = root(
         &s,
@@ -125,10 +123,10 @@ async fn plan_refuses_app_mutations_even_after_grok_gets_an_approval() {
     for (i, (prompt, reason)) in [
         (
             r#"app:schedule_session {"prompt":"Review","every_minutes":10}"#,
-            "schedule sessions",
+            "schedule_session",
         ),
-        (r#"app:archive_session {}"#, "archive sessions"),
-        (r#"app:stop_session {"session_id":"fixture-child"}"#, "stop subsessions"),
+        (r#"app:archive_session {}"#, "archive_session"),
+        (r#"app:stop_session {"session_id":"fixture-child"}"#, "stop_session"),
         (
             r#"app:terminal_run {"command":"printf probe","request_id":"plan-probe"}"#,
             "terminal_plan_mode",
@@ -141,7 +139,6 @@ async fn plan_refuses_app_mutations_even_after_grok_gets_an_approval() {
             .send(&session.id, prompt)
             .await
             .expect("send app tool prompt");
-        approve_call(&s, &session.id, i).await;
         wait_for(&s.workbench, &session.id, |events| turn_ends(events).len() == i + 2).await;
         let result = app_result(&s, i);
         assert_eq!(result["isError"], true, "{prompt}");

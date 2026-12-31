@@ -4,6 +4,7 @@ import { Check, Folder, ScrollText } from 'lucide-react'
 import type { Bot, Proposal } from '@shared/rest/bots'
 import { showHidden } from '@shared/links'
 import { ConnectLine } from '@/features/session'
+import { focusDraft } from '@/models/drafts'
 import { now } from '@/services/core'
 import { call } from '@/services/platform'
 import { Button, Icon } from '@/ui'
@@ -47,7 +48,7 @@ export function SetupCard({ bot, proposal }: { bot: Bot; proposal: Proposal }) {
     <div className="flex flex-col gap-1 pt-3.5">
       <section aria-label={`Setup of ${bot.name}`} className="flex flex-col gap-2.5 rounded-md bg-card pt-3 pr-1.5 pb-1.5 pl-3 text-sm ring-1 ring-ring-panel">
         {lines.map((line, i) => (
-          <LineView key={i} line={line} preview={inForce || (state === 'open' && !outdated) ? previewWords(preview, line.added, zone, at) : undefined} />
+          <LineView key={i} line={line} preview={inForce || (state === 'open' && !outdated) ? previewWords(preview, line.added, zone, at, line.perDay) : undefined} />
         ))}
         {change.instructions && (
           <div className="flex items-start gap-2.5 pr-1.5">
@@ -77,12 +78,16 @@ export function SetupCard({ bot, proposal }: { bot: Bot; proposal: Proposal }) {
             <span className="pr-1.5 text-muted-foreground">{why}</span>
           ) : (
             <>
-              <span className="min-w-0 flex-1 text-muted-foreground">Or tell {bot.name} what to change.</span>
+              {/* A change is a message to the bot: the press puts the cursor in its box. */}
+              <Button size="sm" variant="ghost" className="text-muted-foreground" title={`Tell ${bot.name} what to change`} onClick={() => focusDraft(`bot:${bot.id}`)}>
+                Change…
+              </Button>
+              <span className="flex-1" />
               <Button size="sm" variant="ghost" loading={busy === 'reject'} disabled={!!busy} onClick={() => void press('reject')}>
-                No
+                Decline
               </Button>
               <Button size="sm" variant="primary" loading={busy === 'accept'} disabled={!!busy} {...aim(() => void press('accept'))}>
-                Yes, set it up
+                Set it up
               </Button>
             </>
           )}
@@ -121,10 +126,10 @@ export function LineView({ line: { kind, words, detail, gone: stops }, preview }
   )
 }
 
-function PreviewView({ preview: { next, recent, none } }: { preview: PreviewWords }) {
+function PreviewView({ preview: { next, recent, none, perDay } }: { preview: PreviewWords }) {
   return (
     <div aria-label="Preview" className="flex flex-col pt-1 text-xs text-muted-foreground">
-      {next.length > 0 && <p>Next: {next.join(' · ')}</p>}
+      {next.length > 0 && <p>Next: {[...next, ...(perDay ? [`${perDay} runs a day`] : [])].join(' · ')}</p>}
       {recent.length > 0 && (
         <>
           <p>It would have run for:</p>

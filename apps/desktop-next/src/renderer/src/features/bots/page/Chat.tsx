@@ -7,6 +7,7 @@ import { LANE, Said, StoredRows } from '@/features/session'
 import { useAccess } from '@/models/access'
 import { failed } from '@/models/notices'
 import type { Row } from '@/models/sessions'
+import { usePhone } from '@/models/settings'
 import { now } from '@/services/core'
 import { clock } from '@/lib/format'
 import { cn } from '@/lib/cn'
@@ -48,6 +49,7 @@ export function Chat({ bot }: { bot: Bot }) {
   const apart = newBots.filter(({ run }) => !shown.some((one) => one.run.id === run))
   // Until it is known where the box belongs it is not seen, unless that takes long.
   const late = useLate(!!runs)
+  const phone = usePhone()
   const admin = useAdmin()
   const { features } = useAccess()
   // A new bot speaks at once: there is nothing to wait for before its greeting.
@@ -86,7 +88,7 @@ export function Chat({ bot }: { bot: Bot }) {
           </Runs>
         </Loaded>
       )}
-      <OpensDown when={first}>
+      <OpensDown when={first && !phone}>
         <div className={cn('flex shrink-0 flex-col', !ready && !late && 'opacity-0')}>
           <Composer bot={bot} chat={chat} runs={runs ?? []} queued={stands.filter(({ place }) => place === 'queue').map(({ run }) => run).reverse()} steps={steps} />
         </div>

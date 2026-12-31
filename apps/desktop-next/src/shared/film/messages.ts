@@ -117,7 +117,7 @@ export type FromWorker =
 // ---- Checks ----------------------------------------------------------------------------------------------------
 
 export const MOST_FRAMES = 1_000_000
-const MOST_ITEMS = 5_000
+export const MOST_ITEMS = 5_000
 const MOST_INPUTS = 20_000
 
 type Rec = Record<string, unknown>
@@ -156,7 +156,8 @@ const isProblem = (value: unknown): value is FilmProblem =>
   rec(value) && exact(value, 'kind', 'text', 'at') && (value.kind === 'build' || value.kind === 'run') &&
   text(value.text, 8_000) && (value.at === null || isSource(value.at))
 export const isScene = (value: unknown): value is FilmScene =>
-  rec(value) && exact(value, 'id', 'name', 'from', 'to') && text(value.id, 200) && text(value.name, 200) && range(value)
+  rec(value) && exact(value, 'id', 'name', 'from', 'to', ...(Object.hasOwn(value, 'layer') ? ['layer'] : [])) && text(value.id, 200) && text(value.name, 200) && range(value) &&
+  (!Object.hasOwn(value, 'layer') || whole(value.layer, 0, 999))
 export const isSound = (value: unknown): value is FilmSound =>
   rec(value) && exact(value, 'id', 'name', 'track', 'from', 'to', 'volume') && text(value.id, 200) && text(value.name, 200) &&
   ['music', 'effects', 'voice'].includes(value.track as string) && range(value) && (value.volume === null || between(value.volume, 0, 10))

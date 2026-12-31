@@ -17,6 +17,11 @@
       "input": { "dark": { "main": "#0f1115", "text": "#e6e6e6" }, "layout": { "focus": { "tool": "browser", "width": 0.6 } } },
       "expect": { "ok": true, "stored": { "dark": { "main": "#0f1115", "text": "#e6e6e6" }, "layout": { "focus": { "tool": "browser", "width": 0.6 } } } }
     },
+    {
+      "name": "a background is rebuilt in its own key order, sky lower-cased, a whole number as an integer",
+      "input": { "dark": { "main": "#0f1115" }, "background": { "wind": 1.0, "clouds": 2.0, "sky": ["#24193F", "#F8BD92"], "horizon": 0.5, "size": [384, 216], "mask": "sha256:0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f", "scene": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "kind": "pixel-scene" } },
+      "expect": { "ok": true, "stored": { "dark": { "main": "#0f1115" }, "background": { "kind": "pixel-scene", "scene": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1", "mask": "sha256:0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f", "size": [384, 216], "horizon": 0.5, "sky": ["#24193f", "#f8bd92"], "clouds": 2, "wind": 1 } } }
+    },
     { "name": "a refused manifest stores nothing", "input": { "dark": { "main": "#777777", "text": "#808080" } }, "expect": { "ok": false, "code": "low_contrast" } }
   ]
 }

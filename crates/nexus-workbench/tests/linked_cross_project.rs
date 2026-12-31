@@ -118,10 +118,14 @@ async fn a_project_not_open_trusted_or_allowed_is_refused() {
 
     let (code, message) = refused(&s, &lead.id, into(&other.id, "Build it")).await;
     assert_eq!(code, OrchCode::ProjectUntrusted, "never asked: {message}");
+    // It names the folder too: the sidebar may show it under the name of the organization's project it is in.
     assert_eq!(
         message,
-        "A subsession needs trust to start in elsewhere. \
-         To trust it, right-click the project in the Nexus sidebar and choose Trust project."
+        format!(
+            "A subsession needs trust to start in elsewhere ({}). \
+             To trust it, right-click the project in the Nexus sidebar and choose Trust project.",
+            other.path
+        )
     );
     s.workbench
         .set_claude_trust(&other.id, false)

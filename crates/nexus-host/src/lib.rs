@@ -643,6 +643,7 @@ pub async fn serve_locked(
             // A cloud machine's agents drive a browser on the machine; a server's drive the app's.
             if on_cloud && let Some(relay) = &relay {
                 let browsers = cloud_browser::Browsers::new(hub.clone(), paths.dir.join("browser"));
+                browsers.gated_by(workbench.clone());
                 // A browser that runs keeps the machine awake, under the person's `browser` setting.
                 let held = Arc::downgrade(&browsers);
                 api.workbench().add_lease_claims(Box::new(move || {
@@ -668,6 +669,7 @@ pub async fn serve_locked(
                     host.set_pull_watch(watch);
                 }
                 let browsers = cloud_browser::Browsers::on_this_computer(hub.clone(), paths.dir.join("run/headless"));
+                browsers.gated_by(workbench.clone());
                 relay.work_alone(alone::Alone::new(host.pull_watch().cloned(), browsers));
             }
             // A cloud machine keeps its agents' note changes while no app is connected.

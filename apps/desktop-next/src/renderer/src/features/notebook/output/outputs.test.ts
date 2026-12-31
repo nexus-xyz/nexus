@@ -121,6 +121,12 @@ it.each(['', '<div>Growing</div>', '<iframe></iframe>'])('explains interactive c
   expect(html.match(/<p\b/g)).toHaveLength(1)
 })
 
+it('says that a JavaScript output is interactive, after its own words', () => {
+  const html = render({ kind: 'unsupported', type: 'application/javascript', plain: 'A chart of sales' })
+  expect(html).toMatch(/A chart of sales.*Interactive content/s)
+  expect(html).not.toContain('show this output')
+})
+
 it('stays quiet for empty wrappers, styles, scripts and comments', () => {
   const html = '<div><!-- <img src="a"> --><STYLE>.x { color: red }</STYLE> <script>bad()</script></div>'
   expect(render({ kind: 'html', html, scripts: false })).not.toMatch(/<p\b|<pre\b|<img|<style/i)

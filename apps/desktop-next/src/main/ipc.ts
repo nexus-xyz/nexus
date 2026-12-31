@@ -4,6 +4,7 @@ import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell, type IpcMainIn
 import { isAbsolute, join } from 'node:path'
 import { DOCUMENT } from '@shared/documents'
 import type { AppApi, AppMethod, DesktopState, FilmApi } from '@shared/contract'
+import { allowFrame } from './artifactNet'
 import { creditNexus, creditsNexus } from './coAuthor'
 import { playCue } from './cue'
 import { isAway, openInEditor } from './editors'
@@ -52,8 +53,8 @@ export const tellState = () => sendAll('app.desktop.changed', desktopState())
 /** An address inside the page, such as `/session/th_1`. */
 const isPath = (path: unknown): path is string => typeof path === 'string' && path.length < 2_000 && /^\/(?![/\\])[^\t\r\n]*$/.test(path)
 
-/** The pill has four buttons and the way back, and Ask Nexus has no Browser. */
-const allowed = (surface: Surface, method: string) => (surface === 'pill' ? method === 'app.web.say' : surface !== 'panel' || !method.startsWith('app.web.'))
+/** Ask Nexus has no Browser. */
+const allowed = (surface: Surface, method: string) => surface !== 'panel' || !method.startsWith('app.web.')
 
 /** Today's app has its folder beside ours. */
 let pdfFolder: Promise<ReturnType<typeof pdfFiles>> | undefined
@@ -156,6 +157,7 @@ const handlers: Handlers<Exclude<AppMethod, keyof FilmApi>> = {
     return saveFile(params, app.getPath('downloads'), (options) => holdPanel(() => (win ? dialog.showSaveDialog(win, options) : dialog.showSaveDialog(options))))
   },
   'app.pointInPage': ({ url }, { senderFrame }) => pointIn(senderFrame, url),
+  'app.desktop.allowFrame': ({ url }) => allowFrame(url),
   'app.takeCrash': () => takeCrash(),
   'app.takeErrors': () => takeErrors(),
   'app.earlierReports': () => earlierReports(),

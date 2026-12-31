@@ -10,6 +10,29 @@ const add = async (on: Page, kind: string) => {
   await on.getByRole('menuitem', { name: kind }).click()
   await on.getByRole('dialog', { name: kind }).waitFor()
 }
+const member = async (on: Page) => {
+  await on.getByRole('article').waitFor()
+  assert.ok(await on.getByText(/Opus 5.6 · High/).isVisible())
+  assert.ok(await on.getByText('Billed to: Beta Labs budget', { exact: true }).isVisible())
+  assert.equal(await on.getByRole('button', { name: /^Model:|^Billed to:/ }).count(), 0)
+}
+
+const triggerDelete = async (on: Page) => {
+  const more = on.getByRole('article').last().getByRole('button', { name: /^More for/ })
+  const ask = async () => {
+    await more.press('Enter')
+    await on.getByRole('menuitem', { name: 'Delete…' }).press('Enter')
+    await on.getByRole('button', { name: 'Cancel', exact: true }).waitFor()
+  }
+  await ask()
+  await on.keyboard.press('Escape')
+  await more.and(on.locator(':focus')).waitFor()
+  await ask()
+  await on.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await more.and(on.locator(':focus')).waitFor()
+  await ask()
+  await on.getByRole('dialog', { name: 'Delete this trigger?' }).waitFor()
+}
 const triggerDraft = async (on: Page) => {
   const sheet = on.getByRole('dialog', { name: 'Schedule' })
   const instructions = sheet.getByLabel('Trigger instructions')
@@ -59,7 +82,7 @@ const tell = async (on: Page, box: Awaited<ReturnType<typeof named>>) => {
   await box.fill('Every weekday at 9, sum up what happened in #engineering')
   await box.press('Enter')
   const card = on.getByRole('region', { name: 'Setup of Changelog' })
-  await card.getByRole('button', { name: 'Yes, set it up' }).waitFor()
+  await card.getByRole('button', { name: 'Set it up' }).waitFor()
   assert.equal(await on.getByText('Saved as its instructions').count(), 0, 'the app saved it before the yes')
   return card
 }
@@ -520,13 +543,18 @@ export default {
   },
   'chat-paused': { world, path: page('bot_digest'), run: (on) => on.getByRole('button', { name: 'Resume' }).waitFor() },
   overview: { world, path: page('bot_triage', 'overview'), run: (on) => on.getByRole('article').nth(3).waitFor() },
-  'trigger-delete': {
+  'trigger-delete': { world, path: page('bot_triage', 'overview'), run: triggerDelete },
+  'trigger-delete-phone': { world, path: page('bot_triage', 'overview'), size: [390, 844], run: triggerDelete },
+  'trigger-deleted': {
     world,
     path: page('bot_triage', 'overview'),
     run: async (on) => {
-      await on.getByRole('article').last().getByRole('button', { name: /^More for/ }).press('Enter')
-      await on.getByRole('menuitem', { name: 'Delete…' }).click()
-      await on.getByRole('alertdialog').waitFor()
+      await triggerDelete(on)
+      const dialog = on.getByRole('dialog', { name: 'Delete this trigger?' })
+      await dialog.getByRole('button', { name: 'Delete', exact: true }).click()
+      await dialog.waitFor({ state: 'detached' })
+      await on.getByRole('article', { name: 'A webhook call' }).waitFor({ state: 'detached' })
+      assert.equal(await on.getByRole('article').count(), 3)
     },
   },
   schedule: {
@@ -598,7 +626,8 @@ export default {
   },
   gone: { world, refused: '404', path: page('bot_nope'), run: (on) => on.getByText("This bot isn't available").waitFor() },
   company: { world, path: page('bot_release', 'overview'), run: (on) => on.getByRole('article').waitFor() },
-  member: { world: 'bots-member', path: page('bot_release', 'overview'), run: (on) => on.getByRole('article').waitFor() },
+  member: { world: 'bots-member', path: page('bot_release', 'overview'), run: member },
+  'member-phone': { world: 'bots-member', path: page('bot_release', 'overview'), size: [390, 844], run: member },
   narrow: { world, path: page('bot_triage', 'history'), size: [860, 700], run: (on) => on.getByRole('button', { name: /flaky test/ }).waitFor() },
   'new-bot': { world, path: '/', run: newBot },
   'new-bot-wrong': {
@@ -682,7 +711,7 @@ export default {
       const card = await proposed(on)
       // A press right after the card came up may have been meant for something else.
       await on.waitForTimeout(700)
-      await card.getByRole('button', { name: 'Yes, set it up' }).click()
+      await card.getByRole('button', { name: 'Set it up' }).click()
       await card.getByText('Done', { exact: true }).waitFor()
       await on.getByRole('tab', { name: 'Overview' }).click()
       await on.getByText('Weekdays at 09:00').or(on.getByText(/09:00/)).first().waitFor()
@@ -695,7 +724,7 @@ export default {
     world: 'bots-self-setup',
     path: page('bot_docs'),
     run: async (on) => {
-      const card = on.getByRole('region', { name: 'Setup of Docs checker' }).filter({ has: on.getByRole('button', { name: 'Yes, set it up' }) })
+      const card = on.getByRole('region', { name: 'Setup of Docs checker' }).filter({ has: on.getByRole('button', { name: 'Set it up' }) })
       await card.getByText(/^Next: /).waitFor()
       await card.getByText('Push to main: Fix the quick start').waitFor()
       await card.scrollIntoViewIfNeeded()
@@ -734,8 +763,8 @@ export default {
     world: 'bots-self-setup',
     path: page('bot_docs'),
     run: async (on) => {
-      const card = on.getByRole('region', { name: 'Setup of Docs checker' }).filter({ has: on.getByRole('button', { name: 'Yes, set it up' }) })
-      await card.getByRole('button', { name: 'No', exact: true }).click()
+      const card = on.getByRole('region', { name: 'Setup of Docs checker' }).filter({ has: on.getByRole('button', { name: 'Set it up' }) })
+      await card.getByRole('button', { name: 'Decline', exact: true }).click()
       await on.getByText('Declined', { exact: true }).nth(1).waitFor()
     },
   },

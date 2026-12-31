@@ -52,6 +52,8 @@ interface ModalProps {
 }
 
 interface DialogProps extends ModalProps {
+  /** At the end of the title's row: a small choice that frames the whole form, such as whose it is. Only with a footer. */
+  end?: ReactNode
   /** Escape and Cancel return to the opener. An action such as Open closes the dialog itself. */
   returnFocusOnCancel?: boolean
 }
@@ -69,7 +71,7 @@ function rememberOpener() {
 }
 
 /** A question, or a short form. Esc and a press beside it are a way out too. */
-export function Dialog({ open, onOpenChange, title, mark, description, children, footer, cancel, className, full, onEscape, returnFocusOnCancel }: DialogProps) {
+export function Dialog({ open, onOpenChange, title, mark, description, children, footer, cancel, className, full, onEscape, returnFocusOnCancel, end }: DialogProps) {
   const container = usePortalContainer()
   const origin = useRef<ReturnType<typeof rememberOpener>>(undefined)
   function beforeOpen(event: Event) {
@@ -107,6 +109,7 @@ export function Dialog({ open, onOpenChange, title, mark, description, children,
               <D.Title className="text-md font-semibold break-words text-foreground">{title}</D.Title>
               {description ? <D.Description className="text-sm break-words text-muted-foreground">{description}</D.Description> : <D.Description className="sr-only">{title}</D.Description>}
             </div>
+            {footer && end && <div className="-my-0.5 shrink-0">{end}</div>}
             {!footer && (
               <D.Close asChild>
                 <IconButton icon={X} label="Close" tooltip={false} className="-mt-0.5 -mr-2" />

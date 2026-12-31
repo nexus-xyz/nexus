@@ -1,7 +1,8 @@
 //! The one way to change `settings.json`. The app and its background service both do, at the same time, and neither
 //! may lose a change of the other. So a change:
 //!
-//! 1. holds the file's lock (`settings.json.lock`), across threads and processes,
+//! 1. holds the file's lock (`settings.json.lock`), across threads and processes. It waits for the lock in turn
+//!    (`settings.json.lock.turn`), so a writer that saves again and again cannot keep it from another,
 //! 2. reads the file again under it, so it starts from what the other writer last saved,
 //! 3. writes only the values it changed. Every other value stays as the file has it, those this build does not know
 //!    too: the app and the service can be of different versions.
@@ -15,7 +16,7 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -212,14 +213,34 @@ impl Unlocked {
 ///
 /// A wait queues in the OS for the lock. It does not poll: a writer that saves again and again takes the lock back
 /// at once, so a poll can miss every moment it is free, and its change fails after `wait`.
+///
+/// The OS queue alone is not enough. macOS does not give a freed lock to the one that waits, so a writer that takes it
+/// again at once can keep it for good. So a change that can wait first holds its turn (`settings.json.lock.turn`) and
+/// gives the turn back once it holds the lock. While one waits for the lock, it holds the turn, and the writer waits
+/// behind it for the turn.
 fn hold(path: &Path, wait: Duration) -> Result<File, Unlocked> {
+    if wait.is_zero() {
+        return take(beside(path, ".lock"), wait);
+    }
+    let start = Instant::now();
+    let _turn = take(beside(path, ".lock.turn"), wait)?;
+    take(beside(path, ".lock"), wait.saturating_sub(start.elapsed()))
+}
+
+/// The path of a file next to `path`, with `suffix` added to its name.
+fn beside(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
-    name.push(".lock");
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// The lock of the file `name`, waiting at most `wait` for it.
+fn take(name: PathBuf, wait: Duration) -> Result<File, Unlocked> {
     let lock = OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(PathBuf::from(name))
+        .open(name)
         .map_err(Unlocked::Impossible)?;
     match lock.try_lock() {
         Ok(()) => return Ok(lock),

@@ -22,12 +22,14 @@ pub(crate) const NO_HANDOFF: &str =
 pub(super) const OFF: &str = "The person turned off \"Enable cross-project subsessions\", so this session starts subsessions only \
                    in its own project. The person can turn it on in Settings › This computer › Subsessions.";
 
-/// Why a project nobody trusted is refused.
+/// Why a project nobody trusted is refused. It names the folder too: the sidebar may show the folder under the
+/// organization's project it belongs to, by that project's name.
 fn untrusted(project: &Project) -> String {
     format!(
-        "A subsession needs trust to start in {name}. \
+        "A subsession needs trust to start in {name} ({path}). \
          To trust it, right-click the project in the Nexus sidebar and choose Trust project.",
-        name = project.name
+        name = project.name,
+        path = project.path
     )
 }
 

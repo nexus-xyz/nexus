@@ -30,6 +30,11 @@ const morning = (run: (page: Page) => Promise<unknown> = async () => {}, extra: 
     await run(page)
   },
 })
+const needsInput = async (page: Page) => {
+  const needs = section(page, 'Needs input')
+  await needs.getByRole('heading', { name: /^Needs input/ }).waitFor()
+  await needs.getByText('A spending limit stopped 2 calls', { exact: true }).waitFor()
+}
 const review = (name: string, see: string, extra: object = {}) =>
   morning(async (page) => {
     await page.getByRole('button', { name: `Review “${name}”` }).click()
@@ -99,10 +104,10 @@ export default {
   'review-error': unread('review'),
   'card-retry': unread('card', true),
   'review-retry': unread('review', true),
-  you: morning(),
+  you: morning(needsInput),
   'you-fold': morning(undefined, { size: [1280, 800] }),
   'you-narrow': morning(undefined, { size: [820, 1300] }),
-  'you-phone': morning(undefined, { size: [390, 2400] }),
+  'you-phone': morning(needsInput, { size: [390, 2400] }),
   /** The buttons over a card, and its menu. */
   'you-later': morning(async (page) => {
     await card(page, 'November spend').first().hover()
@@ -198,7 +203,7 @@ export default {
       await card(page, name).first().hover()
       await card(page, name).first().getByRole('button', { name: 'Later' }).click()
       await page.getByRole('menuitem').first().click()
-      await section(page, 'Needs you').getByText(name).waitFor({ state: 'detached' })
+      await section(page, 'Needs input').getByText(name).waitFor({ state: 'detached' })
     }
     await page.getByRole('button', { name: 'Give access' }).click()
     await card(page, 'wants to open').waitFor({ state: 'detached' })
@@ -274,7 +279,7 @@ export default {
   /** The organization cannot be reached. The sessions of this computer still show, under one line that says so. */
   down: broken('/inbox', 500, async (page) => {
     await page.getByRole('alert').getByRole('button', { name: 'Try again' }).waitFor()
-    await section(page, 'Needs you').waitFor()
+    await section(page, 'Needs input').waitFor()
   }),
   'later-none': { world: 'empty', path: '/inbox?view=later', run: (page) => page.getByText('Nothing for later').waitFor() },
   /** Somebody new, who has nothing yet. */

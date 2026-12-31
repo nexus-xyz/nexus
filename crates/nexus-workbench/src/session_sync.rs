@@ -529,6 +529,14 @@ impl Workbench {
                 }
             }
         };
+        // Actions Gateway's relay queued for this computer's sessions ([`crate::action_relay::inbox`]): read only while
+        // Gateway serves the relay (`features.actionRelay`).
+        let action_inbox = async {
+            if !control {
+                return std::future::pending::<()>().await;
+            }
+            crate::action_relay::inbox::run(self).await
+        };
         // One archive on every device: the desktop app only, as it shows the person's sessions (`archive`).
         let archives = async {
             if !control {
@@ -562,6 +570,7 @@ impl Workbench {
             _ = archives => {},
             _ = forwards => {},
             _ = local_children => {},
+            _ = action_inbox => {},
             () = self.watch_control(wakes.clone()), if control => {},
         }
     }

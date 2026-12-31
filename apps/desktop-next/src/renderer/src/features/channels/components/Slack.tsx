@@ -60,14 +60,14 @@ export function Slack({ close }: OverlayProps<'slack'>) {
       footer={
         <>
           <Button onClick={close}>{busy === 'browser' ? 'Cancel connection' : state === 'off' ? 'Skip for now' : 'Back to Channels'}</Button>
-          <Button variant="primary" loading={busy === 'start' || busy === 'stop'} disabled={!!busy || link.isPending} onClick={() => void press()}>
+          <Button variant={state === 'linked' || state === 'unlinking' ? 'danger' : 'primary'} loading={busy === 'start' || busy === 'stop'} disabled={!!busy || link.isPending} onClick={() => void press()}>
             {action}
           </Button>
         </>
       }
     >
       {state === 'off' && <p className="text-sm text-secondary">By connecting, you also allow Nexus Channels to start, read and control cloud sessions as you. Use the same email address for Slack and Nexus.</p>}
-      {link.data?.user && <p className="text-sm text-faint">Slack user {link.data.user}</p>}
+      {link.data?.user && <p className="text-sm text-faint">Slack member ID: {link.data.user}</p>}
       {busy === 'browser' && (
         <p role="status" className="text-sm text-secondary">
           Finish connecting in your browser.

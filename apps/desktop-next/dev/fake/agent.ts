@@ -99,11 +99,17 @@ export class Agent {
     public pace: number,
   ) {}
 
-  /** Asks the app for a tool of its Browser, as a real agent's call does. Answers what the app answered. */
+  /**
+   * Asks the app for a tool of its Browser, as a real agent's call does. Answers what the app answered. The engine's gate
+   * adds its word to each browser call (nexus-workbench/src/browser_routing/gate.rs): here every site is allowed, as in
+   * Full access, unless the call brings its own `_nexus`.
+   */
   async tool(session: string, command: string, args: object = {}, feature = 'browser'): Promise<Record<string, unknown>> {
     const request = id('ui')
     const answer = new Promise<unknown>((resolve) => this.#asked.set(request, resolve))
-    await this.control.do({ emit: { session, ui: { id: request, feature, command, args, summary: `Use ${command}` } } })
+    const word = { all: true, hosts: [], purchase: command === 'browser_click' ? 'unsaid' : 'no' }
+    const sent = feature === 'browser' && !('_nexus' in args) ? { ...args, _nexus: word } : args
+    await this.control.do({ emit: { session, ui: { id: request, feature, command, args: sent, summary: `Use ${command}` } } })
     return (await answer) as Record<string, unknown>
   }
   readonly #asked = new Map<string, (answer: unknown) => void>()

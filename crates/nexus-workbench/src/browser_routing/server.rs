@@ -115,6 +115,25 @@ where
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }
 
+/// [`handle`] for session `session`, with Nexus's gate on each call ([`super::gate`]): every browser that answers
+/// `nexus_browser` goes through it. `perform` may run a call more than once, after the person said yes.
+pub async fn handle_gated<F, Fut>(
+    workbench: &crate::Workbench,
+    session: &str,
+    message: &Value,
+    version: &str,
+    perform: F,
+) -> Option<Value>
+where
+    F: Fn(String, Value) -> Fut,
+    Fut: Future<Output = Result<Value, String>>,
+{
+    handle(message, version, |name, args| async move {
+        super::gate::browse(workbench, session, &name, args, |args| perform(name.clone(), args)).await
+    })
+    .await
+}
+
 /// The answer to a call whose credential the browser refused.
 pub fn refused(message: &Value, error: &str) -> Value {
     json!({"jsonrpc":"2.0","id":message["id"],"error":{"code":-32001,"message":error}})

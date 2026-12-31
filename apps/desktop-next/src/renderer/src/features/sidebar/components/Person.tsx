@@ -4,6 +4,7 @@ import { PersonAvatar } from '@/features/faces'
 import { EntryItems } from '@/features/menus'
 import { NeedsAccount } from '@/features/needs-account'
 import { useSignedIn, useStanding } from '@/models/account'
+import { Slot } from '@/models/registry/Slot'
 import { OrgMark, PublicPage, publicPage } from '@/features/org-menu'
 import { ONE_ORG, orgName, pickOrg, useOrgs, useStayPinned } from '@/models/orgs'
 import { setTheme, useSettings } from '@/models/settings'
@@ -60,6 +61,7 @@ function Menued() {
         <MenuTrigger asChild>
           <button type="button" aria-label={label} onPointerEnter={ready} onFocus={ready} className="transition-state relative flex size-9 shrink-0 items-center justify-center rounded-control hover:bg-hover data-[state=open]:bg-selected">
             <PersonAvatar person={account?.user} name={name} size={26} className="bg-pressed!" />
+            <Slot name="person.mark" />
             {org && !org.personal && (
               <span aria-hidden data-initials={logo ? undefined : org.name.slice(0, 1).toUpperCase()} className="absolute -right-0.5 -bottom-0.5 flex size-[13px] items-center justify-center overflow-hidden rounded-xs bg-foreground text-[8px] leading-none font-semibold text-background ring-2 ring-sidebar before:content-[attr(data-initials)]">
                 {logo && <img src={logo} alt="" className="absolute inset-0 size-full bg-paper object-cover" />}
@@ -95,6 +97,7 @@ function Menued() {
         )}
         <MenuPick icon={Palette} label="Theme" value={theme} options={THEMES} onPick={setTheme} />
         <MenuSeparator />
+        <Slot name="person.menu" />
         <EntryItems menu="person" about={{}} />
       </MenuContent>
     </Menu>

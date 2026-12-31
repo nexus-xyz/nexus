@@ -329,7 +329,8 @@ const free = () =>
   })
 
 let count = 0
-const steps: Record<string, () => Promise<void>> = {
+type Steps = Record<string, () => Promise<void>>
+const upgrades: Steps = {
   'an older home opens: sessions, settings and MCP values are as they were': async () => {
     let engine = await Engine.start(before!)
     const project = await bakery(engine, 'older')
@@ -873,6 +874,10 @@ const steps: Record<string, () => Promise<void>> = {
     console.log(`  ${all.length} messages, ${seen.again} sent again after the connection dropped, ${seen.refused} refused while the engine made way`)
     await engine.end()
   },
+}
+
+// These steps create their own sessions on the current engine. They need neither an old store nor its MCP values.
+const restarts: Steps = {
   'Stop, as the app does it: nothing goes by itself, and Resume leaves what the person paused': async () => {
     const engine = await Engine.start(after!)
     const project = await bakery(engine, `stop-${++count}`)
@@ -1043,6 +1048,9 @@ const steps: Record<string, () => Promise<void>> = {
       await engine.end()
     }
   },
+}
+
+const policy: Steps = {
   'the administrator allows no sessions here any more: an engine from before ends its work, and waits for nobody': async () => {
     for (const host of [before!, after!]) {
       const name = host === before ? 'policy-older' : 'policy-new'
@@ -1191,7 +1199,11 @@ const steps: Record<string, () => Promise<void>> = {
 
 // A step that fails closes the connection under what is still on its way. That is not the error to show.
 process.on('unhandledRejection', (error) => console.error(`  ${String(error)}`))
+// CI runs the two parts in separate processes. Each gets its own home, Gateway and engine lock.
 const chosen = process.argv.slice(2)
+const part = chosen[0]?.startsWith('--') ? chosen.shift() : undefined
+if (part && part !== '--upgrades' && part !== '--restarts') throw new Error(`Unknown part: ${part}`)
+const steps = part === '--upgrades' ? { ...upgrades, ...policy } : part === '--restarts' ? restarts : { ...upgrades, ...restarts, ...policy }
 let failed = 0
 for (const [name, step] of Object.entries(steps)) {
   if (chosen.length && !chosen.some((words) => name.includes(words))) continue

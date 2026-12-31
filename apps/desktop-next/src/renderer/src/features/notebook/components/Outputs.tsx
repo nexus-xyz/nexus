@@ -16,6 +16,8 @@ interface OutputsProps {
   at: number
 }
 
+const interactive = <p className="text-sm text-faint">Interactive content isn't shown.</p>
+
 function Result({ output, at }: { output: Output; at: number }) {
   switch (output.kind) {
     case 'text':
@@ -32,10 +34,18 @@ function Result({ output, at }: { output: Output; at: number }) {
       return (
         <>
           <Fallback html={output.html} plain={output.plain} scripts={output.scripts} />
-          {output.scripts && <p className="text-sm text-faint">Interactive content isn't shown.</p>}
+          {output.scripts && interactive}
         </>
       )
     case 'unsupported': {
+      if (output.type === 'application/javascript') {
+        return (
+          <>
+            {output.plain && <Text text={output.plain} />}
+            {interactive}
+          </>
+        )
+      }
       if (output.plain) return <Text text={output.plain} />
       const kind = output.type.split('/', 1)[0]
       return <p className="text-sm text-muted-foreground">{notShown(kind === 'image' || kind === 'video' || kind === 'audio' ? kind : 'output')}</p>

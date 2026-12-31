@@ -4,7 +4,7 @@ import { Brain, Calendar, CloudOff, Ellipsis, Lightbulb, MessageCircle, Pause, P
 import { showHidden } from '@shared/links'
 import type { Brief, Intro } from '@shared/nexus-agent/settings'
 import { attentionOf, markOf } from '@shared/view-models/attention'
-import { Composer, OpensDown } from '@/features/composer'
+import { Composer, StartBox } from '@/features/composer'
 import { age, timeOfDay } from '@/lib/format'
 import { useTick } from '@/lib/useTick'
 import { useAccess } from '@/models/access'
@@ -55,9 +55,9 @@ export function NexusPage({ routine }: { routine?: string }) {
   return (
     <>
       <Head />
-      <div className="scroll-y min-h-0 flex-1">
+      <div className="scroll-y min-h-0 flex-1 phone:flex phone:flex-col">
         <StartHead mark={<LogoMark className="size-8 text-foreground" />} name="Nexus" line="Ask about your work, or hand something over." />
-        <div className="mx-auto flex w-full max-w-lane flex-col px-6 pb-16">
+        <div className="mx-auto flex w-full max-w-lane flex-col px-6 pb-16 phone:px-3 phone:pb-0">
           <Ask />
           <Under />
         </div>
@@ -120,11 +120,11 @@ function Ask() {
   const away = useNexusAway()
   return (
     <>
-      <OpensDown>
+      <StartBox>
         <Composer draft={DRAFT} nexus blocked={paused} why={paused ? 'Nexus is paused. Resume it to send.' : undefined} placeholder="Message Nexus" onSend={begins}>
           <NexusModelChip />
         </Composer>
-      </OpensDown>
+      </StartBox>
       {paused ? (
         <Line icon={Pause} action={<Button size="sm" onClick={() => void resumeNexus()}>Resume</Button>}>
           Nexus is paused. It answers nothing and sends nothing until you resume.

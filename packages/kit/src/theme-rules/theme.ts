@@ -1,7 +1,8 @@
-// A theme's colours from untrusted JSON, checked as a whole: one wrong colour, unknown token or unreadable pair refuses
+// A theme's colours (and its layout and background) from untrusted JSON, checked as a whole: one wrong colour, unknown token or unreadable pair refuses
 // all of it, so an app never wears half a theme. `parseTheme` is a catalog manifest's check (the first refusal) and the
 // built-ins'. The account form (account-theme.ts) adds a version, a name and a description, and names every refusal.
 import { MIN_CONTRAST, type Rgba, contrast, contrastOverWhite, fixed, parse, parseCss, rgb, toHex } from "./colour";
+import { type Background, backgroundJson, parseBackground } from "./background";
 import { type Json, type JsonObject, get, isObject } from "./json";
 import { type Layout, layoutJson, parseLayout } from "./layout";
 import { Refusal } from "./refusal";
@@ -11,8 +12,8 @@ import { asciiLower } from "./text";
 /** One mode's colours, by token. */
 export type Colours = Map<string, Rgba>;
 
-/** A theme: a light mode, a dark mode or both, and an optional layout. */
-export type Theme = { light: Colours | null; dark: Colours | null; layout: Layout | null };
+/** A theme: a light mode, a dark mode or both, an optional layout and an optional background. */
+export type Theme = { light: Colours | null; dark: Colours | null; layout: Layout | null; background: Background | null };
 
 /** One mode as the server stores it: each token to lower-case hex, tokens in order. */
 export function modeJson(colours: Colours): JsonObject {
@@ -99,7 +100,10 @@ function readMode(object: JsonObject, name: string, dark: boolean, set: TokenSet
   return refusals[0] ? refusals[0].under(name) : colours;
 }
 
-/** `value` as a theme of `set`, or the first reason it is not one. A mode or layout written as `null` is refused. */
+/**
+ * `value` as a theme of `set`, or the first reason it is not one. A mode, layout or background written as `null` is
+ * refused.
+ */
 export function parseTheme(value: Json, set: TokenSet): Theme | Refusal {
   if (!isObject(value)) return new Refusal("not_object");
   const allowed = set.topLevel;
@@ -117,13 +121,20 @@ export function parseTheme(value: Json, set: TokenSet): Theme | Refusal {
     if (parsed instanceof Refusal) return parsed.under("layout");
     layout = parsed;
   }
-  return { light, dark, layout };
+  let background: Background | null = null;
+  const rawBackground = get(value, "background");
+  if (allowed && rawBackground !== undefined) {
+    const parsed = parseBackground(rawBackground);
+    if (parsed instanceof Refusal) return parsed.under("background");
+    background = parsed;
+  }
+  return { light, dark, layout, background };
 }
 
 /**
  * `value`, a theme of `set` that `parseTheme` accepts, as the server stores it. A hex colour stays as written,
  * lower-cased, `ff` alpha included, so a stored manifest (and its content hash) does not change; an account-form colour
- * becomes hex. The layout is rebuilt from what came in.
+ * becomes hex. The layout and background are rebuilt from what came in.
  */
 export function storedJson(value: Json, set: TokenSet): JsonObject | Refusal {
   const theme = parseTheme(value, set);
@@ -143,5 +154,6 @@ export function storedJson(value: Json, set: TokenSet): JsonObject | Refusal {
     }
   }
   if (theme.layout) out.layout = layoutJson(theme.layout);
+  if (theme.background) out.background = backgroundJson(theme.background);
   return out;
 }
