@@ -266,7 +266,7 @@ export function sidebarOf(input: SidebarInput): Sidebar {
 }
 
 /** The mark decides, so the words and the mark never disagree. */
-function stateWords(row: SessionRow, attention: Attention | undefined, mark: Mark): string | undefined {
+export function stateWords(row: SessionRow, attention: Attention | undefined, mark: Mark): string | undefined {
   switch (mark) {
     case 'background':
     case 'backgroundUnread': {

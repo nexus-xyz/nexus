@@ -5,7 +5,6 @@ import { EntryContextMenu, EntryItems } from '@/features/menus'
 import { troubleOf, useWatches } from '@/models/pullWatch'
 import { navigate } from '@/models/navigation'
 import { fileSessions, isStart, listsOf, orderSessions, readAhead, toggleFamily, updateSession, useLists, useSessionRow, useSidebar } from '@/models/sessions'
-import { part } from '@/models/registry'
 import { wakeText } from '@/models/snooze'
 import { now } from '@/services/core'
 import { cn } from '@/lib/cn'
@@ -14,6 +13,7 @@ import { AgentMark, Badge, Checkbox, Chevron, HoverCard, Icon, IconButton, ListR
 import { draggedSessions, dropTarget, endDrag, startDrag, takesSession, useDropMark } from '../drag'
 import { onScreen, selectTo, toggle, useSelect } from '../select'
 import { asksYou, isNews } from '../rows'
+import { SessionPeek } from '../peekPart'
 import { DropMark } from './DropMark'
 
 /** The mark's lane while the menu shows: up to 6 px short of its button (24 px, 4 px from the end, less the row's 8). */
@@ -21,7 +21,6 @@ const ROOM = 'group-focus-within/session:w-6.5 group-hover/session:w-6.5 group-h
 /** The same with the button that brings the row back beside it. */
 const ROOM_TWO = 'group-focus-within/session:w-13 group-hover/session:w-13 group-has-data-[state=open]/session:w-13'
 
-const SessionPeek = part(() => import('./SessionPeek').then((m) => m.SessionPeek))
 
 /** Lets go of the session that is read because the pointer is on its row. */
 let leave: (() => void) | undefined

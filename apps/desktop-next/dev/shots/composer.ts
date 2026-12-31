@@ -139,7 +139,7 @@ export default {
       await ready(page)
       await composer(page).fill('Look at @src/auth/login.ts, please')
       await composer(page).press('Enter')
-      await page.getByRole('log').getByRole('button', { name: '@src/auth/login.ts' }).click()
+      await page.getByRole('log').getByRole('button', { name: 'src/auth/login.ts' }).click()
       await page.locator('.cm-content').waitFor()
     },
   },

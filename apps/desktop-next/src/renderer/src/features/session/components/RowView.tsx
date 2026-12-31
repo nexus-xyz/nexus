@@ -1,4 +1,4 @@
-import { Fragment, memo, type ReactNode, Suspense, useMemo, useState } from 'react'
+import { memo, type ReactNode, Suspense, useMemo, useState } from 'react'
 import { showHidden } from '@shared/links'
 import { thoughtLabel } from '@shared/nexus-kit/protocol/steps'
 import { useEditing } from '../editing'
@@ -27,8 +27,8 @@ import { segments } from '@/lib/quote'
 import { useAfterDraw } from '@/lib/useAfterDraw'
 import { compact, duration, estimateOf, exactTime, modelName, timeOfDay } from '@/lib/format'
 import { Button, Collapse, Details, Swap } from '@/ui'
-import { FileChip, Markdown } from '@/ui/Markdown'
-import { mentions } from '@/lib/fileLinks'
+import { Markdown } from '@/ui/Markdown'
+import { Mentioned } from '@/features/mentions'
 import { GETS_STARTED, STEP } from '@shared/nexus-agent/words'
 import { CitedAnswer, quotesPages } from '@/features/pdf'
 import { serviceNamed } from '@/lib/toolWords'
@@ -268,12 +268,10 @@ function Late({ children }: { children: ReactNode }) {
   return useAfterDraw() && children
 }
 
-/** The files that the person named with "@" open in Files. */
-const named = (text: string) => mentions(text).map((part, at) => (typeof part === 'string' ? part : <FileChip key={at} file={part.file}>{part.text}</FileChip>))
-
-/** `code` between ticks reads as code, as in an answer. Nothing else of Markdown is drawn in the person's words. */
+/** `code` between ticks reads as code, as in an answer. Nothing else of Markdown is drawn in the person's words, but the
+ *  sessions, files and folders that they named. */
 const ticked = (text: string) =>
-  text.split(/(`[^`\n]+`)/).map((part, at) => (at % 2 ? <code key={at} className="rounded-xs bg-well px-1 font-mono text-sm">{part.slice(1, -1)}</code> : <Fragment key={at}>{named(part)}</Fragment>))
+  text.split(/(`[^`\n]+`)/).map((part, at) => (at % 2 ? <code key={at} className="rounded-xs bg-well px-1 font-mono text-sm">{part.slice(1, -1)}</code> : <Mentioned key={at} text={part} />))
 
 /** The person's words. A long paste is cut short, so that it does not push the answers away; find opens it. */
 export function Said({ body, session, id }: { body: string; session: string; id: string }) {

@@ -80,12 +80,12 @@ const chip = 'selectable cursor-pointer text-left underline decoration-border un
 const open = (go: (file: FileLink, outside: boolean) => void, file: FileLink) => (e: React.MouseEvent) => go(file, e.metaKey || e.ctrlKey)
 
 /** A file that opens in Files. Outside a session it is only its words. */
-export function FileChip({ file, children }: { file: FileLink; children: ReactNode }) {
+export function FileChip({ file, children, className = chip, label }: { file: FileLink; children: ReactNode; /** In place of the underline. */ className?: string; /** Its name, when its words are not. */ label?: string }) {
   const go = useContext(FileOpener)
   const peek = useContext(FilePeek)
   if (!go) return children
   const button = (
-    <button type="button" title={peek ? undefined : `Open ${file.path}`} className={chip} onClick={open(go, file)}>
+    <button type="button" title={peek ? undefined : `Open ${file.path}`} aria-label={label} className={className} onClick={open(go, file)}>
       {children}
     </button>
   )
