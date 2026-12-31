@@ -33,25 +33,23 @@ fn words(programs: &[String], ended: u64) -> String {
     )
 }
 
-impl Workbench {
-    /// Tells the machine's sessions that the system ended programs. An agent at work hears it in its turn. One that runs
-    /// and does no turn starts none for it: its session shows it, and it hears it with its next message.
-    pub fn tell_out_of_memory(&self, programs: &[String], ended: u64) {
-        let text = words(programs, ended);
-        let threads = self.threads().unwrap_or_else(|error| {
-            eprintln!("nexus-workbench: no session hears that the machine ran out of memory: {error}");
-            Vec::new()
-        });
-        for thread in threads.iter().filter(|thread| self.is_live(&thread.id)) {
-            let works = matches!(thread.status, Starting | Running | Approval);
-            // The note's own row shows it to the person.
-            if works && self.steer_notice(&thread.id, &nexus_note::note(&text)).is_ok() {
-                continue;
-            }
-            self.hold_notice(&thread.id, &text);
-            if let Err(error) = self.append(&thread.id, crate::event::WbEvent::notice(text.clone())) {
-                eprintln!("nexus-workbench: {}: {error}", thread.id);
-            }
+/// Tells the machine's sessions that the system ended programs. An agent at work hears it in its turn. One that runs and
+/// does no turn starts none for it: its session shows it, and it hears it with its next message.
+pub fn tell(workbench: &Workbench, programs: &[String], ended: u64) {
+    let text = words(programs, ended);
+    let threads = workbench.threads().unwrap_or_else(|error| {
+        eprintln!("nexus-workbench: no session hears that the machine ran out of memory: {error}");
+        Vec::new()
+    });
+    for thread in threads.iter().filter(|thread| workbench.is_live(&thread.id)) {
+        let works = matches!(thread.status, Starting | Running | Approval);
+        // The note's own row shows it to the person.
+        if works && workbench.steer_notice(&thread.id, &nexus_note::note(&text)).is_ok() {
+            continue;
+        }
+        workbench.hold_notice(&thread.id, &text);
+        if let Err(error) = workbench.append(&thread.id, crate::event::WbEvent::notice(text.clone())) {
+            eprintln!("nexus-workbench: {}: {error}", thread.id);
         }
     }
 }

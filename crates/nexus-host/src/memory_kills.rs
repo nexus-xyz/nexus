@@ -123,7 +123,7 @@ pub(crate) async fn watch(workbench: Workbench, sources: Sources) {
             let ended = now - told;
             let programs = last_programs(&sources.kernel_log, ended).await;
             eprintln!("nexus-host: the machine ran out of memory: the system ended {ended} programs: {programs:?}");
-            workbench.tell_out_of_memory(&programs, ended);
+            nexus_workbench::out_of_memory::tell(&workbench, &programs, ended);
         }
         told = now;
         last = Some(Instant::now());

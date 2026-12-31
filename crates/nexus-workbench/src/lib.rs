@@ -153,7 +153,7 @@ mod next_login_line;
 mod nexus_note;
 mod nexus_takeover;
 mod no_project;
-mod out_of_memory;
+pub mod out_of_memory;
 mod own_sandbox;
 mod past_plan;
 pub mod plan_book;

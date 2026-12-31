@@ -2422,7 +2422,7 @@ async fn an_agent_at_work_hears_what_the_system_ended_for_want_of_memory() {
     let thread = create_on(&s, &project, "slow work", true).await;
     let id = thread["id"].as_str().unwrap_or_default().to_string();
     prompts_when(&s, 1).await;
-    s.api.workbench().tell_out_of_memory(&["rustc".into()], 1);
+    nexus_workbench::out_of_memory::tell(s.api.workbench(), &["rustc".into()], 1);
     let heard = heard_mid_turn(&s, &id).await;
     assert!(
         heard.starts_with("<nexus_note>\n") && heard.contains("the system ended `rustc`"),
