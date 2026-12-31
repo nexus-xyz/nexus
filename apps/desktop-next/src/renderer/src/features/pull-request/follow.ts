@@ -1,12 +1,15 @@
 import type { Watch } from '@shared/nexus-kit/protocol/client'
 import type { PullRequestNews, SessionRow, WatchChange, WatchedPullRequests } from '@shared/nexus-kit/protocol/types'
 import { ask } from '@/models/change'
+import { notePulls } from '@/models/pullFacts'
 import { useWatches } from '@/models/pullWatch'
 import { onScopeReset, scopedStore } from '@/models/scope'
 import { codeOf } from '@/models/workbench/server'
 import { core } from '@/services/core'
 import { platform } from '@/services/platform'
 import { readAgain } from '@/services/query'
+import { factsOf } from './core'
+import { factOf } from './mark'
 
 // The pull requests of this computer's sessions, as the engine tells of them (`pullRequestWatch`). It reads each one
 // every 2 minutes and after a turn, for the sessions that this app asks it to. What it does not cover, the app asks
@@ -106,6 +109,8 @@ export function follow(changed: () => void, news: (news: PullRequestNews) => voi
         for (const id of removed) delete next[id]
         for (const state of sessions) {
           next[state.session] = state
+          const at = Date.parse(state.readAt ?? '')
+          if (at) notePulls(state.session, Object.fromEntries(state.pullRequests.map((one) => [one.url, factOf(factsOf(one), at)])))
           const now = JSON.stringify(state.pullRequests)
           const was = facts.get(state.session)
           facts.set(state.session, now)

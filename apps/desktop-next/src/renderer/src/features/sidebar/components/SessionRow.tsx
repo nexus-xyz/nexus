@@ -1,8 +1,10 @@
 import { memo, type MouseEvent } from 'react'
-import { ArchiveRestore, BellOff, Ellipsis, GitPullRequest, Laptop, Pin } from 'lucide-react'
+import { ArchiveRestore, BellOff, Ellipsis, Laptop, Pin } from 'lucide-react'
 import { movedInGroup, type SidebarRow } from '@shared/view-models'
 import { EntryContextMenu, EntryItems } from '@/features/menus'
-import { troubleOf, useWatches } from '@/models/pullWatch'
+import { markOf, PullIcon, urlsOf } from '@/features/pull-request'
+import { usePullFacts } from '@/models/pullFacts'
+import { useWatches } from '@/models/pullWatch'
 import { navigate } from '@/models/navigation'
 import { fileSessions, isStart, listsOf, orderSessions, readAhead, toggleFamily, updateSession, useLists, useSessionRow, useSidebar } from '@/models/sessions'
 import { wakeText } from '@/models/snooze'
@@ -74,9 +76,11 @@ export const SessionRow = memo(function SessionRow({ row, indent, plain, letter,
   // Nothing at its end: no mark, and no chevron of subsessions, which stands where the mark is.
   const quiet = mark === 'idle' && !pinRests && !onCloud && !news && !family.children
   const wakes = Date.parse(known?.listing?.snoozedUntil ?? '')
-  const pulls = known?.details?.pullRequests?.length ?? (known?.details?.pullRequest ? 1 : 0)
-  const trouble = useWatches((s) => (pulls > 0 ? troubleOf(s[id]) : ''))
-  const pullWords = pulls > 0 && `${pulls} pull request${pulls > 1 ? 's' : ''}${trouble && `: ${trouble}`}`
+  // The newest read of the host, whichever view or watch made it: the same state as the session's top bar and hover card.
+  const facts = usePullFacts((s) => s[id])
+  const unwatched = useWatches((s) => !!s[id]?.off)
+  const pull = known ? markOf(urlsOf(known), facts, unwatched) : undefined
+  const pullWords = pull?.words
   const open_ = (event: MouseEvent) => {
     if (pick && event.shiftKey) return selectTo(id, onScreen(event.currentTarget))
     if (pick && (selecting || event.metaKey || event.ctrlKey)) return toggle(id)
@@ -126,9 +130,9 @@ export const SessionRow = memo(function SessionRow({ row, indent, plain, letter,
           onClick={open_}
           trailing={
             <>
-              {pullWords && (
-                <span title={pullWords} className="flex shrink-0">
-                  <Icon icon={GitPullRequest} size={12} className={trouble ? 'text-destructive' : 'text-icon'} />
+              {pull && (
+                <span title={pull.words} className="flex shrink-0">
+                  <PullIcon state={pull.state} trouble={!!pull.trouble} />
                 </span>
               )}
               {name && <Badge className="max-w-[60%] truncate">{name}</Badge>}

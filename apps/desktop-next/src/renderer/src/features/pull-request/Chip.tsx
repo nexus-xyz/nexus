@@ -6,9 +6,9 @@ import { toolShown, usePane } from '@/models/pane'
 import { useSessionRow } from '@/models/sessions'
 import { hasWork, useGit, useHasRemote, useReadAfterTurns } from '@/models/workbench/changes'
 import { offers } from '@/models/workbench/server'
-import { Button, Icon, Popover, PopoverContent, PopoverTrigger } from '@/ui'
+import { Button, Popover, PopoverContent, PopoverTrigger } from '@/ui'
 import { usePulls } from './source'
-import { TONE } from './tone'
+import { PullIcon } from './PullIcon'
 
 const Card = part(() => import('./ChipCard').then((m) => m.ChipCard))
 
@@ -33,7 +33,7 @@ function Chip({ session }: { session: string }) {
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button size="sm" variant="ghost" onPointerEnter={() => void loadPart(Card)} title={[one.title, one.state].filter(Boolean).join(' · ') || undefined} aria-label={`Pull request #${one.number}${one.state && `, ${one.state}`}${more.length ? `, and ${more.length} more` : ''}`} className="no-drag shrink-0">
-          <Icon icon={GitPullRequest} size={14} className={TONE[one.state]} />#{one.number}
+          <PullIcon state={one.state} size={14} />#{one.number}
           {more.length > 0 && <span className="text-muted-foreground">+{more.length}</span>}
         </Button>
       </PopoverTrigger>

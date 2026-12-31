@@ -12,10 +12,3 @@ export interface Watch {
 }
 export const useWatches = kept<Watch>('pull', { session: bySession })
 export const setWatch = (session: string, change: Watch) => useWatches.put(session, { ...useWatches.getState()[session], ...change })
-
-const WORDS: Record<string, string> = { check: 'a check failed', review: 'changes requested', conflict: 'merge conflicts' }
-/** What was wrong with the session's pull requests at the last read, in words. Empty: nothing, or nobody read them yet. */
-export function troubleOf(watch: Watch | undefined): string {
-  const kinds = new Set(Object.values(watch?.off ? {} : (watch?.seen ?? {})).flatMap((keys) => keys.map((key) => key.split(':')[0]!)))
-  return Object.keys(WORDS).flatMap((kind) => (kinds.has(kind) ? [WORDS[kind]!] : [])).join(', ')
-}
