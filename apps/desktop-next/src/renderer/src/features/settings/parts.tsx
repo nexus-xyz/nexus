@@ -114,11 +114,15 @@ export interface RowProps {
   open?(): void
   /** `open` goes to the browser, and in a browser on the website to a new tab. */
   away?: boolean
+  /** In a narrow `@container` the controls take a line of their own, which starts under the name. It needs a `lead` of 32 px. */
+  below?: boolean
+  /** In a narrow `@container` what stands on the right is on the name's line, not in the middle. */
+  level?: boolean
   children?: ReactNode
 }
 
 /** One setting: its name, what it does, and its control on the right. */
-export function Row({ label, hint, lock, anchor, lead, icon, nested, open, away, children }: RowProps) {
+export function Row({ label, hint, lock, anchor, lead, icon, nested, open, away, below, level, children }: RowProps) {
   return (
     <div
       data-anchor={anchor}
@@ -159,6 +163,8 @@ export function Row({ label, hint, lock, anchor, lead, icon, nested, open, away,
           'ml-auto flex min-w-0 max-w-full shrink-0 flex-wrap items-center justify-end gap-2 disabled:opacity-60 disabled:[&_:disabled]:opacity-100 [&_[role=combobox]]:h-7 [&_[role=combobox]]:rounded-sm [&_input:not([type=range])]:h-7 [&_input]:rounded-sm phone:[&_[role=combobox]]:h-11 phone:[&_input:not([type=range])]:h-11',
           // On a phone a long field takes the line, and its button stands after it.
           'phone:has-[[data-long]]:w-full phone:[&_[data-long]]:w-auto! phone:[&_[data-long]]:min-w-0 phone:[&_[data-long]]:order-[-10000] phone:[&_[data-long]]:flex-1',
+          below && '@max-lg:basis-full @max-lg:pl-12',
+          level && '@max-lg:self-start',
           // A control of a row that opens stands over that button, and the rest of the row is still the button.
           open && 'pointer-events-none relative [&_button]:pointer-events-auto',
         )}

@@ -1,5 +1,6 @@
 import type { Locator, Page } from 'playwright-core'
 import type { Shots } from './shots'
+import { touch } from './phone-composer'
 
 const at = (section: string, text: string | RegExp, extra: object = {}) => ({
   path: `/settings?section=${section}`,
@@ -371,7 +372,7 @@ export default {
     },
   },
   voice: at('voice', 'Answer requests by voice'),
-  sleep: at('cloud-sleep', 'Keep awake for'),
+  sleep: at('cloud-sleep', 'Sleep after', { refused: '404' }),
   mcp: at('mcp', 'Needs a value'),
   'mcp-narrow': at('mcp', 'Needs a value', { size: [900, 640] }),
   'mcp-old': { ...at('mcp', 'sentry'), world: 'engine-old', run: async (page) => {
@@ -516,7 +517,9 @@ export default {
   nexus: at('assistant', 'Passwords and payment methods', { refused: '503' }),
   history: at('local-sessions', 'Why is the build slow?'),
   gateways: at('gateways', 'gateway.acme.example'),
-  cloud: at('cloud-machines', 'Your machines'),
+  cloud: at('cloud-machines', 'Your machines', { refused: '404', size: [1280, 1500] }),
+  'cloud-phone': { refused: '404', path: '/settings?section=cloud-machines', size: [390, 844], run: async (page) => (await touch(page), await page.getByText('This month', { exact: true }).waitFor()) },
+  'cloud-phone-size': { refused: '404', path: '/settings?section=cloud-machines', size: [390, 844], run: async (page) => (await touch(page), await page.getByRole('radio', { name: /^Large/ }).scrollIntoViewIfNeeded()) },
   instructions: at('instructions', /Cloud sessions read these/),
   narrow: at('api-keys', 'CI deploy bot', { size: [900, 640] }),
   'identity-phone': at('general', 'Organization name', { size: [390, 844] }),

@@ -633,7 +633,8 @@ const upgrades: Steps = {
     const old = Engine.pid()
     const ask = async (call: string, args: Record<string, unknown>) => v1Call(openService(serviceAddress(servicePaths())!), (await engine.local.core().token()) as string, call, args)
     await ask('host_reserve', { for: 'update' })
-    await ask('host_stop', {})
+    // It may be gone before its answer is here. The app takes that as a yes too (src/host/local.ts, `#askToStop`).
+    await ask('host_stop', {}).catch((error: Error) => assert.match(error.message, /closed the connection|ECONNRESET|EPIPE/))
     await until('its end', () => !alive(old))
     await engine.local.start()
     await until('the next engine', () => engine.local.view.state === 'ready')

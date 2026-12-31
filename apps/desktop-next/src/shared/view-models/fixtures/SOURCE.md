@@ -1,2 +1,2 @@
-A copy of `crates/nexus-view-models/fixtures` in https://github.com/nexus-xyz/nexus at 48a21ccd22730c8db00d3018050195b0f24df19f.
+A copy of `crates/nexus-view-models/fixtures` in https://github.com/nexus-xyz/nexus at 245cb82e398dc9c73acbd238856344108ffaf3b9.
 Do not change it here. Run `npm run core:sync`.

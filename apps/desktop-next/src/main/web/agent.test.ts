@@ -108,7 +108,12 @@ it('asks the gate to confirm a purchase, and clicks only the control the person 
 it('keeps the tabs of the agent when the person takes over, and goes on after Resume', async () => {
   const { run, agent, browser } = setUp()
   await run('browser_open', { url: 'https://docs.example/', ...gate(['docs.example']) })
+  // A call that waits at Pause ends at Take over, not at the next Resume.
+  agent.say('pause')
+  const held = run('browser_read', gate(['docs.example']))
+  await new Promise((resolve) => setTimeout(resolve))
   agent.say('take-over')
+  await expect(held).rejects.toThrow(/took over/)
   expect(browser.agent.paused).toBe(true)
   const read = run('browser_read', gate(['docs.example']))
   agent.say('resume')

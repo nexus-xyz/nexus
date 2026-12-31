@@ -53,6 +53,12 @@ export function sessionSteps({ page, home, project, say, until, worktree }: Cont
     const named = { name: new RegExp(`^${name}`) }
     await page.getByRole('menuitemcheckbox', named).or(page.getByRole('menuitem', named)).or(page.getByRole('option', named)).first().click()
   }
+  /** In Auto, the default, an agent starts a session without a card (nexus-workbench `session_choice.rs`). */
+  async function askFirst() {
+    await main.getByRole('button', { name: /^Permissions: / }).first().click()
+    await page.getByRole('menuitemcheckbox', { name: /^Ask first/ }).click()
+    await main.getByRole('button', { name: /^Permissions: Ask first/ }).first().waitFor()
+  }
   /** A new session in `name` whose one message is answered. */
   async function start(name: string, text: string) {
     await newSession(name)
@@ -277,6 +283,7 @@ export function sessionSteps({ page, home, project, say, until, worktree }: Cont
     'asks before the agent starts a session, and starts it on a yes': async () => {
       const card = page.getByRole('group', { name: 'Start this in its own session?' })
       await newSession('bakery')
+      await askFirst()
       await say('orchestrate codex')
       await card.waitFor({ timeout: 45_000 })
       // The card takes no click that was on its way when it came up (ui/aim.ts).
@@ -288,6 +295,7 @@ export function sessionSteps({ page, home, project, say, until, worktree }: Cont
     },
     'merges a subsession’s branch into the session’s': async () => {
       await newSession('bakery')
+      await askFirst()
       await say('orchestrate')
       // "Don't ask again": the ones after start by themselves.
       const asked = page.getByRole('group', { name: 'Start this in its own session?' })
