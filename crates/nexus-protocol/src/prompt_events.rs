@@ -13,6 +13,16 @@ use serde_json::Value;
 use crate::facts;
 use crate::turns::{Decision, OpenPrompt, PromptKind, PromptOption};
 
+/// What a prompt says while a start waits until the person signs `agent` in. It comes from the agent alone: a client never
+/// shows the words of the event as Nexus's own.
+pub fn sign_in_summary(agent: SessionAgent) -> String {
+    let service = match agent {
+        SessionAgent::Codex => "ChatGPT",
+        agent => agent.coding().map_or("Nexus", |coding| coding.entry().name),
+    };
+    format!("Sign in to {service} to start this session.")
+}
+
 /// What an answer calls one of a prompt's questions: its `id`, or its text when it has none.
 pub fn question_name(question: &Value) -> Option<&str> {
     let field = |name: &str| question.get(name).and_then(Value::as_str);
@@ -129,12 +139,11 @@ impl OpenPrompt {
     /// event.
     pub fn from_event(event: &WbEvent) -> Option<Self> {
         if let WbEvent::Notice {
-            text,
             kind: Some(NoticeKind::SignInWait { request_id, agent }),
             ..
         } = event
         {
-            return Some(Self::of_sign_in(request_id, *agent, text));
+            return Some(Self::of_sign_in(request_id, *agent));
         }
         let WbEvent::Approval {
             request_id,
@@ -164,11 +173,11 @@ impl OpenPrompt {
     }
 
     /// The prompt of a start that waits until the person signs `agent` in. Nothing answers it: the sign-in closes it.
-    fn of_sign_in(request_id: &str, agent: SessionAgent, summary: &str) -> Self {
+    fn of_sign_in(request_id: &str, agent: SessionAgent) -> Self {
         OpenPrompt {
             request_id: request_id.to_owned(),
             kind: PromptKind::SignIn,
-            summary: one_line(summary),
+            summary: sign_in_summary(agent),
             options: Vec::new(),
             feature: None,
             questions: Vec::new(),

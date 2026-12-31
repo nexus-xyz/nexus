@@ -58,7 +58,7 @@ async fn starts(agent: SessionAgent, config: impl FnOnce(Config) -> Config) -> M
         ..new_root(&s.project, "hello there")
     };
     let workbench = s.workbench.clone();
-    // It answers after the launch, which waits.
+    // Without a prompt it answers after the launch, which waits.
     nexus_task::spawn(async move { workbench.create_thread(new).await });
     let launches = || s.host.launches.lock().expect("launches").clone();
     until("the launch", || launches().len() == 1).await;

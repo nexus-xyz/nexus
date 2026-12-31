@@ -991,6 +991,7 @@ impl CreationGuard {
 }
 
 /// The execution choice checked at admission, carried with the first message.
+#[derive(Clone)]
 pub(crate) struct AdmittedExecution {
     agent: SessionAgent,
     profile: Option<PathBuf>,
@@ -5965,7 +5966,7 @@ impl Workbench {
         // A Stop ends a bot's input for good, so none of them waits (`cancel_if_stopped`).
         turn.stops = (resumes || (owed && !gateway)).then_some(stops);
         let words = (owed && kept.is_none()).then(|| say.clone());
-        let started = nexus_task::boxed(|| self.start(record, say, user_seq, turn, 0, admitted_execution)).await;
+        let started = sign_in_prompt::run(self, record, say, user_seq, turn, admitted_execution).await;
         let started = match (started, words) {
             // It waits as one that the Stop found in the line does, and the results in front of it with it.
             (Err(error), Some(words)) if error == next_login_line::HELD => {

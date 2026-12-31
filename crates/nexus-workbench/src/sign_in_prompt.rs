@@ -5,23 +5,31 @@
 //!
 //! - It opens with a `SignInWait` notice, and closes with an `ApprovalResolved` that has its request id: `allow` once
 //!   the agent is signed in, `expired` when the start is stopped or fails. The notice names the agent and nothing else.
+//! - From when it opens, the start goes on by itself ([`run`]): the call that asked for it answers, so nothing but the
+//!   prompt waits for the person.
 //! - It holds the machine for [`HOLDS`]. After that the machine may sleep, which cuts the start's turn as it cuts any
 //!   turn. The prompt stays open in the log.
 //! - The next start of the machine goes on with that turn ([`crate::restart_resume`]), up to a month later. No agent ran,
 //!   so its message goes to the agent once. The new start takes over the open prompt with its id.
 //! - A Stop while no agent runs closes it too ([`close_left`]).
 //!
-//! Only a session that a person started on a cloud machine has it. Elsewhere, for a linked session and for one that
-//! Gateway owns, a wait ends at its limit, as an error that says what to do.
+//! Only a session that a person started on a cloud machine has it. Elsewhere, for a linked session, for one that Gateway
+//! owns and for a turn that another session's message or result starts, a wait ends at its limit, as an error that says
+//! what to do.
 
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use nexus_task::Boxed;
+use tokio::sync::Notify;
+
 use crate::event::{Decision, NoticeKind, SessionAgent, StoredEvent, WbEvent};
 use crate::sign_in_wait::{self, Asks, Start};
 use crate::store::ThreadRecord;
-use crate::{Live, StopReason, Workbench, now_ms};
+use crate::{
+    AdmittedExecution, Live, Say, StartKind, StartTurn, StopReason, Workbench, gateway_owned, now_ms, start_timing,
+};
 
 /// How long a wait holds the machine, from when this run of the host began to wait ([`crate::Config::sign_in_holds`]).
 pub(crate) const HOLDS: Duration = Duration::from_secs(15 * 60);
@@ -99,11 +107,70 @@ pub(crate) fn closed(request_id: String, signed_in: bool) -> WbEvent {
     }
 }
 
-/// What the person signs in to for `agent`.
-fn service(agent: SessionAgent) -> &'static str {
-    match agent {
-        SessionAgent::Codex => "ChatGPT",
-        agent => crate::driver::label(agent),
+tokio::task_local! {
+    /// Told when the start's prompt opens. Unset for a start that nobody lets go on by itself.
+    static OPENED: Arc<Notify>;
+}
+
+/// [`Workbench::start`], until the run started or its prompt opened. From then on the start goes on by itself: a failure
+/// after that is in the session's log, as every failed launch is.
+pub(crate) async fn run(
+    workbench: &Workbench,
+    record: ThreadRecord,
+    first: Say,
+    seq: i64,
+    turn: StartTurn,
+    admitted: Option<&AdmittedExecution>,
+) -> crate::Result<bool> {
+    // The sender of such a message waits for how its start ends, so it never asks.
+    if !matches!(turn.kind, StartKind::Person | StartKind::Linked) {
+        return nexus_task::boxed(|| workbench.start(record, first, seq, turn, 0, admitted)).await;
+    }
+    let id = record.summary.id.clone();
+    let opened = Arc::new(Notify::new());
+    let mut start = whole(
+        workbench.clone(),
+        record,
+        first,
+        seq,
+        turn,
+        admitted.cloned(),
+        opened.clone(),
+    );
+    tokio::select! {
+        biased;
+        started = &mut start => return started,
+        () = opened.notified() => {}
+    }
+    nexus_task::spawn(async move {
+        if let Err(error) = start.await {
+            eprintln!("nexus-workbench: {id}: the start that waited for a sign-in failed: {error}");
+        }
+    });
+    Ok(true)
+}
+
+/// The start as one future that another task may finish. It keeps the timing and the origin of the call that began it.
+/// Not an `async fn`: a start can lead to another one, and the compiler needs a named type to stop at.
+fn whole(
+    workbench: Workbench,
+    record: ThreadRecord,
+    first: Say,
+    seq: i64,
+    turn: StartTurn,
+    admitted: Option<AdmittedExecution>,
+    opened: Arc<Notify>,
+) -> Boxed<'static, crate::Result<bool>> {
+    let start =
+        nexus_task::boxed(move || async move { workbench.start(record, first, seq, turn, 0, admitted.as_ref()).await });
+    let start: Boxed<'static, _> = Box::pin(OPENED.scope(opened, start));
+    let start: Boxed<'static, _> = match start_timing::current() {
+        Some(timing) => Box::pin(timing.scope(start)),
+        None => start,
+    };
+    match gateway_owned::origin() {
+        Some(origin) => Box::pin(gateway_owned::scoped(origin, start)),
+        None => start,
     }
 }
 
@@ -112,11 +179,13 @@ struct Asker {
     workbench: Workbench,
     thread_id: String,
     live: Arc<Live>,
+    opened: Arc<Notify>,
 }
 
 impl Asks for Asker {
     fn opens(&self, agent: SessionAgent) {
         open_for(&self.workbench, &self.thread_id, &self.live, agent);
+        self.opened.notify_one();
     }
 
     fn signed_in(&self) {
@@ -135,11 +204,12 @@ pub(crate) fn start(workbench: &Workbench, record: &ThreadRecord, live: &Arc<Liv
             None
         }
     };
-    let asks = workbench.config().machine_awake.is_some()
+    let may_ask = workbench.config().machine_awake.is_some()
         && record.summary.parent_thread_id.is_none()
         && !crate::bot_turns::owned(&workbench.store(), id).unwrap_or(true);
+    let opened = OPENED.try_with(Clone::clone).ok().filter(|_| may_ask);
     match left {
-        Some(open) if asks && open.agent == live.agent => {
+        Some(open) if opened.is_some() && open.agent == live.agent => {
             let holds_until = from_now(workbench);
             let mut marks = live.marks();
             marks.goes_on(open.request_id.clone(), open.seq);
@@ -154,11 +224,12 @@ pub(crate) fn start(workbench: &Workbench, record: &ThreadRecord, live: &Arc<Liv
     let stop = live.clone();
     Start {
         stopped: Arc::new(move || stop.state().stop.is_some()),
-        asks: asks.then(|| {
+        asks: opened.map(|opened| {
             Arc::new(Asker {
                 workbench: workbench.clone(),
                 thread_id: id.clone(),
                 live: live.clone(),
+                opened,
             }) as Arc<dyn Asks>
         }),
     }
@@ -194,8 +265,12 @@ fn open_for(workbench: &Workbench, thread_id: &str, live: &Live, agent: SessionA
         request_id
     };
     let row = NoticeKind::SignInWait { request_id, agent };
-    let text = format!("Sign in to {} to start this session.", service(agent));
-    log(workbench, thread_id, live, row.notice(text));
+    log(
+        workbench,
+        thread_id,
+        live,
+        row.notice(nexus_protocol::prompt_events::sign_in_summary(agent)),
+    );
 }
 
 /// Closes the prompt that the run `live` waits on, if it has one.

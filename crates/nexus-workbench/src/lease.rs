@@ -317,6 +317,15 @@ impl Lease {
             .any(|claim| claim.thread == thread && kind(claim.work))
     }
 
+    /// Whether session `thread` has a turn that holds the machine no more: a start that waited too long for its person to
+    /// sign in.
+    pub fn let_go(&self, thread: &str) -> bool {
+        let mut turns = (self.claims.iter())
+            .filter(|claim| claim.thread == thread && claim.work.is_turn())
+            .peekable();
+        turns.peek().is_some() && turns.all(|claim| !claim.live(self.now))
+    }
+
     /// Whether work holds the machine against a stop for `why`. A sleep waits for the claims that hold it now
     /// ([`Lease::held`]). An update waits for every claim whose work it would end ([`Work::holds_an_update`]): for a
     /// question past its answer wait too, since only a sleep lets the person's answer wait run out.
