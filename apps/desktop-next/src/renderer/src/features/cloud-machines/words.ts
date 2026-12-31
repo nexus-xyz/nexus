@@ -74,7 +74,7 @@ const working = ({ work }: CloudMachine) => {
   return first && `Running: ${first.label.trim() || 'the agent'}${more.length ? ` and ${more.length} more` : ''}`
 }
 
-export type NowRow = { id: string; name: string; state: string; tone: 'awake' | 'soon' | 'other'; line?: string; action?: 'wake' | 'sleep' }
+export type NowRow = { id: string; name: string; state: string; tone: 'awake' | 'soon' | 'other'; line?: string; /** The whole story, for whoever asks. */ more?: string; action?: 'wake' | 'sleep' }
 
 const SOON = 15 * 60_000
 
@@ -90,8 +90,8 @@ export function nowRow(machine: CloudMachine, now: number, clock: (at: number) =
   }
   if (state === 'sleeping') {
     const slept = sleepingSince === undefined ? '' : `Slept at ${clock(sleepingSince)}${stopReason === 'idle' ? ' when idle' : ''}.`
-    const runs = nextRunAt !== undefined && nextRunAt > now ? `Wakes at ${clock(nextRunAt)} for a scheduled run.` : ''
-    return { ...row, state: 'Asleep', tone: 'other', line: [slept, runs].filter(Boolean).join(' ') || undefined, action: 'wake' }
+    const wakes = nextRunAt !== undefined && nextRunAt > now ? `Wakes at ${clock(nextRunAt)}` : undefined
+    return { ...row, state: 'Asleep', tone: 'other', line: wakes, more: [slept, wakes && `${wakes} for a scheduled run.`].filter(Boolean).join(' ') || undefined, action: 'wake' }
   }
   const words: Record<string, string> = { queued: 'Waiting for a free machine', stopping: 'Going to sleep', failed: 'Failed', gone: 'Deleted' }
   return { ...row, state: words[state] ?? 'Starting', tone: 'other' }

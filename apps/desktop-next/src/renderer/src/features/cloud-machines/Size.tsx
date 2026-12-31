@@ -1,6 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { Row, Section, SHARED, useFailure } from '@/features/settings'
-import { cn } from '@/lib/cn'
 import { useAccess } from '@/models/access'
 import { navigate } from '@/models/navigation'
 import { failed } from '@/models/notices'
@@ -8,24 +7,16 @@ import { call } from '@/services/platform'
 import type { MachineSettings } from '@shared/rest/cloud'
 import { Button } from '@/ui'
 import { type Tile, Tiles } from '@/ui/Tiles'
+import { Blocks } from './SizeMark'
 import { shapeOf, SIZES, sizeName, useMachineSettings } from './sizes'
 
 // How big the person's cloud machines are. Auto is what most need: it starts in the middle and grows by itself.
 
-const BLOCKS: Record<string, number> = { small: 1, default: 2, large: 4, xlarge: 8 }
-
-/** A machine drawn as blocks: each is 2 CPUs and 4 GB. Auto shows the ones it may add. */
-function Blocks({ size }: { size: string }) {
-  const auto = size === 'auto'
-  const count = auto ? 4 : (BLOCKS[size] ?? 2)
-  return (
-    <span aria-hidden className="flex flex-1 items-center justify-center gap-1 bg-background">
-      {Array.from({ length: count }, (_, at) => (
-        <span key={at} className={cn('block h-7 w-2.5 rounded-xs', auto && at > 1 ? 'border border-dashed border-icon' : 'bg-icon')} />
-      ))}
-    </span>
-  )
-}
+const picture = (size: string) => (
+  <span className="flex flex-1 items-center justify-center bg-background">
+    <Blocks size={size} />
+  </span>
+)
 
 export function Size() {
   const settings = useMachineSettings()
@@ -57,8 +48,8 @@ export function Size() {
     )
   }
   const tiles: Tile<string>[] = [
-    { value: 'auto', label: 'Auto', hint: 'Grows if needed', picture: <Blocks size="auto" /> },
-    ...sizes.map((one) => ({ value: one.id, label: sizeName(one.id), hint: shapeOf(one), locked: !one.allowed, picture: <Blocks size={one.id} /> })),
+    { value: 'auto', label: 'Auto', hint: 'Grows if needed', picture: picture('auto') },
+    ...sizes.map((one) => ({ value: one.id, label: sizeName(one.id), hint: shapeOf(one), locked: !one.allowed, picture: picture(one.id) })),
   ]
   const missing = sizes.find((one) => !one.allowed)
   const picked = sizes.find((one) => one.id === size)
@@ -70,7 +61,8 @@ export function Size() {
       foot={size === 'auto' ? undefined : `For new machines, and for sleeping ones when they wake.${cost}`}
       action={
         missing && access.can('org.billing') ? (
-          <Button size="sm" variant="ghost" onClick={() => navigate('settings', { section: 'billing', row: 'plan' })}>
+          // As high as the title's line, so that the cards stand where they stand without it.
+          <Button size="sm" variant="ghost" className="-my-1" onClick={() => navigate('settings', { section: 'billing', row: 'plan' })}>
             Upgrade for {sizeName(missing.id)}
           </Button>
         ) : undefined

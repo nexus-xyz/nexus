@@ -50,7 +50,7 @@ const machine = (world: World, id: string) => {
   return found
 }
 
-/** `largeLocked` in a world: a plan without the large size. */
+/** `largeLocked` in a world: a plan without the large size. `noSizes`: a server from before the sizes. */
 const SIZES = [
   { id: 'small', cpus: 2, memoryGb: 4, hours: 0.5, allowed: true },
   { id: 'default', cpus: 4, memoryGb: 8, hours: 1, allowed: true },
@@ -60,13 +60,15 @@ const picked = (world: World) => part<{ size: string }>(world, 'machineSize', ()
 const RAN = [3 * 60 + 24, 12 * 60 + 5, 38]
 const machineSettings = (world: World) => {
   const own = machines(world).map(({ id }, at) => ({ id, size: at === 1 ? 'large' : 'default', ranMs: (RAN[at] ?? 90) * 60_000 }))
-  const { largeLocked } = (world.rest ?? {}) as { largeLocked?: boolean }
+  const { largeLocked, noSizes } = (world.rest ?? {}) as { largeLocked?: boolean; noSizes?: boolean }
+  if (noSizes) throw new Refused(404, 'not_found', 'no such endpoint')
   return { size: picked(world).size, sizes: SIZES.map((one) => (one.id === 'large' && largeLocked ? { ...one, allowed: false } : one)), machines: own, ranMs: own.reduce((sum, one) => sum + one.ranMs, 25 * 60 * 60_000), since: ago(60 * 24 * 20) }
 }
 
 export default {
   'GET /v1/cloud/machine-settings': ({ world }) => machineSettings(world),
   'PUT /v1/cloud/machine-settings': ({ world, body }) => {
+    machineSettings(world)
     const { size } = (body ?? {}) as { size?: string }
     if (size !== 'auto' && !SIZES.some((one) => one.id === size)) throw new Refused(400, 'invalid_machine_size', 'No such size.')
     picked(world).size = size!

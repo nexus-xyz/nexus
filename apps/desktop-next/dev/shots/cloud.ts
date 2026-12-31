@@ -575,7 +575,51 @@ export default {
       await page.getByRole('radio', { name: /^Large/, checked: true }).waitFor()
     },
   },
-  'size-locked': { refused: OLDER, world: 'large-locked', path: '/settings?section=cloud-machines', run: (page) => page.getByRole('button', { name: 'Upgrade for Large' }).waitFor() },
+  'size-locked': {
+    refused: OLDER,
+    world: 'large-locked',
+    path: '/settings?section=cloud-machines',
+    run: async (page) => {
+      const upgrade = page.locator('button', { hasText: 'Upgrade for Large' })
+      await upgrade.waitFor()
+      const top = async () => (await page.getByRole('radio', { name: /^Auto/ }).boundingBox())!.y
+      const before = await top()
+      await upgrade.evaluate((el) => (el.style.display = 'none'))
+      assert.equal(await top(), before, 'the cards move when the way to upgrade shows')
+      await upgrade.evaluate((el) => (el.style.display = ''))
+    },
+  },
+  // A server from before the sizes: no size, no time, and everything that is left works.
+  'no-sizes': {
+    refused: OLDER,
+    world: 'no-sizes',
+    path: '/settings?section=cloud-machines',
+    size: [1280, 1500],
+    run: async (page) => {
+      const put = page.getByRole('button', { name: 'Put to sleep: Check the release notes' })
+      await put.waitFor()
+      await page.getByRole('combobox', { name: 'Sleep after' }).waitFor()
+      const asked = () => page.evaluate(() => performance.getEntriesByType('resource').filter((one) => one.name.endsWith('/v1/cloud/machine-settings')).length)
+      assert.equal(await asked(), 1)
+      assert.equal(await page.getByRole('region', { name: 'Size' }).count(), 0)
+      assert.equal(await page.getByRole('radio', { name: /^(Auto|Small|Medium|Large)/ }).count(), 0)
+      assert.equal(await page.locator('main').getByText(/this month|Couldn't/i).count(), 0)
+      await put.click()
+      const wake = page.getByRole('button', { name: 'Wake: Check the release notes' })
+      await wake.click()
+      await wake.waitFor({ state: 'detached' })
+      await put.waitFor({ timeout: 20_000 })
+      await page.getByRole('combobox', { name: 'Sleep after' }).click()
+      await page.getByRole('option', { name: '1 hour' }).click()
+      await page.getByRole('combobox', { name: 'Sleep after' }).getByText('1 hour').waitFor()
+      await page.getByRole('button', { name: 'More options' }).click()
+      await page.getByRole('switch', { name: 'Browser work' }).click()
+      await page.getByRole('switch', { name: 'Browser work', checked: false }).waitFor()
+      await page.getByRole('button', { name: 'More options' }).click()
+      assert.equal(await page.getByRole('alert').count(), 0)
+      assert.equal(await asked(), 1)
+    },
+  },
   awake: {
     refused: OLDER,
     path: '/settings?section=keep-awake',
