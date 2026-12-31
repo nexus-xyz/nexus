@@ -241,7 +241,7 @@ function UserMessage({ row, session }: { row: Extract<Row, { kind: 'user' }>; se
       {row.finds === GETS_STARTED ? <Greeting /> : said.body && <Said body={said.body} session={session} id={key} />}
       {row.earlier && <Versions earlier={row.earlier} />}
       {sending === 'sending' && <OnItsWay id={key.slice(5)} session={session} />}
-      {!sending && row.finds !== GETS_STARTED && <div className="-mb-0.5 h-[22px]"><Late><MessageActions session={session} text={text} images={images} seq={row.seq} at={row.at} /></Late></div>}
+      {!sending && row.finds !== GETS_STARTED && <div className="-mb-0.5 h-[22px] phone:h-8"><Late><MessageActions session={session} text={text} images={images} seq={row.seq} at={row.at} /></Late></div>}
       {(sending === 'failed' || sending === 'unanswered') && (
         <div role="alert" className={cn('flex items-center gap-2 text-xs', sending === 'failed' ? 'text-destructive' : 'text-muted-foreground')}>
           {sending === 'failed' ? `Not sent. ${error}` : "No reply from Nexus yet, so your message may have been sent. You can safely try again: it won't be sent twice."}

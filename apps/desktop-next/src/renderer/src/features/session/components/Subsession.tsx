@@ -78,9 +78,10 @@ export function SubsessionCard({ child, prompt, more }: { child: string; prompt?
         open={open}
         onPress={() => setOpen(!open)}
         run={RUNS[state]}
+        below
         facts={
           <span className="flex items-center gap-2">
-            {row?.agent && <Who row={row} className="@max-[480px]:hidden" />}
+            {row?.agent && <Who row={row} />}
             <Swap of={starting ? 'starting' : state} className={cn(state === 'needs' ? 'text-foreground' : state === 'failed' ? 'text-destructive' : state === 'running' && !starting && '-ml-2')}>
               {starting ? <span className="shimmer">Starting in the cloud</span> : WORDS[state]}
             </Swap>
@@ -138,7 +139,8 @@ function Now({ child, state, agent }: { child: string; state: CardState; agent?:
   if (state === 'needs') {
     if (tools.length)
       return (
-        <div data-prompts>
+        // In a narrow card it starts at the edge: a command that is cut cannot be allowed at once.
+        <div data-prompts className="@max-[480px]:-ml-7">
           <Requests session={child} prompts={tools} agent={agent} quiet bare />
         </div>
       )

@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert'
 import type { Page } from 'playwright-core'
+import { touch } from './phone-composer'
 import type { Shots } from './shots'
 
 const card = (page: Page, title: string) => page.getByRole('article', { name: `Subsession: ${title}` })
@@ -29,6 +30,18 @@ export default {
       assert.equal(await asked.getByRole('group', { name: 'Claude Code wants to run a command' }).count(), 0, 'the card opened by itself')
       assert.notEqual(await page.evaluate(() => document.activeElement?.textContent), 'Allow', 'the card took the focus')
       await asked.scrollIntoViewIfNeeded()
+    },
+  },
+  // On a phone the name and the command are whole, so it is allowed at once.
+  'asks-phone': {
+    ...lead,
+    size: [390, 844],
+    run: async (page) => {
+      await touch(page)
+      const asked = card(page, 'Schema for the limit')
+      await asked.getByRole('button', { name: 'Allow', exact: true }).waitFor()
+      assert.ok(await asked.getByText('Schema for the limit', { exact: true }).evaluate((el) => el.scrollWidth <= el.clientWidth), 'clipped subsession title')
+      await asked.evaluate((el) => el.scrollIntoView({ block: 'center' }))
     },
   },
   answered: {

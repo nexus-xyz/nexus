@@ -35,7 +35,7 @@ export function AgentCard({ row, session }: { row: ToolRow; session: string }) {
   return (
     <article aria-label={`Sub-agent: ${node.name}`} className={cn('p-1', SURFACE)}>
       <CardRow picture={<CallPicture of="agent" />} open={open} onPress={() => setOpen(!open)} run={RUNS[state]} waits={state === 'needs'} facts={open && facts}>
-        <span className={cn('min-w-0 truncate text-foreground', !open && 'max-w-[45%] shrink-0')}>{node.name}</span>
+        <span className={cn('min-w-0 truncate text-foreground', !open && NAME[state === 'needs' ? 'waits' : 'works'])}>{node.name}</span>
         {!open && <AgentLine row={row} className="flex-1" />}
         <AgentStatus node={{ ...node, state }} />
       </CardRow>
@@ -46,10 +46,13 @@ export function AgentCard({ row, session }: { row: ToolRow; session: string }) {
   )
 }
 
+/** The name on a closed line. In a narrow card one that waits has the line to itself: what it asks is over the composer. */
+export const NAME = { works: 'max-w-[45%] shrink-0', waits: 'max-w-[45%] shrink-0 @max-[480px]:max-w-none @max-[480px]:shrink @max-[480px]:grow' }
+
 /** What a closed sub-agent says on its one line. A request is brighter; the rest is quiet. */
 export function AgentLine({ row, className }: { row: ToolRow; className?: string }) {
   const state = agentState(row)
-  return <LiveCall call={agentLine(row)} still={state !== 'running'} className={cn('min-w-0 gap-1.5 overflow-hidden text-sm', state === 'needs' ? 'text-foreground' : 'text-muted-foreground', className)} />
+  return <LiveCall call={agentLine(row)} still={state !== 'running'} className={cn('min-w-0 gap-1.5 overflow-hidden text-sm', state === 'needs' ? 'text-foreground @max-[480px]:hidden' : 'text-muted-foreground', className)} />
 }
 
 /** An open sub-agent: its task, its steps, then what runs now or the report it ended with. */
