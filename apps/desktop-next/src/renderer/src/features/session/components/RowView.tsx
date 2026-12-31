@@ -32,7 +32,7 @@ import { GETS_STARTED, STEP } from '@shared/nexus-agent/words'
 import { CitedAnswer, quotesPages } from '@/features/pdf'
 import { serviceNamed } from '@/lib/toolWords'
 import { CallPicture } from './CallLogo'
-import { CardRow, StepRow, UNDER } from './StepRow'
+import { CardRow, SURFACE, UNDER } from './StepRow'
 import { isAgentCall } from '../callWords'
 import { startedOf } from '../subsessions'
 import { writtenPage } from '@/lib/writtenPage'
@@ -92,7 +92,7 @@ export const RowView = memo(function RowView({ row, session, latest, live }: { r
         )
       if (isAgentCall(row))
         return (
-          <Suspense fallback={<div className="h-9" />}>
+          <Suspense fallback={<div className={cn('h-11', SURFACE)} />}>
             <AgentCard row={row} session={session} />
           </Suspense>
         )
@@ -241,7 +241,7 @@ function UserMessage({ row, session }: { row: Extract<Row, { kind: 'user' }>; se
       {row.finds === GETS_STARTED ? <Greeting /> : said.body && <Said body={said.body} session={session} id={key} />}
       {row.earlier && <Versions earlier={row.earlier} />}
       {sending === 'sending' && <OnItsWay id={key.slice(5)} session={session} />}
-      {!sending && row.finds !== GETS_STARTED && <div className="-mb-0.5 h-[22px]"><Late><MessageActions session={session} text={text} images={images} seq={row.seq} at={row.at} /></Late></div>}
+      {!sending && row.finds !== GETS_STARTED && <div className="-mb-0.5 h-[22px] phone:h-8"><Late><MessageActions session={session} text={text} images={images} seq={row.seq} at={row.at} /></Late></div>}
       {(sending === 'failed' || sending === 'unanswered') && (
         <div role="alert" className={cn('flex items-center gap-2 text-xs', sending === 'failed' ? 'text-destructive' : 'text-muted-foreground')}>
           {sending === 'failed' ? `Not sent. ${error}` : "No reply from Nexus yet, so your message may have been sent. You can safely try again: it won't be sent twice."}
@@ -301,21 +301,18 @@ function Inbox({ row: { from, relation, text, state, session } }: { row: { from:
   const [open, setOpen] = useState(false)
   const who = relation === 'notice' ? `Nexus notice about ${from}` : `Message from ${from}`
   return (
-    <div>
-      <StepRow open={open} onPress={() => setOpen(!open)}>
-        <span className="shrink-0 text-foreground">{who}</span>
-        {!open && <span className="min-w-0 truncate">{text.split('\n')[0]}</span>}
-        {state && <span className="ml-auto shrink-0 text-xs text-faint">{INBOX[state] ?? state}</span>}
-      </StepRow>
-      <Collapse open={open} room="at-once">
-        <div className="flex flex-col items-start gap-1 py-1">
-          <div className="selectable text-sm whitespace-pre-wrap text-foreground">{text}</div>
-          {session && (
-            <button type="button" className="focus-ring rounded-sm text-xs text-muted-foreground hover:text-foreground" onClick={() => navigate('session', { session })}>
-              Open {from}
-            </button>
-          )}
-        </div>
+    <div className={cn('p-1', SURFACE)}>
+      <CardRow picture={<CallPicture of="sessions" />} open={open} onPress={() => setOpen(!open)} facts={state && <Swap of={state}>{INBOX[state] ?? state}</Swap>}>
+        <span className="max-w-full shrink-0 truncate text-foreground">{who}</span>
+        {!open && <span className="animate-fade min-w-0 truncate">{text.split('\n')[0]}</span>}
+      </CardRow>
+      <Collapse open={open} room="at-once" className={cn('flex flex-col items-start gap-1 pt-1 pb-2', UNDER)}>
+        <div className="selectable text-sm whitespace-pre-wrap text-foreground">{text}</div>
+        {session && (
+          <button type="button" className="focus-ring rounded-sm text-xs text-muted-foreground hover:text-foreground" onClick={() => navigate('session', { session })}>
+            Open {from}
+          </button>
+        )}
       </Collapse>
     </div>
   )

@@ -5,12 +5,12 @@ import type { Shots } from './shots'
 const card = (page: Page, name: string) => page.getByRole('article', { name: `Sub-agent: ${name}` })
 const head = (card: Locator) => card.getByRole('button').first()
 
-/** Closed, a card is one line however much its sub-agent did, and none of its steps shows. */
+/** Closed, a card is one line however much its sub-agent did, as high as every card of one line, and none of its steps shows. */
 async function oneLine(card: Locator) {
   await card.waitFor()
   assert.equal(await head(card).getAttribute('aria-expanded'), 'false', 'the card started open')
   const box = (await card.boundingBox())!
-  assert.ok(box.height <= 40, `a closed card is ${box.height}px tall`)
+  assert.ok(box.height <= 44, `a closed card is ${box.height}px tall`)
   assert.equal(await card.getByText('Now the code. Start with Claude.').count(), 0, 'a closed card shows a step')
 }
 

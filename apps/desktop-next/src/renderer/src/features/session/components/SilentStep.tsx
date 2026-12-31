@@ -14,8 +14,7 @@ import { Stored } from '../stored'
 import { silentNow } from '../silentState'
 import { useClosed } from './States'
 import { CallPicture } from './CallLogo'
-import { CardRow, UNDER } from './StepRow'
-import { SURFACE } from './StepsCard'
+import { CardRow, SURFACE, UNDER } from './StepRow'
 
 type Note = Extract<Row, { kind: 'note' }>
 

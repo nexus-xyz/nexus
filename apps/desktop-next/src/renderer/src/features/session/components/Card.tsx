@@ -4,7 +4,7 @@ import { type Answer, answerPrompt } from '@/models/sessions/answers'
 import type { Prompt } from '@/models/sessions'
 import { keyCaps } from '@/models/keys'
 import { cn } from '@/lib/cn'
-import { AgentMark, AgentTile, Button, Input, Keys } from '@/ui'
+import { AgentMark, AgentTile, Button, Input, Keys, Swap } from '@/ui'
 import { mayAllow, mayClick, type Shown, show, typing } from '../approval'
 import { useSending } from '../sending'
 
@@ -64,7 +64,7 @@ export function Card({ title, fullTitle, about, agent, logo, place, note, error,
         </header>
         {/* Beside its title, and in a narrow window under all of it. */}
         <div className="flex items-center gap-1.5 self-start @max-[480px]:order-last @max-[480px]:col-span-2 @max-[480px]:justify-end @max-[480px]:pt-1">
-          {note && <span className="mr-1 text-xs text-faint">{note}</span>}
+          {note && <Swap of={typeof note === 'string' ? note : undefined} className="mr-1 text-xs text-faint">{note}</Swap>}
           {footer}
         </div>
         <div className="col-span-2 -ml-0.5 flex max-h-[40vh] min-h-0 flex-col gap-1.5 empty:hidden [&>p]:pl-[30px]">{children}</div>
@@ -95,7 +95,7 @@ export function Card({ title, fullTitle, about, agent, logo, place, note, error,
           </p>
         )}
         <footer data-answers className="mt-auto flex flex-row-reverse flex-wrap-reverse items-center justify-end gap-2 pl-11 [[data-hide-agent-logos]_&]:pl-0">
-          {note && <span className="mr-auto min-w-0 truncate text-xs phone:basis-full text-muted-foreground">{note}</span>}
+          {note && <Swap of={typeof note === 'string' ? note : undefined} line className="mr-auto w-auto! text-xs phone:basis-full text-muted-foreground"><span className="truncate">{note}</span></Swap>}
           {footer}
         </footer>
       </section>
@@ -116,7 +116,7 @@ export function Card({ title, fullTitle, about, agent, logo, place, note, error,
         </p>
       )}
       <footer className="@container/footer flex flex-wrap items-center justify-end gap-2">
-        {note && <span className="mr-auto min-w-0 truncate text-xs phone:basis-full text-muted-foreground">{note}</span>}
+        {note && <Swap of={typeof note === 'string' ? note : undefined} line className="mr-auto w-auto! text-xs phone:basis-full text-muted-foreground"><span className="truncate">{note}</span></Swap>}
         {footer}
       </footer>
     </section>

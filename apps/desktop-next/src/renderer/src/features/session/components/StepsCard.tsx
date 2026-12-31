@@ -9,12 +9,10 @@ import { isBad, tookOf, tookTogether } from '../steps'
 import { CallPicture } from './CallLogo'
 import { NowRow } from './NowRow'
 import { RowView } from './RowView'
+import { SURFACE } from './StepRow'
 
 /** A header stays this long at least, in ms, so that each one is seen while many quick steps come in. */
 const LEAST = 250
-
-/** The ground of what an agent did. */
-export const SURFACE = 'rounded-lg bg-well shadow-panel'
 
 /**
  * What the agent did between two answers: a line that says it, and a row for each step. While the agent is at it the

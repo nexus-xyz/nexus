@@ -221,7 +221,7 @@ function Whole({ session, prompt, more, agent }: CardProps) {
             </button>
           ))}
         {now && !review && (
-          <fieldset key={now.id} className="flex flex-col gap-1.5">
+          <fieldset key={now.id} className="animate-fade flex flex-col gap-1.5">
             {!page && <legend className="selectable mb-2 text-foreground">{showHidden(now.question)}</legend>}
             {now.many && <p className="text-xs text-muted-foreground">Choose one or more.</p>}
             {now.options.map(({ label, description }, at) => {

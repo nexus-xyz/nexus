@@ -2,15 +2,20 @@ import { useState } from 'react'
 import type { ToolRow } from '@/models/registry'
 import { cn } from '@/lib/cn'
 import { modelName } from '@/lib/format'
-import { Button, Chevron, Collapse, Spinner } from '@/ui'
+import { Button, Collapse, type Run, Spinner } from '@/ui'
 import { Markdown } from '@/ui/Markdown'
 import { agentLine, agentState, reportOf, runningStep } from '../agentCard'
 import { callNow, liveCall } from '../callWords'
-import { taskNode } from '../crewTree'
+import { type AgentNode, taskNode } from '../crewTree'
 import { useFoundAt } from '../find'
-import { AgentMark, AgentStatus } from './AgentStatus'
+import { AgentStatus } from './AgentStatus'
 import { AgentSteps } from './AgentSteps'
+import { CallPicture } from './CallLogo'
 import { LiveCall } from './LiveCall'
+import { CardRow, SURFACE, UNDER } from './StepRow'
+
+/** How a sub-agent stands, as the mark at the end of its row. */
+export const RUNS: Record<AgentNode['state'], Run> = { running: 'running', needs: 'waiting', failed: 'bad', completed: 'done', stopped: 'over' }
 
 /**
  * A sub-agent that its parent started with a Task call. Closed, it is always one line, however long it works: what it
@@ -28,28 +33,26 @@ export function AgentCard({ row, session }: { row: ToolRow; session: string }) {
   const state = agentState(row)
   const facts = [node.role, node.model && modelName(node.model)].filter(Boolean).join(' · ')
   return (
-    <article aria-label={`Sub-agent: ${node.name}`} className="rounded-md bg-card ring-1 ring-ring-panel">
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="focus-ring flex h-9 w-full items-center gap-2 rounded-md px-3 text-left text-sm">
-        <AgentMark node={{ ...node, state }} />
-        <span className={cn('min-w-0 truncate text-foreground', open ? 'flex-1' : 'max-w-[45%] shrink-0')}>{node.name}</span>
+    <article aria-label={`Sub-agent: ${node.name}`} className={cn('p-1', SURFACE)}>
+      <CardRow picture={<CallPicture of="agent" />} open={open} onPress={() => setOpen(!open)} run={RUNS[state]} waits={state === 'needs'} below facts={open && facts}>
+        <span className={cn('min-w-0 truncate text-foreground', !open && NAME[state === 'needs' ? 'waits' : 'works'])}>{node.name}</span>
         {!open && <AgentLine row={row} className="flex-1" />}
-        {open && facts && <span className="shrink-0 truncate text-xs text-faint">{facts}</span>}
         <AgentStatus node={{ ...node, state }} />
-        <Chevron open={open} className="shrink-0 text-faint" />
-      </button>
-      <Collapse open={open} room="at-once">
-        <div className="px-3 pb-2">
-          <AgentBody row={row} session={session} />
-        </div>
+      </CardRow>
+      <Collapse open={open} room="at-once" className={cn(UNDER, 'pt-1 pb-2')}>
+        <AgentBody row={row} session={session} />
       </Collapse>
     </article>
   )
 }
 
-/** What a closed sub-agent says on its one line. A request is in the waiting colour; the rest is quiet. */
+/** The name on a closed line. In a narrow card one that waits has the line to itself: what it asks is over the composer. */
+export const NAME = { works: 'max-w-[45%] shrink-0', waits: 'max-w-[45%] shrink-0 @max-[480px]:max-w-none @max-[480px]:shrink @max-[480px]:grow' }
+
+/** What a closed sub-agent says on its one line. A request is brighter; the rest is quiet. */
 export function AgentLine({ row, className }: { row: ToolRow; className?: string }) {
   const state = agentState(row)
-  return <LiveCall call={agentLine(row)} still={state !== 'running'} className={cn('min-w-0 gap-1.5 overflow-hidden text-sm', state === 'needs' ? 'text-waiting' : 'text-muted-foreground', className)} />
+  return <LiveCall call={agentLine(row)} still={state !== 'running'} className={cn('min-w-0 gap-1.5 overflow-hidden text-sm', state === 'needs' ? 'text-foreground @max-[480px]:hidden' : 'text-muted-foreground', className)} />
 }
 
 /** An open sub-agent: its task, its steps, then what runs now or the report it ended with. */
@@ -81,7 +84,7 @@ export function AgentBody({ row, session }: { row: ToolRow; session: string }) {
 function Task({ text }: { text: string }) {
   const [whole, setWhole] = useState(false)
   return (
-    <div className="rounded-sm bg-well px-3 py-2 text-sm text-muted-foreground">
+    <div className="text-sm text-muted-foreground">
       <p className={cn('selectable whitespace-pre-wrap', !whole && 'line-clamp-2')}>{text}</p>
       {(text.length > 160 || text.includes('\n')) && (
         <button type="button" onClick={() => setWhole(!whole)} className="focus-ring rounded-sm text-xs hover:text-foreground">

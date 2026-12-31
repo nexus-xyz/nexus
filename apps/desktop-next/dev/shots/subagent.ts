@@ -19,6 +19,7 @@ export default {
     path: '/session/cs_sub',
     run: async (page) => {
       const log = page.getByRole('log')
+      await log.getByRole('article', { name: /^Sub-agent: / }).getByRole('button').first().click()
       await log.getByText('profile.ts', { exact: true }).first().waitFor()
       await log.getByRole('button', { name: /Explored a file, ran a command/ }).click()
       await log.getByText('git status --short', { exact: true }).waitFor()
