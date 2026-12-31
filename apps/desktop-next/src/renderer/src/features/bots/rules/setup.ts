@@ -48,7 +48,7 @@ export function linesOf({ projects, add, remove }: Pick<SetupChange, 'projects' 
     ...groupsOf(zoned).map((group): SetupLine => {
       const [first] = group as [Trigger, ...Trigger[]]
       const [repos, other] = [reposOf(group), zoneOf(first, zone)]
-      const perDay = group.length === 1 && first.schedule ? runsPerDay(first.schedule.cron) : undefined
+      const perDay = group.length === 1 && first.schedule?.cron ? runsPerDay(first.schedule.cron) : undefined
       return { kind: first.kind, words: [titleOf(first, names) + (other && ` (${other})`), repos.join(', '), known(first) ? '' : JSON.stringify(first.filter)].filter(Boolean).join(' · '), detail: first.prompt, added: group.map((one) => zoned.indexOf(one)), ...(perDay !== undefined && { perDay }) }
     }),
     ...remove.map((id): SetupLine => {
