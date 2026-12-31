@@ -18,7 +18,7 @@ use crate::turns::{Decision, OpenPrompt, PromptKind, PromptOption};
 pub fn sign_in_summary(agent: SessionAgent) -> String {
     let service = match agent {
         SessionAgent::Codex => "ChatGPT",
-        agent => agent.coding().map_or("Nexus", |coding| coding.entry().name),
+        agent => agent.coding().map_or("Nexus", |coding| coding.entry().identity.name),
     };
     format!("Sign in to {service} to start this session.")
 }
