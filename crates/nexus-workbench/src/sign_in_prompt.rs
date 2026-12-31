@@ -7,8 +7,9 @@
 //!   the agent is signed in, `expired` when the start is stopped or fails. The notice names the agent and nothing else.
 //! - From when it opens, the start goes on by itself ([`run`]): the call that asked for it answers, so nothing but the
 //!   prompt waits for the person.
-//! - It holds the machine for [`HOLDS`]. After that the machine may sleep, which cuts the start's turn as it cuts any
-//!   turn. The prompt stays open in the log.
+//! - It holds the machine for [`HOLDS`] from when it opened, and again when somebody wakes the machine. After that the
+//!   machine may sleep, which cuts the start's turn as it cuts any turn. The prompt stays open in the log. A wake for a
+//!   scheduled run gives it no new time ([`holds_after_a_wake`]).
 //! - The next start of the machine goes on with that turn ([`crate::restart_resume`]), up to a month later. No agent ran,
 //!   so its message goes to the agent once. The new start takes over the open prompt with its id.
 //! - A Stop while no agent runs closes it too ([`close_left`]).
@@ -31,7 +32,8 @@ use crate::{
     AdmittedExecution, Live, Say, StartKind, StartTurn, StopReason, Workbench, gateway_owned, now_ms, start_timing,
 };
 
-/// How long a wait holds the machine, from when this run of the host began to wait ([`crate::Config::sign_in_holds`]).
+/// How long a wait holds the machine, from when its prompt opened or somebody woke the machine
+/// ([`crate::Config::sign_in_holds`]).
 pub(crate) const HOLDS: Duration = Duration::from_secs(15 * 60);
 
 /// How the request id of such a prompt starts. A reader that keeps ids only knows by it that a sleep does not close it.
@@ -51,10 +53,19 @@ impl Waits {
     }
 }
 
-/// Until when a wait that begins now holds the machine, epoch ms.
-fn from_now(workbench: &Workbench) -> i64 {
+/// Until when a wait holds the machine that has its time from `since` on, epoch ms.
+fn holds_from(workbench: &Workbench, since: i64) -> i64 {
     let holds = i64::try_from(workbench.config().sign_in_holds.as_millis()).unwrap_or(i64::MAX);
-    now_ms().saturating_add(holds)
+    since.saturating_add(holds)
+}
+
+/// Until when a prompt that opened at `opened` holds the machine after a wake at `now`. A machine that wakes close to the
+/// time of a scheduled run woke for the run: the person did not come, so the prompt has what is left of its first time.
+/// The run holds the machine itself ([`crate::lease::Work::Schedule`]).
+fn holds_after_a_wake(workbench: &Workbench, opened: i64, now: i64) -> i64 {
+    let soon = now.saturating_add(crate::lease::SCHEDULE_AHEAD.as_millis() as i64);
+    let for_a_run = workbench.next_wake_at(now).is_some_and(|at| at <= soon);
+    holds_from(workbench, if for_a_run { opened } else { now })
 }
 
 /// A prompt that the log has open.
@@ -209,8 +220,8 @@ pub(crate) fn start(workbench: &Workbench, record: &ThreadRecord, live: &Arc<Liv
         && !crate::bot_turns::owned(&workbench.store(), id).unwrap_or(true);
     let opened = OPENED.try_with(Clone::clone).ok().filter(|_| may_ask);
     match left {
-        Some(open) if opened.is_some() && open.agent == live.agent => {
-            let holds_until = from_now(workbench);
+        Some((open, opened_at)) if opened.is_some() && open.agent == live.agent => {
+            let holds_until = holds_after_a_wake(workbench, opened_at, now_ms());
             let mut marks = live.marks();
             marks.goes_on(open.request_id.clone(), open.seq);
             marks.sign_in = Some(Waits {
@@ -218,7 +229,7 @@ pub(crate) fn start(workbench: &Workbench, record: &ThreadRecord, live: &Arc<Liv
                 holds_until,
             });
         }
-        Some(open) => log(workbench, id, live, closed(open.request_id, false)),
+        Some((open, _)) => log(workbench, id, live, closed(open.request_id, false)),
         None => {}
     }
     let stop = live.clone();
@@ -246,7 +257,7 @@ pub(crate) async fn within<T, E>(start: Start, launch: impl Future<Output = Resu
 }
 
 fn open_for(workbench: &Workbench, thread_id: &str, live: &Live, agent: SessionAgent) {
-    let holds_until = from_now(workbench);
+    let holds_until = holds_from(workbench, now_ms());
     let request_id = {
         let state = live.state();
         let mut marks = live.marks();
@@ -300,13 +311,13 @@ fn log(workbench: &Workbench, thread_id: &str, live: &Live, row: WbEvent) {
     }
 }
 
-pub(crate) fn left_open(workbench: &Workbench, thread_id: &str) -> crate::Result<Option<Open>> {
-    Ok(open(&workbench.reader().events_of_kinds(
-        thread_id,
-        KINDS,
-        0,
-        i64::MAX,
-    )?))
+/// The prompt that the session's log has open, and when it opened (epoch ms).
+pub(crate) fn left_open(workbench: &Workbench, thread_id: &str) -> crate::Result<Option<(Open, i64)>> {
+    let events = workbench.reader().events_of_kinds(thread_id, KINDS, 0, i64::MAX)?;
+    Ok(open(&events).and_then(|open| {
+        let at = events.iter().find(|stored| stored.seq == open.seq)?.at;
+        Some((open, at))
+    }))
 }
 
 /// The person stopped the session while no agent runs, or nothing goes on with its start: closes the prompt that the
@@ -316,7 +327,7 @@ pub(crate) fn close_left(workbench: &Workbench, thread_id: &str) {
         return;
     }
     let closed = left_open(workbench, thread_id).and_then(|left| match left {
-        Some(open) => {
+        Some((open, _)) => {
             workbench.append(thread_id, closed(open.request_id, false))?;
             workbench.emit_summary(thread_id);
             Ok(())

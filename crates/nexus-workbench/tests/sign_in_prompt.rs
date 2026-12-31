@@ -8,9 +8,12 @@ use std::sync::atomic::Ordering::SeqCst;
 use std::time::Duration;
 
 use nexus_protocol::turns::PromptKind;
-use nexus_workbench::event::{Decision, NoticeKind, SessionAgent, StoredEvent, ThreadStatus, TurnStatus, WbEvent};
+use nexus_workbench::event::{
+    Decision, NoticeKind, PermissionMode, SessionAgent, StoredEvent, ThreadStatus, TurnStatus, Via, WbEvent,
+};
 use nexus_workbench::lease::Work;
 use nexus_workbench::machine_awake::MachineAwake;
+use nexus_workbench::schedules::{ScheduleInput, When};
 use nexus_workbench::store::Store;
 use nexus_workbench::{Config, NewThread, Workbench};
 use support::*;
@@ -78,11 +81,18 @@ impl Machine {
 
     /// The machine sleeps under `workbench`, and wakes with a host in `scope`.
     async fn sleeps(&self, workbench: &Workbench, scope: &str) -> Workbench {
+        self.sleeps_and_holds(workbench, scope, Duration::from_millis(HOLDS_MS as u64))
+            .await
+    }
+
+    /// [`Machine::sleeps`], and a prompt holds the machine for `sign_in_holds` from then on.
+    async fn sleeps_and_holds(&self, workbench: &Workbench, scope: &str, sign_in_holds: Duration) -> Workbench {
         workbench.shutdown_machine().await;
         until_stopped(workbench, &self.id).await;
         let store = Store::open(&self.s.root.join("workbench.sqlite3")).expect("store");
         let config = cloud(Config {
             scope: scope.into(),
+            sign_in_holds,
             worktrees: Some(self.s.root.join("worktrees")),
             shell: nexus_workbench::process::Shell::sh(),
             ..Config::default()
@@ -190,6 +200,67 @@ async fn a_start_goes_on_after_the_machine_slept_and_asks_no_second_time() {
         let mine = |stored: &&StoredEvent| matches!(stored.event, WbEvent::User { .. });
         assert_eq!(log.iter().filter(mine).count(), 1, "{agent:?}");
         machine.end(last).await;
+    }
+}
+
+/// A run every `minutes`, saved now.
+fn schedules(s: &Setup, workbench: &Workbench, minutes: u32) {
+    let input = ScheduleInput {
+        project_id: s.project.clone(),
+        title: Some("Triage".into()),
+        prompt: "Triage the new issues".into(),
+        agent: SessionAgent::Claude,
+        model: None,
+        permission_mode: PermissionMode::AcceptEdits,
+        effort: None,
+        via: Via::Subscription,
+        worktree: true,
+        repo: None,
+        when: When::Interval { minutes },
+        enabled: true,
+        max_runs_per_day: None,
+        catch_up: true,
+        overlap: Default::default(),
+        timeout_minutes: None,
+    };
+    let saved = workbench.save_schedule(None, input, None).expect("a schedule");
+    assert!(saved.schedule.next_run_at.is_some());
+}
+
+/// Schedules wake a machine again and again. The prompt of one that woke for a run holds it no longer than its first time;
+/// one that somebody woke has the whole time again, also when a schedule is hours away.
+#[tokio::test]
+async fn a_wake_for_a_scheduled_run_gives_the_prompt_no_new_time() {
+    let brief = Duration::from_secs(5);
+    for (minutes, fresh) in [(5, false), (600, true)] {
+        let machine = Machine::waits(SessionAgent::Codex).await;
+        let (id, workbench) = (&machine.id, &machine.s.workbench);
+        schedules(&machine.s, workbench, minutes);
+        let log = events(workbench, id);
+        let opened = log
+            .iter()
+            .find(|stored| matches!(stored.event.notice_kind(), Some(NoticeKind::SignInWait { .. })))
+            .expect("the prompt")
+            .at;
+        // The two times are apart.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let slept = nexus_workbench::now_ms();
+        let again = machine.sleeps_and_holds(workbench, "gw|org", brief).await;
+        until("the second launch", || machine.launches() == 2).await;
+        let lease = again.lease();
+        let claim = lease
+            .claims()
+            .iter()
+            .find(|claim| claim.thread == *id && claim.work == Work::Turn)
+            .expect("the start");
+        let until = claim.until.expect("an end");
+        let brief = brief.as_millis() as i64;
+        if fresh {
+            assert!(until >= slept + brief, "somebody is there: {until} {slept}");
+        } else {
+            assert_eq!(until, opened + brief, "the run is why it woke");
+        }
+        machine.end(again).await;
     }
 }
 
