@@ -7,6 +7,14 @@ const at = (section: string, text: string | RegExp, extra: object = {}) => ({
   ...extra,
 })
 
+const people = async (page: Page) => {
+  const all = page.getByRole('region', { name: 'People', exact: true })
+  // The budgets over it are read apart, and move it down as they come.
+  await page.getByText('Code review').waitFor()
+  await all.getByRole('meter', { name: 'Budget used by Kim Park' }).scrollIntoViewIfNeeded()
+  await all.evaluate((one) => one.scrollIntoView({ block: 'center' }))
+}
+
 /** A purchase that got no answer: the page holds it, and offers only that one again. */
 async function unanswered(page: Page) {
   await page.getByRole('button', { name: 'Other', exact: true }).click()
@@ -889,6 +897,9 @@ export default {
     },
   },
   'usage-limits': at('budgets', 'Default per person'),
+  /** What each person used of their limit: one with room, one near it and one at it. */
+  'usage-limits-people': { ...at('budgets', 'Default per person'), run: people },
+  'usage-limits-people-phone': { ...at('budgets', 'Default per person'), size: [390, 844], run: people },
   'usage-runs': {
     path: '/settings?section=usage-calls',
     run: async (page) => {
