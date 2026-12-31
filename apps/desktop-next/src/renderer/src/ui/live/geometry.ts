@@ -1,4 +1,5 @@
 import { MARK_LAYERS } from '../Logo'
+import type { Solid } from './solids'
 
 // What the live marks draw, without the drawing: the GPUI app's motion (nexus-desktop-ui's `motion/solid.rs`, `mark.rs`
 // and `dot_strip.rs`), the same numbers. ./LiveMark.tsx paints it.
@@ -25,28 +26,8 @@ export function markLayers() {
 
 // ── The 3D icons ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/**
- * A 3D icon for an agent at work while the model generates, one of three:
- * - depth: the mark's 11 layers stand apart in depth, rim in front and core behind, so the mark becomes the tunnel it
- *   draws. The stack precesses, its axis circling 22° off the line of sight every 6 s, while the layers keep their 14 s
- *   turn.
- * - globe: a wire sphere on a tilted axis, turning once in 8 s.
- * - gyro: three of the mark's layers, each turning on its own axis.
- */
-export type Solid = 'depth' | 'globe' | 'gyro'
-export const SOLIDS: readonly Solid[] = ['depth', 'globe', 'gyro']
-
-/** One of the three for `seed`, spread evenly: give a turn's identity, so the icon holds for the turn and changes with
- *  the next. */
-export function pickSolid(seed: string): Solid {
-  // FNV-1a, then SplitMix32's finaliser: neighbouring seeds (turn 4, turn 5) land far apart.
-  let z = 0x811c9dc5
-  for (let at = 0; at < seed.length; at++) z = Math.imul(z ^ seed.charCodeAt(at), 0x01000193)
-  z = Math.imul(z ^ (z >>> 16), 0x85ebca6b)
-  z = Math.imul(z ^ (z >>> 13), 0xc2b2ae35)
-  z ^= z >>> 16
-  return SOLIDS[(z >>> 0) % 3]!
-}
+// The three icons and which one a turn shows: ./solids.ts.
+export { pickSolid, SOLIDS, type Solid } from './solids'
 
 /** The loop every motion fits in a whole number of times (6, 14, 8, 4 and 7 s all divide it), so it never jumps. */
 export const LOOP = 168
